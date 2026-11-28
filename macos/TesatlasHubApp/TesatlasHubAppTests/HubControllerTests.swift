@@ -537,6 +537,87 @@ final class HubControllerTests: XCTestCase {
         XCTAssertEqual(service.arguments, [["service", "stop"], ["service", "start"], ["service", "start"]])
     }
 
+    func testManualRestartClearsPendingAddressLookupRestart() throws {
+        let home = HubTestScratch.fixtureRoot("address-lookup-manual-restart")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml")
+        let record = config.appendingPathExtension("address-lookup-restart-pending")
+        let service = PendingServiceRunner(loadState: .loaded)
+        let controller = HubController(commandRunner: CountingRunner(), serviceRunner: service,
+                                       homeDirectory: home, serviceInstalledOverride: true)
+        XCTAssertTrue(try controller.setAddressLookup(true))
+        let interrupted = expectation(description: "address lookup stop failed")
+        controller.applyAddressLookup(false) { result in
+            if case .success = result { XCTFail("the stop failure was lost") }
+            interrupted.fulfill()
+        }
+        service.complete(.failure(HubActionError.commandTimedOut))
+        wait(for: [interrupted], timeout: 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: record.path))
+        let beforeRestart = try Data(contentsOf: config)
+
+        let restarted = expectation(description: "manual restart succeeded")
+        controller.restartHub { result in
+            if case let .failure(error) = result { XCTFail("manual restart failed: \(error)") }
+            restarted.fulfill()
+        }
+        XCTAssertEqual(service.arguments, [["service", "stop"], ["service", "restart"]])
+        service.complete(.success(""))
+        wait(for: [restarted], timeout: 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: record.path))
+        XCTAssertEqual(try Data(contentsOf: config), beforeRestart)
+    }
+
+    func testAddressLookupFailedStopKeepsRecordAndConfig() throws {
+        let home = HubTestScratch.fixtureRoot("address-lookup-failed-stop")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml")
+        let record = config.appendingPathExtension("address-lookup-restart-pending")
+        let service = PendingServiceRunner(loadState: .loaded)
+        let controller = HubController(commandRunner: CountingRunner(), serviceRunner: service,
+                                       homeDirectory: home, serviceInstalledOverride: true)
+        XCTAssertTrue(try controller.setAddressLookup(true))
+        let original = try Data(contentsOf: config)
+        let failed = expectation(description: "stop failure reported")
+        controller.applyAddressLookup(false) { result in
+            if case .success = result { XCTFail("the stop failure was lost") }
+            failed.fulfill()
+        }
+        XCTAssertEqual(service.arguments, [["service", "stop"]])
+        let recordBeforeFailure = try Data(contentsOf: record)
+        service.complete(.failure(HubActionError.commandTimedOut))
+        wait(for: [failed], timeout: 2)
+        XCTAssertEqual(try Data(contentsOf: record), recordBeforeFailure)
+        XCTAssertEqual(try Data(contentsOf: config), original)
+        XCTAssertTrue(controller.addressLookupEnabled)
+        XCTAssertEqual(service.arguments, [["service", "stop"]])
+    }
+
+    func testAddressLookupRecordWriteFailureAbortsBeforeStop() throws {
+        let home = HubTestScratch.fixtureRoot("address-lookup-record-write-failure")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml")
+        let directory = config.deletingLastPathComponent()
+        let record = config.appendingPathExtension("address-lookup-restart-pending")
+        let service = PendingServiceRunner(loadState: .loaded)
+        let controller = HubController(commandRunner: CountingRunner(), serviceRunner: service,
+                                       homeDirectory: home, serviceInstalledOverride: true)
+        XCTAssertTrue(try controller.setAddressLookup(true))
+        let original = try Data(contentsOf: config)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
+        let failed = expectation(description: "record write failure reported")
+        controller.applyAddressLookup(false) { result in
+            if case .success = result { XCTFail("the record write failure was lost") }
+            failed.fulfill()
+        }
+        wait(for: [failed], timeout: 2)
+        XCTAssertTrue(service.arguments.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: record.path))
+        XCTAssertEqual(try Data(contentsOf: config), original)
+        XCTAssertTrue(controller.addressLookupEnabled)
+    }
+
     func testAddressLookupLegacyRestartMarkerIsMigratedBeforeStart() throws {
         let home = HubTestScratch.fixtureRoot("address-lookup-legacy-retry")
         defer { try? FileManager.default.removeItem(at: home) }
