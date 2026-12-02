@@ -1,23 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use std::{
-    fs,
-    sync::{
-        Arc,
-        atomic::{AtomicI64, Ordering},
-    },
-};
+use std::{fs, sync::Arc};
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use super::support::*;
 use crate::collection::window::{
     AnchorStore, CloseReason, CredentialCustody, EgressGate, Gap, HandbackSource, HighWater,
-    HostClaim, ManualClock, NoHighWater, PermitKind, Phase, Provider, Refusal, ResumeOutcome,
-    SignedGrant, Supervisor,
-    SystemClock, WindowClock, WindowController, WindowDeps,
+    HostClaim, PermitKind, Phase, Provider, Refusal, ResumeOutcome, SignedGrant,
+    Supervisor, WindowController,
     grant::GrantBody,
     state::{HubEntry, WindowStore},
     supervisor::StallReport,
 };
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+use crate::collection::window::{ManualClock, NoHighWater, SystemClock, WindowClock, WindowDeps};
 
 fn closed_entries(rig: &Rig) -> usize {
     WindowStore::new(&rig.window_dir())
@@ -837,6 +836,7 @@ fn window_resume_rollback_then_restart_keeps_the_original_monotonic_deadline() {
 /// The real system clock for monotonic time and boot identity, with the wall
 /// clock taken from the rig so grants stay valid. `mono_shift` and
 /// `boot_shift` model a source read from ahead or a different boot.
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 #[derive(Debug)]
 struct RealClock {
     wall: Arc<ManualClock>,
@@ -845,6 +845,7 @@ struct RealClock {
     boot_shift: AtomicI64,
 }
 
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 impl RealClock {
     /// A new service process: a fresh system clock reader.
     fn new(rig: &Rig) -> Arc<Self> {
@@ -857,6 +858,7 @@ impl RealClock {
     }
 }
 
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 impl WindowClock for RealClock {
     fn wall(&self) -> i64 {
         self.wall.wall_now()
@@ -877,6 +879,7 @@ impl WindowClock for RealClock {
     }
 }
 
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
 fn start_on(rig: &Rig, clock: Arc<RealClock>) -> (WindowController, ResumeOutcome) {
     WindowController::start(
         rig.config(),
@@ -890,6 +893,7 @@ fn start_on(rig: &Rig, clock: Arc<RealClock>) -> (WindowController, ResumeOutcom
     )
 }
 
+#[cfg(target_vendor = "apple")]
 fn open_on(rig: &Rig, clock: Arc<RealClock>) -> WindowController {
     let (hub, outcome) = start_on(rig, clock);
     assert_eq!(outcome, ResumeOutcome::Fresh);
@@ -898,6 +902,7 @@ fn open_on(rig: &Rig, clock: Arc<RealClock>) -> WindowController {
     hub
 }
 
+#[cfg(target_vendor = "apple")]
 fn persisted_deadline_mono(rig: &Rig) -> u64 {
     WindowStore::new(&rig.window_dir())
         .load()
