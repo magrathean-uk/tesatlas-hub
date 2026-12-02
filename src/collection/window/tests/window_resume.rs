@@ -932,6 +932,21 @@ fn window_resume_system_clock_restart_in_the_same_boot_keeps_the_original_deadli
     assert_eq!(hub.tick().unwrap(), Phase::Closing);
 }
 
+#[cfg(not(target_vendor = "apple"))]
+#[test]
+fn window_resume_non_apple_system_clock_refuses_open_without_boot_identity() {
+    let rig = Rig::new();
+    let (hub, outcome) = start_on(&rig, RealClock::new(&rig));
+    assert_eq!(outcome, ResumeOutcome::Fresh);
+    hub.trust(&rig.trust).expect("trust");
+    assert!(matches!(
+        hub.open(&rig.grant(0, 3600)),
+        Err(Refusal::ClockInvalid)
+    ));
+    assert!(permit_refused(&hub));
+}
+
+#[cfg(target_vendor = "apple")]
 #[test]
 fn window_resume_system_clock_reboot_closes() {
     let rig = Rig::new();
@@ -944,6 +959,7 @@ fn window_resume_system_clock_reboot_closes() {
     assert!(permit_refused(&hub));
 }
 
+#[cfg(target_vendor = "apple")]
 #[test]
 fn window_resume_system_clock_reading_behind_its_anchor_closes() {
     // At restart: the window was anchored on a reading ahead of the clock now.
