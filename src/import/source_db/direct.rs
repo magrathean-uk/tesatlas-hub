@@ -2648,6 +2648,7 @@ mod n1_src_import_source_db_direct_rs_display_tests {
     fn every_reachable_error_display_omits_the_source_project_name() {
         fn check_source_db_direct_error(error: SourceDbDirectError) {
             match &error {
+                SourceDbDirectError::HistoryCheckpointRequired => (),
                 SourceDbDirectError::SelectedCarMissing => (),
                 SourceDbDirectError::NonProgressingPage(..) => (),
                 SourceDbDirectError::MaximumRowsExceeded { .. } => (),
@@ -2681,6 +2682,7 @@ mod n1_src_import_source_db_direct_rs_display_tests {
             }
             assert_name_free(&error);
         }
+        check_source_db_direct_error(SourceDbDirectError::HistoryCheckpointRequired);
         check_source_db_direct_error(SourceDbDirectError::SelectedCarMissing);
         check_source_db_direct_error(SourceDbDirectError::NonProgressingPage(example()));
         check_source_db_direct_error(SourceDbDirectError::MaximumRowsExceeded {

@@ -2862,6 +2862,7 @@ mod n1_src_import_source_db_importer_rs_display_tests {
     fn every_reachable_error_display_omits_the_source_project_name() {
         fn check_source_db_import_error(error: SourceDbImportError) {
             match &error {
+                SourceDbImportError::HistoryRefreshInterrupted => (),
                 SourceDbImportError::PhysicalPublication(..) => (),
                 SourceDbImportError::PhysicalHeadWithheld { .. } => (),
                 SourceDbImportError::InvalidSelectedCarId => (),
@@ -2900,6 +2901,7 @@ mod n1_src_import_source_db_importer_rs_display_tests {
             }
             assert_name_free(&error);
         }
+        check_source_db_import_error(SourceDbImportError::HistoryRefreshInterrupted);
         check_source_db_import_error(SourceDbImportError::PhysicalPublication(example()));
         check_source_db_import_error(SourceDbImportError::PhysicalHeadWithheld {
             vehicle_id: example(),
