@@ -170,15 +170,22 @@ pub const INTERRUPTED: &str = "interrupted";
 /// it releases the publication gate). A pass only tries for it and defers; a
 /// backup waits for it.
 #[derive(Clone, Default)]
-pub struct MaintenanceExclusion(Arc<(Mutex<bool>, Condvar)>);
+pub struct MaintenanceExclusion(Arc<MaintenanceState>);
+
+#[derive(Default)]
+struct MaintenanceState {
+    busy: Mutex<bool>,
+    blocking: Condvar,
+    asynchronous: tokio::sync::Notify,
+}
 
 /// Holds the maintenance turn; dropping it frees the turn.
-pub struct MaintenanceTurn(Arc<(Mutex<bool>, Condvar)>);
+pub struct MaintenanceTurn(Arc<MaintenanceState>);
 
 impl MaintenanceExclusion {
     /// The turn if it is free now.
     pub fn try_take(&self) -> Option<MaintenanceTurn> {
-        let mut busy = lock(&self.0.0);
+        let mut busy = lock(&self.0.busy);
         if *busy {
             return None;
         }
@@ -188,19 +195,34 @@ impl MaintenanceExclusion {
 
     /// The turn, once it is free.
     pub fn take(&self) -> MaintenanceTurn {
-        let mut busy = lock(&self.0.0);
+        let mut busy = lock(&self.0.busy);
         while *busy {
-            busy = self.0.1.wait(busy).unwrap_or_else(std::sync::PoisonError::into_inner);
+            busy = self.0.blocking.wait(busy).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         *busy = true;
         MaintenanceTurn(Arc::clone(&self.0))
+    }
+
+    /// The same turn for an async caller. Register before checking so a
+    /// blocking holder can release it without losing the notification.
+    pub(crate) async fn take_async(&self) -> MaintenanceTurn {
+        loop {
+            let released = self.0.asynchronous.notified();
+            tokio::pin!(released);
+            released.as_mut().enable();
+            if let Some(turn) = self.try_take() {
+                return turn;
+            }
+            released.await;
+        }
     }
 }
 
 impl Drop for MaintenanceTurn {
     fn drop(&mut self) {
-        *lock(&self.0.0) = false;
-        self.0.1.notify_all();
+        *lock(&self.0.busy) = false;
+        self.0.blocking.notify_all();
+        self.0.asynchronous.notify_waiters();
     }
 }
 

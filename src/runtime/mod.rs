@@ -7,6 +7,8 @@ pub mod broken_drive_repair;
 pub mod config;
 pub mod diagnostics;
 pub mod fleet_figures;
+#[cfg(unix)]
+pub mod history_refresh;
 pub mod lifecycle;
 pub mod operator;
 pub mod shutdown;
