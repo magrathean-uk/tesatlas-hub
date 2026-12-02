@@ -2271,8 +2271,10 @@ fn w04_history_preflight_refuses_provider_credentials_and_permission() {
     incompatible.bind = "192.0.2.1:18443".parse().unwrap();
     assert!(preflight_history_only(&incompatible).is_err());
 
+    use std::os::unix::fs::DirBuilderExt as _;
     let window = crate::runtime::operator::window_dir(&data_dir);
-    fs::create_dir_all(&window).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&data_dir).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&window).unwrap();
     fs::write(window.join("trust.json"), b"synthetic retained trust").unwrap();
     assert!(preflight_history_only(&config).unwrap_err().to_string().contains("collection permission"));
     fs::remove_file(window.join("trust.json")).unwrap();
