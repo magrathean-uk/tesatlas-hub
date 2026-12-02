@@ -170,6 +170,14 @@ fn build_status_report(
     if let Some(violation) = cadence_violation {
         report["collectorCadenceError"] = serde_json::to_value(violation.report())?;
     }
+    #[cfg(unix)]
+    if config.is_history_only() {
+        let selected = store.history_refresh_source().ok().flatten()
+            .map(|source| source.vehicle_id)
+            .or_else(|| (vehicles.len() == 1).then(|| vehicles[0].vehicle_id));
+        let binding = selected.map(|id| store.v2_projection_binding(id)).transpose()?;
+        report["historyFreshness"] = serde_json::to_value(store.history_freshness(binding.as_ref(), now_ms)?)?;
+    }
     // Refused credentials are kept until the owner removes them (DEC-083);
     // status names the command while any is kept.
     if let Some(hint) = operator::purge::hint(store)? {

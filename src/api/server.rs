@@ -405,6 +405,7 @@ type ServerAdmission = Arc<crate::hub_user_process::AdmittedUserHub>;
 pub struct AppState {
     store: Arc<HubStore>,
     supervised_collector_required: bool,
+    history_only: bool,
     require_device_auth: bool,
     pairing_claim_enabled: bool,
     /// The absolute lifetime each claimed device is given
@@ -620,6 +621,7 @@ impl AppState {
         Self {
             store: Arc::new(store),
             supervised_collector_required,
+            history_only: false,
             require_device_auth,
             pairing_claim_enabled,
             device_max_lifetime_ms: PAIRED_DEVICE_MAX_LIFETIME_MS,
@@ -645,6 +647,12 @@ impl AppState {
     /// The loaded collector mode readiness is evaluated under.
     fn with_readiness_mode(mut self, mode: crate::config::CollectorMode) -> Self {
         self.readiness_mode = Some(mode);
+        self
+    }
+
+    #[cfg(unix)]
+    fn with_history_only(mut self, history_only: bool) -> Self {
+        self.history_only = history_only;
         self
     }
 
@@ -906,6 +914,7 @@ fn tls_router_for_config(
             config.collector.offline_drive_timeout_seconds,
         ))
         .with_readiness_mode(crate::config::collector_mode(&config.collector))
+        .with_history_only(config.is_history_only())
         .with_summary_now_ms(summary_now_ms),
         CorsPolicy::for_config(config),
     )
@@ -1355,6 +1364,7 @@ where
                             ),
                         )
                         .with_readiness_mode(crate::config::collector_mode(&config.collector))
+                        .with_history_only(config.is_history_only())
                         .with_summary_now_ms(summary_now_ms),
                         CorsPolicy::for_config(config),
                     )
@@ -1457,7 +1467,9 @@ async fn ingest_fleet_telemetry(
 async fn ready(State(state): State<AppState>) -> impl IntoResponse {
     // The credential store is read first: when it decides the answer, the service
     // readiness, which reads the packs' metadata, is not read (M08-T32).
-    let credential_store_error = {
+    let credential_store_error = if state.history_only {
+        false
+    } else {
         let store = Arc::clone(&state.store);
         let mode = state.readiness_mode;
         let required = state.supervised_collector_required;

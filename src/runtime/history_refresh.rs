@@ -61,6 +61,19 @@ pub struct HistoryRefreshState {
     pub last_success_ms: Option<i64>,
 }
 
+/// Local status exposes times and availability for one selected history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryFreshness {
+    pub outcome: Option<HistoryRefreshOutcome>,
+    pub stale: bool,
+    pub importing: bool,
+    pub last_source_observation_ms: Option<i64>,
+    pub last_success_ms: Option<i64>,
+    pub latest_drive_end_ms: Option<i64>,
+    pub latest_charge_end_ms: Option<i64>,
+}
+
 pub struct HistoryRefresh {
     wake: mpsc::Sender<()>,
     stop: CancellationToken,

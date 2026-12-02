@@ -2,6 +2,59 @@
 
 import AppKit
 
+struct HubHistoryFreshness: Decodable, Equatable {
+    enum Outcome: String, Decodable, Equatable {
+        case current
+        case sourceUnavailable = "source_unavailable"
+        case needsAttention = "needs_attention"
+    }
+
+    let outcome: Outcome?
+    let stale: Bool
+    let importing: Bool
+    let lastSourceObservationMs: Int64?
+    let lastSuccessMs: Int64?
+    let latestDriveEndMs: Int64?
+    let latestChargeEndMs: Int64?
+
+    var subtitle: String {
+        if importing {
+            return HubL10n.text("hub.historyStatus.importing",
+                                fallback: "Updating history. Your saved drives and charges are still available.")
+        }
+        if outcome == .sourceUnavailable {
+            return HubL10n.text("hub.historyStatus.offline",
+                                fallback: "TeslaMate is unreachable. Showing the last imported history.")
+        }
+        if outcome == .needsAttention {
+            return HubL10n.text("hub.historyStatus.attention",
+                                fallback: "Hub could not refresh this source. Check the PostgreSQL settings.")
+        }
+        if latestDriveEndMs == nil && latestChargeEndMs == nil {
+            return HubL10n.text("hub.historyStatus.empty",
+                                fallback: "There are no completed drives or charges in the Hub yet.")
+        }
+        if stale {
+            return HubL10n.text("hub.historyStatus.stale",
+                                fallback: "History is due for a refresh. Showing the last imported records.")
+        }
+        return HubL10n.text("hub.historyStatus.current",
+                            fallback: "History is up to date. TeslaMate continues recording.")
+    }
+
+    static func parse(_ value: Any?) -> Self? {
+        guard let dictionary = value as? [String: Any],
+              let data = try? JSONSerialization.data(withJSONObject: dictionary) else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
+    }
+
+    static func dateLabel(_ milliseconds: Int64?) -> String {
+        guard let milliseconds else { return HubL10n.text("hub.historyStatus.noDate", fallback: "No record") }
+        return Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1_000)
+            .formatted(date: .abbreviated, time: .shortened)
+    }
+}
+
 enum HubMainSection: Equatable {
     case dashboard
     case vehicles

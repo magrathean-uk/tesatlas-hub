@@ -604,6 +604,7 @@ struct HubSnapshot {
     /// (M02-T26); nil when the field was absent.
     var readinessReason: String?
     var collectionAttention: String?
+    var historyFreshness: HubHistoryFreshness?
     /// Set when the Hub is healthy and waiting between collection windows (M02-T26).
     /// `health` stays `.running`; only the words and colours change.
     var betweenWindows: HubBetweenWindows?
@@ -8436,6 +8437,7 @@ final class HubController {
                            diagnosticLines: diagnosticLines)
         parsed.readinessReason = root["readinessReason"] as? String
         parsed.collectionAttention = root["collectionAttention"] as? String
+        parsed.historyFreshness = HubHistoryFreshness.parse(root["historyFreshness"])
         return parsed
     }
 

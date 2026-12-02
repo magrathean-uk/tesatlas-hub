@@ -116,6 +116,15 @@ final class HubDashboardView: HubSurfaceView {
                                               detail: "")
     private let databaseRow = HubStatusRowView(symbol: "cylinder", title: HubL10n.text("hub.HubDashboardView.105.1361", fallback: "Local database"),
                                                detail: "")
+    private let historyRows = NSStackView()
+    private let sourceObservationRow = HubStatusRowView(symbol: "clock",
+        title: HubL10n.text("hub.historyStatus.lastObservation", fallback: "Last TeslaMate observation"), detail: "")
+    private let lastImportRow = HubStatusRowView(symbol: "arrow.clockwise",
+        title: HubL10n.text("hub.historyStatus.lastImport", fallback: "Last successful import"), detail: "")
+    private let completedDriveRow = HubStatusRowView(symbol: "car",
+        title: HubL10n.text("hub.historyStatus.lastDrive", fallback: "Latest completed drive"), detail: "")
+    private let completedChargeRow = HubStatusRowView(symbol: "bolt",
+        title: HubL10n.text("hub.historyStatus.lastCharge", fallback: "Latest completed charge"), detail: "")
     private let vehicleSummaryStack = NSStackView()
     private let activityStack = NSStackView()
     private let versionLabel = NSTextField(labelWithString: "")
@@ -144,7 +153,14 @@ final class HubDashboardView: HubSurfaceView {
 
         let statusCard = HubCardView()
         statusCard.identifier = NSUserInterfaceItemIdentifier("hub.dashboard.status-card")
-        let statusStack = NSStackView(views: [serviceRow, separator(), accountRow, separator(), databaseRow])
+        historyRows.orientation = .vertical
+        historyRows.spacing = 0
+        historyRows.isHidden = true
+        for row in [sourceObservationRow, lastImportRow, completedDriveRow, completedChargeRow] {
+            historyRows.addArrangedSubview(separator())
+            historyRows.addArrangedSubview(row)
+        }
+        let statusStack = NSStackView(views: [serviceRow, separator(), accountRow, separator(), databaseRow, historyRows])
         statusStack.orientation = .vertical
         statusStack.spacing = 0
         statusStack.translatesAutoresizingMaskIntoConstraints = false
@@ -293,6 +309,13 @@ final class HubDashboardView: HubSurfaceView {
         serviceRow.statusTone = tone
         accountRow.value = snapshot.accountDisplay
         databaseRow.value = snapshot.database
+        historyRows.isHidden = snapshot.historyFreshness == nil
+        if let dates = snapshot.historyFreshness {
+            sourceObservationRow.value = HubHistoryFreshness.dateLabel(dates.lastSourceObservationMs)
+            lastImportRow.value = HubHistoryFreshness.dateLabel(dates.lastSuccessMs)
+            completedDriveRow.value = HubHistoryFreshness.dateLabel(dates.latestDriveEndMs)
+            completedChargeRow.value = HubHistoryFreshness.dateLabel(dates.latestChargeEndMs)
+        }
         versionLabel.stringValue = HubL10n.format("hub.HubDashboardView.279.1374", fallback: "Tesatlas Hub %1$@", arguments: [String(describing: HubRelease.bundledVersion)])
 
         let availableIDs = Set(snapshot.controlVehicles.map(\.id))
@@ -530,6 +553,7 @@ final class HubDashboardView: HubSurfaceView {
     }
 
     private func subtitle(for snapshot: HubSnapshot) -> String {
+        if let history = snapshot.historyFreshness { return history.subtitle }
         if let idle = snapshot.betweenWindows { return idle.subtitle() }
         return subtitle(for: snapshot.health)
     }

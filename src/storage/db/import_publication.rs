@@ -26,6 +26,8 @@ pub(crate) struct ImportPublicationIntent {
     /// Bounded source-position ranges read from the same exported snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) position_checkpoint: Option<crate::source_db_reader::SourceDbPositionCheckpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) completed_dates: Option<CompletedHistoryDates>,
     /// Set by the commit that consumed `run_id`.
     #[serde(default)]
     pub(crate) committed: bool,
@@ -46,6 +48,14 @@ pub(crate) struct PhysicalV3ImportRevision {
     pub(crate) kept: Option<Uuid>,
     #[serde(default)]
     pub(crate) head: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) completed_dates: Option<CompletedHistoryDates>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CompletedHistoryDates {
+    pub(crate) drive_end_ms: Option<i64>,
+    pub(crate) charge_end_ms: Option<i64>,
 }
 
 /// Verified objects and predecessor metadata for a single history import.
@@ -229,6 +239,7 @@ fn commit_import_publication_revision_in(
                 run_id,
                 kept: None,
                 head: None,
+                completed_dates: None,
             },
         )?;
     }
@@ -247,6 +258,7 @@ fn commit_import_publication_revision_in(
                 run_id,
                 kept: None,
                 head: None,
+                completed_dates: intent.completed_dates,
             },
         )?;
     }
@@ -394,6 +406,7 @@ fn finish_history_import_revision_in(
                 && recorded.kept == intent.kept
                 && recorded.updates == intent.updates
                 && recorded.position_checkpoint == intent.position_checkpoint
+                && recorded.completed_dates == intent.completed_dates
         })
         .ok_or(StoreError::ImportGenerationConflict)?;
     if !stamp_physical_v3_import_head_in(connection, vehicle_id, snapshot_id, recorded.run_id)?
@@ -587,6 +600,54 @@ impl HubStore {
         metadata_value_in(&self.open_read_only_connection()?, "history_refresh_state")?
             .map(|value| serde_json::from_str(&value).map_err(|_| StoreError::ImportGenerationConflict))
             .transpose()
+    }
+
+    /// Published records and the pending marker come from one SQLite snapshot.
+    #[cfg(unix)]
+    pub fn history_freshness(
+        &self,
+        binding: Option<&ProjectionBinding>,
+        now_ms: i64,
+    ) -> Result<crate::runtime::history_refresh::HistoryFreshness, StoreError> {
+        use crate::runtime::history_refresh::{FRESHNESS_INTERVAL, HistoryFreshness, HistoryRefreshState};
+        let mut connection = self.open_read_only_connection()?;
+        let transaction = connection.transaction().map_err(StoreError::Begin)?;
+        let state = metadata_value_in(&transaction, "history_refresh_state")?
+            .map(|value| serde_json::from_str::<HistoryRefreshState>(&value)
+                .map_err(|_| StoreError::ImportGenerationConflict))
+            .transpose()?;
+        let last_success_ms = state.as_ref().and_then(|state| state.last_success_ms);
+        let freshness_ms = i64::try_from(FRESHNESS_INTERVAL.as_millis()).expect("short history interval");
+        let (importing, observed, completed) = if let Some(binding) = binding {
+            let (importing, observed) = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM import_generations
+                    WHERE vehicle_id = ?1 AND car_id = ?2 AND status = 'staging'),
+                    (SELECT MAX(max_timestamp_ms) FROM lifecycle_source_watermarks
+                        WHERE vehicle_id = ?1 AND source_id = ?3)",
+                params![binding.vehicle_id.to_string(), binding.selected_car_id, binding.account_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).map_err(StoreError::Query)?;
+            let completed = physical_v3_import_revision_in(&transaction, binding.vehicle_id)?
+                .filter(|revision| revision.head.is_some())
+                .and_then(|revision| revision.completed_dates);
+            (importing, observed, completed)
+        } else {
+            let staging = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM import_generations WHERE status = 'staging')",
+                [],
+                |row| row.get(0),
+            ).map_err(StoreError::Query)?;
+            (staging, None, None)
+        };
+        Ok(HistoryFreshness {
+            outcome: state.map(|state| state.outcome),
+            stale: last_success_ms.is_none_or(|last| now_ms.saturating_sub(last) > freshness_ms),
+            importing,
+            last_source_observation_ms: observed,
+            last_success_ms,
+            latest_drive_end_ms: completed.and_then(|dates| dates.drive_end_ms),
+            latest_charge_end_ms: completed.and_then(|dates| dates.charge_end_ms),
+        })
     }
 
     #[cfg(unix)]

@@ -531,6 +531,7 @@ fn design_later_98_offer_write_binds_the_selected_head_and_import_revision() {
         run_id: Uuid::from_u128(0x60),
         kept: None,
         head,
+        completed_dates: None,
     };
     put_physical_v3_import_revision_in(&connection, vehicle_id, &revision(None))
         .expect("import revision");

@@ -394,17 +394,21 @@ async fn history_two_car_late_close_preserves_both_heads_when_commit_aborts() {
         assert!(page.rows.iter().all(|row| row.car_id == 101));
         let selected = |entity| page.rows.iter()
             .filter(|row| row.entity == entity).map(|row| row.id).collect::<Vec<_>>();
+        let freshness = store.history_freshness(Some(&binding), request.imported_at_ms)
+            .expect("published history dates");
         (
             (legacy, schema22.snapshot_id, physical),
             selected(SourceDbProjectionStateEntity::Drive),
             selected(SourceDbProjectionStateEntity::Charge),
             store.history_position_checkpoint(&binding)
                 .expect("published checkpoint lookup").expect("committed position checkpoint"),
+            (freshness.latest_drive_end_ms, freshness.latest_charge_end_ms),
         )
     };
     let old = visible(&store);
     assert_eq!(old.1, [1101]);
     assert_eq!(old.2, [1201]);
+    assert!(old.4.0.is_some() && old.4.1.is_some());
 
     // This Unix socket only exists inside the throwaway fixture. The Hub
     // continues to use the separate network role for every source read.
@@ -481,6 +485,7 @@ async fn history_two_car_late_close_preserves_both_heads_when_commit_aborts() {
         assert_eq!(current.1, [1101, 1102]);
         assert_eq!(current.2, [1201, 1202]);
         assert_ne!(current.3, old.3);
+        assert!(current.4.0 > old.4.0 && current.4.1 > old.4.1);
         let expected = first_catchup.get_or_insert_with(|| current.clone());
         assert_eq!(&current, expected);
     }
