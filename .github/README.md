@@ -41,7 +41,7 @@ to check the requirements and see the first completed drive and charge.
 | Task | Guide |
 |---|---|
 | Connect and verify history | [Getting started](../docs/guides/getting-started.md) |
-| Prepare the PostgreSQL role | [Migration guide](../docs/releases/migration.md#before-you-start) |
+| Prepare the PostgreSQL role | [Read-only database setup](../docs/guides/getting-started.md#prepare-the-postgresql-reader) |
 | Check an encrypted backup | [Mac history recovery](../docs/operations/backup-and-recovery.md#mac-history-recovery) |
 | Replace or recover a bundle | [Upgrade and rollback](../docs/releases/upgrade.md) |
 | Contribute | [Contributing](CONTRIBUTING.md) |
