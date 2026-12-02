@@ -336,6 +336,126 @@ async fn native_complete_corpus_publishes_a_durable_manifest_when_configured() {
 #[path = "capacity_fallback_tests.rs"]
 mod capacity_fallback;
 
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn history_two_car_late_close_preserves_both_heads_when_commit_aborts() {
+    use crate::durability_fault::{DurabilityFaultPoint, inject};
+
+    let source = ReadOnlySource::parse(
+        &std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL"),
+    )
+    .expect("credential-free fixture source")
+    .require_history_role();
+    assert_eq!(source.host(), "127.0.0.1");
+    assert_eq!(source.user(), Some("fixture_reader"));
+    assert_eq!(source.database_name(), "source_fixture");
+    let password = SourceDbPassword::from_bytes(b"fixture-password").expect("synthetic password");
+    let root = crate::private_tempdir().expect("fixture data root");
+    let data = root.path().join("hub");
+    let store = HubStore::initialize(&data).expect("fresh store");
+    let cursor_key = CursorKey::from_bytes([133; 32]);
+    let request = SourceDbImportRequest {
+        new_import_source: false,
+        source_key: "two-car-publication-rollback".into(),
+        scope: SourceDbImportScope::Selected(101),
+        imported_at_ms: 1_800_000_000_000,
+    };
+    let limits = SourceDbReadLimits {
+        maximum_rows: 64,
+        maximum_stage_bytes: 16 * 1024 * 1024,
+        minimum_free_bytes: 0,
+        ..SourceDbReadLimits::default()
+    };
+    let first = import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &store, &source, &password, &cursor_key, &request, limits, Default::default(),
+    )
+    .await
+    .expect("first selected history");
+    let vehicle = first.import.vehicle_id;
+    let source_id = first.import.source_id;
+    let visible = |store: &HubStore| {
+        let legacy = store.v2_head(vehicle).expect("legacy lookup").expect("legacy head");
+        let schema22 = store.manifest_for_vehicle(vehicle).expect("manifest lookup").expect("manifest");
+        assert_eq!(schema22.schema, crate::protocol::HUB_PROJECTION_SCHEMA_V3);
+        assert_eq!(store.physical_v3_current_head_served(vehicle).expect("physical availability"), Some(true));
+        let physical = store.pending_physical_v3_control_admission_for_vehicle(vehicle)
+            .expect("physical lookup").expect("served physical head").snapshot_id;
+        let page = store.source_db_import_projection_state_page(vehicle, source_id, 101, None, 64)
+            .expect("published state");
+        assert!(page.next_after.is_none());
+        assert!(page.rows.iter().all(|row| row.car_id == 101));
+        let selected = |entity| page.rows.iter()
+            .filter(|row| row.entity == entity).map(|row| row.id).collect::<Vec<_>>();
+        (
+            (legacy, schema22.snapshot_id, physical),
+            selected(SourceDbProjectionStateEntity::Drive),
+            selected(SourceDbProjectionStateEntity::Charge),
+        )
+    };
+    let old = visible(&store);
+    assert_eq!(old.1, [1101]);
+    assert_eq!(old.2, [1201]);
+
+    // This Unix socket only exists inside the throwaway fixture. The Hub
+    // continues to use the separate network role for every source read.
+    let socket = Path::new(&std::env::var("TESATLAS_HUB_W07_TEST_SOCKET")
+        .expect("fixture owner socket"))
+        .to_path_buf();
+    let (owner, connection) = tokio_postgres::Config::new()
+        .host_path(socket)
+        .port(source.port())
+        .dbname("source_fixture")
+        .user("fixture_owner")
+        .connect(tokio_postgres::NoTls)
+        .await
+        .expect("disposable fixture owner");
+    let owner_connection = tokio::spawn(connection);
+    owner.batch_execute(
+        "BEGIN;
+         INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+         VALUES (1304, 101, 1102, '2026-12-01 12:22:00', -38.026, -15.004, 128.0);
+         UPDATE public.drives SET end_date = '2026-12-01 12:22:00', end_position_id = 1304,
+             end_km = 128.0, distance = 8.0, duration_min = 12
+         WHERE id = 1102 AND car_id = 101 AND end_date IS NULL;
+         INSERT INTO public.charging_processes
+             (id, car_id, position_id, start_date, end_date, charge_energy_added, duration_min)
+         VALUES (1202, 101, 1304, '2026-12-01 12:24:00', '2026-12-01 13:24:00', 4.5, 60);
+         COMMIT;",
+    )
+    .await
+    .expect("finish the synthetic outage drive and charge");
+    drop(owner);
+    owner_connection.await.expect("fixture task").expect("fixture owner closed");
+
+    let fault = inject(DurabilityFaultPoint::CatalogueBeforeCommit);
+    let interrupted = import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &store, &source, &password, &cursor_key, &request, limits, Default::default(),
+    )
+    .await
+    .expect_err("abort the catch-up at its catalogue commit");
+    drop(fault);
+    assert!(matches!(interrupted, SourceDbImportError::Store(StoreError::CatalogueDurability(_))));
+    assert_eq!(visible(&store), old);
+    drop(store);
+    let store = HubStore::initialize(data).expect("reopen after interruption");
+    assert_eq!(visible(&store), old);
+
+    let mut first_catchup = None;
+    for _ in 0..3 {
+        import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+            &store, &source, &password, &cursor_key, &request, limits, Default::default(),
+        )
+        .await
+        .expect("selected catch-up or unchanged replay");
+        let current = visible(&store);
+        assert_ne!(current.0, old.0);
+        assert_eq!(current.1, [1101, 1102]);
+        assert_eq!(current.2, [1201, 1202]);
+        let expected = first_catchup.get_or_insert_with(|| current.clone());
+        assert_eq!(&current, expected);
+    }
+}
+
 /// Issue #60 review, finding 3: the staged compatibility importer records
 /// no capture, so the commit that publishes its history makes it the
 /// vehicle's import revision with no physical head, and its marker goes with
