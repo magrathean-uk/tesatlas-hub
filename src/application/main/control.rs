@@ -482,6 +482,11 @@ async fn run_control(
         .into());
     }
     let config = HubConfig::load(config_path)?;
+    if config.is_history_only()
+        && matches!(command, ControlCommand::SignOut | ControlCommand::RotateCredentialKey | ControlCommand::Resume)
+    {
+        return Err(history_only_refusal().into());
+    }
     if matches!(command, ControlCommand::SignOut | ControlCommand::RotateCredentialKey) {
         #[cfg(feature = "credential-relocation-fixture")]
         credential_relocation_fixture::require_entry_path(&config.data_dir)?;

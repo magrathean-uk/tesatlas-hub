@@ -1894,11 +1894,23 @@ impl CollectorConfig {
     }
 }
 
+/// Which service may use this import source. Existing profiles retain the
+/// collector-capable service until the owner selects history-only explicitly.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ImportSourceMode {
+    #[default]
+    CollectorCapable,
+    HistoryOnly,
+}
+
 /// Opt-in source database import source. The endpoint excludes its password and the
 /// source key is a durable owner label, not an endpoint alias.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportSourceConfig {
+    #[serde(default)]
+    pub mode: ImportSourceMode,
     /// Independent read-only current-state producer; absent means disabled.
     #[serde(default)]
     pub current: Option<ImportSourceCurrentConfig>,
@@ -1928,6 +1940,7 @@ impl fmt::Debug for ImportSourceConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ImportSourceConfig")
+            .field("mode", &self.mode)
             .field("current", &self.current.as_ref().map(|_| "[configured]"))
             .field(
                 "source_url",
@@ -2031,6 +2044,7 @@ const fn default_import_source_parallel_copy_lanes() -> usize {
 impl Default for ImportSourceConfig {
     fn default() -> Self {
         Self {
+            mode: ImportSourceMode::default(),
             current: None,
             source_url: None,
             source_key: None,
@@ -2276,6 +2290,10 @@ fn issue_190_backup_config_edit_must_parse_and_preserve_other_settings() {
 }
 
 impl HubConfig {
+    pub fn is_history_only(&self) -> bool {
+        self.import_source.mode == ImportSourceMode::HistoryOnly
+    }
+
     pub fn load(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
         Self::load_with_digest(path).map(|(config, _digest)| config)
     }
@@ -2383,6 +2401,24 @@ impl HubConfig {
         }
         if self.bind.port() == 0 {
             return Err(ConfigError::Invalid("bind port must not be zero"));
+        }
+        if self.is_history_only() {
+            if !self.bind.ip().is_loopback() {
+                return Err(ConfigError::Invalid("history-only Hub requires a loopback bind"));
+            }
+            if self.collector.interval_seconds != 0
+                || self.collector.legacy_auth.enabled
+                || self.collector.legacy_auth.token_url.is_some()
+                || self.collector.provider != CollectorProvider::Legacy
+                || self.collector.fleet_telemetry.is_some()
+                || self.collector.fleet_command_proxy_url.is_some()
+                || self.collector.fleet_command_proxy_root_certificate_path.is_some()
+                || self.import_source.current.is_some()
+            {
+                return Err(ConfigError::Invalid(
+                    "history-only Hub requires every collector and provider sign-in path disabled",
+                ));
+            }
         }
         if !self.bind.ip().is_loopback() && self.tls.is_none() {
             return Err(ConfigError::NonLoopbackBind);

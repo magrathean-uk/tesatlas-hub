@@ -67,6 +67,70 @@ pub fn preflight_hub_for_config(config: &crate::config::HubConfig) -> io::Result
     preflight_hub_for_provider(&config.data_dir, config.collector.provider)
 }
 
+/// Admit an explicit history-only installation without opening provider keys,
+/// resuming a window or touching collector settings. An empty installation may
+/// start on loopback so that onboarding can import its first vehicle.
+pub fn preflight_history_only(config: &crate::config::HubConfig) -> io::Result<usize> {
+    use crate::{
+        auth::credential_envelope::CredentialSlot, collection::window::state::WindowStore,
+        db::HubStore, runtime::operator::window_dir, storage::setup_marker,
+    };
+
+    let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+    if !config.is_history_only() {
+        return Err(invalid("history-only Hub mode is not selected"));
+    }
+    config.validate().map_err(io::Error::other)?;
+    let installation = setup_marker::read(&config.data_dir).map_err(io::Error::other)?;
+    if let Some(tls) = &config.tls {
+        let public_url = url::Url::parse(&tls.public_url)
+            .map_err(|_| invalid("history-only Hub TLS public URL is invalid"))?;
+        if public_url.scheme() != "https"
+            || !public_url.host().is_some_and(|host| match host {
+                url::Host::Ipv4(ip) => ip.is_loopback(),
+                url::Host::Ipv6(ip) => ip.is_loopback(),
+                url::Host::Domain(_) => false,
+            })
+            || public_url.port_or_known_default() != Some(config.bind.port())
+        {
+            return Err(invalid("history-only Hub TLS requires its loopback HTTPS identity"));
+        }
+        crate::server::validate_tls_identity(tls)?;
+    }
+
+    let window = WindowStore::new(&window_dir(&config.data_dir));
+    for path in [window.trust_path(), window.state_path(), window.ledger_path()] {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+            Ok(_) => return Err(invalid("history-only Hub cannot hold collection permission")),
+        }
+    }
+    let keyring = config.data_dir.join("secrets").join(crate::auth::credential_keys::KEYRING_NAME);
+    match fs::symlink_metadata(keyring) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+        Ok(_) => return Err(invalid("history-only Hub cannot hold a provider credential keyring")),
+    }
+    match fs::symlink_metadata(config.database_path()) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound && installation.is_none() => return Ok(0),
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
+    let store = HubStore::open_read_only(&config.data_dir).map_err(io::Error::other)?;
+    if let Some(installation) = installation
+        && store.installation_id().map_err(io::Error::other)? != installation
+    {
+        return Err(invalid("history-only Hub catalogue does not match its installation"));
+    }
+    for slot in [CredentialSlot::OwnerApi, CredentialSlot::FleetApi] {
+        if store.credential_pair_presence(slot).map_err(io::Error::other)?.is_some() {
+            return Err(invalid("history-only Hub cannot hold provider credentials"));
+        }
+    }
+    store.published_vehicles().map(|vehicles| vehicles.len()).map_err(io::Error::other)
+}
+
 /// Whether this Hub was never configured, so it starts idle (M02-T21, DEC-115).
 ///
 /// Never configured means every collector path is off (no cadence, no Fleet
@@ -398,6 +462,9 @@ pub fn preflight_hub_for_serve(
     config: &crate::config::HubConfig,
     development_mode: Option<DevelopmentServeMode>,
 ) -> io::Result<()> {
+    if config.is_history_only() {
+        return preflight_history_only(config).map(drop);
+    }
     let Some(development_mode) = development_mode else {
         // A Hub that was never configured is admitted idle (DEC-115); any
         // other production state keeps the full admission below.

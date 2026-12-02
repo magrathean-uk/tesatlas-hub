@@ -361,6 +361,15 @@ fn smoke_root() -> tempfile::TempDir {
 
 #[tokio::test]
 async fn source_binary_standalone_mode_serves_seeded_schema_21_snapshot() {
+    assert_native_history_binary(false).await;
+}
+
+#[tokio::test]
+async fn w04_native_history_mode_serves_seeded_history_without_provider_credentials() {
+    assert_native_history_binary(true).await;
+}
+
+async fn assert_native_history_binary(history_only: bool) {
     use std::os::unix::fs::PermissionsExt;
     use tesatlas_hub::{
         
@@ -375,9 +384,11 @@ async fn source_binary_standalone_mode_serves_seeded_schema_21_snapshot() {
     let published = publish_typed_snapshot(&store, &cursor_key).expect("synthetic snapshot");
     // macOS Serve preflight requires a usable encrypted pair even when the
     // collector is disabled. These literals have no authority at any provider.
-    use tesatlas_hub::auth::credential_sign_in as credentials;
-    credentials::seed_owner_pair_for_test(&data_dir, "access-0001", "refresh-0001", None).expect("synthetic own-login pair");
-    assert!(credentials::record_provider_admission_for_test(&data_dir).expect("previous C5 process records its admission"));
+    if !history_only {
+        use tesatlas_hub::auth::credential_sign_in as credentials;
+        credentials::seed_owner_pair_for_test(&data_dir, "access-0001", "refresh-0001", None).expect("synthetic own-login pair");
+        assert!(credentials::record_provider_admission_for_test(&data_dir).expect("previous C5 process records its admission"));
+    }
     let invitation = store
         .create_pairing("binary-smoke", 1_000, i64::MAX)
         .expect("pairing");
@@ -403,7 +414,8 @@ async fn source_binary_standalone_mode_serves_seeded_schema_21_snapshot() {
          [collector]\ninterval_seconds = 0\nowner_api_base_url = {owner_api:?}\n\
          [collector.legacy_auth]\nenabled = false\n\
          [terrain]\nenabled = false\n[geocoder]\nenabled = false\n\
-         [pairing]\ndevice_max_lifetime_days = 10\n",
+         [pairing]\ndevice_max_lifetime_days = 10\n{mode}",
+        mode = if history_only { "[import_source]\nmode = 'history-only'\n" } else { "" },
         data_dir = data_dir.to_str().expect("UTF-8 path"),
         address = address.to_string(),
         cert = cert.to_str().expect("UTF-8 cert path"),
@@ -430,13 +442,19 @@ async fn source_binary_standalone_mode_serves_seeded_schema_21_snapshot() {
     let log_path = root.path().join("serve.log");
     let log = fs::File::create(&log_path).expect("process log");
     drop(port_reservation);
+    let mut command = Command::new(&binary);
+    if history_only {
+        command.env_clear().env("HOME", root.path()).env("TMPDIR", root.path());
+    } else {
+        command
+            .env("TESATLAS_HUB_DEVELOPMENT", "1")
+            .env("TESATLAS_HUB_DEVELOPMENT_MODE", "standalone");
+    }
     let mut process = SmokeProcess(
-        Command::new(&binary)
+        command
             .arg("--config")
             .arg(&config)
             .arg("serve")
-            .env("TESATLAS_HUB_DEVELOPMENT", "1")
-            .env("TESATLAS_HUB_DEVELOPMENT_MODE", "standalone")
             .stdin(Stdio::null())
             .stdout(Stdio::from(log.try_clone().expect("log clone")))
             .stderr(Stdio::from(log))
@@ -499,6 +517,11 @@ async fn source_binary_standalone_mode_serves_seeded_schema_21_snapshot() {
             .kind(),
         std::io::ErrorKind::WouldBlock
     );
+
+    if history_only {
+        assert!(!data_dir.join("window").exists(), "reader creates no window authority");
+        assert!(!data_dir.join("secrets/credential-keys").exists(), "reader has no provider keyring");
+    }
 
     let pid = rustix::process::Pid::from_raw(process.0.id() as i32).expect("child pid");
     rustix::process::kill_process(pid, rustix::process::Signal::TERM).expect("graceful SIGTERM");

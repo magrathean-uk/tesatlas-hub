@@ -1541,3 +1541,37 @@ fn setup_fleet_refusals_are_the_contract_lines() {
         panic!("{FLEET_REFUSAL_FIXTURE} was out of date and has been rewritten; commit the updated fixture");
     }
 }
+
+#[test]
+fn w04_history_only_profile_refuses_collection_and_issuer_commands_before_input() {
+    let hub = Hub::new();
+    let config = format!(
+        "data_dir = {:?}\nbind = '127.0.0.1:18443'\n\
+         [collector.legacy_auth]\nenabled = false\n\
+         [import_source]\nmode = 'history-only'\n",
+        hub.data(),
+    );
+    fs::write(hub.path("config.toml"), config).expect("private reader config");
+    hub.seal(true);
+
+    let ready = hub.run(&["preflight"], b"");
+    assert_eq!(ready.status.code(), Some(0), "{}", stderr(&ready));
+    let result: serde_json::Value = serde_json::from_str(&stdout(&ready)).expect("preflight JSON");
+    assert_eq!(result["state"], "history_only");
+    assert_eq!(result["collectorEnabled"], false);
+
+    let missing_grant = hub.secret("not-a-grant");
+    for arguments in [
+        &["setup"][..],
+        &["setup-fleet", "begin"][..],
+        &["window", "open", "--grant", &missing_grant][..],
+        &["window", "host-id"][..],
+        &["bootstrap"][..],
+    ] {
+        let output = hub.run(arguments, TOKENS);
+        assert_refused(&output, "history_only_hub", arguments);
+        assert!(stdout(&output).is_empty());
+    }
+    assert!(!hub.data().exists(), "preflight and refusals did not create a catalogue");
+    assert_eq!(hub.endpoint.connections(), 0);
+}

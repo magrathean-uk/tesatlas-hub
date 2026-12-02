@@ -486,6 +486,9 @@ fn run_forwarded(config_path: &Path, command: &Command) -> Result<(), Box<dyn st
     };
     #[cfg(not(unix))]
     let config = HubConfig::load(config_path)?;
+    if config.is_history_only() && !matches!(command, Command::BackupNow { .. } | Command::BackupStatus) {
+        return Err(history_only_refusal().into());
+    }
     let data = config.data_dir.as_path();
     let stream = operator::channel::connect(data)?;
     let request = match command {
@@ -718,6 +721,12 @@ fn admit_import_command(
         return Ok(Some(operator::admission::admit_import(None, &home)?));
     }
     let config = HubConfig::load(config_path)?;
+    #[cfg(unix)]
+    if config.is_history_only()
+        && matches!(command, Command::TakeOverSourceToken { .. } | Command::Migrate { history_only: false, .. })
+    {
+        return Err(history_only_refusal().into());
+    }
     Ok(Some(operator::admission::admit_import(Some(&config.data_dir), &home)?))
 }
 
@@ -1500,6 +1509,88 @@ impl StartPhases {
     }
 }
 
+fn history_only_refusal() -> OperatorRefusal {
+    OperatorRefusal::new(
+        "history_only_hub",
+        "this Hub reads imported history and has no collection or provider sign-in authority",
+    )
+}
+
+#[cfg(unix)]
+struct HistoryOnlyOperator {
+    backup: std::sync::Arc<tesatlas_hub::runtime::backup_schedule::BackupScheduler>,
+}
+
+#[cfg(unix)]
+impl operator::channel::OperatorHandler for HistoryOnlyOperator {
+    fn handle(&self, request: OperatorRequest) -> Result<serde_json::Value, OperatorRefusal> {
+        match request {
+            OperatorRequest::BackupNow { destination, password_file } => {
+                self.backup.run_now(destination.as_deref(), password_file.as_deref())
+            }
+            OperatorRequest::BackupStatus => Ok(self.backup.status()),
+            _ => Err(history_only_refusal()),
+        }
+    }
+}
+
+/// The history endpoint uses the existing publication reader and backup
+/// operation. It deliberately constructs neither provider clients nor a window
+/// controller, collector supervisor or credential vault.
+#[cfg(unix)]
+async fn run_history_only_service(
+    store: HubStore,
+    config: &HubConfig,
+    config_digest: tesatlas_hub::protocol::Sha256Digest,
+    admission: std::sync::Arc<AdmittedUserHub>,
+    budget: std::sync::Arc<tesatlas_hub::runtime::shutdown::ShutdownBudget>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+    use tokio::signal::unix::{SignalKind, signal};
+
+    admission.assert_sensitive_access()?;
+    if operator::authority::credential_recovery_pending(&config.data_dir) {
+        return Err("history-only Hub cannot serve restored history while its signing key is missing".into());
+    }
+    let mut sigterm = signal(SignalKind::terminate())?;
+    let recovery = operator::authority::RecoveryGate::new(false);
+    let maintenance = tesatlas_hub::runtime::broken_drive_repair::MaintenanceExclusion::default();
+    let backup = start_backup_schedule(config, &store, &recovery, &maintenance)?;
+    let channel = operator::channel::ChannelServer::bind(
+        &config.data_dir,
+        Arc::new(HistoryOnlyOperator { backup: Arc::clone(&backup) }),
+    )?;
+
+    let stopping = Arc::clone(&budget);
+    let stopping_backup = Arc::clone(&backup);
+    let live_admission = Arc::clone(&admission);
+    let result = server::serve_for_admitted_user_at(
+        store, config, config_digest, admission, None, None, None,
+        async move {
+            tokio::select! {
+                error = live_admission.wait_until_invalid() => {
+                    tracing::warn!(%error, "history-only Hub admission ended");
+                }
+                _ = tokio::signal::ctrl_c() => {}
+                _ = sigterm.recv() => {}
+            }
+            stopping.begin();
+            stopping_backup.request_stop();
+        },
+    ).await;
+
+    budget.begin();
+    backup.request_stop();
+    let (channel_stopped, backup_stopped) = tokio::join!(
+        tokio::task::spawn_blocking(move || drop(channel)),
+        tokio::task::spawn_blocking(move || backup.stop_within(&budget)),
+    );
+    result?;
+    channel_stopped?;
+    backup_stopped??;
+    Ok(())
+}
+
 async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let run_started = Instant::now();
     #[cfg(feature = "credential-relocation-fixture")]
@@ -1532,7 +1623,12 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             .into());
         }
         Route::Service => return run_forwarded(&config_path, &cli.command),
-        Route::Issuer => return run_issuer(&cli.command),
+        Route::Issuer => {
+            if HubConfig::load(&config_path).is_ok_and(|config| config.is_history_only()) {
+                return Err(history_only_refusal().into());
+            }
+            return run_issuer(&cli.command);
+        }
         Route::Import | Route::Local => {}
     }
 
@@ -1713,6 +1809,11 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         || matches!(&cli.command, Command::BackupPlaintextDirectory { .. })
     {
         let config = HubConfig::load(&config_path)?;
+        if config.is_history_only()
+            && matches!(&cli.command, Command::Bootstrap | Command::Observe { .. })
+        {
+            return Err(history_only_refusal().into());
+        }
         if matches!(
             &cli.command,
             Command::Migrate {
@@ -1874,6 +1975,14 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(unix)]
         Command::Preflight { history_only } => {
             let config = HubConfig::load(&config_path)?;
+            if config.is_history_only() {
+                let published = tesatlas_hub::macos_launch_agent::preflight_history_only(&config)?;
+                println!("{}", serde_json::json!({
+                    "status": "ready", "state": "history_only", "credentialScope": "history-only",
+                    "publishedVehicles": published, "collectorEnabled": false,
+                }));
+                return Ok(());
+            }
             // The Mac app's Start: the whole check, with its set-up marker
             // check and its reader, is the library's (M08-T25), compiled on
             // every Unix platform (M08-T25-LINUX).
@@ -1985,7 +2094,11 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     // aside itself (NOW-2) and a start by launchd recovers without the app.
     #[cfg(unix)]
     if let (Command::Serve, Some(admission)) = (&cli.command, admitted_user_hub.as_ref()) {
-        tesatlas_hub::storage::setup_marker::check_catalogue_holding_lifetime_lock(&config.data_dir, admission)?;
+        if config.is_history_only() {
+            tesatlas_hub::macos_launch_agent::preflight_history_only(&config)?;
+        } else {
+            tesatlas_hub::storage::setup_marker::check_catalogue_holding_lifetime_lock(&config.data_dir, admission)?;
+        }
     } else {
         tesatlas_hub::storage::setup_marker::check_catalogue(&config.data_dir)?;
     }
@@ -2058,6 +2171,20 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 // open of this process reuses it rather than truncating and
                 // rebuilding it (M08-T32, guest run P6j).
                 let catalogue_hold = store.hold_catalogue()?;
+                if config.is_history_only() {
+                    let admission = admitted_user_hub.ok_or("Serve reached runtime without user admission")?;
+                    let budget = tesatlas_hub::runtime::shutdown::ShutdownBudget::process();
+                    let outcome = run_history_only_service(
+                        store, &config, config_sha256, admission, std::sync::Arc::clone(&budget),
+                    ).await;
+                    drop(catalogue_hold);
+                    let checkpointed = catalogue_checkpoint.finish_within(&budget);
+                    outcome?;
+                    if !checkpointed? {
+                        return Err("history-only Hub final checkpoint did not finish".into());
+                    }
+                    return Ok(());
+                }
                 #[cfg(target_os = "macos")]
                 let (summary_now_ms, admitted_idle) = {
                     store.checkpoint_catalogue_for_immutable_read()?;

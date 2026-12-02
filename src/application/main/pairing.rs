@@ -771,6 +771,9 @@ fn setup_lan_tls_observed(
     // One admitted read: the bytes that are checked are the bytes that are edited.
     let admitted = read_admitted_config(config_path)?;
     let (config, _) = HubConfig::from_exact_bytes(&admitted.bytes)?;
+    if config.is_history_only() {
+        return Err(history_only_refusal().into());
+    }
     let directory = config.data_dir.join(LAN_TLS_DIRECTORY);
     if let Some(tls) = &config.tls {
         server::validate_tls_identity(tls)?;

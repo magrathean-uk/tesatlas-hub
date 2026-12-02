@@ -192,66 +192,55 @@ pub enum ControlCommand {
     /// Rotate the credential key while the service is stopped.
     #[command(name = "rotate-credential-key")]
     RotateCredentialKey,
-    // The vehicle actions (DEC-246): a Legacy Hub sends one only with
-    // `--confirm` and only while the running service collects inside an Open
-    // window, and audits it as an explicit vehicle command; otherwise it ends
-    // in a contracted refusal, exit 1. A Fleet Hub refuses every one with
-    // `vehicle_commands_not_offered`, with or without `--confirm`.
-    /// Explicitly wake the selected car once.
+    // Preserve these retired spellings for an explicit runtime refusal.
+    #[command(hide = true)]
     Wake {
         #[arg(long)]
         confirm: bool,
     },
-    /// Start climate control once.
-    #[command(name = "climate-start")]
+    #[command(name = "climate-start", hide = true)]
     ClimateStart {
         #[arg(long)]
         confirm: bool,
     },
-    /// Stop climate control once.
-    #[command(name = "climate-stop")]
+    #[command(name = "climate-stop", hide = true)]
     ClimateStop {
         #[arg(long)]
         confirm: bool,
     },
-    /// Start charging once.
-    #[command(name = "charge-start")]
+    #[command(name = "charge-start", hide = true)]
     ChargeStart {
         #[arg(long)]
         confirm: bool,
     },
-    /// Stop charging once.
-    #[command(name = "charge-stop")]
+    #[command(name = "charge-stop", hide = true)]
     ChargeStop {
         #[arg(long)]
         confirm: bool,
     },
-    /// Set the charging limit percentage once.
-    #[command(name = "set-charge-limit")]
+    #[command(name = "set-charge-limit", hide = true)]
     SetChargeLimit {
         #[arg(long, value_parser = clap::value_parser!(u8).range(50..=100))]
         percent: u8,
         #[arg(long)]
         confirm: bool,
     },
-    /// Lock the selected car once.
+    #[command(hide = true)]
     Lock {
         #[arg(long)]
         confirm: bool,
     },
-    /// Unlock the selected car once.
+    #[command(hide = true)]
     Unlock {
         #[arg(long)]
         confirm: bool,
     },
-    /// Flash the selected car's lights once.
-    #[command(name = "flash-lights")]
+    #[command(name = "flash-lights", hide = true)]
     FlashLights {
         #[arg(long)]
         confirm: bool,
     },
-    /// Honk the selected car's horn once.
-    #[command(name = "honk-horn")]
+    #[command(name = "honk-horn", hide = true)]
     HonkHorn {
         #[arg(long)]
         confirm: bool,

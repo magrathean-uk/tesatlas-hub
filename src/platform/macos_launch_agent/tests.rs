@@ -2244,3 +2244,42 @@ fn start_preflight_refuses_an_import_spool_the_start_stops_on() {
         assert_eq!(start(config), Ok(answer), "no spool");
     }
 }
+
+#[test]
+fn w04_history_preflight_refuses_provider_credentials_and_permission() {
+    let temporary = crate::private_tempdir().expect("private fixture");
+    let data_dir = temporary.path().join("history");
+    let source = format!(
+        "data_dir = {data_dir:?}\nbind = '127.0.0.1:18443'\n\
+         [collector.legacy_auth]\nenabled = false\n\
+         [import_source]\nmode = 'history-only'\n",
+    );
+    let config: crate::config::HubConfig = toml::from_str(&source).expect("reader config");
+    assert_eq!(preflight_history_only(&config).expect("empty reader admitted"), 0);
+    assert!(!data_dir.exists());
+
+    let legacy: crate::config::HubConfig = toml::from_str(
+        source.split("[import_source]").next().unwrap(),
+    ).expect("legacy config");
+    assert!(!legacy.is_history_only());
+    assert!(preflight_hub_for_config(&legacy).is_err());
+
+    let mut incompatible = config.clone();
+    incompatible.collector.legacy_auth.enabled = true;
+    assert!(preflight_history_only(&incompatible).is_err());
+    incompatible = config.clone();
+    incompatible.bind = "192.0.2.1:18443".parse().unwrap();
+    assert!(preflight_history_only(&incompatible).is_err());
+
+    let window = crate::runtime::operator::window_dir(&data_dir);
+    fs::create_dir_all(&window).unwrap();
+    fs::write(window.join("trust.json"), b"synthetic retained trust").unwrap();
+    assert!(preflight_history_only(&config).unwrap_err().to_string().contains("collection permission"));
+    fs::remove_file(window.join("trust.json")).unwrap();
+
+    crate::db::HubStore::initialize(&data_dir).expect("fixture catalogue");
+    crate::auth::credential_sign_in::seed_owner_pair_for_test(
+        &data_dir, "access-0001", "refresh-0001", None,
+    ).expect("synthetic provider credential");
+    assert!(preflight_history_only(&config).unwrap_err().to_string().contains("provider credential"));
+}
