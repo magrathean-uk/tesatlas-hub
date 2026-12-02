@@ -7,6 +7,65 @@ import XCTest
 /// M06-T04: paired devices with their car grants, and Revoke through the existing
 /// `control revoke-device` route after a confirmation. No window is shown.
 final class DeviceListTests: XCTestCase {
+    func testPairingStatesRenderWithoutInvitationData() throws {
+        let backend = PairingSnapshotBackend()
+        let view = DeviceListView(backend: backend)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 450),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.close() }
+
+        func capture(_ name: String) throws {
+            window.layoutIfNeeded()
+            view.layoutSubtreeIfNeeded()
+            XCTAssertFalse(labels(view).contains { $0.contains("synthetic-once") })
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            XCTAssertGreaterThan(png.count, 1_000)
+            let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+            attachment.name = name + ".png"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        view.reload()
+        XCTAssertEqual(view.messageLabel.stringValue, "No paired devices.")
+        try capture("pairing-disconnected")
+
+        backend.result = .failure(HubActionError.commandFailed("fixture failure"))
+        view.pairPressed(nil)
+        XCTAssertFalse(view.messageLabel.isHidden)
+        try capture("pairing-failed")
+
+        let pin = String(repeating: "a", count: 64)
+        let link = "teslatlas-hub://pair?endpoint=https%3A%2F%2Fhub.test%2F&pairing_id=cccccccc-cccc-4ccc-8ccc-cccccccccccc&secret=synthetic-once&tls_pin=" + pin
+        backend.result = .success(HubPairingInvitation(link: link, expiresAt: .distantFuture))
+        view.pairPressed(nil)
+        XCTAssertEqual(view.pairingHostField.stringValue, "https://hub.test")
+        XCTAssertEqual(view.pairingFingerprintField.stringValue, pin)
+        try capture("pairing-ready")
+    }
+
+    func testPairingIdentityControlsWrapAndUseReadableTargets() throws {
+        let view = makeView(FakeMaintenanceBackend())
+        XCTAssertTrue(view.pairingHostField.isSelectable)
+        XCTAssertTrue(view.pairingFingerprintField.isSelectable)
+        XCTAssertEqual(view.pairingFingerprintField.lineBreakMode, .byCharWrapping)
+        XCTAssertGreaterThanOrEqual(
+            try XCTUnwrap(view.pairingFingerprintField.font).pointSize,
+            CGFloat(MagraNativeTokens.authoredTextFloor)
+        )
+        for button in [view.pairButton, view.copyLinkButton, view.pairingDoneButton] {
+            XCTAssertTrue(button.constraints.contains {
+                $0.firstAttribute == .height && $0.relation == .greaterThanOrEqual
+                    && $0.constant >= CGFloat(MagraNativeTokens.minimumTapTarget)
+            }, button.title)
+        }
+        XCTAssertTrue(labels(view).contains("Hub host"))
+        XCTAssertTrue(labels(view).contains("Certificate fingerprint (SHA-256)"))
+    }
+
     func testPairingIdentityMatchesPhoneInvitationAndRejectsMalformedInputs() throws {
         let pin = String(repeating: "a", count: 64)
         let link = "teslatlas-hub://pair?endpoint=https%3A%2F%2Fhub.test%2F&pairing_id=cccccccc-cccc-4ccc-8ccc-cccccccccccc&secret=synthetic-once&tls_pin=" + pin
@@ -226,4 +285,18 @@ final class DeviceListTests: XCTestCase {
         XCTAssertNil(plain.deviceList)
         XCTAssertFalse(labels(try XCTUnwrap(plain.window?.contentView)).contains("Paired devices"))
     }
+}
+
+private final class PairingSnapshotBackend: HubMaintenanceBackend {
+    var dataDirectory: URL? { nil }
+    var vehicleNames: [UUID: String] { [:] }
+    var result: Result<HubPairingInvitation, Error> = .failure(HubMaintenanceError.unreadableReport)
+
+    func loadBackupSchedule() -> Result<HubBackupSchedule, Error> { .success(HubBackupSchedule()) }
+    func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?) -> Result<HubBackupSchedule, Error> { .success(schedule) }
+    func readBackupStatus(completion: @escaping (Result<HubBackupStatus, Error>) -> Void) { completion(.success(HubBackupStatus())) }
+    func backUpNow(completion: @escaping (HubBackupRunState) -> Void) {}
+    func listPairedDevices(completion: @escaping (Result<[HubPairedDevice], Error>) -> Void) { completion(.success([])) }
+    func revokeDevice(_ id: UUID, completion: @escaping (Result<Void, Error>) -> Void) { completion(.success(())) }
+    func pairPhone(completion: @escaping (Result<HubPairingInvitation, Error>) -> Void) { completion(result) }
 }
