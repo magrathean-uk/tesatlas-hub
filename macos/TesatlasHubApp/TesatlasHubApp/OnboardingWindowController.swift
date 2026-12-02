@@ -931,7 +931,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
             return HubL10n.text("hub.signIn.pageSubtitle", fallback: "Sign in with Tesla while a collection window is open.")
         case .migration:
             return historyFirstRun
-                ? HubL10n.text("hub.historySetup.subtitle", fallback: "Keep TeslaMate recording. Connect to its PostgreSQL database with a read-only account.")
+                ? HubL10n.text("hub.historySetup.subtitle", fallback: "Keep your source recorder running. Connect to its PostgreSQL database with a read-only account.")
                 : HubL10n.text("hub.OnboardingWindowController.612.1931", fallback: "Connect to your source application server to import its vehicle history.")
         case .verify:
             return HubL10n.text("hub.OnboardingWindowController.614.1932", fallback: "Making sure everything is wired up correctly.")
