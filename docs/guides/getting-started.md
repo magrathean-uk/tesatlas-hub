@@ -1,86 +1,52 @@
-# Getting started
+# Get started with Tesatlas Hub on Mac
 
-Tesatlas Hub collects vehicle history on your own host. The native Mac app
-controls the background service; the separately distributed Tesatlas client
-connects to Hub to synchronise history.
+TeslaMate keeps recording. Tesatlas Hub is an optional read-only mirror for
+one selected car. It stores its copy on your Mac.
 
-## Choose your host
+## Before you download
 
-These are source and packaging targets, not a claim of current acceptance on
-all hosts. The Mac packager depends on the maintained workspace; read the
-[build limitations](build-from-source.md#macos-app) first.
+- Keep your existing TeslaMate installation recording on its usual host.
+- Create a dedicated PostgreSQL reader for the pinned history schema. Give
+  the role read access to the documented history relations only. Check the
+  [roles and schema requirements](../releases/migration.md#before-you-start)
+  and keep its password in an owner-only file.
+- Use an Apple-silicon Mac. The app targets macOS 13 or later. Check the
+  release page for the macOS versions verified with the download.
+- Have the PostgreSQL URL without a password, the car ID and the protected
+  password file ready. Use a connection reachable from the Mac. A remote
+  database uses the trusted TLS connection described in the migration guide.
 
-| Host | Interface | Local build |
-|---|---|---|
-| Apple-silicon Mac, macOS 13+ | Native app and CLI | App copied to Applications |
-| Debian 13, amd64 or arm64 | CLI and systemd | Core/Legacy package; no Fleet companions |
+## Install and open the first history
 
-Start with [Mac setup and everyday use](install-macos.md) or
-[Debian installation](install-debian.md), after [building from source](build-from-source.md).
-No prebuilt releases are provided. Local Mac apps are ad-hoc signed and
-unnotarised by default.
+1. Use the signed, notarised Tesatlas Hub download from the Magrathean product
+   site when the Mac release is available. The bundle identifier is
+   `eu.tesatlas.hub.app`. Check the version and checksum published with the
+   download. Copy the app to Applications and open it normally.
+2. Choose **Connect History**. Enter the PostgreSQL URL and choose the car
+   ID and password file. Allow Hub to check the source role and schema.
+   If the source is unreachable, check its address and reachability, then
+   use **Retry**.
+3. Choose **Import History**. Check the selected car and displayed summary
+   after the import completes. Finish setup and start the Hub's background
+   service from the app.
+4. Compare **Latest completed drive** and **Latest completed charge** on the
+   dashboard with records for the same car in TeslaMate. An open drive or
+   charge stays open until the source records its completion.
 
-Current source and component checks do not establish a completed Mac setup
-journey or continuous installed collection. A bounded source-run observation is
-useful evidence for collection behaviour, but it does not substitute for those
-app and ordinary-use checks.
+## When the Mac or source goes offline
 
-## Choose a setup path
-
-- **New installation:** configure Fleet or Legacy credentials, run diagnostics
-  and start collecting. You do not need another source application.
-- **Import History:** bring supported history from your own server.
-  Read the [migration checklist](../releases/migration.md#before-you-start)
-  before connecting. Keep the source and a backup until you verify the result.
-
-| Connection | What you need | Important boundary |
-|---|---|---|
-| Legacy | Existing Owner API access/refresh tokens, or the explicitly selected migration credential path | Only one service may refresh the token pair |
-| Fleet | A Tesla Developer application, account authorisation and configured Fleet companions | Not included in a core-only Debian build |
-
-Follow [Fleet setup](fleet-setup.md) for the prerequisites. The Mac wizard does
-not remove the developer-application and receiver requirements.
-
-## Confirm collection
-
-Complete setup and diagnostics before starting Hub. On Mac, check the
-dashboard's service state, expected vehicles and recent activity. On Debian,
-use the installed status and doctor commands in the installation guide.
-Confirm fresh data appropriate to the vehicle's state; an asleep car does not
-need to be woken merely to test setup.
-
-If checks fail, use [Troubleshooting](troubleshooting.md). Do not run a second
-collector or let the source application and Hub refresh the same Legacy credentials.
+TeslaMate records while the Mac sleeps, shuts down or closes the app window.
+The local Hub updates on start, wake and its 30-minute refresh interval.
+If the source is unavailable, the previous history stays readable. Check the
+last TeslaMate observation and the last successful import on the dashboard.
+Restore source access, then let the Hub refresh. The Hub can ask for a manual
+import when the source has changed beyond the automatic catch-up limits.
 
 ## Pair your client
 
-Pairing is separate from connecting Hub to Tesla. It authorises a Tesatlas
-client to access this Hub's history.
-
-1. Choose how the client will reach the host. Plaintext HTTP must remain on
-   loopback. A client on another device requires a reachable Hub address,
-   Hub TLS and paired-device authentication. Follow
-   [Configuration](configuration.md) before exposing a listener.
-2. Use the `pair` command from the [CLI reference](cli.md#platform-invocation)
-   with the same configuration and operating-system user as the deployment.
-   Stop the serving process first: it holds a lifetime lock that prevents the
-   standalone pairing command from running. Create the short-lived, single-use
-   invitation, then restart the service before the client claims it.
-3. Complete pairing in the separately distributed Tesatlas client using its
-   connection flow. Treat the invitation as a secret; do not paste it into
-   issues or screenshots. Create a new invitation if the old one expires.
-4. Check that history synchronises. Revoke retired or unknown devices using
-   Hub's device controls described in the CLI reference.
-
-Do not publish the internal Fleet Telemetry ingestion route as a client endpoint.
+The release page lists the client combinations verified with the Mac download.
 
 ## Keep a recovery copy
 
-Before relying on the installation, create and verify a data backup, export
-credentials into a separately encrypted recovery file, store them separately,
-and test restoration into a new directory. A data backup alone does not restore
-provider credentials. Follow [Backup and recovery](../operations/backup-and-recovery.md).
-
-For routine use, see [Mac controls](install-macos.md#everyday-use) or the
-[operations runbook](../operations/runbook.md). Before replacing installed
-software, read [Upgrade and rollback](../releases/upgrade.md).
+Keep an [encrypted recovery copy](../operations/backup-and-recovery.md#mac-history-recovery).
+Before replacing a bundle, read [Upgrade and rollback](../releases/upgrade.md).

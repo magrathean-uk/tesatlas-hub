@@ -1,5 +1,21 @@
 # Upgrade and rollback
 
+## Mac history-only bundle
+
+Keep the previous bundle and verify an encrypted generation before replacing it.
+Check the new download's version and checksum against the Mac release page.
+Stop the Hub from the app. Keep the old app and its verified backup in a safe
+location while opening the new app and checking the selected car and latest
+completed drive and charge. TeslaMate keeps recording during the change.
+
+If the new bundle fails, keep its diagnostics and stop the service. Use
+[Mac history recovery](../operations/backup-and-recovery.md#mac-history-recovery)
+to restore the previous generation to a new private directory. Open the
+matching previous bundle against that restored copy. Preserve the working data
+directory and the previous encrypted generation until recovery is verified.
+
+## Earlier developer and Debian builds
+
 Build your own replacement app or Debian package using [Build from source](../guides/build-from-source.md).
 No prebuilt GitHub releases are provided. Retain your previous local artifact
 and its source commit for recovery.

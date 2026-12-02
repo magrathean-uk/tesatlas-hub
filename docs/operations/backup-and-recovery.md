@@ -2,6 +2,31 @@
 
 Hub separates ordinary data backup from credential disaster recovery.
 
+## Mac history recovery
+
+Use the Mac app's backup settings to create and verify an encrypted
+generation. Keep the recovery password and the original generation available.
+A history-only installation has no Tesla credential export. TeslaMate keeps
+recording while the Hub is stopped.
+
+Restore to a new private directory to check a backup before you rely on it.
+Leave the working Hub data folder in place. Stop the Hub from its Mac app
+before an offline backup or restore. Use the same signed bundle you intend
+to run after the restore:
+
+```sh
+hub="/Applications/Tesatlas Hub.app/Contents/Resources/tesatlas-hub"
+"$hub" verify-backup --source "$backup_file"
+"$hub" restore-data --source "$backup_file" --destination "$new_private_directory"
+```
+
+Choose the backup file and a destination that does not already exist. The
+commands prompt for the recovery password. Inspect the restored copy with a
+separate configuration that points its `data_dir` at the new directory.
+Compare the selected car, latest completed drive and charge, counts, and
+schema before using the copy. Set the PostgreSQL connection and owner-only
+read-password path again if the restore is on a different Mac.
+
 ## Create and verify a data backup
 
 The following commands are for a Debian package installation. Create a private
