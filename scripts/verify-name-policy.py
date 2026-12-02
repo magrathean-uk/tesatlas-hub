@@ -19,9 +19,9 @@ import unicodedata
 import urllib.parse
 
 DEFAULT_CLASSES = {'read-sql', 'frozen-history', 'g2-4-recorded'}
-OPTIONAL_CLASSES = {'deprecated-alias', 'n1-pending', 'public-source-compatibility'}
+OPTIONAL_CLASSES = {'deprecated-alias', 'n1-pending'}
 EXPIRIES = {'none', 'G2-4-M1', 'G2-4-M2', 'G2-4-M3', 'G2-4-M5', 'G2-4', 'G2-5',
-            'G5-7', 'lineage-2.1', 'G2-9', 'C6-R52a', 'N1b', 'N1c', 'December-M4'}
+            'G5-7', 'lineage-2.1', 'G2-9', 'C6-R52a', 'N1b', 'N1c'}
 DATA_PATHS = ['scripts/name-policy/' + name + '.json' for name in ('allow', 'pins', 'milestones')]
 SCRIPT_PATH = 'scripts/verify-name-policy.py'
 REQUIRED_INPUTS = [SCRIPT_PATH, 'scripts/test-name-policy.sh'] + DATA_PATHS
@@ -328,8 +328,7 @@ def verify(args):
         if expiry not in EXPIRIES or expiry in closed:
             errors.append('invalid or closed expiry: ' + ident)
         restricted_class = {'G2-9': 'deprecated-alias', 'C6-R52a': 'frozen-history',
-                            'N1b': 'n1-pending', 'N1c': 'n1-pending',
-                            'December-M4': 'public-source-compatibility'}.get(expiry)
+                            'N1b': 'n1-pending', 'N1c': 'n1-pending'}.get(expiry)
         if restricted_class is not None and entry.get('class') != restricted_class:
             errors.append('expiry is restricted to its class: ' + ident)
         if expiry == 'none':
@@ -356,11 +355,6 @@ def verify(args):
             errors.append('recorded exception lacks a dated row: ' + ident)
         if entry.get('class') == 'deprecated-alias' and expiry != 'G2-9':
             errors.append('alias expiry must be its programme milestone: ' + ident)
-        if entry.get('class') == 'public-source-compatibility':
-            entry_paths = entry.get('paths', ())
-            exact_path = len(entry_paths) == 1 and entry_paths[0] in paths
-            if not exact_path or expiry != 'December-M4':
-                errors.append('public source copy needs one exact path and the Mac release review: ' + ident)
     findings, warnings, opaque = [], [], []
     counts = collections.Counter()
     by_file, by_class = collections.Counter(), collections.Counter()

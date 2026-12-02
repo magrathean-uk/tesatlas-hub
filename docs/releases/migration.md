@@ -26,7 +26,8 @@ remote PostgreSQL server with a TLS identity trusted by the Mac.
 
 Select one source car. A history-only online import uses the PostgreSQL password
 and the recognised migration-set evidence. It writes the new history only to
-Hub storage and does not open a Tesla credential vault. If compatibility fails,
+Hub storage and does not open a vehicle account credential vault.
+If compatibility fails,
 the previous published history remains available. The separate collector
 migration below applies to existing collector-capable profiles.
 

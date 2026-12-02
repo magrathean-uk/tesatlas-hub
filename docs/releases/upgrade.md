@@ -8,7 +8,7 @@ Stop the Hub from the app and quit it. Keep the old app, its verified backup
 and a private copy of its `config.toml` while you open the new app. The default
 configuration is in `~/Library/Application Support/Tesatlas Hub/`. Check the
 selected car and latest completed drive and charge.
-TeslaMate keeps recording during the change.
+Your existing recorder continues during the change.
 
 If the new bundle fails, keep its diagnostics, stop the service and quit the app. Use
 [Mac history recovery](../operations/backup-and-recovery.md#mac-history-recovery)

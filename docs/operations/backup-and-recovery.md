@@ -6,8 +6,8 @@ Hub separates ordinary data backup from credential disaster recovery.
 
 Use the Mac app's backup settings to create and verify an encrypted
 generation. Keep the recovery password and the original generation available.
-A history-only installation has no Tesla credential export. TeslaMate keeps
-recording while the Hub is stopped.
+A history-only installation has no vehicle account credentials to export.
+Your existing recorder continues while the Hub is stopped.
 
 Restore to a new private directory to check a backup before you rely on it.
 Leave the working Hub data folder in place. Stop the Hub from its Mac app

@@ -24,7 +24,7 @@ struct HubHistoryFreshness: Decodable, Equatable {
         }
         if outcome == .sourceUnavailable {
             return HubL10n.text("hub.historyStatus.offline",
-                                fallback: "TeslaMate is unreachable. Showing the last imported history.")
+                                fallback: "The source is unreachable. Showing the last imported history.")
         }
         if outcome == .needsAttention {
             return HubL10n.text("hub.historyStatus.attention",
@@ -39,7 +39,7 @@ struct HubHistoryFreshness: Decodable, Equatable {
                                 fallback: "History is due for a refresh. Showing the last imported records.")
         }
         return HubL10n.text("hub.historyStatus.current",
-                            fallback: "History is up to date. TeslaMate continues recording.")
+                            fallback: "History is up to date.")
     }
 
     static func parse(_ value: Any?) -> Self? {

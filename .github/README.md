@@ -4,18 +4,17 @@
 
 <h1 align="center">Tesatlas Hub</h1>
 
-<p align="center">Read-only TeslaMate history on your Mac.</p>
+<p align="center">Read-only drive and charge history.</p>
 
 <p align="center">
-  <a href="../docs/guides/build-from-source.md">Build from source</a> ·
   <a href="../docs/guides/getting-started.md">Get started</a> ·
+  <a href="../docs/guides/build-from-source.md">Build from source</a> ·
   <a href="../docs/index.md">Documentation</a> ·
   <a href="SUPPORT.md">Support</a>
 </p>
 
-Tesatlas Hub copies history for one car from an existing TeslaMate
-installation. TeslaMate records continuously and the optional Hub serves
-the local copy on the Mac.
+Tesatlas Hub keeps a local, read-only copy of the drive and charge history
+for one car. Your existing recorder keeps collecting.
 
 ## Mac release
 
@@ -25,16 +24,17 @@ and [source build instructions](../docs/guides/build-from-source.md).
 
 ## What Hub provides
 
-- A read-only PostgreSQL connection and local SQLite history for a selected car.
+- A read-only database connection and local history for a selected car.
 - Last source observation, latest completed drive and charge, and an offline status.
 - Catch-up when the Mac starts or wakes, with the latest imported history available if the source goes offline.
 - Encrypted backup and recovery.
 
 ## First setup
 
-Use an Apple-silicon Mac, keep TeslaMate recording and prepare a dedicated
-read-only PostgreSQL role. Follow [Getting started](../docs/guides/getting-started.md)
-to check the requirements and see the first completed drive and charge.
+Use an Apple-silicon Mac, keep your existing recorder running and prepare a
+dedicated read-only PostgreSQL role. Follow
+[Getting started](../docs/guides/getting-started.md) to check the requirements
+and see the first completed drive and charge.
 
 ## Guides and reference
 
@@ -87,7 +87,6 @@ See [NOTICE](../NOTICE), [third-party notices](../docs/legal/third-party-notices
   requests. See [CONTRIBUTING](CONTRIBUTING.md).
 
 Tesatlas Hub was created by György Bolyki and is published by MAGRATHEAN UK
-LTD. It is developed independently: Tesla, Inc. and the makers of the software
-it works with did not make, approve or sponsor it.
+LTD. It is developed independently of the software it connects to.
 
 <sub>© 2026 MAGRATHEAN UK LTD · [Legal](https://github.com/magrathean-uk/.github/blob/main/LEGAL.md)</sub>

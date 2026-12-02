@@ -118,7 +118,7 @@ final class HubDashboardView: HubSurfaceView {
                                                detail: "")
     private let historyRows = NSStackView()
     private let sourceObservationRow = HubStatusRowView(symbol: "clock",
-        title: HubL10n.text("hub.historyStatus.lastObservation", fallback: "Last TeslaMate observation"), detail: "")
+        title: HubL10n.text("hub.historyStatus.lastObservation", fallback: "Last source observation"), detail: "")
     private let lastImportRow = HubStatusRowView(symbol: "arrow.clockwise",
         title: HubL10n.text("hub.historyStatus.lastImport", fallback: "Last successful import"), detail: "")
     private let completedDriveRow = HubStatusRowView(symbol: "car",

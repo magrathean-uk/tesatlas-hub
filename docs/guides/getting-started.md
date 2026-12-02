@@ -1,12 +1,12 @@
 # Get started with Tesatlas Hub on Mac
 
-TeslaMate keeps recording. Tesatlas Hub is an optional read-only mirror for
-one selected car. It stores its copy on your Mac.
+Your existing recorder keeps collecting. Tesatlas Hub stores a read-only
+history copy for one selected car on your Mac.
 
 ## Before you download
 
-- Keep your existing TeslaMate installation recording on its usual host.
-- Use TeslaMate 4.5.0 with the [supported database schema](../releases/source-schema-compatibility.md#current-contract-schema-20261102130000).
+- Keep your existing recorder running on its usual host.
+- Use a recorder with the [supported database schema](../releases/source-schema-compatibility.md#current-contract-schema-20261102130000).
   Hub checks the schema at connection time.
 - Use an Apple-silicon Mac. The app targets macOS 13 or later and the
   unsigned release candidate was tested on macOS 27.2 with PostgreSQL 18.7.
@@ -16,14 +16,15 @@ one selected car. It stores its copy on your Mac.
 
 ## Prepare the PostgreSQL reader
 
-Connect to your **TeslaMate database** as its administrator in `psql`. In this
-example the database is called `teslamate`. Replace that name if yours differs.
+Connect to your recorder's **history database** as its administrator in
+`psql`. In this example the database is called `vehicle_history`. Replace
+that name if yours differs.
 Use a new password when prompted and keep it in your local password manager.
 
 ```sql
 CREATE ROLE tesatlas_reader LOGIN;
 \password tesatlas_reader
-GRANT CONNECT ON DATABASE teslamate TO tesatlas_reader;
+GRANT CONNECT ON DATABASE vehicle_history TO tesatlas_reader;
 GRANT USAGE ON SCHEMA public TO tesatlas_reader;
 GRANT SELECT ON
     public.schema_migrations, public.settings, public.car_settings, public.cars,
@@ -39,7 +40,7 @@ numeric car IDs in this database, run
 `SELECT id FROM public.cars ORDER BY id;`. Choose the one for the car whose
 history you want on this Mac.
 
-Use the URL `postgresql://tesatlas_reader@db.example.net:5432/teslamate` with
+Use the URL `postgresql://tesatlas_reader@db.example.net:5432/vehicle_history` with
 your actual database host, port and name. Keep the remote PostgreSQL endpoint
 on your private network. Its TLS certificate must match the host in the URL and
 chain to a certificate trusted by macOS. For PostgreSQL on the same Mac, use
@@ -75,15 +76,16 @@ folder and refuses to overwrite an existing file.
 3. Choose **Import History**. Check the selected car and displayed summary
    after the import completes. Click **Continue**, then **Start Hub**.
 4. Compare **Latest completed drive** and **Latest completed charge** on the
-   dashboard with records for the same car in TeslaMate. An open drive or
+   dashboard with records for the same car in your recorder. An open drive or
    charge stays open until the source records its completion.
 
 ## When the Mac or source goes offline
 
-TeslaMate records while the Mac sleeps, shuts down or closes the app window.
+Your recorder continues while the Mac sleeps, shuts down or closes the app
+window.
 The local Hub updates on start, wake and its 30-minute refresh interval.
 If the source is unavailable, the previous history stays readable. Check the
-last TeslaMate observation and the last successful import on the dashboard.
+last source observation and the last successful import on the dashboard.
 Hub retries once after one minute, then waits for the next wake or restart.
 After restoring source access, you can restart Hub from the app. The Hub can
 ask for a manual import when the changes exceed the automatic catch-up limits.
