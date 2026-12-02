@@ -265,13 +265,8 @@ async fn private_source_probe_leaves_time_to_connect_to_an_answered_n_endpoint()
         connect_timeout: Duration::from_secs(2),
         ..SourceDbReadLimits::default()
     };
-    let connect = connect_private_source(
-        &source,
-        "reader",
-        &password,
-        limits,
-        &[responsive_address, blackholed_address],
-    );
+    let addresses = [responsive_address, blackholed_address];
+    let connect = connect_private_source(&source, "reader", &password, limits, &addresses);
     let (client, connection_task) = timeout(limits.connect_timeout, connect)
         .await
         .expect("answered N endpoint gets the reserved connection budget")
@@ -302,12 +297,11 @@ async fn private_single_endpoint_waits_for_a_delayed_tls_offer_within_connect_bu
     let connect_budget = Duration::from_secs(2);
     let probe_timeout = private_source_probe_timeout(connect_budget, 1);
     assert_eq!(probe_timeout, connect_budget);
-    let (tls, plaintext, error) = timeout(
-        connect_budget,
-        probe_private_source_addresses(&[address], probe_timeout),
-    )
-    .await
-    .expect("single probe stays within configured budget");
+    let addresses = [address];
+    let probe = probe_private_source_addresses(&addresses, probe_timeout);
+    let (tls, plaintext, error) = timeout(connect_budget, probe)
+        .await
+        .expect("single probe stays within configured budget");
     assert_eq!(tls, vec![address]);
     assert!(plaintext.is_empty());
     assert!(error.is_none());
@@ -388,18 +382,14 @@ async fn a_private_postgres_server_that_declines_ssl_accepts_the_plaintext_start
         connect_timeout: Duration::from_secs(2),
         ..SourceDbReadLimits::default()
     };
-    let (client, connection_task) = connect_private_source(
-        &source,
-        "reader",
-        &password,
-        limits,
-        &[std::net::SocketAddr::new(
-            "127.0.0.1".parse::<std::net::IpAddr>().unwrap(),
-            port,
-        )],
-    )
-    .await
-    .expect("SSL-off private source connects");
+    let addresses = [std::net::SocketAddr::new(
+        "127.0.0.1".parse::<std::net::IpAddr>().unwrap(),
+        port,
+    )];
+    let (client, connection_task) =
+        connect_private_source(&source, "reader", &password, limits, &addresses)
+            .await
+            .expect("SSL-off private source connects");
     drop(client);
     connection_task.abort();
     server_task.await.expect("fake PostgreSQL server");
