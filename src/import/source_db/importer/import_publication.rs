@@ -1150,13 +1150,18 @@ fn prepare_history_catchup<'a>(
     seam: Option<&crate::import::source_db::seam::SeamPackPlan>,
     replacing_base: bool,
 ) -> Result<PreparedHistoryCatchup<'a>, SourceDbImportError> {
+    use std::os::unix::fs::PermissionsExt;
+
     let HistoryCatchupInput { intent, legacy_head, updates, drives, charges } = *input;
     let vehicle_id = intent.binding.vehicle_id;
-    let failure = |reason| SourceDbImportError::PublicationAdoption { vehicle_id, reason };
+    let failure = |reason| SourceDbImportError::HistoryPublicationPreparation { vehicle_id, reason };
     let now_ms = handback_clock_ms()?;
     let staging = store.packs_dir().join(".staging");
     crate::hub_pack::ensure_private_staging_directory(&staging)?;
-    let scratch = tempfile::Builder::new().prefix("history-import-").tempdir_in(&staging)
+    let scratch = tempfile::Builder::new()
+        .prefix("history-import-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(&staging)
         .map_err(|error| failure(error.to_string()))?;
     let basis = store.plan_basis(vehicle_id)?;
     let (dry, stored) = store.dry_run_handback_with_rows(

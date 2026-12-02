@@ -1638,7 +1638,7 @@ async fn import_pass(
     let mut first_physical_head = if first_schema_22 && source.verifies_history_role() {
         let intent = publication.as_ref().ok_or(StoreError::ImportGenerationConflict)?;
         install_import_publication_capture_files(store, &publication_gate, intent)
-            .map_err(|reason| SourceDbImportError::PublicationAdoption {
+            .map_err(|reason| SourceDbImportError::HistoryPublicationPreparation {
                 vehicle_id: vehicle.vehicle_id,
                 reason,
             })?;
@@ -2824,6 +2824,8 @@ pub enum SourceDbImportError {
         "history committed for vehicle {vehicle_id}, but the import's capture could not be kept as its replay base, so phone sync stays refused until the Hub finishes the publication from the capture at its next start, window close or import: {reason}"
     )]
     PublicationAdoption { vehicle_id: Uuid, reason: String },
+    #[error("history publication for vehicle {vehicle_id} could not be prepared; retry the selected-car import: {reason}")]
+    HistoryPublicationPreparation { vehicle_id: Uuid, reason: String },
     #[error(transparent)]
     Reader(#[from] crate::source_db_reader::SourceDbReaderError),
     #[error(transparent)]
@@ -2899,6 +2901,7 @@ mod n1_src_import_source_db_importer_rs_display_tests {
                 SourceDbImportError::Schema22Preparation(..) => (),
                 SourceDbImportError::PublicationCapture { .. } => (),
                 SourceDbImportError::PublicationAdoption { .. } => (),
+                SourceDbImportError::HistoryPublicationPreparation { .. } => (),
                 SourceDbImportError::Reader(..) => (),
                 SourceDbImportError::Direct(..) => (),
                 SourceDbImportError::Stage(..) => (),
@@ -2957,6 +2960,10 @@ mod n1_src_import_source_db_importer_rs_display_tests {
         check_source_db_import_error(SourceDbImportError::PublicationAdoption {
             vehicle_id: example(),
             reason: "the capture file is missing".to_owned(),
+        });
+        check_source_db_import_error(SourceDbImportError::HistoryPublicationPreparation {
+            vehicle_id: example(),
+            reason: "the capture could not be prepared".to_owned(),
         });
         check_source_db_import_error(SourceDbImportError::Reader(example()));
         check_source_db_import_error(SourceDbImportError::Direct(example()));

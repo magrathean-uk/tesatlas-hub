@@ -231,8 +231,6 @@ fn history_reimport_switches_both_routes_in_one_commit() {
     }
 }
 
-
-
 /// The issue's case without the seam and with unchanged coverage: a
 /// successor with three more drives commits, the run ends before its
 /// physical publication, and the reopened Hub refuses the older 1.4 head
