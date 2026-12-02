@@ -36,7 +36,7 @@ impl PreparedPhysicalV3Rotation {
         transaction: &Transaction<'_>,
         delta: Option<&crate::import::source_db::physical_delta_pack::StagedPhysicalDelta>,
         packs_dir: &Path,
-        serve_state: &str,
+        serve_state: &'static str,
     ) -> Result<(), StoreError> {
         let vehicle_key = self.next.vehicle_id.to_string();
         let stored_snapshot: Option<String> = transaction
