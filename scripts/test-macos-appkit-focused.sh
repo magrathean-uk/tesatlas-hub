@@ -81,6 +81,15 @@ command -v xcodebuild >/dev/null 2>&1 || {
 cp "$source_root/project.yml" "$project_root/project.yml"
 cp -R "$source_root/TesatlasHubApp" "$project_root/TesatlasHubApp"
 cp -R "$source_root/TesatlasHubAppTests" "$project_root/TesatlasHubAppTests"
+test_volume_size=64m
+if [ -n "${TESATLAS_HUB_FIXTURE_BINARY:-}" ]; then
+    [ -f "$TESATLAS_HUB_FIXTURE_BINARY" ] && [ -x "$TESATLAS_HUB_FIXTURE_BINARY" ]
+    resources="$project_root/TesatlasHubApp/Resources"
+    mkdir -p "$resources"
+    cp "$TESATLAS_HUB_FIXTURE_BINARY" "$resources/tesatlas-hub"
+    # The importer checks configured maximum stage capacity before reading.
+    test_volume_size=24g
+fi
 xcodegen generate --quiet --spec "$project_root/project.yml" --project "$project_root"
 
 command -v hdiutil >/dev/null 2>&1 || {
@@ -92,7 +101,7 @@ volume="/Volumes/TesatlasHubTests-$$"
     echo "test-macos-appkit-focused: $volume already exists" >&2
     exit 69
 }
-hdiutil create -size 64m -type SPARSE -fs APFS -volname "TesatlasHubTests-$$" -quiet "$stage/hub-tests" &&
+hdiutil create -size "$test_volume_size" -type SPARSE -fs APFS -volname "TesatlasHubTests-$$" -quiet "$stage/hub-tests" &&
     hdiutil attach -nobrowse -noautoopen -noverify -quiet "$stage/hub-tests.sparseimage" || {
     echo 'test-macos-appkit-focused: cannot mount the private test volume' >&2
     exit 69

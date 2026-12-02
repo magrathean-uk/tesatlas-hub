@@ -342,6 +342,53 @@ final class OnboardingWindowControllerTests: XCTestCase {
         XCTAssertFalse(onboarding.windowShouldClose(try XCTUnwrap(onboarding.window)))
     }
 
+    func testHistoryFirstRunPublishesTheSelectedFixtureCarAndShowsItsSummary() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let source = environment["TESATLAS_HUB_FIXTURE_SOURCE"] else {
+            throw XCTSkip("Run through the disposable PostgreSQL fixture")
+        }
+        let passwordFile = try XCTUnwrap(environment["TESATLAS_HUB_FIXTURE_PASSWORD_FILE"])
+        let url = try XCTUnwrap(URLComponents(string: source))
+        guard url.host == "127.0.0.1", url.user == "fixture_reader",
+              url.path == "/source_fixture", url.password == nil else {
+            XCTFail("Use the isolated two-car source and its separate password file")
+            return
+        }
+        let home = HubTestScratch.validatedFixtureRoot("history-first-run")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: home) }
+        let controller = HubController(environment: [:], serviceRunner: DeleteScriptedService(),
+                                       homeDirectory: home, serviceInstalledOverride: false)
+        let onboarding = OnboardingWindowController(controller: controller, initialRoute: .welcome,
+                                                     dismissalPolicy: .firstRun, onComplete: { _ in })
+        defer { onboarding.close() }
+        let content = try XCTUnwrap(onboarding.window?.contentView)
+        XCTAssertEqual(onboarding.currentRoute, .migration)
+        onboarding.configureLocalHistoryForTests(source: source, carID: "101", passwordFile: passwordFile)
+
+        onboarding.continueForTests()
+        spinUntil(15) { onboarding.continueTitleForTests != "Connect" }
+        XCTAssertEqual(onboarding.continueTitleForTests, "Import History")
+
+        onboarding.continueForTests()
+        spinUntil(45) {
+            onboarding.currentRoute == .verify && onboarding.continueTitleForTests == "Continue"
+        }
+        XCTAssertEqual(onboarding.currentRoute, .verify)
+        XCTAssertEqual(onboarding.continueTitleForTests, "Continue")
+        onboarding.continueForTests()
+
+        XCTAssertEqual(onboarding.currentRoute, .finish)
+        let summary = try XCTUnwrap(controller.lastImportSummary)
+        XCTAssertEqual(summary.legacy, .init(packed: 2, kept: 0, withheld: 0))
+        XCTAssertEqual(summary.physical, .init(packed: 2, kept: 0, withheld: 0))
+        let rendered = try XCTUnwrap(view(in: content, identifier: "importSummary") as? NSTextField)
+        XCTAssertEqual(rendered.stringValue, summary.text())
+        XCTAssertTrue(controller.historyOnlyControlActive)
+        XCTAssertTrue(secureFields(in: content).isEmpty)
+    }
+
     /// DEC-246: the finish step offers address lookup, off by default, names the
     /// provider and says that positions are sent to it; the answer reaches the file.
     func testFinishOffersAddressLookupOffByDefaultAndWritesTheAnswer() throws {
