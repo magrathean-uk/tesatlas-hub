@@ -22,10 +22,14 @@ final class HubPresentationStateTests: XCTestCase {
         let current = try status("current")
         let stale = try status("current", stale: true)
         let offline = try status("source_unavailable", stale: true)
+        let attention = try status("needs_attention", stale: true)
         let importing = try status("current", stale: true, importing: true)
-        XCTAssertEqual(Set([empty, current, stale, offline, importing].map(\.subtitle)).count, 5)
+        XCTAssertEqual(Set([empty, current, stale, offline, attention, importing].map(\.subtitle)).count, 6)
         XCTAssertEqual(importing.latestDriveEndMs, current.latestDriveEndMs)
         XCTAssertEqual(offline.latestChargeEndMs, current.latestChargeEndMs)
+        XCTAssertEqual(attention.latestDriveEndMs, current.latestDriveEndMs)
+        XCTAssertEqual(attention.latestChargeEndMs, current.latestChargeEndMs)
+        XCTAssertEqual(attention.subtitle, "Hub could not refresh this source. Your saved history is still available. Check your source connection or see Refresh a large history manually in the Mac setup guide.")
         XCTAssertNil(empty.latestDriveEndMs)
     }
 

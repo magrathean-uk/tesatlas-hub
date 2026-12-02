@@ -87,8 +87,35 @@ The local Hub updates on start, wake and its 30-minute refresh interval.
 If the source is unavailable, the previous history stays readable. Check the
 last source observation and the last successful import on the dashboard.
 Hub retries once after one minute, then waits for the next wake or restart.
-After restoring source access, you can restart Hub from the app. The Hub can
-ask for a manual import when the changes exceed the automatic catch-up limits.
+After restoring source access, you can restart Hub from the app.
+
+### Refresh a large history manually
+
+Automatic refresh is limited to 250,000 total database rows for the selected
+car. A source can exceed this limit even when only a few rows changed. Hub
+keeps the previous history available. Use a manual history import to update
+the local copy.
+
+1. Wait for any import or backup to finish, then choose **Stop Hub** in the
+   Mac app. Leave your existing recorder running.
+2. In Terminal, use the same password-free database URL, car ID and reader
+   password file as during setup. Change the app path if you installed it
+   outside Applications.
+
+   ```sh
+   hub="/Applications/Tesatlas Hub.app/Contents/Resources/tesatlas-hub"
+   config="$HOME/Library/Application Support/Tesatlas Hub/config.toml"
+   "$hub" --config "$config" migrate \
+       --source 'postgresql://tesatlas_reader@db.example.net:5432/vehicle_history' \
+       --car-id 101 \
+       --postgres-password-file "$HOME/.tesatlas-source-password" \
+       --online-snapshot --history-only --accept-schema-evidence
+   ```
+
+3. Choose **Start Hub** after the command finishes. If the import succeeds,
+   check the last successful import and compare the latest completed drive
+   and charge with your recorder. If it fails, start Hub to view the last
+   successful history and use the command's error to troubleshoot.
 
 ## Pair your client
 

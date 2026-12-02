@@ -28,7 +28,7 @@ struct HubHistoryFreshness: Decodable, Equatable {
         }
         if outcome == .needsAttention {
             return HubL10n.text("hub.historyStatus.attention",
-                                fallback: "Hub could not refresh this source. Check the PostgreSQL settings.")
+                                fallback: "Hub could not refresh this source. Your saved history is still available. Check your source connection or see Refresh a large history manually in the Mac setup guide.")
         }
         if latestDriveEndMs == nil && latestChargeEndMs == nil {
             return HubL10n.text("hub.historyStatus.empty",
