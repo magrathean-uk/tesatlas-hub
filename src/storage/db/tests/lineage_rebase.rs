@@ -721,9 +721,15 @@ fn design_later_106_c_fill_refuse_restart_rebase_and_delta_one_publishes_once() 
                 .expect("checkpoint")
         );
     }
+    assert_eq!(
+        full.base.packs.len() + full.deltas.len(),
+        limit,
+        "old lineage covers the pack limit"
+    );
+    let retained_packs = store.retained_pack_sha256s().expect("retention");
     for pack in full.base.packs.iter().chain(full.deltas.iter().map(|delta| &delta.pack)) {
         assert!(
-            store.pack_sha256_is_retained(&pack.sha256.to_string()).expect("retention"),
+            retained_packs.contains(&pack.sha256.to_string()),
             "old pack {} is retained",
             pack.sha256
         );

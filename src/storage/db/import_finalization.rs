@@ -1237,6 +1237,18 @@ impl HubStore {
             .any(|(candidate, _, _)| candidate == sha256))
     }
 
+    /// Snapshot all pack digests retained by the validated catalogue predicate.
+    #[cfg(test)]
+    pub(crate) fn retained_pack_sha256s(&self) -> Result<HashSet<String>, StoreError> {
+        let now_ms = retired_lineage_clock_ms()?;
+        let cutoff_ms = now_ms.saturating_sub(RETIRED_LINEAGE_PACK_DELETE_GRACE_MS);
+        let connection = self.open()?;
+        Ok(referenced_pack_rows_at(&connection, cutoff_ms)?
+            .into_iter()
+            .map(|(sha256, _, _)| sha256)
+            .collect())
+    }
+
     /// Remove one newly-created but unpublished content object while the
     /// caller owns the cross-process publication gate. The SQLite immediate
     /// transaction also blocks older ungated catalogue writers for the whole
