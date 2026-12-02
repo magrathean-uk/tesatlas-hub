@@ -1567,6 +1567,7 @@ fn publish_production_updates_schema_22_admitting(
         expected_head,
         admitted_legacy_head,
         admitted_source_set,
+        true,
         store.packs_dir(),
         || store.reserve_next_full_snapshot_sequence(publication_gate, binding.vehicle_id),
         |built| discard_unpublished_production_pack(store, publication_gate, built),
@@ -1678,8 +1679,36 @@ pub(crate) fn build_interrupted_import_updates(
         expected_head,
         Some(admitted_legacy_head),
         &CURRENT_REVIEWED_SOURCE_SET,
+        true,
         scratch,
         || Ok(next_sequence),
+        |_| {},
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_history_import_updates(
+    store: &HubStore,
+    gate: &PublicationGate,
+    cursor_key: &CursorKey,
+    binding: &ProjectionBinding,
+    source_capture: DirectUpdatesSourceV2_2,
+    admitted_legacy_head: (Uuid, u64),
+    allow_unchanged: bool,
+    scratch: &Path,
+) -> Result<BuiltProductionUpdates, UpdatesDeliveryError> {
+    let expected_head = production_updates_head(store, binding.vehicle_id)?;
+    build_production_updates_schema_22(
+        store,
+        cursor_key,
+        binding,
+        source_capture,
+        &expected_head,
+        Some(admitted_legacy_head),
+        &CURRENT_REVIEWED_SOURCE_SET,
+        allow_unchanged,
+        scratch,
+        || store.reserve_next_full_snapshot_sequence(gate, binding.vehicle_id),
         |_| {},
     )
 }
@@ -1693,6 +1722,7 @@ fn build_production_updates_schema_22(
     expected_head: &Option<ProductionUpdatesHead>,
     admitted_legacy_head: Option<(Uuid, u64)>,
     admitted_source_set: &'static ReviewedSourceSet,
+    allow_unchanged: bool,
     pack_root: &Path,
     next_sequence: impl FnOnce() -> Result<u64, StoreError>,
     discard: impl FnOnce(&BuiltProjectionPack),
@@ -1808,7 +1838,7 @@ fn build_production_updates_schema_22(
     // proven equal to its source, so the candidate's Hub facts are the
     // source's own; every content, schema, identity, pack digest, sequence and
     // cursor fact must then match the stored pair exactly.
-    if let (Some(current), Some((stored_noop, stored_noop_bytes))) =
+    if allow_unchanged && let (Some(current), Some((stored_noop, stored_noop_bytes))) =
         (current_schema_22.as_ref(), stored_pair.as_ref())
         && let [pack] = current.chunks.as_slice()
     {

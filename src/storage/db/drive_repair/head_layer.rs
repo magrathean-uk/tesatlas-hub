@@ -448,8 +448,16 @@ impl HubStore {
         component_key: &[u8; 32],
         pre: &crate::import::broken_drive_repair::layer::ComponentPreRows,
     ) -> Result<bool, StoreError> {
+        Self::record_drive_repair_pre_rows_in(&self.open()?, vehicle_id, component_key, pre)
+    }
+
+    fn record_drive_repair_pre_rows_in(
+        connection: &Connection,
+        vehicle_id: Uuid,
+        component_key: &[u8; 32],
+        pre: &crate::import::broken_drive_repair::layer::ComponentPreRows,
+    ) -> Result<bool, StoreError> {
         let json = serde_json::to_string(pre).map_err(StoreError::SerializeLifecycleRow)?;
-        let connection = self.open()?;
         let changed = connection
             .execute(
                 "UPDATE drive_repair_changes SET before_json = ?3
@@ -488,12 +496,22 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        let layers = physical_v3_repair_layers_in(&transaction, vehicle_id)?;
+        Self::record_physical_v3_repair_layer_in(&transaction, vehicle_id, snapshot_id, layer)?;
+        transaction.commit().map_err(StoreError::LifecycleWrite)
+    }
+
+    fn record_physical_v3_repair_layer_in(
+        connection: &Connection,
+        vehicle_id: Uuid,
+        snapshot_id: Uuid,
+        layer: Option<&PhysicalV3RepairLayer>,
+    ) -> Result<(), StoreError> {
+        let layers = physical_v3_repair_layers_in(connection, vehicle_id)?;
         if layers.is_empty() && layer.is_none() {
             return Ok(());
         }
         // A frozen record that does not read back keeps every entry.
-        let (prune, frozen) = match frozen_physical_base_in(&transaction, vehicle_id) {
+        let (prune, frozen) = match frozen_physical_base_in(connection, vehicle_id) {
             Ok(base) => (true, base.map(|base| base.snapshot_id.to_string())),
             Err(_) => (false, None),
         };
@@ -503,7 +521,7 @@ impl HubStore {
         for (id, entry) in layers {
             let held = !prune
                 || frozen.as_deref() == Some(id.as_str())
-                || physical_v3_snapshot_held_in(&transaction, vehicle_id, &id)?;
+                || physical_v3_snapshot_held_in(connection, vehicle_id, &id)?;
             if id == new {
                 if held {
                     provenance = Some(entry);
@@ -531,20 +549,20 @@ impl HubStore {
             }
             (_, None) => {}
         }
-        prune_held_pre_rows_in(&transaction, &vehicle_id.to_string(), &kept)?;
+        prune_held_pre_rows_in(connection, &vehicle_id.to_string(), &kept)?;
         let key = physical_v3_repair_layer_key(vehicle_id);
         if kept.is_empty() {
-            transaction.execute("DELETE FROM hub_metadata WHERE key = ?1", params![key])
+            connection.execute("DELETE FROM hub_metadata WHERE key = ?1", params![key])
         } else {
             let value = serde_json::to_string(&kept).map_err(StoreError::SerializeLifecycleRow)?;
-            transaction.execute(
+            connection.execute(
                 "INSERT INTO hub_metadata(key, value) VALUES(?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 params![key, value],
             )
         }
         .map_err(StoreError::Query)?;
-        transaction.commit().map_err(StoreError::LifecycleWrite)
+        Ok(())
     }
 
     /// The repair layer the vehicle's head `snapshot_id` was planned with,

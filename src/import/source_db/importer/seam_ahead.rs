@@ -531,7 +531,7 @@ struct PlannedSuccessorRun<'a> {
 #[derive(Clone, Copy)]
 enum SuccessorTarget<'a, 'b> {
     /// On the vehicle's committed head.
-    Head,
+    Head(Option<&'a HistoryCatchupInput<'b>>),
     /// With the window rebind that publishes their base, in one catalogue
     /// transaction (M03-T24); the packs take the ordinals from `next_ordinal`.
     WindowRebind {
@@ -545,12 +545,14 @@ enum SuccessorTarget<'a, 'b> {
 struct PublishedDirectSuccessor {
     sequence: u64,
     projected_rows: u64,
+    history: Option<(ProductionUpdatesPublication, crate::physical_publication::PhysicalV3Publication)>,
 }
 
 /// Writes a planned direct successor's delta packs (the planned source rows
 /// only) and publishes them on the vehicle's head; publication plans the
 /// seam again and refuses a different plan.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn publish_planned_direct_successor(
     store: &HubStore,
     publication_gate: &PublicationGate,
@@ -570,7 +572,7 @@ fn publish_planned_direct_successor(
         selected_car,
         capture,
         planned,
-        SuccessorTarget::Head,
+        SuccessorTarget::Head(None),
     )
 }
 
@@ -590,7 +592,7 @@ fn publish_planned_direct_successor_to(
     let vehicle_id = binding.vehicle_id;
     apply_seam_forms_to_capture(&mut capture, &mut planned.seam)?;
     let mut next_ordinal = match target {
-        SuccessorTarget::Head => store.next_v2_pack_ordinal(run.base_snapshot_id)?,
+        SuccessorTarget::Head(_) => store.next_v2_pack_ordinal(run.base_snapshot_id)?,
         SuccessorTarget::WindowRebind { next_ordinal, .. } => next_ordinal,
     };
     let mut parent_digest = planned.parent_digest;
@@ -698,8 +700,13 @@ fn publish_planned_direct_successor_to(
         },
     )
     .map_err(crate::db::StoreError::Manifest)?;
+    let history = if let SuccessorTarget::Head(Some(input)) = target {
+        Some(prepare_history_catchup(store, cursor_key, publication_gate, input, Some(&planned.seam.packs), false)?)
+    } else {
+        None
+    };
     match target {
-        SuccessorTarget::Head => store.finalize_import_generation_delta_successors_with_staged_seam(
+        SuccessorTarget::Head(_) => store.finalize_import_generation_delta_successors_with_staged_seam(
             run.run_id,
             run.source_id,
             vehicle_id,
@@ -716,6 +723,7 @@ fn publish_planned_direct_successor_to(
             run.materialised_charges,
             planned.seam_digest,
             &planned.seam_sync,
+            history.as_ref().map(|history| &history.transaction),
         )?,
         SuccessorTarget::WindowRebind { base, .. } => {
             crate::db::window_rebind_step(crate::db::WindowRebindStep::SeamPacksWritten)?;
@@ -745,6 +753,7 @@ fn publish_planned_direct_successor_to(
     Ok(PublishedDirectSuccessor {
         sequence: prior_sequence,
         projected_rows,
+        history: history.map(|history| history.finish(store, cursor_key)),
     })
 }
 

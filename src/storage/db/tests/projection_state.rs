@@ -227,6 +227,7 @@ fn unchanged_direct_import_self_heals_missing_materialisation() {
             3_000,
             &car,
             std::slice::from_ref(&drive),
+            None,
         )
         .expect("unchanged direct self-heal");
     assert_eq!(

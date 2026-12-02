@@ -1027,6 +1027,184 @@ fn build_resumed_import_physical(
     })
 }
 
+/// M03-T26: keep the repair candidate index captured with a published or
+/// promoted import. The import has already committed and withdrew the
+/// previous index before it could commit, so a failure here leaves no index
+/// to plan from until a later import records one; it is logged without row
+/// values.
+fn record_repair_candidates(
+    store: &HubStore,
+    source_id: Uuid,
+    vehicle_id: Uuid,
+    packs: &mut StagedProjectionPacks,
+    at_ms: i64,
+) {
+    let Some(index) = packs.repair_candidates.take() else {
+        return;
+    };
+    if let Err(error) = store.record_drive_repair_index(source_id, vehicle_id, &index, at_ms) {
+        tracing::warn!(%error, "drive repair candidate index was not recorded");
+    }
+}
+
+/// An unchanged completed-history fingerprint deliberately skips lineage
+/// publication, but the bounded source pass may still have observed a newer
+/// open drive, charge, or state tail. Retain no candidate pack and atomically
+/// make that reconciled tail durable before consuming the generation.
+#[allow(clippy::too_many_arguments)]
+fn promote_unchanged_direct_import(
+    store: &HubStore,
+    publication_gate: &PublicationGate,
+    run_id: Uuid,
+    source_id: Uuid,
+    vehicle_id: Uuid,
+    car_id: i64,
+    updated_at_ms: i64,
+    direct: &mut StagedProjectionPacks,
+    materialisation: Option<(&ProjectionCar, &[ProjectionDrive])>,
+    history: Option<&crate::db::PreparedHistorySuccessor<'_>>,
+) -> Result<crate::db::OpenSessionSeedReport, SourceDbImportError> {
+    // A full direct capture cannot become a delta. Keep the candidate from
+    // removing the files on drop, then remove only packs which no catalogue
+    // entry references before the no-publication generation promotion.
+    direct.keep_chunks();
+    discard_unpublished_chunks(store, publication_gate, &direct.chunks)?;
+    let promoted = match materialisation {
+        Some((car, drives)) => store.promote_import_generation_with_materialisation(
+            run_id,
+            source_id,
+            vehicle_id,
+            car_id,
+            updated_at_ms,
+            car,
+            drives,
+            history,
+        )?,
+        None => {
+            store.promote_import_generation(run_id, source_id, vehicle_id, car_id, updated_at_ms)?
+        }
+    };
+    record_repair_candidates(store, source_id, vehicle_id, direct, updated_at_ms);
+    Ok(promoted)
+}
+
+struct PreparedHistoryCatchup<'a> {
+    transaction: crate::db::PreparedHistorySuccessor<'a>,
+    working: crate::source_db_stage::OwnedSourceDbStage,
+    scratch: tempfile::TempDir,
+    now_ms: i64,
+}
+
+struct HistoryCatchupInput<'a> {
+    intent: &'a crate::db::ImportPublicationIntent,
+    legacy_head: (Uuid, i64, Sha256Digest),
+    updates: &'a DirectUpdatesSourceV2_2,
+    drives: &'a [ProjectionDrive],
+    charges: &'a [ProjectionCharge],
+}
+
+impl PreparedHistoryCatchup<'_> {
+    fn finish(
+        mut self,
+        store: &HubStore,
+        cursor_key: &CursorKey,
+    ) -> (ProductionUpdatesPublication, crate::physical_publication::PhysicalV3Publication) {
+        let physical = self.transaction.physical.publication().clone();
+        if let Err(error) = crate::sync::prepared_map::publish_selected_month(
+            store, cursor_key, self.working.stage_mut(), &physical.admission, self.now_ms,
+        ) {
+            tracing::warn!(%error, "optional prepared month is unavailable after history import");
+        }
+        drop(self.working);
+        drop(self.scratch);
+        let intent = self.transaction.intent;
+        remove_superseded_kept_files(store, intent.binding.vehicle_id, Some(&intent.kept));
+        sweep_import_publication_files(store);
+        let updates = match self.transaction.updates {
+            crate::updates_delivery::BuiltProductionUpdates::Unchanged(publication) => *publication,
+            crate::updates_delivery::BuiltProductionUpdates::New(candidate) => candidate.publication,
+        };
+        (updates, physical)
+    }
+}
+
+fn finish_history_catchup(
+    prepared: Option<PreparedHistoryCatchup<'_>>,
+    store: &HubStore,
+    cursor_key: &CursorKey,
+) -> (Option<ProductionUpdatesPublication>, Option<crate::physical_publication::PhysicalV3Publication>) {
+    if let Some(prepared) = prepared {
+        let (updates, physical) = prepared.finish(store, cursor_key);
+        (Some(updates), Some(physical))
+    } else {
+        (None, None)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_history_catchup<'a>(
+    store: &HubStore,
+    cursor_key: &CursorKey,
+    gate: &PublicationGate,
+    input: &HistoryCatchupInput<'a>,
+    seam: Option<&crate::import::source_db::seam::SeamPackPlan>,
+    replacing_base: bool,
+) -> Result<PreparedHistoryCatchup<'a>, SourceDbImportError> {
+    let HistoryCatchupInput { intent, legacy_head, updates, drives, charges } = *input;
+    let vehicle_id = intent.binding.vehicle_id;
+    let failure = |reason| SourceDbImportError::PublicationAdoption { vehicle_id, reason };
+    let now_ms = handback_clock_ms()?;
+    let staging = store.packs_dir().join(".staging");
+    crate::hub_pack::ensure_private_staging_directory(&staging)?;
+    let scratch = tempfile::Builder::new().prefix("history-import-").tempdir_in(&staging)
+        .map_err(|error| failure(error.to_string()))?;
+    let basis = store.plan_basis(vehicle_id)?;
+    let (dry, stored) = store.dry_run_handback_with_rows(
+        vehicle_id, intent.binding.selected_car_id, drives, charges,
+    )?;
+    let packs = seam.unwrap_or(&dry.ahead.packs);
+    let active = store.drive_repair_active_layer(vehicle_id)?;
+    let physical = build_resumed_import_physical(
+        store, cursor_key, intent, &basis, scratch.path(), now_ms, packs, &stored, active,
+    ).map_err(|error| match error {
+        ResumeImportPhysicalError::Unplannable(reason) | ResumeImportPhysicalError::Refused(reason) => failure(reason),
+    })?;
+    let head = physical.head.ok_or_else(|| failure("the physical import plan no longer matches the active repair".into()))?;
+    let physical_head = head.install_for_history_import(store, gate, now_ms)?;
+    let current_manifest = store.manifest_for_vehicle(vehicle_id)?;
+    let expected_manifest = current_manifest.as_ref().map(|manifest| manifest.snapshot_id);
+    let sequence = u64::try_from(legacy_head.1).map_err(|_| StoreError::InvalidStoredSequence)?;
+    let updates = crate::updates_delivery::build_history_import_updates(
+        store, gate, cursor_key, &intent.binding, updates.clone(), (legacy_head.0, sequence),
+        !replacing_base, scratch.path(),
+    ).map_err(SourceDbImportError::Schema22Preparation)?
+        .install_interrupted_import_pack(store, gate)
+        .map_err(SourceDbImportError::Schema22Preparation)?;
+    if let crate::updates_delivery::BuiltProductionUpdates::New(candidate) = &updates {
+        let current_updates = current_manifest.as_ref().filter(|manifest| {
+            manifest.schema == crate::protocol::HUB_PROJECTION_SCHEMA_V3
+        }).map(|manifest| manifest.snapshot_id);
+        store.prepare_schema_22_manifest_pair(gate, &candidate.manifest, &candidate.noop, current_updates)?;
+    }
+    let expected_kept = store.physical_v3_kept(vehicle_id)?;
+    install_import_publication_capture_files(store, gate, intent).map_err(failure)?;
+    Ok(PreparedHistoryCatchup {
+        transaction: crate::db::PreparedHistorySuccessor {
+            intent,
+            expected_kept,
+            expected_manifest,
+            updates,
+            physical: physical_head,
+            coverage: basis.seam_present.then(|| crate::db::coverage_digest(packs.coverage().intervals())),
+            repair_layer: physical.planned.layer,
+            repair_pre_rows: physical.planned.first,
+        },
+        working: physical.working,
+        scratch,
+        now_ms,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finish_resumed_import(
     store: &HubStore,

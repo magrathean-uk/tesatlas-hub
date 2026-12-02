@@ -161,6 +161,7 @@ impl HubStore {
             None,
             retain_legacy_inventory,
             None,
+            None,
         )
     }
 
@@ -200,6 +201,7 @@ impl HubStore {
             projection_state,
             Some((materialised_car, materialised_drives)),
             false,
+            None,
             None,
         )
     }
@@ -246,6 +248,7 @@ impl HubStore {
             Some((materialised_car, materialised_drives)),
             false,
             Some(ImportSeamPublication { digest: seam_digest, charges: materialised_charges, staged: None }),
+            None,
         )
     }
 
@@ -266,6 +269,7 @@ impl HubStore {
         materialisation: Option<(&ProjectionCar, &[ProjectionDrive])>,
         retain_legacy_inventory: bool,
         seam: Option<ImportSeamPublication<'_>>,
+        history: Option<&PreparedHistorySuccessor<'_>>,
     ) -> Result<(), StoreError> {
         let successors = DeltaSuccessorPublication {
             run_id,
@@ -303,12 +307,18 @@ impl HubStore {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(StoreError::Begin)?;
+            if let Some(history) = history {
+                history.check_predecessor(&transaction, run_id, &binding)?;
+            }
             publish_delta_successors_in_transaction(
                 &transaction,
                 &successors,
                 &binding,
                 SuccessorProjectionState::Replace(&transfer),
             )?;
+            if let Some(history) = history {
+                history.write(self, &transaction)?;
+            }
             self.commit_catalogue_receipted_transaction(
                 transaction,
                 "import_generation_delta_batch",
@@ -1531,6 +1541,7 @@ impl HubStore {
             None,
             retain_legacy_inventory,
             None,
+            None,
         )
     }
 
@@ -1567,6 +1578,7 @@ impl HubStore {
             Some((materialised_car, materialised_drives)),
             retain_legacy_inventory,
             None,
+            None,
         )
     }
 
@@ -1589,6 +1601,7 @@ impl HubStore {
         projection_state: &SourceDbProjectionState,
         car: &ProjectionCar,
         drives: &[ProjectionDrive],
+        history: Option<&PreparedHistorySuccessor<'_>>,
     ) -> Result<(), StoreError> {
         let current = self
             .lineage_manifest_for_vehicle(vehicle_id)?
@@ -1619,6 +1632,7 @@ impl HubStore {
             Some((car, drives)),
             false,
             Some(BaseReplacement::Import(expected)),
+            history,
         )
     }
 
@@ -1638,6 +1652,7 @@ impl HubStore {
         materialisation: Option<(&ProjectionCar, &[ProjectionDrive])>,
         retain_legacy_inventory: bool,
         replacement: Option<BaseReplacement<'_>>,
+        history: Option<&PreparedHistorySuccessor<'_>>,
     ) -> Result<(), StoreError> {
         let publication = ImportBasePublication {
             run_id,
@@ -1661,8 +1676,14 @@ impl HubStore {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(StoreError::Begin)?;
+            if let Some(history) = history {
+                history.check_predecessor(&transaction, run_id, binding)?;
+            }
             publish_import_base_in_transaction(&transaction, &publication, &transfer)?;
             finish_import_base_generation_in_transaction(&transaction, &publication, fingerprint)?;
+            if let Some(history) = history {
+                history.write(self, &transaction)?;
+            }
             self.commit_catalogue_receipted_transaction(
                 transaction,
                 "import_generation_projection_state",
@@ -2265,6 +2286,7 @@ impl HubStore {
             car_id,
             updated_at_ms,
             None,
+            None,
         )
     }
 
@@ -2277,6 +2299,7 @@ impl HubStore {
         updated_at_ms: i64,
         materialised_car: &ProjectionCar,
         materialised_drives: &[ProjectionDrive],
+        history: Option<&PreparedHistorySuccessor<'_>>,
     ) -> Result<OpenSessionSeedReport, StoreError> {
         self.promote_import_generation_inner(
             run_id,
@@ -2285,6 +2308,7 @@ impl HubStore {
             car_id,
             updated_at_ms,
             Some((materialised_car, materialised_drives)),
+            history,
         )
     }
 
@@ -2296,11 +2320,16 @@ impl HubStore {
         car_id: i64,
         updated_at_ms: i64,
         materialisation: Option<(&ProjectionCar, &[ProjectionDrive])>,
+        history: Option<&PreparedHistorySuccessor<'_>>,
     ) -> Result<OpenSessionSeedReport, StoreError> {
         let mut connection = self.open()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
+        if let Some(history) = history {
+            let binding = Self::v2_projection_binding_in(&transaction, vehicle_id)?;
+            history.check_predecessor(&transaction, run_id, &binding)?;
+        }
         let (encoded, base_last_observation_id, base_updated_at_ms): (String, i64, i64) =
             transaction
                 .query_row(
@@ -2344,7 +2373,18 @@ impl HubStore {
             Some((base_last_observation_id, base_updated_at_ms)),
         )?;
         consume_unchanged_import_generation_in_transaction(&transaction, run_id)?;
-        transaction.commit().map_err(StoreError::ImportGeneration)?;
+        if let Some(history) = history {
+            history.write(self, &transaction)?;
+            self.commit_catalogue_receipted_transaction(
+                transaction,
+                "import_generation_history_tail",
+                vehicle_id,
+                history.physical.publication().admission.snapshot_id,
+                StoreError::ImportGeneration,
+            )?;
+        } else {
+            transaction.commit().map_err(StoreError::ImportGeneration)?;
+        }
         Ok(report)
     }
 

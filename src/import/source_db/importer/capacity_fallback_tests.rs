@@ -267,6 +267,7 @@ fn exhausted_import_lineage_rotation_is_atomic_and_preserves_pairing_and_grace()
             &next_state,
             &next_projection.snapshot.cars[0],
             &next_projection.snapshot.drives,
+            None,
         )
     };
     let connection = store.open().unwrap();

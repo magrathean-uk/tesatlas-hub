@@ -146,6 +146,93 @@ fn assert_routes_agree(fixture: &Fixture, at: &str) {
     assert_eq!(physical.mirror.drives, lineage.drives, "{at}: both routes hold one history");
 }
 
+/// A history-only replacement stages both successors while its predecessor
+/// remains live. A fault at the actual catalogue commit leaves both routes
+/// on that predecessor, including after reopening the store.
+#[test]
+fn history_reimport_switches_both_routes_in_one_commit() {
+    use crate::durability_fault::{DurabilityFaultPoint, inject};
+
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    publish_physical(&fixture, history_stage(root.path(), "atomic-base", &base_history()), None)
+        .expect("base publication").expect("served base");
+    assert_routes_agree(&fixture, "initial history");
+    let vehicle = fixture.binding.vehicle_id;
+    let previous = fixture.store.v2_head(vehicle).expect("head").expect("base");
+    let physical = fixture.store.pending_physical_v3_control_admission_for_vehicle(vehicle)
+        .expect("physical lookup").expect("physical base").snapshot_id;
+
+    let mut fixture = fixture;
+    for abort in [true, false] {
+        let source = successor_history();
+        let projected = project_vehicle(&source, CAR).expect("selected projection");
+        let mut planned = plan(&fixture, &projected);
+        let run_id = begin_run(&fixture, T + 3 * HOUR);
+        let name = if abort { "atomic-aborted" } else { "atomic-successor" };
+        let mut stage = history_stage(root.path(), name, &source);
+        let updates = updates_source();
+        let intent = capture_import_publication(
+            &fixture.store, &fixture.gate, run_id, &fixture.binding, stage.stage_mut(),
+            &projected.snapshot.drives, &projected.snapshot.charges, &updates,
+        ).expect("captured import");
+        let capture = capture_everything(&fixture, run_id, &projected);
+        let input = HistoryCatchupInput {
+            intent: &intent,
+            legacy_head: previous,
+            updates: &updates,
+            drives: &projected.snapshot.drives,
+            charges: &projected.snapshot.charges,
+        };
+        let fault = abort.then(|| inject(DurabilityFaultPoint::CatalogueBeforeCommit));
+        let changed = publish_planned_direct_successor_to(
+            &fixture.store, &fixture.gate, &fixture.cursor_key,
+            PlannedSuccessorRun {
+                run_id,
+                source_id: fixture.binding.account_id,
+                imported_at_ms: T + 3 * HOUR,
+                base_snapshot_id: previous.0,
+                minimum_free_bytes: 0,
+                fingerprint: Sha256Digest::of_bytes(b"atomic-history-successor"),
+                geofences: &[],
+                materialised_car: &fixture.car,
+                materialised_drives: &projected.snapshot.drives,
+                materialised_charges: &projected.snapshot.charges,
+            },
+            &fixture.binding, &fixture.car, capture, &mut planned, SuccessorTarget::Head(Some(&input)),
+        );
+        drop(fault);
+        drop(stage);
+        if abort {
+            let error = changed.expect_err("the catalogue commit fault must abort publication");
+            assert!(matches!(error, SourceDbImportError::Store(StoreError::CatalogueDurability(_))), "{error}");
+            let Fixture { _temporary, store, binding, car, gate, cursor_key } = fixture;
+            let data = store.database_path().parent().expect("store root").to_path_buf();
+            drop(gate);
+            drop(store);
+            let store = HubStore::initialize(data).expect("reopen history after the failed commit");
+            let gate = store.try_acquire_publication_gate().expect("reopened gate");
+            fixture = Fixture { _temporary, store, binding, car, gate, cursor_key };
+            assert_eq!(fixture.store.v2_head(vehicle).expect("old compatibility head"), Some(previous));
+            assert_eq!(
+                fixture.store.pending_physical_v3_control_admission_for_vehicle(vehicle)
+                    .expect("old physical lookup").expect("old physical head").snapshot_id,
+                physical,
+            );
+            assert_routes_agree(&fixture, "after the aborted commit and restart");
+        } else {
+            let applied = changed.expect("the next import commits");
+            assert!(applied.history.is_some());
+            assert!(applied.sequence > u64::try_from(previous.1).expect("non-negative sequence"));
+            assert!(fixture.store.import_publication_intent(vehicle).expect("intent lookup").is_none());
+            assert_eq!(client(&fixture).drives.len(), 4);
+            assert_routes_agree(&fixture, "after the successful commit");
+        }
+    }
+}
+
+
+
 /// The issue's case without the seam and with unchanged coverage: a
 /// successor with three more drives commits, the run ends before its
 /// physical publication, and the reopened Hub refuses the older 1.4 head

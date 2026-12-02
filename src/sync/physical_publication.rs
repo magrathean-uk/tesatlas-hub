@@ -708,6 +708,22 @@ pub(crate) fn build_handback_head(
 }
 
 impl BuiltHandbackHead {
+    pub(crate) fn install_for_history_import(
+        self,
+        store: &HubStore,
+        gate: &PublicationGate,
+        now_ms: i64,
+    ) -> Result<crate::db::PreparedHistoryPhysicalHead, SourceDbPhysicalPublicationError> {
+        match self.head {
+            HandbackHead::Unchanged(current) => Ok(crate::db::PreparedHistoryPhysicalHead::unchanged(*current)),
+            HandbackHead::Blocked { .. } => Err(SourceDbPhysicalPublicationError::DifferentBlockedRotation),
+            HandbackHead::New { mut full, mut delta, prior_sequence } => {
+                link_physical_head_objects(store, &mut full, delta.as_deref_mut())?;
+                Ok(store.prepare_history_physical_head(gate, &full, delta, prior_sequence, now_ms)?)
+            }
+        }
+    }
+
     pub(crate) fn shared_names(&self) -> Vec<std::path::PathBuf> {
         let HandbackHead::New { full, delta, .. } = &self.head else {
             return Vec::new();

@@ -323,6 +323,7 @@ impl HubStore {
         materialised_charges: &[crate::hub_pack::ProjectionCharge],
         seam_digest: [u8; 32],
         staged: &[StagedSeamSync],
+        history: Option<&PreparedHistorySuccessor<'_>>,
     ) -> Result<(), StoreError> {
         if deltas.len() <= staged.len() {
             return Err(StoreError::LineageCatalogConflict);
@@ -346,6 +347,7 @@ impl HubStore {
                 charges: materialised_charges,
                 staged: Some(staged),
             }),
+            history,
         )
     }
 }

@@ -599,6 +599,7 @@ fn unchanged_direct_fingerprint_promotes_reconciled_live_tail_and_cleans_candida
         TAIL_TIME_MS,
         &mut direct,
         None,
+        None,
     )
     .expect("promote unchanged direct tail without publication");
     drop(direct);
@@ -670,6 +671,7 @@ fn unchanged_direct_fingerprint_promotes_reconciled_live_tail_and_cleans_candida
         1,
         TAIL_TIME_MS,
         &mut no_candidate,
+        None,
         None,
     )
     .expect("repeat unchanged tail promotion");
@@ -1413,6 +1415,7 @@ fn test_selected_command_post_commit_finalizer(check_withheld: bool) {
             binding: wrong_binding,
             updates_v2_2: source.clone(),
             atomic_schema_22: None,
+            atomic_physical: None,
             physical_stage: Some(physical_stage(&[])),
             physical_seam: None,
             physical_source: None,
@@ -1449,6 +1452,7 @@ fn test_selected_command_post_commit_finalizer(check_withheld: bool) {
             binding: binding.clone(),
             updates_v2_2: source.clone(),
             atomic_schema_22: None,
+            atomic_physical: None,
             physical_stage: Some(physical_stage(&[])),
             physical_seam: None,
             physical_source: None,
@@ -1519,6 +1523,7 @@ fn test_selected_command_post_commit_finalizer(check_withheld: bool) {
                 binding,
                 updates_v2_2: source.clone(),
                 atomic_schema_22: Some(completed.updates_schema_22),
+                atomic_physical: None,
                 physical_stage: Some(physical_stage(&[])),
                 physical_seam: Some(crate::import::source_db::seam::SeamPackPlan::default()),
                 physical_source: None,
@@ -1552,6 +1557,7 @@ fn test_selected_command_post_commit_finalizer(check_withheld: bool) {
                 binding: binding.clone(),
                 updates_v2_2: source.clone(),
                 atomic_schema_22: Some(completed.updates_schema_22.clone()),
+                atomic_physical: None,
                 physical_stage: Some(physical_stage(&updates)),
                 physical_seam: None,
                 physical_source: None,
@@ -1637,6 +1643,7 @@ fn test_selected_command_post_commit_finalizer(check_withheld: bool) {
             binding: delta_binding.clone(),
             updates_v2_2: delta_updates,
             atomic_schema_22: None,
+            atomic_physical: None,
             physical_stage: None,
             physical_seam: None,
             physical_source: None,

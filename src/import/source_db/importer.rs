@@ -824,6 +824,7 @@ struct CapturedSourceDbImport {
     binding: ProjectionBinding,
     updates_v2_2: DirectUpdatesSourceV2_2,
     atomic_schema_22: Option<ProductionUpdatesPublication>,
+    atomic_physical: Option<crate::physical_publication::PhysicalV3Publication>,
     physical_stage: Option<crate::source_db_stage::OwnedSourceDbStage>,
     physical_seam: Option<crate::import::source_db::seam::SeamPackPlan>,
     /// The import's source sessions, kept with the raw physical stage for a
@@ -1328,6 +1329,7 @@ async fn import_pass(
             binding: binding.clone(),
             updates_v2_2,
             atomic_schema_22: None,
+            atomic_physical: None,
             physical_stage,
             physical_seam,
             physical_source,
@@ -1336,8 +1338,24 @@ async fn import_pass(
             publication,
         }));
     }
+    let history_input = if source.verifies_history_role() && successor && !reuse_physical_head {
+        Some(HistoryCatchupInput {
+            intent: publication.as_ref().ok_or(StoreError::ImportGenerationConflict)?,
+            legacy_head: prior_v2_head.ok_or(StoreError::ImportGenerationConflict)?,
+            updates: &updates_v2_2,
+            drives: &materialised_drives,
+            charges: &materialised_charges,
+        })
+    } else {
+        None
+    };
     let transport_rows = transport_row_count(&direct.chunks)?;
     if unchanged_history {
+        let history = history_input.as_ref().map(|input| {
+            prepare_history_catchup(
+                store, cursor_key, &publication_gate, input, physical_seam.as_ref(), false,
+            )
+        }).transpose()?;
         promote_unchanged_direct_import(
             store,
             &publication_gate,
@@ -1348,8 +1366,10 @@ async fn import_pass(
             request.imported_at_ms,
             &mut direct,
             Some((&materialised_car, &materialised_drives)),
+            history.as_ref().map(|history| &history.transaction),
         )?;
         run_guard.disarm();
+        let (atomic_updates, atomic_physical) = finish_history_catchup(history, store, cursor_key);
         if let Some((snapshot_id, head_sequence, _)) = store.v2_head(vehicle.vehicle_id)? {
             return Ok(ImportPass::from(CapturedSourceDbImport {
                 report: SourceDbImportReport {
@@ -1366,7 +1386,8 @@ async fn import_pass(
                 },
                 binding: binding.clone(),
                 updates_v2_2,
-                atomic_schema_22: None,
+                atomic_schema_22: atomic_updates,
+                atomic_physical,
                 physical_stage,
                 physical_seam,
                 physical_source,
@@ -1393,6 +1414,7 @@ async fn import_pass(
                 binding: binding.clone(),
                 updates_v2_2,
                 atomic_schema_22: None,
+                atomic_physical: None,
                 physical_stage,
                 physical_seam,
                 physical_source,
@@ -1446,7 +1468,7 @@ async fn import_pass(
         } else if let DirectSuccessorRoute::Deltas(mut planned) = route {
             direct.keep_chunks();
             discard_unpublished_chunks(store, &publication_gate, &direct.chunks)?;
-            let published = publish_planned_direct_successor(
+            let published = publish_planned_direct_successor_to(
                 store,
                 &publication_gate,
                 cursor_key,
@@ -1466,8 +1488,13 @@ async fn import_pass(
                 &selected_car,
                 capture,
                 &mut planned,
+                SuccessorTarget::Head(history_input.as_ref()),
             )?;
             run_guard.disarm();
+            let (atomic_updates, atomic_physical) = match published.history {
+                Some((updates, physical)) => (Some(updates), Some(physical)),
+                None => (None, None),
+            };
             record_repair_candidates(
                 store,
                 registered_source.source_id,
@@ -1490,7 +1517,8 @@ async fn import_pass(
                 },
                 binding: binding.clone(),
                 updates_v2_2,
-                atomic_schema_22: None,
+                atomic_schema_22: atomic_updates,
+                atomic_physical,
                 physical_stage,
                 physical_seam,
                 physical_source,
@@ -1582,6 +1610,7 @@ async fn import_pass(
             binding: binding.clone(),
             updates_v2_2,
             atomic_schema_22: None,
+            atomic_physical: None,
             physical_stage,
             physical_seam: Some(seam.packs),
             physical_source,
@@ -1649,6 +1678,11 @@ async fn import_pass(
     } else {
         None
     };
+    let history = if let Some(input) = history_input.as_ref().filter(|_| replacement.is_some()) {
+        Some(prepare_history_catchup(store, cursor_key, &publication_gate, input, None, true)?)
+    } else {
+        None
+    };
     // A pre-commit failure can leave only unreferenced candidate packs; repair
     // may remove those safely. After the transaction commits they are catalogued.
     let finalization = if let Some(expected) = replacement.as_ref() {
@@ -1667,6 +1701,7 @@ async fn import_pass(
             projection_state,
             &materialised_car,
             &materialised_drives,
+            history.as_ref().map(|history| &history.transaction),
         )
     } else if let Some(prepared) = prepared_schema_22.as_ref() {
         store.finalize_import_generation_with_projection_state_and_schema_22_and_materialisation(
@@ -1730,6 +1765,7 @@ async fn import_pass(
     }
     direct.keep_chunks();
     run_guard.disarm();
+    let (atomic_updates, atomic_physical) = finish_history_catchup(history, store, cursor_key);
     record_repair_candidates(
         store,
         registered_source.source_id,
@@ -1751,7 +1787,8 @@ async fn import_pass(
         },
         binding,
         updates_v2_2,
-        atomic_schema_22: prepared_schema_22.map(|prepared| prepared.publication),
+        atomic_schema_22: prepared_schema_22.map(|prepared| prepared.publication).or(atomic_updates),
+        atomic_physical,
         physical_stage,
         physical_seam,
         physical_source,
@@ -1956,6 +1993,7 @@ fn publish_staged_history_with_limits(
             selected_car_id,
             request.imported_at_ms,
             &mut staged,
+            None,
             None,
         )?;
         import_run.disarm();
@@ -2700,65 +2738,6 @@ fn reconcile_failed_full_snapshot_candidate(
     // deliberately ambiguous and startup repair must preserve its evidence.
     staged.keep_chunks();
     Ok(())
-}
-
-/// An unchanged completed-history fingerprint deliberately skips lineage
-/// publication, but the bounded source pass may still have observed a newer
-/// open drive, charge, or state tail. Retain no candidate pack and atomically
-/// make that reconciled tail durable before consuming the generation.
-#[allow(clippy::too_many_arguments)]
-/// M03-T26: keep the repair candidate index captured with a published or
-/// promoted import. The import has already committed and withdrew the
-/// previous index before it could commit, so a failure here leaves no index
-/// to plan from until a later import records one; it is logged without row
-/// values.
-fn record_repair_candidates(
-    store: &HubStore,
-    source_id: Uuid,
-    vehicle_id: Uuid,
-    packs: &mut StagedProjectionPacks,
-    at_ms: i64,
-) {
-    let Some(index) = packs.repair_candidates.take() else {
-        return;
-    };
-    if let Err(error) = store.record_drive_repair_index(source_id, vehicle_id, &index, at_ms) {
-        tracing::warn!(%error, "drive repair candidate index was not recorded");
-    }
-}
-
-fn promote_unchanged_direct_import(
-    store: &HubStore,
-    publication_gate: &PublicationGate,
-    run_id: Uuid,
-    source_id: Uuid,
-    vehicle_id: Uuid,
-    car_id: i64,
-    updated_at_ms: i64,
-    direct: &mut StagedProjectionPacks,
-    materialisation: Option<(&ProjectionCar, &[ProjectionDrive])>,
-) -> Result<crate::db::OpenSessionSeedReport, SourceDbImportError> {
-    // A full direct capture cannot become a delta. Keep the candidate from
-    // removing the files on drop, then remove only packs which no catalogue
-    // entry references before the no-publication generation promotion.
-    direct.keep_chunks();
-    discard_unpublished_chunks(store, publication_gate, &direct.chunks)?;
-    let promoted = match materialisation {
-        Some((car, drives)) => store.promote_import_generation_with_materialisation(
-            run_id,
-            source_id,
-            vehicle_id,
-            car_id,
-            updated_at_ms,
-            car,
-            drives,
-        )?,
-        None => {
-            store.promote_import_generation(run_id, source_id, vehicle_id, car_id, updated_at_ms)?
-        }
-    };
-    record_repair_candidates(store, source_id, vehicle_id, direct, updated_at_ms);
-    Ok(promoted)
 }
 
 fn transport_row_count(chunks: &[BuiltProjectionPack]) -> Result<u64, ProjectionPackError> {

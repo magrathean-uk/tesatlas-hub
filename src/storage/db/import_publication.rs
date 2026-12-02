@@ -45,6 +45,62 @@ pub(crate) struct PhysicalV3ImportRevision {
     pub(crate) head: Option<Uuid>,
 }
 
+/// Verified objects and predecessor metadata for a single history import.
+/// Its immutable files are already durable. Only the finaliser may switch
+/// the catalogue to these objects.
+pub(crate) struct PreparedHistorySuccessor<'a> {
+    pub(crate) intent: &'a ImportPublicationIntent,
+    pub(crate) expected_kept: Option<PhysicalV3Kept>,
+    pub(crate) expected_manifest: Option<Uuid>,
+    pub(crate) updates: crate::updates_delivery::BuiltProductionUpdates,
+    pub(crate) physical: PreparedHistoryPhysicalHead,
+    pub(crate) coverage: Option<String>,
+    pub(crate) repair_layer: Option<PhysicalV3RepairLayer>,
+    pub(crate) repair_pre_rows: Vec<([u8; 32], crate::import::broken_drive_repair::layer::ComponentPreRows)>,
+}
+
+impl PreparedHistorySuccessor<'_> {
+    fn check_predecessor(&self, transaction: &Transaction<'_>, run: Uuid, binding: &ProjectionBinding) -> Result<(), StoreError> {
+        if self.intent.run_id != run || &self.intent.binding != binding {
+            return Err(StoreError::ImportGenerationConflict);
+        }
+        let current = transaction.query_row(
+            "SELECT snapshot_id FROM sync_manifests WHERE vehicle_id = ?1
+              AND json_extract(manifest_json, '$.mode') = 'full_snapshot'
+             ORDER BY head_sequence DESC LIMIT 1",
+            [binding.vehicle_id.to_string()],
+            |row| row.get::<_, String>(0),
+        ).optional().map_err(StoreError::Query)?;
+        if current != self.expected_manifest.map(|id| id.to_string()) {
+            return Err(StoreError::ImportGenerationConflict);
+        }
+        Ok(())
+    }
+
+    fn write(&self, store: &HubStore, transaction: &Transaction<'_>) -> Result<(), StoreError> {
+        let vehicle = self.intent.binding.vehicle_id;
+        let snapshot = self.physical.publication().admission.snapshot_id;
+        if let crate::updates_delivery::BuiltProductionUpdates::New(candidate) = &self.updates {
+            publish_schema_22_manifest_in(transaction, &candidate.manifest)?;
+        }
+        for (key, before) in &self.repair_pre_rows {
+            if !HubStore::record_drive_repair_pre_rows_in(transaction, vehicle, key, before)? {
+                return Err(StoreError::ImportGenerationConflict);
+            }
+        }
+        self.physical.write(transaction, store.packs_dir())?;
+        if let Some(coverage) = &self.coverage {
+            HubStore::record_physical_v3_seam_planned_in(transaction, vehicle, snapshot, coverage)?;
+        }
+        HubStore::record_physical_v3_repair_layer_in(transaction, vehicle, snapshot, self.repair_layer.as_ref())?;
+        finish_history_import_revision_in(transaction, self.intent, self.expected_kept.as_ref(), snapshot)?;
+        if !store.physical_v3_admission_served_in(transaction, vehicle, snapshot)? {
+            return Err(StoreError::ImportGenerationConflict);
+        }
+        Ok(())
+    }
+}
+
 const IMPORT_PUBLICATION_INTENT_PREFIX: &str = "import_publication_intent:";
 
 /// Marks a still-staging import generation that changes history without a

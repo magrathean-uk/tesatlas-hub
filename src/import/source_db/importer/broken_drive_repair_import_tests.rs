@@ -1056,6 +1056,7 @@ fn broken_drive_repair_import_unchanged_direct_and_staged_reimports_keep_the_rep
             NOW + HOUR,
             &fixture.car,
             &fixture.drives,
+            None,
         )
         .expect("unchanged direct re-import");
     check("direct");

@@ -1716,6 +1716,7 @@ fn broken_drive_handover_lifecycle_close_then_reimport_has_one_position_form() {
         &fixture.store, &fixture.gate, run_id, fixture.binding.account_id,
         vehicle, CAR, T + HOUR, &mut capture,
         Some((&second.snapshot.cars[0], &second.snapshot.drives)),
+        None,
     ).unwrap();
     let after = fixture.store.load_lifecycle_state(vehicle).unwrap().unwrap();
     assert!(OpenSessionState::decode(&after.open_session_json).unwrap().open_drive.is_none());

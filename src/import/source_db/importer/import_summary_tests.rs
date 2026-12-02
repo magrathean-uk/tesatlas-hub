@@ -193,6 +193,7 @@ fn import_summary_first_import_reports_closed_and_open_drives_by_route() {
             binding,
             updates_v2_2,
             atomic_schema_22: None,
+            atomic_physical: None,
             physical_stage: Some(OwnedSourceDbStage::new(stage)),
             physical_seam: None,
             physical_source: Some((projected.snapshot.drives, projected.snapshot.charges)),

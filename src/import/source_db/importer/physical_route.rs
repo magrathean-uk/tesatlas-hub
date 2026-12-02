@@ -45,6 +45,7 @@ fn finish_selected_schema_22_publication(
         binding,
         updates_v2_2,
         atomic_schema_22,
+        atomic_physical,
         mut physical_stage,
         physical_seam,
         physical_source,
@@ -102,8 +103,9 @@ fn finish_selected_schema_22_publication(
     });
     // Issue #60: a captured import adopts its capture and publishes the head
     // stamped with its revision; without a capture there is no stage either.
-    let physical_v3 = match publication {
-        Some(intent) => finish_import_physical(
+    let physical_v3 = match (atomic_physical, publication) {
+        (Some(physical), _) => Some(physical),
+        (None, Some(intent)) => finish_import_physical(
             store,
             cursor_key,
             &publication_gate,
@@ -111,7 +113,7 @@ fn finish_selected_schema_22_publication(
             physical_stage,
             physical_seam.as_ref(),
         )?,
-        None => publish_physical_route(
+        (None, None) => publish_physical_route(
             store,
             cursor_key,
             binding,

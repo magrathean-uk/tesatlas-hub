@@ -19,6 +19,60 @@ struct PreparedPhysicalV3Rotation {
     expires_at_ms: i64,
 }
 
+/// An installed, verified physical head whose catalogue write belongs to an
+/// import transaction. The old head remains readable until that commit.
+pub(crate) struct PreparedHistoryPhysicalHead {
+    publication: crate::physical_publication::PhysicalV3Publication,
+    rotation: Option<PreparedPhysicalV3Rotation>,
+    delta: Option<Box<crate::import::source_db::physical_delta_pack::StagedPhysicalDelta>>,
+}
+
+impl PreparedHistoryPhysicalHead {
+    pub(crate) fn unchanged(admission: PendingPhysicalV3Admission) -> Self {
+        Self {
+            publication: crate::physical_publication::PhysicalV3Publication {
+                kind: crate::physical_publication::PhysicalV3PublicationKind::Unchanged,
+                admission,
+            },
+            rotation: None,
+            delta: None,
+        }
+    }
+
+    pub(crate) fn publication(&self) -> &crate::physical_publication::PhysicalV3Publication {
+        &self.publication
+    }
+
+    fn write(&self, transaction: &Transaction<'_>, packs_dir: &Path) -> Result<(), StoreError> {
+        use crate::physical_publication::PhysicalV3PublicationKind;
+        let head = &self.publication.admission;
+        match self.publication.kind {
+            PhysicalV3PublicationKind::FirstHead => publish_first_physical_v3_admission_in(transaction, head),
+            PhysicalV3PublicationKind::Rotation => self.rotation.as_ref()
+                .ok_or(StoreError::PhysicalV3AdmissionConflict)?
+                .write(transaction, self.delta.as_deref(), packs_dir, "public_first"),
+            PhysicalV3PublicationKind::Unchanged => {
+                let matched = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pending_physical_v3_admissions
+                      WHERE vehicle_id = ?1 AND snapshot_id = ?2 AND receipt_id = ?3
+                        AND serve_state = 'public_first')",
+                    params![head.vehicle_id.to_string(), head.snapshot_id.to_string(), head.receipt_id],
+                    |row| row.get::<_, bool>(0),
+                ).map_err(StoreError::Query)?;
+                if matched { Ok(()) } else { Err(StoreError::PhysicalV3AdmissionConflict) }
+            }
+            PhysicalV3PublicationKind::ResumedRotation => Err(StoreError::PhysicalV3AdmissionConflict),
+        }
+    }
+}
+
+fn physical_v3_expiry(retained_at_ms: i64) -> Result<i64, StoreError> {
+    retained_at_ms
+        .checked_add(RETIRED_LINEAGE_PACK_RETENTION_MS)
+        .filter(|expires| retained_at_ms >= 0 && *expires > retained_at_ms && *expires <= 9_007_199_254_740_991)
+        .ok_or(StoreError::PhysicalV3RetentionInvalid)
+}
+
 impl PreparedPhysicalV3Rotation {
     fn new(
         prior: PendingPhysicalV3Admission,
@@ -97,6 +151,28 @@ fn publish_first_physical_v3_admission_in(
 }
 
 impl HubStore {
+    pub(crate) fn prepare_history_physical_head(
+        &self,
+        _gate: &PublicationGate,
+        candidate: &crate::sync::physical_fragments::StagedPhysicalProjectionV3,
+        delta: Option<Box<crate::import::source_db::physical_delta_pack::StagedPhysicalDelta>>,
+        prior_sequence: Option<u64>,
+        now_ms: i64,
+    ) -> Result<PreparedHistoryPhysicalHead, StoreError> {
+        use crate::physical_publication::{PhysicalV3Publication, PhysicalV3PublicationKind as Kind};
+        let admission = self.validate_physical_v3_candidate(candidate)?;
+        let rotation = if let Some(sequence) = prior_sequence {
+            let prior = self.unserved_physical_v3_control_admission_for_vehicle(admission.vehicle_id)?
+                .filter(|prior| prior.head_sequence == sequence)
+                .ok_or(StoreError::PhysicalV3AdmissionConflict)?;
+            Some(PreparedPhysicalV3Rotation::new(prior, admission.clone(), now_ms, physical_v3_expiry(now_ms)?)?)
+        } else {
+            None
+        };
+        let kind = if rotation.is_some() { Kind::Rotation } else { Kind::FirstHead };
+        Ok(PreparedHistoryPhysicalHead { publication: PhysicalV3Publication { kind, admission }, rotation, delta })
+    }
+
     /// Admit one fixture-built physical snapshot through the same private,
     /// durable production path used by a future source capture. This surface
     /// is absent from default product builds and exists only for the explicit
@@ -297,14 +373,7 @@ impl HubStore {
         retained_at_ms: i64,
         serve_state: &'static str,
     ) -> Result<PendingPhysicalV3Admission, StoreError> {
-        let expires_at_ms = retained_at_ms
-            .checked_add(RETIRED_LINEAGE_PACK_RETENTION_MS)
-            .filter(|expires| {
-                retained_at_ms >= 0
-                    && *expires > retained_at_ms
-                    && *expires <= 9_007_199_254_740_991
-            })
-            .ok_or(StoreError::PhysicalV3RetentionInvalid)?;
+        let expires_at_ms = physical_v3_expiry(retained_at_ms)?;
         let next = self.validate_physical_v3_candidate(candidate)?;
         // The split handback verified the exact prior receipt in BUILD and
         // matched that receipt under this gate. Other writers still do the
@@ -922,12 +991,22 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
+        Self::record_physical_v3_seam_planned_in(&transaction, vehicle_id, snapshot_id, coverage)?;
+        transaction.commit().map_err(StoreError::LifecycleWrite)
+    }
+
+    fn record_physical_v3_seam_planned_in(
+        connection: &Connection,
+        vehicle_id: Uuid,
+        snapshot_id: Uuid,
+        coverage: &str,
+    ) -> Result<(), StoreError> {
         let new = snapshot_id.to_string();
-        let mut planned = physical_v3_seam_planned_in_connection(&transaction, vehicle_id)?;
+        let mut planned = physical_v3_seam_planned_in_connection(connection, vehicle_id)?;
         planned.insert(new.clone());
         let mut kept = std::collections::BTreeSet::new();
         for id in planned {
-            let held: bool = transaction
+            let held: bool = connection
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM pending_physical_v3_admissions
                                     WHERE vehicle_id = ?1 AND snapshot_id = ?2)
@@ -941,7 +1020,7 @@ impl HubStore {
                 kept.insert(id);
             }
         }
-        let mut coverages = physical_v3_seam_coverage_in_connection(&transaction, vehicle_id)?;
+        let mut coverages = physical_v3_seam_coverage_in_connection(connection, vehicle_id)?;
         coverages.retain(|id, _| kept.contains(id));
         coverages.insert(new, coverage.to_owned());
         let value = serde_json::to_string(&kept).map_err(StoreError::SerializeLifecycleRow)?;
@@ -951,7 +1030,7 @@ impl HubStore {
             (physical_v3_seam_planned_key(vehicle_id), value),
             (physical_v3_seam_coverage_key(vehicle_id), coverages),
         ] {
-            transaction
+            connection
                 .execute(
                     "INSERT INTO hub_metadata(key, value) VALUES(?1, ?2)
                      ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -959,7 +1038,7 @@ impl HubStore {
                 )
                 .map_err(StoreError::Query)?;
         }
-        transaction.commit().map_err(StoreError::LifecycleWrite)
+        Ok(())
     }
 
     /// The digests of the raw physical stage and the source sessions kept for
