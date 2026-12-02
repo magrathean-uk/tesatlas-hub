@@ -2094,9 +2094,10 @@ async fn write_positions(
     };
     if let Some(stage) = physical_positions {
         let mut after_id = 0;
+        let page_size = u32::try_from(read_limits.page_size).expect("validated source page size");
         loop {
             let page = stage.page::<SourceDbPositionPhysicalV2_2>(
-                SourceDbStageTable::Positions, after_id, 256,
+                SourceDbStageTable::Positions, after_id, page_size,
             ).map_err(SourceDbReaderError::Stage)?;
             for row in page.rows {
                 accept(crate::source_db_reader::compatibility_position_from_stage(row.value)?)?;

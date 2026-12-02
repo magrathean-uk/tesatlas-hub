@@ -64,6 +64,8 @@ async fn capture_checkpoint_positions(
         return capture_physical_position_pages(client, selected_car_id, limits, retained_rows, stage).await;
     };
     let prior_stage = prior.stage.stage_mut();
+    let page_size = usize::try_from(limits.page_size).expect("validated source page size");
+    let mut pending = Vec::with_capacity(page_size);
     let mut raw_rows = 0;
     for range in &current.ranges {
         let last_id = range.first_id + POSITION_CHECKPOINT_WIDTH - 1;
@@ -105,11 +107,15 @@ async fn capture_checkpoint_positions(
         {
             return Err(SourceDbReaderError::NonProgressingPage { table: "positions" });
         }
-        for _ in &positions {
+        for position in positions {
             retain_row(retained_rows, limits.maximum_rows)?;
+            pending.push(position);
+            if pending.len() == page_size {
+                stage.insert_page_parallel(SourceDbStageTable::Positions, pending.drain(..))?;
+            }
         }
-        stage.insert_page_parallel(SourceDbStageTable::Positions, positions)?;
     }
+    stage.insert_page_parallel(SourceDbStageTable::Positions, pending)?;
     tracing::info!(changed_ranges, raw_rows, "completed bounded source positions transfer");
     Ok(())
 }
