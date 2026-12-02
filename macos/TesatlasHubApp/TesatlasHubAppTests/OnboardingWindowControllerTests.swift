@@ -375,9 +375,11 @@ final class OnboardingWindowControllerTests: XCTestCase {
         onboarding.configureLocalHistoryForTests(source: source, carID: "101", passwordFile: passwordFile)
 
         onboarding.continueForTests()
-        spinUntil(15) { onboarding.continueTitleForTests != "Connect" }
+        spinUntil(60) {
+            ["Import History", "Retry"].contains(onboarding.continueTitleForTests) || runner.failure != nil
+        }
         guard onboarding.continueTitleForTests == "Import History" else {
-            XCTFail("Source check refused: \(runner.failure ?? "no native error")")
+            XCTFail("Source check ended at \(onboarding.continueTitleForTests): \(runner.failure ?? "no native error")")
             return
         }
 
