@@ -342,6 +342,70 @@ final class OnboardingWindowControllerTests: XCTestCase {
         XCTAssertFalse(onboarding.windowShouldClose(try XCTUnwrap(onboarding.window)))
     }
 
+    func testHistoryFirstRunPublishesTheSelectedFixtureCarAndShowsItsSummary() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let source = environment["TESATLAS_HUB_FIXTURE_SOURCE"] else {
+            throw XCTSkip("Run through the disposable PostgreSQL fixture")
+        }
+        let passwordFile = try XCTUnwrap(environment["TESATLAS_HUB_FIXTURE_PASSWORD_FILE"])
+        let url = try XCTUnwrap(URLComponents(string: source))
+        guard url.host == "127.0.0.1", url.user == "fixture_reader",
+              url.path == "/source_fixture", url.password == nil else {
+            XCTFail("Use the isolated two-car source and its separate password file")
+            return
+        }
+        let executable = try XCTUnwrap(Bundle.main.url(forResource: "tesatlas-hub", withExtension: nil))
+        guard FileManager.default.isExecutableFile(atPath: executable.path) else {
+            XCTFail("The app did not embed the native fixture binary as an executable")
+            return
+        }
+        let home = HubTestScratch.validatedFixtureRoot("history-first-run")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: home) }
+        let runner = NativeHistoryFixtureRunner(executable: executable, home: home)
+        let controller = HubController(environment: [:], commandRunner: runner,
+                                       serviceRunner: DeleteScriptedService(),
+                                       homeDirectory: home, serviceInstalledOverride: false)
+        let onboarding = OnboardingWindowController(controller: controller, initialRoute: .welcome,
+                                                     dismissalPolicy: .firstRun, onComplete: { _ in })
+        defer { onboarding.close() }
+        let content = try XCTUnwrap(onboarding.window?.contentView)
+        XCTAssertEqual(onboarding.currentRoute, .migration)
+        onboarding.configureLocalHistoryForTests(source: source, carID: "101", passwordFile: passwordFile)
+
+        onboarding.continueForTests()
+        spinUntil(60) {
+            ["Import History", "Retry"].contains(onboarding.continueTitleForTests) || runner.failure != nil
+        }
+        guard onboarding.continueTitleForTests == "Import History" else {
+            XCTFail("Source check ended at \(onboarding.continueTitleForTests): \(runner.failure ?? "no native error")")
+            return
+        }
+
+        onboarding.continueForTests()
+        spinUntil(45) {
+            (onboarding.currentRoute == .verify && onboarding.continueTitleForTests == "Continue")
+                || runner.failure != nil
+        }
+        guard onboarding.currentRoute == .verify, onboarding.continueTitleForTests == "Continue" else {
+            XCTFail("History verification failed: \(runner.failure ?? "no native error")")
+            return
+        }
+        onboarding.continueForTests()
+
+        XCTAssertEqual(onboarding.currentRoute, .finish)
+        let summary = try XCTUnwrap(controller.lastImportSummary)
+        // The fixture has one completed drive, one completed charge and
+        // one open drive. The physical route carries its open rows too.
+        XCTAssertEqual(summary.legacy, .init(packed: 2, kept: 0, withheld: 1))
+        XCTAssertEqual(summary.physical, .init(packed: 3, kept: 0, withheld: 0))
+        let rendered = try XCTUnwrap(view(in: content, identifier: "importSummary") as? NSTextField)
+        XCTAssertEqual(rendered.stringValue, summary.text())
+        XCTAssertTrue(controller.historyOnlyControlActive)
+        XCTAssertTrue(secureFields(in: content).isEmpty)
+    }
+
     /// DEC-246: the finish step offers address lookup, off by default, names the
     /// provider and says that positions are sent to it; the answer reaches the file.
     func testFinishOffersAddressLookupOffByDefaultAndWritesTheAnswer() throws {
@@ -2514,6 +2578,36 @@ final class OnboardingWindowControllerTests: XCTestCase {
         guard let view else { return [] }
         return (view as? NSTextView).map { [$0] }
             ?? view.subviews.flatMap { textViews(in: $0) }
+    }
+}
+
+private final class NativeHistoryFixtureRunner: HubCommandRunning {
+    private let executable: URL
+    private let home: URL
+    private let diagnostics = NSLock()
+    private var lastFailure: String?
+
+    init(executable: URL, home: URL) {
+        self.executable = executable
+        self.home = home
+    }
+
+    var failure: String? { diagnostics.withLock { lastFailure } }
+
+    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+        run(arguments: arguments, onOutputLine: { _ in }, completion: completion)
+    }
+
+    func run(arguments: [String], onOutputLine: @escaping (String) -> Void,
+             completion: @escaping (Result<String, Error>) -> Void) {
+        HubProcessExecutor.run(executable: executable, arguments: arguments,
+                               environment: ["HOME": home.path, "TMPDIR": home.path, "RUST_LOG": "off"],
+                               timeout: 35, onOutputLine: onOutputLine) { [self] result in
+            if case .failure(let error) = result {
+                diagnostics.withLock { lastFailure = error.localizedDescription }
+            }
+            completion(result)
+        }
     }
 }
 
