@@ -363,7 +363,9 @@ final class OnboardingWindowControllerTests: XCTestCase {
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: home) }
-        let controller = HubController(environment: [:], serviceRunner: DeleteScriptedService(),
+        let runner = NativeHistoryFixtureRunner(executable: executable, home: home)
+        let controller = HubController(environment: [:], commandRunner: runner,
+                                       serviceRunner: DeleteScriptedService(),
                                        homeDirectory: home, serviceInstalledOverride: false)
         let onboarding = OnboardingWindowController(controller: controller, initialRoute: .welcome,
                                                      dismissalPolicy: .firstRun, onComplete: { _ in })
@@ -375,7 +377,7 @@ final class OnboardingWindowControllerTests: XCTestCase {
         onboarding.continueForTests()
         spinUntil(15) { onboarding.continueTitleForTests != "Connect" }
         guard onboarding.continueTitleForTests == "Import History" else {
-            XCTFail("Source check refused: \(labels(in: content).map(\.stringValue).joined(separator: " | "))")
+            XCTFail("Source check refused: \(runner.failure ?? "no native error")")
             return
         }
 
@@ -384,7 +386,7 @@ final class OnboardingWindowControllerTests: XCTestCase {
             onboarding.currentRoute == .verify && onboarding.continueTitleForTests == "Continue"
         }
         guard onboarding.currentRoute == .verify, onboarding.continueTitleForTests == "Continue" else {
-            XCTFail("History verification failed: \(labels(in: content).map(\.stringValue).joined(separator: " | "))")
+            XCTFail("History verification failed: \(runner.failure ?? "no native error")")
             return
         }
         onboarding.continueForTests()
@@ -2571,6 +2573,36 @@ final class OnboardingWindowControllerTests: XCTestCase {
         guard let view else { return [] }
         return (view as? NSTextView).map { [$0] }
             ?? view.subviews.flatMap { textViews(in: $0) }
+    }
+}
+
+private final class NativeHistoryFixtureRunner: HubCommandRunning {
+    private let executable: URL
+    private let home: URL
+    private let diagnostics = NSLock()
+    private var lastFailure: String?
+
+    init(executable: URL, home: URL) {
+        self.executable = executable
+        self.home = home
+    }
+
+    var failure: String? { diagnostics.withLock { lastFailure } }
+
+    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+        run(arguments: arguments, onOutputLine: { _ in }, completion: completion)
+    }
+
+    func run(arguments: [String], onOutputLine: @escaping (String) -> Void,
+             completion: @escaping (Result<String, Error>) -> Void) {
+        HubProcessExecutor.run(executable: executable, arguments: arguments,
+                               environment: ["HOME": home.path, "TMPDIR": home.path, "RUST_LOG": "off"],
+                               timeout: 35, onOutputLine: onOutputLine) { [self] result in
+            if case .failure(let error) = result {
+                diagnostics.withLock { lastFailure = error.localizedDescription }
+            }
+            completion(result)
+        }
     }
 }
 
