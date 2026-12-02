@@ -482,6 +482,9 @@ mod authority {
     #[cfg(target_os = "macos")]
     use tesatlas_hub::collection::window::CloseReason;
 
+    #[cfg(target_os = "linux")]
+    use tesatlas_hub::collection::window::ManualClock;
+
     use super::*;
 
     const HOST: &str = "host-cli-admission";
@@ -494,13 +497,26 @@ mod authority {
         length: i64,
         gate_wide: bool,
     ) -> (WindowController, Result<Phase, Refusal>) {
-        let clock = Arc::new(SystemClock::new());
+        let clock: Arc<dyn WindowClock> = {
+            #[cfg(target_os = "linux")]
+            if !gate_wide {
+                Arc::new(ManualClock::new(SystemClock::new().wall()))
+            } else {
+                Arc::new(SystemClock::new())
+            }
+
+            #[cfg(target_os = "macos")]
+            {
+                Arc::new(SystemClock::new())
+            }
+        };
         let anchor = Arc::new(MemoryAnchor::new());
         let issuer = Issuer::new(&tmp.join("issuer"), "host-cli-issuer", anchor.clone(), clock.clone());
         let key = tmp.join("issuer.key");
         let trust = issuer.init(&key).expect("issuer");
         let mut deps = service_window_deps(anchor, Arc::new(ManualProbe::new(0.1)), Arc::new(NoHighWater));
         if !gate_wide {
+            deps.clock = clock.clone();
             deps.gate = EgressGate::new(deps.clock.clone());
         }
         let (controller, _) = WindowController::start(
@@ -555,7 +571,7 @@ mod authority {
         assert!(!gate.is_open());
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn collection_window_import_and_restore_wait_for_the_window_to_close() {
         let hub = Hub::new();
