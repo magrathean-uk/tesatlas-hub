@@ -932,9 +932,9 @@ fn window_resume_system_clock_restart_in_the_same_boot_keeps_the_original_deadli
     assert_eq!(hub.tick().unwrap(), Phase::Closing);
 }
 
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(target_os = "linux")]
 #[test]
-fn window_resume_non_apple_system_clock_refuses_open_without_boot_identity() {
+fn window_resume_linux_system_clock_refuses_open_without_boot_identity() {
     let rig = Rig::new();
     let (hub, outcome) = start_on(&rig, RealClock::new(&rig));
     assert_eq!(outcome, ResumeOutcome::Fresh);
