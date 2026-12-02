@@ -373,6 +373,14 @@ async fn history_two_car_late_close_preserves_both_heads_when_commit_aborts() {
     .expect("first selected history");
     let vehicle = first.import.vehicle_id;
     let source_id = first.import.source_id;
+    let first_physical = first.physical_v3.expect("first physical history").admission;
+    let binding = ProjectionBinding {
+        installation_id: first_physical.installation_id,
+        account_id: first_physical.account_id,
+        vehicle_id: vehicle,
+        generation: first_physical.manifest.generation,
+        selected_car_id: first_physical.selected_car_id,
+    };
     let visible = |store: &HubStore| {
         let legacy = store.v2_head(vehicle).expect("legacy lookup").expect("legacy head");
         let schema22 = store.manifest_for_vehicle(vehicle).expect("manifest lookup").expect("manifest");
@@ -390,6 +398,8 @@ async fn history_two_car_late_close_preserves_both_heads_when_commit_aborts() {
             (legacy, schema22.snapshot_id, physical),
             selected(SourceDbProjectionStateEntity::Drive),
             selected(SourceDbProjectionStateEntity::Charge),
+            store.history_position_checkpoint(&binding)
+                .expect("published checkpoint lookup").expect("committed position checkpoint"),
         )
     };
     let old = visible(&store);
@@ -451,6 +461,7 @@ async fn history_two_car_late_close_preserves_both_heads_when_commit_aborts() {
         assert_ne!(current.0, old.0);
         assert_eq!(current.1, [1101, 1102]);
         assert_eq!(current.2, [1201, 1202]);
+        assert_ne!(current.3, old.3);
         let expected = first_catchup.get_or_insert_with(|| current.clone());
         assert_eq!(&current, expected);
     }

@@ -982,6 +982,15 @@ const PINNED_SOURCE_TABLES: &[PinnedSourceTable] = &[
     },
 ];
 
+/// The physical columns eligible for a row checkpoint. A source can have
+/// extra columns, but they are outside the reviewed reader contract.
+pub(crate) fn pinned_source_column_names(table: SourceTable) -> impl Iterator<Item = &'static str> {
+    PINNED_SOURCE_TABLES
+        .iter()
+        .filter(move |pinned| pinned.table == table)
+        .flat_map(|pinned| pinned.columns.iter().map(|column| column.name))
+}
+
 /// A fully fixed, keyset-paginated source projection. `$1` is the exclusive
 /// last id, `$2` is the bounded page size, and `$3` is the selected source database
 /// car id. No caller input is interpolated.

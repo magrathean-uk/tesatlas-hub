@@ -331,6 +331,7 @@ fn initial_schema_22_finalizer_never_exposes_only_schema_21() {
                 archive: None,
             },
             updates: digest,
+            position_checkpoint: None,
             committed: false,
             superseding: None,
         };

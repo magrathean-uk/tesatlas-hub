@@ -1202,6 +1202,7 @@ async fn import_pass(
     let mut direct = first_capture.packs;
     store.stage_import_drive_repair_capture(run_id, direct.repair_candidates.as_ref())?;
     let updates_v2_2 = first_capture.updates_v2_2;
+    let position_checkpoint = first_capture.position_checkpoint;
     let mut physical_stage = first_capture.physical_stage;
     let physical_source = physical_stage
         .as_ref()
@@ -1246,7 +1247,13 @@ async fn import_pass(
             store.pending_physical_v3_control_admission_for_vehicle(vehicle.vehicle_id)?
     {
         let digest = stage.stage_mut().sealed_content_digest()?;
-        current.snapshot_id == crate::physical_publication::physical_v3_snapshot_id(digest, &binding)
+        let checkpoint_matches = if let Some(checkpoint) = &position_checkpoint {
+            store.history_position_checkpoint(&binding)?.as_ref() == Some(checkpoint)
+        } else {
+            true
+        };
+        checkpoint_matches
+            && current.snapshot_id == crate::physical_publication::physical_v3_snapshot_id(digest, &binding)
             && store
                 .physical_v3_kept(vehicle.vehicle_id)?
                 .is_some_and(|kept| kept.archive.is_some())
@@ -1269,6 +1276,7 @@ async fn import_pass(
             &materialised_drives,
             &materialised_charges,
             &updates_v2_2,
+            position_checkpoint,
         ) {
             Ok(intent) => Some(intent),
             Err(error) => {

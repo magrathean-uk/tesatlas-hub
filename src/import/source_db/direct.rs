@@ -122,6 +122,7 @@ pub(crate) struct DirectSnapshotCapture {
     pub updates_v2_2: DirectUpdatesSourceV2_2,
     pub open_session: SourceDbOpenSession,
     pub physical_stage: Option<crate::source_db_stage::OwnedSourceDbStage>,
+    pub position_checkpoint: Option<crate::source_db_reader::SourceDbPositionCheckpoint>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -414,6 +415,16 @@ where
                 )
                 .await?,
             );
+            if source.verifies_history_role() {
+                match crate::source_db_reader::read_source_db_position_checkpoint(
+                    &lease, selected_car_id_i16, read_limits,
+                )
+                .await
+                {
+                    Ok(checkpoint) => capture.position_checkpoint = Some(checkpoint),
+                    Err(error) => tracing::warn!(%error, "position checkpoint unavailable for this history import"),
+                }
+            }
         }
         tracing::info!(
             selected_car_id,
@@ -1353,6 +1364,7 @@ async fn write_from_session(
         updates_v2_2,
         open_session,
         physical_stage: None,
+        position_checkpoint: None,
     })
 }
 

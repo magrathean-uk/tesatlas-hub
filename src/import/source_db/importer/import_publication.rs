@@ -212,6 +212,7 @@ fn capture_import_publication(
     drives: &[ProjectionDrive],
     charges: &[ProjectionCharge],
     updates: &DirectUpdatesSourceV2_2,
+    position_checkpoint: Option<crate::source_db_reader::SourceDbPositionCheckpoint>,
 ) -> Result<crate::db::ImportPublicationIntent, SourceDbImportError> {
     let vehicle_id = binding.vehicle_id;
     sweep_import_publication_files(store);
@@ -257,6 +258,7 @@ fn capture_import_publication(
                 }),
             },
             updates: Sha256Digest::of_bytes(&updates_bytes).to_string(),
+            position_checkpoint,
             committed: false,
             superseding: None,
         };

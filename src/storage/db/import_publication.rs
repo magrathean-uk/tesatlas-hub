@@ -23,6 +23,9 @@ pub(crate) struct ImportPublicationIntent {
     pub(crate) kept: PhysicalV3Kept,
     /// SHA-256 of the captured schema-2.2 source facts.
     pub(crate) updates: String,
+    /// Bounded source-position ranges read from the same exported snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) position_checkpoint: Option<crate::source_db_reader::SourceDbPositionCheckpoint>,
     /// Set by the commit that consumed `run_id`.
     #[serde(default)]
     pub(crate) committed: bool,
@@ -118,6 +121,17 @@ fn import_publication_intent_key(vehicle_id: Uuid) -> String {
 
 fn physical_v3_import_revision_key(vehicle_id: Uuid) -> String {
     format!("physical_v3_import_revision:{vehicle_id}")
+}
+
+fn history_position_checkpoint_key(vehicle_id: Uuid) -> String {
+    format!("history_position_checkpoint:{vehicle_id}")
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CommittedHistoryPositionCheckpoint {
+    run_id: Uuid,
+    binding: ProjectionBinding,
+    checkpoint: crate::source_db_reader::SourceDbPositionCheckpoint,
 }
 
 fn metadata_value_in(connection: &Connection, key: &str) -> Result<Option<String>, StoreError> {
@@ -378,6 +392,7 @@ fn finish_history_import_revision_in(
                 && recorded.binding == intent.binding
                 && recorded.kept == intent.kept
                 && recorded.updates == intent.updates
+                && recorded.position_checkpoint == intent.position_checkpoint
         })
         .ok_or(StoreError::ImportGenerationConflict)?;
     if !stamp_physical_v3_import_head_in(connection, vehicle_id, snapshot_id, recorded.run_id)?
@@ -390,6 +405,20 @@ fn finish_history_import_revision_in(
         )?
     {
         return Err(StoreError::ImportGenerationConflict);
+    }
+    let checkpoint_key = history_position_checkpoint_key(vehicle_id);
+    if let Some(checkpoint) = recorded.position_checkpoint {
+        let value = serde_json::to_string(&CommittedHistoryPositionCheckpoint {
+            run_id: recorded.run_id,
+            binding: recorded.binding,
+            checkpoint,
+        })
+        .map_err(StoreError::SerializeLifecycleRow)?;
+        put_metadata_in(connection, &checkpoint_key, &value)?;
+    } else {
+        connection
+            .execute("DELETE FROM hub_metadata WHERE key = ?1", params![checkpoint_key])
+            .map_err(StoreError::Query)?;
     }
     connection
         .execute("DELETE FROM hub_metadata WHERE key = ?1", params![key])
@@ -680,6 +709,25 @@ impl HubStore {
         vehicle_id: Uuid,
     ) -> Result<Option<PhysicalV3ImportRevision>, StoreError> {
         physical_v3_import_revision_in(&self.open_read_only_connection()?, vehicle_id)
+    }
+
+    /// Return only a checkpoint for the current, published import revision.
+    /// Existing catalogues and aborted imports may have no usable checkpoint.
+    pub(crate) fn history_position_checkpoint(
+        &self,
+        binding: &ProjectionBinding,
+    ) -> Result<Option<crate::source_db_reader::SourceDbPositionCheckpoint>, StoreError> {
+        let mut connection = self.open_read_only_connection()?;
+        let transaction = connection.transaction().map_err(StoreError::Begin)?;
+        let vehicle = binding.vehicle_id;
+        let Some(revision) = physical_v3_import_revision_in(&transaction, vehicle)? else {
+            return Ok(None);
+        };
+        Ok(metadata_value_in(&transaction, &history_position_checkpoint_key(vehicle))?
+            .and_then(|value| serde_json::from_str::<CommittedHistoryPositionCheckpoint>(&value).ok())
+            .filter(|recorded| &recorded.binding == binding && recorded.run_id == revision.run_id
+                && revision.head.is_some())
+            .map(|recorded| recorded.checkpoint))
     }
 
     /// Makes a committed import's capture the vehicle's kept record in one

@@ -889,6 +889,7 @@ fn commit_projected_successor_with(
             &projected.snapshot.drives,
             &projected.snapshot.charges,
             &updates_source(),
+            None,
         )
         .expect("capture before the commit");
         kept = Some(stage);

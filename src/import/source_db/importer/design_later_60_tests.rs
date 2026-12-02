@@ -101,6 +101,7 @@ pub(super) fn commit_captured_import(
         &projected.snapshot.drives,
         &projected.snapshot.charges,
         &updates_source(),
+        None,
     )
     .expect("capture before the commit");
     let capture = capture_everything(fixture, run_id, &projected);
@@ -175,6 +176,7 @@ fn history_reimport_switches_both_routes_in_one_commit() {
         let intent = capture_import_publication(
             &fixture.store, &fixture.gate, run_id, &fixture.binding, stage.stage_mut(),
             &projected.snapshot.drives, &projected.snapshot.charges, &updates,
+            None,
         ).expect("captured import");
         let capture = capture_everything(&fixture, run_id, &projected);
         let input = HistoryCatchupInput {
@@ -539,6 +541,7 @@ fn design_later_60_interruption_before_the_commit_drops_the_capture_and_keeps_th
         &projected.snapshot.drives,
         &projected.snapshot.charges,
         &updates_source(),
+        None,
     )
     .expect("capture");
     drop(stage);
@@ -568,6 +571,7 @@ fn design_later_60_interruption_before_the_commit_drops_the_capture_and_keeps_th
         &projected.snapshot.drives,
         &projected.snapshot.charges,
         &updates_source(),
+        None,
     )
     .expect("capture");
     fixture.store.abort_import_generation(run_id).expect("abort");
@@ -990,6 +994,7 @@ fn design_later_60_uncommitted_retry_keeps_the_earlier_committed_intent() {
             &projected.snapshot.drives,
             &projected.snapshot.charges,
             &updates_source(),
+            None,
         )
         .expect("the retry captures");
         drop(stage);
