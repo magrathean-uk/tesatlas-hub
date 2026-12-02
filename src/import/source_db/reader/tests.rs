@@ -91,6 +91,7 @@ fn source_credential_disabled_snapshot_has_no_credential_field(value: &serde_jso
 fn postgres_transport_allows_ssl_off_only_for_private_destinations() {
     let address = |host: std::net::IpAddr| std::net::SocketAddr::new(host, 5432);
     let private = ReadOnlySource::parse("postgresql://reader@db.home/db").unwrap();
+    let history_private = private.clone().require_history_role();
     let home_network = [
         address("192.168.1.20".parse().unwrap()),
         address("10.0.0.8".parse().unwrap()),
@@ -99,24 +100,39 @@ fn postgres_transport_allows_ssl_off_only_for_private_destinations() {
         address("::ffff:192.168.1.20".parse().unwrap()),
     ];
     assert_eq!(
-        source_transport(&private, &home_network),
+        source_transport(&history_private, &home_network),
         SourceTransport::PrivateNetworkMayUsePlaintext
     );
 
     let loopback = ReadOnlySource::parse("postgresql://reader@127.0.0.1/db").unwrap();
     assert_eq!(
         source_transport(&loopback, &[address("127.0.0.1".parse().unwrap())]),
+        SourceTransport::PlaintextLoopback
+    );
+    assert_eq!(
+        source_transport(
+            &loopback.clone().require_history_role(),
+            &[address("127.0.0.1".parse().unwrap())]
+        ),
         SourceTransport::PrivateNetworkMayUsePlaintext
+    );
+    assert_eq!(
+        source_transport(&private, &home_network),
+        SourceTransport::VerifiedTls,
+        "non-history callers retain their remote TLS requirement"
     );
 
     let public = ReadOnlySource::parse("postgresql://reader@db.example/db").unwrap();
     assert_eq!(
-        source_transport(&public, &[address("203.0.113.9".parse().unwrap())]),
+        source_transport(
+            &public.clone().require_history_role(),
+            &[address("203.0.113.9".parse().unwrap())]
+        ),
         SourceTransport::VerifiedTls
     );
     assert_eq!(
         source_transport(
-            &private,
+            &history_private,
             &[
                 address("192.168.1.20".parse().unwrap()),
                 address("203.0.113.9".parse().unwrap()),
@@ -126,12 +142,12 @@ fn postgres_transport_allows_ssl_off_only_for_private_destinations() {
         "a mixed public/private DNS answer set stays strict"
     );
     assert_eq!(
-        source_transport(&private, &[address("100.64.0.8".parse().unwrap())]),
+        source_transport(&history_private, &[address("100.64.0.8".parse().unwrap())]),
         SourceTransport::VerifiedTls,
         "shared carrier address space is not treated as a home LAN"
     );
     assert_eq!(
-        source_transport(&private, &[]),
+        source_transport(&history_private, &[]),
         SourceTransport::VerifiedTls,
         "an empty destination set does not grant plaintext"
     );
@@ -139,7 +155,10 @@ fn postgres_transport_allows_ssl_off_only_for_private_destinations() {
     let strict =
         ReadOnlySource::parse("postgresql://reader@192.168.1.20/db?sslmode=verify-full").unwrap();
     assert_eq!(
-        source_transport(&strict, &[address("192.168.1.20".parse().unwrap())]),
+        source_transport(
+            &strict.require_history_role(),
+            &[address("192.168.1.20".parse().unwrap())]
+        ),
         SourceTransport::VerifiedTls
     );
 }
@@ -161,8 +180,14 @@ fn source_postgres_configuration_pins_resolved_addresses_and_cancel_ssl_mode() {
         SslMode::Require,
     );
     assert_eq!(required.get_hostaddrs().len(), 2);
-    assert_eq!(required.get_hostaddrs()[0], "192.168.1.20".parse().unwrap());
-    assert_eq!(required.get_hostaddrs()[1], "192.168.1.21".parse().unwrap());
+    assert_eq!(
+        required.get_hostaddrs()[0],
+        "192.168.1.20".parse::<std::net::IpAddr>().unwrap()
+    );
+    assert_eq!(
+        required.get_hostaddrs()[1],
+        "192.168.1.21".parse::<std::net::IpAddr>().unwrap()
+    );
     assert_eq!(required.get_ssl_mode(), SslMode::Require);
     assert!(required.get_hosts().iter().all(|host| matches!(
         host,
@@ -178,6 +203,47 @@ fn source_postgres_configuration_pins_resolved_addresses_and_cancel_ssl_mode() {
         SslMode::Disable,
     );
     assert_eq!(clear.get_ssl_mode(), SslMode::Disable);
+}
+
+#[tokio::test]
+async fn private_source_probe_does_not_let_a_later_blackhole_block_a_reachable_address() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let responsive = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("responsive listener");
+    let responsive_address = responsive.local_addr().expect("responsive address");
+    let responsive_task = tokio::spawn(async move {
+        let (mut server, _) = responsive.accept().await.expect("responsive accept");
+        let mut request = [0; 8];
+        server.read_exact(&mut request).await.expect("SSLRequest");
+        assert_eq!(request, POSTGRES_SSL_REQUEST);
+        server.write_all(b"N").await.expect("plaintext response");
+    });
+
+    let blackholed = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("blackhole listener");
+    let blackholed_address = blackholed.local_addr().expect("blackhole address");
+    let blackholed_task = tokio::spawn(async move {
+        let (mut server, _) = blackholed.accept().await.expect("blackhole accept");
+        let mut request = [0; 8];
+        server.read_exact(&mut request).await.expect("SSLRequest");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    });
+
+    let started = tokio::time::Instant::now();
+    let (tls, plaintext, last_error) = probe_private_source_addresses(
+        &[responsive_address, blackholed_address],
+        Duration::from_millis(80),
+    )
+    .await;
+    assert!(started.elapsed() < Duration::from_millis(250));
+    assert!(tls.is_empty());
+    assert_eq!(plaintext, vec![responsive_address]);
+    assert_eq!(last_error.unwrap().kind(), io::ErrorKind::TimedOut);
+    responsive_task.await.expect("responsive server");
+    blackholed_task.await.expect("blackholed server");
 }
 
 #[tokio::test]
@@ -219,12 +285,17 @@ async fn a_private_postgres_server_that_declines_ssl_accepts_the_plaintext_start
         .expect("loopback listener");
     let port = listener.local_addr().expect("listener address").port();
     let server_task = tokio::spawn(async move {
-        let (mut server, _) = listener.accept().await.expect("SSL probe connection");
+        let (mut probe, _) = listener.accept().await.expect("SSL probe connection");
         let mut request = [0; 8];
-        server.read_exact(&mut request).await.expect("SSLRequest");
+        probe.read_exact(&mut request).await.expect("SSLRequest");
         assert_eq!(request, POSTGRES_SSL_REQUEST);
-        server.write_all(b"N").await.expect("plaintext response");
+        probe.write_all(b"N").await.expect("plaintext response");
+        drop(probe);
 
+        let (mut server, _) = listener
+            .accept()
+            .await
+            .expect("PostgreSQL startup connection");
         let length = server.read_i32().await.expect("startup length");
         let mut startup = vec![0; usize::try_from(length - 4).expect("startup body length")];
         server.read_exact(&mut startup).await.expect("startup body");
@@ -249,9 +320,18 @@ async fn a_private_postgres_server_that_declines_ssl_accepts_the_plaintext_start
         connect_timeout: Duration::from_secs(2),
         ..SourceDbReadLimits::default()
     };
-    let (client, connection_task) = connect_source(&source, &password, limits)
-        .await
-        .expect("SSL-off private source connects");
+    let (client, connection_task) = connect_private_source(
+        &source,
+        "reader",
+        &password,
+        limits,
+        &[std::net::SocketAddr::new(
+            "127.0.0.1".parse::<std::net::IpAddr>().unwrap(),
+            port,
+        )],
+    )
+    .await
+    .expect("SSL-off private source connects");
     drop(client);
     connection_task.abort();
     server_task.await.expect("fake PostgreSQL server");

@@ -75,9 +75,9 @@ and hostnames with any public DNS result require verified TLS. To require
 verified TLS on a private endpoint, add `?sslmode=verify-full` to the URL.
 Hub never retries a failed certificate or TLS handshake without TLS. For
 PostgreSQL on the same Mac, use `127.0.0.1` as the host. If your home network
-already resolves a TeslaMate hostname to its private LAN address, you can use
-that hostname instead of the IP; no DNS or certificate changes are needed for
-a TLS-disabled database on that private network.
+already resolves the recorder's existing hostname to its private LAN address,
+you can use that hostname instead of the IP; no DNS or certificate changes
+are needed for a TLS-disabled database on that private network.
 
 On the Mac, run the following in Terminal and enter the same reader password
 at the hidden prompt. The command creates a new owner-only file in your home
