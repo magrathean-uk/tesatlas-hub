@@ -1790,20 +1790,12 @@ impl HubStore {
         {
             return Err(StoreError::LineageCatalogConflict);
         }
-        crate::updates_delivery::validate_schema_22_pair(schema_22_manifest, schema_22_noop)
-            .map_err(|error| StoreError::InvalidSchema22Pair(error.message))?;
-        let noop_bytes = serde_json::to_vec(schema_22_noop)
-            .map_err(|error| StoreError::InvalidSchema22Pair(error.to_string()))?;
-        self.prepare_schema_22_noop_publication(publication_gate, vehicle_id, None)?;
-        self.publish_schema_22_noop(publication_gate, schema_22_noop)?;
-        let stored_noop = self
-            .schema_22_noop_for_snapshot(vehicle_id, schema_22_manifest.snapshot_id)?
-            .ok_or(StoreError::Schema22NoOpNotFound)?;
-        if stored_noop != noop_bytes {
-            return Err(StoreError::InvalidSchema22Pair(
-                "schema 2.2 no-op changed before catalogue publication".into(),
-            ));
-        }
+        self.prepare_schema_22_manifest_pair(
+            publication_gate,
+            schema_22_manifest,
+            schema_22_noop,
+            None,
+        )?;
         let transfer = projection_state
             .sealed_transfer_for_import_generation(run_id, binding.selected_car_id)?;
         let mut connection = self.open()?;

@@ -96,6 +96,36 @@ impl HubStore {
         self.commit_manifest_transaction(transaction, manifest)
     }
 
+    /// Persist and verify the signed sidecar before any caller makes the
+    /// manifest visible in SQLite. Keep the current revision's sidecar pinned.
+    pub(crate) fn prepare_schema_22_manifest_pair(
+        &self,
+        publication_gate: &PublicationGate,
+        manifest: &SyncManifest,
+        noop: &crate::updates_delivery::SignedNoOpState,
+        current_snapshot_id: Option<Uuid>,
+    ) -> Result<(), StoreError> {
+        crate::updates_delivery::validate_schema_22_pair(manifest, noop)
+            .map_err(|error| StoreError::InvalidSchema22Pair(error.message))?;
+        let expected = serde_json::to_vec(noop)
+            .map_err(|error| StoreError::InvalidSchema22Pair(error.to_string()))?;
+        self.prepare_schema_22_noop_publication(
+            publication_gate,
+            manifest.vehicle_id,
+            current_snapshot_id,
+        )?;
+        self.publish_schema_22_noop(publication_gate, noop)?;
+        let stored = self
+            .schema_22_noop_for_snapshot(manifest.vehicle_id, manifest.snapshot_id)?
+            .ok_or(StoreError::Schema22NoOpNotFound)?;
+        if stored != expected {
+            return Err(StoreError::InvalidSchema22Pair(
+                "schema 2.2 no-op changed before catalogue publication".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn publish_schema_22_manifest(
         &self,
         _publication_gate: &PublicationGate,
