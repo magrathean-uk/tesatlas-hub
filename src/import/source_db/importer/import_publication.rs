@@ -1105,6 +1105,7 @@ struct HistoryCatchupInput<'a> {
     drives: &'a [ProjectionDrive],
     charges: &'a [ProjectionCharge],
     stage: Option<crate::source_db_stage::OwnedSourceDbStage>,
+    refresh_budget: Option<&'a HistoryRefreshBudget>,
 }
 
 /// Capture one direct source snapshot for either the normal import path or
@@ -1129,6 +1130,7 @@ async fn capture_direct_import_snapshot(
     window_rebind: bool,
     legacy_bridge: bool,
     capture_physical: bool,
+    require_checkpoint: bool,
     progress: SourceDbMigrationProgressReporter,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError> {
     let writer = ProjectionPackWriter::new(store.packs_dir())
@@ -1181,7 +1183,9 @@ async fn capture_direct_import_snapshot(
         };
     if successor {
         let position_reuse = if capture_physical && source.verifies_history_role() {
-            prepare_history_position_reuse(store, &binding)
+            prepare_history_position_reuse(
+                store, &binding, require_checkpoint.then_some(limits.maximum_stage_bytes),
+            )
         } else {
             None
         };
@@ -1196,6 +1200,7 @@ async fn capture_direct_import_snapshot(
             capture_range,
             physical_imports_dir,
             position_reuse,
+            require_checkpoint,
             progress,
             capture_factory,
         )
@@ -1221,39 +1226,53 @@ async fn capture_direct_import_snapshot(
 fn prepare_history_position_reuse(
     store: &HubStore,
     binding: &ProjectionBinding,
-) -> Option<crate::source_db_reader::HistoryPositionReuse> {
+    maximum_archive_bytes: Option<u64>,
+) -> Option<crate::source_db_reader::HistoryPositionArchive> {
     use std::os::unix::fs::PermissionsExt;
 
     let load = || {
-        let Some(checkpoint) = store.history_position_checkpoint(binding).map_err(|error| error.to_string())? else {
+        let Some((checkpoint, kept)) = store.history_position_archive(binding)
+            .map_err(|error| error.to_string())? else {
             return Ok(None);
         };
-        let Some(kept) = store.physical_v3_kept(binding.vehicle_id).map_err(|error| error.to_string())? else {
+        let Some(archive) = kept.archive.clone().filter(|archive| {
+            maximum_archive_bytes.is_none_or(|maximum| archive.decoded_bytes <= maximum && archive.bytes <= maximum)
+        }) else {
             return Ok(None);
         };
-        let Some(archive) = &kept.archive else {
-            return Ok(None);
-        };
+        let kept_dir = physical_kept_dir(store);
         let staging = store.imports_dir().join(".staging");
-        crate::hub_pack::ensure_private_staging_directory(&staging).map_err(|error| error.to_string())?;
-        let scratch = tempfile::Builder::new()
-            .prefix("history-position-reuse-")
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir_in(&staging)
-            .map_err(|error| error.to_string())?;
-        let stage = open_archived_working_in_scratch(
-            &physical_kept_dir(store), &kept, archive, binding, scratch.path(),
-        )?;
-        Ok::<_, String>(Some(crate::source_db_reader::HistoryPositionReuse {
+        let binding = binding.clone();
+        let open = move |checkpoint| {
+            let load = || {
+                crate::hub_pack::ensure_private_staging_directory(&staging).map_err(|error| error.to_string())?;
+                let scratch = tempfile::Builder::new()
+                    .prefix("history-position-reuse-")
+                    .permissions(std::fs::Permissions::from_mode(0o700))
+                    .tempdir_in(&staging)
+                    .map_err(|error| error.to_string())?;
+                let stage = open_archived_working_in_scratch(
+                    &kept_dir, &kept, &archive, &binding, scratch.path(),
+                )?;
+                Ok::<_, String>(crate::source_db_reader::HistoryPositionReuse {
+                    checkpoint,
+                    stage,
+                    _scratch: scratch,
+                })
+            };
+            load().map_err(|error| {
+                tracing::warn!(%error, "verified position checkpoint stage unavailable");
+            }).ok()
+        };
+        Ok::<_, String>(Some(crate::source_db_reader::HistoryPositionArchive {
             checkpoint,
-            stage,
-            _scratch: scratch,
+            open: Box::new(open),
         }))
     };
     match load() {
         Ok(prior) => prior,
         Err(error) => {
-            tracing::warn!(%error, "verified position checkpoint stage unavailable; using the manual full capture");
+            tracing::warn!(%error, "verified position checkpoint metadata unavailable");
             None
         }
     }
@@ -1308,7 +1327,10 @@ fn prepare_history_catchup<'a>(
 ) -> Result<PreparedHistoryCatchup<'a>, SourceDbImportError> {
     use std::os::unix::fs::PermissionsExt;
 
-    let HistoryCatchupInput { intent, legacy_head, updates, drives, charges, stage: _ } = *input;
+    let HistoryCatchupInput { intent, legacy_head, updates, drives, charges, refresh_budget, .. } = *input;
+    if let Some(budget) = refresh_budget {
+        budget.check()?;
+    }
     let vehicle_id = intent.binding.vehicle_id;
     let failure = |reason| SourceDbImportError::HistoryPublicationPreparation { vehicle_id, reason };
     let now_ms = handback_clock_ms()?;
@@ -1350,6 +1372,9 @@ fn prepare_history_catchup<'a>(
     }
     let expected_kept = store.physical_v3_kept(vehicle_id)?;
     install_import_publication_capture_files(store, gate, intent).map_err(failure)?;
+    if let Some(budget) = refresh_budget {
+        budget.check()?;
+    }
     Ok(PreparedHistoryCatchup {
         transaction: crate::db::PreparedHistorySuccessor {
             intent,

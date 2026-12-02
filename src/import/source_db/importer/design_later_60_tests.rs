@@ -186,6 +186,7 @@ fn history_reimport_switches_both_routes_in_one_commit() {
             drives: &projected.snapshot.drives,
             charges: &projected.snapshot.charges,
             stage: None,
+            refresh_budget: None,
         };
         let fault = abort.then(|| inject(DurabilityFaultPoint::CatalogueBeforeCommit));
         let changed = publish_planned_direct_successor_to(

@@ -1241,6 +1241,31 @@ impl HubStore {
         ))
     }
 
+    /// Finds the current vehicle that owns this selected source alias without
+    /// registering a new source, adopting an alias, or changing vehicle data.
+    pub(crate) fn history_vehicle_for_source(
+        &self,
+        source: &SourceDescriptor,
+        source_vehicle_key: &str,
+    ) -> Result<Option<Uuid>, StoreError> {
+        source.validate()?;
+        let mut connection = self.open_read_only_connection()?;
+        let transaction = connection.transaction().map_err(StoreError::Begin)?;
+        let Some(source) = find_source(&transaction, source)? else {
+            return Ok(None);
+        };
+        let vehicle: Option<String> = transaction
+            .query_row(
+                "SELECT vehicle_id FROM vehicle_identity_aliases
+                  WHERE alias_kind = 'source_key' AND alias_value = ?1",
+                params![format!("{}:{source_vehicle_key}", source.source_id)],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::Query)?;
+        vehicle.map(|value| parse_stored_uuid("vehicle_id", &value)).transpose()
+    }
+
     /// Read-only: whether [`Self::register_source`] and [`Self::register_vehicle`]
     /// with these descriptors would change nothing, and if so the identity they
     /// would return (G2-6 6A S5, C-6). `vehicle.source_id` is ignored; the source

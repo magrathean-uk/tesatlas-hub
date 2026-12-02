@@ -437,9 +437,27 @@ async fn history_two_car_late_close_preserves_both_heads_when_commit_aborts() {
     drop(owner);
     owner_connection.await.expect("fixture task").expect("fixture owner closed");
 
+    let stop = tokio_util::sync::CancellationToken::new();
+    let cancelled = stop.child_token();
+    cancelled.cancel();
+    assert!(matches!(
+        refresh_selected_history(&store, &source, &password, &cursor_key, &request, vehicle, limits, cancelled)
+            .await,
+        Err(SourceDbImportError::HistoryRefreshInterrupted),
+    ));
+    let tiny_limits = SourceDbReadLimits { maximum_rows: 1, ..limits };
+    for (expected, bounds) in [(Uuid::nil(), limits), (vehicle, tiny_limits)] {
+        assert!(matches!(
+            refresh_selected_history(&store, &source, &password, &cursor_key, &request,
+                expected, bounds, stop.child_token()).await,
+            Err(SourceDbImportError::Direct(SourceDbDirectError::HistoryCheckpointRequired)),
+        ));
+        assert_eq!(visible(&store), old);
+    }
+
     let fault = inject(DurabilityFaultPoint::CatalogueBeforeCommit);
-    let interrupted = import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
-        &store, &source, &password, &cursor_key, &request, limits, Default::default(),
+    let interrupted = refresh_selected_history(
+        &store, &source, &password, &cursor_key, &request, vehicle, limits, stop.child_token(),
     )
     .await
     .expect_err("abort the catch-up at its catalogue commit");
@@ -451,12 +469,13 @@ async fn history_two_car_late_close_preserves_both_heads_when_commit_aborts() {
     assert_eq!(visible(&store), old);
 
     let mut first_catchup = None;
-    for _ in 0..3 {
-        import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
-            &store, &source, &password, &cursor_key, &request, limits, Default::default(),
+    for repeat in 0..3 {
+        let report = refresh_selected_history(
+            &store, &source, &password, &cursor_key, &request, vehicle, limits, stop.child_token(),
         )
         .await
         .expect("selected catch-up or unchanged replay");
+        assert_eq!(report.skipped, repeat > 0);
         let current = visible(&store);
         assert_ne!(current.0, old.0);
         assert_eq!(current.1, [1101, 1102]);

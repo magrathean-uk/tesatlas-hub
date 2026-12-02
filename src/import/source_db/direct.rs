@@ -65,7 +65,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DirectCaptureMode {
     PublishPacks,
-    SuccessorDiff,
+    SuccessorDiff { require_checkpoint: bool },
     LegacyBridgeCapture,
 }
 
@@ -212,7 +212,8 @@ pub(crate) async fn capture_direct_successor_diff_with_projection_state<F>(
     snapshot_id: Uuid,
     sequence: SequenceRange,
     physical_imports_dir: Option<&Path>,
-    position_reuse: Option<crate::source_db_reader::HistoryPositionReuse>,
+    position_reuse: Option<crate::source_db_reader::HistoryPositionArchive>,
+    require_checkpoint: bool,
     progress: SourceDbMigrationProgressReporter,
     mut capture_factory: F,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError>
@@ -232,7 +233,7 @@ where
         sequence,
         progress,
         |limits| capture_factory(limits).map(Some),
-        DirectCaptureMode::SuccessorDiff,
+        DirectCaptureMode::SuccessorDiff { require_checkpoint },
         true,
         physical_imports_dir,
         position_reuse,
@@ -297,7 +298,7 @@ async fn write_direct_full_snapshot_with_capture_factory<F>(
     capture_mode: DirectCaptureMode,
     capture_projection_state: bool,
     physical_imports_dir: Option<&Path>,
-    mut position_reuse: Option<crate::source_db_reader::HistoryPositionReuse>,
+    position_reuse: Option<crate::source_db_reader::HistoryPositionArchive>,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError>
 where
     F: FnMut(
@@ -323,6 +324,10 @@ where
         )
         .await?;
         let total_rows = direct_source_row_count(source_counts)?;
+        let require_checkpoint = matches!(capture_mode, DirectCaptureMode::SuccessorDiff { require_checkpoint: true });
+        if require_checkpoint && total_rows > u64::try_from(read_limits.maximum_rows).unwrap_or(u64::MAX) {
+            return Err(SourceDbDirectError::HistoryCheckpointRequired);
+        }
         progress.report(SourceDbMigrationPhase::Counting, 0, total_rows);
         tracing::info!(
             selected_car_id,
@@ -351,7 +356,7 @@ where
             .with_minimum_free_bytes(read_limits.minimum_free_bytes);
         let estimated_final_bytes = match capture_mode {
             DirectCaptureMode::PublishPacks => direct_projected_output_estimate(source_counts)?,
-            DirectCaptureMode::SuccessorDiff => direct_projected_output_estimate(source_counts)?,
+            DirectCaptureMode::SuccessorDiff { .. } => direct_projected_output_estimate(source_counts)?,
             DirectCaptureMode::LegacyBridgeCapture => 0,
         };
         capture_writer.ensure_incremental_capture_capacity_with_final_estimate(
@@ -363,7 +368,7 @@ where
         // old default/retry policy, never the current dense-corpus hint.
         let mut fragment_limits = match capture_mode {
             DirectCaptureMode::PublishPacks => initial_direct_fragment_limits(source_counts),
-            DirectCaptureMode::SuccessorDiff => initial_direct_fragment_limits(source_counts),
+            DirectCaptureMode::SuccessorDiff { .. } => initial_direct_fragment_limits(source_counts),
             DirectCaptureMode::LegacyBridgeCapture => SourceDbFragmentLimits::default(),
         };
         let position_checkpoint = if physical_imports_dir.is_some() && source.verifies_history_role() {
@@ -381,6 +386,15 @@ where
         } else {
             None
         };
+        let mut position_reuse = match (&position_checkpoint, position_reuse) {
+            (Some(current), Some(archive)) if current.bounded_change_count(&archive.checkpoint).is_some() => {
+                (archive.open)(archive.checkpoint)
+            }
+            _ => None,
+        };
+        if require_checkpoint && position_reuse.is_none() {
+            return Err(SourceDbDirectError::HistoryCheckpointRequired);
+        }
         let mut physical_stage = match (
             physical_imports_dir,
             position_checkpoint.as_ref(),
@@ -770,7 +784,7 @@ fn direct_projection_state_limits(
         .and_then(|value| value.checked_add(counts.updates))
         .ok_or(SourceDbDirectError::ProjectionStateCapacityOverflow)?;
     let bytes_per_row = match capture_mode {
-        DirectCaptureMode::SuccessorDiff => DIRECT_SUCCESSOR_STATE_BYTES_PER_ROW,
+        DirectCaptureMode::SuccessorDiff { .. } => DIRECT_SUCCESSOR_STATE_BYTES_PER_ROW,
         DirectCaptureMode::PublishPacks | DirectCaptureMode::LegacyBridgeCapture => {
             DIRECT_INITIAL_STATE_BYTES_PER_ROW
         }
@@ -788,14 +802,14 @@ fn direct_projection_state_limits(
         });
     }
     let changed_payload_bytes = match capture_mode {
-        DirectCaptureMode::SuccessorDiff => read_limits
+        DirectCaptureMode::SuccessorDiff { .. } => read_limits
             .maximum_stage_bytes
             .saturating_sub(base_state_bytes)
             .clamp(1, DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES),
         DirectCaptureMode::PublishPacks | DirectCaptureMode::LegacyBridgeCapture => 1,
     };
     let max_state_bytes = match capture_mode {
-        DirectCaptureMode::SuccessorDiff => base_state_bytes
+        DirectCaptureMode::SuccessorDiff { .. } => base_state_bytes
             .checked_add(changed_payload_bytes)
             .ok_or(SourceDbDirectError::ProjectionStateCapacityOverflow)?,
         DirectCaptureMode::PublishPacks | DirectCaptureMode::LegacyBridgeCapture => {
@@ -1209,7 +1223,7 @@ async fn write_from_session(
         DirectCaptureMode::PublishPacks => sink
             .without_physical_fingerprint()
             .with_synchronous_pack_builds(),
-        DirectCaptureMode::SuccessorDiff => sink
+        DirectCaptureMode::SuccessorDiff { .. } => sink
             .without_physical_fingerprint()
             .with_synchronous_pack_builds(),
         DirectCaptureMode::LegacyBridgeCapture => sink.capture_only(),
@@ -1332,7 +1346,7 @@ async fn write_from_session(
     )
     .await?;
     let updates_accounted = match capture_mode {
-        DirectCaptureMode::PublishPacks | DirectCaptureMode::SuccessorDiff => {
+        DirectCaptureMode::PublishPacks | DirectCaptureMode::SuccessorDiff { .. } => {
             let emitted = write_direct_update_fragments(
                 client,
                 selected_car_id,
@@ -1372,7 +1386,7 @@ async fn write_from_session(
     }
     let fingerprint = logical_fingerprint.finish();
     let legacy_physical_fingerprint = match capture_mode {
-        DirectCaptureMode::PublishPacks | DirectCaptureMode::SuccessorDiff => None,
+        DirectCaptureMode::PublishPacks | DirectCaptureMode::SuccessorDiff { .. } => None,
         DirectCaptureMode::LegacyBridgeCapture => Some(
             sink.fingerprint()
                 .ok_or(SourceDbDirectError::LegacyPhysicalFingerprintMissing)?,
@@ -2519,6 +2533,8 @@ fn checked_increment(value: u64) -> Result<u64, SourceDbDirectError> {
 
 #[derive(Debug, Error)]
 pub enum SourceDbDirectError {
+    #[error("bounded history refresh needs a verified checkpoint within its limits; run a manual import")]
+    HistoryCheckpointRequired,
     #[error("Source database selected car disappeared during direct import")]
     SelectedCarMissing,
     #[error("Source database direct import page did not progress for {0}")]

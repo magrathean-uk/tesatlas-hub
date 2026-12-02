@@ -29,6 +29,12 @@ pub(crate) struct HistoryPositionReuse {
     pub(crate) _scratch: tempfile::TempDir,
 }
 
+/// Candidate predecessor metadata. Verify source admission before decoding the archive.
+pub(crate) struct HistoryPositionArchive {
+    pub(crate) checkpoint: SourceDbPositionCheckpoint,
+    pub(crate) open: Box<dyn FnOnce(SourceDbPositionCheckpoint) -> Option<HistoryPositionReuse> + Send>,
+}
+
 impl SourceDbPositionCheckpoint {
     fn has_range(&self, wanted: &SourceDbPositionRange) -> bool {
         self.ranges
@@ -36,7 +42,7 @@ impl SourceDbPositionCheckpoint {
             .is_ok_and(|index| &self.ranges[index] == wanted)
     }
 
-    fn bounded_change_count(&self, prior: &Self) -> Option<usize> {
+    pub(crate) fn bounded_change_count(&self, prior: &Self) -> Option<usize> {
         if self.version != POSITION_CHECKPOINT_VERSION || prior.version != self.version {
             return None;
         }

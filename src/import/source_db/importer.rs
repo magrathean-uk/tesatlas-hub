@@ -222,14 +222,29 @@ fn require_settled_direct_cutover(
 }
 
 #[derive(Clone, Copy)]
-enum CaptureCutoverPolicy {
+enum CaptureCutoverPolicy<'a> {
     RequireSettled,
     HistorySnapshot,
+    HistoryRefresh { vehicle_id: Uuid, budget: &'a HistoryRefreshBudget },
+}
+
+struct HistoryRefreshBudget {
+    deadline: std::time::Instant,
+    stop: tokio_util::sync::CancellationToken,
+}
+
+impl HistoryRefreshBudget {
+    fn check(&self) -> Result<(), SourceDbImportError> {
+        if self.stop.is_cancelled() || std::time::Instant::now() >= self.deadline {
+            return Err(SourceDbImportError::HistoryRefreshInterrupted);
+        }
+        Ok(())
+    }
 }
 
 async fn settle_captured_session<F, Fut>(
     captured: SourceDbOpenSession,
-    policy: CaptureCutoverPolicy,
+    policy: CaptureCutoverPolicy<'_>,
     observe_later: F,
 ) -> Result<SourceDbCutoverReconciliation, SourceDbImportError>
 where
@@ -241,7 +256,7 @@ where
     captured
         .validate()
         .map_err(SourceDbImportError::Projection)?;
-    if matches!(policy, CaptureCutoverPolicy::HistorySnapshot) {
+    if !matches!(policy, CaptureCutoverPolicy::RequireSettled) {
         // This path never transfers Tesla credentials or collector authority.
         // Completed history and open rows already belong to one exported
         // repeatable-read snapshot; later source movement cannot invalidate it.
@@ -669,6 +684,45 @@ pub async fn import_selected_from_postgres_with_schema_22(
     finish_selected_schema_22_publication(store, cursor_key, captured)
 }
 
+/// Catch up an existing read-only history binding. Without an admitted
+/// predecessor this returns an error and leaves full imports to the operator.
+#[allow(clippy::too_many_arguments)]
+pub async fn refresh_selected_history(
+    store: &HubStore,
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    cursor_key: &CursorKey,
+    request: &SourceDbImportRequest,
+    vehicle_id: Uuid,
+    mut limits: SourceDbReadLimits,
+    stop: tokio_util::sync::CancellationToken,
+) -> Result<SourceDbImportReport, SourceDbImportError> {
+    use std::time::Duration;
+
+    if !source.verifies_history_role() || request.new_import_source {
+        return Err(SourceDbDirectError::HistoryCheckpointRequired.into());
+    }
+    limits.connect_timeout = limits.connect_timeout.min(Duration::from_secs(8));
+    limits.copy_statement_timeout = limits.copy_statement_timeout.min(Duration::from_secs(60));
+    limits.maximum_rows = limits.maximum_rows.min(250_000);
+    limits.maximum_stage_bytes = limits.maximum_stage_bytes.min(384 * 1024 * 1024);
+    let budget = HistoryRefreshBudget {
+        deadline: std::time::Instant::now() + Duration::from_secs(180),
+        stop,
+    };
+    budget.check()?;
+    let policy = CaptureCutoverPolicy::HistoryRefresh { vehicle_id, budget: &budget };
+    tokio::select! {
+        biased;
+        _ = budget.stop.cancelled() => Err(SourceDbImportError::HistoryRefreshInterrupted),
+        _ = tokio::time::sleep_until(budget.deadline.into()) => Err(SourceDbImportError::HistoryRefreshInterrupted),
+        captured = import_from_postgres_with_updates_capture_policy(
+            store, source, password, cursor_key, request, limits, true,
+            SourceDbMigrationProgressReporter::default(), policy,
+        ) => captured.map(|captured| captured.report),
+    }
+}
+
 /// Selected-car schema-2.2 import with optional machine-readable progress.
 pub async fn import_selected_from_postgres_with_schema_22_and_progress(
     store: &HubStore,
@@ -842,7 +896,7 @@ async fn import_from_postgres_with_updates_capture_policy(
     limits: SourceDbReadLimits,
     prepare_schema_22: bool,
     progress: SourceDbMigrationProgressReporter,
-    cutover_policy: CaptureCutoverPolicy,
+    cutover_policy: CaptureCutoverPolicy<'_>,
 ) -> Result<CapturedSourceDbImport, SourceDbImportError> {
     let publication_gate = store.acquire_publication_gate().await?;
     match import_pass(
@@ -926,7 +980,7 @@ async fn import_pass(
     limits: SourceDbReadLimits,
     prepare_schema_22: bool,
     progress: SourceDbMigrationProgressReporter,
-    cutover_policy: CaptureCutoverPolicy,
+    cutover_policy: CaptureCutoverPolicy<'_>,
     publication_gate: PublicationGate,
 ) -> Result<ImportPass, SourceDbImportError> {
     tracing::info!(
@@ -943,6 +997,15 @@ async fn import_pass(
     let car = read_selected_car(source, password, selected_car_id, limits).await?;
     let source_vehicle_key = stable_vehicle_key_for_car(&car)?;
     let source_descriptor = SourceDescriptor::new(IMPORT_SOURCE_KIND, request.source_key.clone());
+    let refresh_budget = if let CaptureCutoverPolicy::HistoryRefresh { vehicle_id, budget } = cutover_policy {
+        budget.check()?;
+        if store.history_vehicle_for_source(&source_descriptor, &source_vehicle_key)? != Some(vehicle_id) {
+            return Err(SourceDbDirectError::HistoryCheckpointRequired.into());
+        }
+        Some(budget)
+    } else {
+        None
+    };
     let (registered_source, source_created) = store.register_source_db_import_source(
         &source_descriptor,
         request.imported_at_ms,
@@ -997,6 +1060,9 @@ async fn import_pass(
     };
     let window_rebind = window_lineage.is_some();
     let successor = prior_v2_head.is_some() && !legacy_bridge && !window_rebind;
+    if refresh_budget.is_some() && (!successor || store.history_position_checkpoint(&binding)?.is_none()) {
+        return Err(SourceDbDirectError::HistoryCheckpointRequired.into());
+    }
     // Only a successor plans the import seam ahead of its packs; a base or
     // the legacy bridge may not publish over the Hub's own collection. A
     // rebind plans it on its new base before the import returns.
@@ -1046,6 +1112,7 @@ async fn import_pass(
         window_rebind,
         legacy_bridge,
         prepare_schema_22,
+        refresh_budget.is_some(),
         progress,
     )
     .await
@@ -1199,6 +1266,7 @@ async fn import_pass(
             drives: &materialised_drives,
             charges: &materialised_charges,
             stage: physical_stage.take(),
+            refresh_budget,
         })
     } else {
         None
@@ -1265,6 +1333,9 @@ async fn import_pass(
                 store, cursor_key, &publication_gate, input, physical_seam.as_ref(), false,
             )
         }).transpose()?;
+        if let Some(budget) = refresh_budget {
+            budget.check()?;
+        }
         promote_unchanged_direct_import(
             store,
             &publication_gate,
@@ -1366,6 +1437,9 @@ async fn import_pass(
             |_| Ok(()),
         )?;
         if let DirectSuccessorRoute::NewBase(planned) = route {
+            if refresh_budget.is_some() {
+                return Err(SourceDbDirectError::HistoryCheckpointRequired.into());
+            }
             let mut event = crate::runtime::development_event_log::Event::new(
                 crate::runtime::development_event_log::Kind::CapacityFallback,
                 crate::runtime::development_event_log::Outcome::FullBase,
@@ -2659,6 +2733,8 @@ fn transport_row_count(chunks: &[BuiltProjectionPack]) -> Result<u64, Projection
 
 #[derive(Debug, Error)]
 pub enum SourceDbImportError {
+    #[error("bounded history refresh was cancelled or reached its time limit")]
+    HistoryRefreshInterrupted,
     #[error(
         "physical V3 publication failed after legacy import; retry the selected-car import: {0}"
     )]

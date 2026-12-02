@@ -719,6 +719,13 @@ impl HubStore {
         &self,
         binding: &ProjectionBinding,
     ) -> Result<Option<crate::source_db_reader::SourceDbPositionCheckpoint>, StoreError> {
+        Ok(self.history_position_archive(binding)?.map(|(checkpoint, _)| checkpoint))
+    }
+
+    pub(crate) fn history_position_archive(
+        &self,
+        binding: &ProjectionBinding,
+    ) -> Result<Option<(crate::source_db_reader::SourceDbPositionCheckpoint, PhysicalV3Kept)>, StoreError> {
         let mut connection = self.open_read_only_connection()?;
         let transaction = connection.transaction().map_err(StoreError::Begin)?;
         let vehicle = binding.vehicle_id;
@@ -739,7 +746,8 @@ impl HubStore {
         };
         let current_kept = metadata_value_in(&transaction, &physical_v3_kept_key(vehicle))?
             .and_then(|value| serde_json::from_str::<PhysicalV3Kept>(&value).ok());
-        Ok((current_kept.as_ref() == Some(&checkpoint.kept)).then_some(checkpoint.checkpoint))
+        Ok((current_kept.as_ref() == Some(&checkpoint.kept))
+            .then_some((checkpoint.checkpoint, checkpoint.kept)))
     }
 
     /// Makes a committed import's capture the vehicle's kept record in one
