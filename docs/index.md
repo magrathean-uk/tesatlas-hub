@@ -12,8 +12,6 @@ Created by György Bolyki. Published and maintained by MAGRATHEAN UK LTD.
 2. [Check an encrypted recovery copy](operations/backup-and-recovery.md#mac-history-recovery).
 3. [Keep the previous bundle, configuration and backup when upgrading](releases/upgrade.md#mac-history-only-bundle).
 
-If something fails, start with [Troubleshooting](guides/troubleshooting.md).
-
 ## Developer builds and earlier installations
 
 Use [Build from source](guides/build-from-source.md) for local builds.
