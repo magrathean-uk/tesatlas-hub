@@ -1234,9 +1234,28 @@ async fn import_pass(
             direct.fingerprint,
         );
     }
+    let unchanged_history = !legacy_bridge
+        && !window_rebind
+        && store.source_fingerprint_matches(vehicle.vehicle_id, direct.fingerprint)?;
+    let reuse_physical_head = if unchanged_history
+        && successor
+        && source.verifies_history_role()
+        && let Some(stage) = physical_stage.as_mut()
+        && let Some(current) = store.pending_physical_v3_control_admission_for_vehicle(vehicle.vehicle_id)?
+    {
+        let digest = stage.stage_mut().sealed_content_digest()?;
+        current.snapshot_id == crate::physical_publication::physical_v3_snapshot_id(digest, &binding)
+            && store.physical_v3_kept(vehicle.vehicle_id)?.is_some_and(|kept| kept.archive.is_some())
+    } else {
+        false
+    };
+    // A repeat of the same served history needs no new revision or recovery
+    // capture. Recording either would briefly withhold the existing head.
+    let physical_source = physical_source.filter(|_| !reuse_physical_head);
     // Issue #60: the capture a restart finishes this import's publication
     // from is durable, and its intent recorded, before anything commits.
     let publication = match physical_stage.as_mut() {
+        Some(_) if reuse_physical_head => None,
         Some(stage) => match capture_import_publication(
             store,
             &publication_gate,
@@ -1315,9 +1334,7 @@ async fn import_pass(
         }));
     }
     let transport_rows = transport_row_count(&direct.chunks)?;
-    if !window_rebind
-        && store.source_fingerprint_matches(vehicle.vehicle_id, direct.fingerprint)?
-    {
+    if unchanged_history {
         promote_unchanged_direct_import(
             store,
             &publication_gate,
