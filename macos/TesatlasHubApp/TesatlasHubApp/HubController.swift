@@ -3707,6 +3707,34 @@ final class HubController {
         return (try? HistoryOnlyControl.isSelected(for: configPath)) ?? true
     }
 
+    /// Existing collector configurations keep their onboarding and recovery paths.
+    var offersHistoryFirstRun: Bool {
+        guard !previewMode, developmentConfiguration == nil else { return false }
+        do {
+            if let content = try readConfigIfPresent() {
+                return Self.explicitHistoryProfile(in: content)
+            }
+            return !FileManager.default.fileExists(atPath: dataDirectory.appendingPathComponent("hub.sqlite").path)
+        } catch {
+            return false
+        }
+    }
+
+    private static func explicitHistoryProfile(in content: String) -> Bool {
+        var table: [String] = []
+        for line in content.components(separatedBy: .newlines) {
+            if let header = try? tomlHeader(line) {
+                table = header.path
+            } else if let assignment = try? tomlAssignmentKey(line),
+                      table + assignment.key == ["import_source", "mode"] {
+                let value = String(assignment.value.prefix(while: { $0 != "#" }))
+                    .trimmingCharacters(in: .whitespaces)
+                return value == "\"history-only\"" || value == "'history-only'"
+            }
+        }
+        return false
+    }
+
     /// Reasons that are safe to decide synchronously before the first status refresh.
     /// Keeping the main window hidden for these paths prevents ready-app chrome from
     /// flashing before onboarding takes over.
@@ -4092,6 +4120,7 @@ final class HubController {
                                      passwordFile: String,
                                      acceptSchemaEvidence: Bool,
                                      historyOnly: Bool = false,
+                                     prepareHistoryProfile: Bool = false,
                                      completion: @escaping (Result<HubSourceCheckResult, Error>) -> Void) {
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
         // Pure validation first: it writes nothing and launches nothing.
@@ -4100,13 +4129,21 @@ final class HubController {
             arguments = try compatibilityArguments(source: source, carID: carID,
                                                    passwordFile: passwordFile,
                                                    acceptSchemaEvidence: acceptSchemaEvidence,
-                                                   historyOnly: historyOnly)
+                                                   historyOnly: historyOnly,
+                                                   allowRemoteHistory: prepareHistoryProfile)
         } catch {
             completion(.failure(error))
             return
         }
         // Compatibility-only work owns the lifecycle but adds no Stop.
         guard let op = admit(.migration, phase: "compatibility", completion: completion) else { return }
+        if prepareHistoryProfile {
+            do { try ensureConfig(historyOnly: true) }
+            catch {
+                op.finish(.failure(error), completion: completion)
+                return
+            }
+        }
         runCompatibilityCheck(op, arguments: arguments, historyOnly: historyOnly) { result in
             op.finish(result, completion: completion)
         }
@@ -4116,7 +4153,8 @@ final class HubController {
                                         carID: String,
                                         passwordFile: String,
                                         acceptSchemaEvidence: Bool,
-                                        historyOnly: Bool) throws -> [String] {
+                                        historyOnly: Bool,
+                                        allowRemoteHistory: Bool = false) throws -> [String] {
         guard acceptSchemaEvidence else {
             throw HubActionError.commandFailed(
                 historyOnly
@@ -4125,10 +4163,10 @@ final class HubController {
             )
         }
         try Self.validateMigrationSource(source)
-        // The source check reads a numeric loopback source only (a local database or the
-        // guided import's SSH tunnel).
+        // Guided collector migration still uses its local SSH tunnel. A history
+        // profile is admitted by the CLI with stricter role and transport checks.
         let host = URLComponents(string: source)?.host
-        guard host == "127.0.0.1" || host == "::1" else {
+        guard allowRemoteHistory || host == "127.0.0.1" || host == "::1" else {
             throw HubActionError.commandFailed(HubL10n.text("hub.HubController.1532.570", fallback: "Choose a local PostgreSQL source on 127.0.0.1 or ::1."))
         }
         guard let selectedCarID = Int64(carID), selectedCarID > 0 else {
@@ -4243,7 +4281,9 @@ final class HubController {
             checkArguments = try compatibilityArguments(source: source, carID: carID,
                                                         passwordFile: passwordFile,
                                                         acceptSchemaEvidence: acceptSchemaEvidence,
-                                                        historyOnly: true)
+                                                        historyOnly: true,
+                                                        allowRemoteHistory: (try? readConfigIfPresent())
+                                                            .map(Self.explicitHistoryProfile(in:)) ?? false)
         } catch {
             completion(.failure(error))
             return
@@ -7773,7 +7813,12 @@ final class HubController {
     }
 
     private func ensureConfig(provider: String? = nil,
-                              collectorIntervalSeconds: Int? = nil) throws {
+                              collectorIntervalSeconds: Int? = nil,
+                              historyOnly: Bool = false) throws {
+        if historyOnly && !offersHistoryFirstRun {
+            throw HubActionError.commandFailed(HubL10n.text("hub.historySetup.existingProfile",
+                fallback: "This Mac already has a Hub profile. Keep its configuration and open its existing setup."))
+        }
         let manager = FileManager.default
         let configFolder = configPath.deletingLastPathComponent()
         try manager.createDirectory(at: configFolder, withIntermediateDirectories: true)
@@ -7781,6 +7826,13 @@ final class HubController {
         try manager.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
         try manager.setAttributes([.posixPermissions: NSNumber(value: 0o700)], ofItemAtPath: dataDirectory.path)
         if let original = try readConfigIfPresent() {
+            if historyOnly {
+                guard Self.explicitHistoryProfile(in: original) else {
+                    throw HubActionError.commandFailed(HubL10n.text("hub.historySetup.existingProfile",
+                        fallback: "This Mac already has a Hub profile. Keep its configuration and open its existing setup."))
+                }
+                return
+            }
             var updated = Self.addOfflineDefaults(to: original)
             if let provider {
                 updated = Self.settingCollectorProvider(provider, in: updated)
@@ -7801,6 +7853,16 @@ final class HubController {
             if let collectorIntervalSeconds {
                 collectorBlock += "interval_seconds = \(collectorIntervalSeconds)\n"
             }
+        }
+        if historyOnly {
+            collectorBlock = """
+
+            [collector.legacy_auth]
+            enabled = false
+
+            [import_source]
+            mode = "history-only"
+            """
         }
         let content = """
         data_dir = \(Self.tomlBasicString(dataDirectory.path))

@@ -296,6 +296,40 @@ final class OnboardingWindowControllerTests: XCTestCase {
         XCTAssertEqual(delivered?.account, "Connected")
     }
 
+    func testHistoryFirstRunShowsOnlySourceFormAndRetriesACheckFailure() throws {
+        let home = HubTestScratch.directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let runner = OwnerRunner()
+        runner.results["source-check"] = .failure(HubActionError.commandFailed("PostgreSQL could not be reached."))
+        let controller = HubController(environment: [:], commandRunner: runner,
+                                       serviceRunner: DeleteScriptedService(),
+                                       homeDirectory: home, serviceInstalledOverride: false)
+        let onboarding = OnboardingWindowController(controller: controller, initialRoute: .welcome,
+                                                     dismissalPolicy: .firstRun, onComplete: { _ in })
+        defer { onboarding.close() }
+        let content = try XCTUnwrap(onboarding.window?.contentView)
+        XCTAssertEqual(onboarding.currentRoute, .migration)
+        XCTAssertTrue(labels(in: content).contains { $0.stringValue == "Connect history" })
+        XCTAssertTrue(secureFields(in: content).isEmpty)
+        XCTAssertNil(view(in: content, identifier: "onboarding.local-history"))
+        XCTAssertTrue(onboarding.backHiddenForTests)
+
+        onboarding.configureLocalHistoryForTests(source: "postgresql://fixture_reader@127.0.0.1/history",
+                                                 carID: "101", passwordFile: "/synthetic/password")
+        onboarding.checkLocalHistoryForTests()
+        spinUntil(3) { onboarding.continueTitleForTests == "Retry" }
+        XCTAssertEqual(onboarding.continueTitleForTests, "Retry")
+        XCTAssertTrue(labels(in: content).contains { $0.stringValue.contains("PostgreSQL could not be reached.") })
+
+        let config = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml")
+        let written = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertTrue(written.contains("mode = \"history-only\""))
+        XCTAssertTrue(written.contains("[collector.legacy_auth]\nenabled = false"))
+        let mode = try FileManager.default.attributesOfItem(atPath: config.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(mode?.intValue, 0o600)
+    }
+
     func testFirstRunKeepsDashboardAndPresentsNonDismissibleOnboarding() throws {
         let controller = HubController(environment: ["TESATLAS_HUB_UI_PREVIEW": "1"],
                                        initialSnapshot: .firstRun)

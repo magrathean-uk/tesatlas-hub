@@ -127,6 +127,7 @@ fi
 # shellcheck disable=SC2086
 xcodebuild \
     -quiet \
+    -jobs 4 \
     -project "$project_root/TesatlasHubApp.xcodeproj" \
     -scheme TesatlasHubApp \
     -configuration Debug \

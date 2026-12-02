@@ -386,6 +386,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
     private var configuredCarsNote: String?
     private var lifecycleObservation: HubLifecycleAuthority.Observation?
     private var connectedMigrationIdentity: String?
+    private let historyFirstRun: Bool
     private var onboardingContainer: HubOnboardingContainerView!
     private var onboardingToolbar: HubOnboardingToolbar?
     private var renderedStep: Int?
@@ -408,6 +409,11 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
          onComplete: @escaping (HubOnboardingCompletion) -> Void) {
         let effectivePreviewRoute = controller.previewMode ? previewRoute : nil
         self.controller = controller
+        let historyFirstRun = dismissalPolicy == .firstRun
+            && effectivePreviewRoute == nil
+            && (initialRoute == nil || initialRoute == .welcome)
+            && controller.offersHistoryFirstRun
+        self.historyFirstRun = historyFirstRun
         self.previewRoute = effectivePreviewRoute
         self.dismissalPolicy = dismissalPolicy
         self.closesWindowOnCancel = closesWindowOnCancel
@@ -447,6 +453,10 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
                 path: .migration,
                 provider: .legacy
             )
+        } else if historyFirstRun {
+            state = HubOnboardingState(route: .migration, path: .migration)
+            shouldAutoVerify = false
+            resumeMessage = nil
         } else {
             state = HubFleetOnboarding.offered(Self.previewState(route: effectivePreviewRoute)
                 ?? initialRoute.map { Self.initialState(route: $0) }
@@ -460,7 +470,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         )
         window.center()
         super.init(window: window)
-        if resumeMigrationHandoverPhase != nil && controller.pendingMigrationHandoverIsHistoryOnly {
+        if historyFirstRun || (resumeMigrationHandoverPhase != nil && controller.pendingMigrationHandoverIsHistoryOnly) {
             migrationUseLocalHistory.state = .on
         }
         let onboardingToolbar = HubOnboardingToolbar()
@@ -709,9 +719,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         migrationUseLocalHistory.action = #selector(localHistorySelectionChanged)
         migrationUseLocalHistory.identifier = NSUserInterfaceItemIdentifier("onboarding.local-history")
         migrationVersionAcknowledgement.title = ""
-        migrationVersionAcknowledgement.setAccessibilityLabel(
-            HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.5.0 or later and will not be updated during the import.")
-        )
+        migrationVersionAcknowledgement.setAccessibilityLabel(localHistoryAcknowledgement)
         migrationVersionAcknowledgement.controlSize = .regular
         migrationVersionAcknowledgement.target = self
         migrationVersionAcknowledgement.action = #selector(migrationVersionAcknowledgementChanged)
@@ -898,7 +906,10 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         case .provider: return HubL10n.text("hub.OnboardingWindowController.590.1919", fallback: "Choose how Hub connects")
         case .fleet: return fleetPageTitle
         case .legacy: return HubL10n.text("hub.OnboardingWindowController.592.1921", fallback: "Sign in with Tesla")
-        case .migration: return HubL10n.text("hub.OnboardingWindowController.593.1922", fallback: "Import History…")
+        case .migration:
+            return historyFirstRun
+                ? HubL10n.text("hub.historySetup.heading", fallback: "Connect history")
+                : HubL10n.text("hub.OnboardingWindowController.593.1922", fallback: "Import History…")
         case .verify: return HubL10n.text("hub.OnboardingWindowController.594.1923", fallback: "Checking your Hub")
         case .finish: return state.path == .migration ? HubL10n.text("hub.OnboardingWindowController.595.1924", fallback: "Migration complete") : HubL10n.text("hub.OnboardingWindowController.595.1925", fallback: "Tesatlas Hub is ready")
         }
@@ -917,7 +928,9 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         case .legacy:
             return HubL10n.text("hub.signIn.pageSubtitle", fallback: "Sign in with Tesla while a collection window is open.")
         case .migration:
-            return HubL10n.text("hub.OnboardingWindowController.612.1931", fallback: "Connect to your source application server to import its vehicle history.")
+            return historyFirstRun
+                ? HubL10n.text("hub.historySetup.subtitle", fallback: "Keep TeslaMate recording. Connect to its PostgreSQL database with a read-only account.")
+                : HubL10n.text("hub.OnboardingWindowController.612.1931", fallback: "Connect to your source application server to import its vehicle history.")
         case .verify:
             return HubL10n.text("hub.OnboardingWindowController.614.1932", fallback: "Making sure everything is wired up correctly.")
         case .finish:
@@ -1269,6 +1282,12 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         guidance.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
     }
 
+    private var localHistoryAcknowledgement: String {
+        historyFirstRun
+            ? HubL10n.text("hub.historySetup.acknowledgeSchema", fallback: "I agree to check the source schema before importing its history.")
+            : HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.5.0 or later and will not be updated during the import.")
+    }
+
     private func localHistoryBody() -> NSView {
         let choosePassword = HubActionButton(title: HubL10n.text("hub.ImportSheetController.110.1702", fallback: "Choose…"), target: self,
                                              action: #selector(chooseMigrationPassword))
@@ -1279,12 +1298,15 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         let note = NSTextField(wrappingLabelWithString:
             HubL10n.text("hub.OnboardingWindowController.888.1990", fallback: "History only. Hub will not inspect or import Tesla credentials. Collection remains off. The database schema can be checked; the source application version remains unknown."))
         note.maximumNumberOfLines = 0
-        let stack = NSStackView(views: [sourceImportIntroduction(), migrationUseLocalHistory,
-            onboardingForm([(HubL10n.text("hub.OnboardingWindowController.891.1991", fallback: "Local PostgreSQL source"), migrationSource),
+        let introduction: [NSView] = historyFirstRun ? [] : [sourceImportIntroduction(), migrationUseLocalHistory]
+        let sourceLabel = historyFirstRun
+            ? HubL10n.text("hub.historySetup.sourceLabel", fallback: "PostgreSQL URL")
+            : HubL10n.text("hub.OnboardingWindowController.891.1991", fallback: "Local PostgreSQL source")
+        let stack = NSStackView(views: introduction + [
+            onboardingForm([(sourceLabel, migrationSource),
                             (HubL10n.text("hub.ImportSheetController.65.1695", fallback: "Car ID"), migrationCarID),
                             (HubL10n.text("hub.ImportSheetController.69.1697", fallback: "Password file"), passwordRow)]), note,
-            wrappingCheckbox(migrationVersionAcknowledgement,
-                title: HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.5.0 or later and will not be updated during the import."))])
+            wrappingCheckbox(migrationVersionAcknowledgement, title: localHistoryAcknowledgement)])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -1293,8 +1315,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
             stack.addArrangedSubview(sourceStatusRow(compatibility))
             addSourceGuidance(compatibility, to: stack)
         }
-        migrationKeyViews = [migrationUseLocalHistory, migrationSource, migrationCarID,
-                             migrationPasswordFile, choosePassword, migrationVersionAcknowledgement]
+        migrationKeyViews = (historyFirstRun ? [] : [migrationUseLocalHistory])
+            + [migrationSource, migrationCarID, migrationPasswordFile, choosePassword, migrationVersionAcknowledgement]
         return withError(stack)
     }
 
@@ -1920,6 +1942,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         cancelButton.isHidden = dismissalPolicy != .accountManagement || signInIdle
         cancelButton.isEnabled = !closeBlocked
         backButton.isHidden = state.route == .welcome
+            || (historyFirstRun && state.route == .migration)
             || state.route == .finish
             || (state.route == .verify && state.path == .newInstallation)
             || importing
@@ -2007,7 +2030,15 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
                 : HubL10n.text("hub.MainWindowController.26.1772", fallback: "Connect Tesla")
         case .migration:
             if migrationUseLocalHistory.state == .on {
-                return compatibility?.mayImport == true ? HubL10n.text("hub.OnboardingWindowController.1359.2044", fallback: "Import History") : HubL10n.text("hub.OnboardingWindowController.1359.2045", fallback: "Check Snapshot")
+                if compatibility?.mayImport == true {
+                    return HubL10n.text("hub.OnboardingWindowController.1359.2044", fallback: "Import History")
+                }
+                if historyFirstRun, errorMessage != nil || compatibility?.compatible == false {
+                    return HubL10n.text("hub.historySetup.retry", fallback: "Retry")
+                }
+                return historyFirstRun
+                    ? HubL10n.text("hub.historySetup.connect", fallback: "Connect")
+                    : HubL10n.text("hub.OnboardingWindowController.1359.2045", fallback: "Check Snapshot")
             }
             if importedAwaitingTakeover {
                 return migrationSession == nil
@@ -2046,6 +2077,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
     }
 
     @objc private func backPressed() {
+        guard !historyFirstRun || state.route != .migration else { return }
         guard !interactionBlocked else {
             authWindow?.window?.makeKeyAndOrderFront(nil)
             return
@@ -2420,7 +2452,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         setBusy(true, operation: .checkingCompatibility)
         controller.checkSourceCompatibility(source: migrationSource.stringValue,
             carID: migrationCarID.stringValue, passwordFile: migrationPasswordFile.stringValue,
-            acceptSchemaEvidence: true, historyOnly: true) { [weak self] result in
+            acceptSchemaEvidence: true, historyOnly: true, prepareHistoryProfile: historyFirstRun) { [weak self] result in
             guard let self else { return }
             self.setBusy(false)
             switch result {
