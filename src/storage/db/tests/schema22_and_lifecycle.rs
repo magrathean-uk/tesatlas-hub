@@ -322,22 +322,20 @@ fn initial_schema_22_finalizer_never_exposes_only_schema_21() {
             &gate,
         )
         .expect("private first physical candidate");
+        let intent = ImportPublicationIntent {
+            run_id,
+            binding: binding.clone(),
+            kept: PhysicalV3Kept {
+                stage: digest.clone(),
+                source: digest.clone(),
+                archive: None,
+            },
+            updates: digest,
+            committed: false,
+            superseding: None,
+        };
         store
-            .record_import_publication_intent(
-                &gate,
-                &ImportPublicationIntent {
-                    run_id,
-                    binding: binding.clone(),
-                    kept: PhysicalV3Kept {
-                        stage: digest.clone(),
-                        source: digest.clone(),
-                        archive: None,
-                    },
-                    updates: digest,
-                    committed: false,
-                    superseding: None,
-                },
-            )
+            .record_import_publication_intent(&gate, &intent)
             .expect("stage the import publication intent");
         let fault = inject_commit_fault.then(|| inject(DurabilityFaultPoint::CatalogueBeforeCommit));
         let result = store.finalize_import_generation_with_projection_state_and_schema_22_inner(
@@ -355,7 +353,7 @@ fn initial_schema_22_finalizer_never_exposes_only_schema_21() {
             None,
             &schema_22,
             &noop,
-            Some(&candidate),
+            Some((&candidate, &intent)),
         );
         drop(fault);
         if inject_commit_fault {
@@ -369,6 +367,8 @@ fn initial_schema_22_finalizer_never_exposes_only_schema_21() {
             assert!(store.v2_head(vehicle.vehicle_id).expect("legacy head lookup").is_none());
             assert!(store.physical_v3_import_revision(vehicle.vehicle_id).expect("revision lookup").is_none());
             assert!(store.pending_physical_v3_admission_for_vehicle(vehicle.vehicle_id).expect("physical head lookup").is_none());
+            assert!(store.physical_v3_kept(vehicle.vehicle_id).expect("kept lookup").is_none());
+            assert_eq!(store.import_publication_intent(vehicle.vehicle_id).expect("intent lookup"), Some(intent));
         } else {
             result.expect("atomic first import");
             candidate.retain_catalogued_objects();
@@ -382,6 +382,8 @@ fn initial_schema_22_finalizer_never_exposes_only_schema_21() {
             );
             assert_eq!(store.v2_head(vehicle.vehicle_id).expect("legacy head lookup").expect("legacy head").0, legacy_manifest.snapshot_id);
             assert_eq!(store.pending_physical_v3_control_admission_for_vehicle(vehicle.vehicle_id).expect("physical head lookup").expect("physical head").snapshot_id, candidate.manifest.snapshot_id);
+            assert_eq!(store.physical_v3_kept(vehicle.vehicle_id).expect("kept lookup"), Some(intent.kept));
+            assert!(store.import_publication_intent(vehicle.vehicle_id).expect("intent lookup").is_none());
         }
     }
 }

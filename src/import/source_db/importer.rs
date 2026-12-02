@@ -1607,6 +1607,12 @@ async fn import_pass(
     };
     let first_schema_22 = prepare_schema_22 && replacement.is_none() && !window_rebind;
     let mut first_physical_head = if first_schema_22 && source.verifies_history_role() {
+        let intent = publication.as_ref().ok_or(StoreError::ImportGenerationConflict)?;
+        install_import_publication_capture_files(store, &publication_gate, intent)
+            .map_err(|reason| SourceDbImportError::PublicationAdoption {
+                vehicle_id: vehicle.vehicle_id,
+                reason,
+            })?;
         let stage = physical_stage
             .as_mut()
             .ok_or(SourceDbImportError::PhysicalHeadWithheld {
@@ -1679,7 +1685,7 @@ async fn import_pass(
             &materialised_drives,
             &prepared.manifest,
             &prepared.noop,
-            first_physical_head.as_ref(),
+            first_physical_head.as_ref().zip(publication.as_ref()),
         )
     } else {
         store.finalize_import_generation_with_projection_state_and_materialisation(

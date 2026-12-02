@@ -1734,7 +1734,10 @@ impl HubStore {
         materialised_drives: &[ProjectionDrive],
         schema_22_manifest: &SyncManifest,
         schema_22_noop: &crate::updates_delivery::SignedNoOpState,
-        physical_head: Option<&crate::sync::physical_fragments::StagedPhysicalProjectionV3>,
+        physical_head: Option<(
+            &crate::sync::physical_fragments::StagedPhysicalProjectionV3,
+            &ImportPublicationIntent,
+        )>,
     ) -> Result<(), StoreError> {
         self.finalize_import_generation_with_projection_state_and_schema_22_inner(
             publication_gate,
@@ -1772,7 +1775,10 @@ impl HubStore {
         materialisation: Option<(&ProjectionCar, &[ProjectionDrive])>,
         schema_22_manifest: &SyncManifest,
         schema_22_noop: &crate::updates_delivery::SignedNoOpState,
-        physical_head: Option<&crate::sync::physical_fragments::StagedPhysicalProjectionV3>,
+        physical_head: Option<(
+            &crate::sync::physical_fragments::StagedPhysicalProjectionV3,
+            &ImportPublicationIntent,
+        )>,
     ) -> Result<(), StoreError> {
         if run_id.is_nil()
             || source_id.is_nil()
@@ -1795,11 +1801,16 @@ impl HubStore {
             return Err(StoreError::LineageCatalogConflict);
         }
         let physical_head = physical_head
-            .map(|candidate| {
-                if &candidate.binding != binding || candidate.manifest.head_sequence != 1 {
+            .map(|(candidate, intent)| {
+                if &candidate.binding != binding
+                    || &intent.binding != binding
+                    || intent.run_id != run_id
+                    || candidate.manifest.head_sequence != 1
+                {
                     return Err(StoreError::PhysicalV3AdmissionInvalid);
                 }
                 self.verify_physical_v3_candidate(candidate)
+                    .map(|admission| (admission, intent))
             })
             .transpose()?;
         self.prepare_schema_22_manifest_pair(
@@ -1877,16 +1888,10 @@ impl HubStore {
             upsert_geofences_in_transaction(&transaction, vehicle_id, geofences)?;
             record_snapshot_fingerprint_in_transaction(&transaction, manifest, fingerprint)?;
             consume_import_generation_in_transaction(&transaction, run_id)?;
-            if let Some(admission) = &physical_head {
+            if let Some((admission, intent)) = &physical_head {
                 publish_first_physical_v3_admission_in(&transaction, admission)?;
-                if !stamp_physical_v3_import_head_in(
-                    &transaction,
-                    vehicle_id,
-                    admission.snapshot_id,
-                    run_id,
-                )? || !self.physical_v3_admission_served_in(
-                    &transaction, vehicle_id, admission.snapshot_id,
-                )? {
+                finish_history_import_revision_in(&transaction, intent, None, admission.snapshot_id)?;
+                if !self.physical_v3_admission_served_in(&transaction, vehicle_id, admission.snapshot_id)? {
                     return Err(StoreError::ImportGenerationConflict);
                 }
             }

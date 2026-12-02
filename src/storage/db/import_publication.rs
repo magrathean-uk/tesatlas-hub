@@ -304,6 +304,43 @@ fn adopt_import_publication_kept_in(
     Ok(true)
 }
 
+/// Finish an already-consumed import in the same transaction as its heads.
+/// The caller made the exact kept files named by the intent durable first.
+fn finish_history_import_revision_in(
+    connection: &Connection,
+    intent: &ImportPublicationIntent,
+    expected: Option<&PhysicalV3Kept>,
+    snapshot_id: Uuid,
+) -> Result<(), StoreError> {
+    let vehicle_id = intent.binding.vehicle_id;
+    let key = import_publication_intent_key(vehicle_id);
+    let recorded = metadata_value_in(connection, &key)?
+        .and_then(|value| serde_json::from_str::<ImportPublicationIntent>(&value).ok())
+        .filter(|recorded| {
+            recorded.committed
+                && recorded.run_id == intent.run_id
+                && recorded.binding == intent.binding
+                && recorded.kept == intent.kept
+                && recorded.updates == intent.updates
+        })
+        .ok_or(StoreError::ImportGenerationConflict)?;
+    if !stamp_physical_v3_import_head_in(connection, vehicle_id, snapshot_id, recorded.run_id)?
+        || !adopt_import_publication_kept_in(
+            connection,
+            vehicle_id,
+            expected,
+            &recorded.kept,
+            recorded.run_id,
+        )?
+    {
+        return Err(StoreError::ImportGenerationConflict);
+    }
+    connection
+        .execute("DELETE FROM hub_metadata WHERE key = ?1", params![key])
+        .map_err(StoreError::Query)?;
+    Ok(())
+}
+
 /// The files a pending import publication still needs (issue #60): by
 /// vehicle and capture generation (after adoption the archive and source
 /// sessions keep that generation in the kept directory), and the vehicles
