@@ -179,20 +179,26 @@ async fn refresh_loop<Run, Attempt>(
 struct MacWake {
     #[cfg(target_os = "macos")]
     asleep: (i128, i128),
+    #[cfg(target_os = "macos")]
+    awake_origin: std::time::Instant,
 }
 
 impl MacWake {
     fn new() -> Self {
-        Self {
+        let mut wake = Self {
             #[cfg(target_os = "macos")]
-            asleep: Self::sample(),
-        }
+            asleep: (0, 0),
+            #[cfg(target_os = "macos")]
+            awake_origin: std::time::Instant::now(),
+        };
+        wake.mark();
+        wake
     }
 
     fn mark(&mut self) {
         #[cfg(target_os = "macos")]
         {
-            self.asleep = Self::sample();
+            self.asleep = self.sample();
         }
     }
 
@@ -200,7 +206,7 @@ impl MacWake {
         #[cfg(target_os = "macos")]
         loop {
             tokio::time::sleep(Duration::from_secs(15)).await;
-            let sample = Self::sample();
+            let sample = self.sample();
             let resumed = sample.0 - self.asleep.1 >= 500_000_000;
             if sample.1 - sample.0 < 25_000_000 {
                 self.asleep = sample;
@@ -214,19 +220,16 @@ impl MacWake {
     }
 
     #[cfg(target_os = "macos")]
-    fn sample() -> (i128, i128) {
-        unsafe extern "C" {
-            fn clock_gettime_nsec_np(clock: std::ffi::c_int) -> u64;
-        }
-        // IDs from Darwin's _time.h. The call receives no pointers.
-        const CLOCK_MONOTONIC_RAW: std::ffi::c_int = 4;
-        const CLOCK_UPTIME_RAW: std::ffi::c_int = 8;
-        unsafe {
-            let awake_before = i128::from(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
-            let continuous = i128::from(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW));
-            let awake_after = i128::from(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
-            (continuous - awake_after, continuous - awake_before)
-        }
+    fn sample(&self) -> (i128, i128) {
+        use rustix::time::{ClockId, clock_gettime};
+
+        // Rust's Darwin Instant uses CLOCK_UPTIME_RAW. CLOCK_MONOTONIC
+        // includes sleep. Their difference grows while the Mac is asleep.
+        let awake_before = self.awake_origin.elapsed().as_nanos() as i128;
+        let continuous = clock_gettime(ClockId::Monotonic);
+        let continuous = i128::from(continuous.tv_sec) * 1_000_000_000 + i128::from(continuous.tv_nsec);
+        let awake_after = self.awake_origin.elapsed().as_nanos() as i128;
+        (continuous - awake_after, continuous - awake_before)
     }
 }
 

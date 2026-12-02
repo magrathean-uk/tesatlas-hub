@@ -326,7 +326,7 @@ pub enum SourceDbProjectionStateCaptureMode {
 /// projection state.  Implementors must bind the lookup to one source,
 /// vehicle, selected car, immutable base, and current lineage head before
 /// exposing it to a capture.
-pub trait PriorProjectionStateLookup {
+pub trait PriorProjectionStateLookup: Send {
     fn digest(
         &mut self,
         entity: SourceDbProjectionStateEntity,
