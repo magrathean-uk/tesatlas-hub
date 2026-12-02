@@ -383,7 +383,8 @@ final class OnboardingWindowControllerTests: XCTestCase {
 
         onboarding.continueForTests()
         spinUntil(45) {
-            onboarding.currentRoute == .verify && onboarding.continueTitleForTests == "Continue"
+            (onboarding.currentRoute == .verify && onboarding.continueTitleForTests == "Continue")
+                || runner.failure != nil
         }
         guard onboarding.currentRoute == .verify, onboarding.continueTitleForTests == "Continue" else {
             XCTFail("History verification failed: \(runner.failure ?? "no native error")")

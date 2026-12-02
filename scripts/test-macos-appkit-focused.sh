@@ -93,8 +93,9 @@ if [ -n "${TESATLAS_HUB_FIXTURE_BINARY:-}" ]; then
         }
     ' "$project_root/project.yml" > "$project_root/fixture-project.yml"
     mv "$project_root/fixture-project.yml" "$project_root/project.yml"
-    # The importer checks configured maximum stage capacity before reading.
-    test_volume_size=24g
+    # Publication admits the capture and signed packs together. The image
+    # needs logical headroom for that check and allocates only the fixture.
+    test_volume_size=48g
 fi
 xcodegen generate --quiet --spec "$project_root/project.yml" --project "$project_root"
 
