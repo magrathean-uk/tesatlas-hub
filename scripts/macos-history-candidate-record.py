@@ -76,8 +76,22 @@ def identity(app, version, commit):
         env = {"HOME": home, "TMPDIR": home, "PATH": "/usr/bin:/bin", "RUST_LOG": "off"}
         if not output(str(app / EMBEDDED), "--version", env=env).endswith(f" {version}"):
             raise ValueError("embedded service version differs")
-        if output(str(app / EMBEDDED), "--config", f"{home}/config.toml", "source", env=env) != SOURCE_URL + commit:
+        config = Path(home) / "config.toml"
+        if output(str(app / EMBEDDED), "--config", str(config), "source", env=env) != SOURCE_URL + commit:
             raise ValueError("embedded service source differs")
+        config.write_text(
+            f"data_dir = {json.dumps(home + '/hub')}\n"
+            'bind = "127.0.0.1:8723"\n'
+            "[collector.legacy_auth]\nenabled = false\n"
+            '[import_source]\nmode = "history-only"\n'
+        )
+        preflight = json.loads(output(
+            str(app / EMBEDDED), "--config", str(config), "preflight", "--history-only", env=env,
+        ))
+        if (preflight["sourceCommit"], preflight["buildVersion"], preflight["buildProfile"]) != (
+            commit, version, "release",
+        ):
+            raise ValueError("embedded service is from a different build")
 
 
 def create(directory, version, commit, lock):
