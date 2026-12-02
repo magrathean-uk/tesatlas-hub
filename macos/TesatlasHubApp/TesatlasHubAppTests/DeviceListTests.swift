@@ -39,6 +39,7 @@ final class DeviceListTests: XCTestCase {
         let view = DeviceListView(backend: backend)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 450),
                               styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
         window.contentView = view
         defer { window.close() }
 
