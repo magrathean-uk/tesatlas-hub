@@ -1241,11 +1241,14 @@ async fn import_pass(
         && successor
         && source.verifies_history_role()
         && let Some(stage) = physical_stage.as_mut()
-        && let Some(current) = store.pending_physical_v3_control_admission_for_vehicle(vehicle.vehicle_id)?
+        && let Some(current) =
+            store.pending_physical_v3_control_admission_for_vehicle(vehicle.vehicle_id)?
     {
         let digest = stage.stage_mut().sealed_content_digest()?;
         current.snapshot_id == crate::physical_publication::physical_v3_snapshot_id(digest, &binding)
-            && store.physical_v3_kept(vehicle.vehicle_id)?.is_some_and(|kept| kept.archive.is_some())
+            && store
+                .physical_v3_kept(vehicle.vehicle_id)?
+                .is_some_and(|kept| kept.archive.is_some())
     } else {
         false
     };
