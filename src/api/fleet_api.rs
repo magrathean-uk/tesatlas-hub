@@ -829,6 +829,7 @@ pub struct FleetTelemetryConfigureResult {
     pub skipped_vehicles: Vec<FleetTelemetrySkippedVehicle>,
 }
 
+#[cfg(test)]
 impl FleetCommand {
     fn endpoint(self) -> &'static str {
         match self {
@@ -915,7 +916,17 @@ impl FleetApi {
         })
     }
 
+    /// Retired vehicle actions are refused before any request is prepared.
     pub async fn wake(
+        &self,
+        _access_token: &FleetAccessToken,
+        _vin: &VehicleVin,
+    ) -> Result<WakeResult, FleetApiError> {
+        Err(FleetApiError::InvalidCommand)
+    }
+
+    #[cfg(test)]
+    async fn wake_for_test(
         &self,
         access_token: &FleetAccessToken,
         vin: &VehicleVin,
@@ -1123,7 +1134,18 @@ impl FleetCommandProxy {
         Ok(Self { client, base_url })
     }
 
+    /// Retired vehicle actions are refused before any request is prepared.
     pub async fn execute(
+        &self,
+        _access_token: &FleetAccessToken,
+        _vin: &VehicleVin,
+        _command: FleetCommand,
+    ) -> Result<FleetCommandResult, FleetApiError> {
+        Err(FleetApiError::InvalidCommand)
+    }
+
+    #[cfg(test)]
+    async fn execute_for_test(
         &self,
         access_token: &FleetAccessToken,
         vin: &VehicleVin,
@@ -1407,11 +1429,13 @@ impl FleetVehicleWire {
     }
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 struct WakeWire {
     state: String,
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 struct CommandWire {
     result: bool,
@@ -2132,6 +2156,7 @@ mod escape_free_json_tests {
     }
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 struct ChargeLimitBody {
     percent: u8,

@@ -20,9 +20,11 @@ use std::{
 use futures_util::StreamExt;
 use reqwest::{
     Client,
-    header::{ACCEPT, CONTENT_TYPE, HeaderValue},
+    header::{ACCEPT, HeaderValue},
     redirect::Policy,
 };
+#[cfg(test)]
+use reqwest::header::CONTENT_TYPE;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use thiserror::Error;
@@ -268,19 +270,6 @@ impl OwnerApi {
         self.legacy_auth_client.clone()
     }
 
-    /// Whether the collection window lets an explicit vehicle action go to this
-    /// Owner base now (DEC-246). Asked before the action's audit receipt starts,
-    /// so an action outside an Open window writes and sends nothing; the permit
-    /// is released at once and the send asks the gate again.
-    pub(crate) fn vehicle_action_window_open(&self) -> bool {
-        crate::fleet_api::egress::ask(
-            self.base_url.as_str(),
-            crate::fleet_api::egress::Provider::Legacy,
-            crate::fleet_api::egress::PermitKind::Request,
-        )
-        .is_ok()
-    }
-
     fn build(
         options: OwnerApiOptions,
         allow_insecure_test_base: bool,
@@ -355,6 +344,7 @@ impl OwnerApi {
         self.execute_vehicle_action_request(request, action).await
     }
 
+    #[cfg(test)]
     fn vehicle_action_endpoint(
         &self,
         vehicle_id: VehicleId,
@@ -380,6 +370,7 @@ impl OwnerApi {
             .await
     }
 
+    #[cfg(test)]
     async fn execute_vehicle_action_request_with(
         &self,
         request: reqwest::RequestBuilder,
@@ -879,14 +870,12 @@ impl LegacyVehicleAction {
         }
     }
 
-    /// Whether the action may be sent to a car at all (DEC-248: Wake, Flash
-    /// Lights and Honk Horn only). Every other action is refused by the
-    /// command line, the control socket and the service's executor before
-    /// anything is written or sent.
+    /// Retired actions are retained for local protocol compatibility.
     pub const fn is_permitted(self) -> bool {
-        matches!(self, Self::Wake | Self::FlashLights | Self::HonkHorn)
+        false
     }
 
+    #[cfg(test)]
     const fn endpoint_suffix(self) -> &'static str {
         match self {
             Self::Wake => "wake_up",
@@ -902,6 +891,7 @@ impl LegacyVehicleAction {
         }
     }
 
+    #[cfg(test)]
     fn request_body(self) -> Value {
         match self {
             Self::SetChargeLimit(percent) => json!({"percent": percent}),
@@ -909,6 +899,7 @@ impl LegacyVehicleAction {
         }
     }
 
+    #[cfg(test)]
     fn request_body_bytes(self) -> Result<Vec<u8>, OwnerApiError> {
         serde_json::to_vec(&self.request_body()).map_err(|_| OwnerApiError::InvalidCommand)
     }
@@ -1116,6 +1107,7 @@ struct ResponseEnvelope<T> {
     count: Option<usize>,
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 struct CommandResponseWire {
     result: bool,
@@ -1244,7 +1236,8 @@ fn valid_vin(value: &str) -> bool {
             .any(|byte| matches!(byte, b'I' | b'O' | b'Q' | b'i' | b'o' | b'q'))
 }
 
-/// The vehicle states a wake answer may report on the command line.
+/// The vehicle states accepted by the historic wire fixture.
+#[cfg(test)]
 fn known_wake_state(value: &str) -> bool {
     matches!(value, "online" | "asleep" | "offline" | "waking")
 }

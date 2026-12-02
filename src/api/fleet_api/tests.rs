@@ -399,7 +399,7 @@ async fn wake_uses_exact_vin_path_and_bearer() {
     let fake = FakeServer::spawn(FakeResponse::Normal).await;
     let result = fake
         .fleet_client()
-        .wake(
+        .wake_for_test(
             &FleetAccessToken::new(TEST_TOKEN).expect("token"),
             &VehicleVin::parse(TEST_VIN).expect("VIN"),
         )
@@ -484,7 +484,7 @@ async fn typed_commands_use_exact_proxy_paths_and_bodies() {
     ];
     for (command, _, _) in commands {
         assert_eq!(
-            proxy.execute(&token, &vin, command).await.expect("command"),
+            proxy.execute_for_test(&token, &vin, command).await.expect("command"),
             FleetCommandResult {
                 result: true,
                 reason: None,
@@ -676,7 +676,7 @@ async fn invalid_charge_limit_fails_before_transport() {
     let fake = FakeServer::spawn(FakeResponse::Normal).await;
     let error = fake
         .proxy_client()
-        .execute(
+        .execute_for_test(
             &FleetAccessToken::new(TEST_TOKEN).expect("token"),
             &VehicleVin::parse(TEST_VIN).expect("VIN"),
             FleetCommand::SetChargeLimit { percent: 49 },
@@ -692,7 +692,7 @@ async fn responses_are_bounded() {
     let fake = FakeServer::spawn(FakeResponse::Oversized).await;
     let error = fake
         .fleet_client()
-        .wake(
+        .wake_for_test(
             &FleetAccessToken::new(TEST_TOKEN).expect("token"),
             &VehicleVin::parse(TEST_VIN).expect("VIN"),
         )
@@ -710,7 +710,7 @@ async fn redirects_are_not_followed_and_retry_after_is_preserved() {
     assert_eq!(
         redirected
             .fleet_client()
-            .wake(&token, &vin)
+            .wake_for_test(&token, &vin)
             .await
             .expect_err("redirect rejected"),
         FleetApiError::HttpStatus(307)
@@ -721,7 +721,7 @@ async fn redirects_are_not_followed_and_retry_after_is_preserved() {
     assert_eq!(
         limited
             .fleet_client()
-            .wake(&token, &vin)
+            .wake_for_test(&token, &vin)
             .await
             .expect_err("rate limit surfaced"),
         FleetApiError::RateLimited {
@@ -733,7 +733,7 @@ async fn redirects_are_not_followed_and_retry_after_is_preserved() {
     assert_eq!(
         timed_out
             .fleet_client()
-            .wake(&token, &vin)
+            .wake_for_test(&token, &vin)
             .await
             .expect_err("explicit timeout status surfaced"),
         FleetApiError::HttpStatus(504)
@@ -748,7 +748,7 @@ async fn provider_errors_are_bounded_allowlisted_and_keep_auth_status_plain() {
     let provider = FakeServer::spawn(FakeResponse::ProviderError).await;
     let error = provider
         .fleet_client()
-        .wake(&token, &vin)
+        .wake_for_test(&token, &vin)
         .await
         .expect_err("provider error surfaced");
     assert_eq!(error.http_status(), Some(400));
@@ -762,7 +762,7 @@ async fn provider_errors_are_bounded_allowlisted_and_keep_auth_status_plain() {
     assert_eq!(
         oversized
             .fleet_client()
-            .wake(&token, &vin)
+            .wake_for_test(&token, &vin)
             .await
             .expect_err("oversized error body rejected"),
         FleetApiError::HttpStatus(400)
@@ -772,7 +772,7 @@ async fn provider_errors_are_bounded_allowlisted_and_keep_auth_status_plain() {
     assert_eq!(
         unauthorized
             .fleet_client()
-            .wake(&token, &vin)
+            .wake_for_test(&token, &vin)
             .await
             .expect_err("auth status remains matchable"),
         FleetApiError::HttpStatus(401)
@@ -788,7 +788,7 @@ async fn r42_a_401_keeps_only_the_mobile_access_code_and_a_405_in_service_become
     let disabled = FakeServer::spawn(FakeResponse::MobileAccessDisabled).await;
     let error = disabled
         .fleet_client()
-        .wake(&token, &vin)
+        .wake_for_test(&token, &vin)
         .await
         .expect_err("mobile access refusal");
     assert_eq!(error.http_status(), Some(401));
@@ -802,7 +802,7 @@ async fn r42_a_401_keeps_only_the_mobile_access_code_and_a_405_in_service_become
     let service = FakeServer::spawn(FakeResponse::VehicleInService).await;
     let error = service
         .fleet_client()
-        .wake(&token, &vin)
+        .wake_for_test(&token, &vin)
         .await
         .expect_err("car in service");
     assert_eq!(error.http_status(), Some(405));
@@ -819,7 +819,7 @@ async fn r42_a_401_keeps_only_the_mobile_access_code_and_a_405_in_service_become
     assert_eq!(
         invalid
             .fleet_client()
-            .wake(&token, &vin)
+            .wake_for_test(&token, &vin)
             .await
             .expect_err("plain 401"),
         FleetApiError::HttpStatus(401)
@@ -830,7 +830,7 @@ async fn r42_a_401_keeps_only_the_mobile_access_code_and_a_405_in_service_become
     assert_eq!(
         forbidden
             .fleet_client()
-            .wake(&token, &vin)
+            .wake_for_test(&token, &vin)
             .await
             .expect_err("forbidden"),
         FleetApiError::HttpStatus(403)
@@ -845,7 +845,7 @@ async fn ct39_the_fleet_client_reads_retry_after_like_the_owner_client() {
     assert_eq!(
         limited
             .fleet_client()
-            .wake(&token, &vin)
+            .wake_for_test(&token, &vin)
             .await
             .expect_err("rate limited"),
         FleetApiError::RateLimited {

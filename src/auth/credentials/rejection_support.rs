@@ -450,6 +450,7 @@ impl LegacyAuthManager {
     /// token is handed out. It changes no C5 state and cancels nothing already
     /// sent: the check reads one row and returns. A unit without a Hub store has no
     /// C3 row to consult.
+    #[cfg(test)]
     pub(crate) fn assert_resident_admission(&self) -> Result<(), LegacyAuthManagerError> {
         let store: Option<&CredentialVault> = match &self.persistence {
             #[cfg(test)]

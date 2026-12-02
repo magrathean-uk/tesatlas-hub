@@ -600,6 +600,7 @@ impl CredentialVault {
         state.connection.inspect_fleet_refresh_receipt().map_err(Into::into)
     }
     /// TRANSITIONAL: V2 consumes the admitted account stop through this view.
+    #[cfg(test)]
     pub(in crate::auth) fn collector_account_stop_view(&self) -> Result<Option<(String, String, String)>, CredentialStoreError> {
         let _state = self.lock()?;
         self.store.collector_account_stop_view().map_err(Into::into)

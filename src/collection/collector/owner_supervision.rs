@@ -227,17 +227,8 @@ where
             .map_err(CollectorError::from)
             .map_err(normalize_sensitive_access_error);
     }
-    let resident_control_authority = match &auth {
-        CollectionAuth::Legacy {
-            manager,
-            fuse,
-            refresh,
-            allow_refresh: true,
-            ..
-        } => Some((Arc::clone(manager), Arc::clone(fuse), Arc::clone(refresh))),
-        CollectionAuth::Legacy { .. } => None,
-    };
-    let resident_control_socket = if startup_result.is_ok() && resident_control_authority.is_some()
+    let resident_control_socket = if startup_result.is_ok()
+        && matches!(&auth, CollectionAuth::Legacy { allow_refresh: true, .. })
     {
         match ResidentControlSocket::bind(&config.data_dir) {
             Ok(socket) => Some(socket),
@@ -301,20 +292,9 @@ where
     tokio::pin!(shutdown);
     let (mut collection_result, heartbeat_finished, terrain_finished) = {
         let resident_control_loop = async {
-            match (resident_control_socket, resident_control_authority) {
-                (Some(socket), Some((manager, fuse, refresh))) => {
-                    socket
-                        .serve_guarded(
-                            store.clone(),
-                            client.clone(),
-                            manager,
-                            fuse,
-                            refresh,
-                            Some(write_guard.clone()),
-                        )
-                        .await
-                }
-                _ => std::future::pending::<Result<(), CollectorError>>().await,
+            match resident_control_socket {
+                Some(socket) => socket.serve_refusals().await,
+                None => std::future::pending::<Result<(), CollectorError>>().await,
             }
         };
         tokio::pin!(resident_control_loop);

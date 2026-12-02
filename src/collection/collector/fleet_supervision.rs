@@ -134,8 +134,6 @@ where
         // the settings, owner actions, clock watch and status go on.
         scheduler.enter_fleet_refresh_stop_at_start();
     }
-    // C3 R25: the request counter is shared with the resident actions and the
-    // helpers that resend a request after a token refresh.
     let ledger = scheduler.request_ledger();
     let mut identities = IdentityCache::default();
     let mut next_status_refresh = clock.mono_now();
@@ -145,19 +143,7 @@ where
     let (mut collection_result, heartbeat_finished, terrain_finished) = {
         let resident_control_loop = async {
             match resident_socket {
-                Some(socket) => {
-                    socket
-                        .serve_fleet_guarded(
-                            store.clone(),
-                            api.clone(),
-                            auth_api.clone(),
-                            command_proxy.clone(),
-                            Arc::clone(&manager),
-                            ledger.clone(),
-                            Some(write_guard.clone()),
-                        )
-                        .await
-                }
+                Some(socket) => socket.serve_refusals().await,
                 None => std::future::pending::<Result<(), CollectorError>>().await,
             }
         };

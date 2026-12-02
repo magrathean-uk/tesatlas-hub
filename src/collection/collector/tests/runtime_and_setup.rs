@@ -8,14 +8,6 @@ fn fleet_provider_http_errors_keep_http_classification() {
         description: None,
     };
     assert_eq!(
-        fleet_action_completion(Some(&error)),
-        OutboundRequestCompletion {
-            outcome: OutboundRequestOutcome::HttpError,
-            http_status: Some(400),
-            retry_after_seconds: None,
-        }
-    );
-    assert_eq!(
         fleet_failure_as_owner_error(&CollectorError::FleetApi(error)),
         OwnerApiError::HttpStatus(400)
     );
@@ -404,249 +396,43 @@ async fn completed_stream_task_drains_final_events_and_is_reaped_once() {
 }
 
 #[tokio::test]
-async fn resident_control_socket_is_private_bounded_and_service_owned() {
+async fn w03_resident_socket_is_private_and_refuses_every_action() {
     let temporary = crate::private_tempdir().expect("temporary Hub");
-    let store = HubStore::initialize(temporary.path()).expect("Hub store");
     let socket = ResidentControlSocket::bind(temporary.path()).expect("control socket");
     let socket_path = temporary.path().join(RESIDENT_CONTROL_SOCKET_NAME);
     let metadata = std::fs::symlink_metadata(&socket_path).expect("socket metadata");
     assert!(metadata.file_type().is_socket());
     assert_eq!(metadata.mode() & 0o777, 0o600);
 
-    let client = OwnerApi::for_fake_http(
-        url::Url::parse("http://127.0.0.1:9/").expect("loopback URL"),
-        Duration::from_secs(1),
-    )
-    .expect("bounded Owner client");
-    let manager = Arc::new(tokio::sync::Mutex::new(LegacyAuthManager::for_test(
-        LegacyAuth::for_test(
-            url::Url::parse("https://auth.tesla.com/oauth2/v3/token").expect("issuer URL"),
-            "resident-access",
-            "resident-refresh",
-        ),
-        Arc::new(|_, _| Ok(())),
-    )));
-    let fuse = Arc::new(tokio::sync::Mutex::new(LegacyAuthFuse::default()));
-    let refresh = Arc::new(LegacyRefreshCoordinator::default());
-    let mut task = tokio::spawn(socket.serve(store, client, manager, fuse, refresh));
-
-    let error = request_resident_vehicle_action(
-        temporary.path(),
-        Uuid::new_v4(),
-        LegacyVehicleAction::Wake,
-    )
-    .await
-    .expect_err("unconfigured vehicle rejected locally");
-    assert!(matches!(error, ResidentVehicleActionError::VehicleMissing));
-
-    task.abort();
-    let _ = (&mut task).await;
-    assert!(!socket_path.exists());
-}
-
-#[tokio::test]
-#[ignore = "DEC-187, DEC-194: vehicle commands are not offered; this test drives a Fleet vehicle action"]
-async fn resident_fleet_control_uses_selected_vehicle_shared_bearer_proxy_and_audit() {
-    const SELECTED_EID: i64 = 70;
-    const SELECTED_VIN: &str = "5YJ3E1EA7KF000001";
-    const ACCESS_TOKEN: &str = "resident-fleet-access";
-
-    crate::crypto::install_default_provider();
-    let temporary = crate::private_tempdir().expect("temporary Hub");
-    let store = HubStore::initialize(temporary.path()).expect("Hub store");
-    let selected = select_native_setup_vehicle(
-        vec![
-            Vehicle::for_test(SELECTED_EID as u64, SELECTED_VIN, "online"),
-            Vehicle::for_test(90, "5YJ3E1EA7KF000002", "online"),
-        ],
-        Some(SELECTED_EID),
-    )
-    .expect("explicit Fleet vehicle selection");
-    let cursor_key = crate::legacy_owner_credentials::load_or_create_cursor_key(temporary.path())
-        .expect("cursor key");
-    finish_collection_for_provider(
-        &store,
-        &cursor_key,
-        &ManualCollection {
-            vehicles: vec![selected],
-            snapshots: Vec::new(),
-            failures: Vec::new(),
-        },
-        CollectorProvider::Fleet,
-    )
-    .await
-    .expect("persist selected Fleet vehicle");
-    let (hub_vehicle_id, eid, _) = store
-        .configured_tesla_vehicles()
-        .expect("configured vehicles")
-        .into_iter()
-        .next()
-        .expect("selected vehicle");
-    assert_eq!(eid, SELECTED_EID);
-
-    let credentials = FleetSetupCredentials::new(
-        ACCESS_TOKEN.to_owned(),
-        "resident-fleet-refresh".to_owned(),
-        "resident-fleet-client".to_owned(),
-        crate::fleet_api::FleetRegion::EuropeMiddleEastAndAfrica,
-        28_800,
-    )
-    .expect("Fleet credentials");
-    crate::auth::credential_vault::fixtures::seed_fleet_setup_credentials(
-        &store,
-        temporary.path(),
-        &credentials,
-        SystemTime::now(),
-    )
-    .expect("persist encrypted Fleet credentials");
-    let manager = Arc::new(tokio::sync::Mutex::new(
-        FleetAuthManager::from_store(store.clone(), temporary.path())
-            .expect("resident Fleet credential manager"),
-    ));
-
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&requests);
-    let proxy_store = store.clone();
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("fake proxy listener");
-    let address = listener.local_addr().expect("fake proxy address");
-    let router = Router::new().route(
-        &format!("/api/1/vehicles/{SELECTED_VIN}/command/door_lock"),
-        post(move |headers: HeaderMap, body: axum::body::Bytes| {
-            let recorded = Arc::clone(&recorded);
-            let proxy_store = proxy_store.clone();
-            async move {
-                let audit_started = proxy_store
-                    .open()
-                    .expect("proxy-side audit catalogue")
-                    .query_row(
-                        "SELECT EXISTS(
-                                SELECT 1 FROM outbound_request_receipts
-                                 WHERE transport = 'fleet_api'
-                                   AND operation = 'vehicle_command'
-                                   AND outcome = 'started'
-                            )",
-                        [],
-                        |row| row.get::<_, bool>(0),
-                    )
-                    .expect("pre-egress audit receipt");
-                recorded.lock().expect("proxy ledger").push((
-                    audit_started,
-                    headers
-                        .get("authorization")
-                        .is_some_and(|value| value.as_bytes() == b"Bearer resident-fleet-access"),
-                    headers
-                        .get("content-type")
-                        .is_some_and(|value| value.as_bytes() == b"application/json"),
-                    body.to_vec(),
-                ));
-                axum::Json(json!({"response": {"result": true, "reason": ""}}))
-            }
-        }),
-    );
-    let proxy_server = tokio::spawn(async move {
-        axum::serve(listener, router)
+    let (wire, _, _, fake_server) = auth_fake().await;
+    let serving = tokio::spawn(socket.serve_refusals());
+    for action in M09_T19_EVERY_ACTION {
+        let error = send_legacy_resident_request(temporary.path(), Uuid::new_v4(), action)
             .await
-            .expect("fake proxy server");
+            .expect_err("retired action refused");
+        assert!(matches!(error, ResidentVehicleActionError::CommandsNotOffered));
+    }
+    let mut socket = UnixStream::connect(&socket_path).await.expect("connect");
+    let request = serde_json::json!({
+        "protocol": RESIDENT_CONTROL_PROTOCOL,
+        "hub_vehicle_id": Uuid::new_v4(),
+        "action": "unknown_action"
     });
-    let proxy_base =
-        FleetCommandProxyBase::parse_loopback_http_for_test(&format!("http://{address}/"))
-            .expect("loopback proxy URL");
-    let proxy = FleetCommandProxy::for_fake_http(proxy_base, Duration::from_secs(2))
-        .expect("fake command proxy");
-    // The Fleet data and authentication clients are those of a recording loopback
-    // double (never Tesla's hosts): the command goes through the proxy alone, and
-    // the double proves that the resident action sends nothing else.
-    let (fleet_wire, fleet_address, fleet_server) = p3_wire().await;
-    let fleet_base = url::Url::parse(&format!("http://{fleet_address}/")).expect("Fleet double URL");
-    let api = FleetApi::for_fake_http(fleet_base.clone(), Duration::from_secs(2))
-        .expect("Fleet API client");
-    let auth_api = FleetAuthApi::for_fake_http(
-        fleet_base.join("oauth2/v3/token").expect("Fleet auth double URL"),
-        Duration::from_secs(2),
-    )
-    .expect("Fleet auth client");
-    let socket = ResidentControlSocket::bind(temporary.path()).expect("resident socket");
-    // C3 R25: the resident action counts its request in the shared counter.
-    let counter =
-        RequestLedger::standalone(&store, &core_cadence().fleet_policy()).expect("request counter");
-    let mut resident = tokio::spawn(socket.serve_fleet(
-        store.clone(),
-        api,
-        auth_api,
-        Some(proxy),
-        manager,
-        counter.clone(),
-    ));
-
-    let report = request_resident_vehicle_action(
-        temporary.path(),
-        hub_vehicle_id,
-        LegacyVehicleAction::Lock,
-    )
-    .await
-    .expect("resident Fleet command");
-    assert_eq!(report.provider, CollectorProvider::Fleet);
-    assert_eq!(report.hub_vehicle_id, hub_vehicle_id);
-    assert_eq!(report.tesla_eid, SELECTED_EID);
-    assert!(matches!(report.action, LegacyVehicleAction::Lock));
-    assert_eq!(report.result.state, None);
+    socket.write_all(&serde_json::to_vec(&request).expect("encode")).await.expect("request");
+    socket.shutdown().await.expect("finish request");
+    let mut response = Vec::new();
+    socket.read_to_end(&mut response).await.expect("refusal");
     assert_eq!(
-        *requests.lock().expect("proxy ledger"),
-        vec![(true, true, true, b"{}".to_vec())]
+        serde_json::from_slice::<Value>(&response).expect("decode refusal"),
+        serde_json::json!({"status":"error","code":"unknown_action"})
     );
-    // One command request, billed at the command price: 150 U is one cent, rounded up.
-    let view = counter.view();
-    assert_eq!(view.requests[RequestCategory::Command.index()].1, 1);
-    assert_eq!(view.requests[RequestCategory::Data.index()].1, 0);
-    assert_eq!(view.estimate.expect("Fleet estimate").gross_cents, 1);
-
-    let receipt = store
-        .open()
-        .expect("receipt catalogue")
-        .query_row(
-            "SELECT transport, operation, safety_class, precondition, outcome,
-                        http_status, completed_at_ms IS NOT NULL
-                   FROM outbound_request_receipts WHERE id = ?1",
-            [report.audit_receipt_id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, Option<u16>>(5)?,
-                    row.get::<_, bool>(6)?,
-                ))
-            },
-        )
-        .expect("terminal outbound receipt");
-    assert_eq!(
-        receipt,
-        (
-            "fleet_api".to_owned(),
-            "vehicle_command".to_owned(),
-            "explicit_vehicle_command".to_owned(),
-            "not_required".to_owned(),
-            "success".to_owned(),
-            Some(200),
-            true,
-        )
-    );
-
-    assert!(
-        fleet_wire.seen().is_empty(),
-        "the Fleet clients sent nothing: {:?}",
-        fleet_wire.seen()
-    );
-
-    resident.abort();
-    let _ = (&mut resident).await;
-    proxy_server.abort();
-    let _ = proxy_server.await;
-    fleet_server.abort();
+    assert_eq!(wire.action_requests(), 0);
+    assert_eq!(wire.owner_requests(), 0);
+    assert_eq!(wire.token_requests(), 0);
+    serving.abort();
+    let _ = serving.await;
+    fake_server.abort();
+    assert!(!socket_path.exists());
 }
 
 #[tokio::test]
@@ -1922,12 +1708,11 @@ async fn m09_t19_the_fleet_service_refuses_every_vehicle_action_inside_an_open_w
     let rig = M09T19FleetRig::new().await;
     assert_eq!(rig.window.hub.status().phase, crate::collection::window::Phase::Open);
     let hub_vehicle = rig.store.configured_tesla_vehicles().expect("cars")[0].0;
-    let (api, auth_api) = rig.api();
     let counter = RequestLedger::standalone(&rig.store, &core_cadence().fleet_policy()).expect("request counter");
     let socket = ResidentControlSocket::bind(rig.temporary.path()).expect("resident socket");
-    let serving = tokio::spawn(socket.serve_fleet(rig.store.clone(), api, auth_api, None, Arc::clone(&rig.manager), counter.clone()));
+    let serving = tokio::spawn(socket.serve_refusals());
     for action in M09_T19_EVERY_ACTION {
-        let error = request_resident_vehicle_action(rig.temporary.path(), hub_vehicle, action)
+        let error = send_legacy_resident_request(rig.temporary.path(), hub_vehicle, action)
             .await
             .expect_err("refused");
         assert!(matches!(error, ResidentVehicleActionError::CommandsNotOffered), "{action:?}: {error:?}");
@@ -1938,350 +1723,6 @@ async fn m09_t19_the_fleet_service_refuses_every_vehicle_action_inside_an_open_w
     assert_eq!(rig.tokens.load(Ordering::SeqCst), 1, "no token refresh");
     assert_eq!(rig.receipts(), 0, "no audit receipt started");
     assert_eq!(counter.view().requests[RequestCategory::Command.index()].1, 0, "no command counted");
-}
-
-/// The receipts the outbound audit holds, oldest first: operation, safety
-/// class, transport and outcome.
-fn dec246_receipt_rows(store: &HubStore) -> Vec<(String, String, String, String)> {
-    let connection = store.open().expect("catalogue");
-    let mut statement = connection
-        .prepare(
-            "SELECT operation, safety_class, transport, outcome FROM outbound_request_receipts ORDER BY id",
-        )
-        .expect("receipts query");
-    statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
-        .expect("receipts")
-        .collect::<Result<_, _>>()
-        .expect("receipt rows")
-}
-
-/// DEC-248: the only actions ever sent.
-const DEC248_PERMITTED_ACTIONS: [LegacyVehicleAction; 3] = [
-    LegacyVehicleAction::Wake,
-    LegacyVehicleAction::FlashLights,
-    LegacyVehicleAction::HonkHorn,
-];
-
-/// A Legacy rig inside an Open window with its control socket serving.
-async fn dec246_serving_rig() -> (
-    ResidentRig,
-    crate::fleet_api::egress::test_support::TestWindow,
-    crate::fleet_api::egress::test_support::Route,
-    tokio::task::JoinHandle<Result<(), CollectorError>>,
-) {
-    let rig = ResidentRig::new(crate::legacy_auth::AuthMode::Tesla).await;
-    let window = crate::fleet_api::egress::test_support::TestWindow::open(600);
-    let route = window.route(rig.token_url.as_str());
-    let socket = ResidentControlSocket::bind(&rig.dir).expect("control socket");
-    let serving = tokio::spawn(socket.serve(
-        rig.store.clone(),
-        rig.client.clone(),
-        Arc::clone(&rig.manager),
-        Arc::clone(&rig.fuse),
-        Arc::clone(&rig.refresh),
-    ));
-    (rig, window, route, serving)
-}
-
-/// DEC-246, DEC-248, Legacy: the service's control socket, with the Hub's own
-/// Owner login inside an Open window, sends each confirmed Wake, Flash Lights
-/// and Honk Horn once through the Owner route (a loopback double here; nothing
-/// reaches Tesla) and writes each to the outbound audit as an explicit vehicle
-/// command. Every other action is refused with the fixed line, by the socket
-/// and by the executor itself, before a receipt or a send.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dec246_the_legacy_service_sends_only_wake_flash_and_honk_inside_an_open_window() {
-    let seam = Arc::new(SupervisedCollectorTestSeam::default());
-    SUPERVISED_COLLECTOR_TEST_SEAM
-        .scope(seam, async {
-            let rig = ResidentRig::new(crate::legacy_auth::AuthMode::Tesla).await;
-            let window = crate::fleet_api::egress::test_support::TestWindow::open(600);
-            let _route = window.route(rig.token_url.as_str());
-            let before = dec246_receipt_rows(&rig.store).len();
-            let socket = ResidentControlSocket::bind(&rig.dir).expect("control socket");
-            let serving = tokio::spawn(socket.serve(
-                rig.store.clone(),
-                rig.client.clone(),
-                Arc::clone(&rig.manager),
-                Arc::clone(&rig.fuse),
-                Arc::clone(&rig.refresh),
-            ));
-            for action in M09_T19_EVERY_ACTION.into_iter().filter(|action| !action.is_permitted()) {
-                let error = request_resident_vehicle_action(&rig.dir, rig.hub_vehicle, action)
-                    .await
-                    .expect_err("refused");
-                assert!(matches!(error, ResidentVehicleActionError::NotPermitted), "{action:?}: {error:?}");
-                assert_eq!(error.to_string(), VEHICLE_ACTION_NOT_PERMITTED);
-                let executed = execute_resident_legacy_vehicle_action(
-                    &rig.store,
-                    &rig.client,
-                    &rig.manager,
-                    &rig.fuse,
-                    &rig.refresh,
-                    rig.hub_vehicle,
-                    action,
-                )
-                .await;
-                assert!(
-                    matches!(executed, Err(ResidentActionExecutionError::NotPermitted)),
-                    "executor {action:?}: {executed:?}"
-                );
-            }
-            assert_eq!(rig.fake.action_requests(), 0, "no refused action was sent");
-            assert_eq!(dec246_receipt_rows(&rig.store).len(), before, "no receipt for a refused action");
-            for (sent, action) in DEC248_PERMITTED_ACTIONS.into_iter().enumerate() {
-                let report = request_resident_vehicle_action(&rig.dir, rig.hub_vehicle, action)
-                    .await
-                    .unwrap_or_else(|error| panic!("{action:?}: {error:?}"));
-                assert_eq!(report.provider, CollectorProvider::Legacy, "{action:?}");
-                assert_eq!(report.action, action);
-                assert_eq!(report.hub_vehicle_id, rig.hub_vehicle);
-                assert_eq!(report.tesla_eid, rig.eid);
-                assert_eq!(rig.fake.action_requests(), sent + 1, "{action:?}: sent once");
-            }
-            serving.abort();
-            let _ = serving.await;
-            let rows = dec246_receipt_rows(&rig.store);
-            assert_eq!(rows.len() - before, DEC248_PERMITTED_ACTIONS.len(), "one receipt per send");
-            for ((operation, safety_class, transport, outcome), action) in
-                rows[before..].iter().zip(DEC248_PERMITTED_ACTIONS)
-            {
-                let expected = if action == LegacyVehicleAction::Wake {
-                    ("vehicle_wake", "direct_wake_command")
-                } else {
-                    ("vehicle_command", "explicit_vehicle_command")
-                };
-                assert_eq!((operation.as_str(), safety_class.as_str()), expected, "{action:?}");
-                assert_eq!(transport, "owner_api", "{action:?}");
-                assert_eq!(outcome, "success", "{action:?}");
-            }
-            assert_eq!(rig.fake.owner_requests(), 0, "no read was made for an action");
-        })
-        .await;
-}
-
-/// DEC-246, Legacy: outside an Open window (none opened, or the one held has
-/// closed) the service refuses every permitted action before its receipt, a
-/// token use or a send.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dec246_the_legacy_service_refuses_every_action_outside_an_open_window() {
-    let seam = Arc::new(SupervisedCollectorTestSeam::default());
-    SUPERVISED_COLLECTOR_TEST_SEAM
-        .scope(seam, async {
-            let rig = ResidentRig::new(crate::legacy_auth::AuthMode::Tesla).await;
-            let receipts = rig.receipts();
-            for opened in [false, true] {
-                let window = if opened {
-                    let window = crate::fleet_api::egress::test_support::TestWindow::open(600);
-                    window.close();
-                    window
-                } else {
-                    crate::fleet_api::egress::test_support::TestWindow::closed()
-                };
-                let route = window.route(rig.token_url.as_str());
-                let socket = ResidentControlSocket::bind(&rig.dir).expect("control socket");
-                let serving = tokio::spawn(socket.serve(
-                    rig.store.clone(),
-                    rig.client.clone(),
-                    Arc::clone(&rig.manager),
-                    Arc::clone(&rig.fuse),
-                    Arc::clone(&rig.refresh),
-                ));
-                for action in DEC248_PERMITTED_ACTIONS {
-                    let error = request_resident_vehicle_action(&rig.dir, rig.hub_vehicle, action)
-                        .await
-                        .expect_err("refused");
-                    assert!(
-                        matches!(error, ResidentVehicleActionError::WindowClosed),
-                        "opened {opened} {action:?}: {error:?}"
-                    );
-                    assert_eq!(error.to_string(), VEHICLE_ACTION_WINDOW_CLOSED);
-                }
-                serving.abort();
-                let _ = serving.await;
-                drop(route);
-            }
-            assert_eq!(rig.fake.action_requests(), 0, "nothing sent");
-            assert_eq!(rig.fake.token_requests(), 0, "no token refresh");
-            assert_eq!(rig.fake.owner_requests(), 0, "no Owner API request");
-            assert_eq!(rig.receipts(), receipts, "no audit receipt started");
-        })
-        .await;
-}
-
-/// DEC-246: a request of this protocol naming an action the service does not
-/// know is refused as unknown, apart from a malformed request; nothing is
-/// sent and no receipt starts.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dec246_the_legacy_service_refuses_an_unknown_action() {
-    let seam = Arc::new(SupervisedCollectorTestSeam::default());
-    SUPERVISED_COLLECTOR_TEST_SEAM
-        .scope(seam, async {
-            let rig = ResidentRig::new(crate::legacy_auth::AuthMode::Tesla).await;
-            let window = crate::fleet_api::egress::test_support::TestWindow::open(600);
-            let _route = window.route(rig.token_url.as_str());
-            let receipts = rig.receipts();
-            let socket = ResidentControlSocket::bind(&rig.dir).expect("control socket");
-            let serving = tokio::spawn(socket.serve(
-                rig.store.clone(),
-                rig.client.clone(),
-                Arc::clone(&rig.manager),
-                Arc::clone(&rig.fuse),
-                Arc::clone(&rig.refresh),
-            ));
-            let vehicle = rig.hub_vehicle;
-            for (request, code) in [
-                (json!({"protocol": 1, "hub_vehicle_id": vehicle, "action": "open_frunk"}), "unknown_action"),
-                (json!({"protocol": 1, "hub_vehicle_id": vehicle, "action": {"set_charge_limit": 300}}), "unknown_action"),
-                (json!({"protocol": 2, "hub_vehicle_id": vehicle, "action": "open_frunk"}), "invalid_request"),
-                (json!({"protocol": 1, "action": "wake"}), "invalid_request"),
-            ] {
-                let mut stream = tokio::net::UnixStream::connect(rig.dir.join(RESIDENT_CONTROL_SOCKET_NAME))
-                    .await
-                    .expect("connect");
-                stream.write_all(request.to_string().as_bytes()).await.expect("request");
-                stream.shutdown().await.expect("end of request");
-                let mut answer = Vec::new();
-                stream.read_to_end(&mut answer).await.expect("answer");
-                let answer: Value = serde_json::from_slice(&answer).expect("answer JSON");
-                assert_eq!(answer, json!({"status": "error", "code": code}), "{request}");
-            }
-            serving.abort();
-            let _ = serving.await;
-            assert_eq!(rig.fake.action_requests(), 0, "nothing sent");
-            assert_eq!(rig.receipts(), receipts, "no audit receipt started");
-        })
-        .await;
-}
-
-/// Review finding 2: a wake answer whose state reflects a credential (here the
-/// bearer token the fake was sent, a synthetic one) never reaches the report the
-/// command line prints; only a known vehicle state is kept.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dec246_a_reflected_token_in_a_wake_answer_never_reaches_the_output() {
-    let seam = Arc::new(SupervisedCollectorTestSeam::default());
-    SUPERVISED_COLLECTOR_TEST_SEAM
-        .scope(seam, async {
-            let (rig, _window, _route, serving) = dec246_serving_rig().await;
-            rig.fake.reflect_bearer.store(true, Ordering::SeqCst);
-            let report = request_resident_vehicle_action(&rig.dir, rig.hub_vehicle, LegacyVehicleAction::Wake)
-                .await
-                .expect("the wake is sent");
-            serving.abort();
-            let _ = serving.await;
-            assert_eq!(rig.fake.action_requests(), 1, "sent once");
-            let reflected = rig.fake.wake_bearers.lock().unwrap().clone();
-            assert_eq!(reflected.len(), 1, "the fake reflected one bearer");
-            assert!(!reflected[0].is_empty(), "a bearer was carried");
-            assert_eq!(report.result.state, None, "an unknown state is dropped");
-            let printed = serde_json::to_string(&report).expect("the printed line");
-            assert!(!printed.contains(&reflected[0]), "the credential reached the output: {printed}");
-        })
-        .await;
-}
-
-/// Review finding 3: a send whose answer is lost after the car may have acted
-/// is reported as possibly sent, naming its audit receipt, and never as a
-/// rejection. The receipt records the unreadable answer, not an HTTP refusal.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dec246_a_lost_answer_is_reported_as_possibly_sent() {
-    let seam = Arc::new(SupervisedCollectorTestSeam::default());
-    SUPERVISED_COLLECTOR_TEST_SEAM
-        .scope(seam, async {
-            let (rig, _window, _route, serving) = dec246_serving_rig().await;
-            rig.fake.lose_answer.store(true, Ordering::SeqCst);
-            let before = dec246_receipt_rows(&rig.store).len();
-            for (sent, action) in [LegacyVehicleAction::FlashLights, LegacyVehicleAction::Wake].into_iter().enumerate() {
-                let error = request_resident_vehicle_action(&rig.dir, rig.hub_vehicle, action)
-                    .await
-                    .expect_err("no definite answer");
-                let ResidentVehicleActionError::OutcomeAmbiguous { audit_receipt_id: Some(receipt) } = error else {
-                    panic!("{action:?}: {error:?}");
-                };
-                assert_eq!(rig.fake.action_requests(), sent + 1, "{action:?}: sent once, never repeated");
-                let text = error.to_string();
-                assert!(text.contains("may have been sent"), "{text}");
-                assert!(text.contains(&format!("audit receipt {receipt}")), "{text}");
-                assert!(!text.contains("rejected"), "{text}");
-                let outcome: String = rig
-                    .store
-                    .open()
-                    .expect("catalogue")
-                    .query_row("SELECT outcome FROM outbound_request_receipts WHERE id = ?1", [receipt], |row| row.get(0))
-                    .expect("the action's receipt");
-                assert_eq!(outcome, "protocol_error", "{action:?}");
-            }
-            serving.abort();
-            let _ = serving.await;
-            assert_eq!(dec246_receipt_rows(&rig.store).len() - before, 2, "one receipt per send");
-        })
-        .await;
-}
-
-/// Review M08-T37b: a gateway timeout after the send does not prove the car
-/// refused, so it is reported as possibly sent with the receipt.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dec246_a_gateway_timeout_after_a_send_is_reported_as_possibly_sent() {
-    let seam = Arc::new(SupervisedCollectorTestSeam::default());
-    SUPERVISED_COLLECTOR_TEST_SEAM
-        .scope(seam, async {
-            let (rig, _window, _route, serving) = dec246_serving_rig().await;
-            rig.fake.action_status.store(504, Ordering::SeqCst);
-            let error = request_resident_vehicle_action(&rig.dir, rig.hub_vehicle, LegacyVehicleAction::FlashLights)
-                .await
-                .expect_err("a 504 is no answer from the car");
-            let ResidentVehicleActionError::OutcomeAmbiguous { audit_receipt_id: Some(receipt) } = error else {
-                panic!("{error:?}");
-            };
-            assert_eq!(rig.fake.action_requests(), 1, "sent once, never repeated");
-            let text = error.to_string();
-            assert!(text.contains("may have been sent"), "{text}");
-            assert!(text.contains(&format!("audit receipt {receipt}")), "{text}");
-            assert!(!text.contains("rejected"), "{text}");
-            serving.abort();
-            let _ = serving.await;
-        })
-        .await;
-}
-
-/// Review finding 3: which failed sends are possibly sent. No answer, or an
-/// unreadable one, may follow the car's action; an HTTP status or an explicit
-/// `result: false` is a definite rejection; a 5xx, 408 or 429 is not.
-#[test]
-fn dec246_only_a_lost_answer_is_possibly_sent() {
-    for error in [
-        OwnerApiError::HttpStatus(500),
-        OwnerApiError::HttpStatus(502),
-        OwnerApiError::HttpStatus(503),
-        OwnerApiError::HttpStatus(504),
-        OwnerApiError::HttpStatus(408),
-        OwnerApiError::HttpStatus(429),
-        OwnerApiError::RateLimited { retry_after_seconds: 5 },
-        OwnerApiError::RequestTimeout,
-        OwnerApiError::Transport,
-        OwnerApiError::ResponseRead,
-        OwnerApiError::ResponseTooLarge,
-        OwnerApiError::InvalidResponseEnvelope,
-        OwnerApiError::InvalidCommandResponse,
-        OwnerApiError::SensitiveDataInResponse,
-    ] {
-        let error = OwnerApiAuthError::Owner(error);
-        assert!(legacy_action_answer_lost(&error), "{error:?}");
-    }
-    assert_eq!(
-        classify_resident_action_error(&ResidentActionExecutionError::OutcomeUnknown { audit_receipt_id: 7 }),
-        ResidentVehicleActionFailure::OutcomeAmbiguous
-    );
-    for error in [
-        OwnerApiAuthError::Owner(OwnerApiError::HttpStatus(400)),
-        OwnerApiAuthError::Owner(OwnerApiError::HttpStatus(422)),
-        OwnerApiAuthError::Owner(OwnerApiError::CommandRejected),
-        OwnerApiAuthError::Owner(OwnerApiError::VehicleNotFound),
-        OwnerApiAuthError::NotSignedIn,
-    ] {
-        assert!(!legacy_action_answer_lost(&error), "{error:?}");
-    }
 }
 
 /// M09-T19 ruling 2: a configuration that carries `[collector.fleet_telemetry]`

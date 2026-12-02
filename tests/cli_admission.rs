@@ -305,14 +305,8 @@ const VEHICLE_ACTIONS: [&[&str]; 10] = [
     &["unlock"],
 ];
 
-/// DEC-248: the first three of [`VEHICLE_ACTIONS`] (Wake, Flash Lights and
-/// Honk Horn) are the only actions ever sent.
-const PERMITTED_ACTIONS: usize = 3;
-
-const FLEET_REFUSAL: &str = "vehicle_commands_not_offered: vehicle commands are not offered on the Fleet route: a Fleet Hub only reads vehicle data and never sends a command to a car";
-const WINDOW_REFUSAL: &str = "collection_window_closed: no collection window is open: a vehicle action is sent only while the running Hub collects inside an open window";
-const UNCONFIRMED_REFUSAL: &str = "vehicle_action_unconfirmed: a vehicle action is sent only with --confirm; nothing was sent";
-const NOT_PERMITTED_REFUSAL: &str = "vehicle_action_not_permitted: only wake, flash-lights and honk-horn are sent to a car; this action is refused and nothing was sent";
+const ACTION_REFUSAL: &str =
+    "tesatlas-hub: vehicle_commands_not_offered: Tesatlas Hub reads vehicle data and does not send vehicle commands";
 
 /// `control [--vehicle-id X] <action> [--confirm]` for each of `actions` and
 /// both targets.
@@ -334,9 +328,9 @@ fn vehicle_action_arguments(actions: &[&'static [&'static str]], confirm: bool) 
 
 /// DEC-246: the Fleet route stays polling only. A Hub configured for Fleet
 /// refuses every vehicle action, with or without `--confirm`, with the fixed
-/// Fleet line, before the catalogue is opened and before anything is sent.
+/// refusal, before the catalogue is opened and before anything is sent.
 #[test]
-fn fleet_hub_refuses_every_vehicle_action_with_or_without_confirm() {
+fn w03_fleet_cli_refuses_every_action_without_accessing_the_catalogue() {
     let hub = Hub::new();
     let config = format!(
         "data_dir = {:?}\nbind = '127.0.0.1:18443'\n[collector]\ninterval_seconds = 0\nprovider = \"fleet\"\n",
@@ -348,7 +342,7 @@ fn fleet_hub_refuses_every_vehicle_action_with_or_without_confirm() {
         for arguments in vehicle_action_arguments(&VEHICLE_ACTIONS, confirm) {
             let output = hub.run(&arguments, b"");
             assert_refused(&output, "vehicle_commands_not_offered", &arguments);
-            assert_eq!(stderr(&output).trim_end(), format!("tesatlas-hub: {FLEET_REFUSAL}"), "{arguments:?}");
+            assert_eq!(stderr(&output).trim_end(), ACTION_REFUSAL, "{arguments:?}");
             assert!(stdout(&output).is_empty(), "{arguments:?}: nothing reported");
         }
     }
@@ -980,46 +974,18 @@ mod source_takeover {
     }
 }
 
-/// DEC-246, DEC-248: a Legacy Hub's command line refuses every action other
-/// than Wake, Flash Lights and Honk Horn, confirmed or not; then a permitted
-/// action without `--confirm`, and a confirmed one when no running Hub
-/// collects inside an open window (no control socket, or a stale file in its
-/// place), each with its fixed line, before the catalogue is opened; nothing
-/// is sent. An action the command line does not know is a usage error.
 #[test]
-fn legacy_hub_refuses_an_unconfirmed_action_and_one_outside_a_window() {
+fn w03_legacy_cli_refuses_every_action_without_accessing_the_catalogue() {
     let hub = Hub::new();
-    let (permitted, refused) = VEHICLE_ACTIONS.split_at(PERMITTED_ACTIONS);
-    // No data folder yet: no refusal opens the catalogue.
     for confirm in [false, true] {
-        for arguments in vehicle_action_arguments(refused, confirm) {
+        for arguments in vehicle_action_arguments(&VEHICLE_ACTIONS, confirm) {
             let output = hub.run(&arguments, b"");
-            assert_refused(&output, "vehicle_action_not_permitted", &arguments);
-            assert_eq!(stderr(&output).trim_end(), format!("tesatlas-hub: {NOT_PERMITTED_REFUSAL}"), "{arguments:?}");
+            assert_refused(&output, "vehicle_commands_not_offered", &arguments);
+            assert_eq!(stderr(&output).trim_end(), ACTION_REFUSAL, "{arguments:?}");
             assert!(stdout(&output).is_empty(), "{arguments:?}: nothing reported");
         }
     }
-    for arguments in vehicle_action_arguments(permitted, false) {
-        let output = hub.run(&arguments, b"");
-        assert_refused(&output, "vehicle_action_unconfirmed", &arguments);
-        assert_eq!(stderr(&output).trim_end(), format!("tesatlas-hub: {UNCONFIRMED_REFUSAL}"), "{arguments:?}");
-        assert!(stdout(&output).is_empty(), "{arguments:?}: nothing reported");
-    }
-    for arguments in vehicle_action_arguments(permitted, true) {
-        let output = hub.run(&arguments, b"");
-        assert_refused(&output, "collection_window_closed", &arguments);
-        assert_eq!(stderr(&output).trim_end(), format!("tesatlas-hub: {WINDOW_REFUSAL}"), "{arguments:?}");
-        assert!(stdout(&output).is_empty(), "{arguments:?}: nothing reported");
-    }
     assert!(!hub.data().exists(), "nothing was created");
-    // A plain file where the service's socket would be is not a running Hub.
-    fs::create_dir(hub.data()).expect("data dir");
-    fs::set_permissions(hub.data(), fs::Permissions::from_mode(0o700)).expect("data mode");
-    fs::write(hub.data().join(".vehicle-control.sock"), b"").expect("stale file");
-    let output = hub.run(&["control", "honk-horn", "--confirm"], b"");
-    assert_refused(&output, "collection_window_closed", &["control", "honk-horn", "--confirm"]);
-    let output = hub.run(&["control", "unlock", "--confirm"], b"");
-    assert_refused(&output, "vehicle_action_not_permitted", &["control", "unlock", "--confirm"]);
     // An unknown action is refused by the parser, confirmed or not.
     for arguments in [&["control", "open-frunk", "--confirm"][..], &["control", "open-frunk"][..]] {
         let output = hub.run(arguments, b"");

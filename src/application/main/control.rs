@@ -183,10 +183,8 @@ fn paired_devices_json(store: &HubStore) -> Result<String, Box<dyn std::error::E
     )?)
 }
 
-/// The vehicle action `command` asks for (wake, climate, charge, lock and the
-/// rest) and whether it carries `--confirm`; `None` for every other control.
-/// Only Wake, Flash Lights and Honk Horn are ever sent (DEC-248); the others
-/// parse so that they meet a fixed refusal.
+/// Recognise retired action spellings and their confirmation flags so clients
+/// receive an explicit refusal.
 fn vehicle_action(
     command: &ControlCommand,
 ) -> Option<(tesatlas_hub::owner_api::LegacyVehicleAction, bool)> {
@@ -206,83 +204,6 @@ fn vehicle_action(
         ControlCommand::HonkHorn { confirm } => (Action::HonkHorn, *confirm),
         _ => return None,
     })
-}
-
-/// The contracted refusals of a vehicle action (DEC-246): `code: text`, exit 1,
-/// nothing on standard output and nothing sent.
-const VEHICLE_COMMANDS_NOT_OFFERED_CODE: &str = "vehicle_commands_not_offered";
-const VEHICLE_ACTION_UNCONFIRMED_CODE: &str = "vehicle_action_unconfirmed";
-const VEHICLE_ACTION_UNCONFIRMED: &str =
-    "a vehicle action is sent only with --confirm; nothing was sent";
-const COLLECTION_WINDOW_CLOSED_CODE: &str = "collection_window_closed";
-const VEHICLE_ACTION_UNKNOWN_CODE: &str = "vehicle_action_unknown";
-const VEHICLE_ACTION_NOT_PERMITTED_CODE: &str = "vehicle_action_not_permitted";
-
-/// The line a vehicle action ends with when the running service does not send
-/// it. The window, the Fleet route, an action outside the permitted set and an
-/// unknown action carry their contracted codes; a refused send or one whose
-/// outcome is unknown keeps the service's own text.
-fn vehicle_action_refusal_line(error: &collector::ResidentVehicleActionError) -> String {
-    use collector::ResidentVehicleActionError as Refusal;
-    match error {
-        Refusal::CommandsNotOffered => format!("{VEHICLE_COMMANDS_NOT_OFFERED_CODE}: {error}"),
-        Refusal::WindowClosed | Refusal::Unavailable => format!(
-            "{COLLECTION_WINDOW_CLOSED_CODE}: {}",
-            collector::VEHICLE_ACTION_WINDOW_CLOSED
-        ),
-        Refusal::UnknownAction => format!("{VEHICLE_ACTION_UNKNOWN_CODE}: {error}"),
-        Refusal::NotPermitted => format!("{VEHICLE_ACTION_NOT_PERMITTED_CODE}: {error}"),
-        _ => error.to_string(),
-    }
-}
-
-/// `control <action> --confirm` (DEC-246, DEC-248). The Mac app never calls it.
-/// A Fleet Hub refuses every action (polling only), with or without `--confirm`,
-/// before the catalogue is opened. A Legacy Hub refuses every action other than
-/// Wake, Flash Lights and Honk Horn, then one without `--confirm`,
-/// then one with no running service collecting inside an Open window, all
-/// before the catalogue is opened; otherwise the selected car's action goes to
-/// the running service, which checks the window again, writes the outbound
-/// audit receipt as an explicit vehicle command and sends it once through the
-/// Legacy Owner route. Nothing here contacts Tesla itself.
-async fn run_vehicle_action(
-    config: &HubConfig,
-    requested_vehicle_id: Option<uuid::Uuid>,
-    action: tesatlas_hub::owner_api::LegacyVehicleAction,
-    confirmed: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    if config.collector.provider == CollectorProvider::Fleet {
-        return Err(format!(
-            "{VEHICLE_COMMANDS_NOT_OFFERED_CODE}: {}",
-            collector::VEHICLE_COMMANDS_NOT_OFFERED
-        )
-        .into());
-    }
-    if !action.is_permitted() {
-        return Err(format!(
-            "{VEHICLE_ACTION_NOT_PERMITTED_CODE}: {}",
-            collector::VEHICLE_ACTION_NOT_PERMITTED
-        )
-        .into());
-    }
-    if !confirmed {
-        return Err(format!("{VEHICLE_ACTION_UNCONFIRMED_CODE}: {VEHICLE_ACTION_UNCONFIRMED}").into());
-    }
-    if !collector::resident_vehicle_control_present(&config.data_dir) {
-        return Err(format!(
-            "{COLLECTION_WINDOW_CLOSED_CODE}: {}",
-            collector::VEHICLE_ACTION_WINDOW_CLOSED
-        )
-        .into());
-    }
-    let store = HubStore::open_existing(&config.data_dir)?;
-    let vehicle_id = control_target(&store, requested_vehicle_id)?;
-    drop(store);
-    let report = collector::request_resident_vehicle_action(&config.data_dir, vehicle_id, action)
-        .await
-        .map_err(|error| vehicle_action_refusal_line(&error))?;
-    println!("{}", serde_json::to_string(&report)?);
-    Ok(())
 }
 
 fn validate_streaming_setting(
@@ -553,10 +474,14 @@ async fn run_control(
     if requested_vehicle_id.is_some() && matches!(command, ControlCommand::Pair { .. }) {
         return Err(CONTROL_PAIR_VEHICLE_ID_USAGE.into());
     }
-    let config = HubConfig::load(config_path)?;
-    if let Some((action, confirmed)) = vehicle_action(command) {
-        return run_vehicle_action(&config, requested_vehicle_id, action, confirmed).await;
+    if vehicle_action(command).is_some() {
+        return Err(format!(
+            "vehicle_commands_not_offered: {}",
+            collector::VEHICLE_COMMANDS_NOT_OFFERED
+        )
+        .into());
     }
+    let config = HubConfig::load(config_path)?;
     if matches!(command, ControlCommand::SignOut | ControlCommand::RotateCredentialKey) {
         #[cfg(feature = "credential-relocation-fixture")]
         credential_relocation_fixture::require_entry_path(&config.data_dir)?;

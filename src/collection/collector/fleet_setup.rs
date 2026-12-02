@@ -513,359 +513,9 @@ fn ensure_fleet_inventory_contains_configured(
     Ok(())
 }
 
-/// Execute one explicitly confirmed legacy vehicle action (DEC-246: the command
-/// line's `control <action> --confirm`, Legacy route only, inside an Open
-/// collection window). This path never retries the action and is not reachable
-/// from the collector.
-#[cfg(test)]
-async fn execute_resident_legacy_vehicle_action(
-    store: &HubStore,
-    client: &OwnerApi,
-    manager: &Arc<tokio::sync::Mutex<LegacyAuthManager>>,
-    fuse: &Arc<tokio::sync::Mutex<LegacyAuthFuse>>,
-    refresh: &Arc<LegacyRefreshCoordinator>,
-    hub_vehicle_id: Uuid,
-    action: LegacyVehicleAction,
-) -> Result<LegacyVehicleActionReport, ResidentActionExecutionError> {
-    execute_resident_legacy_vehicle_action_guarded(
-        store,
-        client,
-        manager,
-        fuse,
-        refresh,
-        hub_vehicle_id,
-        action,
-        None,
-    )
-    .await
-}
-
-/// [`execute_resident_legacy_vehicle_action`] under a supervised run: the action's
-/// audit receipt is started and completed only while the run's write guard allows
-/// (B2 fix round, P3b fix 2, R-P3bF2-1). A receipt that was started and whose
-/// completion is refused stays `started`: the outcome is ambiguous.
-#[allow(clippy::too_many_arguments)]
-async fn execute_resident_legacy_vehicle_action_guarded(
-    store: &HubStore,
-    client: &OwnerApi,
-    manager: &Arc<tokio::sync::Mutex<LegacyAuthManager>>,
-    fuse: &Arc<tokio::sync::Mutex<LegacyAuthFuse>>,
-    refresh: &Arc<LegacyRefreshCoordinator>,
-    hub_vehicle_id: Uuid,
-    action: LegacyVehicleAction,
-    guard: Option<&RunWriteGuard>,
-) -> Result<LegacyVehicleActionReport, ResidentActionExecutionError> {
-    // DEC-248: only Wake, Flash Lights and Honk Horn are ever sent. Any other
-    // action is refused here, at the execution boundary, before credentials,
-    // the window, a receipt or a send.
-    if !action.is_permitted() {
-        return Err(ResidentActionExecutionError::NotPermitted);
-    }
-    // C3 R48, R49 (B2 clarification 3): a standing refusal for the configured
-    // mode, or an unreadable account row, rejects a new action before any
-    // authentication waits or is prepared. The socket serves only through here;
-    // the fused request path checks again once it holds the shared locks.
-    manager
-        .lock()
-        .await
-        .assert_resident_admission()
-        .map_err(OwnerApiAuthError::from)?;
-    refresh
-        .wait_for_prior()
-        .await
-        .map_err(|_| ResidentActionExecutionError::Authentication)?;
-    let tesla_eid = store
-        .configured_tesla_vehicles()?
-        .into_iter()
-        .find_map(|(vehicle_id, eid, _)| (vehicle_id == hub_vehicle_id).then_some(eid))
-        .ok_or(ResidentActionExecutionError::VehicleMissing)?;
-    let vehicle_id =
-        VehicleId::try_from_i64(tesla_eid).ok_or(ResidentActionExecutionError::VehicleMissing)?;
-    // DEC-246: an action goes only inside an Open collection window. The run's
-    // hold on the window and the gate itself are both asked before the receipt
-    // starts, so an action outside a window writes and sends nothing; the send
-    // asks the gate once more.
-    check_resident_receipt_write(guard, "resident-begin").map_err(|error| match error {
-        CollectorError::CollectionWindowClosed(_) => ResidentActionExecutionError::WindowClosed,
-        _ => ResidentActionExecutionError::Authentication,
-    })?;
-    if !client.vehicle_action_window_open() {
-        return Err(ResidentActionExecutionError::WindowClosed);
-    }
-    let receipt_id = store.begin_outbound_request(&OutboundRequestStart {
-        correlation_id: Uuid::new_v4(),
-        vehicle_tesla_id: Some(tesla_eid),
-        transport: OutboundRequestTransport::OwnerApi,
-        operation: if action == LegacyVehicleAction::Wake {
-            OutboundRequestOperation::VehicleWake
-        } else {
-            OutboundRequestOperation::VehicleCommand
-        },
-        safety_class: if action == LegacyVehicleAction::Wake {
-            OutboundRequestSafetyClass::DirectWakeCommand
-        } else {
-            OutboundRequestSafetyClass::ExplicitVehicleCommand
-        },
-        precondition: OutboundRequestPrecondition::NotRequired,
-    })?;
-    let result = {
-        let mut fuse = fuse.lock().await;
-        let mut manager = manager.lock().await;
-        client
-            .execute_vehicle_action_with_legacy_auth_fused(
-                &mut manager,
-                &mut fuse,
-                vehicle_id,
-                action,
-            )
-            .await
-    };
-    // C5 R40: a 401 to the action is handled inside the request, by the credential
-    // unit, and the action is never sent again.
-    let completion = legacy_action_completion(result.as_ref().err());
-    check_resident_receipt_write(guard, "resident-complete")
-        .map_err(|_| ResidentActionExecutionError::CompletionRefused)?;
-    store
-        .complete_outbound_request(receipt_id, &completion)
-        .map_err(ResidentActionExecutionError::CompletionUnknown)?;
-    // A send whose answer was lost or unreadable may have reached the car: it is
-    // reported as possibly sent, never as a rejection. Its receipt records the
-    // transport, timeout or protocol failure, not an HTTP answer.
-    if result.as_ref().err().is_some_and(legacy_action_answer_lost) {
-        return Err(ResidentActionExecutionError::OutcomeUnknown {
-            audit_receipt_id: receipt_id.0,
-        });
-    }
-    Ok(LegacyVehicleActionReport {
-        provider: CollectorProvider::Legacy,
-        hub_vehicle_id,
-        tesla_eid,
-        action,
-        result: result?,
-        audit_receipt_id: receipt_id.0,
-    })
-}
-
-/// Whether the resident action may write its audit receipt now: the run's write
-/// guard when the action runs under a supervised run, nothing otherwise.
-fn check_resident_receipt_write(
-    guard: Option<&RunWriteGuard>,
-    point: &'static str,
-) -> Result<(), CollectorError> {
-    check_optional_write(guard, point)
-}
-
-/// The resident Fleet action under a supervised run (B2 fix round,
-/// P3b fix 2, R-P3bF2-1): the receipt's start, its cancellation and its completion
-/// are each preceded by the run's write guard.
-#[allow(clippy::too_many_arguments)]
-async fn execute_resident_fleet_vehicle_action_guarded(
-    store: &HubStore,
-    api: &FleetApi,
-    auth_api: &FleetAuthApi,
-    command_proxy: Option<&FleetCommandProxy>,
-    manager: &Arc<tokio::sync::Mutex<FleetAuthManager>>,
-    hub_vehicle_id: Uuid,
-    action: LegacyVehicleAction,
-    counter: &RequestLedger,
-    guard: Option<&RunWriteGuard>,
-) -> Result<LegacyVehicleActionReport, ResidentActionExecutionError> {
-    // The Fleet route sends no vehicle command (M09-T19 ruling 1, kept by
-    // DEC-246): refused before the car is looked up, a token refreshed or a
-    // receipt started.
-    refuse_fleet_vehicle_command(action)?;
-    let (tesla_eid, vin) = store
-        .configured_tesla_vehicle_identity(hub_vehicle_id)?
-        .ok_or(ResidentActionExecutionError::VehicleMissing)?;
-    let vin = vin
-        .as_deref()
-        .ok_or(ResidentActionExecutionError::VehicleMissing)
-        .and_then(|vin| {
-            VehicleVin::parse(vin).map_err(|_| ResidentActionExecutionError::VehicleMissing)
-        })?;
-    let mut manager = manager.lock().await;
-    manager
-        .refresh_if_due(auth_api, SystemTime::now())
-        .await
-        .map_err(ResidentActionExecutionError::FleetCredential)?;
-    check_resident_receipt_write(guard, "resident-begin")
-        .map_err(|_| ResidentActionExecutionError::Authentication)?;
-    let receipt_id = store.begin_outbound_request(&OutboundRequestStart {
-        correlation_id: Uuid::new_v4(),
-        vehicle_tesla_id: Some(tesla_eid),
-        transport: OutboundRequestTransport::FleetApi,
-        operation: if action == LegacyVehicleAction::Wake {
-            OutboundRequestOperation::VehicleWake
-        } else {
-            OutboundRequestOperation::VehicleCommand
-        },
-        safety_class: if action == LegacyVehicleAction::Wake {
-            OutboundRequestSafetyClass::DirectWakeCommand
-        } else {
-            OutboundRequestSafetyClass::ExplicitVehicleCommand
-        },
-        precondition: OutboundRequestPrecondition::NotRequired,
-    })?;
-    let access_token = match manager.access_token_for_sensitive_use() {
-        Ok(token) => token,
-        Err(error) => {
-            // The cancellation is a receipt write too: after the loss the receipt
-            // stays started and the credential error is the answer.
-            if check_resident_receipt_write(guard, "resident-cancel").is_err() {
-                return Err(ResidentActionExecutionError::FleetCredential(error));
-            }
-            store
-                .complete_outbound_request(
-                    receipt_id,
-                    &OutboundRequestCompletion {
-                        outcome: OutboundRequestOutcome::Cancelled,
-                        http_status: None,
-                        retry_after_seconds: None,
-                    },
-                )
-                .map_err(ResidentActionExecutionError::CompletionUnknown)?;
-            return Err(ResidentActionExecutionError::FleetCredential(error));
-        }
-    };
-    let result = match action {
-        LegacyVehicleAction::Wake => api
-            .wake(access_token, &vin)
-            .await
-            .map(|WakeResult { state }| LegacyVehicleActionResult { state: Some(state) }),
-        action => {
-            let proxy = command_proxy.ok_or(FleetApiError::CommandProxyUnavailable);
-            match proxy {
-                Ok(proxy) => proxy
-                    .execute(access_token, &vin, fleet_command(action)?)
-                    .await
-                    .map(|FleetCommandResult { .. }| LegacyVehicleActionResult { state: None }),
-                Err(error) => Err(error),
-            }
-        }
-    };
-    // C3 R25: a wake or a command is a Fleet request of its own category, counted at
-    // completion beside the tick (R27 scope: shown, never blocked).
-    counter.record_fleet_result(
-        if action == LegacyVehicleAction::Wake {
-            RequestCategory::Wake
-        } else {
-            RequestCategory::Command
-        },
-        &result,
-    );
-    if matches!(result, Err(FleetApiError::HttpStatus(401 | 403))) {
-        manager.mark_refresh_due();
-    }
-    let completion = fleet_action_completion(result.as_ref().err());
-    check_resident_receipt_write(guard, "resident-complete")
-        .map_err(|_| ResidentActionExecutionError::CompletionRefused)?;
-    store
-        .complete_outbound_request(receipt_id, &completion)
-        .map_err(ResidentActionExecutionError::CompletionUnknown)?;
-    Ok(LegacyVehicleActionReport {
-        provider: CollectorProvider::Fleet,
-        hub_vehicle_id,
-        tesla_eid,
-        action,
-        result: result.map_err(ResidentActionExecutionError::FleetProvider)?,
-        audit_receipt_id: receipt_id.0,
-    })
-}
-
-fn fleet_command(
-    action: LegacyVehicleAction,
-) -> Result<FleetCommand, ResidentActionExecutionError> {
-    match action {
-        LegacyVehicleAction::Wake => Err(ResidentActionExecutionError::FleetProvider(
-            FleetApiError::InvalidCommand,
-        )),
-        LegacyVehicleAction::ClimateStart => Ok(FleetCommand::ClimateStart),
-        LegacyVehicleAction::ClimateStop => Ok(FleetCommand::ClimateStop),
-        LegacyVehicleAction::ChargeStart => Ok(FleetCommand::ChargeStart),
-        LegacyVehicleAction::ChargeStop => Ok(FleetCommand::ChargeStop),
-        LegacyVehicleAction::SetChargeLimit(percent) => {
-            Ok(FleetCommand::SetChargeLimit { percent })
-        }
-        LegacyVehicleAction::Lock => Ok(FleetCommand::Lock),
-        LegacyVehicleAction::Unlock => Ok(FleetCommand::Unlock),
-        LegacyVehicleAction::FlashLights => Ok(FleetCommand::FlashLights),
-        LegacyVehicleAction::HonkHorn => Ok(FleetCommand::HonkHorn),
-    }
-}
-
-#[derive(Debug, Error)]
-enum ResidentActionExecutionError {
-    #[error("{}", VEHICLE_COMMANDS_NOT_OFFERED)]
-    CommandsNotOffered,
-    #[error("{}", VEHICLE_ACTION_NOT_PERMITTED)]
-    NotPermitted,
-    #[error("{}", VEHICLE_ACTION_WINDOW_CLOSED)]
-    WindowClosed,
-    #[error("vehicle command target is not configured")]
-    VehicleMissing,
-    #[error("vehicle command audit could not start")]
-    Audit(#[from] StoreError),
-    #[error("resident vehicle credential authority is unavailable")]
-    Authentication,
-    #[error("vehicle provider rejected the command")]
-    Provider(#[from] OwnerApiAuthError),
-    #[error("Fleet provider rejected the command")]
-    FleetProvider(#[from] FleetApiError),
-    #[error("Fleet credential authority is unavailable")]
-    FleetCredential(#[from] FleetCredentialError),
-    #[error("vehicle command outcome is ambiguous because its audit could not complete")]
-    CompletionUnknown(StoreError),
-    #[error("vehicle command outcome is ambiguous because the run may no longer write")]
-    CompletionRefused,
-    #[error("vehicle command may have been sent: its answer was lost (audit receipt {audit_receipt_id})")]
-    OutcomeUnknown { audit_receipt_id: i64 },
-}
-
-/// The product rule for the Fleet route (M09-T19 ruling 1, kept by DEC-246):
-/// a Fleet Hub polls and sends no vehicle command. Every vehicle action is
-/// refused here, at the place the running Fleet service would execute it,
-/// before any credential is used, any audit receipt starts or anything is
-/// sent; the command line refuses a Fleet Hub with the same text before it
-/// connects. The Legacy route sends an explicitly confirmed action from the
-/// command line inside an Open collection window (DEC-246).
-pub const VEHICLE_COMMANDS_NOT_OFFERED: &str = "vehicle commands are not offered on the Fleet route: a Fleet Hub only reads vehicle data and never sends a command to a car";
-
-/// The refusal of a Legacy action outside an Open collection window (DEC-246):
-/// no running Hub holds a window, or the window it held has closed.
-pub const VEHICLE_ACTION_WINDOW_CLOSED: &str = "no collection window is open: a vehicle action is sent only while the running Hub collects inside an open window";
-
-/// The refusal of an action the running service does not know (DEC-246): the
-/// request named an action outside the Legacy action set.
-pub const VEHICLE_ACTION_UNKNOWN: &str = "the vehicle action is not known to the running Hub";
-
-/// The refusal of an action outside the permitted set (DEC-248): only Wake,
-/// Flash Lights and Honk Horn are sent to a car.
-pub const VEHICLE_ACTION_NOT_PERMITTED: &str = "only wake, flash-lights and honk-horn are sent to a car; this action is refused and nothing was sent";
-
-/// Whether an action's request failed after it may have reached the car: no
-/// answer, one that could not be read, or an HTTP status that does not prove
-/// the car refused (5xx, 408, 429 and any other non-4xx status, such as a
-/// gateway or upstream failure). Only an explicit provider rejection (another
-/// 4xx status or `result: false`) is a rejection instead.
-fn legacy_action_answer_lost(error: &OwnerApiAuthError) -> bool {
-    matches!(
-        error,
-        OwnerApiAuthError::Owner(
-            OwnerApiError::RequestTimeout
-                | OwnerApiError::Transport
-                | OwnerApiError::ResponseRead
-                | OwnerApiError::ResponseTooLarge
-                | OwnerApiError::InvalidResponseEnvelope
-                | OwnerApiError::InvalidCommandResponse
-                | OwnerApiError::SensitiveDataInResponse
-                | OwnerApiError::RateLimited { .. }
-        ) | OwnerApiAuthError::Owner(OwnerApiError::HttpStatus(408 | 429 | 500..=u16::MAX | 0..=399))
-    )
-}
-
-fn refuse_fleet_vehicle_command(_action: LegacyVehicleAction) -> Result<(), ResidentActionExecutionError> {
-    Err(ResidentActionExecutionError::CommandsNotOffered)
-}
+/// Refusal shared by the command line and historic resident clients.
+pub const VEHICLE_COMMANDS_NOT_OFFERED: &str =
+    "Tesatlas Hub reads vehicle data and does not send vehicle commands";
 
 /// The product rule (M09-T19 ruling 2): the Fleet API is used for polling
 /// only. Configuration admission refuses `[collector.fleet_telemetry]`; this
@@ -874,89 +524,6 @@ fn refuse_fleet_vehicle_command(_action: LegacyVehicleAction) -> Result<(), Resi
 /// table past admission.
 fn refuse_fleet_telemetry() -> Result<(), CollectorError> {
     Err(ConfigError::FleetTelemetryNotOffered.into())
-}
-
-fn legacy_action_completion(error: Option<&OwnerApiAuthError>) -> OutboundRequestCompletion {
-    let (outcome, http_status, retry_after_seconds) = match error {
-        None => (OutboundRequestOutcome::Success, Some(200), None),
-        Some(OwnerApiAuthError::Owner(OwnerApiError::HttpStatus(401)))
-        | Some(OwnerApiAuthError::NotSignedIn) => (
-            OutboundRequestOutcome::AuthenticationRejected,
-            Some(401),
-            None,
-        ),
-        Some(OwnerApiAuthError::Owner(OwnerApiError::HttpStatus(status))) => {
-            (OutboundRequestOutcome::HttpError, Some(*status), None)
-        }
-        // The typed 403 and 410 of C3 R42 are still the statuses the receipt
-        // records.
-        Some(OwnerApiAuthError::Owner(OwnerApiError::Forbidden { .. })) => {
-            (OutboundRequestOutcome::HttpError, Some(403), None)
-        }
-        Some(OwnerApiAuthError::Owner(OwnerApiError::Gone)) => {
-            (OutboundRequestOutcome::HttpError, Some(410), None)
-        }
-        Some(OwnerApiAuthError::Owner(OwnerApiError::RateLimited {
-            retry_after_seconds,
-        })) => (
-            OutboundRequestOutcome::HttpError,
-            Some(429),
-            Some(*retry_after_seconds),
-        ),
-        Some(OwnerApiAuthError::Owner(OwnerApiError::RequestTimeout)) => {
-            (OutboundRequestOutcome::Timeout, None, None)
-        }
-        Some(OwnerApiAuthError::Owner(OwnerApiError::Transport | OwnerApiError::ResponseRead)) => {
-            (OutboundRequestOutcome::TransportError, None, None)
-        }
-        Some(OwnerApiAuthError::Owner(OwnerApiError::ResponseTooLarge)) => {
-            (OutboundRequestOutcome::ResponseTooLarge, None, None)
-        }
-        Some(_) => (OutboundRequestOutcome::ProtocolError, None, None),
-    };
-    OutboundRequestCompletion {
-        outcome,
-        http_status,
-        retry_after_seconds,
-    }
-}
-
-fn fleet_action_completion(error: Option<&FleetApiError>) -> OutboundRequestCompletion {
-    let (outcome, http_status, retry_after_seconds) = match error {
-        None => (OutboundRequestOutcome::Success, Some(200), None),
-        Some(FleetApiError::HttpStatus(status @ (401 | 403)))
-        | Some(FleetApiError::ProviderHttpStatus {
-            status: status @ (401 | 403),
-            ..
-        }) => (
-            OutboundRequestOutcome::AuthenticationRejected,
-            Some(*status),
-            None,
-        ),
-        Some(
-            FleetApiError::HttpStatus(status) | FleetApiError::ProviderHttpStatus { status, .. },
-        ) => (OutboundRequestOutcome::HttpError, Some(*status), None),
-        Some(FleetApiError::RateLimited {
-            retry_after_seconds,
-        }) => (
-            OutboundRequestOutcome::HttpError,
-            Some(429),
-            Some(*retry_after_seconds),
-        ),
-        Some(FleetApiError::RequestTimeout) => (OutboundRequestOutcome::Timeout, None, None),
-        Some(
-            FleetApiError::RequestNotSent | FleetApiError::Transport | FleetApiError::ResponseRead,
-        ) => (OutboundRequestOutcome::TransportError, None, None),
-        Some(FleetApiError::ResponseTooLarge) => {
-            (OutboundRequestOutcome::ResponseTooLarge, None, None)
-        }
-        Some(_) => (OutboundRequestOutcome::ProtocolError, None, None),
-    };
-    OutboundRequestCompletion {
-        outcome,
-        http_status,
-        retry_after_seconds,
-    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -972,6 +539,7 @@ pub struct LegacyVehicleActionReport {
 
 const RESIDENT_CONTROL_PROTOCOL: u8 = 1;
 const RESIDENT_CONTROL_REQUEST_BYTES: u64 = 8 * 1024;
+#[cfg(test)]
 const RESIDENT_CONTROL_RESPONSE_BYTES: u64 = 16 * 1024;
 const RESIDENT_CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(30);
 const RESIDENT_CONTROL_SOCKET_NAME: &str = ".vehicle-control.sock";
@@ -1018,34 +586,17 @@ impl ResidentVehicleActionResponse {
             audit_receipt_id: None,
         }
     }
-
-    fn from_execution(
-        result: Result<LegacyVehicleActionReport, ResidentActionExecutionError>,
-    ) -> Self {
-        match result {
-            Ok(report) => Self::Ok { report },
-            Err(error) => Self::Error {
-                code: classify_resident_action_error(&error),
-                audit_receipt_id: match error {
-                    ResidentActionExecutionError::OutcomeUnknown { audit_receipt_id } => {
-                        Some(audit_receipt_id)
-                    }
-                    _ => None,
-                },
-            },
-        }
-    }
 }
 
 #[derive(Debug, Error)]
 pub enum ResidentVehicleActionError {
     #[error("{}", VEHICLE_COMMANDS_NOT_OFFERED)]
     CommandsNotOffered,
-    #[error("{}", VEHICLE_ACTION_NOT_PERMITTED)]
+    #[error("the vehicle action is not permitted")]
     NotPermitted,
-    #[error("{}", VEHICLE_ACTION_WINDOW_CLOSED)]
+    #[error("the collection window is closed")]
     WindowClosed,
-    #[error("{}", VEHICLE_ACTION_UNKNOWN)]
+    #[error("the vehicle action is not known to the running Hub")]
     UnknownAction,
     #[error("resident Hub vehicle-control service is unavailable")]
     Unavailable,
@@ -1086,7 +637,17 @@ pub fn resident_vehicle_control_present(data_dir: &Path) -> bool {
         .is_ok_and(|metadata| metadata.file_type().is_socket())
 }
 
+/// Retain the library entry point without contacting older resident services.
 pub async fn request_resident_vehicle_action(
+    _data_dir: &Path,
+    _hub_vehicle_id: Uuid,
+    _action: LegacyVehicleAction,
+) -> Result<LegacyVehicleActionReport, ResidentVehicleActionError> {
+    Err(ResidentVehicleActionError::CommandsNotOffered)
+}
+
+#[cfg(test)]
+async fn send_legacy_resident_request(
     data_dir: &Path,
     hub_vehicle_id: Uuid,
     action: LegacyVehicleAction,
@@ -1201,131 +762,29 @@ impl ResidentControlSocket {
         })
     }
 
-    #[cfg(test)]
-    async fn serve(
-        self,
-        store: HubStore,
-        client: OwnerApi,
-        manager: Arc<tokio::sync::Mutex<LegacyAuthManager>>,
-        fuse: Arc<tokio::sync::Mutex<LegacyAuthFuse>>,
-        refresh: Arc<LegacyRefreshCoordinator>,
-    ) -> Result<(), CollectorError> {
-        self.serve_guarded(store, client, manager, fuse, refresh, None)
-            .await
-    }
-
-    async fn serve_guarded(
-        self,
-        store: HubStore,
-        client: OwnerApi,
-        manager: Arc<tokio::sync::Mutex<LegacyAuthManager>>,
-        fuse: Arc<tokio::sync::Mutex<LegacyAuthFuse>>,
-        refresh: Arc<LegacyRefreshCoordinator>,
-        guard: Option<RunWriteGuard>,
-    ) -> Result<(), CollectorError> {
+    /// Keep the historic Unix protocol available for explicit refusals. The
+    /// socket has no access to a provider client, credentials or catalogue.
+    async fn serve_refusals(self) -> Result<(), CollectorError> {
         loop {
             let (mut socket, _) = self
                 .listener
                 .accept()
                 .await
                 .map_err(|_| CollectorError::ResidentControlSocket)?;
-            let response = match tokio::time::timeout(
+            let code = match tokio::time::timeout(
                 RESIDENT_CONTROL_IO_TIMEOUT,
                 read_resident_vehicle_action_request(&mut socket),
             )
             .await
             {
-                // DEC-248: an action outside the permitted set is refused at
-                // the socket as well as by the executor.
-                Ok(Ok(request)) if !request.action.is_permitted() => {
-                    ResidentVehicleActionResponse::refusal(ResidentVehicleActionFailure::NotPermitted)
-                }
-                Ok(Ok(request)) => ResidentVehicleActionResponse::from_execution(
-                    execute_resident_legacy_vehicle_action_guarded(
-                        &store,
-                        &client,
-                        &manager,
-                        &fuse,
-                        &refresh,
-                        request.hub_vehicle_id,
-                        request.action,
-                        guard.as_ref(),
-                    )
-                    .await,
-                ),
+                Ok(Ok(_)) => ResidentVehicleActionFailure::CommandsNotOffered,
                 Ok(Err(ResidentRequestRefusal::UnknownAction)) => {
-                    ResidentVehicleActionResponse::refusal(ResidentVehicleActionFailure::UnknownAction)
+                    ResidentVehicleActionFailure::UnknownAction
                 }
-                _ => ResidentVehicleActionResponse::refusal(ResidentVehicleActionFailure::InvalidRequest),
+                _ => ResidentVehicleActionFailure::InvalidRequest,
             };
-            let response =
-                serde_json::to_vec(&response).map_err(|_| CollectorError::ResidentControlSocket)?;
-            if response.len() as u64 > RESIDENT_CONTROL_RESPONSE_BYTES {
-                return Err(CollectorError::ResidentControlSocket);
-            }
-            let _ = socket.write_all(&response).await;
-            let _ = socket.shutdown().await;
-        }
-    }
-
-    #[cfg(test)]
-    async fn serve_fleet(
-        self,
-        store: HubStore,
-        api: FleetApi,
-        auth_api: FleetAuthApi,
-        command_proxy: Option<FleetCommandProxy>,
-        manager: Arc<tokio::sync::Mutex<FleetAuthManager>>,
-        counter: RequestLedger,
-    ) -> Result<(), CollectorError> {
-        self.serve_fleet_guarded(store, api, auth_api, command_proxy, manager, counter, None)
-            .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn serve_fleet_guarded(
-        self,
-        store: HubStore,
-        api: FleetApi,
-        auth_api: FleetAuthApi,
-        command_proxy: Option<FleetCommandProxy>,
-        manager: Arc<tokio::sync::Mutex<FleetAuthManager>>,
-        counter: RequestLedger,
-        guard: Option<RunWriteGuard>,
-    ) -> Result<(), CollectorError> {
-        loop {
-            let (mut socket, _) = self
-                .listener
-                .accept()
-                .await
+            let response = serde_json::to_vec(&ResidentVehicleActionResponse::refusal(code))
                 .map_err(|_| CollectorError::ResidentControlSocket)?;
-            let response = match tokio::time::timeout(
-                RESIDENT_CONTROL_IO_TIMEOUT,
-                read_resident_vehicle_action_request(&mut socket),
-            )
-            .await
-            {
-                Ok(Ok(request)) => ResidentVehicleActionResponse::from_execution(
-                    execute_resident_fleet_vehicle_action_guarded(
-                        &store,
-                        &api,
-                        &auth_api,
-                        command_proxy.as_ref(),
-                        &manager,
-                        request.hub_vehicle_id,
-                        request.action,
-                        &counter,
-                        guard.as_ref(),
-                    )
-                    .await,
-                ),
-                _ => ResidentVehicleActionResponse::refusal(ResidentVehicleActionFailure::InvalidRequest),
-            };
-            let response =
-                serde_json::to_vec(&response).map_err(|_| CollectorError::ResidentControlSocket)?;
-            if response.len() as u64 > RESIDENT_CONTROL_RESPONSE_BYTES {
-                return Err(CollectorError::ResidentControlSocket);
-            }
             let _ = socket.write_all(&response).await;
             let _ = socket.shutdown().await;
         }
@@ -1397,54 +856,6 @@ async fn read_resident_vehicle_action_request(
         return Err(ResidentRequestRefusal::Invalid);
     }
     parse_resident_vehicle_action_request(&request)
-}
-
-fn classify_resident_action_error(
-    error: &ResidentActionExecutionError,
-) -> ResidentVehicleActionFailure {
-    match error {
-        ResidentActionExecutionError::CommandsNotOffered => {
-            ResidentVehicleActionFailure::CommandsNotOffered
-        }
-        ResidentActionExecutionError::NotPermitted => ResidentVehicleActionFailure::NotPermitted,
-        ResidentActionExecutionError::WindowClosed => ResidentVehicleActionFailure::WindowClosed,
-        ResidentActionExecutionError::VehicleMissing => {
-            ResidentVehicleActionFailure::VehicleMissing
-        }
-        ResidentActionExecutionError::Audit(_) => ResidentVehicleActionFailure::AuditUnavailable,
-        ResidentActionExecutionError::Authentication => {
-            ResidentVehicleActionFailure::AuthenticationRejected
-        }
-        ResidentActionExecutionError::CompletionUnknown(_)
-        | ResidentActionExecutionError::CompletionRefused
-        | ResidentActionExecutionError::OutcomeUnknown { .. } => {
-            ResidentVehicleActionFailure::OutcomeAmbiguous
-        }
-        ResidentActionExecutionError::Provider(OwnerApiAuthError::Auth(
-            LegacyAuthManagerError::Auth(error),
-        )) if error.is_terminal_auth_failure()
-            || matches!(
-                error,
-                LegacyAuthError::AuthUnavailable { .. } | LegacyAuthError::VehicleAccessRejected
-            ) =>
-        {
-            ResidentVehicleActionFailure::AuthenticationRejected
-        }
-        ResidentActionExecutionError::Provider(OwnerApiAuthError::NotSignedIn)
-        | ResidentActionExecutionError::Provider(OwnerApiAuthError::Owner(
-            OwnerApiError::HttpStatus(401 | 403) | OwnerApiError::Forbidden { .. },
-        )) => ResidentVehicleActionFailure::AuthenticationRejected,
-        ResidentActionExecutionError::Provider(_) => ResidentVehicleActionFailure::ProviderRejected,
-        ResidentActionExecutionError::FleetCredential(_) => {
-            ResidentVehicleActionFailure::AuthenticationRejected
-        }
-        ResidentActionExecutionError::FleetProvider(FleetApiError::HttpStatus(401 | 403)) => {
-            ResidentVehicleActionFailure::AuthenticationRejected
-        }
-        ResidentActionExecutionError::FleetProvider(_) => {
-            ResidentVehicleActionFailure::ProviderRejected
-        }
-    }
 }
 
 async fn setup_native_vehicle_with_client(

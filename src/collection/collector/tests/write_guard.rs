@@ -220,14 +220,6 @@ impl GuardBed {
         self.trip_at_nth(point, 1);
     }
 
-    /// The boundary armed at `point` was never reached: the work was refused
-    /// before it (the Fleet route sends no command, DEC-246), so it wrote
-    /// nothing there.
-    fn assert_untouched(&self, point: &str) {
-        assert!(!self.guard.audit().tripped(), "{point}: the boundary was reached");
-        assert_eq!(self.guard.audit().refused(point), 0, "{point}: the boundary refused nothing");
-    }
-
     /// The armed boundary was reached, it refused (and nothing let a write through
     /// there), and the store has not changed since: no write followed the fence, and
     /// the cleanup of the failure wrote nothing either.
@@ -1412,122 +1404,6 @@ fn p3bf2_the_telemetry_counter_flush_writes_nothing_after_the_fence() {
     assert_ne!(whole_store_stamp(&bed.store), before, "the counts were written");
 }
 
-// ---- the resident control's audit receipts ------------------------------------------------------------------
-
-fn p3bf2_resident_legacy(point: &'static str) {
-    guard_block_on(async {
-        let rig = ResidentRig::new(crate::legacy_auth::AuthMode::Tesla).await;
-        let bed = GuardBed::over(&rig.store, &rig.dir);
-        bed.trip_at(point);
-        let result = execute_resident_legacy_vehicle_action_guarded(
-            &rig.store,
-            &rig.client,
-            &rig.manager,
-            &rig.fuse,
-            &rig.refresh,
-            rig.hub_vehicle,
-            LegacyVehicleAction::Wake,
-            Some(&bed.guard),
-        )
-        .await;
-        match point {
-            "resident-begin" => assert!(
-                matches!(result, Err(ResidentActionExecutionError::Authentication)),
-                "{point}: {result:?}"
-            ),
-            _ => assert!(
-                matches!(result, Err(ResidentActionExecutionError::CompletionRefused)),
-                "{point}: {result:?}"
-            ),
-        }
-        bed.assert_held(point);
-    });
-}
-
-#[test]
-fn p3bf2_a_resident_legacy_action_writes_no_receipt_after_the_fence() {
-    for point in ["resident-begin", "resident-complete"] {
-        p3bf2_resident_legacy(point);
-    }
-}
-
-fn p3bf2_resident_fleet(point: &'static str) {
-    crate::crypto::install_default_provider();
-    let (temporary, bed) = GuardBed::new();
-    guard_block_on(finish_collection_for_provider(
-        &bed.store,
-        &CursorKey::from_bytes([0x5E; 32]),
-        &ManualCollection {
-            vehicles: vec![Vehicle::for_test(9, "5YJ3E1EA7KF000001", "online")],
-            snapshots: Vec::new(),
-            failures: Vec::new(),
-        },
-        CollectorProvider::Fleet,
-    ))
-    .expect("the selected car");
-    let (hub_vehicle, _eid, _) = bed.store.configured_tesla_vehicles().expect("cars")[0].clone();
-    crate::auth::credential_vault::fixtures::seed_fleet_setup_credentials(
-        &bed.store,
-        temporary.path(),
-        &FleetSetupCredentials::new(
-            "resident-fleet-access".to_owned(),
-            "resident-fleet-refresh".to_owned(),
-            "resident-fleet-client".to_owned(),
-            crate::fleet_api::FleetRegion::EuropeMiddleEastAndAfrica,
-            28_800,
-        )
-        .expect("Fleet credentials"),
-        SystemTime::now(),
-    )
-    .expect("persist the Fleet credentials");
-    let mut manager =
-        FleetAuthManager::from_store(bed.store.clone(), temporary.path()).expect("manager");
-    if point == "resident-cancel" {
-        // The first look (the refresh check) passes and the token's own look fails.
-        let looks = Arc::new(AtomicUsize::new(0));
-        manager.share_loss_fence(Arc::new(move || looks.fetch_add(1, Ordering::SeqCst) >= 1));
-    }
-    let manager = Arc::new(tokio::sync::Mutex::new(manager));
-    let unroutable = url::Url::parse("http://127.0.0.1:9/").expect("URL");
-    let api = FleetApi::for_fake_http(unroutable.clone(), Duration::from_secs(1)).expect("api");
-    let auth_api = FleetAuthApi::for_fake_http(
-        unroutable.join("oauth2/v3/token").expect("token URL"),
-        Duration::from_secs(1),
-    )
-    .expect("auth api");
-    let counter = RequestLedger::standalone(&bed.store, &core_cadence().fleet_policy())
-        .expect("request counter");
-    bed.trip_at(point);
-    let result = guard_block_on(execute_resident_fleet_vehicle_action_guarded(
-        &bed.store,
-        &api,
-        &auth_api,
-        None,
-        &manager,
-        hub_vehicle,
-        LegacyVehicleAction::Lock,
-        &counter,
-        Some(&bed.guard),
-    ));
-    // M09-T19 ruling 1: the action is refused before the car is looked up,
-    // a token refreshed or a receipt started.
-    assert!(
-        matches!(result, Err(ResidentActionExecutionError::CommandsNotOffered)),
-        "{point}: {result:?}"
-    );
-    bed.assert_untouched(point);
-}
-
-// DEC-187, DEC-194: vehicle commands are not offered, so at each fence point
-// the action ends in the product's refusal and the store stays untouched
-// (M09-T11 S1: this checks the prohibition itself and runs).
-#[test]
-fn p3bf2_a_resident_fleet_action_writes_no_receipt_after_the_fence() {
-    for point in ["resident-begin", "resident-cancel", "resident-complete"] {
-        p3bf2_resident_fleet(point);
-    }
-}
-
 // ---- the starts of the Owner loop, the Fleet loop and the configuration wait --------------------------------
 
 /// What a supervised start came to: the run's result, the store before it, at the armed
@@ -2479,51 +2355,22 @@ fn p3bf2_receipt_rows(store: &HubStore) -> i64 {
         .expect("receipts")
 }
 
-/// A resident wake-up asked of the running Owner loop through its control socket, while the
-/// loop is parked on a held list. With `fenced` the run's fence is set at the very moment
-/// the action reaches its receipt (the guard the supervisor handed to the socket is
-/// consulted there; the credential unit has passed by then). Returns the audit receipts
-/// the action left, its answer and whether the guard was consulted at the receipt.
-async fn p3bf2_owner_resident(
-    fenced: bool,
-) -> (
-    i64,
-    Result<LegacyVehicleActionReport, ResidentVehicleActionError>,
-    bool,
-) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn w03_owner_supervisor_serves_refusals_during_collection() {
     let mut bed = DrainBed::start_with_admission(1, true, |_, _| {}).await;
     hold_the_next_list(&mut bed).await;
     let hub = bed.store.configured_tesla_vehicles().expect("cars")[0].0;
-    let audit = bed.seam.write_audit();
-    if fenced {
-        audit.trip_at_nth("resident-begin", 1, || {});
-    }
+    let before = p3bf2_receipt_rows(&bed.store);
     let answer =
-        request_resident_vehicle_action(bed.temporary.path(), hub, LegacyVehicleAction::Wake).await;
-    let receipts = p3bf2_receipt_rows(&bed.store);
-    let tripped = audit.tripped();
+        send_legacy_resident_request(bed.temporary.path(), hub, LegacyVehicleAction::Wake).await;
+    assert!(matches!(answer, Err(ResidentVehicleActionError::CommandsNotOffered)), "{answer:?}");
+    assert_eq!(p3bf2_receipt_rows(&bed.store), before, "no action receipt");
     bed.wire.list_hold.store(false, Ordering::SeqCst);
     let _ = bed.stop().await;
-    (receipts, answer, tripped)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn p3bf2_the_owner_loop_hands_its_guard_to_the_resident_socket() {
-    let (control, _, _) = p3bf2_owner_resident(false).await;
-    assert!(control > 0, "unfenced, the action writes its audit receipt");
-    let (receipts, answer, tripped) = p3bf2_owner_resident(true).await;
-    assert!(tripped, "the socket consults the run's guard at the receipt");
-    assert_eq!(receipts, 0, "no audit receipt after the fence: {answer:?}");
-    assert!(answer.is_err(), "the action is refused: {answer:?}");
-}
-
-async fn p3bf2_fleet_resident(
-    fenced: bool,
-) -> (
-    i64,
-    Result<LegacyVehicleActionReport, ResidentVehicleActionError>,
-    bool,
-) {
+async fn w03_fleet_supervisor_serves_refusals_during_collection() {
     let mut gate = None;
     let mut bed =
         FleetLoopBed::start_with_seam("asleep", false, true, Duration::from_secs(2), |seam| {
@@ -2533,14 +2380,11 @@ async fn p3bf2_fleet_resident(
     let gate = gate.expect("the gate");
     gate.arrived("the loop parks before its enrichment", 1).await;
     let hub = bed.store.configured_tesla_vehicles().expect("cars")[0].0;
-    let audit = bed.seam.write_audit();
-    if fenced {
-        audit.trip_at_nth("resident-begin", 1, || {});
-    }
+    let before = p3bf2_receipt_rows(&bed.store);
     let answer =
-        request_resident_vehicle_action(bed.temporary.path(), hub, LegacyVehicleAction::Wake).await;
-    let receipts = p3bf2_receipt_rows(&bed.store);
-    let tripped = audit.tripped();
+        send_legacy_resident_request(bed.temporary.path(), hub, LegacyVehicleAction::Wake).await;
+    assert!(matches!(answer, Err(ResidentVehicleActionError::CommandsNotOffered)), "{answer:?}");
+    assert_eq!(p3bf2_receipt_rows(&bed.store), before, "no action receipt");
     gate.open();
     let mut task = bed.task.take().expect("task");
     if let Some(shutdown) = bed.shutdown.take() {
@@ -2548,15 +2392,4 @@ async fn p3bf2_fleet_resident(
     }
     let _ = join_supervised_restart_task("the Fleet loop ends", &mut task).await;
     bed.server.abort();
-    (receipts, answer, tripped)
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn p3bf2_the_fleet_loop_hands_its_guard_to_the_resident_socket() {
-    for fenced in [false, true] {
-        let (receipts, answer, tripped) = p3bf2_fleet_resident(fenced).await;
-        assert!(!tripped, "refused before the receipt's guard");
-        assert_eq!(receipts, 0, "no audit receipt: {answer:?}");
-        assert!(matches!(answer, Err(ResidentVehicleActionError::CommandsNotOffered)), "{answer:?}");
-    }
 }

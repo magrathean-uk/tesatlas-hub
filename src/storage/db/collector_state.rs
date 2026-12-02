@@ -324,6 +324,7 @@ impl HubStore {
     /// and nothing else (C3 R48, R49: the resident action checks a standing
     /// refusal before every admission, so it must not load vehicles, counters,
     /// gaps or actions). `None` before the collector first started.
+    #[cfg(test)]
     pub(crate) fn collector_account_stop_view(
         &self,
     ) -> Result<Option<(String, String, String)>, StoreError> {

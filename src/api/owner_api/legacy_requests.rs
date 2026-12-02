@@ -251,13 +251,10 @@ impl OwnerApi {
         action: RejectionAction,
         now: i64,
     ) -> Result<Next, OwnerApiAuthError> {
-        // A resident action is never sent again: repeating a mutation after an
-        // ambiguous answer would be unsafe, so where a read would be re-sent the
-        // action fails and the caller decides.
-        let resend = if matches!(scope, RequestScope::Action(_)) {
-            Next::Fail(unavailable(None))
-        } else {
+        let resend = if scope.may_resend() {
             Next::Resend
+        } else {
+            Next::Fail(unavailable(None))
         };
         let next = match action {
             RejectionAction::RetryWithCurrent => resend,
@@ -447,6 +444,7 @@ impl OwnerApi {
     /// mutation after an ambiguous response would be unsafe. A 401 is still
     /// evidence (R40) and is handled like a read's; a 403 fails the action and
     /// reports nothing as refusal evidence (R48, F13).
+    #[cfg(test)]
     pub(crate) async fn execute_vehicle_action_with_legacy_auth_fused(
         &self,
         auth: &mut LegacyAuthManager,

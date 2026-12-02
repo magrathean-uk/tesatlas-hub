@@ -51,15 +51,26 @@ pub(crate) enum RequestScope {
     /// A resident action for one car. It is never re-sent (a repeated
     /// mutation after an ambiguous answer would be unsafe), so every action that
     /// would re-send it fails with `AuthUnavailable` instead.
+    #[cfg(test)]
     Action(VehicleId),
 }
 
 impl RequestScope {
+    pub(crate) const fn may_resend(self) -> bool {
+        match self {
+            Self::Account | Self::Vehicle(_) => true,
+            #[cfg(test)]
+            Self::Action(_) => false,
+        }
+    }
+
     /// The car this request was about, if it was about one.
     pub(crate) const fn vehicle(self) -> Option<VehicleId> {
         match self {
             Self::Account => None,
-            Self::Vehicle(vehicle) | Self::Action(vehicle) => Some(vehicle),
+            Self::Vehicle(vehicle) => Some(vehicle),
+            #[cfg(test)]
+            Self::Action(vehicle) => Some(vehicle),
         }
     }
 }
