@@ -205,3 +205,89 @@ async fn read_position_ranges(
         ranges,
     })
 }
+
+/// Use the physical capture as the compatibility input with the same
+/// decimal and millisecond rules as the direct binary reader.
+pub(crate) fn compatibility_position_from_stage(
+    row: SourceDbPositionPhysicalV2_2,
+) -> Result<SourceDbPosition, SourceDbReaderError> {
+    const TABLE: &str = "positions";
+    const PG_EPOCH_UNIX_US: i128 = 946_684_800_000_000;
+    let unix_ns = (i128::from(row.date_pg_us) + PG_EPOCH_UNIX_US) * 1_000;
+    let date = time::OffsetDateTime::from_unix_timestamp_nanos(unix_ns)
+        .map_err(|_| SourceDbReaderError::TimestampOutOfRange { table: TABLE, column: "date" })?;
+    let date_ms = timestamp_ms(PrimitiveDateTime::new(date.date(), date.time()), TABLE, "date")?;
+    let decimal = |value, scale, column| {
+        match value {
+            ProjectionFixedNumericV2_2::Finite(value) => Decimal::new(value, scale).to_f64(),
+            ProjectionFixedNumericV2_2::NaN => None,
+        }
+        .ok_or(SourceDbReaderError::DecimalOutOfRange { table: TABLE, column })
+    };
+    let optional = |value: Option<ProjectionFixedNumericV2_2>, scale, column| {
+        value.map(|value| decimal(value, scale, column)).transpose()
+    };
+    Ok(SourceDbPosition {
+        id: i64::from(row.id),
+        car_id: i64::from(row.car_id),
+        drive_id: row.drive_id.map(i64::from),
+        date_ms,
+        latitude: decimal(row.latitude_e6, 6, "latitude")?,
+        longitude: decimal(row.longitude_e6, 6, "longitude")?,
+        elevation: row.elevation.map(i64::from),
+        speed: row.speed.map(i64::from),
+        power: row.power.map(f64::from),
+        odometer: row.odometer.map(|value| f64::from_bits(value.0)),
+        ideal_battery_range_km: optional(row.ideal_battery_range_km_e2, 2, "ideal_battery_range_km")?,
+        est_battery_range_km: optional(row.est_battery_range_km_e2, 2, "est_battery_range_km")?,
+        rated_battery_range_km: optional(row.rated_battery_range_km_e2, 2, "rated_battery_range_km")?,
+        battery_level: row.battery_level.map(i64::from),
+        usable_battery_level: row.usable_battery_level.map(i64::from),
+        fan_status: row.fan_status.map(i64::from),
+        driver_temp_setting: optional(row.driver_temp_setting_e1, 1, "driver_temp_setting")?,
+        passenger_temp_setting: optional(row.passenger_temp_setting_e1, 1, "passenger_temp_setting")?,
+        is_climate_on: row.is_climate_on,
+        is_rear_defroster_on: row.is_rear_defroster_on,
+        is_front_defroster_on: row.is_front_defroster_on,
+        outside_temp: optional(row.outside_temp_e1, 1, "outside_temp")?,
+        inside_temp: optional(row.inside_temp_e1, 1, "inside_temp")?,
+        battery_heater: row.battery_heater,
+        battery_heater_on: row.battery_heater_on,
+        battery_heater_no_power: row.battery_heater_no_power,
+        tpms_pressure_fl: optional(row.tpms_pressure_fl_e1, 1, "tpms_pressure_fl")?,
+        tpms_pressure_fr: optional(row.tpms_pressure_fr_e1, 1, "tpms_pressure_fr")?,
+        tpms_pressure_rl: optional(row.tpms_pressure_rl_e1, 1, "tpms_pressure_rl")?,
+        tpms_pressure_rr: optional(row.tpms_pressure_rr_e1, 1, "tpms_pressure_rr")?,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn compatibility_position_from_stage_preserves_numeric_and_time_decoding() {
+    let physical: SourceDbPositionPhysicalV2_2 = serde_json::from_value(serde_json::json!({
+        "id": 1,
+        "car_id": 101,
+        "date_pg_us": -946_684_800_001_999_i64,
+        "latitude_e6": {"Finite": -38012345},
+        "longitude_e6": {"Finite": 15003001},
+        "ideal_battery_range_km_e2": {"Finite": 27550},
+        "outside_temp_e1": {"Finite": -17},
+        "odometer": (-0.0_f64).to_bits()
+    }))
+    .expect("synthetic physical position");
+    let row = compatibility_position_from_stage(physical.clone()).expect("compatibility position");
+    assert_eq!(row.date_ms, -1);
+    assert_eq!(row.latitude.to_bits(), (-38.012345_f64).to_bits());
+    assert_eq!(row.longitude.to_bits(), 15.003001_f64.to_bits());
+    assert_eq!(row.ideal_battery_range_km, Some(275.50));
+    assert_eq!(row.outside_temp, Some(-1.7));
+    assert_eq!(row.odometer.map(f64::to_bits), Some((-0.0_f64).to_bits()));
+    assert_eq!(row.drive_id, None);
+
+    let mut non_numeric = physical;
+    non_numeric.latitude_e6 = ProjectionFixedNumericV2_2::NaN;
+    assert!(matches!(
+        compatibility_position_from_stage(non_numeric),
+        Err(SourceDbReaderError::DecimalOutOfRange { column: "latitude", .. }),
+    ));
+}

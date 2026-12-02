@@ -40,7 +40,7 @@ use crate::{
         BrokenDriveTracker, ChargeProjectionFacts, DriveRelations, ProjectionReport, PositionDetachmentPolicy,
         SourceDbAddress, SourceDbCarPhysicalV2_2, SourceDbCarSettingsPhysicalV2_2,
         SourceDbChargingProcess, SourceDbDrive, SourceDbGeofence, SourceDbOpenSession,
-        SourceDbPosition, SourceDbProjectionError, SourceDbSettingsPhysicalV2_2, SourceDbState,
+        SourceDbPosition, SourceDbPositionPhysicalV2_2, SourceDbProjectionError, SourceDbSettingsPhysicalV2_2, SourceDbState,
         SourceDbUpdate, SourceDbUpdatePhysicalV2_2, project_car, project_charge,
         project_charge_sample, project_drive, project_position, project_state, project_update,
     },
@@ -55,6 +55,7 @@ use crate::{
         related_positions_binary_copy_sql,
     },
     source_db_schema::SourceTable,
+    source_db_stage::{OwnedSourceDbStage, SourceDbStage, SourceDbStageTable},
 };
 
 /// Direct captures normally produce candidate packs and use only the
@@ -365,6 +366,36 @@ where
             DirectCaptureMode::SuccessorDiff => initial_direct_fragment_limits(source_counts),
             DirectCaptureMode::LegacyBridgeCapture => SourceDbFragmentLimits::default(),
         };
+        let position_checkpoint = if physical_imports_dir.is_some() && source.verifies_history_role() {
+            match crate::source_db_reader::read_source_db_position_checkpoint(
+                &lease, source, password, selected_car_id_i16, read_limits,
+            )
+            .await
+            {
+                Ok(checkpoint) => Some(checkpoint),
+                Err(error) => {
+                    tracing::warn!(%error, "position checkpoint unavailable for this history import");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let mut physical_stage = match (
+            physical_imports_dir,
+            position_checkpoint.as_ref(),
+            position_reuse.as_mut(),
+        ) {
+            (Some(imports_dir), Some(checkpoint), Some(prior)) => Some(
+                crate::source_db_reader::capture_physical_v3_from_lease(
+                    &lease, source, password, selected_car_id_i16, read_limits, imports_dir,
+                    Some(checkpoint), Some(prior),
+                )
+                .await?,
+            ),
+            _ => None,
+        };
+        drop(position_reuse);
         let mut capture = loop {
             let projection_state = match state_limits {
                 Some(limits) => capture_factory(limits)?,
@@ -388,6 +419,7 @@ where
                 capture_mode,
                 schema.clone(),
                 progress.clone(),
+                physical_stage.as_mut().map(OwnedSourceDbStage::stage_mut),
             )
             .await
             {
@@ -409,18 +441,8 @@ where
                 result => break result?,
             }
         };
-        if let Some(imports_dir) = physical_imports_dir {
-            if source.verifies_history_role() {
-                match crate::source_db_reader::read_source_db_position_checkpoint(
-                    &lease, source, password, selected_car_id_i16, read_limits,
-                )
-                .await
-                {
-                    Ok(checkpoint) => capture.position_checkpoint = Some(checkpoint),
-                    Err(error) => tracing::warn!(%error, "position checkpoint unavailable for this history import"),
-                }
-            }
-            capture.physical_stage = Some(
+        if physical_stage.is_none() && let Some(imports_dir) = physical_imports_dir {
+            physical_stage = Some(
                 crate::source_db_reader::capture_physical_v3_from_lease(
                     &lease,
                     source,
@@ -428,12 +450,14 @@ where
                     selected_car_id_i16,
                     read_limits,
                     imports_dir,
-                    capture.position_checkpoint.as_ref(),
-                    position_reuse.as_mut(),
+                    None,
+                    None,
                 )
                 .await?,
             );
         }
+        capture.physical_stage = physical_stage;
+        capture.position_checkpoint = position_checkpoint;
         tracing::info!(
             selected_car_id,
             duration_ms = elapsed_millis(capture_started),
@@ -469,6 +493,7 @@ async fn write_direct_full_snapshot_once(
     capture_mode: DirectCaptureMode,
     schema: SourceDbSchemaInfo,
     progress: SourceDbMigrationProgressReporter,
+    physical_positions: Option<&mut SourceDbStage>,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError> {
     let total_rows = direct_source_row_count(source_counts)?;
     progress.report(SourceDbMigrationPhase::Metadata, 0, total_rows);
@@ -1259,6 +1284,7 @@ async fn write_from_session(
     .await?;
     write_positions(
         client,
+        physical_positions,
         selected_car_id,
         selected_car_id_i16,
         read_limits,
@@ -1946,6 +1972,7 @@ const DIRECT_COPY_ROW_BUDGET: SourceReadBudget = SourceReadBudget::new(usize::MA
 
 async fn write_positions(
     client: &Client,
+    physical_positions: Option<&mut SourceDbStage>,
     selected_car_id: i64,
     selected_car_id_i16: i16,
     read_limits: SourceDbReadLimits,
@@ -1976,23 +2003,7 @@ async fn write_positions(
         selected_car_id,
         "starting source database position history capture"
     );
-    let reply_deadline = source_reply_deadline(read_limits);
-    let mut rows = within_source_reply_deadline(
-        reply_deadline,
-        open_bounded_copy(
-            client,
-            &binary_copy_sql(SourceTable::Positions, selected_car_id_i16),
-            position_copy_types(),
-            "positions",
-            DIRECT_COPY_ROW_BUDGET,
-        ),
-    )
-    .await?;
-    tracing::info!(
-        selected_car_id,
-        "Source database position history stream opened"
-    );
-    while let Some(row) = within_source_reply_deadline(reply_deadline, rows.next_row()).await? {
+    let mut accept = |position: SourceDbPosition| -> Result<(), SourceDbDirectError> {
         source_position_rows = source_position_rows.checked_add(1).ok_or(
             SourceDbDirectError::MaximumRowsExceeded {
                 maximum: read_limits.maximum_rows,
@@ -2025,7 +2036,6 @@ async fn write_positions(
                 "staging source database position history"
             );
         }
-        let position = decode_binary_position(&row)?;
         broken_drives.observe(&position);
         if !matches!(capture_mode, DirectCaptureMode::LegacyBridgeCapture) {
             expected_detached += u64::from(detachment.expects_detachment(&position));
@@ -2033,7 +2043,7 @@ async fn write_positions(
         if detachment.holds(&position) {
             report.held_open_session_positions =
                 checked_increment(report.held_open_session_positions)?;
-            continue;
+            return Ok(());
         }
         let Some(drive_id) = position.drive_id else {
             let projected = crate::lifecycle::imported_position(&position);
@@ -2046,14 +2056,14 @@ async fn write_positions(
                 logical_fingerprint,
                 report,
             )?;
-            continue;
+            return Ok(());
         };
         let Some(drive) = drives.get(&drive_id) else {
             // The legacy bridge must reproduce the retired pack digest exactly.
             if matches!(capture_mode, DirectCaptureMode::LegacyBridgeCapture) {
                 report.skipped_unattached_positions =
                     checked_increment(report.skipped_unattached_positions)?;
-                continue;
+                return Ok(());
             }
             let projected = project_position(&position, selected_car_id, false)?
                 .expect("unattached history position projects");
@@ -2067,7 +2077,7 @@ async fn write_positions(
                 report,
             )?;
             report.detached_positions = checked_increment(report.detached_positions)?;
-            continue;
+            return Ok(());
         };
         let projected = project_position(&position, selected_car_id, true)?
             .expect("completed drive position projects");
@@ -2080,6 +2090,40 @@ async fn write_positions(
             logical_fingerprint,
             report,
         )?;
+        Ok(())
+    };
+    if let Some(stage) = physical_positions {
+        let mut after_id = 0;
+        loop {
+            let page = stage.page::<SourceDbPositionPhysicalV2_2>(
+                SourceDbStageTable::Positions, after_id, 256,
+            ).map_err(SourceDbReaderError::Stage)?;
+            for row in page.rows {
+                accept(crate::source_db_reader::compatibility_position_from_stage(row.value)?)?;
+            }
+            let Some(next) = page.next_after_id else { break };
+            after_id = next;
+        }
+    } else {
+        let reply_deadline = source_reply_deadline(read_limits);
+        let mut rows = within_source_reply_deadline(
+            reply_deadline,
+            open_bounded_copy(
+                client,
+                &binary_copy_sql(SourceTable::Positions, selected_car_id_i16),
+                position_copy_types(),
+                "positions",
+                DIRECT_COPY_ROW_BUDGET,
+            ),
+        )
+        .await?;
+        tracing::info!(
+            selected_car_id,
+            "Source database position history stream opened"
+        );
+        while let Some(row) = within_source_reply_deadline(reply_deadline, rows.next_row()).await? {
+            accept(decode_binary_position(&row)?)?;
+        }
     }
     validate_direct_count("detached_positions", expected_detached, report.detached_positions)?;
     if let Some(accumulator) = accumulator.as_mut() {
