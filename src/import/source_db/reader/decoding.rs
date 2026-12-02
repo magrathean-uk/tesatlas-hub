@@ -369,6 +369,8 @@ pub enum SourceDbReaderError {
     SettingsSingletonAmbiguous,
     #[error("Source database role has USAGE on the private schema")]
     PrivateSchemaUsageGranted,
+    #[error("Source database history reader has write privileges")]
+    SourceRoleWritable,
     #[error("Source database witness transaction is not read-only")]
     WitnessTransactionWritable,
     #[error("Source database PostgreSQL connection has no server address")]
@@ -566,6 +568,7 @@ mod n1_src_import_source_db_reader_decoding_rs_display_tests {
                 SourceDbReaderError::SettingsSingletonMissing => (),
                 SourceDbReaderError::SettingsSingletonAmbiguous => (),
                 SourceDbReaderError::PrivateSchemaUsageGranted => (),
+                SourceDbReaderError::SourceRoleWritable => (),
                 SourceDbReaderError::WitnessTransactionWritable => (),
                 SourceDbReaderError::MissingServerAddress => (),
                 SourceDbReaderError::InvalidServerPort { .. } => (),
@@ -633,6 +636,7 @@ mod n1_src_import_source_db_reader_decoding_rs_display_tests {
         check_source_db_reader_error(SourceDbReaderError::SettingsSingletonMissing);
         check_source_db_reader_error(SourceDbReaderError::SettingsSingletonAmbiguous);
         check_source_db_reader_error(SourceDbReaderError::PrivateSchemaUsageGranted);
+        check_source_db_reader_error(SourceDbReaderError::SourceRoleWritable);
         check_source_db_reader_error(SourceDbReaderError::WitnessTransactionWritable);
         check_source_db_reader_error(SourceDbReaderError::MissingServerAddress);
         check_source_db_reader_error(SourceDbReaderError::InvalidServerPort { port: example() });

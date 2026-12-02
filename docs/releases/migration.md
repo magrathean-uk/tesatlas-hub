@@ -10,6 +10,22 @@ imported.
 
 Tesatlas Hub is developed independently of the software it imports from.
 
+## Read-only history mirror
+
+Keep the source recorder running. In a Hub profile with
+`[import_source] mode = "history-only"`, collection and Legacy authentication
+must be disabled. Connect with a database role granted read access to the
+supported history relations. The role must have no source write privileges or
+access to the private schema. The Hub checks those permissions using catalogue
+metadata before reading history. It accepts a numeric loopback source or a
+remote PostgreSQL server with a TLS identity trusted by the Mac.
+
+Select one source car. A history-only online import uses the PostgreSQL password
+and the recognised migration-set evidence. It writes the new history only to
+Hub storage and does not open a Tesla credential vault. If compatibility fails,
+the previous published history remains available. The separate collector
+migration below applies to existing collector-capable profiles.
+
 ## Which databases Hub recognises
 
 Each release recognises a fixed list of schema sets. A schema set is the list

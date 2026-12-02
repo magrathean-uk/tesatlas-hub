@@ -30,6 +30,7 @@ pub struct ReadOnlySource {
     url: Url,
     database: String,
     user: Option<String>,
+    verify_history_role: bool,
 }
 
 impl ReadOnlySource {
@@ -58,7 +59,18 @@ impl ReadOnlySource {
         let user = (!url.username().is_empty())
             .then(|| decode_postgres_name(url.username()))
             .transpose()?;
-        Ok(Self { url, database, user })
+        Ok(Self { url, database, user, verify_history_role: false })
+    }
+
+    /// Require the restricted reader role of an explicit history-only Hub on
+    /// each connection, including parallel capture lanes and retries.
+    pub fn require_history_role(mut self) -> Self {
+        self.verify_history_role = true;
+        self
+    }
+
+    pub(crate) fn verifies_history_role(&self) -> bool {
+        self.verify_history_role
     }
 
     pub fn database_name(&self) -> &str {

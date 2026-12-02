@@ -172,7 +172,7 @@ pub(crate) async fn connect_source(
             .await
             .map_err(|_| SourceDbReaderError::ConnectTimedOut)??;
         let connection_task = tokio::spawn(drive_source_connection(connection));
-        return Ok((client, connection_task));
+        return admit_source_connection(source, client, connection_task, limits).await;
     }
 
     crate::crypto::install_default_provider();
@@ -190,6 +190,58 @@ pub(crate) async fn connect_source(
         .await
         .map_err(|_| SourceDbReaderError::ConnectTimedOut)??;
     let connection_task = tokio::spawn(drive_source_connection(connection));
+    admit_source_connection(source, client, connection_task, limits).await
+}
+
+/// Check privileges using catalogues alone. No credential table is named or
+/// opened. Privilege checks include grants inherited by the current role and
+/// column-level INSERT/UPDATE grants on source relations.
+const HISTORY_ROLE_SQL: &str = r#"
+SELECT
+    EXISTS (
+        SELECT 1 FROM pg_catalog.pg_namespace AS n
+        WHERE n.nspname = 'private'
+          AND pg_catalog.has_schema_privilege(current_user, n.oid, 'USAGE')
+    ) AS private_usage,
+    pg_catalog.has_database_privilege(current_user, current_database(), 'CREATE')
+    OR pg_catalog.has_schema_privilege(current_user, 'public', 'CREATE')
+    OR EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_class AS c
+        JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'f')
+          AND (
+              pg_catalog.has_table_privilege(current_user, c.oid, 'DELETE,TRUNCATE,TRIGGER')
+              OR pg_catalog.has_any_column_privilege(current_user, c.oid, 'INSERT,UPDATE')
+          )
+    ) AS writable
+"#;
+
+async fn admit_source_connection(
+    source: &ReadOnlySource,
+    client: Client,
+    connection_task: tokio::task::JoinHandle<()>,
+    limits: SourceDbReadLimits,
+) -> Result<(Client, tokio::task::JoinHandle<()>), SourceDbReaderError> {
+    if source.verifies_history_role() {
+        let checked = async {
+            let row = within_source_reply_deadline(
+                limits.connect_timeout,
+                client.query_one(HISTORY_ROLE_SQL, &[]),
+            ).await?;
+            if row.try_get::<_, bool>("private_usage")? {
+                return Err(SourceDbReaderError::PrivateSchemaUsageGranted);
+            }
+            if row.try_get::<_, bool>("writable")? {
+                return Err(SourceDbReaderError::SourceRoleWritable);
+            }
+            Ok(())
+        }.await;
+        if let Err(error) = checked {
+            connection_task.abort();
+            return Err(error);
+        }
+    }
     Ok((client, connection_task))
 }
 

@@ -1683,6 +1683,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             *car_id,
             postgres_password_file,
             true,
+            HubConfig::load(&config_path).is_ok_and(|config| config.is_history_only()),
             *accept_schema_evidence,
         )
         .await;

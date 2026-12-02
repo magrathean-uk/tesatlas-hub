@@ -314,6 +314,12 @@ fn source_check_failure_details(
             None,
             "The source database does not match the recognised schema contract. Do not modify or downgrade the live database.",
         ),
+        SourceDbReaderError::PrivateSchemaUsageGranted | SourceDbReaderError::SourceRoleWritable => (
+            "incompatible",
+            "source_role_not_read_only",
+            None,
+            "Connect using a dedicated role with read access to the history relations and no source write or private-schema access.",
+        ),
         SourceDbReaderError::SelectedCarMissing { .. } => (
             "incompatible",
             "selected_car_missing",
@@ -347,6 +353,7 @@ async fn run_source_check(
     car_id: i64,
     postgres_password_file: &Path,
     history_only: bool,
+    explicit_history_mode: bool,
     accept_schema_evidence: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let source = match ReadOnlySource::parse(source_url) {
@@ -365,9 +372,14 @@ async fn run_source_check(
             .into());
         }
     };
-    if history_only && !source.is_loopback() {
+    if history_only && !explicit_history_mode && !source.is_loopback() {
         return Err("history-only import requires a numeric loopback PostgreSQL source".into());
     }
+    let source = if explicit_history_mode {
+        source.require_history_role()
+    } else {
+        source
+    };
     let password = match read_migration_postgres_password(postgres_password_file) {
         Ok(password) => password,
         Err(_) => {

@@ -168,6 +168,12 @@ async fn run_macos_migration_prepared(
     }
 
     let config = HubConfig::load(config_path)?;
+    if config.is_history_only() {
+        if !history_only {
+            return Err(history_only_refusal().into());
+        }
+        tesatlas_hub::macos_launch_agent::preflight_history_only(&config)?;
+    }
     let import_source_key =
         migration_source_key(source_key, config.import_source.source_key.as_deref());
     tesatlas_hub::config::validate_import_source_key(import_source_key)?;
@@ -178,9 +184,14 @@ async fn run_macos_migration_prepared(
     admission.assert_store_path(&config.data_dir)?;
     HubStore::preflight_import_source_key(&config.data_dir, import_source_key, new_import_source)?;
     let source = ReadOnlySource::parse(source_url)?;
-    if history_only && !source.is_loopback() {
+    if history_only && !config.is_history_only() && !source.is_loopback() {
         return Err("history-only import requires a numeric loopback PostgreSQL source".into());
     }
+    let source = if config.is_history_only() {
+        source.require_history_role()
+    } else {
+        source
+    };
     let postgres_password = read_migration_postgres_password(postgres_password_file)?;
     let mut limits = config.import_source.read_limits()?;
     let profile = derive_effective_import_profile(
@@ -192,11 +203,21 @@ async fn run_macos_migration_prepared(
     // Admit the source and the selected car before any Hub target state
     // exists: a refused source leaves no store, credential vault or cursor
     // key behind. The capture admits the source again in its own snapshot.
-    check_source_history_compatibility(&source, &postgres_password, car_id, limits).await?;
+    let compatibility = check_source_history_compatibility(&source, &postgres_password, car_id, limits).await;
+    if config.is_history_only() {
+        compatibility.map_err(|error| format!("history source {import_source_key}: {error}"))?;
+    } else {
+        compatibility?;
+    }
     if history_only {
         let store = HubStore::initialize(&config.data_dir)?;
-        let _entry = tesatlas_hub::open_credential_vault_for_entry(store.clone(), std::sync::Arc::clone(admission), &config.data_dir)
-            .map_err(tesatlas_hub::auth::credential_sign_in::credential_entry_error)?;
+        let _legacy_credential_entry = if config.is_history_only() {
+            None
+        } else {
+            Some(tesatlas_hub::open_credential_vault_for_entry(
+                store.clone(), std::sync::Arc::clone(admission), &config.data_dir,
+            ).map_err(tesatlas_hub::auth::credential_sign_in::credential_entry_error)?)
+        };
         let mut catalogue_checkpoint = CatalogueCheckpointGuard::new(store.clone());
         store.check_import_source_key(import_source_key, new_import_source)?;
         let cursor_key = load_or_create_cursor_key(&config.data_dir)?;
