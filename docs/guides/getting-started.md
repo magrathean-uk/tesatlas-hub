@@ -39,8 +39,9 @@ TeslaMate records while the Mac sleeps, shuts down or closes the app window.
 The local Hub updates on start, wake and its 30-minute refresh interval.
 If the source is unavailable, the previous history stays readable. Check the
 last TeslaMate observation and the last successful import on the dashboard.
-Restore source access, then let the Hub refresh. The Hub can ask for a manual
-import when the source has changed beyond the automatic catch-up limits.
+Hub retries once after one minute, then waits for the next wake or restart.
+After restoring source access, you can restart Hub from the app. The Hub can
+ask for a manual import when the changes exceed the automatic catch-up limits.
 
 ## Pair your client
 

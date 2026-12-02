@@ -150,8 +150,15 @@ async fn refresh_loop<Run, Attempt>(
         let _ = wake.try_recv();
         mac_wake.mark();
         is_retry = outcome == HistoryRefreshOutcome::SourceUnavailable && !is_retry;
-        let delay = if is_retry { OFFLINE_RETRY } else { FRESHNESS_INTERVAL };
-        let timer = tokio::time::sleep(delay);
+        let timer = async {
+            if is_retry {
+                tokio::time::sleep(OFFLINE_RETRY).await;
+            } else if outcome == HistoryRefreshOutcome::Current {
+                tokio::time::sleep(FRESHNESS_INTERVAL).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
         tokio::pin!(timer);
         loop {
             tokio::select! {
@@ -159,13 +166,13 @@ async fn refresh_loop<Run, Attempt>(
                 () = stop.cancelled() => return,
                 () = &mut timer => break,
                 () = mac_wake.wait() => {
-                    if outcome == HistoryRefreshOutcome::Current {
+                    if !is_retry {
                         break;
                     }
                 }
                 signal = wake.recv() => match signal {
                     None => return,
-                    Some(()) if outcome == HistoryRefreshOutcome::Current => break,
+                    Some(()) if !is_retry => break,
                     Some(()) => {}
                 },
             }
@@ -257,9 +264,10 @@ mod tests {
         tokio::time::advance(OFFLINE_RETRY).await;
         assert_eq!(attempts.recv().await, Some(()));
         tokio::task::yield_now().await;
-        wake.try_send(()).unwrap();
-        tokio::time::advance(OFFLINE_RETRY).await;
+        tokio::time::advance(FRESHNESS_INTERVAL * 2).await;
         assert!(attempts.try_recv().is_err());
+        wake.try_send(()).unwrap();
+        assert_eq!(attempts.recv().await, Some(()));
         runner.request_stop();
     }
 }
