@@ -1304,11 +1304,25 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         let sourceLabel = historyFirstRun
             ? HubL10n.text("hub.historySetup.sourceLabel", fallback: "PostgreSQL URL")
             : HubL10n.text("hub.OnboardingWindowController.891.1991", fallback: "Local PostgreSQL source")
-        let stack = NSStackView(views: introduction + [
+        var content: [NSView] = introduction + [
             onboardingForm([(sourceLabel, migrationSource),
                             (HubL10n.text("hub.ImportSheetController.65.1695", fallback: "Car ID"), migrationCarID),
-                            (HubL10n.text("hub.ImportSheetController.69.1697", fallback: "Password file"), passwordRow)]), note,
-            wrappingCheckbox(migrationVersionAcknowledgement, title: localHistoryAcknowledgement)])
+                            (HubL10n.text("hub.ImportSheetController.69.1697", fallback: "Password file"), passwordRow)]),
+            note
+        ]
+        if historyFirstRun {
+            let guide = HubActionButton(
+                title: HubL10n.text("hub.historySetup.openGuide", fallback: "Open the setup guide"),
+                target: self,
+                action: #selector(openHistorySetupGuide)
+            )
+            guide.identifier = NSUserInterfaceItemIdentifier("onboarding.history-setup-guide")
+            guide.setAccessibilityHelp("Open instructions for creating the read-only database role and connecting to its private-network address.")
+            configureFlatButton(guide)
+            content.append(guide)
+        }
+        content.append(wrappingCheckbox(migrationVersionAcknowledgement, title: localHistoryAcknowledgement))
+        let stack = NSStackView(views: content)
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -2914,6 +2928,13 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         if let url = URL(string: "https://developer.tesla.com") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    @objc private func openHistorySetupGuide() {
+        guard let url = URL(string: "https://github.com/magrathean-uk/tesatlas-hub/blob/main/docs/guides/getting-started.md") else {
+            return
+        }
+        NSWorkspace.shared.open(url)
     }
 
     @objc private func openLogs() {

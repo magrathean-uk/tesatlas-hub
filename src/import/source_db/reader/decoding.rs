@@ -387,6 +387,10 @@ pub enum SourceDbReaderError {
     InvalidMaximumRows,
     #[error("Source database PostgreSQL parallel COPY lanes must be in 1..=8")]
     InvalidParallelCopyLanes,
+    #[error("Source database PostgreSQL hostname resolved to no addresses")]
+    SourceAddressesUnavailable,
+    #[error("Source database PostgreSQL network operation failed: {0}")]
+    SourceIo(#[from] std::io::Error),
     #[error("could not load a usable native TLS trust store")]
     NativeTrustStoreUnavailable,
     #[error("Source database PostgreSQL connection timed out")]
@@ -577,6 +581,8 @@ mod n1_src_import_source_db_reader_decoding_rs_display_tests {
                 SourceDbReaderError::InvalidPageSize => (),
                 SourceDbReaderError::InvalidMaximumRows => (),
                 SourceDbReaderError::InvalidParallelCopyLanes => (),
+                SourceDbReaderError::SourceAddressesUnavailable => (),
+                SourceDbReaderError::SourceIo(..) => (),
                 SourceDbReaderError::NativeTrustStoreUnavailable => (),
                 SourceDbReaderError::ConnectTimedOut => (),
                 SourceDbReaderError::SourceReplyTimedOut => (),
@@ -648,6 +654,10 @@ mod n1_src_import_source_db_reader_decoding_rs_display_tests {
         check_source_db_reader_error(SourceDbReaderError::InvalidPageSize);
         check_source_db_reader_error(SourceDbReaderError::InvalidMaximumRows);
         check_source_db_reader_error(SourceDbReaderError::InvalidParallelCopyLanes);
+        check_source_db_reader_error(SourceDbReaderError::SourceAddressesUnavailable);
+        check_source_db_reader_error(SourceDbReaderError::SourceIo(std::io::Error::other(
+            "network failure",
+        )));
         check_source_db_reader_error(SourceDbReaderError::NativeTrustStoreUnavailable);
         check_source_db_reader_error(SourceDbReaderError::ConnectTimedOut);
         check_source_db_reader_error(SourceDbReaderError::SourceReplyTimedOut);

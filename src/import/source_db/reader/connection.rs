@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
 pub(crate) struct SourceDbSnapshotSession {
     client: Option<Client>,
     connection_task: Option<tokio::task::JoinHandle<()>>,
@@ -158,23 +160,145 @@ pub(crate) async fn connect_source(
     let user = source
         .user()
         .ok_or(SourceDbReaderError::SourceUserRequired)?;
+    let (client, connection_task) = timeout(limits.connect_timeout, async {
+        let addresses = resolve_source_addresses(source).await?;
+        if addresses.is_empty() {
+            return Err(SourceDbReaderError::SourceAddressesUnavailable);
+        }
+
+        match source_transport(source, &addresses) {
+            SourceTransport::VerifiedTls => {
+                connect_source_with_tls(source, user, password, limits, &addresses).await
+            }
+            SourceTransport::PrivateNetworkMayUsePlaintext => {
+                connect_private_source(source, user, password, limits, &addresses).await
+            }
+        }
+    })
+    .await
+    .map_err(|_| SourceDbReaderError::ConnectTimedOut)??;
+    admit_source_connection(source, client, connection_task, limits).await
+}
+
+/// Resolve once and pin every attempt to its returned address. For DNS hosts,
+/// the original hostname is still supplied to PostgreSQL so Rustls verifies
+/// the certificate against that name.
+async fn resolve_source_addresses(
+    source: &ReadOnlySource,
+) -> Result<Vec<std::net::SocketAddr>, SourceDbReaderError> {
+    let host = source.connection_host();
+    let port = source.port();
+    let mut addresses = match host.parse::<std::net::IpAddr>() {
+        Ok(address) => vec![std::net::SocketAddr::new(address, port)],
+        Err(_) => tokio::net::lookup_host((host, port))
+            .await?
+            .collect::<Vec<_>>(),
+    };
+
+    // Preserve resolver order while avoiding a duplicate attempt.
+    let mut seen = std::collections::HashSet::new();
+    addresses.retain(|address| seen.insert(*address));
+    Ok(addresses)
+}
+
+async fn connect_private_source(
+    source: &ReadOnlySource,
+    user: &str,
+    password: &SourceDbPassword,
+    limits: SourceDbReadLimits,
+    addresses: &[std::net::SocketAddr],
+) -> Result<(Client, tokio::task::JoinHandle<()>), SourceDbReaderError> {
+    let mut tls_addresses = Vec::new();
+    let mut plaintext_addresses = Vec::new();
+    let mut last_probe_error = None;
+
+    for address in addresses {
+        let mut stream = match tokio::net::TcpStream::connect(address).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                last_probe_error = Some(error);
+                continue;
+            }
+        };
+        match postgres_ssl_supported(&mut stream).await {
+            Ok(true) => tls_addresses.push(*address),
+            Ok(false) => plaintext_addresses.push(*address),
+            Err(error) => last_probe_error = Some(error),
+        }
+    }
+
+    // Try every SSL-capable endpoint with verified TLS first. A certificate,
+    // TLS handshake or PostgreSQL authentication error is returned as-is; it
+    // can never cause a retry against a plaintext endpoint.
+    if !tls_addresses.is_empty() {
+        return connect_source_with_tls(source, user, password, limits, &tls_addresses).await;
+    }
+    if !plaintext_addresses.is_empty() {
+        return connect_source_without_tls(source, user, password, limits, &plaintext_addresses)
+            .await;
+    }
+
+    Err(last_probe_error.map_or(
+        SourceDbReaderError::SourceAddressesUnavailable,
+        SourceDbReaderError::from,
+    ))
+}
+
+async fn connect_source_with_tls(
+    source: &ReadOnlySource,
+    user: &str,
+    password: &SourceDbPassword,
+    limits: SourceDbReadLimits,
+    addresses: &[std::net::SocketAddr],
+) -> Result<(Client, tokio::task::JoinHandle<()>), SourceDbReaderError> {
+    let configuration =
+        source_configuration(source, user, password, limits, addresses, SslMode::Require);
+    let tls = verified_source_tls()?;
+    let (client, connection) = configuration.connect(tls).await?;
+    let connection_task = tokio::spawn(drive_source_connection(connection));
+    Ok((client, connection_task))
+}
+
+async fn connect_source_without_tls(
+    source: &ReadOnlySource,
+    user: &str,
+    password: &SourceDbPassword,
+    limits: SourceDbReadLimits,
+    addresses: &[std::net::SocketAddr],
+) -> Result<(Client, tokio::task::JoinHandle<()>), SourceDbReaderError> {
+    let configuration =
+        source_configuration(source, user, password, limits, addresses, SslMode::Disable);
+    let (client, connection) = configuration.connect(NoTls).await?;
+    let connection_task = tokio::spawn(drive_source_connection(connection));
+    Ok((client, connection_task))
+}
+
+fn source_configuration(
+    source: &ReadOnlySource,
+    user: &str,
+    password: &SourceDbPassword,
+    limits: SourceDbReadLimits,
+    addresses: &[std::net::SocketAddr],
+    ssl_mode: SslMode,
+) -> Config {
     let mut configuration = Config::new();
+    for address in addresses {
+        configuration
+            .host(source.connection_host())
+            .hostaddr(address.ip());
+    }
     configuration
-        .host(source.connection_host())
         .port(source.port())
         .user(user)
         .password(password.as_str())
-        .dbname(source.database_name());
+        .dbname(source.database_name())
+        .ssl_mode(ssl_mode)
+        .connect_timeout(limits.connect_timeout);
     configure_source_keepalives(&mut configuration);
-    if matches!(source_transport(source), SourceTransport::PlaintextLoopback) {
-        configuration.ssl_mode(SslMode::Disable);
-        let (client, connection) = timeout(limits.connect_timeout, configuration.connect(NoTls))
-            .await
-            .map_err(|_| SourceDbReaderError::ConnectTimedOut)??;
-        let connection_task = tokio::spawn(drive_source_connection(connection));
-        return admit_source_connection(source, client, connection_task, limits).await;
-    }
+    configuration
+}
 
+fn verified_source_tls() -> Result<MakeRustlsConnect, SourceDbReaderError> {
     crate::crypto::install_default_provider();
     let (tls, certificate_errors) = MakeRustlsConnect::with_native_certs()
         .map_err(|_| SourceDbReaderError::NativeTrustStoreUnavailable)?;
@@ -184,13 +308,70 @@ pub(crate) async fn connect_source(
             "some native TLS certificates could not be loaded"
         );
     }
-    configuration.ssl_mode(SslMode::Require);
+    Ok(tls)
+}
 
-    let (client, connection) = timeout(limits.connect_timeout, configuration.connect(tls))
-        .await
-        .map_err(|_| SourceDbReaderError::ConnectTimedOut)??;
-    let connection_task = tokio::spawn(drive_source_connection(connection));
-    admit_source_connection(source, client, connection_task, limits).await
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceTransport {
+    /// TLS is required on every resolved destination, including a mixed DNS
+    /// answer set with both private and public addresses.
+    VerifiedTls,
+    /// Private home-network destinations may use plaintext only after the
+    /// PostgreSQL server explicitly declines the SSL request.
+    PrivateNetworkMayUsePlaintext,
+}
+
+fn source_transport(
+    source: &ReadOnlySource,
+    addresses: &[std::net::SocketAddr],
+) -> SourceTransport {
+    if source.requires_verified_tls()
+        || addresses.is_empty()
+        || !addresses
+            .iter()
+            .all(|address| is_private_source_address(address.ip()))
+    {
+        SourceTransport::VerifiedTls
+    } else {
+        SourceTransport::PrivateNetworkMayUsePlaintext
+    }
+}
+
+fn is_private_source_address(address: std::net::IpAddr) -> bool {
+    match address {
+        std::net::IpAddr::V4(address) => {
+            address.is_loopback() || address.is_private() || address.is_link_local()
+        }
+        std::net::IpAddr::V6(address) => {
+            address.is_loopback()
+                || address.is_unique_local()
+                || address.is_unicast_link_local()
+                || address.to_ipv4_mapped().is_some_and(|mapped| {
+                    mapped.is_loopback() || mapped.is_private() || mapped.is_link_local()
+                })
+        }
+    }
+}
+
+const POSTGRES_SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
+
+/// Send PostgreSQL's eight-byte SSLRequest and report only its defined S/N
+/// replies. No user or database credentials are sent during this probe.
+async fn postgres_ssl_supported<S>(stream: &mut S) -> std::io::Result<bool>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    stream.write_all(&POSTGRES_SSL_REQUEST).await?;
+    let mut response = [0];
+    stream.read_exact(&mut response).await?;
+    match response[0] {
+        b'S' => Ok(true),
+        b'N' => Ok(false),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "PostgreSQL SSLRequest returned neither S nor N",
+        )),
+    }
 }
 
 /// Check privileges using catalogues alone. No credential table is named or
@@ -228,7 +409,8 @@ async fn admit_source_connection(
             let row = within_source_reply_deadline(
                 limits.connect_timeout,
                 client.query_one(HISTORY_ROLE_SQL, &[]),
-            ).await?;
+            )
+            .await?;
             if row.try_get::<_, bool>("private_usage")? {
                 return Err(SourceDbReaderError::PrivateSchemaUsageGranted);
             }
@@ -236,7 +418,8 @@ async fn admit_source_connection(
                 return Err(SourceDbReaderError::SourceRoleWritable);
             }
             Ok(())
-        }.await;
+        }
+        .await;
         if let Err(error) = checked {
             connection_task.abort();
             return Err(error);
@@ -300,22 +483,7 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    while let Some(Ok(_)) =
-        std::future::poll_fn(|context| connection.poll_message(context)).await
-    {}
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SourceTransport {
-    PlaintextLoopback,
-    Rustls,
-}
-
-fn source_transport(source: &ReadOnlySource) -> SourceTransport {
-    if source.is_loopback() {
-        SourceTransport::PlaintextLoopback
-    } else {
-        SourceTransport::Rustls
+    while let Some(Ok(_)) = std::future::poll_fn(|context| connection.poll_message(context)).await {
     }
 }
 
@@ -388,7 +556,10 @@ mod source_wire_tests {
     /// returned end.
     pub(super) async fn connect_in_memory<F>(
         server: impl FnOnce(DuplexStream) -> F,
-    ) -> (Client, tokio_postgres::Connection<DuplexStream, NoTlsStream>)
+    ) -> (
+        Client,
+        tokio_postgres::Connection<DuplexStream, NoTlsStream>,
+    )
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
@@ -504,8 +675,8 @@ mod source_wire_tests {
     #[tokio::test(start_paused = true)]
     async fn a_source_that_never_answers_snapshot_setup_ends_with_the_typed_deadline_error() {
         let (client, _driver) = silent_after_authentication().await;
-        let source = ReadOnlySource::parse("postgresql://reader@127.0.0.1/sourcedb")
-            .expect("valid source");
+        let source =
+            ReadOnlySource::parse("postgresql://reader@127.0.0.1/sourcedb").expect("valid source");
         let limits = SourceDbReadLimits::default();
         let setup = timeout(
             source_reply_deadline(limits) + Duration::from_secs(1),

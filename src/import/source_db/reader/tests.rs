@@ -79,32 +79,182 @@ fn source_credential_disabled_check_snapshot_json_covers_connection_and_redacts_
 /// Source credentials are disabled: the check snapshot carries no field that
 /// could describe, count or locate the source's credential rows.
 fn source_credential_disabled_snapshot_has_no_credential_field(value: &serde_json::Value) {
-    let text = serde_json::to_string(value).expect("snapshot text").to_ascii_lowercase();
+    let text = serde_json::to_string(value)
+        .expect("snapshot text")
+        .to_ascii_lowercase();
     for needle in ["token", "ciphertext", "encryption", "secret"] {
         assert!(!text.contains(needle), "snapshot names {needle}");
     }
 }
 
 #[test]
-fn postgres_transport_uses_plaintext_only_for_literal_loopback() {
-    for source in [
-        "postgresql://reader@127.0.0.1/db",
-        "postgresql://reader@[::1]/db",
-    ] {
-        let source = ReadOnlySource::parse(source).unwrap();
+fn postgres_transport_allows_ssl_off_only_for_private_destinations() {
+    let address = |host: std::net::IpAddr| std::net::SocketAddr::new(host, 5432);
+    let private = ReadOnlySource::parse("postgresql://reader@db.home/db").unwrap();
+    let home_network = [
+        address("192.168.1.20".parse().unwrap()),
+        address("10.0.0.8".parse().unwrap()),
+        address("fd12:3456:789a::1".parse().unwrap()),
+        address("fe80::1".parse().unwrap()),
+        address("::ffff:192.168.1.20".parse().unwrap()),
+    ];
+    assert_eq!(
+        source_transport(&private, &home_network),
+        SourceTransport::PrivateNetworkMayUsePlaintext
+    );
+
+    let loopback = ReadOnlySource::parse("postgresql://reader@127.0.0.1/db").unwrap();
+    assert_eq!(
+        source_transport(&loopback, &[address("127.0.0.1".parse().unwrap())]),
+        SourceTransport::PrivateNetworkMayUsePlaintext
+    );
+
+    let public = ReadOnlySource::parse("postgresql://reader@db.example/db").unwrap();
+    assert_eq!(
+        source_transport(&public, &[address("203.0.113.9".parse().unwrap())]),
+        SourceTransport::VerifiedTls
+    );
+    assert_eq!(
+        source_transport(
+            &private,
+            &[
+                address("192.168.1.20".parse().unwrap()),
+                address("203.0.113.9".parse().unwrap()),
+            ]
+        ),
+        SourceTransport::VerifiedTls,
+        "a mixed public/private DNS answer set stays strict"
+    );
+    assert_eq!(
+        source_transport(&private, &[address("100.64.0.8".parse().unwrap())]),
+        SourceTransport::VerifiedTls,
+        "shared carrier address space is not treated as a home LAN"
+    );
+    assert_eq!(
+        source_transport(&private, &[]),
+        SourceTransport::VerifiedTls,
+        "an empty destination set does not grant plaintext"
+    );
+
+    let strict =
+        ReadOnlySource::parse("postgresql://reader@192.168.1.20/db?sslmode=verify-full").unwrap();
+    assert_eq!(
+        source_transport(&strict, &[address("192.168.1.20".parse().unwrap())]),
+        SourceTransport::VerifiedTls
+    );
+}
+
+#[test]
+fn source_postgres_configuration_pins_resolved_addresses_and_cancel_ssl_mode() {
+    let source = ReadOnlySource::parse("postgresql://reader@db.home/db").unwrap();
+    let password = SourceDbPassword::from_bytes(b"fixture-password").unwrap();
+    let addresses = [
+        "192.168.1.20:5432".parse().unwrap(),
+        "192.168.1.21:5432".parse().unwrap(),
+    ];
+    let required = source_configuration(
+        &source,
+        "reader",
+        &password,
+        SourceDbReadLimits::default(),
+        &addresses,
+        SslMode::Require,
+    );
+    assert_eq!(required.get_hostaddrs().len(), 2);
+    assert_eq!(required.get_hostaddrs()[0], "192.168.1.20".parse().unwrap());
+    assert_eq!(required.get_hostaddrs()[1], "192.168.1.21".parse().unwrap());
+    assert_eq!(required.get_ssl_mode(), SslMode::Require);
+    assert!(required.get_hosts().iter().all(|host| matches!(
+        host,
+        tokio_postgres::config::Host::Tcp(name) if name == "db.home"
+    )));
+
+    let clear = source_configuration(
+        &source,
+        "reader",
+        &password,
+        SourceDbReadLimits::default(),
+        &addresses,
+        SslMode::Disable,
+    );
+    assert_eq!(clear.get_ssl_mode(), SslMode::Disable);
+}
+
+#[tokio::test]
+async fn postgres_ssl_probe_only_accepts_the_server_s_and_n_responses() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    for (response, supports_tls) in [(b'S', true), (b'N', false)] {
+        let (mut client, mut server) = tokio::io::duplex(16);
+        let server_task = tokio::spawn(async move {
+            let mut request = [0; 8];
+            server.read_exact(&mut request).await.unwrap();
+            assert_eq!(request, POSTGRES_SSL_REQUEST);
+            server.write_all(&[response]).await.unwrap();
+        });
+
         assert_eq!(
-            source_transport(&source),
-            SourceTransport::PlaintextLoopback
+            postgres_ssl_supported(&mut client).await.unwrap(),
+            supports_tls
         );
-        assert!(!source.connection_host().contains(['[', ']']));
+        server_task.await.unwrap();
     }
-    for source in [
-        "postgresql://reader@192.168.1.2/db",
-        "postgresql://reader@db.example/db",
-    ] {
-        let source = ReadOnlySource::parse(source).unwrap();
-        assert_eq!(source_transport(&source), SourceTransport::Rustls);
-    }
+
+    let (mut client, mut server) = tokio::io::duplex(16);
+    let server_task = tokio::spawn(async move {
+        let mut request = [0; 8];
+        server.read_exact(&mut request).await.unwrap();
+        server.write_all(b"X").await.unwrap();
+    });
+    assert!(postgres_ssl_supported(&mut client).await.is_err());
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_private_postgres_server_that_declines_ssl_accepts_the_plaintext_startup() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback listener");
+    let port = listener.local_addr().expect("listener address").port();
+    let server_task = tokio::spawn(async move {
+        let (mut server, _) = listener.accept().await.expect("SSL probe connection");
+        let mut request = [0; 8];
+        server.read_exact(&mut request).await.expect("SSLRequest");
+        assert_eq!(request, POSTGRES_SSL_REQUEST);
+        server.write_all(b"N").await.expect("plaintext response");
+
+        let length = server.read_i32().await.expect("startup length");
+        let mut startup = vec![0; usize::try_from(length - 4).expect("startup body length")];
+        server.read_exact(&mut startup).await.expect("startup body");
+        assert!(
+            startup
+                .windows(b"reader\0".len())
+                .any(|part| part == b"reader\0")
+        );
+        server
+            .write_all(&[
+                b'R', 0, 0, 0, 8, 0, 0, 0, 0, // AuthenticationOk
+                b'Z', 0, 0, 0, 5, b'I', // ReadyForQuery
+            ])
+            .await
+            .expect("startup accepted");
+    });
+
+    let source = ReadOnlySource::parse(&format!("postgresql://reader@127.0.0.1:{port}/sourcedb"))
+        .expect("private source URL");
+    let password = SourceDbPassword::from_bytes(b"fixture-password").expect("password");
+    let limits = SourceDbReadLimits {
+        connect_timeout: Duration::from_secs(2),
+        ..SourceDbReadLimits::default()
+    };
+    let (client, connection_task) = connect_source(&source, &password, limits)
+        .await
+        .expect("SSL-off private source connects");
+    drop(client);
+    connection_task.abort();
+    server_task.await.expect("fake PostgreSQL server");
 }
 
 #[test]
@@ -1514,7 +1664,10 @@ fn source_credential_disabled_import_never_names_source_credential_relations() {
     // must stay outside the scanned tree, or this scan would stop covering it.
     let reader = manifest.join(format!("src/auth/{reader_module}.rs"));
     let reader_text = std::fs::read_to_string(&reader).expect("take-over token reader");
-    assert!(reader_text.contains(&format!("private.{relation}")), "the reader moved or changed");
+    assert!(
+        reader_text.contains(&format!("private.{relation}")),
+        "the reader moved or changed"
+    );
     assert!(!reader.starts_with(&root));
     let mut stack = vec![root];
     let mut scanned = 0;
@@ -1525,13 +1678,22 @@ fn source_credential_disabled_import_never_names_source_credential_relations() {
                 stack.push(path);
                 continue;
             }
-            if !matches!(path.extension().and_then(|value| value.to_str()), Some("rs" | "sql")) {
+            if !matches!(
+                path.extension().and_then(|value| value.to_str()),
+                Some("rs" | "sql")
+            ) {
                 continue;
             }
-            let text = std::fs::read_to_string(&path).expect("source text").to_ascii_lowercase();
+            let text = std::fs::read_to_string(&path)
+                .expect("source text")
+                .to_ascii_lowercase();
             scanned += 1;
             for needle in &needles {
-                assert!(!text.contains(needle.as_str()), "{} names {needle}", path.display());
+                assert!(
+                    !text.contains(needle.as_str()),
+                    "{} names {needle}",
+                    path.display()
+                );
             }
         }
     }

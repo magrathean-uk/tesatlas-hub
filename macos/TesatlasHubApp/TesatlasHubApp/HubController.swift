@@ -5545,13 +5545,23 @@ final class HubController {
               let scheme = components.scheme?.lowercased(),
               scheme == "postgres" || scheme == "postgresql",
               let host = components.host, !host.isEmpty,
-              components.path.count > 1 else {
+              components.path.count > 1,
+              components.fragment == nil else {
             throw HubActionError.commandFailed(
                 HubL10n.text("hub.HubController.1865.658", fallback: "PostgreSQL source must include a postgres or postgresql scheme, host, and database name.")
             )
         }
         guard components.password == nil else {
             throw HubActionError.commandFailed(HubL10n.text("hub.HubController.1869.659", fallback: "PostgreSQL source must not contain a password. Use the password file field."))
+        }
+        if components.query != nil {
+            let options = components.queryItems ?? []
+            guard options.count == 1,
+                  options[0].name == "sslmode",
+                  options[0].value == "verify-full" else {
+                throw HubActionError.commandFailed(
+                    HubL10n.text("hub.HubController.sourceURL.tlsOption", fallback: "The only supported PostgreSQL URL option is sslmode=verify-full."))
+            }
         }
     }
 
