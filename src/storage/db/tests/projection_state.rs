@@ -1922,6 +1922,7 @@ fn legacy_direct_bridge_attaches_state_without_pack_delta_or_sequence_and_logica
             &state,
             &car,
             std::slice::from_ref(&drive),
+            None,
         )
         .expect("unchanged legacy base bridges atomically");
     assert_eq!(bridged.snapshot_id, manifest.snapshot_id);

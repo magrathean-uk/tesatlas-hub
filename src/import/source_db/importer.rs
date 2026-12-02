@@ -1191,6 +1191,17 @@ async fn import_pass(
             None
         }
     };
+    let history_input = if source.verifies_history_role() && (successor || legacy_bridge) && !reuse_physical_head {
+        Some(HistoryCatchupInput {
+            intent: publication.as_ref().ok_or(StoreError::ImportGenerationConflict)?,
+            legacy_head: prior_v2_head.ok_or(StoreError::ImportGenerationConflict)?,
+            updates: &updates_v2_2,
+            drives: &materialised_drives,
+            charges: &materialised_charges,
+        })
+    } else {
+        None
+    };
     if legacy_bridge {
         let legacy_physical_fingerprint = direct
             .legacy_physical_fingerprint
@@ -1203,6 +1214,9 @@ async fn import_pass(
             .ok_or(SourceDbImportError::LegacyDirectImportRebaseRequired)?;
         capture.seal()?;
         let projection_state = capture.into_state();
+        let history = history_input.as_ref()
+            .map(|input| prepare_history_catchup(store, cursor_key, &publication_gate, input, None, false))
+            .transpose()?;
         let bridged = store
             .bridge_legacy_source_db_direct_import_with_materialisation(
                 run_id,
@@ -1214,9 +1228,11 @@ async fn import_pass(
                 &projection_state,
                 &materialised_car,
                 &materialised_drives,
+                history.as_ref().map(|history| &history.transaction),
             )
             .map_err(legacy_direct_bridge_error)?;
         run_guard.disarm();
+        let (atomic_schema_22, atomic_physical) = finish_history_catchup(history, store, cursor_key);
         return Ok(ImportPass::from(CapturedSourceDbImport {
             report: SourceDbImportReport {
                 source_id: registered_source.source_id,
@@ -1231,8 +1247,8 @@ async fn import_pass(
             },
             binding: binding.clone(),
             updates_v2_2,
-            atomic_schema_22: None,
-            atomic_physical: None,
+            atomic_schema_22,
+            atomic_physical,
             physical_stage,
             physical_seam,
             physical_source,
@@ -1241,17 +1257,6 @@ async fn import_pass(
             publication,
         }));
     }
-    let history_input = if source.verifies_history_role() && successor && !reuse_physical_head {
-        Some(HistoryCatchupInput {
-            intent: publication.as_ref().ok_or(StoreError::ImportGenerationConflict)?,
-            legacy_head: prior_v2_head.ok_or(StoreError::ImportGenerationConflict)?,
-            updates: &updates_v2_2,
-            drives: &materialised_drives,
-            charges: &materialised_charges,
-        })
-    } else {
-        None
-    };
     let transport_rows = transport_row_count(&direct.chunks)?;
     if unchanged_history {
         let history = history_input.as_ref().map(|input| {

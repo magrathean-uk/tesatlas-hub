@@ -944,6 +944,7 @@ impl HubStore {
             logical_fingerprint,
             projection_state,
             None,
+            None,
         )
     }
 
@@ -959,6 +960,7 @@ impl HubStore {
         projection_state: &SourceDbProjectionState,
         materialised_car: &ProjectionCar,
         materialised_drives: &[ProjectionDrive],
+        history: Option<&PreparedHistorySuccessor<'_>>,
     ) -> Result<SourceDbLegacyDirectBridgeResult, StoreError> {
         self.bridge_legacy_source_db_direct_import_inner(
             run_id,
@@ -969,6 +971,7 @@ impl HubStore {
             logical_fingerprint,
             projection_state,
             Some((materialised_car, materialised_drives)),
+            history,
         )
     }
 
@@ -983,6 +986,7 @@ impl HubStore {
         logical_fingerprint: Sha256Digest,
         projection_state: &SourceDbProjectionState,
         materialisation: Option<(&ProjectionCar, &[ProjectionDrive])>,
+        history: Option<&PreparedHistorySuccessor<'_>>,
     ) -> Result<SourceDbLegacyDirectBridgeResult, StoreError> {
         if run_id.is_nil() || source_id.is_nil() || vehicle_id.is_nil() || selected_car_id <= 0 {
             return Err(StoreError::InvalidImportGeneration);
@@ -1001,6 +1005,15 @@ impl HubStore {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(StoreError::Begin)?;
+            if let Some(history) = history {
+                let binding = &history.intent.binding;
+                if binding.vehicle_id != vehicle_id || binding.account_id != source_id
+                    || binding.selected_car_id != selected_car_id
+                {
+                    return Err(StoreError::ImportGenerationConflict);
+                }
+                history.check_predecessor(&transaction, run_id, binding)?;
+            }
             // A publication that does not plan the seam may not publish over
             // the Hub's own collection (design M03-SEAM-R3, section 4).
             refuse_unplanned_import_seam_in_transaction(&transaction, &vehicle_id.to_string())?;
@@ -1104,7 +1117,18 @@ impl HubStore {
                 )
                 .map_err(StoreError::LineageCatalog)?;
             consume_import_generation_in_transaction(&transaction, run_id)?;
-            transaction.commit().map_err(StoreError::ImportGeneration)?;
+            if let Some(history) = history {
+                history.write(self, &transaction)?;
+                self.commit_catalogue_receipted_transaction(
+                    transaction,
+                    "history_direct_bridge",
+                    vehicle_id,
+                    candidate.snapshot_id,
+                    StoreError::ImportGeneration,
+                )?;
+            } else {
+                transaction.commit().map_err(StoreError::ImportGeneration)?;
+            }
             Ok(SourceDbLegacyDirectBridgeResult {
                 snapshot_id: candidate.snapshot_id,
                 head_sequence: candidate.head_sequence,
