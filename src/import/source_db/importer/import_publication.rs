@@ -1105,6 +1105,158 @@ struct HistoryCatchupInput<'a> {
     charges: &'a [ProjectionCharge],
 }
 
+/// Capture one direct source snapshot for either the normal import path or
+/// the one-time inventory-only compatibility bridge. The bridge deliberately
+/// uses initial-state capture and a retired physical fragment layout, but it
+/// never writes a candidate pack.
+#[allow(clippy::too_many_arguments)]
+async fn capture_direct_import_snapshot(
+    store: &HubStore,
+    publication_gate: &PublicationGate,
+    run_id: Uuid,
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    selected_car_id: i64,
+    limits: SourceDbReadLimits,
+    binding: ProjectionBinding,
+    capture_snapshot_id: Uuid,
+    capture_range: SequenceRange,
+    source_id: Uuid,
+    vehicle_id: Uuid,
+    successor: bool,
+    window_rebind: bool,
+    legacy_bridge: bool,
+    capture_physical: bool,
+    progress: SourceDbMigrationProgressReporter,
+) -> Result<DirectSnapshotCapture, SourceDbDirectError> {
+    let writer = ProjectionPackWriter::new(store.packs_dir())
+        .with_minimum_free_bytes(limits.minimum_free_bytes);
+    let imports_dir = store.imports_dir();
+    let physical_imports_dir = capture_physical.then_some(imports_dir.as_path());
+    if legacy_bridge {
+        return capture_direct_snapshot_for_legacy_bridge(
+            source,
+            password,
+            selected_car_id,
+            limits,
+            &writer,
+            binding,
+            capture_snapshot_id,
+            capture_range,
+            physical_imports_dir,
+            progress,
+            |state_limits| {
+                direct_projection_state_capture(
+                    store,
+                    publication_gate,
+                    run_id,
+                    vehicle_id,
+                    source_id,
+                    selected_car_id,
+                    false,
+                    state_limits,
+                )
+            },
+        )
+        .await;
+    }
+    let capture_factory =
+        |state_limits| -> Result<SourceDbProjectionStateCapture, SourceDbDirectError> {
+            let capture = direct_projection_state_capture(
+                store,
+                publication_gate,
+                run_id,
+                vehicle_id,
+                source_id,
+                selected_car_id,
+                successor,
+                state_limits,
+            )?;
+            if window_rebind {
+                return Ok(capture.with_rebind_seam_lens(store.import_seam_capture_lens(vehicle_id)?));
+            }
+            Ok(capture)
+        };
+    if successor {
+        let position_reuse = if capture_physical && source.verifies_history_role() {
+            prepare_history_position_reuse(store, &binding)
+        } else {
+            None
+        };
+        capture_direct_successor_diff_with_projection_state(
+            source,
+            password,
+            selected_car_id,
+            limits,
+            &writer,
+            binding,
+            capture_snapshot_id,
+            capture_range,
+            physical_imports_dir,
+            position_reuse,
+            progress,
+            capture_factory,
+        )
+        .await
+    } else {
+        write_direct_full_snapshot_with_projection_state(
+            source,
+            password,
+            selected_car_id,
+            limits,
+            &writer,
+            binding,
+            capture_snapshot_id,
+            capture_range,
+            physical_imports_dir,
+            progress,
+            capture_factory,
+        )
+        .await
+    }
+}
+
+fn prepare_history_position_reuse(
+    store: &HubStore,
+    binding: &ProjectionBinding,
+) -> Option<crate::source_db_reader::HistoryPositionReuse> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let load = || {
+        let Some(checkpoint) = store.history_position_checkpoint(binding).map_err(|error| error.to_string())? else {
+            return Ok(None);
+        };
+        let Some(kept) = store.physical_v3_kept(binding.vehicle_id).map_err(|error| error.to_string())? else {
+            return Ok(None);
+        };
+        let Some(archive) = &kept.archive else {
+            return Ok(None);
+        };
+        let staging = store.imports_dir().join(".staging");
+        crate::hub_pack::ensure_private_staging_directory(&staging).map_err(|error| error.to_string())?;
+        let scratch = tempfile::Builder::new()
+            .prefix("history-position-reuse-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(&staging)
+            .map_err(|error| error.to_string())?;
+        let stage = open_archived_working_in_scratch(
+            &physical_kept_dir(store), &kept, archive, binding, scratch.path(),
+        )?;
+        Ok::<_, String>(Some(crate::source_db_reader::HistoryPositionReuse {
+            checkpoint,
+            stage,
+            _scratch: scratch,
+        }))
+    };
+    match load() {
+        Ok(prior) => prior,
+        Err(error) => {
+            tracing::warn!(%error, "verified position checkpoint stage unavailable; using the manual full capture");
+            None
+        }
+    }
+}
+
 impl PreparedHistoryCatchup<'_> {
     fn finish(
         mut self,

@@ -150,6 +150,7 @@ pub async fn write_direct_full_snapshot(
         DirectCaptureMode::PublishPacks,
         false,
         None,
+        None,
     )
     .await
     .map(|capture| capture.packs)
@@ -192,6 +193,7 @@ where
         DirectCaptureMode::PublishPacks,
         true,
         physical_imports_dir,
+        None,
     )
     .await
 }
@@ -209,6 +211,7 @@ pub(crate) async fn capture_direct_successor_diff_with_projection_state<F>(
     snapshot_id: Uuid,
     sequence: SequenceRange,
     physical_imports_dir: Option<&Path>,
+    position_reuse: Option<crate::source_db_reader::HistoryPositionReuse>,
     progress: SourceDbMigrationProgressReporter,
     mut capture_factory: F,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError>
@@ -231,6 +234,7 @@ where
         DirectCaptureMode::SuccessorDiff,
         true,
         physical_imports_dir,
+        position_reuse,
     )
     .await
 }
@@ -272,6 +276,7 @@ where
         DirectCaptureMode::LegacyBridgeCapture,
         true,
         physical_imports_dir,
+        None,
     )
     .await
 }
@@ -291,6 +296,7 @@ async fn write_direct_full_snapshot_with_capture_factory<F>(
     capture_mode: DirectCaptureMode,
     capture_projection_state: bool,
     physical_imports_dir: Option<&Path>,
+    mut position_reuse: Option<crate::source_db_reader::HistoryPositionReuse>,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError>
 where
     F: FnMut(
@@ -404,6 +410,16 @@ where
             }
         };
         if let Some(imports_dir) = physical_imports_dir {
+            if source.verifies_history_role() {
+                match crate::source_db_reader::read_source_db_position_checkpoint(
+                    &lease, source, password, selected_car_id_i16, read_limits,
+                )
+                .await
+                {
+                    Ok(checkpoint) => capture.position_checkpoint = Some(checkpoint),
+                    Err(error) => tracing::warn!(%error, "position checkpoint unavailable for this history import"),
+                }
+            }
             capture.physical_stage = Some(
                 crate::source_db_reader::capture_physical_v3_from_lease(
                     &lease,
@@ -412,19 +428,11 @@ where
                     selected_car_id_i16,
                     read_limits,
                     imports_dir,
+                    capture.position_checkpoint.as_ref(),
+                    position_reuse.as_mut(),
                 )
                 .await?,
             );
-            if source.verifies_history_role() {
-                match crate::source_db_reader::read_source_db_position_checkpoint(
-                    &lease, selected_car_id_i16, read_limits,
-                )
-                .await
-                {
-                    Ok(checkpoint) => capture.position_checkpoint = Some(checkpoint),
-                    Err(error) => tracing::warn!(%error, "position checkpoint unavailable for this history import"),
-                }
-            }
         }
         tracing::info!(
             selected_car_id,

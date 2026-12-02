@@ -117,7 +117,9 @@ ORDER BY source.id ASC
 LIMIT $2
 "#;
 
-const POSITIONS_V2_2_SQL: &str = r#"
+macro_rules! positions_v2_2_select {
+    () => {
+        r#"
 SELECT
   source.id, source.car_id, source.drive_id, source.date,
   source.latitude::text AS latitude,
@@ -139,11 +141,23 @@ SELECT
   source.tpms_pressure_rl::text AS tpms_pressure_rl,
   source.tpms_pressure_rr::text AS tpms_pressure_rr
 FROM public.positions AS source
+"#
+    };
+}
+
+const POSITIONS_V2_2_SQL: &str = concat!(positions_v2_2_select!(), r#"
 WHERE ($1::integer IS NULL OR source.id > $1)
   AND source.car_id = $3
 ORDER BY source.id ASC
 LIMIT $2
-"#;
+"#);
+
+const POSITIONS_V2_2_RANGE_SQL: &str = concat!(positions_v2_2_select!(), r#"
+WHERE source.id BETWEEN $1 AND $2
+  AND source.car_id = $3
+ORDER BY source.id ASC
+LIMIT $4
+"#);
 
 const CHARGING_PROCESSES_V2_2_SQL: &str = r#"
 SELECT

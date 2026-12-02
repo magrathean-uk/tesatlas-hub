@@ -100,6 +100,8 @@ async fn finish_physical_v3_capture(
         selected_car_id,
         limits,
         &mut stage,
+        None,
+        None,
     )
     .await;
     let owner_result = owner.finish().await;
@@ -128,6 +130,8 @@ pub(crate) async fn capture_physical_v3_from_lease(
     selected_car_id: i16,
     limits: SourceDbReadLimits,
     imports_dir: &Path,
+    checkpoint: Option<&SourceDbPositionCheckpoint>,
+    prior: Option<&mut HistoryPositionReuse>,
 ) -> Result<crate::source_db_stage::OwnedSourceDbStage, SourceDbReaderError> {
     let stage = SourceDbStage::create_physical_v3(
         imports_dir,
@@ -139,7 +143,7 @@ pub(crate) async fn capture_physical_v3_from_lease(
     )?;
     let mut owned = crate::source_db_stage::OwnedSourceDbStage::new(stage);
     capture_physical_v3_from_exported_snapshot(
-        owner, source, password, selected_car_id, limits, owned.stage_mut(),
+        owner, source, password, selected_car_id, limits, owned.stage_mut(), checkpoint, prior,
     ).await?;
     owned.stage_mut().seal()?;
     Ok(owned)
@@ -152,6 +156,8 @@ async fn capture_physical_v3_from_exported_snapshot(
     selected_car_id: i16,
     limits: SourceDbReadLimits,
     stage: &mut SourceDbStage,
+    checkpoint: Option<&SourceDbPositionCheckpoint>,
+    prior: Option<&mut HistoryPositionReuse>,
 ) -> Result<(), SourceDbReaderError> {
     let mut retained_rows = 0_usize;
     let global_settings =
@@ -199,8 +205,14 @@ async fn capture_physical_v3_from_exported_snapshot(
         stage,
     )
     .await;
-    let positions = match drives {
-        Ok(()) => {
+    let positions = match (drives, checkpoint.zip(prior)) {
+        (Ok(()), Some((checkpoint, prior))) => {
+            capture_checkpoint_positions(
+                lane.client(), selected_car_id, limits, &mut retained_rows, stage, checkpoint, prior,
+            )
+            .await
+        }
+        (Ok(()), None) => {
             capture_physical_position_pages(
                 lane.client(),
                 selected_car_id,
@@ -210,7 +222,7 @@ async fn capture_physical_v3_from_exported_snapshot(
             )
             .await
         }
-        Err(error) => Err(error),
+        (Err(error), _) => Err(error),
     };
     let charging_processes = match positions {
         Ok(()) => {
