@@ -40,14 +40,14 @@ impl SourceDbPositionCheckpoint {
         if self.version != POSITION_CHECKPOINT_VERSION || prior.version != self.version {
             return None;
         }
-        let mut changed = 0;
-        for _ in self.ranges.iter().filter(|range| !prior.has_range(range)) {
-            changed += 1;
-            if changed > MAX_CHANGED_POSITION_RANGES {
-                return None;
-            }
-        }
-        Some(changed)
+        let changed = self.ranges.iter().filter(|range| !prior.has_range(range));
+        let removed = prior.ranges.iter().filter(|range| {
+            self.ranges
+                .binary_search_by_key(&range.first_id, |current| current.first_id)
+                .is_err()
+        });
+        let count = changed.chain(removed).take(MAX_CHANGED_POSITION_RANGES + 1).count();
+        (count <= MAX_CHANGED_POSITION_RANGES).then_some(count)
     }
 }
 
@@ -265,6 +265,30 @@ pub(crate) fn compatibility_position_from_stage(
         tpms_pressure_rl: optional(row.tpms_pressure_rl_e1, 1, "tpms_pressure_rl")?,
         tpms_pressure_rr: optional(row.tpms_pressure_rr_e1, 1, "tpms_pressure_rr")?,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn position_checkpoint_budget_counts_removed_and_replaced_ranges_once() {
+    fn checkpoint(count: usize) -> SourceDbPositionCheckpoint {
+        SourceDbPositionCheckpoint {
+            version: POSITION_CHECKPOINT_VERSION,
+            ranges: (0..count)
+                .map(|index| SourceDbPositionRange {
+                    first_id: i32::try_from(index).unwrap() * POSITION_CHECKPOINT_WIDTH,
+                    count: 1,
+                    digest: crate::protocol::Sha256Digest::from_bytes([0; 32]),
+                })
+                .collect(),
+        }
+    }
+    let prior = checkpoint(MAX_CHANGED_POSITION_RANGES + 1);
+    assert_eq!(checkpoint(0).bounded_change_count(&prior), None);
+    let mut one_replacement = prior.clone();
+    one_replacement.ranges[10].digest = crate::protocol::Sha256Digest::from_bytes([1; 32]);
+    assert_eq!(one_replacement.bounded_change_count(&prior), Some(1));
+    assert_eq!(checkpoint(1).bounded_change_count(&prior), Some(MAX_CHANGED_POSITION_RANGES));
+    assert_eq!(prior.bounded_change_count(&prior), Some(0));
 }
 
 #[cfg(test)]
