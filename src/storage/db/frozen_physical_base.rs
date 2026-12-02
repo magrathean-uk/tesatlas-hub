@@ -406,7 +406,11 @@ impl HubStore {
             }
         }
         let admission = match self
-            .pending_physical_v3_admission_for_vehicle_with_file_digests(vehicle_id, true, true)
+            .pending_physical_v3_admission_for_vehicle_with_file_digests(
+                vehicle_id,
+                true,
+                PhysicalV3AdmissionVisibility::PublicMarker,
+            )
         {
             Ok(Some(admission)) => admission,
             Ok(None) => return Err(FrozenPhysicalBaseRefusal::NoHead(vehicle_id)),
