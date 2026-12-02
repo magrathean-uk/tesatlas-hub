@@ -436,6 +436,13 @@ fn import_delta_test_cursor(binding: &ProjectionBinding, sequence: u64) -> Opaqu
 }
 
 fn v2_base_manifest(store: &HubStore) -> (VehicleRecord, ProjectionBinding, SyncManifest) {
+    v2_base_manifest_for_car(store, 10)
+}
+
+fn v2_base_manifest_for_car(
+    store: &HubStore,
+    car_id: i64,
+) -> (VehicleRecord, ProjectionBinding, SyncManifest) {
     let source = store
         .register_source(
             &SourceDescriptor::new("source_db_import", "delta-fixture"),
@@ -444,7 +451,8 @@ fn v2_base_manifest(store: &HubStore) -> (VehicleRecord, ProjectionBinding, Sync
         .expect("fixture source");
     let vehicle = store
         .register_vehicle(
-            &VehicleDescriptor::new(source.source_id, "10").with_tesla_identity(Some(70), None),
+            &VehicleDescriptor::new(source.source_id, car_id.to_string())
+                .with_tesla_identity(Some(70), None),
             1_001,
         )
         .expect("fixture vehicle");

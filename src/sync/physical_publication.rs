@@ -887,6 +887,30 @@ fn build_full_candidate(
     Ok(candidate)
 }
 
+/// Build the first history head without publishing it. The import finaliser
+/// verifies these packs and admits their binding with the new compatibility base.
+pub(crate) fn prepare_first_history_physical_head(
+    store: &HubStore,
+    cursor_key: &CursorKey,
+    binding: ProjectionBinding,
+    stage: &SourceDbStage,
+    _publication_gate: &PublicationGate,
+) -> Result<PhysicalCandidate, SourceDbPhysicalPublicationError> {
+    if stage.format()? != SourceDbStageFormat::PhysicalV3 {
+        return Err(SourceDbPhysicalPublicationError::WrongStageFormat);
+    }
+    let snapshot_id = physical_v3_snapshot_id(stage.sealed_content_digest()?, &binding);
+    build_full_candidate(
+        stage,
+        store.packs_dir(),
+        binding,
+        snapshot_id,
+        1,
+        cursor_key,
+        SourceDbPhysicalFragmentLimits::default(),
+    )
+}
+
 pub(crate) fn physical_v3_snapshot_id(stage_digest: Sha256Digest, binding: &ProjectionBinding) -> Uuid {
     let mut digest = Sha256::new();
     digest.update(b"teslatlas-hub/hub-sync-v1/1.3.0/physical-v3-snapshot/v1\0"); // rename:keep

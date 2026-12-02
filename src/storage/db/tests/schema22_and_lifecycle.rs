@@ -276,11 +276,12 @@ fn schema_22_successor_for_binding(
 #[test]
 fn initial_schema_22_finalizer_never_exposes_only_schema_21() {
     use crate::durability_fault::{DurabilityFaultPoint, inject};
+    use crate::physical_fragments::tests::{seed_roots, stage_limits};
 
     for inject_commit_fault in [true, false] {
         let temporary = crate::private_tempdir().expect("temporary store");
         let store = HubStore::initialize(temporary.path()).expect("store");
-        let (vehicle, binding, legacy_manifest) = v2_base_manifest(&store);
+        let (vehicle, binding, legacy_manifest) = v2_base_manifest_for_car(&store, 1);
         let run_id = store
             .begin_import_generation(
                 binding.account_id,
@@ -305,50 +306,72 @@ fn initial_schema_22_finalizer_never_exposes_only_schema_21() {
         );
         let (schema_22, noop) = schema_22_successor_for_binding(&binding);
         let gate = store.try_acquire_publication_gate().expect("gate");
-        let result = if inject_commit_fault {
-            let _fault = inject(DurabilityFaultPoint::CatalogueBeforeCommit);
-            store.finalize_import_generation_with_projection_state_and_schema_22(
+        let mut stage = crate::source_db_stage::SourceDbStage::create_physical_v3(
+            temporary.path().join("history-physical.sqlite"),
+            stage_limits(),
+        )
+        .expect("private physical stage");
+        seed_roots(&mut stage);
+        stage.seal().expect("seal the physical stage");
+        let digest = stage.sealed_content_digest().expect("stage digest").to_string();
+        let mut candidate = crate::physical_publication::prepare_first_history_physical_head(
+            &store,
+            &import_delta_test_cursor_key(),
+            binding.clone(),
+            &stage,
+            &gate,
+        )
+        .expect("private first physical candidate");
+        store
+            .record_import_publication_intent(
                 &gate,
-                run_id,
-                binding.account_id,
-                vehicle.vehicle_id,
-                binding.selected_car_id,
-                2_000,
-                &legacy_manifest,
-                Sha256Digest::of_bytes(b"atomic-schema-22"),
-                &[],
-                &binding,
-                &state,
-                &schema_22,
-                &noop,
+                &ImportPublicationIntent {
+                    run_id,
+                    binding: binding.clone(),
+                    kept: PhysicalV3Kept {
+                        stage: digest.clone(),
+                        source: digest.clone(),
+                        archive: None,
+                    },
+                    updates: digest,
+                    committed: false,
+                    superseding: None,
+                },
             )
-        } else {
-            store.finalize_import_generation_with_projection_state_and_schema_22(
-                &gate,
-                run_id,
-                binding.account_id,
-                vehicle.vehicle_id,
-                binding.selected_car_id,
-                2_000,
-                &legacy_manifest,
-                Sha256Digest::of_bytes(b"atomic-schema-22"),
-                &[],
-                &binding,
-                &state,
-                &schema_22,
-                &noop,
-            )
-        };
+            .expect("stage the import publication intent");
+        let fault = inject_commit_fault.then(|| inject(DurabilityFaultPoint::CatalogueBeforeCommit));
+        let result = store.finalize_import_generation_with_projection_state_and_schema_22_inner(
+            &gate,
+            run_id,
+            binding.account_id,
+            vehicle.vehicle_id,
+            binding.selected_car_id,
+            2_000,
+            &legacy_manifest,
+            Sha256Digest::of_bytes(b"atomic-schema-22"),
+            &[],
+            &binding,
+            &state,
+            None,
+            &schema_22,
+            &noop,
+            Some(&candidate),
+        );
+        drop(fault);
         if inject_commit_fault {
-            assert!(result.is_err(), "fault must abort both catalogue rows");
+            assert!(result.is_err(), "fault must abort all catalogue rows");
             assert!(
                 store
                     .manifest_for_vehicle(vehicle.vehicle_id)
                     .expect("manifest lookup")
                     .is_none()
             );
+            assert!(store.v2_head(vehicle.vehicle_id).expect("legacy head lookup").is_none());
+            assert!(store.physical_v3_import_revision(vehicle.vehicle_id).expect("revision lookup").is_none());
+            assert!(store.pending_physical_v3_admission_for_vehicle(vehicle.vehicle_id).expect("physical head lookup").is_none());
         } else {
             result.expect("atomic first import");
+            candidate.retain_catalogued_objects();
             assert_eq!(
                 store
                     .manifest_for_vehicle(vehicle.vehicle_id)
@@ -357,6 +380,8 @@ fn initial_schema_22_finalizer_never_exposes_only_schema_21() {
                     .schema,
                 HUB_PROJECTION_SCHEMA_V3
             );
+            assert_eq!(store.v2_head(vehicle.vehicle_id).expect("legacy head lookup").expect("legacy head").0, legacy_manifest.snapshot_id);
+            assert_eq!(store.pending_physical_v3_control_admission_for_vehicle(vehicle.vehicle_id).expect("physical head lookup").expect("physical head").snapshot_id, candidate.manifest.snapshot_id);
         }
     }
 }
@@ -443,6 +468,7 @@ fn initial_schema_22_import_atomically_seeds_public_drive_history() {
             std::slice::from_ref(&drive),
             &schema_22,
             &noop,
+            None,
         )
         .expect("atomic first import with public history");
     assert_eq!(

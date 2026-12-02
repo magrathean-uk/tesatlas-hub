@@ -346,6 +346,16 @@ impl HubStore {
         &self,
         candidate: &crate::sync::physical_fragments::StagedPhysicalProjectionV3,
     ) -> Result<PendingPhysicalV3Admission, StoreError> {
+        if self.v2_projection_binding(candidate.binding.vehicle_id)? != candidate.binding {
+            return Err(StoreError::PhysicalV3AdmissionInvalid);
+        }
+        self.verify_physical_v3_candidate(candidate)
+    }
+
+    fn verify_physical_v3_candidate(
+        &self,
+        candidate: &crate::sync::physical_fragments::StagedPhysicalProjectionV3,
+    ) -> Result<PendingPhysicalV3Admission, StoreError> {
         let manifest = &candidate.manifest;
         if manifest.schema != HUB_PROJECTION_SCHEMA_V3
             || manifest.mode != crate::protocol::TransferMode::FullSnapshot
@@ -356,7 +366,6 @@ impl HubStore {
         }
         if self.installation_id()? != candidate.binding.installation_id
             || !self.vehicle_is_active(candidate.binding.vehicle_id)?
-            || self.v2_projection_binding(candidate.binding.vehicle_id)? != candidate.binding
             || manifest.installation_id != candidate.binding.installation_id
             || manifest.account_id != candidate.binding.account_id
             || manifest.vehicle_id != candidate.binding.vehicle_id

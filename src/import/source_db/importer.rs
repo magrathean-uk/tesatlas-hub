@@ -1585,7 +1585,27 @@ async fn import_pass(
             return Err(error.into());
         }
     };
-    let prepared_schema_22 = if prepare_schema_22 && replacement.is_none() && !window_rebind {
+    let first_schema_22 = prepare_schema_22 && replacement.is_none() && !window_rebind;
+    let mut first_physical_head = if first_schema_22 && source.verifies_history_role() {
+        let stage = physical_stage
+            .as_mut()
+            .ok_or(SourceDbImportError::PhysicalHeadWithheld {
+                vehicle_id: vehicle.vehicle_id,
+                legacy_snapshot_id: capture_snapshot_id,
+            })?;
+        Some(
+            crate::physical_publication::prepare_first_history_physical_head(
+                store,
+                cursor_key,
+                binding.clone(),
+                stage.stage_mut(),
+                &publication_gate,
+            )?,
+        )
+    } else {
+        None
+    };
+    let prepared_schema_22 = if first_schema_22 {
         match prepare_initial_production_updates_schema_22_with_gate(
             store,
             cursor_key,
@@ -1639,6 +1659,7 @@ async fn import_pass(
             &materialised_drives,
             &prepared.manifest,
             &prepared.noop,
+            first_physical_head.as_ref(),
         )
     } else {
         store.finalize_import_generation_with_projection_state_and_materialisation(
@@ -1657,6 +1678,14 @@ async fn import_pass(
             false,
         )
     };
+    if let Some(candidate) = first_physical_head.as_mut()
+        && (finalization.is_ok()
+            || matches!(&finalization, Err(StoreError::AmbiguousCatalogueCommit { .. })))
+    {
+        // The files may already be referenced when a commit cannot be read
+        // back. Only catalogue-aware reclamation can remove them from here.
+        candidate.retain_catalogued_objects();
+    }
     if let Err(error) = finalization {
         if let Some(prepared) = prepared_schema_22.as_ref()
             && !matches!(
