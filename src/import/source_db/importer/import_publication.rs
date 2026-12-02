@@ -944,6 +944,7 @@ fn build_resumed_import(
                 &packs,
                 &stored,
                 active,
+                None,
             );
             Ok(ResumeImportSeam { packs, physical })
         }
@@ -967,32 +968,32 @@ fn build_resumed_import_physical(
     packs: &crate::import::source_db::seam::SeamPackPlan,
     stored: &crate::db::ImportSeamStoredRows,
     active: Option<crate::db::ActiveDriveRepairLayer>,
+    captured_stage: Option<crate::source_db_stage::OwnedSourceDbStage>,
 ) -> Result<ResumeImportPhysical, ResumeImportPhysicalError> {
     use ResumeImportPhysicalError::{Refused, Unplannable};
 
-    let vehicle = intent.binding.vehicle_id;
-    let archive = intent
-        .kept
-        .archive
-        .as_ref()
-        .expect("the capture names an archive");
-    let captured = import_publication_dir(store);
-    let directory = if captured
-        .join(kept_archive_name(vehicle, archive.generation))
-        .exists()
-    {
-        captured
+    let mut working = if let Some(mut stage) = captured_stage {
+        let digest = stage.stage_mut().sealed_content_digest()
+            .map_err(|error| Refused(error.to_string()))?;
+        if digest.to_string() != intent.kept.stage {
+            return Err(Refused("the retained stage does not match the durable import capture".into()));
+        }
+        stage
     } else {
-        physical_kept_dir(store)
+        let vehicle = intent.binding.vehicle_id;
+        let archive = intent.kept.archive.as_ref().ok_or_else(|| {
+            Refused("the capture does not name a kept archive".into())
+        })?;
+        let captured = import_publication_dir(store);
+        let directory = if captured.join(kept_archive_name(vehicle, archive.generation)).exists() {
+            captured
+        } else {
+            physical_kept_dir(store)
+        };
+        open_archived_working_in_scratch(
+            &directory, &intent.kept, archive, &intent.binding, scratch,
+        ).map_err(Refused)?
     };
-    let mut working = open_archived_working_in_scratch(
-        &directory,
-        &intent.kept,
-        archive,
-        &intent.binding,
-        scratch,
-    )
-    .map_err(Refused)?;
     let planned = plan_handback_stage(
         store,
         &intent.binding,
@@ -1103,6 +1104,7 @@ struct HistoryCatchupInput<'a> {
     updates: &'a DirectUpdatesSourceV2_2,
     drives: &'a [ProjectionDrive],
     charges: &'a [ProjectionCharge],
+    stage: Option<crate::source_db_stage::OwnedSourceDbStage>,
 }
 
 /// Capture one direct source snapshot for either the normal import path or
@@ -1300,13 +1302,13 @@ fn prepare_history_catchup<'a>(
     store: &HubStore,
     cursor_key: &CursorKey,
     gate: &PublicationGate,
-    input: &HistoryCatchupInput<'a>,
+    input: &mut HistoryCatchupInput<'a>,
     seam: Option<&crate::import::source_db::seam::SeamPackPlan>,
     replacing_base: bool,
 ) -> Result<PreparedHistoryCatchup<'a>, SourceDbImportError> {
     use std::os::unix::fs::PermissionsExt;
 
-    let HistoryCatchupInput { intent, legacy_head, updates, drives, charges } = *input;
+    let HistoryCatchupInput { intent, legacy_head, updates, drives, charges, stage: _ } = *input;
     let vehicle_id = intent.binding.vehicle_id;
     let failure = |reason| SourceDbImportError::HistoryPublicationPreparation { vehicle_id, reason };
     let now_ms = handback_clock_ms()?;
@@ -1325,6 +1327,7 @@ fn prepare_history_catchup<'a>(
     let active = store.drive_repair_active_layer(vehicle_id)?;
     let physical = build_resumed_import_physical(
         store, cursor_key, intent, &basis, scratch.path(), now_ms, packs, &stored, active,
+        input.stage.take(),
     ).map_err(|error| match error {
         ResumeImportPhysicalError::Unplannable(reason) | ResumeImportPhysicalError::Refused(reason) => failure(reason),
     })?;

@@ -179,12 +179,13 @@ fn history_reimport_switches_both_routes_in_one_commit() {
             None,
         ).expect("captured import");
         let capture = capture_everything(&fixture, run_id, &projected);
-        let input = HistoryCatchupInput {
+        let mut input = HistoryCatchupInput {
             intent: &intent,
             legacy_head: previous,
             updates: &updates,
             drives: &projected.snapshot.drives,
             charges: &projected.snapshot.charges,
+            stage: None,
         };
         let fault = abort.then(|| inject(DurabilityFaultPoint::CatalogueBeforeCommit));
         let changed = publish_planned_direct_successor_to(
@@ -201,7 +202,7 @@ fn history_reimport_switches_both_routes_in_one_commit() {
                 materialised_drives: &projected.snapshot.drives,
                 materialised_charges: &projected.snapshot.charges,
             },
-            &fixture.binding, &fixture.car, capture, &mut planned, SuccessorTarget::Head(Some(&input)),
+            &fixture.binding, &fixture.car, capture, &mut planned, SuccessorTarget::Head(Some(&mut input)),
         );
         drop(fault);
         drop(stage);

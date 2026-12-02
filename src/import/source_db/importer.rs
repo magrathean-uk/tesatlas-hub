@@ -1191,13 +1191,14 @@ async fn import_pass(
             None
         }
     };
-    let history_input = if source.verifies_history_role() && (successor || legacy_bridge) && !reuse_physical_head {
+    let mut history_input = if source.verifies_history_role() && (successor || legacy_bridge) && !reuse_physical_head {
         Some(HistoryCatchupInput {
             intent: publication.as_ref().ok_or(StoreError::ImportGenerationConflict)?,
             legacy_head: prior_v2_head.ok_or(StoreError::ImportGenerationConflict)?,
             updates: &updates_v2_2,
             drives: &materialised_drives,
             charges: &materialised_charges,
+            stage: physical_stage.take(),
         })
     } else {
         None
@@ -1214,7 +1215,7 @@ async fn import_pass(
             .ok_or(SourceDbImportError::LegacyDirectImportRebaseRequired)?;
         capture.seal()?;
         let projection_state = capture.into_state();
-        let history = history_input.as_ref()
+        let history = history_input.as_mut()
             .map(|input| prepare_history_catchup(store, cursor_key, &publication_gate, input, None, false))
             .transpose()?;
         let bridged = store
@@ -1259,7 +1260,7 @@ async fn import_pass(
     }
     let transport_rows = transport_row_count(&direct.chunks)?;
     if unchanged_history {
-        let history = history_input.as_ref().map(|input| {
+        let history = history_input.as_mut().map(|input| {
             prepare_history_catchup(
                 store, cursor_key, &publication_gate, input, physical_seam.as_ref(), false,
             )
@@ -1396,7 +1397,7 @@ async fn import_pass(
                 &selected_car,
                 capture,
                 &mut planned,
-                SuccessorTarget::Head(history_input.as_ref()),
+                SuccessorTarget::Head(history_input.as_mut()),
             )?;
             run_guard.disarm();
             let (atomic_updates, atomic_physical) = match published.history {
@@ -1586,7 +1587,7 @@ async fn import_pass(
     } else {
         None
     };
-    let history = if let Some(input) = history_input.as_ref().filter(|_| replacement.is_some()) {
+    let history = if let Some(input) = history_input.as_mut().filter(|_| replacement.is_some()) {
         Some(prepare_history_catchup(store, cursor_key, &publication_gate, input, None, true)?)
     } else {
         None

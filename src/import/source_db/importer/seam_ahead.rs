@@ -528,10 +528,9 @@ struct PlannedSuccessorRun<'a> {
 }
 
 /// Where a planned direct successor's packs are catalogued.
-#[derive(Clone, Copy)]
 enum SuccessorTarget<'a, 'b> {
     /// On the vehicle's committed head.
-    Head(Option<&'a HistoryCatchupInput<'b>>),
+    Head(Option<&'a mut HistoryCatchupInput<'b>>),
     /// With the window rebind that publishes their base, in one catalogue
     /// transaction (M03-T24); the packs take the ordinals from `next_ordinal`.
     WindowRebind {
@@ -587,13 +586,13 @@ fn publish_planned_direct_successor_to(
     selected_car: &ProjectionCar,
     mut capture: SourceDbProjectionStateCapture,
     planned: &mut PlannedDirectSuccessor,
-    target: SuccessorTarget<'_, '_>,
+    mut target: SuccessorTarget<'_, '_>,
 ) -> Result<PublishedDirectSuccessor, SourceDbImportError> {
     let vehicle_id = binding.vehicle_id;
     apply_seam_forms_to_capture(&mut capture, &mut planned.seam)?;
-    let mut next_ordinal = match target {
+    let mut next_ordinal = match &target {
         SuccessorTarget::Head(_) => store.next_v2_pack_ordinal(run.base_snapshot_id)?,
-        SuccessorTarget::WindowRebind { next_ordinal, .. } => next_ordinal,
+        SuccessorTarget::WindowRebind { next_ordinal, .. } => *next_ordinal,
     };
     let mut parent_digest = planned.parent_digest;
     let mut prior_sequence = planned.from_sequence;
@@ -700,7 +699,7 @@ fn publish_planned_direct_successor_to(
         },
     )
     .map_err(crate::db::StoreError::Manifest)?;
-    let history = if let SuccessorTarget::Head(Some(input)) = target {
+    let history = if let SuccessorTarget::Head(Some(input)) = &mut target {
         Some(prepare_history_catchup(store, cursor_key, publication_gate, input, Some(&planned.seam.packs), false)?)
     } else {
         None
