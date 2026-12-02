@@ -2614,6 +2614,7 @@ mod lan_tls_setup {
 
     use super::super::{
         HubConfig, LAN_TLS_VALIDITY_DAYS, lan_tls_certificate_params, setup_lan_tls,
+        setup_lan_tls_with_history_ip,
         valid_lan_host,
     };
 
@@ -2670,6 +2671,43 @@ mod lan_tls_setup {
         );
         assert_eq!(params.subject_alt_names.len(), 1);
         assert!(matches!(params.is_ca, rcgen::IsCa::ExplicitNoCa));
+    }
+
+    #[test]
+    fn history_lan_requires_explicit_private_address_and_matching_tls() {
+        let (_root, config_path, data) = hub_fixture();
+        fs::write(&config_path, format!(
+            "data_dir = {:?}\nbind = \"127.0.0.1:8080\"\n[collector]\ninterval_seconds = 0\n[collector.legacy_auth]\nenabled = false\n[import_source]\nmode = \"history-only\"\n",
+            data.to_str().expect("UTF-8 path"),
+        )).expect("history config");
+        let before = fs::read(&config_path).expect("config");
+        for ip in [None, Some("8.8.8.8".parse().unwrap()), Some("127.0.0.1".parse().unwrap())] {
+            assert!(setup_lan_tls_with_history_ip(&config_path, HOST, ip, SystemTime::now()).is_err());
+            assert_eq!(fs::read(&config_path).expect("config"), before);
+            assert!(!data.join("tls").exists());
+        }
+        let ip = "192.168.1.42".parse().expect("private IPv4");
+        let created = setup_lan_tls_with_history_ip(&config_path, HOST, Some(ip), SystemTime::now())
+            .expect("private history identity");
+        assert_eq!(created.bind, "192.168.1.42:8443");
+        let config = HubConfig::load(&config_path).expect("valid private history config");
+        assert_eq!(tesatlas_hub::platform::start_preflight::preflight_history_only(&config).expect("history admitted"), 0);
+        let again = setup_lan_tls_with_history_ip(&config_path, HOST, None, SystemTime::now())
+            .expect("pairing reuses identity");
+        assert_eq!(again.status, "existing");
+        assert!(setup_lan_tls_with_history_ip(&config_path, "other.local", None, SystemTime::now()).is_err());
+        let mut invalid = config.clone();
+        invalid.bind = "0.0.0.0:8443".parse().unwrap();
+        assert!(invalid.validate().is_err());
+        invalid.bind = "8.8.8.8:8443".parse().unwrap();
+        assert!(invalid.validate().is_err());
+        invalid.bind = "[::1]:8443".parse().unwrap();
+        assert!(tesatlas_hub::platform::start_preflight::preflight_history_only(&invalid).is_err());
+        invalid.bind = "192.168.1.42:8443".parse().unwrap();
+        invalid.tls.as_mut().unwrap().public_url = "https://192.168.1.43:8443/".into();
+        assert!(tesatlas_hub::platform::start_preflight::preflight_history_only(&invalid).is_err());
+        invalid.tls.as_mut().unwrap().public_url = "https://office-mac.local:8444/".into();
+        assert!(tesatlas_hub::platform::start_preflight::preflight_history_only(&invalid).is_err());
     }
 
     fn identity_files(directory: &std::path::Path) -> Vec<String> {

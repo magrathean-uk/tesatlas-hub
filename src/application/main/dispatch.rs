@@ -1665,16 +1665,16 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         return run_container_healthcheck(ca_file, server_name).await;
     }
 
-    if let Command::LanTls { host } = &cli.command {
+    if let Command::LanTls { host, history_listen_ip } = &cli.command {
         #[cfg(unix)]
         {
-            let report = setup_lan_tls(&config_path, host, SystemTime::now())?;
+            let report = setup_lan_tls_with_history_ip(&config_path, host, *history_listen_ip, SystemTime::now())?;
             println!("{}", serde_json::to_string(&report)?);
             return Ok(());
         }
         #[cfg(not(unix))]
         {
-            let _ = host;
+            let _ = (host, history_listen_ip);
             return Err("LAN TLS setup needs a Unix host".into());
         }
     }
