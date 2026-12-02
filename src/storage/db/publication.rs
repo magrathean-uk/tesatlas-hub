@@ -1,5 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+/// Catalogue a manifest whose signed sidecar is already durable. The caller
+/// holds the publication gate and owns the transaction's commit.
+fn publish_schema_22_manifest_in(
+    transaction: &Transaction<'_>,
+    manifest: &SyncManifest,
+) -> Result<(), StoreError> {
+    let candidate_manifest = serde_json::to_vec(manifest).map_err(StoreError::SerializeManifest)?;
+    let existing = transaction
+        .query_row(
+            "SELECT manifest_json FROM sync_manifests WHERE snapshot_id = ?1",
+            params![manifest.snapshot_id.to_string()],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .optional()
+        .map_err(StoreError::Query)?;
+    if let Some(stored_manifest) = existing {
+        if stored_manifest != candidate_manifest {
+            return Err(StoreError::Schema22SnapshotConflict {
+                vehicle_id: manifest.vehicle_id,
+                snapshot_id: manifest.snapshot_id,
+            });
+        }
+        decode_manifest(stored_manifest)?;
+    }
+    publish_manifest_in_transaction(transaction, manifest, None)
+}
+
 /// A short, per-store, cross-process pin on the schema-2.2 no-op directory.
 /// It is an advisory `flock` on the directory's own descriptor, so every
 /// process (and every independent open in this process) contends on it. A
@@ -97,26 +124,7 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        let candidate_manifest =
-            serde_json::to_vec(manifest).map_err(StoreError::SerializeManifest)?;
-        let existing = transaction
-            .query_row(
-                "SELECT manifest_json FROM sync_manifests WHERE snapshot_id = ?1",
-                params![manifest.snapshot_id.to_string()],
-                |row| row.get::<_, Vec<u8>>(0),
-            )
-            .optional()
-            .map_err(StoreError::Query)?;
-        if let Some(stored_manifest) = existing {
-            if stored_manifest != candidate_manifest {
-                return Err(StoreError::Schema22SnapshotConflict {
-                    vehicle_id: manifest.vehicle_id,
-                    snapshot_id: manifest.snapshot_id,
-                });
-            }
-            decode_manifest(stored_manifest)?;
-        }
-        publish_manifest_in_transaction(&transaction, manifest, None)?;
+        publish_schema_22_manifest_in(&transaction, manifest)?;
         self.commit_manifest_transaction(transaction, manifest)
     }
 

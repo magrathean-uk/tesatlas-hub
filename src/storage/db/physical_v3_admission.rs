@@ -71,6 +71,24 @@ impl PreparedPhysicalV3Rotation {
     }
 }
 
+fn publish_first_physical_v3_admission_in(
+    transaction: &Transaction<'_>,
+    admission: &PendingPhysicalV3Admission,
+) -> Result<(), StoreError> {
+    let existing: Option<String> = transaction
+        .query_row(
+            "SELECT snapshot_id FROM pending_physical_v3_admissions WHERE vehicle_id = ?1",
+            [admission.vehicle_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(StoreError::Query)?;
+    if existing.is_some() {
+        return Err(StoreError::PhysicalV3SecondHeadUnsupported(admission.vehicle_id));
+    }
+    insert_pending_physical_v3_admission(transaction, admission, "public_first")
+}
+
 impl HubStore {
     /// Admit one fixture-built physical snapshot through the same private,
     /// durable production path used by a future source capture. This surface
@@ -178,20 +196,7 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        let existing: Option<String> = transaction
-            .query_row(
-                "SELECT snapshot_id FROM pending_physical_v3_admissions WHERE vehicle_id = ?1",
-                [admission.vehicle_id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(StoreError::Query)?;
-        if existing.is_some() {
-            return Err(StoreError::PhysicalV3SecondHeadUnsupported(
-                admission.vehicle_id,
-            ));
-        }
-        insert_pending_physical_v3_admission(&transaction, &admission, "public_first")?;
+        publish_first_physical_v3_admission_in(&transaction, &admission)?;
         self.commit_physical_v3_admission(transaction, &admission)?;
         Ok(admission)
     }

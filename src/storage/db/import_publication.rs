@@ -268,6 +268,42 @@ fn stamp_physical_v3_import_head_in(
     Ok(true)
 }
 
+fn adopt_import_publication_kept_in(
+    connection: &Connection,
+    vehicle_id: Uuid,
+    expected: Option<&PhysicalV3Kept>,
+    kept: &PhysicalV3Kept,
+    run_id: Uuid,
+) -> Result<bool, StoreError> {
+    let key = physical_v3_kept_key(vehicle_id);
+    let current = metadata_value_in(connection, &key)?
+        .map(|value| {
+            serde_json::from_str::<PhysicalV3Kept>(&value)
+                .map_err(|_| StoreError::PhysicalV3AdmissionConflict)
+        })
+        .transpose()?;
+    if current.as_ref() != Some(kept) {
+        if current.as_ref() != expected {
+            return Ok(false);
+        }
+        let value = serde_json::to_string(kept).map_err(StoreError::SerializeLifecycleRow)?;
+        put_metadata_in(connection, &key, &value)?;
+        connection
+            .execute(
+                "DELETE FROM hub_metadata WHERE key = ?1",
+                params![physical_v3_handback_plan_key(vehicle_id)],
+            )
+            .map_err(StoreError::Query)?;
+    }
+    if let Some(mut revision) = physical_v3_import_revision_in(connection, vehicle_id)?
+        && revision.run_id == run_id
+    {
+        revision.kept = kept.archive.as_ref().map(|archive| archive.generation);
+        put_physical_v3_import_revision_in(connection, vehicle_id, &revision)?;
+    }
+    Ok(true)
+}
+
 /// The files a pending import publication still needs (issue #60): by
 /// vehicle and capture generation (after adoption the archive and source
 /// sessions keep that generation in the kept directory), and the vehicles
@@ -570,30 +606,8 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        let current = metadata_value_in(&transaction, &physical_v3_kept_key(vehicle_id))?
-            .map(|value| {
-                serde_json::from_str::<PhysicalV3Kept>(&value)
-                    .map_err(|_| StoreError::PhysicalV3AdmissionConflict)
-            })
-            .transpose()?;
-        if current.as_ref() != Some(kept) {
-            if current.as_ref() != expected {
-                return Ok(false);
-            }
-            let value = serde_json::to_string(kept).map_err(StoreError::SerializeLifecycleRow)?;
-            put_metadata_in(&transaction, &physical_v3_kept_key(vehicle_id), &value)?;
-            transaction
-                .execute(
-                    "DELETE FROM hub_metadata WHERE key = ?1",
-                    params![physical_v3_handback_plan_key(vehicle_id)],
-                )
-                .map_err(StoreError::Query)?;
-        }
-        if let Some(mut revision) = physical_v3_import_revision_in(&transaction, vehicle_id)?
-            && revision.run_id == run_id
-        {
-            revision.kept = kept.archive.as_ref().map(|archive| archive.generation);
-            put_physical_v3_import_revision_in(&transaction, vehicle_id, &revision)?;
+        if !adopt_import_publication_kept_in(&transaction, vehicle_id, expected, kept, run_id)? {
+            return Ok(false);
         }
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
         Ok(true)

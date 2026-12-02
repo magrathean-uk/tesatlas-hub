@@ -1839,7 +1839,7 @@ impl HubStore {
             let session =
                 serde_json::from_str(&encoded).map_err(|_| StoreError::InvalidLifecycleSession)?;
             publish_manifest_in_transaction(&transaction, manifest, Some(binding))?;
-            publish_manifest_in_transaction(&transaction, schema_22_manifest, None)?;
+            publish_schema_22_manifest_in(&transaction, schema_22_manifest)?;
             if let Some((car, drives)) = materialisation {
                 reconcile_imported_materialisation_in_transaction(
                     &transaction,
