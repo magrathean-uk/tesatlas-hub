@@ -68,7 +68,7 @@ async fn capture_checkpoint_positions(
     let mut pending = Vec::with_capacity(page_size);
     let mut raw_rows = 0;
     for range in &current.ranges {
-        let last_id = range.first_id + POSITION_CHECKPOINT_WIDTH - 1;
+        let last_id = range.first_id + (POSITION_CHECKPOINT_WIDTH - 1);
         let positions = if prior.checkpoint.has_range(range) {
             prior_stage
                 .page::<SourceDbPositionPhysicalV2_2>(
