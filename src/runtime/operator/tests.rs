@@ -1453,27 +1453,32 @@ fn deprecated_alias_check_verb_keeps_removed_inputs_refused() {
     }
 }
 
-/// Sends `request` on the control channel of `data` from `/usr/bin/nc`: a
-/// process of the owner that is not the Hub. Returns what it was answered.
-fn request_from_unrelated_process(data: &Path, request: &OperatorRequest) -> String {
+/// Connects to the control channel from `/usr/bin/nc`, a process of the owner
+/// that is not the Hub. `None` closes without sending a request.
+fn request_from_unrelated_process(data: &Path, request: Option<&OperatorRequest>) -> String {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let mut bytes = serde_json::to_vec(request).expect("request encodes");
-    bytes.push(b'\n');
     let mut child = Command::new("/usr/bin/nc")
         .arg("-U")
         .arg(channel::socket_path(data))
-        .stdin(Stdio::piped())
+        .stdin(if request.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .expect("nc starts");
-    {
+    if let Some(request) = request {
+        let mut bytes = serde_json::to_vec(request).expect("request encodes");
+        bytes.push(b'\n');
         let mut input = child.stdin.take().expect("stdin");
         let _ = input.write_all(&bytes);
     }
     let output = child.wait_with_output().expect("nc exits");
+    assert!(output.status.success(), "nc exits successfully: {:?}", output.status);
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
@@ -1485,6 +1490,16 @@ fn assert_peer_refused(answer: &str, what: &str) {
     assert!(response.result.is_none(), "{what}: nothing answered but the refusal");
 }
 
+/// Linux netcat can exit successfully without collecting a refusal sent before
+/// it reads the request. The empty-input probe above checks the exact reply.
+fn assert_peer_refused_or_closed_reply(answer: &str, what: &str) {
+    #[cfg(target_os = "linux")]
+    if answer.is_empty() {
+        return;
+    }
+    assert_peer_refused(answer, what);
+}
+
 /// M02-T11 review: a process of the owner that is not the Hub sends the
 /// purge with the confirmation. The service authenticates the requester
 /// before it reads the request, refuses it and removes nothing; the Hub's
@@ -1494,12 +1509,14 @@ fn refused_credential_purge_an_unrelated_owner_process_is_refused_and_nothing_is
     let rig = Rig::new();
     std::fs::create_dir_all(rig.data()).expect("data dir");
     let _server = rig.serve();
+    let answer = request_from_unrelated_process(&rig.data(), None);
+    assert_peer_refused(&answer, "empty unrelated request");
     for confirm in [true, false] {
         let answer = request_from_unrelated_process(
             &rig.data(),
-            &OperatorRequest::PurgeRefusedCredentials { confirm },
+            Some(&OperatorRequest::PurgeRefusedCredentials { confirm }),
         );
-        assert_peer_refused(&answer, &format!("purge confirm={confirm}"));
+        assert_peer_refused_or_closed_reply(&answer, &format!("purge confirm={confirm}"));
     }
     assert!(rig.calls.all().is_empty(), "nothing listed or removed for the unrelated process");
 
@@ -1519,6 +1536,8 @@ fn collection_window_operator_channel_refuses_an_unrelated_owner_process() {
     let rig = Rig::new();
     std::fs::create_dir_all(rig.data()).expect("data dir");
     let _server = rig.serve();
+    let answer = request_from_unrelated_process(&rig.data(), None);
+    assert_peer_refused(&answer, "empty unrelated request");
     rig.forward(&OperatorRequest::WindowTrust {
         document: encoded(&rig.trust),
     })
@@ -1543,8 +1562,8 @@ fn collection_window_operator_channel_refuses_an_unrelated_owner_process() {
             all_vehicles: false,
         },
     ] {
-        let answer = request_from_unrelated_process(&rig.data(), &request);
-        assert_peer_refused(&answer, &format!("{request:?}"));
+        let answer = request_from_unrelated_process(&rig.data(), Some(&request));
+        assert_peer_refused_or_closed_reply(&answer, &format!("{request:?}"));
     }
     assert_eq!(rig.controller.status().phase, crate::collection::window::Phase::Open, "still Open");
     assert_eq!(*rig.kicks.lock().expect("kicks"), kicks, "the supervisor was not woken");
