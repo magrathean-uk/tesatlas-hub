@@ -625,6 +625,7 @@ async fn write_direct_full_snapshot_once(
         Sha256Digest::of_bytes(snapshot_token.as_bytes()).to_string(),
         schema,
         progress,
+        physical_positions,
     )
     .await;
     let lane_finish = lane.finish().await;
@@ -1095,6 +1096,7 @@ async fn write_from_session(
     postgres_snapshot_sha256: String,
     schema: SourceDbSchemaInfo,
     progress: SourceDbMigrationProgressReporter,
+    physical_positions: Option<&mut SourceDbStage>,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError> {
     let open_session =
         read_open_session_in_client(client, selected_car_id_i16, read_limits).await?;
