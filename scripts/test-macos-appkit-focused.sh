@@ -84,9 +84,15 @@ cp -R "$source_root/TesatlasHubAppTests" "$project_root/TesatlasHubAppTests"
 test_volume_size=64m
 if [ -n "${TESATLAS_HUB_FIXTURE_BINARY:-}" ]; then
     [ -f "$TESATLAS_HUB_FIXTURE_BINARY" ] && [ -x "$TESATLAS_HUB_FIXTURE_BINARY" ]
-    resources="$project_root/TesatlasHubApp/Resources"
-    mkdir -p "$resources"
-    cp "$TESATLAS_HUB_FIXTURE_BINARY" "$resources/tesatlas-hub"
+    install -m 0755 "$TESATLAS_HUB_FIXTURE_BINARY" "$project_root/tesatlas-hub"
+    awk '
+        { print }
+        $0 == "      - path: TesatlasHubApp" {
+            print "      - path: tesatlas-hub"
+            print "        buildPhase: resources"
+        }
+    ' "$project_root/project.yml" > "$project_root/fixture-project.yml"
+    mv "$project_root/fixture-project.yml" "$project_root/project.yml"
     # The importer checks configured maximum stage capacity before reading.
     test_volume_size=24g
 fi

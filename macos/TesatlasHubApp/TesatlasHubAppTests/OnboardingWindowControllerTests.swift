@@ -354,6 +354,11 @@ final class OnboardingWindowControllerTests: XCTestCase {
             XCTFail("Use the isolated two-car source and its separate password file")
             return
         }
+        let executable = try XCTUnwrap(Bundle.main.url(forResource: "tesatlas-hub", withExtension: nil))
+        guard FileManager.default.isExecutableFile(atPath: executable.path) else {
+            XCTFail("The app did not embed the native fixture binary as an executable")
+            return
+        }
         let home = HubTestScratch.validatedFixtureRoot("history-first-run")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
@@ -369,14 +374,19 @@ final class OnboardingWindowControllerTests: XCTestCase {
 
         onboarding.continueForTests()
         spinUntil(15) { onboarding.continueTitleForTests != "Connect" }
-        XCTAssertEqual(onboarding.continueTitleForTests, "Import History")
+        guard onboarding.continueTitleForTests == "Import History" else {
+            XCTFail("Source check refused: \(labels(in: content).map(\.stringValue).joined(separator: " | "))")
+            return
+        }
 
         onboarding.continueForTests()
         spinUntil(45) {
             onboarding.currentRoute == .verify && onboarding.continueTitleForTests == "Continue"
         }
-        XCTAssertEqual(onboarding.currentRoute, .verify)
-        XCTAssertEqual(onboarding.continueTitleForTests, "Continue")
+        guard onboarding.currentRoute == .verify, onboarding.continueTitleForTests == "Continue" else {
+            XCTFail("History verification failed: \(labels(in: content).map(\.stringValue).joined(separator: " | "))")
+            return
+        }
         onboarding.continueForTests()
 
         XCTAssertEqual(onboarding.currentRoute, .finish)
