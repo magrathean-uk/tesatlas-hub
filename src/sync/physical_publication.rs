@@ -776,42 +776,7 @@ impl BuiltHandbackHead {
                 mut delta,
                 prior_sequence,
             } => {
-                // Never let a destructor unlink a shared pathname. From here
-                // the catalogue and the gated marker sweep own cleanup.
-                full.retain_catalogued_objects();
-                let content = store.packs_dir().join("sha256");
-                let mut link_objects = || -> std::io::Result<()> {
-                    std::fs::create_dir_all(&content)?;
-                    if !std::fs::symlink_metadata(&content)?.is_dir() {
-                        return Err(std::io::Error::other("handback content path is not a directory"));
-                    }
-                    let mut linked = std::collections::HashSet::new();
-                    for chunk in &mut full.chunks {
-                        let target = content.join(format!("{}.sqlite.zst", chunk.metadata.sha256));
-                        if !linked.insert(chunk.metadata.sha256)
-                            || !link_handback_object(&chunk.path, &target)?
-                        {
-                            *chunk = chunk.clone();
-                        }
-                        chunk.path = target;
-                    }
-                    if let Some(delta) = delta.as_mut() {
-                        delta.retain_catalogued_objects();
-                        for pack in &mut delta.packs {
-                            let target = content.join(format!("{}.sqlite.zst", pack.sha256));
-                            pack.created = linked.insert(pack.sha256)
-                                && link_handback_object(&pack.path, &target)?;
-                            pack.path = target;
-                        }
-                    }
-                    std::fs::File::open(&content)?.sync_all()?;
-                    std::fs::File::open(store.packs_dir())?.sync_all()?;
-                    Ok(())
-                };
-                link_objects().map_err(|source| ProjectionPackError::Publish {
-                    path: content,
-                    source,
-                })?;
+                link_physical_head_objects(store, &mut full, delta.as_deref_mut())?;
                 if let Some(prior_sequence) = prior_sequence {
                     let mut event = dev_publication_choice(delta.is_some(), prior_sequence);
                     event.target_sequence = Some(full.manifest.head_sequence);
@@ -835,6 +800,43 @@ impl BuiltHandbackHead {
         };
         Ok(PhysicalV3Publication { kind, admission })
     }
+}
+
+/// Install the durable immutable objects without changing the catalogue. The
+/// caller holds the publication gate and records the names for the marker sweep.
+fn link_physical_head_objects(
+    store: &HubStore,
+    full: &mut PhysicalCandidate,
+    delta: Option<&mut PhysicalDelta>,
+) -> Result<(), ProjectionPackError> {
+    // The catalogue and the gated marker sweep own cleanup of shared paths.
+    full.retain_catalogued_objects();
+    let content = store.packs_dir().join("sha256");
+    let link = || -> std::io::Result<()> {
+        std::fs::create_dir_all(&content)?;
+        if !std::fs::symlink_metadata(&content)?.is_dir() {
+            return Err(std::io::Error::other("handback content path is not a directory"));
+        }
+        let mut linked = std::collections::HashSet::new();
+        for chunk in &mut full.chunks {
+            let target = content.join(format!("{}.sqlite.zst", chunk.metadata.sha256));
+            if !linked.insert(chunk.metadata.sha256) || !link_handback_object(&chunk.path, &target)? {
+                *chunk = chunk.clone();
+            }
+            chunk.path = target;
+        }
+        if let Some(delta) = delta {
+            delta.retain_catalogued_objects();
+            for pack in &mut delta.packs {
+                let target = content.join(format!("{}.sqlite.zst", pack.sha256));
+                pack.created = linked.insert(pack.sha256) && link_handback_object(&pack.path, &target)?;
+                pack.path = target;
+            }
+        }
+        std::fs::File::open(&content)?.sync_all()?;
+        std::fs::File::open(store.packs_dir())?.sync_all()
+    };
+    link().map_err(|source| ProjectionPackError::Publish { path: content, source })
 }
 
 pub(crate) fn link_handback_object(

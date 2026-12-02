@@ -3,6 +3,74 @@
 const HUB_SYNC_V1_1_3_PROFILE: &str = "hub-sync-v1@1.3.0";
 const PHYSICAL_V3_RECEIPT_PREFIX: &str = "pv3_";
 
+/// The verified replacement and its predecessor. Writing it does not commit the
+/// caller's transaction, so the same admission can accompany a history commit.
+struct PreparedPhysicalV3Rotation {
+    prior: PendingPhysicalV3Admission,
+    next: PendingPhysicalV3Admission,
+    retained_at_ms: i64,
+    expires_at_ms: i64,
+}
+
+impl PreparedPhysicalV3Rotation {
+    fn new(
+        prior: PendingPhysicalV3Admission,
+        next: PendingPhysicalV3Admission,
+        retained_at_ms: i64,
+        expires_at_ms: i64,
+    ) -> Result<Self, StoreError> {
+        if next.installation_id != prior.installation_id
+            || next.account_id != prior.account_id
+            || next.vehicle_id != prior.vehicle_id
+            || next.selected_car_id != prior.selected_car_id
+            || next.manifest.generation != prior.manifest.generation
+            || next.head_sequence <= prior.head_sequence
+        {
+            return Err(StoreError::PhysicalV3AdmissionInvalid);
+        }
+        Ok(Self { prior, next, retained_at_ms, expires_at_ms })
+    }
+
+    fn write(
+        &self,
+        transaction: &Transaction<'_>,
+        delta: Option<&crate::import::source_db::physical_delta_pack::StagedPhysicalDelta>,
+        packs_dir: &Path,
+        serve_state: &str,
+    ) -> Result<(), StoreError> {
+        let vehicle_key = self.next.vehicle_id.to_string();
+        let stored_snapshot: Option<String> = transaction
+            .query_row(
+                "SELECT snapshot_id FROM pending_physical_v3_admissions
+                  WHERE vehicle_id = ?1 AND serve_state = 'public_first'",
+                [&vehicle_key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::Query)?;
+        if stored_snapshot.as_deref() != Some(self.prior.snapshot_id.to_string().as_str()) {
+            return Err(StoreError::PhysicalV3AdmissionConflict);
+        }
+        insert_retained_physical_v3_admission(
+            transaction,
+            &self.prior,
+            self.retained_at_ms,
+            self.expires_at_ms,
+        )?;
+        transaction
+            .execute(
+                "DELETE FROM pending_physical_v3_admissions WHERE vehicle_id = ?1",
+                [&vehicle_key],
+            )
+            .map_err(StoreError::PublishManifest)?;
+        insert_pending_physical_v3_admission(transaction, &self.next, serve_state)?;
+        if let Some(delta) = delta {
+            insert_physical_v3_delta_transition(transaction, &self.prior, &self.next, delta, packs_dir)?;
+        }
+        Ok(())
+    }
+}
+
 impl HubStore {
     /// Admit one fixture-built physical snapshot through the same private,
     /// durable production path used by a future source capture. This surface
@@ -240,57 +308,22 @@ impl HubStore {
             }
             return Ok(prior);
         }
-        if next.installation_id != prior.installation_id
-            || next.account_id != prior.account_id
-            || next.vehicle_id != prior.vehicle_id
-            || next.selected_car_id != prior.selected_car_id
-            || next.manifest.generation != prior.manifest.generation
-            || next.head_sequence <= prior.head_sequence
-        {
-            return Err(StoreError::PhysicalV3AdmissionInvalid);
-        }
+        let rotation = PreparedPhysicalV3Rotation::new(prior, next, retained_at_ms, expires_at_ms)?;
 
         let mut connection = self.open()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        let stored_snapshot: Option<String> = transaction
-            .query_row(
-                "SELECT snapshot_id FROM pending_physical_v3_admissions
-                  WHERE vehicle_id = ?1 AND serve_state = 'public_first'",
-                [next.vehicle_id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(StoreError::Query)?;
-        if stored_snapshot.as_deref() != Some(prior.snapshot_id.to_string().as_str()) {
-            return Err(StoreError::PhysicalV3AdmissionConflict);
-        }
-        insert_retained_physical_v3_admission(
-            &transaction,
-            &prior,
-            retained_at_ms,
-            expires_at_ms,
-        )?;
-        transaction
-            .execute(
-                "DELETE FROM pending_physical_v3_admissions WHERE vehicle_id = ?1",
-                [next.vehicle_id.to_string()],
-            )
-            .map_err(StoreError::PublishManifest)?;
-        insert_pending_physical_v3_admission(&transaction, &next, serve_state)?;
-        if let Some(delta) = delta {
-            insert_physical_v3_delta_transition(&transaction, &prior, &next, delta, &self.packs_dir)?;
-        }
+        rotation.write(&transaction, delta, &self.packs_dir, serve_state)?;
         self.commit_physical_v3_rotation(
             transaction,
-            &prior,
-            &next,
+            &rotation.prior,
+            &rotation.next,
             retained_at_ms,
             expires_at_ms,
             serve_state,
         )?;
-        Ok(next)
+        Ok(rotation.next)
     }
 
     fn validate_physical_v3_candidate(

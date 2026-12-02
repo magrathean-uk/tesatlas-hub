@@ -250,6 +250,24 @@ fn physical_v3_import_revision_serves_in(
     }
 }
 
+/// Bind the physical head to the exact import revision in the caller's transaction.
+fn stamp_physical_v3_import_head_in(
+    connection: &Connection,
+    vehicle_id: Uuid,
+    snapshot_id: Uuid,
+    run_id: Uuid,
+) -> Result<bool, StoreError> {
+    let Some(mut revision) = physical_v3_import_revision_in(connection, vehicle_id)? else {
+        return Ok(false);
+    };
+    if revision.run_id != run_id {
+        return Ok(false);
+    }
+    revision.head = Some(snapshot_id);
+    put_physical_v3_import_revision_in(connection, vehicle_id, &revision)?;
+    Ok(true)
+}
+
 /// The files a pending import publication still needs (issue #60): by
 /// vehicle and capture generation (after adoption the archive and source
 /// sessions keep that generation in the kept directory), and the vehicles
@@ -595,14 +613,9 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        let Some(mut revision) = physical_v3_import_revision_in(&transaction, vehicle_id)? else {
-            return Ok(false);
-        };
-        if revision.run_id != run_id {
+        if !stamp_physical_v3_import_head_in(&transaction, vehicle_id, snapshot_id, run_id)? {
             return Ok(false);
         }
-        revision.head = Some(snapshot_id);
-        put_physical_v3_import_revision_in(&transaction, vehicle_id, &revision)?;
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
         Ok(true)
     }
