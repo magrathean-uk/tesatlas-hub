@@ -464,6 +464,7 @@ fn collection_window_issuer_verbs_run_without_a_service() {
     assert_eq!(hub.endpoint.connections(), 0);
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod authority {
     //! In this process of its own, the service's window authority drives the
     //! process-wide egress gate that every Tesla send of the library asks.
@@ -472,7 +473,8 @@ mod authority {
 
     use tesatlas_hub::{
         collection::window::{
-            EgressGate, HostClaim, IssueRequest, Issuer, ManualProbe, MemoryAnchor, NoHighWater,
+            EgressGate, HostClaim, IssueRequest, Issuer, ManualClock, ManualProbe, MemoryAnchor,
+            NoHighWater,
             PermitKind, Phase, Provider, Refusal, SystemClock, WindowClock, WindowConfig,
             WindowController,
         },
@@ -481,9 +483,6 @@ mod authority {
 
     #[cfg(target_os = "macos")]
     use tesatlas_hub::collection::window::CloseReason;
-
-    #[cfg(target_os = "linux")]
-    use tesatlas_hub::collection::window::ManualClock;
 
     use super::*;
 
@@ -497,18 +496,10 @@ mod authority {
         length: i64,
         gate_wide: bool,
     ) -> (WindowController, Result<Phase, Refusal>) {
-        let clock: Arc<dyn WindowClock> = {
-            #[cfg(target_os = "linux")]
-            if !gate_wide {
-                Arc::new(ManualClock::new(SystemClock::new().wall()))
-            } else {
-                Arc::new(SystemClock::new())
-            }
-
-            #[cfg(target_os = "macos")]
-            {
-                Arc::new(SystemClock::new())
-            }
+        let clock: Arc<dyn WindowClock> = if cfg!(target_os = "linux") && !gate_wide {
+            Arc::new(ManualClock::new(SystemClock::new().wall()))
+        } else {
+            Arc::new(SystemClock::new())
         };
         let anchor = Arc::new(MemoryAnchor::new());
         let issuer = Issuer::new(&tmp.join("issuer"), "host-cli-issuer", anchor.clone(), clock.clone());
