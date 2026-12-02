@@ -254,18 +254,16 @@ final class DeviceListView: NSView {
     }
 
     private func row(for device: HubPairedDevice, vehicleNames: [UUID: String]) -> NSView {
-        let name = NSTextField(labelWithString: device.name)
+        let name = NSTextField(wrappingLabelWithString: device.name)
         name.font = HubTypography.emphasis
-        name.textColor = device.isActive ? HubPalette.foreground : HubPalette.mutedForeground
-        name.lineBreakMode = .byTruncatingTail
-        let grants = NSTextField(labelWithString: HubL10n.format("hub.devices.cars", fallback: "Cars: %1$@", arguments: [device.grantText(vehicleNames: vehicleNames)]))
+        name.textColor = device.isActive ? HubPalette.magraForeground : HubPalette.magraSecondary
+        let grants = NSTextField(wrappingLabelWithString: HubL10n.format("hub.devices.cars", fallback: "Cars: %1$@", arguments: [device.grantText(vehicleNames: vehicleNames)]))
         grants.font = HubTypography.caption
-        grants.textColor = HubPalette.mutedForeground
-        grants.lineBreakMode = .byTruncatingTail
+        grants.textColor = HubPalette.magraSecondary
         grants.identifier = NSUserInterfaceItemIdentifier("hub.devices.grants.\(device.id.uuidString.lowercased())")
         let state = NSTextField(labelWithString: device.stateText(date: date))
         state.font = HubTypography.caption
-        state.textColor = HubPalette.mutedForeground
+        state.textColor = HubPalette.magraSecondary
         let copy = NSStackView(views: [name, grants, state])
         copy.orientation = .vertical
         copy.alignment = .leading
@@ -277,7 +275,7 @@ final class DeviceListView: NSView {
             revoke.identifier = NSUserInterfaceItemIdentifier(Self.revokeIdentifier(device.id))
             revoke.hubStyle = .flatDanger
             revoke.hubFont = HubTypography.action
-            revoke.heightAnchor.constraint(equalToConstant: HubMetrics.compactControlHeight).isActive = true
+            revoke.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(MagraNativeTokens.minimumTapTarget)).isActive = true
             revoke.isEnabled = mutationsEnabled && !revoking.contains(device.id)
             revoke.setAccessibilityLabel(HubL10n.format("hub.devices.revokeAccessibility", fallback: "Revoke %1$@", arguments: [device.name]))
             views.append(revoke)
@@ -290,7 +288,7 @@ final class DeviceListView: NSView {
 
     private func showMessage(_ text: String, isError: Bool) {
         messageLabel.stringValue = text
-        messageLabel.textColor = isError ? HubPalette.danger : HubPalette.mutedForeground
+        messageLabel.textColor = isError ? HubPalette.magraDanger : HubPalette.magraSecondary
         messageLabel.isHidden = false
     }
 
@@ -304,10 +302,10 @@ final class DeviceListView: NSView {
     private func build() {
         let title = NSTextField(labelWithString: HubL10n.text("hub.devices.title", fallback: "Paired devices"))
         title.font = HubTypography.emphasis
-        title.textColor = HubPalette.foreground
+        title.textColor = HubPalette.magraForeground
         let detail = NSTextField(wrappingLabelWithString: HubL10n.text("hub.devices.detail", fallback: "Phones and apps that read this Hub, with the cars each may read."))
         detail.font = HubTypography.caption
-        detail.textColor = HubPalette.mutedForeground
+        detail.textColor = HubPalette.magraSecondary
         rowsStack.orientation = .vertical
         rowsStack.alignment = .leading
         rowsStack.spacing = 0
@@ -320,7 +318,7 @@ final class DeviceListView: NSView {
         pairButton.identifier = NSUserInterfaceItemIdentifier("hub.devices.pair")
         pairButton.hubStyle = .flat
         pairButton.hubFont = HubTypography.action
-        pairButton.heightAnchor.constraint(equalToConstant: HubMetrics.compactControlHeight).isActive = true
+        pairButton.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(MagraNativeTokens.minimumTapTarget)).isActive = true
         let header = NSStackView(views: [title, NSView(), pairButton])
         header.alignment = .centerY
         let hostLabel = NSTextField(labelWithString: HubL10n.text("hub.pairing.host", fallback: "Hub host"))
@@ -329,24 +327,29 @@ final class DeviceListView: NSView {
         pairingFingerprintField.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingFingerprint")
         pairingHostField.isSelectable = true
         pairingFingerprintField.isSelectable = true
-        pairingFingerprintField.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        pairingHostField.textColor = HubPalette.magraForeground
+        pairingFingerprintField.textColor = HubPalette.magraForeground
+        pairingFingerprintField.font = .monospacedSystemFont(ofSize: CGFloat(MagraNativeTokens.authoredTextFloor), weight: .regular)
+        pairingFingerprintField.lineBreakMode = .byCharWrapping
         copyLinkButton.target = self
         copyLinkButton.action = #selector(copyLinkPressed(_:))
         copyLinkButton.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingCopy")
         copyLinkButton.hubFont = HubTypography.action
+        copyLinkButton.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(MagraNativeTokens.minimumTapTarget)).isActive = true
         pairingDoneButton.target = self
         pairingDoneButton.action = #selector(pairingDonePressed(_:))
         pairingDoneButton.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingDone")
         pairingDoneButton.hubStyle = .flat
         pairingDoneButton.hubFont = HubTypography.action
+        pairingDoneButton.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(MagraNativeTokens.minimumTapTarget)).isActive = true
         let linkRow = NSStackView(views: [copyLinkButton, pairingDoneButton])
         linkRow.alignment = .centerY
         pairingExpiryLabel.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingExpiry")
         pairingExpiryLabel.font = HubTypography.caption
-        pairingExpiryLabel.textColor = HubPalette.mutedForeground
+        pairingExpiryLabel.textColor = HubPalette.magraSecondary
         pairingPanel.orientation = .vertical
         pairingPanel.alignment = .leading
-        pairingPanel.spacing = 4
+        pairingPanel.spacing = CGFloat(MagraNativeTokens.spacing4)
         pairingPanel.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingPanel")
         pairingPanel.addArrangedSubview(hostLabel)
         pairingPanel.addArrangedSubview(pairingHostField)
@@ -359,8 +362,8 @@ final class DeviceListView: NSView {
         let contents = NSStackView(views: [header, detail, pairingPanel, rowsStack, messageLabel])
         contents.orientation = .vertical
         contents.alignment = .leading
-        contents.spacing = 8
-        contents.setCustomSpacing(4, after: header)
+        contents.spacing = CGFloat(MagraNativeTokens.spacing8)
+        contents.setCustomSpacing(CGFloat(MagraNativeTokens.spacing4), after: header)
         contents.translatesAutoresizingMaskIntoConstraints = false
         let card = HubCardView()
         card.translatesAutoresizingMaskIntoConstraints = false
