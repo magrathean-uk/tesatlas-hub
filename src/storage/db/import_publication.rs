@@ -544,6 +544,73 @@ pub(crate) fn require_no_pending_import_publication_in(
 }
 
 impl HubStore {
+    /// Remember the source accepted by the history-only importer. The URL is
+    /// password-free and the path names a file the owner already selected.
+    #[cfg(unix)]
+    pub fn record_history_refresh_source(
+        &self,
+        source: Option<&crate::runtime::history_refresh::HistoryRefreshSource>,
+        at_ms: i64,
+    ) -> Result<(), StoreError> {
+        use crate::runtime::history_refresh::{HistoryRefreshOutcome, HistoryRefreshState};
+        let mut connection = self.open()?;
+        let transaction = connection.transaction().map_err(StoreError::Begin)?;
+        if let Some(source) = source {
+            source.source().map_err(|_| StoreError::ImportGenerationConflict)?;
+            let source = serde_json::to_string(source).map_err(StoreError::SerializeLifecycleRow)?;
+            put_metadata_in(&transaction, "history_refresh_source", &source)?;
+        } else {
+            transaction.execute("DELETE FROM hub_metadata WHERE key = 'history_refresh_source'", [])
+                .map_err(StoreError::Query)?;
+        }
+        let state = serde_json::to_string(&HistoryRefreshState {
+            outcome: HistoryRefreshOutcome::Current,
+            last_success_ms: Some(at_ms),
+        }).map_err(StoreError::SerializeLifecycleRow)?;
+        put_metadata_in(&transaction, "history_refresh_state", &state)?;
+        transaction.commit().map_err(StoreError::LifecycleWrite)
+    }
+
+    #[cfg(unix)]
+    pub fn history_refresh_source(
+        &self,
+    ) -> Result<Option<crate::runtime::history_refresh::HistoryRefreshSource>, StoreError> {
+        metadata_value_in(&self.open_read_only_connection()?, "history_refresh_source")?
+            .map(|value| serde_json::from_str(&value).map_err(|_| StoreError::ImportGenerationConflict))
+            .transpose()
+    }
+
+    #[cfg(unix)]
+    pub fn history_refresh_state(
+        &self,
+    ) -> Result<Option<crate::runtime::history_refresh::HistoryRefreshState>, StoreError> {
+        metadata_value_in(&self.open_read_only_connection()?, "history_refresh_state")?
+            .map(|value| serde_json::from_str(&value).map_err(|_| StoreError::ImportGenerationConflict))
+            .transpose()
+    }
+
+    #[cfg(unix)]
+    pub fn record_history_refresh_result(
+        &self,
+        outcome: crate::runtime::history_refresh::HistoryRefreshOutcome,
+        at_ms: i64,
+    ) -> Result<(), StoreError> {
+        use crate::runtime::history_refresh::{HistoryRefreshOutcome, HistoryRefreshState};
+        let mut connection = self.open()?;
+        let transaction = connection.transaction().map_err(StoreError::Begin)?;
+        let last_success_ms = if outcome == HistoryRefreshOutcome::Current {
+            Some(at_ms)
+        } else {
+            metadata_value_in(&transaction, "history_refresh_state")?
+                .and_then(|value| serde_json::from_str::<HistoryRefreshState>(&value).ok())
+                .and_then(|state| state.last_success_ms)
+        };
+        let value = serde_json::to_string(&HistoryRefreshState { outcome, last_success_ms })
+            .map_err(StoreError::SerializeLifecycleRow)?;
+        put_metadata_in(&transaction, "history_refresh_state", &value)?;
+        transaction.commit().map_err(StoreError::LifecycleWrite)
+    }
+
     /// Every recorded import publication intent, by vehicle; one that does
     /// not read back is `None`.
     pub(crate) fn import_publication_intents(

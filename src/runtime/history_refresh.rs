@@ -2,11 +2,14 @@
 
 //! One start, wake and periodic timer for the read-only history service.
 
-use std::{future::Future, time::Duration};
+use std::{future::Future, path::PathBuf, time::Duration};
 
+use serde::{Deserialize, Serialize};
 use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
+use crate::source_db_connection::ReadOnlySource;
 use super::{
     broken_drive_repair::MaintenanceExclusion,
     shutdown::{ShutdownBudget, ShutdownTimedOut},
@@ -15,11 +18,47 @@ use super::{
 pub const FRESHNESS_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const OFFLINE_RETRY: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The owner-selected connection for a successfully imported source. The
+/// password stays in the owner's separate protected file.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryRefreshSource {
+    pub source_url: String,
+    pub source_key: String,
+    pub vehicle_id: Uuid,
+    pub car_id: i64,
+    pub password_file: PathBuf,
+}
+
+impl HistoryRefreshSource {
+    pub fn source(&self) -> Result<ReadOnlySource, &'static str> {
+        let invalid = "the saved history source is invalid";
+        super::config::validate_import_source_key(&self.source_key).map_err(|_| invalid)?;
+        let source = ReadOnlySource::parse(&self.source_url).map_err(|_| invalid)?;
+        if self.vehicle_id.is_nil()
+            || !(1..=i64::from(i16::MAX)).contains(&self.car_id)
+            || !self.password_file.is_absolute()
+            || source.user().is_none()
+        {
+            return Err(invalid);
+        }
+        Ok(source.require_history_role())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HistoryRefreshOutcome {
     Current,
     SourceUnavailable,
     NeedsAttention,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryRefreshState {
+    pub outcome: HistoryRefreshOutcome,
+    pub last_success_ms: Option<i64>,
 }
 
 pub struct HistoryRefresh {
@@ -47,6 +86,10 @@ impl HistoryRefresh {
 
     pub fn request_stop(&self) {
         self.stop.cancel();
+    }
+
+    pub fn stop_handle(&self) -> CancellationToken {
+        self.stop.clone()
     }
 
     pub async fn stop_within(&mut self, budget: &ShutdownBudget) -> Result<(), ShutdownTimedOut> {
@@ -122,21 +165,21 @@ async fn refresh_loop<Run, Attempt>(
 /// sleep. The sample makes no network request and never holds off sleep.
 struct MacWake {
     #[cfg(target_os = "macos")]
-    asleep_ns: u64,
+    asleep: (i128, i128),
 }
 
 impl MacWake {
     fn new() -> Self {
         Self {
             #[cfg(target_os = "macos")]
-            asleep_ns: Self::sample(),
+            asleep: Self::sample(),
         }
     }
 
     fn mark(&mut self) {
         #[cfg(target_os = "macos")]
         {
-            self.asleep_ns = Self::sample();
+            self.asleep = Self::sample();
         }
     }
 
@@ -144,9 +187,12 @@ impl MacWake {
         #[cfg(target_os = "macos")]
         loop {
             tokio::time::sleep(Duration::from_secs(15)).await;
-            let before = self.asleep_ns;
-            self.mark();
-            if self.asleep_ns.saturating_sub(before) >= 500_000_000 {
+            let sample = Self::sample();
+            let resumed = sample.0 - self.asleep.1 >= 500_000_000;
+            if sample.1 - sample.0 < 25_000_000 {
+                self.asleep = sample;
+            }
+            if resumed {
                 return;
             }
         }
@@ -155,7 +201,7 @@ impl MacWake {
     }
 
     #[cfg(target_os = "macos")]
-    fn sample() -> u64 {
+    fn sample() -> (i128, i128) {
         unsafe extern "C" {
             fn clock_gettime_nsec_np(clock: std::ffi::c_int) -> u64;
         }
@@ -163,9 +209,10 @@ impl MacWake {
         const CLOCK_MONOTONIC_RAW: std::ffi::c_int = 4;
         const CLOCK_UPTIME_RAW: std::ffi::c_int = 8;
         unsafe {
-            let awake = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-            let continuous = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-            continuous.saturating_sub(awake)
+            let awake_before = i128::from(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+            let continuous = i128::from(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW));
+            let awake_after = i128::from(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+            (continuous - awake_after, continuous - awake_before)
         }
     }
 }

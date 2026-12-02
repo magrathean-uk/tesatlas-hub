@@ -1565,6 +1565,8 @@ async fn run_history_only_service(
         Arc::new(HistoryOnlyOperator { backup: Arc::clone(&backup) }),
     )?;
 
+    let mut refresh = start_history_service_refresh(config, &store, &admission, &maintenance);
+    let stopping_refresh = refresh.as_ref().map(|refresh| refresh.stop_handle());
     let stopping = Arc::clone(&budget);
     let stopping_backup = Arc::clone(&backup);
     let live_admission = Arc::clone(&admission);
@@ -1580,18 +1582,29 @@ async fn run_history_only_service(
             }
             stopping.begin();
             stopping_backup.request_stop();
+            if let Some(stop) = stopping_refresh {
+                stop.cancel();
+            }
         },
     ).await;
 
     budget.begin();
     backup.request_stop();
-    let (channel_stopped, backup_stopped) = tokio::join!(
+    let refresh_budget = Arc::clone(&budget);
+    let (channel_stopped, backup_stopped, refresh_stopped) = tokio::join!(
         tokio::task::spawn_blocking(move || drop(channel)),
         tokio::task::spawn_blocking(move || backup.stop_within(&budget)),
+        async {
+            if let Some(refresh) = refresh.as_mut() {
+                refresh.stop_within(&refresh_budget).await?;
+            }
+            Ok::<_, tesatlas_hub::runtime::shutdown::ShutdownTimedOut>(())
+        },
     );
     result?;
     channel_stopped?;
     backup_stopped??;
+    refresh_stopped?;
     Ok(())
 }
 

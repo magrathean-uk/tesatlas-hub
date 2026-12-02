@@ -240,6 +240,19 @@ async fn run_macos_migration_prepared(
             let installation_id = store.installation_id()?;
             tesatlas_hub::storage::setup_marker::record(&config.data_dir, installation_id)
                 .map_err(|error| migration_outcome_ambiguous("recording the history installation", error))?;
+            let refresh_source = if postgres_password_file == Path::new("-") {
+                None
+            } else {
+                Some(tesatlas_hub::runtime::history_refresh::HistoryRefreshSource {
+                    source_url: source_url.to_owned(),
+                    source_key: import_source_key.to_owned(),
+                    vehicle_id: report.vehicle_id,
+                    car_id,
+                    password_file: absolute_path(postgres_password_file)?,
+                })
+            };
+            store.record_history_refresh_source(refresh_source.as_ref(), current_epoch_ms()?)
+                .map_err(|error| migration_outcome_ambiguous("recording the read-only history source", error))?;
         }
         progress.complete(SourceDbMigrationPhase::Complete);
         println!(

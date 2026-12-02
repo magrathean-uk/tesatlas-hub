@@ -28,6 +28,14 @@ pub fn cursor_key_path(data_dir: &Path) -> PathBuf {
     data_dir.join("secrets/hub-cursor.key")
 }
 
+/// Read a published Hub's signing key without creating a replacement.
+pub fn load_existing_cursor_key(
+    data_dir: &Path,
+) -> Result<crate::protocol::CursorKey, SourceDbCredentialError> {
+    validate_secrets_directory(&data_dir.join("secrets"))?;
+    load_cursor_key_file(&cursor_key_path(data_dir))
+}
+
 /// Load the durable Hub cursor-signing key, creating it exactly once when the
 /// Hub data directory is first initialized.
 pub fn load_or_create_cursor_key(
