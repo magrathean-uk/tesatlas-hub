@@ -172,7 +172,7 @@ async fn run_macos_migration_prepared(
         if !history_only {
             return Err(history_only_refusal().into());
         }
-        tesatlas_hub::macos_launch_agent::preflight_history_only(&config)?;
+        tesatlas_hub::platform::start_preflight::preflight_history_only(&config)?;
     }
     let import_source_key =
         migration_source_key(source_key, config.import_source.source_key.as_deref());

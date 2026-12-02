@@ -729,7 +729,7 @@ fn admit_import_command(
     }
     #[cfg(unix)]
     if config.is_history_only() && matches!(command, Command::Migrate { history_only: true, .. }) {
-        tesatlas_hub::macos_launch_agent::preflight_history_only(&config)?;
+        tesatlas_hub::platform::start_preflight::preflight_history_only(&config)?;
     }
     Ok(Some(operator::admission::admit_import(Some(&config.data_dir), &home)?))
 }
@@ -1981,7 +1981,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Preflight { history_only } => {
             let config = HubConfig::load(&config_path)?;
             if config.is_history_only() {
-                let published = tesatlas_hub::macos_launch_agent::preflight_history_only(&config)?;
+                let published = tesatlas_hub::platform::start_preflight::preflight_history_only(&config)?;
                 println!("{}", serde_json::json!({
                     "status": "ready", "state": "history_only", "credentialScope": "history-only",
                     "publishedVehicles": published, "collectorEnabled": false,
@@ -2100,7 +2100,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(unix)]
     if let (Command::Serve, Some(admission)) = (&cli.command, admitted_user_hub.as_ref()) {
         if config.is_history_only() {
-            tesatlas_hub::macos_launch_agent::preflight_history_only(&config)?;
+            tesatlas_hub::platform::start_preflight::preflight_history_only(&config)?;
         } else {
             tesatlas_hub::storage::setup_marker::check_catalogue_holding_lifetime_lock(&config.data_dir, admission)?;
         }
