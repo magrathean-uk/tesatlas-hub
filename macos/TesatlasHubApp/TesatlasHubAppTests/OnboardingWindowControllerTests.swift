@@ -394,8 +394,10 @@ final class OnboardingWindowControllerTests: XCTestCase {
 
         XCTAssertEqual(onboarding.currentRoute, .finish)
         let summary = try XCTUnwrap(controller.lastImportSummary)
-        XCTAssertEqual(summary.legacy, .init(packed: 2, kept: 0, withheld: 0))
-        XCTAssertEqual(summary.physical, .init(packed: 2, kept: 0, withheld: 0))
+        // The fixture has one completed drive, one completed charge and
+        // one open drive. The physical route carries its open rows too.
+        XCTAssertEqual(summary.legacy, .init(packed: 2, kept: 0, withheld: 1))
+        XCTAssertEqual(summary.physical, .init(packed: 3, kept: 0, withheld: 0))
         let rendered = try XCTUnwrap(view(in: content, identifier: "importSummary") as? NSTextField)
         XCTAssertEqual(rendered.stringValue, summary.text())
         XCTAssertTrue(controller.historyOnlyControlActive)
