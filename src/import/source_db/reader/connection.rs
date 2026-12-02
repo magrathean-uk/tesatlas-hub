@@ -161,21 +161,30 @@ pub(crate) async fn connect_source(
     let user = source
         .user()
         .ok_or(SourceDbReaderError::SourceUserRequired)?;
+    let connect_started = tokio::time::Instant::now();
     let (client, connection_task) = timeout(limits.connect_timeout, async {
         let addresses = resolve_source_addresses(source).await?;
         if addresses.is_empty() {
             return Err(SourceDbReaderError::SourceAddressesUnavailable);
         }
+        let mut connection_limits = limits;
+        connection_limits.connect_timeout = limits
+            .connect_timeout
+            .saturating_sub(connect_started.elapsed());
+        if connection_limits.connect_timeout.is_zero() {
+            return Err(SourceDbReaderError::ConnectTimedOut);
+        }
 
         match source_transport(source, &addresses) {
             SourceTransport::PlaintextLoopback => {
-                connect_source_without_tls(source, user, password, limits, &addresses).await
+                connect_source_without_tls(source, user, password, connection_limits, &addresses)
+                    .await
             }
             SourceTransport::VerifiedTls => {
-                connect_source_with_tls(source, user, password, limits, &addresses).await
+                connect_source_with_tls(source, user, password, connection_limits, &addresses).await
             }
             SourceTransport::PrivateNetworkMayUsePlaintext => {
-                connect_private_source(source, user, password, limits, &addresses).await
+                connect_private_source(source, user, password, connection_limits, &addresses).await
             }
         }
     })
@@ -212,7 +221,7 @@ async fn connect_private_source(
     limits: SourceDbReadLimits,
     addresses: &[std::net::SocketAddr],
 ) -> Result<(Client, tokio::task::JoinHandle<()>), SourceDbReaderError> {
-    let probe_timeout = limits.connect_timeout.min(SOURCE_SSL_PROBE_TIMEOUT);
+    let probe_timeout = private_source_probe_timeout(limits.connect_timeout, addresses.len());
     let (tls_addresses, plaintext_addresses, last_probe_error) =
         probe_private_source_addresses(addresses, probe_timeout).await;
 
@@ -231,6 +240,21 @@ async fn connect_private_source(
         SourceDbReaderError::SourceAddressesUnavailable,
         SourceDbReaderError::from,
     ))
+}
+
+/// Keep one destination's SSL offer open for the full configured budget. With
+/// multiple destinations, use three quarters of the remaining budget for
+/// concurrent probes and reserve the final quarter for an answered endpoint's
+/// verified-TLS or plaintext PostgreSQL startup. Dividing by bounded batches
+/// keeps that reserve available even for a large DNS answer set.
+fn private_source_probe_timeout(connect_budget: Duration, address_count: usize) -> Duration {
+    if address_count <= 1 {
+        return connect_budget;
+    }
+    let probe_budget = connect_budget.saturating_sub(connect_budget / 4);
+    let batch_count = address_count.div_ceil(SOURCE_SSL_PROBE_CONCURRENCY);
+    let batch_count = u32::try_from(batch_count).unwrap_or(u32::MAX).max(1);
+    probe_budget / batch_count
 }
 
 /// Probe every resolved private destination concurrently, with bounded fanout
@@ -401,7 +425,6 @@ fn is_private_source_address(address: std::net::IpAddr) -> bool {
 }
 
 const POSTGRES_SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
-const SOURCE_SSL_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 const SOURCE_SSL_PROBE_CONCURRENCY: usize = 16;
 
 /// Send PostgreSQL's eight-byte SSLRequest and report only its defined S/N

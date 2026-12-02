@@ -114,7 +114,7 @@ fn history_refresh_refusal(
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+mod history_refresh_source_error_tests {
     use super::history_refresh_refusal;
     use std::io;
     use tesatlas_hub::{
