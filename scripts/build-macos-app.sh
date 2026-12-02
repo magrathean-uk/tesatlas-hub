@@ -2,6 +2,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 set -eu
+case "${1-}" in
+    --history-candidate|--verify-history-candidate)
+        exec "$(dirname "$0")/build-macos-history-candidate.sh" "$@"
+        ;;
+esac
 # Earlier variable names still work for one release (DEC-160).
 [ -n "${TESATLAS_LAB-}" ] || [ -z "${TESLATLAS_LAB-}" ] || export TESATLAS_LAB="$TESLATLAS_LAB" # rename:keep
 [ -n "${TESATLAS_DERIVED_DATA-}" ] || [ -z "${TESLATLAS_DERIVED_DATA-}" ] || export TESATLAS_DERIVED_DATA="$TESLATLAS_DERIVED_DATA" # rename:keep
@@ -34,7 +39,7 @@ maintained_rust_toolchain() {
 
 usage() {
     cat <<'EOF'
-Usage: scripts/build-macos-app.sh [--check-go-toolchain|--check-go-toolchain-chain|--sign-service-binary PATH]
+Usage: scripts/build-macos-app.sh [option]
 
 Builds the local ad-hoc-signed macOS app; its embedded Hub service binary is
 signed with the stable Apple Development identity named in project.yml.
@@ -43,6 +48,8 @@ Options:
   --check-go-toolchain        Validate and print the selected Go executable.
   --check-go-toolchain-chain  Validate selection through all downstream tools.
   --sign-service-binary PATH  Sign one Hub service binary as the app build does, and stop.
+  --history-candidate PATH    Build a private unsigned history-only release candidate.
+  --verify-history-candidate PATH  Verify the private candidate against its build record.
 EOF
 }
 

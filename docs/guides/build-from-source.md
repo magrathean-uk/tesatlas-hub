@@ -67,6 +67,26 @@ Build identity does not confer signing, notarisation or support.
 
 ## macOS app
 
+### History-only release preparation
+
+On Apple silicon, build a private candidate from a clean checkout using
+Rust 1.98.1, Xcode and XcodeGen. Choose a new absolute output path outside
+the checkout. The build uses the Rust history service and AppKit.
+
+```sh
+./scripts/build-macos-app.sh --history-candidate "/absolute/path/to/private-candidate"
+./scripts/build-macos-app.sh --verify-history-candidate "/absolute/path/to/private-candidate"
+```
+
+The output contains the app and `manifest.json` with the source commit,
+Cargo lock digest, toolchains and file hashes. The verifier checks the
+AppKit and embedded Rust versions, the source identity, Apple-silicon
+executables and the Release configuration. This output is unsigned.
+End-user installation uses the separately approved Developer ID signed
+and notarised download.
+
+### Legacy developer build
+
 The source includes an AppKit control app and an app-only builder
 for Apple-silicon macOS, with a macOS 13 deployment target. The current
 `scripts/build-macos-app.sh` is workspace-specific: it requires the parent

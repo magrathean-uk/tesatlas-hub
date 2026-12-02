@@ -41,6 +41,7 @@ targets:
         NSHumanReadableCopyright: "Copyright © 2026 MAGRATHEAN UK LTD. AGPL-3.0-only."
         TesatlasHubVersion: "$(TESATLAS_HUB_VERSION)"
         TesatlasHubSourceCommit: "$(TESATLAS_HUB_SOURCE_COMMIT)"
+        TesatlasHubBuildConfiguration: "$(CONFIGURATION)"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: eu.tesatlas.hub.app
