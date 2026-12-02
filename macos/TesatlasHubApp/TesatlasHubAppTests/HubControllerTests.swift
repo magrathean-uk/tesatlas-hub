@@ -5146,7 +5146,7 @@ final class HubControllerTests: XCTestCase {
 
     // MARK: M08-T10 Pair a phone (DEC-152)
 
-    private static let fixtureLink = "teslatlas-hub://pair?endpoint=https%3A%2F%2Ffixture.local%3A8443%2F&pairing_id=00000000-0000-4000-8000-000000000000&secret=fixture-one-time-value&tls_pin=00"
+    private static let fixtureLink = "teslatlas-hub://pair?endpoint=https%3A%2F%2Ffixture.local%3A8443%2F&pairing_id=00000000-0000-4000-8000-000000000000&secret=fixture-one-time-value&tls_pin=" + String(repeating: "a", count: 64)
 
     private func pairingController(_ runner: PairingRunner, events: EventRecorder,
                                    health: HubHealth = .running,
@@ -5291,8 +5291,14 @@ final class HubControllerTests: XCTestCase {
         view.pairButton.performClick(nil)
         XCTAssertEqual(backend.pairCalls, 1)
         XCTAssertFalse(view.pairingPanel.isHidden)
-        XCTAssertEqual(view.pairingLinkField.stringValue, Self.fixtureLink)
-        XCTAssertTrue(view.pairingLinkField.isSelectable)
+        XCTAssertEqual(view.pairingHostField.stringValue, "https://fixture.local:8443")
+        XCTAssertEqual(view.pairingFingerprintField.stringValue, String(repeating: "a", count: 64))
+        XCTAssertTrue(view.pairingHostField.isSelectable)
+        XCTAssertTrue(view.pairingFingerprintField.isSelectable)
+        func labels(_ item: NSView) -> [String] {
+            ((item as? NSTextField).map { [$0.stringValue] } ?? []) + item.subviews.flatMap(labels)
+        }
+        XCTAssertFalse(labels(view).contains { $0.contains("fixture-one-time-value") })
         XCTAssertTrue(view.pairingExpiryLabel.stringValue.contains("Paste this link in Tesatlas"))
         XCTAssertTrue(view.pairingExpiryLabel.stringValue.contains("T1800000000"))
 
@@ -5302,13 +5308,26 @@ final class HubControllerTests: XCTestCase {
 
         view.pairingDoneButton.performClick(nil)
         XCTAssertTrue(view.pairingPanel.isHidden)
-        XCTAssertEqual(view.pairingLinkField.stringValue, "")
+        XCTAssertEqual(view.pairingHostField.stringValue, "")
+        XCTAssertEqual(view.pairingFingerprintField.stringValue, "")
+
+        backend.pairResult = .success(HubPairingInvitation(link: Self.fixtureLink, expiresAt: Date.distantPast))
+        view.pairButton.performClick(nil)
+        XCTAssertTrue(view.pairingPanel.isHidden)
+        XCTAssertTrue(view.messageLabel.stringValue.contains("invalid or expired"))
+        XCTAssertTrue(view.pairButton.isEnabled)
+
+        backend.pairResult = .success(HubPairingInvitation(link: "teslatlas-hub://pair?secret=fixture-one-time-value", expiresAt: Date.distantFuture))
+        view.pairButton.performClick(nil)
+        XCTAssertTrue(view.pairingPanel.isHidden)
+        XCTAssertTrue(view.messageLabel.stringValue.contains("invalid or expired"))
+        XCTAssertFalse(view.messageLabel.stringValue.contains("fixture-one-time-value"))
 
         backend.pairResult = .failure(HubActionError.commandFailed("Start Hub before pairing a phone."))
         view.pairButton.performClick(nil)
         XCTAssertTrue(view.pairingPanel.isHidden)
         XCTAssertFalse(view.messageLabel.isHidden)
-        XCTAssertEqual(view.messageLabel.stringValue, "Start Hub before pairing a phone.")
+        XCTAssertEqual(view.messageLabel.stringValue, "Could not prepare a pairing link. Check that Hub is running and try again.")
         XCTAssertTrue(view.pairButton.isEnabled)
 
         view.setMutationsEnabled(false)

@@ -7,6 +7,25 @@ import XCTest
 /// M06-T04: paired devices with their car grants, and Revoke through the existing
 /// `control revoke-device` route after a confirmation. No window is shown.
 final class DeviceListTests: XCTestCase {
+    func testPairingIdentityMatchesPhoneInvitationAndRejectsMalformedInputs() throws {
+        let pin = String(repeating: "a", count: 64)
+        let link = "teslatlas-hub://pair?endpoint=https%3A%2F%2Fhub.test%2F&pairing_id=cccccccc-cccc-4ccc-8ccc-cccccccccccc&secret=synthetic-once&tls_pin=" + pin
+        let identity = try XCTUnwrap(DeviceListView.pairingIdentity(link))
+        XCTAssertEqual(identity.origin, "https://hub.test")
+        XCTAssertEqual(identity.fingerprint, pin)
+        for invalid in [
+            link + "&endpoint=https%3A%2F%2Fevil.test",
+            link.replacingOccurrences(of: pin, with: String(repeating: "0", count: 64)),
+            link.replacingOccurrences(of: pin, with: String(repeating: "A", count: 64)),
+            link.replacingOccurrences(of: "https%3A", with: "http%3A"),
+            link.replacingOccurrences(of: "hub.test", with: "Hub.test"),
+            link.replacingOccurrences(of: "secret=synthetic-once", with: "secret="),
+            link.replacingOccurrences(of: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", with: "00000000-0000-0000-0000-000000000000")
+        ] {
+            XCTAssertNil(DeviceListView.pairingIdentity(invalid))
+        }
+    }
+
     private let phone = UUID(uuidString: "11111111-2222-4333-8444-555555555555")!
     private let tablet = UUID(uuidString: "66666666-7777-4888-8999-aaaaaaaaaaaa")!
     private let revokedDevice = UUID(uuidString: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff")!
