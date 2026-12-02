@@ -206,44 +206,112 @@ fn source_postgres_configuration_pins_resolved_addresses_and_cancel_ssl_mode() {
 }
 
 #[tokio::test]
-async fn private_source_probe_does_not_let_a_later_blackhole_block_a_reachable_address() {
+async fn private_source_probe_leaves_time_to_connect_to_an_answered_n_endpoint() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let responsive = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("responsive listener");
     let responsive_address = responsive.local_addr().expect("responsive address");
+    let blackholed_address = std::net::SocketAddr::new(
+        "127.0.0.2".parse::<std::net::IpAddr>().unwrap(),
+        responsive_address.port(),
+    );
+    let blackholed = tokio::net::TcpListener::bind(blackholed_address)
+        .await
+        .expect("blackhole listener on a second loopback address");
     let responsive_task = tokio::spawn(async move {
         let (mut server, _) = responsive.accept().await.expect("responsive accept");
         let mut request = [0; 8];
         server.read_exact(&mut request).await.expect("SSLRequest");
         assert_eq!(request, POSTGRES_SSL_REQUEST);
         server.write_all(b"N").await.expect("plaintext response");
-    });
+        drop(server);
 
-    let blackholed = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("blackhole listener");
-    let blackholed_address = blackholed.local_addr().expect("blackhole address");
+        let (mut server, _) = responsive
+            .accept()
+            .await
+            .expect("PostgreSQL startup connection");
+        let length = server.read_i32().await.expect("startup length");
+        let mut startup = vec![0; usize::try_from(length - 4).expect("startup body length")];
+        server.read_exact(&mut startup).await.expect("startup body");
+        assert!(
+            startup
+                .windows(b"reader\0".len())
+                .any(|part| part == b"reader\0")
+        );
+        server
+            .write_all(&[
+                b'R', 0, 0, 0, 8, 0, 0, 0, 0, // AuthenticationOk
+                b'Z', 0, 0, 0, 5, b'I', // ReadyForQuery
+            ])
+            .await
+            .expect("startup accepted");
+    });
     let blackholed_task = tokio::spawn(async move {
         let (mut server, _) = blackholed.accept().await.expect("blackhole accept");
         let mut request = [0; 8];
         server.read_exact(&mut request).await.expect("SSLRequest");
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
     });
 
-    let started = tokio::time::Instant::now();
-    let (tls, plaintext, last_error) = probe_private_source_addresses(
+    let source = ReadOnlySource::parse(&format!(
+        "postgresql://reader@127.0.0.1:{}/sourcedb",
+        responsive_address.port()
+    ))
+    .expect("private source URL");
+    let password = SourceDbPassword::from_bytes(b"fixture-password").expect("password");
+    let limits = SourceDbReadLimits {
+        connect_timeout: Duration::from_secs(2),
+        ..SourceDbReadLimits::default()
+    };
+    let connect = connect_private_source(
+        &source,
+        "reader",
+        &password,
+        limits,
         &[responsive_address, blackholed_address],
-        Duration::from_millis(80),
-    )
-    .await;
-    assert!(started.elapsed() < Duration::from_millis(250));
-    assert!(tls.is_empty());
-    assert_eq!(plaintext, vec![responsive_address]);
-    assert_eq!(last_error.unwrap().kind(), io::ErrorKind::TimedOut);
+    );
+    let (client, connection_task) = timeout(limits.connect_timeout, connect)
+        .await
+        .expect("answered N endpoint gets the reserved connection budget")
+        .expect("plaintext connection succeeds");
+    drop(client);
+    connection_task.abort();
     responsive_task.await.expect("responsive server");
-    blackholed_task.await.expect("blackholed server");
+    blackholed_task.abort();
+}
+
+#[tokio::test]
+async fn private_single_endpoint_waits_for_a_delayed_tls_offer_within_connect_budget() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("TLS-offer listener");
+    let address = listener.local_addr().expect("TLS-offer address");
+    let server_task = tokio::spawn(async move {
+        let (mut server, _) = listener.accept().await.expect("probe accept");
+        let mut request = [0; 8];
+        server.read_exact(&mut request).await.expect("SSLRequest");
+        assert_eq!(request, POSTGRES_SSL_REQUEST);
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        server.write_all(b"S").await.expect("TLS response");
+    });
+
+    let connect_budget = Duration::from_secs(2);
+    let probe_timeout = private_source_probe_timeout(connect_budget, 1);
+    assert_eq!(probe_timeout, connect_budget);
+    let (tls, plaintext, error) = timeout(
+        connect_budget,
+        probe_private_source_addresses(&[address], probe_timeout),
+    )
+    .await
+    .expect("single probe stays within configured budget");
+    assert_eq!(tls, vec![address]);
+    assert!(plaintext.is_empty());
+    assert!(error.is_none());
+    server_task.await.expect("TLS-offer server");
 }
 
 #[tokio::test]
