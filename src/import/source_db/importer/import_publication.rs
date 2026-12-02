@@ -277,46 +277,56 @@ fn capture_import_publication(
     }
 }
 
-/// Makes a committed import's capture the vehicle's kept replay base: its
-/// pair is moved into the kept directory (a pair moved before an interrupted
-/// swap is found there), then one transaction names it and notes it on the
-/// import revision. Returns the kept stage's recorded digest.
-fn adopt_import_publication_capture(
+/// Move the durable capture files before the catalogue can name them as kept.
+/// A retry accepts an exact generation already moved to the kept directory.
+fn install_import_publication_capture_files(
     store: &HubStore,
-    publication_gate: &PublicationGate,
+    _publication_gate: &PublicationGate,
     intent: &crate::db::ImportPublicationIntent,
-) -> Result<String, String> {
+) -> Result<(), String> {
     let vehicle_id = intent.binding.vehicle_id;
     let archive = intent
         .kept
         .archive
         .as_ref()
         .ok_or_else(|| "the capture names no kept archive".to_owned())?;
+    let from = import_publication_dir(store);
+    let to = physical_kept_dir(store);
+    ensure_private_dir(&to)?;
+    for name in [
+        kept_archive_name(vehicle_id, archive.generation),
+        kept_generation_source_name(vehicle_id, archive.generation),
+    ] {
+        let source = from.join(&name);
+        let target = to.join(&name);
+        match std::fs::symlink_metadata(&source) {
+            Ok(metadata) if metadata.is_file() => {
+                std::fs::rename(&source, &target).map_err(|error| error.to_string())?;
+            }
+            Ok(_) => return Err(format!("the capture file {name} is not a regular file")),
+            Err(_) if std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.is_file()) => {}
+            Err(_) => return Err(format!("the capture file {name} is missing")),
+        }
+    }
+    sync_directory(&to)?;
+    sync_directory(&from)?;
+    import_publication_crash_point("moved");
+    Ok(())
+}
+
+/// Makes a committed import's capture the vehicle's kept replay base, then
+/// returns the kept stage's recorded digest.
+fn adopt_import_publication_capture(
+    store: &HubStore,
+    publication_gate: &PublicationGate,
+    intent: &crate::db::ImportPublicationIntent,
+) -> Result<String, String> {
+    let vehicle_id = intent.binding.vehicle_id;
     let current = store
         .physical_v3_kept(vehicle_id)
         .map_err(|error| error.to_string())?;
     if current.as_ref() != Some(&intent.kept) {
-        let from = import_publication_dir(store);
-        let to = physical_kept_dir(store);
-        ensure_private_dir(&to)?;
-        for name in [
-            kept_archive_name(vehicle_id, archive.generation),
-            kept_generation_source_name(vehicle_id, archive.generation),
-        ] {
-            let source = from.join(&name);
-            let target = to.join(&name);
-            match std::fs::symlink_metadata(&source) {
-                Ok(metadata) if metadata.is_file() => {
-                    std::fs::rename(&source, &target).map_err(|error| error.to_string())?;
-                }
-                Ok(_) => return Err(format!("the capture file {name} is not a regular file")),
-                Err(_) if std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.is_file()) => {}
-                Err(_) => return Err(format!("the capture file {name} is missing")),
-            }
-        }
-        sync_directory(&to)?;
-        sync_directory(&from)?;
-        import_publication_crash_point("moved");
+        install_import_publication_capture_files(store, publication_gate, intent)?;
     }
     if !store
         .adopt_import_publication_kept(

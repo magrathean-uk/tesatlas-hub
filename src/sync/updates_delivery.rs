@@ -1614,8 +1614,20 @@ impl BuiltProductionUpdates {
         store: &HubStore,
         gate: &PublicationGate,
     ) -> Result<(), UpdatesDeliveryError> {
+        if let Self::New(candidate) = self.install_interrupted_import_pack(store, gate)? {
+            publish_updates_schema_22_with_gate(store, gate, &candidate.manifest, &candidate.noop)?;
+        }
+        Ok(())
+    }
+
+    /// Install the verified immutable pack without making its manifest current.
+    pub(crate) fn install_interrupted_import_pack(
+        mut self,
+        store: &HubStore,
+        _gate: &PublicationGate,
+    ) -> Result<Self, UpdatesDeliveryError> {
         let name = self.shared_name();
-        if let Self::New(candidate) = self {
+        if let Self::New(candidate) = &mut self {
             let content = store.packs_dir().join("sha256");
             let target = store.packs_dir().join(name.expect("new updates pack name"));
             let install = || -> std::io::Result<()> {
@@ -1641,9 +1653,9 @@ impl BuiltProductionUpdates {
                 File::open(store.packs_dir())?.sync_all()
             };
             install().map_err(|error| reject(error.to_string()))?;
-            publish_updates_schema_22_with_gate(store, gate, &candidate.manifest, &candidate.noop)?;
+            candidate.built.path = target;
         }
-        Ok(())
+        Ok(self)
     }
 }
 
