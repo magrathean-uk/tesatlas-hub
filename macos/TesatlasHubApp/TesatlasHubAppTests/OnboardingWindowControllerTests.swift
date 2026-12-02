@@ -320,7 +320,7 @@ final class OnboardingWindowControllerTests: XCTestCase {
         onboarding.checkLocalHistoryForTests()
         spinUntil(3) { onboarding.continueTitleForTests == "Retry" }
         XCTAssertEqual(onboarding.continueTitleForTests, "Retry")
-        XCTAssertTrue(labels(in: content).contains { $0.stringValue.contains("PostgreSQL could not be reached.") })
+        XCTAssertTrue(labels(in: content).contains { $0.stringValue.contains("Check the server connection and try again.") })
 
         let config = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml")
         let written = try String(contentsOf: config, encoding: .utf8)

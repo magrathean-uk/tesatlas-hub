@@ -236,6 +236,11 @@ async fn run_macos_migration_prepared(
         )
         .await?;
         catalogue_checkpoint.finish()?;
+        if config.is_history_only() {
+            let installation_id = store.installation_id()?;
+            tesatlas_hub::storage::setup_marker::record(&config.data_dir, installation_id)
+                .map_err(|error| migration_outcome_ambiguous("recording the history installation", error))?;
+        }
         progress.complete(SourceDbMigrationPhase::Complete);
         println!(
             "{}",

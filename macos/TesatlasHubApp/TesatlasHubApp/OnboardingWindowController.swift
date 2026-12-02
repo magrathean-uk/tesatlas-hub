@@ -765,7 +765,9 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
             field.font = HubTypography.body
             field.heightAnchor.constraint(equalToConstant: HubMetrics.compactControlHeight).isActive = true
         }
-        migrationSource.placeholderString = HubL10n.text("hub.OnboardingWindowController.475.1901", fallback: "Password-free local PostgreSQL URL")
+        migrationSource.placeholderString = historyFirstRun
+            ? HubL10n.text("hub.historySetup.sourcePlaceholder", fallback: "PostgreSQL URL without a password")
+            : HubL10n.text("hub.OnboardingWindowController.475.1901", fallback: "Password-free local PostgreSQL URL")
         migrationCarID.placeholderString = HubL10n.text("hub.ImportSheetController.65.1695", fallback: "Car ID")
         migrationPasswordFile.placeholderString = HubL10n.text("hub.OnboardingWindowController.477.1903", fallback: "Owner-only PostgreSQL password file")
         migrationSource.delegate = self

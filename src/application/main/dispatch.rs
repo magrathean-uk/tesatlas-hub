@@ -727,6 +727,10 @@ fn admit_import_command(
     {
         return Err(history_only_refusal().into());
     }
+    #[cfg(unix)]
+    if config.is_history_only() && matches!(command, Command::Migrate { history_only: true, .. }) {
+        tesatlas_hub::macos_launch_agent::preflight_history_only(&config)?;
+    }
     Ok(Some(operator::admission::admit_import(Some(&config.data_dir), &home)?))
 }
 
