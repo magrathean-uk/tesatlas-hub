@@ -1700,7 +1700,13 @@ async fn collect_gate_a_held_gate_puts_off_the_export_replay_and_the_owner_loop_
     // The fake counts the request when it receives it, before the loop necessarily
     // commits the imported car's settings. Wait for that durable row before the
     // hand-back changes settings below.
-    let fixture_vehicle = crate::collection::loopback_fixture::VEHICLE_ID.to_string();
+    let (fixture_vehicle, _, _) = store
+        .configured_tesla_vehicles()
+        .expect("configured fixture vehicle")
+        .into_iter()
+        .next()
+        .expect("one imported fixture vehicle");
+    let fixture_vehicle = fixture_vehicle.to_string();
     bed.wait_for("the fixture car settings were committed", || {
         store
             .open()

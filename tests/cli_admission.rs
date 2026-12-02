@@ -473,16 +473,12 @@ mod authority {
 
     use tesatlas_hub::{
         collection::window::{
-            EgressGate, HostClaim, IssueRequest, Issuer, ManualClock, ManualProbe, MemoryAnchor,
-            NoHighWater,
-            PermitKind, Phase, Provider, Refusal, SystemClock, WindowClock, WindowConfig,
-            WindowController,
+            CloseReason, EgressGate, HostClaim, IssueRequest, Issuer, ManualClock, ManualProbe,
+            MemoryAnchor, NoHighWater, PermitKind, Phase, Provider, Refusal, SystemClock,
+            WindowClock, WindowConfig, WindowController,
         },
         runtime::operator::authority::service_window_deps,
     };
-
-    #[cfg(target_os = "macos")]
-    use tesatlas_hub::collection::window::CloseReason;
 
     use super::*;
 
