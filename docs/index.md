@@ -1,37 +1,27 @@
 # Tesatlas Hub documentation
 
-Tesatlas Hub candidate 2026.36.2 targets Apple-silicon macOS 13 or later and
-Debian 13 on amd64 or ARM64. These are development targets; source and packaging
-files do not establish current platform acceptance.
+Tesatlas Hub gives an Apple-silicon Mac a read-only history copy for one
+car. The existing recorder keeps collecting while the Mac is offline.
 
 Created by György Bolyki. Published and maintained by MAGRATHEAN UK LTD.
 
-Hub is source-only. [Build your own app or Debian package](guides/build-from-source.md)
-before installing. The current Mac app builder depends on the maintained
-workspace; a standalone clone is not a complete Mac build environment.
-GitHub releases and downloadable assets are no longer
-provided; existing source tags and historical notes remain available.
-
 ## First installation
 
-1. [Choose your setup path](guides/getting-started.md): new collection or an
-   existing source history import.
-2. Follow [Mac setup and everyday use](guides/install-macos.md) or
-   [Debian installation](guides/install-debian.md), or use the
-   [source-built Docker workflow](guides/install-docker.md).
-3. [Pair the separately distributed client](guides/getting-started.md#pair-your-client)
-   after configuring a secure connection.
-4. Keep a [recovery copy](operations/backup-and-recovery.md).
+1. [Prepare the reader and install the Mac app](guides/getting-started.md).
+   The guide lists the supported source schema and the Mac requirements.
+2. [Check an encrypted recovery copy](operations/backup-and-recovery.md#mac-history-recovery).
+3. [Keep the previous bundle, configuration and backup when upgrading](releases/upgrade.md#mac-history-only-bundle).
 
-For local build instructions, follow [Build from source](guides/build-from-source.md).
 If something fails, start with [Troubleshooting](guides/troubleshooting.md).
 
-## Start here
+## Developer builds and earlier installations
+
+Use [Build from source](guides/build-from-source.md) for local builds.
+The Mac app builder uses the maintained workspace.
 
 | Task | Guide |
 |---|---|
-| Choose a host and set up collection | [Getting started](guides/getting-started.md) |
-| Install and use the Mac app | [Mac setup and everyday use](guides/install-macos.md) |
+| Install and use a source-built Mac app | [Mac setup and everyday use](guides/install-macos.md) |
 | Install the Debian package | [Install on Debian](guides/install-debian.md) |
 | Run a source-built Docker service | [Docker installation](guides/install-docker.md) |
 | Configure collection, TLS, geocoding, or terrain | [Configuration](guides/configuration.md) |
@@ -40,7 +30,7 @@ If something fails, start with [Troubleshooting](guides/troubleshooting.md).
 | Operate and diagnose Hub | [Operations](operations/runbook.md) |
 | Back up or recover a deployment | [Backup and recovery](operations/backup-and-recovery.md) |
 | Upgrade or plan rollback | [Upgrade and rollback](releases/upgrade.md) |
-| Import source history | [history import](releases/migration.md) |
+| Consult the earlier collector migration | [Source migration](releases/migration.md) |
 | Solve a fault | [Troubleshooting](guides/troubleshooting.md) |
 
 ## Understand the system

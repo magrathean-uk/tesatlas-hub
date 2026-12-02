@@ -1,5 +1,9 @@
 # Import your existing history
 
+For the read-only Mac release, follow [Get started](../guides/getting-started.md)
+with the existing recorder running. The collector migration sections below
+document earlier installations.
+
 Tesatlas Hub can import vehicle history from another program's PostgreSQL
 database, which this guide calls the source database. Hub does not go by that
 program's name: it reads the database's schema and compares it with the schema
@@ -37,6 +41,8 @@ database, do not import it with this release.
 
 ## Before you start
 
+These steps apply to the earlier collector migration.
+
 1. Back up the source application and keep a recoverable copy. Do not remove the original
    installation after the first successful import.
 2. Update the source application to release 4.5.0 or later, start it once, and
@@ -61,6 +67,8 @@ database, do not import it with this release.
    migration, choose Fleet or Legacy and sign in instead.
 
 ## Import using the Mac app
+
+These steps apply to the earlier Mac collector migration.
 
 1. Stop the source application and its dashboards before importing, and leave it
    stopped throughout and afterwards. The Hub does not stop it for you.

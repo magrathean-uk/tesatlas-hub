@@ -1,5 +1,9 @@
 # Mac setup and everyday use
 
+For the read-only Mac release, follow [Get started](getting-started.md).
+The installation and collection procedures below describe developer builds
+and earlier collector installations.
+
 Tesatlas Hub targets Apple-silicon Macs running macOS 13 or later. This guide
 describes the installation and control flow; verify it against your exact
 source-built artifact before relying on a deployment.
