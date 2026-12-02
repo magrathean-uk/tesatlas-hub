@@ -131,6 +131,7 @@ fn history_position_checkpoint_key(vehicle_id: Uuid) -> String {
 struct CommittedHistoryPositionCheckpoint {
     run_id: Uuid,
     binding: ProjectionBinding,
+    kept: PhysicalV3Kept,
     checkpoint: crate::source_db_reader::SourceDbPositionCheckpoint,
 }
 
@@ -411,6 +412,7 @@ fn finish_history_import_revision_in(
         let value = serde_json::to_string(&CommittedHistoryPositionCheckpoint {
             run_id: recorded.run_id,
             binding: recorded.binding,
+            kept: recorded.kept,
             checkpoint,
         })
         .map_err(StoreError::SerializeLifecycleRow)?;
@@ -723,11 +725,21 @@ impl HubStore {
         let Some(revision) = physical_v3_import_revision_in(&transaction, vehicle)? else {
             return Ok(None);
         };
-        Ok(metadata_value_in(&transaction, &history_position_checkpoint_key(vehicle))?
+        let checkpoint = metadata_value_in(&transaction, &history_position_checkpoint_key(vehicle))?
             .and_then(|value| serde_json::from_str::<CommittedHistoryPositionCheckpoint>(&value).ok())
-            .filter(|recorded| &recorded.binding == binding && recorded.run_id == revision.run_id
-                && revision.head.is_some())
-            .map(|recorded| recorded.checkpoint))
+            .filter(|recorded| {
+                &recorded.binding == binding
+                    && recorded.run_id == revision.run_id
+                    && revision.head.is_some()
+                    && revision.kept.is_some()
+                    && recorded.kept.archive.as_ref().map(|archive| archive.generation) == revision.kept
+            });
+        let Some(checkpoint) = checkpoint else {
+            return Ok(None);
+        };
+        let current_kept = metadata_value_in(&transaction, &physical_v3_kept_key(vehicle))?
+            .and_then(|value| serde_json::from_str::<PhysicalV3Kept>(&value).ok());
+        Ok((current_kept.as_ref() == Some(&checkpoint.kept)).then_some(checkpoint.checkpoint))
     }
 
     /// Makes a committed import's capture the vehicle's kept record in one
