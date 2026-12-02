@@ -36,6 +36,16 @@ async fn physical_control_read_keeps_one_head_during_rotation() {
     .await
     .expect("first head");
     let vehicle = binding.vehicle_id;
+    let run = Uuid::new_v4();
+    let revision = json!({"run_id": run, "head": first.admission.snapshot_id});
+    store
+        .open()
+        .expect("catalogue")
+        .execute(
+            "INSERT INTO hub_metadata(key, value) VALUES(?1, ?2)",
+            [format!("physical_v3_import_revision:{vehicle}"), revision.to_string()],
+        )
+        .expect("record the first import revision");
     let writer = store.clone();
     let stage = physical_stage(temporary.path(), "reader-next", &[10, 11]);
     crate::db::ROTATE_DURING_PHYSICAL_ADMISSION_READ.with(|hook| {
@@ -46,6 +56,9 @@ async fn physical_control_read_keeps_one_head_during_rotation() {
             )
             .expect("rotate while the reader holds the old manifest");
             assert_eq!(publication.admission.head_sequence, 2);
+            assert!(writer
+                .stamp_physical_v3_import_head(&gate, vehicle, publication.admission.snapshot_id, run)
+                .expect("stamp the successor before resuming the reader"));
         })));
     });
 

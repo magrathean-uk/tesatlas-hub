@@ -3,6 +3,13 @@
 const HUB_SYNC_V1_1_3_PROFILE: &str = "hub-sync-v1@1.3.0";
 const PHYSICAL_V3_RECEIPT_PREFIX: &str = "pv3_";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PhysicalV3AdmissionVisibility {
+    Any,
+    PublicMarker,
+    Served,
+}
+
 /// The verified replacement and its predecessor. Writing it does not commit the
 /// caller's transaction, so the same admission can accompany a history commit.
 struct PreparedPhysicalV3Rotation {
@@ -302,9 +309,13 @@ impl HubStore {
         // The split handback verified the exact prior receipt in BUILD and
         // matched that receipt under this gate. Other writers still do the
         // full prior verification here.
-        let prior = self.pending_physical_v3_admission_for_vehicle_with_file_digests(
-            next.vehicle_id, !candidate.handback_packs_verified(), false,
-        )?.ok_or(StoreError::PhysicalV3AdmissionConflict)?;
+        let prior = self
+            .pending_physical_v3_admission_for_vehicle_with_file_digests(
+                next.vehicle_id,
+                !candidate.handback_packs_verified(),
+                PhysicalV3AdmissionVisibility::Any,
+            )?
+            .ok_or(StoreError::PhysicalV3AdmissionConflict)?;
         if next == prior {
             if serve_state == "public_first"
                 && self.unserved_physical_v3_control_admission_for_vehicle(next.vehicle_id)?.as_ref() != Some(&prior)
@@ -670,7 +681,11 @@ impl HubStore {
         &self,
         vehicle_id: Uuid,
     ) -> Result<Option<PendingPhysicalV3Admission>, StoreError> {
-        self.pending_physical_v3_admission_for_vehicle_with_file_digests(vehicle_id, true, false)
+        self.pending_physical_v3_admission_for_vehicle_with_file_digests(
+            vehicle_id,
+            true,
+            PhysicalV3AdmissionVisibility::Any,
+        )
     }
 
     /// Resolve the exact private publication state while rechecking every
@@ -747,14 +762,11 @@ impl HubStore {
         &self,
         vehicle_id: Uuid,
     ) -> Result<Option<PendingPhysicalV3Admission>, StoreError> {
-        let Some(admission) = self.unserved_physical_v3_control_admission_for_vehicle(vehicle_id)?
-        else {
-            return Ok(None);
-        };
-        if !self.physical_v3_admission_served(vehicle_id, admission.snapshot_id)? {
-            return Ok(None);
-        }
-        Ok(Some(admission))
+        self.pending_physical_v3_admission_for_vehicle_with_file_digests(
+            vehicle_id,
+            false,
+            PhysicalV3AdmissionVisibility::Served,
+        )
     }
 
     /// Whether a physical head may be served (M03-T21, review REV-CX-M03-T19
@@ -1332,14 +1344,18 @@ impl HubStore {
         &self,
         vehicle_id: Uuid,
     ) -> Result<Option<PendingPhysicalV3Admission>, StoreError> {
-        self.pending_physical_v3_admission_for_vehicle_with_file_digests(vehicle_id, false, true)
+        self.pending_physical_v3_admission_for_vehicle_with_file_digests(
+            vehicle_id,
+            false,
+            PhysicalV3AdmissionVisibility::PublicMarker,
+        )
     }
 
     fn pending_physical_v3_admission_for_vehicle_with_file_digests(
         &self,
         vehicle_id: Uuid,
         verify_file_digests: bool,
-        require_public_first: bool,
+        visibility: PhysicalV3AdmissionVisibility,
     ) -> Result<Option<PendingPhysicalV3Admission>, StoreError> {
         let mut connection = self.open_read_only_connection()?;
         let transaction = connection
@@ -1393,7 +1409,7 @@ impl HubStore {
         else {
             return Ok(None);
         };
-        if require_public_first && serve_state != "public_first" {
+        if visibility != PhysicalV3AdmissionVisibility::Any && serve_state != "public_first" {
             return Err(StoreError::PhysicalV3SecondHeadUnsupported(vehicle_id));
         }
         if serve_state != "public_first" && serve_state != "blocked_rotation" {
@@ -1416,8 +1432,7 @@ impl HubStore {
         if !stored_matches {
             return Err(StoreError::PhysicalV3AdmissionConflict);
         }
-        let current_binding = self
-            .v2_projection_binding(vehicle_id)
+        let current_binding = Self::v2_projection_binding_in(&transaction, vehicle_id)
             .map_err(|_| StoreError::PhysicalV3AdmissionInvalid)?;
         if self.installation_id()? != computed.installation_id
             || !self.vehicle_is_active(vehicle_id)?
@@ -1456,6 +1471,11 @@ impl HubStore {
             .map_err(StoreError::Query)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(StoreError::Query)?;
+        // The revision and the manifest must come from the same catalogue
+        // snapshot. A concurrent import can make a perfectly valid manifest
+        // look stale if its revision is read on a second connection.
+        let visible = visibility != PhysicalV3AdmissionVisibility::Served
+            || self.physical_v3_admission_served_in(&transaction, vehicle_id, computed.snapshot_id)?;
         // Packs are digest-named and immutable: release the snapshot before the
         // stat and hash loop so it does not pin the WAL.
         drop(transaction);
@@ -1494,7 +1514,7 @@ impl HubStore {
                 }
             }
         }
-        Ok(Some(computed))
+        Ok(visible.then_some(computed))
     }
 
     /// Resolve one exact pack from a currently valid private physical
@@ -1538,7 +1558,7 @@ impl HubStore {
             .parse::<Uuid>()
             .map_err(|_| StoreError::PhysicalV3AdmissionConflict)?;
         let admission = self
-            .pending_physical_v3_admission_for_vehicle_with_file_digests(vehicle_id, false, true)?
+            .unserved_physical_v3_control_admission_for_vehicle(vehicle_id)?
             .ok_or(StoreError::PhysicalV3AdmissionConflict)?;
         if !physical_v3_admission_is_public(&admission)
             || !self.physical_v3_admission_served(vehicle_id, admission.snapshot_id)?
