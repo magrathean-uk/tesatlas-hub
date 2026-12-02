@@ -7,6 +7,33 @@ import XCTest
 /// M06-T04: paired devices with their car grants, and Revoke through the existing
 /// `control revoke-device` route after a confirmation. No window is shown.
 final class DeviceListTests: XCTestCase {
+    func testPairingTextUsesNativeMagraAppearanceRoles() throws {
+        defer { HubPalette.increaseContrastOverride = nil }
+        let light = try XCTUnwrap(NSAppearance(named: .aqua))
+        let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
+
+        func resolved(_ color: NSColor, in appearance: NSAppearance) throws -> NSColor {
+            var result: NSColor?
+            appearance.performAsCurrentDrawingAppearance {
+                result = color.usingColorSpace(.sRGB)
+            }
+            return try XCTUnwrap(result)
+        }
+
+        HubPalette.increaseContrastOverride = false
+        let lightText = try resolved(HubPalette.magraSecondary, in: light)
+        let darkText = try resolved(HubPalette.magraSecondary, in: dark)
+        XCTAssertEqual(lightText.redComponent, CGFloat(0x59) / 255, accuracy: 0.001)
+        XCTAssertEqual(darkText.redComponent, CGFloat(0xB5) / 255, accuracy: 0.001)
+
+        HubPalette.increaseContrastOverride = true
+        let contrastText = try resolved(HubPalette.magraSecondary, in: light)
+        let nativeText = try resolved(.labelColor, in: light)
+        XCTAssertEqual(contrastText.redComponent, nativeText.redComponent, accuracy: 0.001)
+        XCTAssertEqual(contrastText.greenComponent, nativeText.greenComponent, accuracy: 0.001)
+        XCTAssertEqual(contrastText.blueComponent, nativeText.blueComponent, accuracy: 0.001)
+    }
+
     func testPairingStatesRenderWithoutInvitationData() throws {
         let backend = PairingSnapshotBackend()
         let view = DeviceListView(backend: backend)
