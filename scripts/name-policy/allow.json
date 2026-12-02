@@ -6653,6 +6653,34 @@
       "recorded_row": "2026-11-11 M05-T05: hidden deprecated alias, removal is a BACKLOG item for the next release",
       "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26",
       "match_b64": "dGFibGUgbmFtZSBgW3Rlc2xhbWF0ZV1g"
+    },
+    {
+      "id": "stock-compose-source-product-name",
+      "class": "read-sql",
+      "paths": [
+        "docs/guides/getting-started.md"
+      ],
+      "match_b64": "VGVzbGFNYXRl",
+      "max_count": 1,
+      "expires": "G2-5",
+      "review_by": "2027-01-31",
+      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26",
+      "reason": "Names the stock Compose product whose PostgreSQL defaults this technical setup describes.",
+      "authority_b64": "T2ZmaWNpYWwgRG9ja2VyIGluc3RhbGxhdGlvbiBkb2N1bWVudGF0aW9uOiBodHRwczovL2RvY3MudGVzbGFtYXRlLm9yZy9kb2NzL2luc3RhbGxhdGlvbi9kb2NrZXIvOyBhY2Nlc3NlZCAyMDI2LTEyLTAyOyBNMiBzdG9jayByZWFkZXIgc2V0dXAgZGlyZWN0aW9uLg=="
+    },
+    {
+      "id": "stock-compose-postgres-identifiers",
+      "class": "read-sql",
+      "paths": [
+        "docs/guides/getting-started.md"
+      ],
+      "match_b64": "dGVzbGFtYXRl",
+      "max_count": 6,
+      "expires": "G2-5",
+      "review_by": "2027-01-31",
+      "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26",
+      "reason": "Uses the stock Compose database and role identifiers in the interactive setup commands, least-privilege grants and source URL.",
+      "authority_b64": "T2ZmaWNpYWwgRG9ja2VyIGluc3RhbGxhdGlvbiBkb2N1bWVudGF0aW9uOiBodHRwczovL2RvY3MudGVzbGFtYXRlLm9yZy9kb2NzL2luc3RhbGxhdGlvbi9kb2NrZXIvOyBhY2Nlc3NlZCAyMDI2LTEyLTAyOyBNMiBzdG9jayByZWFkZXIgc2V0dXAgZGlyZWN0aW9uLg=="
     }
   ],
   "extra_patterns_b64": [

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use futures_util::{StreamExt, stream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub(crate) struct SourceDbSnapshotSession {
@@ -167,6 +168,9 @@ pub(crate) async fn connect_source(
         }
 
         match source_transport(source, &addresses) {
+            SourceTransport::PlaintextLoopback => {
+                connect_source_without_tls(source, user, password, limits, &addresses).await
+            }
             SourceTransport::VerifiedTls => {
                 connect_source_with_tls(source, user, password, limits, &addresses).await
             }
@@ -208,24 +212,9 @@ async fn connect_private_source(
     limits: SourceDbReadLimits,
     addresses: &[std::net::SocketAddr],
 ) -> Result<(Client, tokio::task::JoinHandle<()>), SourceDbReaderError> {
-    let mut tls_addresses = Vec::new();
-    let mut plaintext_addresses = Vec::new();
-    let mut last_probe_error = None;
-
-    for address in addresses {
-        let mut stream = match tokio::net::TcpStream::connect(address).await {
-            Ok(stream) => stream,
-            Err(error) => {
-                last_probe_error = Some(error);
-                continue;
-            }
-        };
-        match postgres_ssl_supported(&mut stream).await {
-            Ok(true) => tls_addresses.push(*address),
-            Ok(false) => plaintext_addresses.push(*address),
-            Err(error) => last_probe_error = Some(error),
-        }
-    }
+    let probe_timeout = limits.connect_timeout.min(SOURCE_SSL_PROBE_TIMEOUT);
+    let (tls_addresses, plaintext_addresses, last_probe_error) =
+        probe_private_source_addresses(addresses, probe_timeout).await;
 
     // Try every SSL-capable endpoint with verified TLS first. A certificate,
     // TLS handshake or PostgreSQL authentication error is returned as-is; it
@@ -242,6 +231,54 @@ async fn connect_private_source(
         SourceDbReaderError::SourceAddressesUnavailable,
         SourceDbReaderError::from,
     ))
+}
+
+/// Probe every resolved private destination concurrently, with bounded fanout
+/// and a short per-address deadline. This keeps TLS preference for a mixed set
+/// without letting one later blackholed address consume the full connect
+/// timeout after an earlier address has already answered.
+async fn probe_private_source_addresses(
+    addresses: &[std::net::SocketAddr],
+    attempt_timeout: Duration,
+) -> (
+    Vec<std::net::SocketAddr>,
+    Vec<std::net::SocketAddr>,
+    Option<io::Error>,
+) {
+    let mut outcomes = stream::iter(addresses.iter().copied().enumerate().map(
+        |(index, address)| async move {
+            let probe = async {
+                let mut stream = tokio::net::TcpStream::connect(address).await?;
+                postgres_ssl_supported(&mut stream).await
+            };
+            let outcome = match timeout(attempt_timeout, probe).await {
+                Ok(result) => result,
+                Err(_) => Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "PostgreSQL SSL probe timed out",
+                )),
+            };
+            (index, address, outcome)
+        },
+    ))
+    .buffer_unordered(SOURCE_SSL_PROBE_CONCURRENCY)
+    .collect::<Vec<_>>()
+    .await;
+
+    // Keep resolver preference for later PostgreSQL connection attempts even
+    // though probe completion itself is concurrent.
+    outcomes.sort_by_key(|(index, _, _)| *index);
+    let mut tls_addresses = Vec::new();
+    let mut plaintext_addresses = Vec::new();
+    let mut last_probe_error = None;
+    for (_, address, outcome) in outcomes {
+        match outcome {
+            Ok(true) => tls_addresses.push(address),
+            Ok(false) => plaintext_addresses.push(address),
+            Err(error) => last_probe_error = Some(error),
+        }
+    }
+    (tls_addresses, plaintext_addresses, last_probe_error)
 }
 
 async fn connect_source_with_tls(
@@ -313,6 +350,9 @@ fn verified_source_tls() -> Result<MakeRustlsConnect, SourceDbReaderError> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SourceTransport {
+    /// Preserve the previous literal-loopback-only plaintext behavior for
+    /// callers that do not require the restricted history reader role.
+    PlaintextLoopback,
     /// TLS is required on every resolved destination, including a mixed DNS
     /// answer set with both private and public addresses.
     VerifiedTls,
@@ -325,8 +365,15 @@ fn source_transport(
     source: &ReadOnlySource,
     addresses: &[std::net::SocketAddr],
 ) -> SourceTransport {
-    if source.requires_verified_tls()
-        || addresses.is_empty()
+    if source.requires_verified_tls() {
+        SourceTransport::VerifiedTls
+    } else if !source.verifies_history_role() {
+        if source.is_loopback() {
+            SourceTransport::PlaintextLoopback
+        } else {
+            SourceTransport::VerifiedTls
+        }
+    } else if addresses.is_empty()
         || !addresses
             .iter()
             .all(|address| is_private_source_address(address.ip()))
@@ -354,6 +401,8 @@ fn is_private_source_address(address: std::net::IpAddr) -> bool {
 }
 
 const POSTGRES_SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
+const SOURCE_SSL_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+const SOURCE_SSL_PROBE_CONCURRENCY: usize = 16;
 
 /// Send PostgreSQL's eight-byte SSLRequest and report only its defined S/N
 /// replies. No user or database credentials are sent during this probe.

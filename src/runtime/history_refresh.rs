@@ -9,11 +9,11 @@ use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::source_db_connection::ReadOnlySource;
 use super::{
     broken_drive_repair::MaintenanceExclusion,
     shutdown::{ShutdownBudget, ShutdownTimedOut},
 };
+use crate::source_db_connection::ReadOnlySource;
 
 pub const FRESHNESS_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const OFFLINE_RETRY: Duration = Duration::from_secs(60);
@@ -43,6 +43,35 @@ impl HistoryRefreshSource {
             return Err(invalid);
         }
         Ok(source.require_history_role())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod persisted_source_tests {
+    use super::HistoryRefreshSource;
+    use std::path::PathBuf;
+    use uuid::Uuid;
+
+    #[test]
+    fn persisted_refresh_source_keeps_explicit_verified_tls() {
+        let saved = HistoryRefreshSource {
+            source_url: "postgresql://reader@192.168.1.20:5432/sourcedb?sslmode=verify-full"
+                .to_owned(),
+            source_key: "home-recorder".to_owned(),
+            vehicle_id: Uuid::from_u128(1),
+            car_id: 101,
+            password_file: PathBuf::from("/tmp/source-password"),
+        };
+        let stored = serde_json::to_string(&saved).expect("persisted refresh source");
+        let restored: HistoryRefreshSource =
+            serde_json::from_str(&stored).expect("restored refresh source");
+        let source = restored.source().expect("valid refresh source");
+
+        assert!(source.requires_verified_tls());
+        assert_eq!(
+            source.to_string(),
+            "postgresql://[redacted]@192.168.1.20:5432/sourcedb?sslmode=verify-full"
+        );
     }
 }
 
@@ -234,14 +263,15 @@ impl MacWake {
         // includes sleep. Their difference grows while the Mac is asleep.
         let awake_before = self.awake_origin.elapsed().as_nanos() as i128;
         let continuous = clock_gettime(ClockId::Monotonic);
-        let continuous = i128::from(continuous.tv_sec) * 1_000_000_000 + i128::from(continuous.tv_nsec);
+        let continuous =
+            i128::from(continuous.tv_sec) * 1_000_000_000 + i128::from(continuous.tv_nsec);
         let awake_after = self.awake_origin.elapsed().as_nanos() as i128;
         (continuous - awake_after, continuous - awake_before)
     }
 }
 
 #[cfg(test)]
-mod tests {
+mod refusal_tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
