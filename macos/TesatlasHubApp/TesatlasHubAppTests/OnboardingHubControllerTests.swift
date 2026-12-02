@@ -285,7 +285,8 @@ final class OnboardingHubControllerTests: XCTestCase {
     func testImportHistoryArgumentVectorIsPinned() throws {
         let argvURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("Fixtures/import-history-argv.json")
-        let expectedArgv = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: argvURL)) as? [String])
+        var expectedArgv = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: argvURL)) as? [String])
+        expectedArgv[3] += "?sslmode=verify-full"
         XCTAssertEqual(expectedArgv.first, "tesatlas-hub")
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
@@ -317,6 +318,12 @@ final class OnboardingHubControllerTests: XCTestCase {
         let migrate = try XCTUnwrap(runner.argumentCalls.first { $0.contains("migrate") })
         let migrateStart = try XCTUnwrap(migrate.firstIndex(of: "migrate"))
         XCTAssertEqual(Array(migrate[migrateStart...]), Array(expectedArgv.dropFirst()))
+        let sourceChecks = runner.argumentCalls.filter { $0.contains("source-check") }
+        XCTAssertFalse(sourceChecks.isEmpty)
+        for arguments in sourceChecks {
+            let sourceOption = try XCTUnwrap(arguments.firstIndex(of: "--source"))
+            XCTAssertEqual(arguments[sourceOption + 1], expectedArgv[3])
+        }
         XCTAssertTrue(controller.hasPendingMigrationHandover)
         XCTAssertTrue(controller.historyOnlyControlActive)
         XCTAssertTrue(runner.argumentCalls.filter { $0.contains("source-check") }

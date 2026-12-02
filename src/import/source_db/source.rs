@@ -31,6 +31,7 @@ pub struct ReadOnlySource {
     database: String,
     user: Option<String>,
     verify_history_role: bool,
+    require_verified_tls: bool,
 }
 
 impl ReadOnlySource {
@@ -52,14 +53,34 @@ impl ReadOnlySource {
         if url.path().trim_matches('/').is_empty() {
             return Err(SourceDbError::Database);
         }
-        if url.query().is_some() || url.fragment().is_some() {
+        if url.fragment().is_some() {
             return Err(SourceDbError::Parameters);
         }
+        let require_verified_tls = match url.query() {
+            None => false,
+            Some(_) => {
+                let mut parameters = url.query_pairs();
+                let allowed = parameters
+                    .next()
+                    .is_some_and(|(name, value)| name == "sslmode" && value == "verify-full")
+                    && parameters.next().is_none();
+                if !allowed {
+                    return Err(SourceDbError::Parameters);
+                }
+                true
+            }
+        };
         let database = decode_postgres_name(url.path().trim_start_matches('/'))?;
         let user = (!url.username().is_empty())
             .then(|| decode_postgres_name(url.username()))
             .transpose()?;
-        Ok(Self { url, database, user, verify_history_role: false })
+        Ok(Self {
+            url,
+            database,
+            user,
+            verify_history_role: false,
+            require_verified_tls,
+        })
     }
 
     /// Require the restricted reader role of an explicit history-only Hub on
@@ -71,6 +92,12 @@ impl ReadOnlySource {
 
     pub(crate) fn verifies_history_role(&self) -> bool {
         self.verify_history_role
+    }
+
+    /// Require TLS with a trusted certificate matching the source host,
+    /// including for private addresses that otherwise accept an SSL-off server.
+    pub(crate) fn requires_verified_tls(&self) -> bool {
+        self.require_verified_tls
     }
 
     pub fn database_name(&self) -> &str {
@@ -183,7 +210,11 @@ impl fmt::Display for ReadOnlySource {
             self.host(),
             self.port(),
             self.url.path().trim_start_matches('/')
-        )
+        )?;
+        if self.require_verified_tls {
+            write!(formatter, "?sslmode=verify-full")?;
+        }
+        Ok(())
     }
 }
 
@@ -203,7 +234,7 @@ pub enum SourceDbError {
     Database,
     #[error("embedded source credentials are not permitted")]
     EmbeddedSecret,
-    #[error("source URL query parameters and fragments are not permitted")]
+    #[error("source URL only permits the sslmode=verify-full option and no fragment")]
     Parameters,
     #[error("source URL has an invalid encoded PostgreSQL user or database name")]
     InvalidConnectionName,
@@ -283,6 +314,21 @@ mod tests {
     }
 
     #[test]
+    fn explicit_verified_tls_source_url_round_trips() {
+        let source =
+            ReadOnlySource::parse("postgresql://reader@db.example/sourcedb?sslmode=verify-full")
+                .expect("verified TLS source URL");
+
+        assert!(source.requires_verified_tls());
+        assert_eq!(
+            source.to_string(),
+            "postgresql://[redacted]@db.example:5432/sourcedb?sslmode=verify-full"
+        );
+        let reparsed = ReadOnlySource::parse(&source.to_string()).expect("round-trip source URL");
+        assert!(reparsed.requires_verified_tls());
+    }
+
+    #[test]
     fn rejects_embedded_secrets_and_connection_options() {
         let secret = ReadOnlySource::parse("postgresql://reader:secret@localhost/sourcedb")
             .expect_err("password must be rejected");
@@ -305,6 +351,20 @@ mod tests {
             ReadOnlySource::parse("postgresql://reader@db.example/sourcedb#sslmode=disable"),
             Err(SourceDbError::Parameters)
         ));
+        for unsupported in [
+            "postgresql://reader@localhost/sourcedb?sslmode=prefer",
+            "postgresql://reader@localhost/sourcedb?sslmode=require",
+            "postgresql://reader@localhost/sourcedb?application_name=hub",
+            "postgresql://reader@localhost/sourcedb?sslmode=verify-full&sslmode=disable",
+        ] {
+            assert!(
+                matches!(
+                    ReadOnlySource::parse(unsupported),
+                    Err(SourceDbError::Parameters)
+                ),
+                "{unsupported}"
+            );
+        }
         assert!(ReadOnlySource::parse("postgresql://reader:sec%72et@db.example/sourcedb").is_err());
     }
 

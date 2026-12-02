@@ -149,9 +149,10 @@ impl ServerCancel {
 
 impl SourceCancel for ServerCancel {
     async fn cancel(&self) {
-        // The token carries the connection's own SSL mode: a plaintext
-        // loopback connection never uses the connector, and any other one
-        // verifies the server against the native roots like the connection did.
+        // The token carries the source connection's pinned address and SSL
+        // mode: `Require` cannot fall back to a clear cancel request, while
+        // `Disable` is selected only after a private server answered N to the
+        // PostgreSQL SSL request.
         crate::crypto::install_default_provider();
         let sent = match MakeRustlsConnect::with_native_certs() {
             Ok((tls, _)) => timeout(SOURCE_CANCEL_TIMEOUT, self.token.cancel_query(tls)).await,

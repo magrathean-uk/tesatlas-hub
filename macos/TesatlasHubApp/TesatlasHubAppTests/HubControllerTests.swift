@@ -4140,11 +4140,19 @@ final class HubControllerTests: XCTestCase {
 
     func testMigrationSourceAllowsUsernameButRejectsPassword() throws {
         XCTAssertNoThrow(try HubController.validateMigrationSource("postgresql://reader@127.0.0.1/sourcedb"))
+        XCTAssertNoThrow(try HubController.validateMigrationSource(
+            "postgresql://reader@192.168.1.20/sourcedb?sslmode=verify-full"))
         XCTAssertThrowsError(try HubController.validateMigrationSource("postgresql://reader:secret@localhost/sourcedb"))
         XCTAssertThrowsError(try HubController.validateMigrationSource("postgres://reader:s%40cret@localhost/sourcedb"))
         XCTAssertThrowsError(try HubController.validateMigrationSource("https://localhost/sourcedb"))
         XCTAssertThrowsError(try HubController.validateMigrationSource("postgresql:///sourcedb"))
         XCTAssertThrowsError(try HubController.validateMigrationSource("postgresql://localhost"))
+        XCTAssertThrowsError(try HubController.validateMigrationSource(
+            "postgresql://reader@192.168.1.20/sourcedb?sslmode=disable"))
+        XCTAssertThrowsError(try HubController.validateMigrationSource(
+            "postgresql://reader@192.168.1.20/sourcedb?sslmode=verify-full&application_name=hub"))
+        XCTAssertThrowsError(try HubController.validateMigrationSource(
+            "postgresql://reader@192.168.1.20/sourcedb#sslmode=verify-full"))
     }
 
     func testTOMLBasicStringEscapesPathWithoutBreakingQuotedValue() {

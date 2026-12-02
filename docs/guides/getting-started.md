@@ -16,21 +16,47 @@ history copy for one selected car on your Mac.
 
 ## Prepare the PostgreSQL reader
 
-Connect to your recorder's **history database** as its administrator in
-`psql`. In this example the database is called `vehicle_history`. Replace
-that name if yours differs.
-Use a new password when prompted and keep it in your local password manager.
+For a stock TeslaMate Docker Compose installation, PostgreSQL is reachable
+inside the Compose network but its port is not published to the host. To let a
+Hub Mac on the same home network connect, add this mapping under the existing
+`database:` service before starting Compose. Replace the example address with
+the Docker host's private LAN IPv4 address.
+
+```yaml
+database:
+  ports:
+    - "192.168.1.20:5432:5432"
+```
+
+This binds PostgreSQL to that private address. Do not add a router port-forward.
+For an existing installation, Docker must recreate the database container to
+apply the mapping; keep its existing data volume. Hub connects to the host's
+LAN address, not the Compose-only name `database`.
+
+Open a PostgreSQL prompt in the Compose database container:
+
+```sh
+docker compose exec -it database psql -U teslamate -d teslamate
+```
+
+At the `psql` prompt, create a separate role for Hub. The example uses the
+stock database name `teslamate`:
 
 ```sql
 CREATE ROLE tesatlas_reader LOGIN;
-\password tesatlas_reader
-GRANT CONNECT ON DATABASE vehicle_history TO tesatlas_reader;
+GRANT CONNECT ON DATABASE teslamate TO tesatlas_reader;
 GRANT USAGE ON SCHEMA public TO tesatlas_reader;
 GRANT SELECT ON
     public.schema_migrations, public.settings, public.car_settings, public.cars,
     public.addresses, public.geofences, public.states, public.drives, public.positions,
     public.charging_processes, public.charges, public.updates
 TO tesatlas_reader;
+```
+
+Set its password at the hidden prompt:
+
+```text
+\password tesatlas_reader
 ```
 
 Keep this role out of other roles. It needs no privileges on private schemas
@@ -40,11 +66,18 @@ numeric car IDs in this database, run
 `SELECT id FROM public.cars ORDER BY id;`. Choose the one for the car whose
 history you want on this Mac.
 
-Use the URL `postgresql://tesatlas_reader@db.example.net:5432/vehicle_history` with
-your actual database host, port and name. Keep the remote PostgreSQL endpoint
-on your private network. Its TLS certificate must match the host in the URL and
-chain to a certificate trusted by macOS. For PostgreSQL on the same Mac, use
-`127.0.0.1`. The URL has no password or connection options.
+For this Compose setup, use the private LAN address and stock database name,
+for example `postgresql://tesatlas_reader@192.168.1.20:5432/teslamate`. The URL
+must not contain a password. Hub verifies TLS when the PostgreSQL server offers
+it. If the server declines TLS, Hub permits a clear connection only when every
+resolved destination is loopback or a private LAN address. Public addresses
+and hostnames with any public DNS result require verified TLS. To require
+verified TLS on a private endpoint, add `?sslmode=verify-full` to the URL.
+Hub never retries a failed certificate or TLS handshake without TLS. For
+PostgreSQL on the same Mac, use `127.0.0.1` as the host. If your home network
+already resolves a TeslaMate hostname to its private LAN address, you can use
+that hostname instead of the IP; no DNS or certificate changes are needed for
+a TLS-disabled database on that private network.
 
 On the Mac, run the following in Terminal and enter the same reader password
 at the hidden prompt. The command creates a new owner-only file in your home
@@ -99,14 +132,14 @@ the local copy.
 1. Wait for any import or backup to finish, then choose **Stop Hub** in the
    Mac app. Leave your existing recorder running.
 2. In Terminal, use the same password-free database URL, car ID and reader
-   password file as during setup. Change the app path if you installed it
-   outside Applications.
+   password file as during setup, including any `sslmode=verify-full` option.
+   Change the app path if you installed it outside Applications.
 
    ```sh
    hub="/Applications/Tesatlas Hub.app/Contents/Resources/tesatlas-hub"
    config="$HOME/Library/Application Support/Tesatlas Hub/config.toml"
    "$hub" --config "$config" migrate \
-       --source 'postgresql://tesatlas_reader@db.example.net:5432/vehicle_history' \
+       --source 'postgresql://tesatlas_reader@192.168.1.20:5432/teslamate' \
        --car-id 101 \
        --postgres-password-file "$HOME/.tesatlas-source-password" \
        --online-snapshot --history-only --accept-schema-evidence

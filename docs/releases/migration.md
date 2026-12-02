@@ -21,8 +21,15 @@ Keep the source recorder running. In a Hub profile with
 must be disabled. Connect with a database role granted read access to the
 supported history relations. The role must have no source write privileges or
 access to the private schema. The Hub checks those permissions using catalogue
-metadata before reading history. It accepts a numeric loopback source or a
-remote PostgreSQL server with a TLS identity trusted by the Mac.
+metadata before reading history. Hub verifies TLS when the source offers it.
+If PostgreSQL declines TLS, Hub permits a clear connection only when every
+resolved destination is loopback or on a private LAN. Public destinations and
+hostnames with any public DNS result require verified TLS. Add
+`?sslmode=verify-full` to the source URL to require verified TLS even on a
+private address. A failed certificate or TLS handshake never falls back to a
+clear connection. For a stock Docker Compose setup, see
+[Get started](../guides/getting-started.md#prepare-the-postgresql-reader) for
+the private LAN port mapping and reader-role steps.
 
 Select one source car. A history-only online import uses the PostgreSQL password
 and the recognised migration-set evidence. It writes the new history only to

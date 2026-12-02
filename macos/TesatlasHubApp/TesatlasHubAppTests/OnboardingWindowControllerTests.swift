@@ -311,6 +311,11 @@ final class OnboardingWindowControllerTests: XCTestCase {
         let content = try XCTUnwrap(onboarding.window?.contentView)
         XCTAssertEqual(onboarding.currentRoute, .migration)
         XCTAssertTrue(labels(in: content).contains { $0.stringValue == "Connect history" })
+        let guide = try XCTUnwrap(
+            view(in: content, identifier: "onboarding.history-setup-guide") as? NSButton
+        )
+        XCTAssertEqual(guide.title, "Open the setup guide")
+        XCTAssertFalse(guide.accessibilityHelp()?.isEmpty ?? true)
         XCTAssertTrue(secureFields(in: content).isEmpty)
         XCTAssertNil(view(in: content, identifier: "onboarding.local-history"))
         XCTAssertTrue(onboarding.backHiddenForTests)
