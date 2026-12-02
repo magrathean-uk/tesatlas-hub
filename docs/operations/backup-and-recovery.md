@@ -11,21 +11,39 @@ recording while the Hub is stopped.
 
 Restore to a new private directory to check a backup before you rely on it.
 Leave the working Hub data folder in place. Stop the Hub from its Mac app
-before an offline backup or restore. Use the same signed bundle you intend
-to run after the restore:
+before an offline backup or restore. Set `hub` to the executable inside the
+signed bundle that matches the backup, and set `backup_file` to your encrypted
+generation:
 
 ```sh
 hub="/Applications/Tesatlas Hub.app/Contents/Resources/tesatlas-hub"
-"$hub" verify-backup --source "$backup_file"
-"$hub" restore-data --source "$backup_file" --destination "$new_private_directory"
+backup_file="/path/to/your-generation.tlbk"
+recovery_dir=$(mktemp -d "$HOME/Tesatlas-Hub-Recovery.XXXXXX") &&
+    "$hub" verify-backup --source "$backup_file" &&
+    "$hub" restore-data --source "$backup_file" --destination "$recovery_dir/data"
 ```
 
-Choose the backup file and a destination that does not already exist. The
-commands prompt for the recovery password. Inspect the restored copy with a
-separate configuration that points its `data_dir` at the new directory.
-Compare the selected car, latest completed drive and charge, counts, and
-schema before using the copy. Set the PostgreSQL connection and owner-only
-read-password path again if the restore is on a different Mac.
+Both commands prompt for the recovery password. Confirm that their
+`generation`, `installationId` and `memberCount` values agree. For an offline
+history check, save the following as `config.toml` in the new private recovery
+folder. Set `data_dir` to the absolute path of its restored `data` folder.
+
+```toml
+data_dir = "/absolute/path/to/the/recovery/folder/data"
+bind = "127.0.0.1:8787"
+
+[collector.legacy_auth]
+enabled = false
+
+[import_source]
+mode = "history-only"
+```
+
+Run `"$hub" --config "$recovery_dir/config.toml" status` in the same Terminal
+session. The command opens the restored copy read-only for offline inspection.
+Compare the car in `vehicles` and the completed drive and charge timestamps in
+`historyFreshness` with the records covered by the backup. Keep the original
+generation and the working Hub folder until you have verified the copy.
 
 ## Create and verify a data backup
 

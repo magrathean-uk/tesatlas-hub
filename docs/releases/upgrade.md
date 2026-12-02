@@ -4,15 +4,22 @@
 
 Keep the previous bundle and verify an encrypted generation before replacing it.
 Check the new download's version and checksum against the Mac release page.
-Stop the Hub from the app. Keep the old app and its verified backup in a safe
-location while opening the new app and checking the selected car and latest
-completed drive and charge. TeslaMate keeps recording during the change.
+Stop the Hub from the app and quit it. Keep the old app, its verified backup
+and a private copy of its `config.toml` while you open the new app. The default
+configuration is in `~/Library/Application Support/Tesatlas Hub/`. Check the
+selected car and latest completed drive and charge.
+TeslaMate keeps recording during the change.
 
-If the new bundle fails, keep its diagnostics and stop the service. Use
+If the new bundle fails, keep its diagnostics, stop the service and quit the app. Use
 [Mac history recovery](../operations/backup-and-recovery.md#mac-history-recovery)
-to restore the previous generation to a new private directory. Open the
-matching previous bundle against that restored copy. Preserve the working data
-directory and the previous encrypted generation until recovery is verified.
+with the previous bundle to restore and check its matching backup in a new
+private directory. In the default Hub folder, rename the current `data` and
+`config.toml` to unused names. Put the verified restored `data` folder and
+saved `config.toml` in their original locations. Move the replacement app
+aside, return the previous bundle to Applications and use **Start Hub**.
+Verify the selected car and completed drive and charge dates again.
+Keep the displaced data and the
+encrypted generation until recovery is verified.
 
 ## Earlier developer and Debian builds
 
