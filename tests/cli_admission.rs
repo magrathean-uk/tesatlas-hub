@@ -472,11 +472,15 @@ mod authority {
 
     use tesatlas_hub::{
         collection::window::{
-            CloseReason, EgressGate, HostClaim, IssueRequest, Issuer, ManualProbe, MemoryAnchor, NoHighWater,
-            Phase, PermitKind, Provider, SystemClock, WindowClock, WindowConfig, WindowController,
+            EgressGate, HostClaim, IssueRequest, Issuer, ManualProbe, MemoryAnchor, NoHighWater,
+            PermitKind, Phase, Provider, Refusal, SystemClock, WindowClock, WindowConfig,
+            WindowController,
         },
         runtime::operator::authority::service_window_deps,
     };
+
+    #[cfg(target_os = "macos")]
+    use tesatlas_hub::collection::window::CloseReason;
 
     use super::*;
 
@@ -484,7 +488,12 @@ mod authority {
 
     /// A trusted controller on `data` with the service's dependencies, and a
     /// grant for now plus `length` seconds.
-    fn open_window(tmp: &Path, data: &Path, length: i64, gate_wide: bool) -> (WindowController, Phase) {
+    fn open_window(
+        tmp: &Path,
+        data: &Path,
+        length: i64,
+        gate_wide: bool,
+    ) -> (WindowController, Result<Phase, Refusal>) {
         let clock = Arc::new(SystemClock::new());
         let anchor = Arc::new(MemoryAnchor::new());
         let issuer = Issuer::new(&tmp.join("issuer"), "host-cli-issuer", anchor.clone(), clock.clone());
@@ -520,10 +529,11 @@ mod authority {
                 &out,
             )
             .expect("grant");
-        let phase = controller.open(&fs::read(out).expect("grant bytes")).expect("open").phase;
+        let phase = controller.open(&fs::read(out).expect("grant bytes")).map(|opened| opened.phase);
         (controller, phase)
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn collection_window_service_authority_opens_and_closes_the_process_wide_gate() {
         let tmp = short_tempdir();
@@ -531,7 +541,7 @@ mod authority {
         assert!(!gate.is_open(), "closed until a window opens");
         assert_eq!(gate.permit(Provider::Legacy, PermitKind::Request).unwrap_err().code(), "window_closed");
         let (controller, phase) = open_window(tmp.path(), &tmp.path().join("data"), 600, true);
-        assert_eq!(phase, Phase::Open);
+        assert_eq!(phase.expect("open"), Phase::Open);
         assert!(gate.is_open(), "the service's controller opened the process-wide gate");
         let permit = gate.permit(Provider::Legacy, PermitKind::Request).expect("permitted inside the window");
         assert!(permit.time_left().as_secs() <= 600);
@@ -545,13 +555,14 @@ mod authority {
         assert!(!gate.is_open());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn collection_window_import_and_restore_wait_for_the_window_to_close() {
         let hub = Hub::new();
         fs::create_dir(hub.data()).expect("data dir");
         fs::set_permissions(hub.data(), fs::Permissions::from_mode(0o700)).expect("data mode");
         let (controller, phase) = open_window(hub.path("home").as_path(), &hub.data(), 600, false);
-        assert_eq!(phase, Phase::Open);
+        assert_eq!(phase.expect("open"), Phase::Open);
         hub.seal(true);
         let password = hub.secret("password");
         let migrate = [
@@ -584,6 +595,31 @@ mod authority {
         controller.finish_close().expect("handback");
         hub.seal(false);
         assert_eq!(hub.endpoint.connections(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn collection_window_service_authority_refuses_without_system_boot_identity() {
+        let tmp = short_tempdir();
+        let gate = EgressGate::process_wide();
+        assert!(!gate.is_open(), "closed until a window opens");
+        assert_eq!(
+            gate.permit(Provider::Legacy, PermitKind::Request)
+                .unwrap_err()
+                .code(),
+            "window_closed"
+        );
+        let (controller, outcome) =
+            open_window(tmp.path(), &tmp.path().join("data"), 600, true);
+        assert!(matches!(outcome, Err(Refusal::ClockInvalid)), "{outcome:?}");
+        assert_eq!(controller.status().phase, Phase::Closed);
+        assert!(!gate.is_open(), "the service gate remains closed");
+        assert_eq!(
+            gate.permit(Provider::Legacy, PermitKind::Request)
+                .unwrap_err()
+                .code(),
+            "window_closed"
+        );
     }
 }
 

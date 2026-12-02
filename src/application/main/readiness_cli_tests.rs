@@ -805,6 +805,7 @@ fn cadence_invalid_keeps_otherwise_eligible_serve_supervised() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn cadence_serve_wait_hands_over_cursor_before_server_start() {
     use tesatlas_hub::{
@@ -937,6 +938,7 @@ async fn cadence_serve_wait_hands_over_cursor_before_server_start() {
 
 /// A trusted window controller on the process-wide egress gate, with the
 /// service's dependencies, holding an Open grant for now plus `length` seconds.
+#[cfg(target_os = "macos")]
 fn open_process_wide_window(
     scratch: &Path,
     length: i64,
