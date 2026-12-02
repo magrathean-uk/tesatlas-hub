@@ -2006,6 +2006,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}", serde_json::json!({
                     "status": "ready", "state": "history_only", "credentialScope": "history-only",
                     "publishedVehicles": published, "collectorEnabled": false,
+                    "buildVersion": tesatlas_hub::BUILD_VERSION,
+                    "sourceCommit": tesatlas_hub::source_commit(),
+                    "buildProfile": if cfg!(debug_assertions) { "debug" } else { "release" },
                 }));
                 return Ok(());
             }
@@ -2035,7 +2038,13 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             })?;
             println!(
                 "{}",
-                serde_json::json!({"status": "ready", "credentialScope": "history-only", "publishedVehicles": published, "collectorEnabled": false})
+                serde_json::json!({
+                    "status": "ready", "credentialScope": "history-only",
+                    "publishedVehicles": published, "collectorEnabled": false,
+                    "buildVersion": tesatlas_hub::BUILD_VERSION,
+                    "sourceCommit": tesatlas_hub::source_commit(),
+                    "buildProfile": if cfg!(debug_assertions) { "debug" } else { "release" },
+                })
             );
             return Ok(());
         }

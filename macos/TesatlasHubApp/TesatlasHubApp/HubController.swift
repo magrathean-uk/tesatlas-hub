@@ -56,6 +56,9 @@ enum HubRelease {
               isExactSourceCommit(value) else { return nil }
         return value
     }
+    static var bundledBuildConfiguration: String? {
+        Bundle.main.object(forInfoDictionaryKey: "TesatlasHubBuildConfiguration") as? String
+    }
 
     static func isExactSourceCommit(_ value: String) -> Bool {
         value.range(
@@ -7491,6 +7494,8 @@ final class HubController {
             "== support metadata ==",
             "Generated: \(ISO8601DateFormatter().string(from: Date()))",
             "App: \(appVersion) (\(appBuild))",
+            "App build configuration: \(HubRelease.bundledBuildConfiguration ?? "unbound")",
+            "App source: \(HubRelease.bundledSourceCommit ?? "unbound")",
             "Expected Hub: \(HubRelease.bundledVersion)",
             "Observed Hub: \(snapshot.version)",
             "Service: \(serviceState)",
@@ -7519,6 +7524,12 @@ final class HubController {
         guard let data = output.data(using: .utf8),
               let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return false
+        }
+        if HubRelease.bundledBuildConfiguration == "Release" {
+            guard let expectedCommit = HubRelease.bundledSourceCommit,
+                  report["sourceCommit"] as? String == expectedCommit,
+                  report["buildVersion"] as? String == HubRelease.bundledVersion,
+                  report["buildProfile"] as? String == "release" else { return false }
         }
         return report["status"] as? String == "ready"
             && report["credentialScope"] as? String == "history-only"
