@@ -6653,6 +6653,253 @@
       "recorded_row": "2026-11-11 M05-T05: hidden deprecated alias, removal is a BACKLOG item for the next release",
       "review_by_reason": "undated milestone, coordinator placeholder 2026-10-26",
       "match_b64": "dGFibGUgbmFtZSBgW3Rlc2xhbWF0ZV1g"
+    },
+    {
+      "id": "december-mac-offer-tagline",
+      "class": "public-source-compatibility",
+      "paths": [
+        ".github/README.md"
+      ],
+      "match_b64": "UmVhZC1vbmx5IFRlc2xhTWF0ZSBoaXN0b3J5IG9uIHlvdXIgTWFjLg==",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-offer-source",
+      "class": "public-source-compatibility",
+      "paths": [
+        ".github/README.md"
+      ],
+      "match_b64": "Zm9yIG9uZSBjYXIgZnJvbSBhbiBleGlzdGluZyBUZXNsYU1hdGU=",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-offer-recorder",
+      "class": "public-source-compatibility",
+      "paths": [
+        ".github/README.md"
+      ],
+      "match_b64": "VGVzbGFNYXRlIHJlY29yZHMgY29udGludW91c2x5",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-offer-prerequisites",
+      "class": "public-source-compatibility",
+      "paths": [
+        ".github/README.md"
+      ],
+      "match_b64": "a2VlcCBUZXNsYU1hdGUgcmVjb3JkaW5nIGFuZCBwcmVwYXJlIGEgZGVkaWNhdGVk",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-guide-summary",
+      "class": "public-source-compatibility",
+      "paths": [
+        "docs/guides/getting-started.md"
+      ],
+      "match_b64": "VGVzbGFNYXRlIGtlZXBzIHJlY29yZGluZy4gVGVzYXRsYXMgSHViIGlzIGFuIG9wdGlvbmFsIHJlYWQtb25seSBtaXJyb3I=",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-guide-recorder",
+      "class": "public-source-compatibility",
+      "paths": [
+        "docs/guides/getting-started.md"
+      ],
+      "match_b64": "S2VlcCB5b3VyIGV4aXN0aW5nIFRlc2xhTWF0ZSBpbnN0YWxsYXRpb24gcmVjb3JkaW5n",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-guide-schema",
+      "class": "public-source-compatibility",
+      "paths": [
+        "docs/guides/getting-started.md"
+      ],
+      "match_b64": "VXNlIFRlc2xhTWF0ZSA0LjUuMCB3aXRoIHRoZQ==",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-guide-administrator",
+      "class": "public-source-compatibility",
+      "paths": [
+        "docs/guides/getting-started.md"
+      ],
+      "match_b64": "Q29ubmVjdCB0byB5b3VyICoqVGVzbGFNYXRlIGRhdGFiYXNlKiogYXMgaXRzIGFkbWluaXN0cmF0b3I=",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-guide-database-example",
+      "class": "public-source-compatibility",
+      "paths": [
+        "docs/guides/getting-started.md"
+      ],
+      "match_b64": "ZXhhbXBsZSB0aGUgZGF0YWJhc2UgaXMgY2FsbGVkIGB0ZXNsYW1hdGVgLg==",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-guide-connect-grant",
+      "class": "public-source-compatibility",
+      "paths": [
+        "docs/guides/getting-started.md"
+      ],
+      "match_b64": "R1JBTlQgQ09OTkVDVCBPTiBEQVRBQkFTRSB0ZXNsYW1hdGUgVE8gdGVzYXRsYXNfcmVhZGVyOw==",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-guide-url",
+      "class": "public-source-compatibility",
+      "paths": [
+        "docs/guides/getting-started.md"
+      ],
+      "match_b64": "cG9zdGdyZXNxbDovL3Rlc2F0bGFzX3JlYWRlckBkYi5leGFtcGxlLm5ldDo1NDMyL3Rlc2xhbWF0ZQ==",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-guide-history-compare",
+      "class": "public-source-compatibility",
+      "paths": [
+        "docs/guides/getting-started.md"
+      ],
+      "match_b64": "cmVjb3JkcyBmb3IgdGhlIHNhbWUgY2FyIGluIFRlc2xhTWF0ZS4=",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-guide-outage-recorder",
+      "class": "public-source-compatibility",
+      "paths": [
+        "docs/guides/getting-started.md"
+      ],
+      "match_b64": "VGVzbGFNYXRlIHJlY29yZHMgd2hpbGUgdGhlIE1hYyBzbGVlcHM=",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-guide-outage-observation",
+      "class": "public-source-compatibility",
+      "paths": [
+        "docs/guides/getting-started.md"
+      ],
+      "match_b64": "bGFzdCBUZXNsYU1hdGUgb2JzZXJ2YXRpb24gYW5kIHRoZSBsYXN0IHN1Y2Nlc3NmdWwgaW1wb3J0",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-backup-custody",
+      "class": "public-source-compatibility",
+      "paths": [
+        "docs/operations/backup-and-recovery.md"
+      ],
+      "match_b64": "bm8gVGVzbGEgY3JlZGVudGlhbCBleHBvcnQuIFRlc2xhTWF0ZSBrZWVwcw==",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-upgrade-custody",
+      "class": "public-source-compatibility",
+      "paths": [
+        "docs/releases/upgrade.md"
+      ],
+      "match_b64": "VGVzbGFNYXRlIGtlZXBzIHJlY29yZGluZyBkdXJpbmcgdGhlIGNoYW5nZS4=",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-dashboard-observation",
+      "class": "public-source-compatibility",
+      "paths": [
+        "macos/TesatlasHubApp/TesatlasHubApp/HubDashboardView.swift"
+      ],
+      "match_b64": "Ikxhc3QgVGVzbGFNYXRlIG9ic2VydmF0aW9uIg==",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-status-offline",
+      "class": "public-source-compatibility",
+      "paths": [
+        "macos/TesatlasHubApp/TesatlasHubApp/HubPresentationState.swift"
+      ],
+      "match_b64": "IlRlc2xhTWF0ZSBpcyB1bnJlYWNoYWJsZS4gU2hvd2luZyB0aGUgbGFzdCBpbXBvcnRlZCBoaXN0b3J5LiI=",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
+    },
+    {
+      "id": "december-mac-status-current",
+      "class": "public-source-compatibility",
+      "paths": [
+        "macos/TesatlasHubApp/TesatlasHubApp/HubPresentationState.swift"
+      ],
+      "match_b64": "Ikhpc3RvcnkgaXMgdXAgdG8gZGF0ZS4gVGVzbGFNYXRlIGNvbnRpbnVlcyByZWNvcmRpbmcuIg==",
+      "max_count": 1,
+      "expires": "December-M4",
+      "review_by": "2027-01-31",
+      "reason": "Identifies the existing recorder in the read-only Mac path.",
+      "authority": "Adopted December roadmap W02, W09, W11 and W12."
     }
   ],
   "extra_patterns_b64": [

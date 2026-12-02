@@ -4,13 +4,15 @@
     "frozen-history",
     "g2-4-recorded",
     "read-sql",
-    "deprecated-alias"
+    "deprecated-alias",
+    "public-source-compatibility"
   ],
   "closed": [
     "G2-4-M1"
   ],
   "class_authorities": {
-    "deprecated-alias": "DEC-032 item 5 (M05-T05): hidden deprecated aliases until G2-9"
+    "deprecated-alias": "DEC-032 item 5 (M05-T05): hidden deprecated aliases until G2-9",
+    "public-source-compatibility": "Adopted December roadmap W02, W09, W11 and W12. Name the existing recorder in the Mac offer, setup and status copy."
   },
   "review_dates": {
     "G2-5": "2027-01-31",
@@ -19,7 +21,8 @@
     "G2-4-M1": "2027-01-31",
     "G2-4-M3": "2027-01-31",
     "G2-4-M5": "2027-01-31",
-    "G2-9": "2027-01-31"
+    "G2-9": "2027-01-31",
+    "December-M4": "2027-01-31"
   },
   "review_date_reason": "undated milestone, coordinator placeholder 2026-10-26"
 }
