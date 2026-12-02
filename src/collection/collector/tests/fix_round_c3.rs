@@ -1697,6 +1697,22 @@ async fn collect_gate_a_held_gate_puts_off_the_export_replay_and_the_owner_loop_
     let store = bed.store.clone();
     bed.wait_for("the first poll", || lists.load(Ordering::SeqCst) >= 1)
         .await;
+    // The fake counts the request when it receives it, before the loop necessarily
+    // commits the imported car's settings. Wait for that durable row before the
+    // hand-back changes settings below.
+    let fixture_vehicle = crate::collection::loopback_fixture::VEHICLE_ID.to_string();
+    bed.wait_for("the fixture car settings were committed", || {
+        store
+            .open()
+            .expect("fixture settings connection")
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM car_settings WHERE vehicle_id = ?1)",
+                [fixture_vehicle.as_str()],
+                |row| row.get::<_, bool>(0),
+            )
+            .expect("fixture settings")
+    })
+    .await;
     let holder = store
         .acquire_publication_gate()
         .await
