@@ -964,7 +964,7 @@ fn projection_state_admission_uses_exact_rows_and_bounds_successor_payload() {
     let initial = direct_projection_state_limits(counts, limits, DirectCaptureMode::PublishPacks)
         .expect("measured-size initial spool");
     let successor =
-        direct_projection_state_limits(counts, limits, DirectCaptureMode::SuccessorDiff)
+        direct_projection_state_limits(counts, limits, DirectCaptureMode::SuccessorDiff { require_checkpoint: false })
             .expect("measured-size successor spool");
 
     assert_eq!(initial.max_rows, 11_079_064);
