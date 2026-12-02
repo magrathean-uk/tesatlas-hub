@@ -556,6 +556,9 @@ pub enum Command {
         /// This Mac's lowercase Bonjour name, such as "office-mac.local".
         #[arg(long)]
         host: String,
+        /// Explicit private IPv4 address for a history-only Hub.
+        #[arg(long)]
+        history_listen_ip: Option<std::net::Ipv4Addr>,
     },
     /// Confirm that the installed Hub service's process serves the configuration on
     /// disk on its listener (process, lifetime lock, configuration digest), waiting up

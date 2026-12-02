@@ -740,7 +740,7 @@ fn recover_lan_tls_runs(
 /// unchanged; a run lost to a crash is settled by the next run. With `[tls]`
 /// already set the identity is checked and nothing is written. The private key is
 /// never printed.
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 fn setup_lan_tls(
     config_path: &Path,
     host: &str,
@@ -749,13 +749,37 @@ fn setup_lan_tls(
     setup_lan_tls_observed(config_path, host, now, &mut || {}, LAN_TLS_LOCK_WAIT)
 }
 
+#[cfg(unix)]
+fn setup_lan_tls_with_history_ip(
+    config_path: &Path,
+    host: &str,
+    history_listen_ip: Option<std::net::Ipv4Addr>,
+    now: SystemTime,
+) -> Result<LanTlsReport, Box<dyn std::error::Error>> {
+    setup_lan_tls_observed_with_history_ip(
+        config_path, host, history_listen_ip, now, &mut || {}, LAN_TLS_LOCK_WAIT,
+    )
+}
+
 /// `setup_lan_tls` with `before_replace` run just before the final check of the
 /// configuration file (a test seam for a concurrent writer), waiting up to
 /// `lock_wait` for the writer lock.
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 fn setup_lan_tls_observed(
     config_path: &Path,
     host: &str,
+    now: SystemTime,
+    before_replace: &mut dyn FnMut(),
+    lock_wait: Duration,
+) -> Result<LanTlsReport, Box<dyn std::error::Error>> {
+    setup_lan_tls_observed_with_history_ip(config_path, host, None, now, before_replace, lock_wait)
+}
+
+#[cfg(unix)]
+fn setup_lan_tls_observed_with_history_ip(
+    config_path: &Path,
+    host: &str,
+    history_listen_ip: Option<std::net::Ipv4Addr>,
     now: SystemTime,
     before_replace: &mut dyn FnMut(),
     lock_wait: Duration,
@@ -771,12 +795,28 @@ fn setup_lan_tls_observed(
     // One admitted read: the bytes that are checked are the bytes that are edited.
     let admitted = read_admitted_config(config_path)?;
     let (config, _) = HubConfig::from_exact_bytes(&admitted.bytes)?;
-    if config.is_history_only() {
-        return Err(history_only_refusal().into());
+    if history_listen_ip.is_some_and(|ip| !ip.is_private()) {
+        return Err("history listener needs a private IPv4 address".into());
+    }
+    if !config.is_history_only() && history_listen_ip.is_some() {
+        return Err("history listener is available only in history-only mode".into());
+    }
+    if config.is_history_only() && config.tls.is_none() && history_listen_ip.is_none() {
+        return Err("specify a private IPv4 address for the history listener".into());
     }
     let directory = config.data_dir.join(LAN_TLS_DIRECTORY);
     if let Some(tls) = &config.tls {
         server::validate_tls_identity(tls)?;
+        if config.is_history_only() {
+            let expected_url = format!("https://{host}:{}/", config.bind.port());
+            if !matches!(config.bind.ip(), std::net::IpAddr::V4(ip) if ip.is_private())
+                || tls.public_url != expected_url
+                || history_listen_ip.is_some_and(|ip| config.bind.ip() != std::net::IpAddr::V4(ip))
+            {
+                return Err("existing history listener does not match the requested private identity".into());
+            }
+            tesatlas_hub::platform::start_preflight::preflight_history_only(&config)?;
+        }
         // Markers of a run whose configuration was published are retired; this is
         // housekeeping only and never blocks the check.
         let _ = recover_lan_tls_runs(
@@ -815,9 +855,12 @@ fn setup_lan_tls_observed(
     let private_key_pem = zeroize::Zeroizing::new(key.serialize_pem());
 
     let public_url = format!("https://{host}:{LAN_TLS_PORT}/");
+    let bind = history_listen_ip
+        .map(|ip| format!("{ip}:{LAN_TLS_PORT}"))
+        .unwrap_or_else(|| LAN_TLS_BIND.to_owned());
     table.insert(
         "bind".to_owned(),
-        toml::Value::String(LAN_TLS_BIND.to_owned()),
+        toml::Value::String(bind.clone()),
     );
     let mut tls = toml::Table::new();
     tls.insert(
@@ -900,7 +943,7 @@ fn setup_lan_tls_observed(
     Ok(LanTlsReport {
         status: "created",
         public_url,
-        bind: LAN_TLS_BIND.to_owned(),
+        bind,
         certificate_expires_at_ms: expires_at_ms,
     })
 }

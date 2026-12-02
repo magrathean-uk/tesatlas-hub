@@ -2403,8 +2403,10 @@ impl HubConfig {
             return Err(ConfigError::Invalid("bind port must not be zero"));
         }
         if self.is_history_only() {
-            if !self.bind.ip().is_loopback() {
-                return Err(ConfigError::Invalid("history-only Hub requires a loopback bind"));
+            if !self.bind.ip().is_loopback()
+                && !matches!(self.bind.ip(), std::net::IpAddr::V4(ip) if ip.is_private())
+            {
+                return Err(ConfigError::Invalid("history-only Hub requires a loopback or private IPv4 bind"));
             }
             if self.collector.interval_seconds != 0
                 || self.collector.legacy_auth.enabled

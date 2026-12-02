@@ -29,15 +29,34 @@ pub fn preflight_history_only(config: &crate::config::HubConfig) -> io::Result<u
     if let Some(tls) = &config.tls {
         let public_url = url::Url::parse(&tls.public_url)
             .map_err(|_| invalid("history-only Hub TLS public URL is invalid"))?;
+        let valid_host = match (config.bind.ip(), public_url.host()) {
+            (std::net::IpAddr::V4(bind), Some(url::Host::Ipv4(host))) => {
+                if bind.is_loopback() { host.is_loopback() } else { bind.is_private() && bind == host }
+            }
+            (std::net::IpAddr::V6(bind), Some(url::Host::Ipv6(host))) => {
+                bind.is_loopback() && host.is_loopback()
+            }
+            (std::net::IpAddr::V4(bind), Some(url::Host::Domain(host))) if bind.is_private() => {
+                host.strip_suffix(".local").is_some_and(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+                })
+            }
+            _ => false,
+        };
         if public_url.scheme() != "https"
-            || !public_url.host().is_some_and(|host| match host {
-                url::Host::Ipv4(ip) => ip.is_loopback(),
-                url::Host::Ipv6(ip) => ip.is_loopback(),
-                url::Host::Domain(_) => false,
-            })
+            || !valid_host
+            || !public_url.username().is_empty()
+            || public_url.password().is_some()
+            || !matches!(public_url.path(), "" | "/")
+            || public_url.query().is_some()
+            || public_url.fragment().is_some()
             || public_url.port_or_known_default() != Some(config.bind.port())
         {
-            return Err(invalid("history-only Hub TLS requires its loopback HTTPS identity"));
+            return Err(invalid("history-only Hub TLS requires its matching local HTTPS identity"));
         }
         crate::server::validate_tls_identity(tls)?;
     }
