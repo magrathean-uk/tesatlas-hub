@@ -1,5 +1,10 @@
 name: TesatlasHubApp
 
+configs:
+  Debug: debug
+  Release: release
+  HostedTests: debug
+
 options:
   deploymentTarget:
     macOS: "13.0"
@@ -49,6 +54,10 @@ targets:
         INFOPLIST_KEY_CFBundleIconFile: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: Tesatlas Hub
         INFOPLIST_KEY_LSMinimumSystemVersion: "13.0"
+      configs:
+        HostedTests:
+          # Keep the staged XCTest host out of the installed app's Launch Services identity.
+          PRODUCT_BUNDLE_IDENTIFIER: eu.tesatlas.hub.app.test-host
   TesatlasHubAppTests:
     type: bundle.unit-test
     platform: macOS
