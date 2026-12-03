@@ -1443,6 +1443,51 @@ pub fn project_charge_sample(sample: &SourceDbCharge) -> ProjectionChargeSample 
     }
 }
 
+/// Project one admitted physical-v2.2 charge sample into the older query
+/// model served by the public charge-history routes. Physical V3 stores
+/// fixed numerics and PostgreSQL microseconds; the query model uses finite
+/// optional values and Unix milliseconds.
+pub fn project_physical_charge_sample_v2_2(
+    sample: &SourceDbChargePhysicalV2_2,
+) -> ProjectionChargeSample {
+    use crate::hub_pack::ProjectionFixedNumericV2_2;
+
+    let fixed = |value: ProjectionFixedNumericV2_2, scale: i32| match value {
+        ProjectionFixedNumericV2_2::Finite(value) => Some(value as f64 / 10_f64.powi(scale)),
+        ProjectionFixedNumericV2_2::NaN => None,
+    };
+    let optional_fixed = |value: Option<ProjectionFixedNumericV2_2>, scale: i32| {
+        value.and_then(|value| fixed(value, scale))
+    };
+    ProjectionChargeSample {
+        id: i64::from(sample.id),
+        charge_process_id: i64::from(sample.charging_process_id),
+        timestamp_ms: sample
+            .date_pg_us
+            .saturating_add(946_684_800_000_000)
+            / 1_000,
+        battery_level: sample.battery_level.map(i64::from),
+        usable_battery_level: sample.usable_battery_level.map(i64::from),
+        charge_energy_added_kwh: fixed(sample.charge_energy_added_e2, 2),
+        charger_power_kw: Some(f64::from(sample.charger_power)),
+        charger_voltage: sample.charger_voltage.map(f64::from),
+        charger_actual_current: sample.charger_actual_current.map(f64::from),
+        charger_pilot_current: sample.charger_pilot_current.map(f64::from),
+        charger_phases: sample.charger_phases.map(i64::from),
+        ideal_range_km: fixed(sample.ideal_battery_range_km_e2, 2),
+        rated_range_km: optional_fixed(sample.rated_battery_range_km_e2, 2),
+        outside_temp_c: optional_fixed(sample.outside_temp_e1, 1),
+        battery_heater_on: sample.battery_heater_on,
+        battery_heater: sample.battery_heater,
+        battery_heater_no_power: sample.battery_heater_no_power,
+        not_enough_power_to_heat: sample.not_enough_power_to_heat,
+        fast_charger_present: sample.fast_charger_present,
+        fast_charger_brand: sample.fast_charger_brand.clone(),
+        fast_charger_type: sample.fast_charger_type.clone(),
+        charge_cable: sample.conn_charge_cable.clone(),
+    }
+}
+
 /// Build one vehicle's typed Hub history. This does not open a database or
 /// retain source credentials. The caller must use `source_db_schema` before it
 /// decodes PostgreSQL rows into the input structures.

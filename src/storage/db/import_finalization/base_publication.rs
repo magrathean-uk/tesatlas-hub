@@ -15,7 +15,7 @@ struct ImportBasePublication<'a> {
     manifest: &'a SyncManifest,
     geofences: &'a [crate::source_db_projection::SourceDbGeofence],
     binding: &'a ProjectionBinding,
-    materialisation: Option<(&'a ProjectionCar, &'a [ProjectionDrive])>,
+    materialisation: Option<DirectImportMaterialisation<'a>>,
     retain_legacy_inventory: bool,
     replacement: Option<BaseReplacement<'a>>,
 }
@@ -84,13 +84,13 @@ fn publish_import_base_in_transaction(
         refuse_unplanned_import_seam_in_transaction(transaction, &vehicle_id.to_string())?;
     }
     staging_import_generation_session_in_transaction(transaction, run_id, source_id, vehicle_id, car_id)?;
-    if let Some((car, drives)) = materialisation {
+    if let Some(materialisation) = materialisation {
         reconcile_imported_materialisation_in_transaction(
             transaction,
             vehicle_id,
             car_id,
-            car,
-            drives,
+            materialisation.car,
+            materialisation.drives,
             ImportedProjectionRows::Attached,
             if let Some(BaseReplacement::Import(_)) = replacement {
                 PriorImportedDriveRows::Durable
@@ -98,8 +98,31 @@ fn publish_import_base_in_transaction(
                 PriorImportedDriveRows::None
             },
         )?;
+        // A window rebind applies its seam in the successor publication
+        // below, so its source charges must wait for that exact plan.
+        if !publication.rebinds_window()
+            && let Some(charges) = materialisation.charges
+        {
+            reconcile_imported_charge_history_in_transaction(
+                transaction,
+                vehicle_id,
+                car_id,
+                charges,
+                materialisation.charge_sample_stage,
+                None,
+                materialisation.sample_pack_plan,
+                materialisation.sample_stage_planned,
+                ImportedProjectionRows::Attached,
+            )?;
+        }
         if let Some(from_revision) = rebind_journal_from {
-            journal_rebound_rows_in_transaction(transaction, vehicle_id, car_id, drives, from_revision)?;
+            journal_rebound_rows_in_transaction(
+                transaction,
+                vehicle_id,
+                car_id,
+                materialisation.drives,
+                from_revision,
+            )?;
         }
     }
     match replacement {

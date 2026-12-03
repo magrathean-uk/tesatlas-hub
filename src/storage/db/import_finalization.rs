@@ -199,7 +199,10 @@ impl HubStore {
             fingerprint,
             geofences,
             projection_state,
-            Some((materialised_car, materialised_drives)),
+            Some(DirectImportMaterialisation::car_and_drives(
+                materialised_car,
+                materialised_drives,
+            )),
             false,
             None,
             None,
@@ -245,9 +248,16 @@ impl HubStore {
             fingerprint,
             geofences,
             projection_state,
-            Some((materialised_car, materialised_drives)),
+            Some(DirectImportMaterialisation::car_and_drives(
+                materialised_car,
+                materialised_drives,
+            )),
             false,
-            Some(ImportSeamPublication { digest: seam_digest, charges: materialised_charges, staged: None }),
+            Some(ImportSeamPublication {
+                digest: seam_digest,
+                charges: materialised_charges,
+                staged: None,
+            }),
             None,
         )
     }
@@ -266,7 +276,7 @@ impl HubStore {
         fingerprint: Sha256Digest,
         geofences: &[crate::source_db_projection::SourceDbGeofence],
         projection_state: &SourceDbProjectionState,
-        materialisation: Option<(&ProjectionCar, &[ProjectionDrive])>,
+        materialisation: Option<DirectImportMaterialisation<'_>>,
         retain_legacy_inventory: bool,
         seam: Option<ImportSeamPublication<'_>>,
         history: Option<&PreparedHistorySuccessor<'_>>,
@@ -962,6 +972,35 @@ impl HubStore {
         materialised_drives: &[ProjectionDrive],
         history: Option<&PreparedHistorySuccessor<'_>>,
     ) -> Result<SourceDbLegacyDirectBridgeResult, StoreError> {
+        self.bridge_legacy_source_db_direct_import_with_charge_history(
+            run_id,
+            source_id,
+            vehicle_id,
+            selected_car_id,
+            legacy_fingerprint,
+            logical_fingerprint,
+            projection_state,
+            DirectImportMaterialisation::car_and_drives(
+                materialised_car,
+                materialised_drives,
+            ),
+            history,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bridge_legacy_source_db_direct_import_with_charge_history(
+        &self,
+        run_id: Uuid,
+        source_id: Uuid,
+        vehicle_id: Uuid,
+        selected_car_id: i64,
+        legacy_fingerprint: Sha256Digest,
+        logical_fingerprint: Sha256Digest,
+        projection_state: &SourceDbProjectionState,
+        materialisation: DirectImportMaterialisation<'_>,
+        history: Option<&PreparedHistorySuccessor<'_>>,
+    ) -> Result<SourceDbLegacyDirectBridgeResult, StoreError> {
         self.bridge_legacy_source_db_direct_import_inner(
             run_id,
             source_id,
@@ -970,7 +1009,7 @@ impl HubStore {
             legacy_fingerprint,
             logical_fingerprint,
             projection_state,
-            Some((materialised_car, materialised_drives)),
+            Some(materialisation),
             history,
         )
     }
@@ -985,7 +1024,7 @@ impl HubStore {
         legacy_fingerprint: Sha256Digest,
         logical_fingerprint: Sha256Digest,
         projection_state: &SourceDbProjectionState,
-        materialisation: Option<(&ProjectionCar, &[ProjectionDrive])>,
+        materialisation: Option<DirectImportMaterialisation<'_>>,
         history: Option<&PreparedHistorySuccessor<'_>>,
     ) -> Result<SourceDbLegacyDirectBridgeResult, StoreError> {
         if run_id.is_nil() || source_id.is_nil() || vehicle_id.is_nil() || selected_car_id <= 0 {
@@ -1046,17 +1085,31 @@ impl HubStore {
             if candidate.legacy_fingerprint != legacy_fingerprint {
                 return Err(StoreError::SourceDbLegacyDirectRebaseRequired(vehicle_id));
             }
-            if let Some((car, drives)) = materialisation {
+            if let Some(materialisation) = materialisation {
                 reconcile_imported_materialisation_in_transaction(
                     &transaction,
                     vehicle_id,
                     selected_car_id,
-                    car,
-                    drives,
+                    materialisation.car,
+                    materialisation.drives,
                     ImportedProjectionRows::Attached,
                     PriorImportedDriveRows::Legacy,
                 )
                 .map_err(|error| legacy_direct_bridge_state_error(vehicle_id, error))?;
+                if let Some(charges) = materialisation.charges {
+                    reconcile_imported_charge_history_in_transaction(
+                        &transaction,
+                        vehicle_id,
+                        selected_car_id,
+                        charges,
+                        materialisation.charge_sample_stage,
+                        None,
+                        materialisation.sample_pack_plan,
+                        materialisation.sample_stage_planned,
+                        ImportedProjectionRows::Attached,
+                    )
+                    .map_err(|error| legacy_direct_bridge_state_error(vehicle_id, error))?;
+                }
             }
             replace_source_db_import_projection_state_from_attached_in_transaction(
                 &transaction,
@@ -1582,7 +1635,8 @@ impl HubStore {
     }
 
     /// As [`Self::finalize_import_generation_with_projection_state`], while
-    /// atomically seeding the selected car and completed-drive read models.
+    /// atomically seeding the selected car, completed-drive and charge-history
+    /// read models.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn finalize_import_generation_with_projection_state_and_materialisation(
         &self,
@@ -1600,6 +1654,41 @@ impl HubStore {
         materialised_drives: &[ProjectionDrive],
         retain_legacy_inventory: bool,
     ) -> Result<(), StoreError> {
+        self.finalize_import_generation_with_projection_state_and_charge_history(
+            run_id,
+            source_id,
+            vehicle_id,
+            car_id,
+            updated_at_ms,
+            manifest,
+            fingerprint,
+            geofences,
+            binding,
+            projection_state,
+            DirectImportMaterialisation::car_and_drives(
+                materialised_car,
+                materialised_drives,
+            ),
+            retain_legacy_inventory,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn finalize_import_generation_with_projection_state_and_charge_history(
+        &self,
+        run_id: Uuid,
+        source_id: Uuid,
+        vehicle_id: Uuid,
+        car_id: i64,
+        updated_at_ms: i64,
+        manifest: &SyncManifest,
+        fingerprint: Sha256Digest,
+        geofences: &[crate::source_db_projection::SourceDbGeofence],
+        binding: &ProjectionBinding,
+        projection_state: &SourceDbProjectionState,
+        materialisation: DirectImportMaterialisation<'_>,
+        retain_legacy_inventory: bool,
+    ) -> Result<(), StoreError> {
         self.finalize_import_generation_with_projection_state_inner(
             run_id,
             source_id,
@@ -1611,7 +1700,7 @@ impl HubStore {
             geofences,
             binding,
             projection_state,
-            Some((materialised_car, materialised_drives)),
+            Some(materialisation),
             retain_legacy_inventory,
             None,
             None,
@@ -1623,7 +1712,7 @@ impl HubStore {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn finalize_import_generation_replacing_base_with_materialisation(
         &self,
-        _gate: &PublicationGate,
+        gate: &PublicationGate,
         expected: &LineageManifestV2,
         run_id: Uuid,
         source_id: Uuid,
@@ -1637,6 +1726,42 @@ impl HubStore {
         projection_state: &SourceDbProjectionState,
         car: &ProjectionCar,
         drives: &[ProjectionDrive],
+        history: Option<&PreparedHistorySuccessor<'_>>,
+    ) -> Result<(), StoreError> {
+        self.finalize_import_generation_replacing_base_with_charge_history(
+            gate,
+            expected,
+            run_id,
+            source_id,
+            vehicle_id,
+            car_id,
+            updated_at_ms,
+            manifest,
+            fingerprint,
+            geofences,
+            binding,
+            projection_state,
+            DirectImportMaterialisation::car_and_drives(car, drives),
+            history,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn finalize_import_generation_replacing_base_with_charge_history(
+        &self,
+        _gate: &PublicationGate,
+        expected: &LineageManifestV2,
+        run_id: Uuid,
+        source_id: Uuid,
+        vehicle_id: Uuid,
+        car_id: i64,
+        updated_at_ms: i64,
+        manifest: &SyncManifest,
+        fingerprint: Sha256Digest,
+        geofences: &[crate::source_db_projection::SourceDbGeofence],
+        binding: &ProjectionBinding,
+        projection_state: &SourceDbProjectionState,
+        materialisation: DirectImportMaterialisation<'_>,
         history: Option<&PreparedHistorySuccessor<'_>>,
     ) -> Result<(), StoreError> {
         let current = self
@@ -1665,7 +1790,7 @@ impl HubStore {
             geofences,
             binding,
             projection_state,
-            Some((car, drives)),
+            Some(materialisation),
             false,
             Some(BaseReplacement::Import(expected)),
             history,
@@ -1685,7 +1810,7 @@ impl HubStore {
         geofences: &[crate::source_db_projection::SourceDbGeofence],
         binding: &ProjectionBinding,
         projection_state: &SourceDbProjectionState,
-        materialisation: Option<(&ProjectionCar, &[ProjectionDrive])>,
+        materialisation: Option<DirectImportMaterialisation<'_>>,
         retain_legacy_inventory: bool,
         replacement: Option<BaseReplacement<'_>>,
         history: Option<&PreparedHistorySuccessor<'_>>,
@@ -1796,6 +1921,50 @@ impl HubStore {
             &ImportPublicationIntent,
         )>,
     ) -> Result<(), StoreError> {
+        self.finalize_import_generation_with_projection_state_and_schema_22_and_charge_history(
+            publication_gate,
+            run_id,
+            source_id,
+            vehicle_id,
+            car_id,
+            updated_at_ms,
+            manifest,
+            fingerprint,
+            geofences,
+            binding,
+            projection_state,
+            DirectImportMaterialisation::car_and_drives(
+                materialised_car,
+                materialised_drives,
+            ),
+            schema_22_manifest,
+            schema_22_noop,
+            physical_head,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn finalize_import_generation_with_projection_state_and_schema_22_and_charge_history(
+        &self,
+        publication_gate: &PublicationGate,
+        run_id: Uuid,
+        source_id: Uuid,
+        vehicle_id: Uuid,
+        car_id: i64,
+        updated_at_ms: i64,
+        manifest: &SyncManifest,
+        fingerprint: Sha256Digest,
+        geofences: &[crate::source_db_projection::SourceDbGeofence],
+        binding: &ProjectionBinding,
+        projection_state: &SourceDbProjectionState,
+        materialisation: DirectImportMaterialisation<'_>,
+        schema_22_manifest: &SyncManifest,
+        schema_22_noop: &crate::updates_delivery::SignedNoOpState,
+        physical_head: Option<(
+            &crate::sync::physical_fragments::StagedPhysicalProjectionV3,
+            &ImportPublicationIntent,
+        )>,
+    ) -> Result<(), StoreError> {
         self.finalize_import_generation_with_projection_state_and_schema_22_inner(
             publication_gate,
             run_id,
@@ -1808,7 +1977,7 @@ impl HubStore {
             geofences,
             binding,
             projection_state,
-            Some((materialised_car, materialised_drives)),
+            Some(materialisation),
             schema_22_manifest,
             schema_22_noop,
             physical_head,
@@ -1829,7 +1998,7 @@ impl HubStore {
         geofences: &[crate::source_db_projection::SourceDbGeofence],
         binding: &ProjectionBinding,
         projection_state: &SourceDbProjectionState,
-        materialisation: Option<(&ProjectionCar, &[ProjectionDrive])>,
+        materialisation: Option<DirectImportMaterialisation<'_>>,
         schema_22_manifest: &SyncManifest,
         schema_22_noop: &crate::updates_delivery::SignedNoOpState,
         physical_head: Option<(
@@ -1912,16 +2081,29 @@ impl HubStore {
                 serde_json::from_str(&encoded).map_err(|_| StoreError::InvalidLifecycleSession)?;
             publish_manifest_in_transaction(&transaction, manifest, Some(binding))?;
             publish_schema_22_manifest_in(&transaction, schema_22_manifest)?;
-            if let Some((car, drives)) = materialisation {
+            if let Some(materialisation) = materialisation {
                 reconcile_imported_materialisation_in_transaction(
                     &transaction,
                     vehicle_id,
                     car_id,
-                    car,
-                    drives,
+                    materialisation.car,
+                    materialisation.drives,
                     ImportedProjectionRows::Attached,
                     PriorImportedDriveRows::None,
                 )?;
+                if let Some(charges) = materialisation.charges {
+                    reconcile_imported_charge_history_in_transaction(
+                        &transaction,
+                        vehicle_id,
+                        car_id,
+                        charges,
+                        materialisation.charge_sample_stage,
+                        None,
+                        materialisation.sample_pack_plan,
+                        materialisation.sample_stage_planned,
+                        ImportedProjectionRows::Attached,
+                    )?;
+                }
             }
             promote_imported_open_session_in_transaction(
                 &transaction,
@@ -2337,13 +2519,37 @@ impl HubStore {
         materialised_drives: &[ProjectionDrive],
         history: Option<&PreparedHistorySuccessor<'_>>,
     ) -> Result<OpenSessionSeedReport, StoreError> {
+        self.promote_import_generation_with_charge_history(
+            run_id,
+            source_id,
+            vehicle_id,
+            car_id,
+            updated_at_ms,
+            DirectImportMaterialisation::car_and_drives(
+                materialised_car,
+                materialised_drives,
+            ),
+            history,
+        )
+    }
+
+    pub(crate) fn promote_import_generation_with_charge_history(
+        &self,
+        run_id: Uuid,
+        source_id: Uuid,
+        vehicle_id: Uuid,
+        car_id: i64,
+        updated_at_ms: i64,
+        materialisation: DirectImportMaterialisation<'_>,
+        history: Option<&PreparedHistorySuccessor<'_>>,
+    ) -> Result<OpenSessionSeedReport, StoreError> {
         self.promote_import_generation_inner(
             run_id,
             source_id,
             vehicle_id,
             car_id,
             updated_at_ms,
-            Some((materialised_car, materialised_drives)),
+            Some(materialisation),
             history,
         )
     }
@@ -2355,7 +2561,7 @@ impl HubStore {
         vehicle_id: Uuid,
         car_id: i64,
         updated_at_ms: i64,
-        materialisation: Option<(&ProjectionCar, &[ProjectionDrive])>,
+        materialisation: Option<DirectImportMaterialisation<'_>>,
         history: Option<&PreparedHistorySuccessor<'_>>,
     ) -> Result<OpenSessionSeedReport, StoreError> {
         let mut connection = self.open()?;
@@ -2388,16 +2594,29 @@ impl HubStore {
                 .ok_or(StoreError::ImportGenerationNotFound)?;
         let session: SourceDbOpenSession =
             serde_json::from_str(&encoded).map_err(|_| StoreError::InvalidLifecycleSession)?;
-        if let Some((car, drives)) = materialisation {
+        if let Some(materialisation) = materialisation {
             reconcile_imported_materialisation_in_transaction(
                 &transaction,
                 vehicle_id,
                 car_id,
-                car,
-                drives,
+                materialisation.car,
+                materialisation.drives,
                 ImportedProjectionRows::Durable,
                 PriorImportedDriveRows::Durable,
             )?;
+            if let Some(charges) = materialisation.charges {
+                reconcile_imported_charge_history_in_transaction(
+                    &transaction,
+                    vehicle_id,
+                    car_id,
+                    charges,
+                    materialisation.charge_sample_stage,
+                    None,
+                    materialisation.sample_pack_plan,
+                    materialisation.sample_stage_planned,
+                    ImportedProjectionRows::Durable,
+                )?;
+            }
         }
         let report = promote_imported_open_session_in_transaction(
             &transaction,

@@ -422,6 +422,7 @@ fn publish_captured(
             materialised_car: &fixture.car,
             materialised_drives: &projected.snapshot.drives,
             materialised_charges: &projected.snapshot.charges,
+            charge_sample_stage: None,
         },
         &fixture.binding,
         &fixture.car,
@@ -1715,7 +1716,9 @@ fn broken_drive_handover_lifecycle_close_then_reimport_has_one_position_form() {
     promote_unchanged_direct_import(
         &fixture.store, &fixture.gate, run_id, fixture.binding.account_id,
         vehicle, CAR, T + HOUR, &mut capture,
-        Some((&second.snapshot.cars[0], &second.snapshot.drives)),
+        Some(crate::db::DirectImportMaterialisation::car_and_drives(
+            &second.snapshot.cars[0], &second.snapshot.drives,
+        )),
         None,
     ).unwrap();
     let after = fixture.store.load_lifecycle_state(vehicle).unwrap().unwrap();

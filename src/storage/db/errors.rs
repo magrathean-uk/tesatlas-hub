@@ -339,6 +339,8 @@ pub enum StoreError {
     SourceDbLegacyDirectRebaseRequired(Uuid),
     #[error("Source database projection-state capture failed: {0}")]
     SourceDbProjectionState(#[from] SourceDbProjectionStateError),
+    #[error("Source database staged charge history could not be read: {0}")]
+    SourceDbStage(String),
     #[error("invalid sync mutation: {0}")]
     SyncMutation(String),
     #[error("lineage pack is not verified and ready")]
@@ -766,6 +768,7 @@ mod n1_src_storage_db_errors_rs_display_tests {
                 StoreError::SourceDbImportProjectionStateMissing(..) => (),
                 StoreError::SourceDbLegacyDirectRebaseRequired(..) => (),
                 StoreError::SourceDbProjectionState(..) => (),
+                StoreError::SourceDbStage(..) => (),
                 StoreError::SyncMutation(..) => (),
                 StoreError::LineagePackNotReady => (),
                 StoreError::LineagePackDigestMismatch => (),
@@ -1037,6 +1040,7 @@ mod n1_src_storage_db_errors_rs_display_tests {
         check_store_error(StoreError::SourceDbImportProjectionStateMissing(example()));
         check_store_error(StoreError::SourceDbLegacyDirectRebaseRequired(example()));
         check_store_error(StoreError::SourceDbProjectionState(example()));
+        check_store_error(StoreError::SourceDbStage("example".to_owned()));
         check_store_error(StoreError::SyncMutation(example()));
         check_store_error(StoreError::LineagePackNotReady);
         check_store_error(StoreError::LineagePackDigestMismatch);

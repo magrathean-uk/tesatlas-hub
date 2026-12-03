@@ -22,6 +22,7 @@ pub(crate) struct WindowRebindBase<'a> {
     pub(crate) car: &'a ProjectionCar,
     pub(crate) drives: &'a [ProjectionDrive],
     pub(crate) charges: &'a [crate::hub_pack::ProjectionCharge],
+    pub(crate) charge_sample_stage: Option<&'a crate::source_db_stage::SourceDbStage>,
 }
 
 impl<'a> WindowRebindBase<'a> {
@@ -35,7 +36,14 @@ impl<'a> WindowRebindBase<'a> {
             manifest: self.manifest,
             geofences: self.geofences,
             binding: self.binding,
-            materialisation: Some((self.car, self.drives)),
+            materialisation: Some(DirectImportMaterialisation {
+                car: self.car,
+                drives: self.drives,
+                charges: Some(self.charges),
+                charge_sample_stage: self.charge_sample_stage,
+                sample_pack_plan: None,
+                sample_stage_planned: false,
+            }),
             retain_legacy_inventory: false,
             replacement: Some(BaseReplacement::Window(self.expected)),
         }
@@ -64,6 +72,7 @@ pub(crate) struct WindowRebindSeam<'a> {
     /// The final projection state, the seam's forms held.
     pub(crate) projection_state: &'a SourceDbProjectionState,
     pub(crate) seam_digest: [u8; 32],
+    pub(crate) pack_plan: &'a crate::import::source_db::seam::SeamPackPlan,
     pub(crate) staged: &'a [StagedSeamSync],
 }
 
@@ -236,7 +245,14 @@ impl HubStore {
             terminal_cursor: seam.terminal_cursor,
             fingerprint: seam.fingerprint,
             geofences: base.geofences,
-            materialisation: Some((base.car, base.drives)),
+            materialisation: Some(DirectImportMaterialisation {
+                car: base.car,
+                drives: base.drives,
+                charges: Some(base.charges),
+                charge_sample_stage: base.charge_sample_stage,
+                sample_pack_plan: Some(seam.pack_plan),
+                sample_stage_planned: false,
+            }),
             retain_legacy_inventory: false,
             seam: Some(ImportSeamPublication {
                 digest: seam.seam_digest,

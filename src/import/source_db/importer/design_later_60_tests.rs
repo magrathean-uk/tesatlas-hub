@@ -202,6 +202,7 @@ fn history_reimport_switches_both_routes_in_one_commit() {
                 materialised_car: &fixture.car,
                 materialised_drives: &projected.snapshot.drives,
                 materialised_charges: &projected.snapshot.charges,
+                charge_sample_stage: None,
             },
             &fixture.binding, &fixture.car, capture, &mut planned, SuccessorTarget::Head(Some(&mut input)),
         );

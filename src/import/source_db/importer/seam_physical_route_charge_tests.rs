@@ -43,6 +43,7 @@ fn import_both(
             materialised_car: &fixture.car,
             materialised_drives: &projected.snapshot.drives,
             materialised_charges: &projected.snapshot.charges,
+            charge_sample_stage: None,
         },
         &fixture.binding,
         &fixture.car,

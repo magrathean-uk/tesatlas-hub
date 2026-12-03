@@ -525,6 +525,7 @@ struct PlannedSuccessorRun<'a> {
     materialised_car: &'a ProjectionCar,
     materialised_drives: &'a [ProjectionDrive],
     materialised_charges: &'a [ProjectionCharge],
+    charge_sample_stage: Option<&'a crate::source_db_stage::SourceDbStage>,
 }
 
 /// Where a planned direct successor's packs are catalogued.
@@ -704,6 +705,10 @@ fn publish_planned_direct_successor_to(
     } else {
         None
     };
+    let charge_sample_stage = history
+        .as_ref()
+        .map(|history| history.working.stage())
+        .or(run.charge_sample_stage);
     match target {
         SuccessorTarget::Head(_) => store.finalize_import_generation_delta_successors_with_staged_seam(
             run.run_id,
@@ -720,6 +725,9 @@ fn publish_planned_direct_successor_to(
             run.materialised_car,
             run.materialised_drives,
             run.materialised_charges,
+            charge_sample_stage,
+            &planned.seam.packs,
+            history.is_some(),
             planned.seam_digest,
             &planned.seam_sync,
             history.as_ref().map(|history| &history.transaction),
@@ -736,6 +744,7 @@ fn publish_planned_direct_successor_to(
                     fingerprint: run.fingerprint,
                     projection_state: &projection_state,
                     seam_digest: planned.seam_digest,
+                    pack_plan: &planned.seam.packs,
                     staged: &planned.seam_sync,
                 },
             )?;

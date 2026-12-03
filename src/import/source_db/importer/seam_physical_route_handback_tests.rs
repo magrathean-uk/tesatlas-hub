@@ -85,6 +85,7 @@ fn import_charges(
             materialised_car: &fixture.car,
             materialised_drives: &projected.snapshot.drives,
             materialised_charges: &projected.snapshot.charges,
+            charge_sample_stage: None,
         },
         &fixture.binding,
         &fixture.car,
@@ -850,6 +851,7 @@ fn rebind_window(
             materialised_car: &fixture.car,
             materialised_drives: &projected.snapshot.drives,
             materialised_charges: &projected.snapshot.charges,
+            charge_sample_stage: None,
         },
         &expected,
         &manifest,
@@ -1072,6 +1074,7 @@ fn seam_physical_route_import_after_windows_rebinds_only_a_window_only_base() {
             car: &fixture.car,
             drives: &projected.snapshot.drives,
             charges: &projected.snapshot.charges,
+            charge_sample_stage: None,
         },
         &state,
     );

@@ -16,7 +16,7 @@ struct DeltaSuccessorPublication<'a> {
     terminal_cursor: &'a OpaqueCursor,
     fingerprint: Sha256Digest,
     geofences: &'a [crate::source_db_projection::SourceDbGeofence],
-    materialisation: Option<(&'a ProjectionCar, &'a [ProjectionDrive])>,
+    materialisation: Option<DirectImportMaterialisation<'a>>,
     retain_legacy_inventory: bool,
     seam: Option<ImportSeamPublication<'a>>,
 }
@@ -176,8 +176,15 @@ fn publish_delta_successors_in_transaction(
         .checked_add(1)
         .and_then(|ordinal| u32::try_from(ordinal).ok())
         .ok_or(StoreError::LineageCatalogConflict)?;
-    if let (Some(seam), Some((_, drives))) = (seam, materialisation) {
-        apply_staged_import_seam_in_transaction(transaction, vehicle_id, drives, seam, deltas, binding)?;
+    if let (Some(seam), Some(materialisation)) = (seam, materialisation) {
+        apply_staged_import_seam_in_transaction(
+            transaction,
+            vehicle_id,
+            materialisation.drives,
+            seam,
+            deltas,
+            binding,
+        )?;
     }
     let mut expected_sequence = first_delta.from_sequence;
     let mut expected_digest = first_delta.parent_chain_digest;
@@ -218,23 +225,41 @@ fn publish_delta_successors_in_transaction(
     }
     publish_staged_import_seam_in_transaction(transaction, vehicle_id, seam, deltas)?;
     match materialisation {
-        Some((car, drives)) => {
+        Some(materialisation) => {
             // The packs were written from a plan; publication plans
             // again from the same store and refuses another one.
-            let charge_seam =
-                replan_import_seam_in_transaction(transaction, vehicle_id, car_id, drives, seam)?;
+            let charge_seam = replan_import_seam_in_transaction(
+                transaction,
+                vehicle_id,
+                car_id,
+                materialisation.drives,
+                seam,
+            )?;
             reconcile_imported_materialisation_in_transaction(
                 transaction,
                 vehicle_id,
                 car_id,
-                car,
-                drives,
+                materialisation.car,
+                materialisation.drives,
                 ImportedProjectionRows::Attached,
                 PriorImportedDriveRows::Durable,
             )?;
-            if let Some((plan, charges)) = charge_seam {
+            if let Some((plan, charges)) = charge_seam.as_ref() {
                 apply_import_seam_to_charges_in_transaction(
-                    transaction, vehicle_id, &plan, charges, true,
+                    transaction, vehicle_id, plan, charges, true,
+                )?;
+            }
+            if let Some(charges) = materialisation.charges {
+                reconcile_imported_charge_history_in_transaction(
+                    transaction,
+                    vehicle_id,
+                    car_id,
+                    charges,
+                    materialisation.charge_sample_stage,
+                    charge_seam.as_ref().map(|(plan, _)| plan),
+                    materialisation.sample_pack_plan,
+                    materialisation.sample_stage_planned,
+                    ImportedProjectionRows::Attached,
                 )?;
             }
         }

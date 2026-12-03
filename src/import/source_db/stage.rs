@@ -52,6 +52,11 @@ const CHARGE_SAMPLES_PAGE_SQL: &str = "SELECT source_id, row_json
        AND source_id > ?2
      ORDER BY source_id ASC
      LIMIT ?3";
+const CHARGE_SAMPLES_ALL_PAGE_SQL: &str = "SELECT source_id, row_json
+     FROM stage_rows
+     WHERE table_name = 'charges' AND source_id > ?1
+     ORDER BY source_id ASC
+     LIMIT ?2";
 
 /// Fixed source-table names accepted by the source database stage. Callers cannot
 /// interpolate relation names into a query.
@@ -265,6 +270,10 @@ impl OwnedSourceDbStage {
 
     pub(crate) fn stage_mut(&mut self) -> &mut SourceDbStage {
         self.0.as_mut().expect("owned stage is present")
+    }
+
+    pub(crate) fn stage(&self) -> &SourceDbStage {
+        self.0.as_ref().expect("owned stage is present")
     }
 
     pub(crate) fn take(mut self) -> SourceDbStage {
@@ -990,6 +999,53 @@ impl SourceDbStage {
             return Err(SourceDbStageError::InvalidSourceId);
         }
         self.page_charge_samples(charging_process_id, after_id, limit)
+    }
+
+    /// Page every staged source charge sample by its source id. Import
+    /// publication uses this cursor to reconcile the bounded public history
+    /// read model without retaining a vehicle's sample history in memory.
+    pub fn charge_samples_page<T: DeserializeOwned>(
+        &self,
+        after_id: i64,
+        limit: u32,
+    ) -> Result<SourceDbStagePage<T>, SourceDbStageError> {
+        if after_id < 0 {
+            return Err(SourceDbStageError::InvalidPageCursor);
+        }
+        if !(1..=MAX_PAGE_SIZE).contains(&limit) {
+            return Err(SourceDbStageError::InvalidPageSize);
+        }
+        if self.stats()?.state != SourceDbStageState::Sealed {
+            return Err(SourceDbStageError::StageNotSealed);
+        }
+        let query_limit = i64::from(limit) + 1;
+        let mut statement = self.connection.prepare(CHARGE_SAMPLES_ALL_PAGE_SQL)?;
+        let mut output = statement
+            .query_map(params![after_id, query_limit], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?
+            .map(|row| {
+                let (source_id, json) = row?;
+                let value = serde_json::from_str(&json).map_err(|source| {
+                    SourceDbStageError::StoredRowDecode {
+                        table: SourceDbStageTable::Charges.as_str(),
+                        source_id,
+                        source,
+                    }
+                })?;
+                Ok(SourceDbStageRow { source_id, value })
+            })
+            .collect::<Result<Vec<_>, SourceDbStageError>>()?;
+        let next_after_id = if output.len() > usize::try_from(limit).expect("u32 fits usize") {
+            output.pop();
+            output.last().map(|row| row.source_id)
+        } else {
+            None
+        };
+        Ok(SourceDbStagePage {
+            rows: output,
+            next_after_id,
+        })
     }
 
     fn page_charge_samples<T: DeserializeOwned>(

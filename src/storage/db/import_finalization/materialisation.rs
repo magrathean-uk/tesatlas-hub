@@ -3,6 +3,32 @@
 // The imported lifecycle materialisation an import finalisation reconciles.
 
 #[derive(Clone, Copy)]
+pub(crate) struct DirectImportMaterialisation<'a> {
+    pub(crate) car: &'a ProjectionCar,
+    pub(crate) drives: &'a [ProjectionDrive],
+    pub(crate) charges: Option<&'a [crate::hub_pack::ProjectionCharge]>,
+    pub(crate) charge_sample_stage: Option<&'a crate::source_db_stage::SourceDbStage>,
+    pub(crate) sample_pack_plan: Option<&'a crate::import::source_db::seam::SeamPackPlan>,
+    pub(crate) sample_stage_planned: bool,
+}
+
+impl<'a> DirectImportMaterialisation<'a> {
+    pub(crate) fn car_and_drives(
+        car: &'a ProjectionCar,
+        drives: &'a [ProjectionDrive],
+    ) -> Self {
+        Self {
+            car,
+            drives,
+            charges: None,
+            charge_sample_stage: None,
+            sample_pack_plan: None,
+            sample_stage_planned: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 enum ImportedProjectionRows {
     Attached,
     Durable,
@@ -32,6 +58,7 @@ fn reconcile_imported_materialisation_in_transaction(
     }
 
     let vehicle_key = vehicle_id.to_string();
+
     let projection_rows = |entity_ordinal: u8| -> Result<Vec<(i64, i64, Vec<u8>)>, StoreError> {
         match current_rows {
             ImportedProjectionRows::Attached => {
@@ -172,4 +199,233 @@ fn reconcile_imported_materialisation_in_transaction(
         drives,
         &prior_imported_drive_ids,
     )
+}
+
+/// Reconcile the source charge history copied into the public HTTP read
+/// model. Summaries are already bounded in the direct capture; samples page
+/// from the sealed source stage so a long history never enters memory at
+/// once. When a seam was planned, only source sessions the packs retain are
+/// written and source samples follow the same instant and parent rules.
+fn reconcile_imported_charge_history_in_transaction(
+    transaction: &Transaction<'_>,
+    vehicle_id: Uuid,
+    car_id: i64,
+    charges: &[crate::hub_pack::ProjectionCharge],
+    sample_stage: Option<&crate::source_db_stage::SourceDbStage>,
+    seam: Option<&crate::import::source_db::seam::SeamPlan>,
+    sample_pack_plan: Option<&crate::import::source_db::seam::SeamPackPlan>,
+    sample_stage_planned: bool,
+    current_rows: ImportedProjectionRows,
+) -> Result<(), StoreError> {
+    use crate::db::hub_ids::{HUB_ID_BASE, is_hub_id};
+    use crate::import::source_db::seam::{ChildRow, PackedChild, PackedSession};
+
+    if vehicle_id.is_nil() || car_id <= 0 {
+        return Err(StoreError::InvalidImportGeneration);
+    }
+    let vehicle_key = vehicle_id.to_string();
+    transaction.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS import_kept_charge_ids (id INTEGER PRIMARY KEY);
+         DELETE FROM import_kept_charge_ids;
+         CREATE TEMP TABLE IF NOT EXISTS import_seen_charge_samples (id INTEGER PRIMARY KEY);
+         DELETE FROM import_seen_charge_samples;",
+    ).map_err(StoreError::LifecycleWrite)?;
+    {
+        let mut query = transaction.prepare(
+            "SELECT charge_id FROM materialised_charges WHERE vehicle_id = ?1 AND charge_id < ?2",
+        ).map_err(StoreError::LifecycleWrite)?;
+        let ids = query.query_map(params![vehicle_key.as_str(), HUB_ID_BASE], |row| row.get::<_, i64>(0))
+            .map_err(StoreError::LifecycleWrite)?;
+        for id in ids {
+            let id = id.map_err(StoreError::LifecycleWrite)?;
+            if seam.is_some_and(|plan| plan.charges.hub_kept.contains(&id))
+                || sample_pack_plan.is_some_and(|plan| plan.retains_charge(id))
+            {
+                transaction.execute("INSERT INTO import_kept_charge_ids VALUES (?1)", [id])
+                    .map_err(StoreError::LifecycleWrite)?;
+            }
+        }
+    }
+
+    // A replacement may remove source rows while keeping Hub-range rows.
+    // The attached capture owns the complete current set; use it for a
+    // bounded SQL anti-join instead of building another history-sized set.
+    let delete_missing = |table: &str, id_column: &str, ordinal: u8| {
+        let retained = if table == "materialised_charges" {
+            "AND charge_id NOT IN (SELECT id FROM import_kept_charge_ids)"
+        } else {
+            ""
+        };
+        let sql = match current_rows {
+            ImportedProjectionRows::Attached => format!(
+                "DELETE FROM {table} WHERE vehicle_id = ?1 AND {id_column} < ?2
+                 {retained}
+                 AND NOT EXISTS(
+                    SELECT 1 FROM {alias}.current_rows AS current
+                     WHERE current.entity_ordinal = ?3 AND current.entity_id = {table}.{id_column}
+                 )",
+                alias = crate::db::import_table_names::import_state_spool_alias!(),
+            ),
+            ImportedProjectionRows::Durable => format!(
+                "DELETE FROM {table} WHERE vehicle_id = ?1 AND {id_column} < ?2
+                 {retained}
+                 AND NOT EXISTS(
+                    SELECT 1 FROM {rows} AS current
+                     WHERE current.vehicle_id = ?1 AND current.entity_ordinal = ?3
+                       AND current.entity_id = {table}.{id_column}
+                 )",
+                rows = crate::db::import_table_names::import_projection_state_rows_table!(),
+            ),
+        };
+        transaction
+            .execute(&sql, params![vehicle_key.as_str(), HUB_ID_BASE, i64::from(ordinal)])
+            .map_err(StoreError::LifecycleWrite)
+    };
+    delete_missing("materialised_charges", "charge_id", SourceDbProjectionStateEntity::Charge.ordinal())?;
+    delete_missing(
+        "materialised_charge_samples",
+        "sample_id",
+        SourceDbProjectionStateEntity::ChargeSample.ordinal(),
+    )?;
+
+    let imported_charge = |id: i64| {
+        seam.map_or_else(
+            || sample_pack_plan.is_none_or(|plan| matches!(plan.charge(id), Some(PackedSession::Keep { .. }))),
+            |plan| plan.charges.imported.binary_search(&id).is_ok(),
+        )
+    };
+    let mut previous_id = 0_i64;
+    for charge in charges {
+        if charge.id <= previous_id
+            || is_hub_id(charge.id)
+            || charge.id <= 0
+            || charge.car_id != car_id
+        {
+            return Err(StoreError::InvalidImportGeneration);
+        }
+        previous_id = charge.id;
+        if !imported_charge(charge.id) {
+            if seam.is_some_and(|plan| plan.charges.hub_kept.contains(&charge.id))
+                || sample_pack_plan.is_some_and(|plan| plan.retains_charge(charge.id))
+            {
+                continue;
+            }
+            transaction
+                .execute(
+                    "DELETE FROM materialised_charges
+                      WHERE vehicle_id = ?1 AND charge_id = ?2 AND charge_id < ?3",
+                    params![vehicle_key.as_str(), charge.id, HUB_ID_BASE],
+                )
+                .map_err(StoreError::LifecycleWrite)?;
+            continue;
+        }
+        let bounds = seam.and_then(|plan| {
+            plan.charges
+                .widened
+                .iter()
+                .find(|bounds| bounds.id == charge.id)
+                .map(|bounds| (bounds.start_ms, bounds.end_ms))
+        });
+        let bounds = bounds.or_else(|| match sample_pack_plan.and_then(|plan| plan.charge(charge.id)) {
+            Some(PackedSession::Keep { bounds }) => bounds,
+            _ => None,
+        });
+        let planned = planned_import_charge(charge, bounds);
+        let json = serde_json::to_string(&planned).map_err(StoreError::SerializeLifecycleRow)?;
+        transaction
+            .execute(
+                "INSERT INTO materialised_charges(vehicle_id, charge_id, car_id, charge_json)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(vehicle_id, charge_id) DO UPDATE SET
+                    car_id = excluded.car_id, charge_json = excluded.charge_json
+                 WHERE materialised_charges.car_id IS NOT excluded.car_id
+                    OR materialised_charges.charge_json IS NOT excluded.charge_json",
+                params![vehicle_key.as_str(), planned.id, planned.car_id, json],
+            )
+            .map_err(StoreError::LifecycleWrite)?;
+    }
+
+    let Some(stage) = sample_stage else {
+        return Ok(());
+    };
+    let mut after_id = 0_i64;
+    loop {
+        let page = stage
+            .charge_samples_page::<crate::source_db_projection::SourceDbChargePhysicalV2_2>(
+                after_id, 512,
+            )
+            .map_err(|error| StoreError::SourceDbStage(error.to_string()))?;
+        for row in page.rows {
+            if row.source_id <= after_id
+                || i64::from(row.value.id) != row.source_id
+                || row.value.charging_process_id <= 0
+            {
+                return Err(StoreError::InvalidImportGeneration);
+            }
+            // A planned physical stage also contains retained Hub samples.
+            // They already belong to the read model and must not be rewritten.
+            if is_hub_id(row.source_id) {
+                after_id = row.source_id;
+                continue;
+            }
+            let mut sample =
+                crate::source_db_projection::project_physical_charge_sample_v2_2(&row.value);
+            if let Some(plan) = sample_pack_plan.filter(|_| !sample_stage_planned) {
+                match plan.charge_sample(ChildRow {
+                    id: sample.id,
+                    at_ms: sample.timestamp_ms,
+                    parent: Some(sample.charge_process_id),
+                }) {
+                    PackedChild::Skip => {
+                        transaction
+                            .execute(
+                                "DELETE FROM materialised_charge_samples
+                                  WHERE vehicle_id = ?1 AND sample_id = ?2 AND sample_id < ?3",
+                                params![vehicle_key.as_str(), sample.id, HUB_ID_BASE],
+                            )
+                            .map_err(StoreError::LifecycleWrite)?;
+                        after_id = row.source_id;
+                        continue;
+                    }
+                    PackedChild::Keep { parent } => {
+                        sample.charge_process_id = parent.unwrap_or(sample.charge_process_id);
+                    }
+                }
+            }
+            if !imported_charge(sample.charge_process_id)
+                && seam.is_some_and(|plan| {
+                    !plan.charges.hub_kept.contains(&sample.charge_process_id)
+                })
+            {
+                return Err(StoreError::InvalidImportGeneration);
+            }
+            transaction.execute("INSERT INTO import_seen_charge_samples VALUES (?1)", [sample.id])
+                .map_err(StoreError::LifecycleWrite)?;
+            let json = serde_json::to_string(&sample).map_err(StoreError::SerializeLifecycleRow)?;
+            transaction
+                .execute(
+                    "INSERT INTO materialised_charge_samples(vehicle_id, sample_id, charge_id, sample_json)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(vehicle_id, sample_id) DO UPDATE SET
+                        charge_id = excluded.charge_id, sample_json = excluded.sample_json
+                     WHERE materialised_charge_samples.charge_id IS NOT excluded.charge_id
+                        OR materialised_charge_samples.sample_json IS NOT excluded.sample_json",
+                    params![vehicle_key.as_str(), sample.id, sample.charge_process_id, json],
+                )
+                .map_err(StoreError::LifecycleWrite)?;
+            after_id = row.source_id;
+        }
+        match page.next_after_id {
+            Some(next) => after_id = next,
+            None => {
+                transaction.execute(
+                    "DELETE FROM materialised_charge_samples
+                     WHERE vehicle_id = ?1 AND sample_id < ?2
+                       AND sample_id NOT IN (SELECT id FROM import_seen_charge_samples)",
+                    params![vehicle_key.as_str(), HUB_ID_BASE],
+                ).map_err(StoreError::LifecycleWrite)?;
+                return Ok(());
+            }
+        }
+    }
 }

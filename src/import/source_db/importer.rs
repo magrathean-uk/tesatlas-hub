@@ -1286,8 +1286,12 @@ async fn import_pass(
         let history = history_input.as_mut()
             .map(|input| prepare_history_catchup(store, cursor_key, &publication_gate, input, None, false))
             .transpose()?;
+        let charge_sample_stage = history
+            .as_ref()
+            .map(|history| history.working.stage())
+            .or_else(|| physical_stage.as_ref().map(|stage| stage.stage()));
         let bridged = store
-            .bridge_legacy_source_db_direct_import_with_materialisation(
+            .bridge_legacy_source_db_direct_import_with_charge_history(
                 run_id,
                 registered_source.source_id,
                 vehicle.vehicle_id,
@@ -1295,8 +1299,14 @@ async fn import_pass(
                 legacy_fingerprint,
                 direct.fingerprint,
                 &projection_state,
-                &materialised_car,
-                &materialised_drives,
+                crate::db::DirectImportMaterialisation {
+                    car: &materialised_car,
+                    drives: &materialised_drives,
+                    charges: Some(&materialised_charges),
+                    charge_sample_stage,
+                    sample_pack_plan: physical_seam.as_ref(),
+                    sample_stage_planned: history.is_some(),
+                },
                 history.as_ref().map(|history| &history.transaction),
             )
             .map_err(legacy_direct_bridge_error)?;
@@ -1333,6 +1343,10 @@ async fn import_pass(
                 store, cursor_key, &publication_gate, input, physical_seam.as_ref(), false,
             )
         }).transpose()?;
+        let charge_sample_stage = history
+            .as_ref()
+            .map(|history| history.working.stage())
+            .or_else(|| physical_stage.as_ref().map(|stage| stage.stage()));
         if let Some(budget) = refresh_budget {
             budget.check()?;
         }
@@ -1345,7 +1359,14 @@ async fn import_pass(
             selected_car_id,
             request.imported_at_ms,
             &mut direct,
-            Some((&materialised_car, &materialised_drives)),
+            Some(crate::db::DirectImportMaterialisation {
+                car: &materialised_car,
+                drives: &materialised_drives,
+                charges: Some(&materialised_charges),
+                charge_sample_stage,
+                sample_pack_plan: physical_seam.as_ref(),
+                sample_stage_planned: history.is_some(),
+            }),
             history.as_ref().map(|history| &history.transaction),
         )?;
         run_guard.disarm();
@@ -1466,6 +1487,7 @@ async fn import_pass(
                     materialised_car: &materialised_car,
                     materialised_drives: &materialised_drives,
                     materialised_charges: &materialised_charges,
+                    charge_sample_stage: physical_stage.as_ref().map(|stage| stage.stage()),
                 },
                 &binding,
                 &selected_car,
@@ -1547,6 +1569,7 @@ async fn import_pass(
                 materialised_car: &materialised_car,
                 materialised_drives: &materialised_drives,
                 materialised_charges: &materialised_charges,
+                charge_sample_stage: physical_stage.as_ref().map(|stage| stage.stage()),
             },
             expected,
             &manifest,
@@ -1666,10 +1689,14 @@ async fn import_pass(
     } else {
         None
     };
+    let charge_sample_stage = history
+        .as_ref()
+        .map(|history| history.working.stage())
+        .or_else(|| physical_stage.as_ref().map(|stage| stage.stage()));
     // A pre-commit failure can leave only unreferenced candidate packs; repair
     // may remove those safely. After the transaction commits they are catalogued.
     let finalization = if let Some(expected) = replacement.as_ref() {
-        store.finalize_import_generation_replacing_base_with_materialisation(
+        store.finalize_import_generation_replacing_base_with_charge_history(
             &publication_gate,
             expected,
             run_id,
@@ -1682,12 +1709,18 @@ async fn import_pass(
             &direct.geofences,
             &binding,
             projection_state,
-            &materialised_car,
-            &materialised_drives,
+            crate::db::DirectImportMaterialisation {
+                car: &materialised_car,
+                drives: &materialised_drives,
+                charges: Some(&materialised_charges),
+                charge_sample_stage,
+                sample_pack_plan: physical_seam.as_ref(),
+                sample_stage_planned: history.is_some(),
+            },
             history.as_ref().map(|history| &history.transaction),
         )
     } else if let Some(prepared) = prepared_schema_22.as_ref() {
-        store.finalize_import_generation_with_projection_state_and_schema_22_and_materialisation(
+        store.finalize_import_generation_with_projection_state_and_schema_22_and_charge_history(
             &publication_gate,
             run_id,
             registered_source.source_id,
@@ -1699,14 +1732,20 @@ async fn import_pass(
             &direct.geofences,
             &binding,
             projection_state,
-            &materialised_car,
-            &materialised_drives,
+            crate::db::DirectImportMaterialisation {
+                car: &materialised_car,
+                drives: &materialised_drives,
+                charges: Some(&materialised_charges),
+                charge_sample_stage,
+                sample_pack_plan: physical_seam.as_ref(),
+                sample_stage_planned: history.is_some(),
+            },
             &prepared.manifest,
             &prepared.noop,
             first_physical_head.as_ref().zip(publication.as_ref()),
         )
     } else {
-        store.finalize_import_generation_with_projection_state_and_materialisation(
+        store.finalize_import_generation_with_projection_state_and_charge_history(
             run_id,
             registered_source.source_id,
             vehicle.vehicle_id,
@@ -1717,8 +1756,14 @@ async fn import_pass(
             &direct.geofences,
             &binding,
             projection_state,
-            &materialised_car,
-            &materialised_drives,
+            crate::db::DirectImportMaterialisation {
+                car: &materialised_car,
+                drives: &materialised_drives,
+                charges: Some(&materialised_charges),
+                charge_sample_stage,
+                sample_pack_plan: physical_seam.as_ref(),
+                sample_stage_planned: history.is_some(),
+            },
             false,
         )
     };

@@ -14,6 +14,7 @@ use rusqlite::params;
 
 use super::*;
 use crate::source_db_projection::{SourceDbCharge, SourceDbChargingProcess};
+use crate::source_db_stage::{SourceDbStage, SourceDbStageTable};
 
 /// A source charging process.
 pub(super) fn source_process(id: i64, start_ms: i64, end_ms: i64) -> SourceDbChargingProcess {
@@ -27,9 +28,52 @@ pub(super) fn source_process(id: i64, start_ms: i64, end_ms: i64) -> SourceDbCha
 /// A source charge sample.
 pub(super) fn source_sample(id: i64, process: i64, date_ms: i64) -> SourceDbCharge {
     serde_json::from_value(serde_json::json!({
-        "id": id, "charging_process_id": process, "date_ms": date_ms, "battery_level": 50
+        "id": id, "charging_process_id": process, "date_ms": date_ms, "battery_level": 50,
+        "charge_energy_added_kwh": 0.25, "charger_power_kw": 11.0, "ideal_range_km": 100.0
     }))
     .expect("source charge sample")
+}
+
+fn physical_stage_sample(
+    sample: &SourceDbCharge,
+    parent: i64,
+) -> crate::source_db_projection::SourceDbChargePhysicalV2_2 {
+    use crate::hub_pack::ProjectionFixedNumericV2_2::{Finite, NaN};
+
+    let fixed = |value: Option<f64>, scale: i32| {
+        value.map_or(NaN, |value| Finite((value * 10_f64.powi(scale)).round() as i64))
+    };
+    crate::source_db_projection::SourceDbChargePhysicalV2_2 {
+        id: i32::try_from(sample.id).expect("physical sample id"),
+        charging_process_id: i32::try_from(parent).expect("physical parent id"),
+        date_pg_us: sample
+            .date_ms
+            .saturating_mul(1_000)
+            .saturating_sub(946_684_800_000_000),
+        battery_heater: sample.battery_heater,
+        battery_heater_on: sample.battery_heater_on,
+        battery_heater_no_power: sample.battery_heater_no_power,
+        battery_level: sample.battery_level.map(|value| value as i16),
+        usable_battery_level: sample.usable_battery_level.map(|value| value as i16),
+        charge_energy_added_e2: fixed(sample.charge_energy_added_kwh, 2),
+        charger_actual_current: sample.charger_actual_current.map(|value| value as i16),
+        charger_phases: sample.charger_phases.map(|value| value as i16),
+        charger_pilot_current: sample.charger_pilot_current.map(|value| value as i16),
+        charger_power: sample.charger_power_kw.unwrap_or_default() as i16,
+        charger_voltage: sample.charger_voltage.map(|value| value as i16),
+        conn_charge_cable: sample.charge_cable.clone(),
+        fast_charger_present: sample.fast_charger_present,
+        fast_charger_brand: sample.fast_charger_brand.clone(),
+        fast_charger_type: sample.fast_charger_type.clone(),
+        ideal_battery_range_km_e2: fixed(sample.ideal_range_km, 2),
+        rated_battery_range_km_e2: sample
+            .rated_range_km
+            .map(|value| Finite((value * 100.0).round() as i64)),
+        not_enough_power_to_heat: sample.not_enough_power_to_heat,
+        outside_temp_e1: sample
+            .outside_temp_c
+            .map(|value| Finite((value * 10.0).round() as i64)),
+    }
 }
 
 /// The base's history with these charges added.
@@ -83,7 +127,43 @@ pub(super) fn capture_all(
 pub(super) fn import(fixture: &Fixture, history: &SourceDbHistory, at_ms: i64) -> SourceDbSeamSkipped {
     let projected = project_vehicle(history, CAR).expect("projection");
     let mut planned = plan(fixture, &projected);
+    let stage_directory = crate::private_tempdir().expect("stage directory");
+    let mut sample_stage = SourceDbStage::create_physical_v3(
+        stage_directory.path(),
+        crate::physical_fragments::tests::stage_limits(),
+    )
+    .expect("sample stage");
+    for sample in &history.charges {
+        let sample = physical_stage_sample(sample, sample.charging_process_id);
+        sample_stage
+            .insert(SourceDbStageTable::Charges, i64::from(sample.id), &sample)
+            .expect("stage source sample");
+    }
+    sample_stage.seal().expect("seal sample stage");
     let run_id = begin_run(fixture, at_ms);
+    let source_fingerprint =
+        Sha256Digest::of_bytes(&serde_json::to_vec(history).expect("history fingerprint"));
+    let fingerprint = seam_folded_fingerprint(
+        &fixture.store, &fixture.gate, fixture.binding.vehicle_id, CAR,
+        &projected.snapshot.drives, &projected.snapshot.charges, source_fingerprint,
+    );
+    if fixture.store.source_fingerprint_matches(fixture.binding.vehicle_id, fingerprint).unwrap() {
+        let mut direct = StagedProjectionPacks::new(vec![], projected.report, fingerprint, vec![]);
+        promote_unchanged_direct_import(
+            &fixture.store, &fixture.gate, run_id, fixture.binding.account_id,
+            fixture.binding.vehicle_id, CAR, at_ms, &mut direct,
+            Some(crate::db::DirectImportMaterialisation {
+                car: &fixture.car,
+                drives: &projected.snapshot.drives,
+                charges: Some(&projected.snapshot.charges),
+                charge_sample_stage: Some(&sample_stage),
+                sample_pack_plan: Some(&planned.seam.packs),
+                sample_stage_planned: false,
+            }),
+            None,
+        ).expect("unchanged import promotion");
+        return SourceDbSeamSkipped::default();
+    }
     let capture = capture_all(fixture, run_id, &projected);
     let base_snapshot_id = fixture
         .store
@@ -101,11 +181,12 @@ pub(super) fn import(fixture: &Fixture, history: &SourceDbHistory, at_ms: i64) -
             imported_at_ms: at_ms,
             base_snapshot_id,
             minimum_free_bytes: 0,
-            fingerprint: Sha256Digest::of_bytes(format!("charges-{run_id}").as_bytes()),
+            fingerprint,
             geofences: &[],
             materialised_car: &fixture.car,
             materialised_drives: &projected.snapshot.drives,
             materialised_charges: &projected.snapshot.charges,
+            charge_sample_stage: Some(&sample_stage),
         },
         &fixture.binding,
         &fixture.car,
@@ -181,7 +262,8 @@ pub(super) fn hub_charges(
         transaction
             .execute(
                 "INSERT INTO materialised_charges(vehicle_id, charge_id, car_id, charge_json)
-                 VALUES (?1, ?2, ?3, ?4)",
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(vehicle_id, charge_id) DO UPDATE SET car_id = excluded.car_id, charge_json = excluded.charge_json",
                 params![vehicle.as_str(), id, CAR, json],
             )
             .expect("Hub charge");
@@ -478,10 +560,37 @@ fn import_seam_charge_across_an_edge_is_stored_once() {
         }
     );
 
-    assert!(store_charges(&fixture.store, vehicle_id).is_empty(), "H1 lost; import stores no source charge");
+    // The public HTTP history routes read the materialised history tables.
+    // They must agree with the latest published head and the source archive.
+    let page = fixture
+        .store
+        .materialised_charges_page(vehicle_id, 0, i64::MAX, None, 10)
+        .expect("public charge page");
+    assert_eq!(page.iter().map(|charge| charge.id).collect::<Vec<_>>(), [21]);
+    let detail = fixture
+        .store
+        .materialised_charge_for_vehicle(vehicle_id, 21)
+        .expect("public charge detail")
+        .expect("imported source charge is publicly addressable");
+    assert_eq!(detail.end_date_ms, Some(T + 80 * MINUTE));
     assert_eq!(
         store_samples(&fixture.store, vehicle_id),
-        BTreeMap::from([(H1, (21, T + 52 * MINUTE)), (H2, (21, T + 58 * MINUTE))])
+        BTreeMap::from([
+            (H1, (21, T + 52 * MINUTE)),
+            (H2, (21, T + 58 * MINUTE)),
+            (2102, (21, T + 70 * MINUTE)),
+        ])
+    );
+    let public_samples = fixture
+        .store
+        .charge_samples_page(vehicle_id, 21, 0, i64::MAX, None, 10)
+        .expect("public charge samples");
+    assert_eq!(
+        public_samples
+            .iter()
+            .map(|sample| (sample.id, sample.charge_process_id))
+            .collect::<Vec<_>>(),
+        [(H1, 21), (H2, 21), (2102, 21)]
     );
     assert_eq!(charge_links(&fixture.store, vehicle_id), BTreeMap::from([(H1, 21)]));
     // The tombstone of H1 is at a head before the pack that carries 21.
@@ -514,7 +623,112 @@ fn import_seam_charge_across_an_edge_is_stored_once() {
             (H2, (21, T + 58 * MINUTE)),
         ])
     );
+
+    // Replaying an unchanged source fingerprint repairs a stale restored
+    // catalogue without publishing a second head or rewriting Hub samples.
+    let head_before_repair = fixture
+        .store
+        .v2_head(vehicle_id)
+        .expect("head")
+        .expect("published head");
+    let mutations_before_repair = mutation_count(&fixture.store, vehicle_id);
+    {
+        let mut connection = fixture.store.open().expect("catalogue");
+        let transaction = connection.transaction().expect("transaction");
+        transaction
+            .execute(
+                "DELETE FROM materialised_charges WHERE vehicle_id = ?1 AND charge_id = 21",
+                params![vehicle_id.to_string()],
+            )
+            .expect("remove stale source charge projection");
+        transaction
+            .execute(
+                "DELETE FROM materialised_charge_samples WHERE vehicle_id = ?1 AND sample_id = 2102",
+                params![vehicle_id.to_string()],
+            )
+            .expect("remove stale source sample projection");
+        transaction.commit().expect("commit stale projection");
+    }
+    assert_eq!(
+        import(&fixture, &history, T + 4 * HOUR),
+        SourceDbSeamSkipped::default()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .v2_head(vehicle_id)
+            .expect("head")
+            .expect("published head"),
+        head_before_repair
+    );
+    assert_eq!(mutation_count(&fixture.store, vehicle_id), mutations_before_repair);
+    assert_eq!(
+        fixture
+            .store
+            .materialised_charges_page(vehicle_id, 0, i64::MAX, None, 10)
+            .expect("repaired public charge page")
+            .iter()
+            .map(|charge| charge.id)
+            .collect::<Vec<_>>(),
+        [21]
+    );
+    assert_eq!(
+        store_samples(&fixture.store, vehicle_id),
+        BTreeMap::from([
+            (H1, (21, T + 52 * MINUTE)),
+            (H2, (21, T + 58 * MINUTE)),
+            (2102, (21, T + 70 * MINUTE)),
+        ])
+    );
     assert_replay_changes_nothing(&fixture, &history, T + 4 * HOUR);
+}
+
+#[test]
+fn planned_physical_charge_stage_heals_without_replanning_children() {
+    let fixture = fixture();
+    let vehicle_id = fixture.binding.vehicle_id;
+    let hub_charge = HUB_ID_BASE + 21;
+    let history = charge_history(
+        vec![source_process(21, T - 10 * MINUTE, T + 20 * MINUTE)],
+        vec![source_sample(2101, 21, T - 5 * MINUTE), source_sample(2102, 21, T + 5 * MINUTE)],
+    );
+    import(&fixture, &history, T - 30 * MINUTE);
+    hub_charges(
+        &fixture, (1, T, T + HOUR),
+        &[(hub_charge, T, T + 50 * MINUTE)],
+        &[(H1, hub_charge, T + 30 * MINUTE)],
+        &[(HUB_ID_BASE + 2100, T + MINUTE)],
+    );
+    import(&fixture, &history, T + 3 * HOUR);
+    let projected = project_vehicle(&history, CAR).expect("projection");
+    let planned = plan(&fixture, &projected);
+    let root = crate::private_tempdir().expect("stage root");
+    let mut stage = super::seam_physical_route::history_stage(root.path(), "planned", &history);
+    plan_physical_stage(&fixture.store, &fixture.binding, stage.stage_mut(), &planned.seam.packs, None)
+        .expect("production physical seam planning");
+    let before = store_samples(&fixture.store, vehicle_id);
+    assert_eq!(before.get(&2101), Some(&(hub_charge, T - 5 * MINUTE)));
+    assert!(!before.contains_key(&2102));
+    fixture.store.open().unwrap().execute(
+        "DELETE FROM materialised_charge_samples WHERE vehicle_id = ?1 AND sample_id = 2101",
+        [vehicle_id.to_string()],
+    ).unwrap();
+    let run_id = begin_run(&fixture, T + 4 * HOUR);
+    let mut direct = StagedProjectionPacks::new(vec![], projected.report, Sha256Digest::of_bytes(b"planned-stage"), vec![]);
+    promote_unchanged_direct_import(
+        &fixture.store, &fixture.gate, run_id, fixture.binding.account_id, vehicle_id,
+        CAR, T + 4 * HOUR, &mut direct,
+        Some(crate::db::DirectImportMaterialisation {
+            car: &fixture.car,
+            drives: &projected.snapshot.drives,
+            charges: Some(&projected.snapshot.charges),
+            charge_sample_stage: Some(stage.stage()),
+            sample_pack_plan: Some(&planned.seam.packs),
+            sample_stage_planned: true,
+        }),
+        None,
+    ).expect("planned-stage promotion");
+    assert_eq!(store_samples(&fixture.store, vehicle_id), before);
 }
 
 /// The source's charge 22 is the Hub's H1 inside the window: the Hub's
@@ -610,7 +824,9 @@ fn import_seam_inherited_charge_closed_earlier_keeps_hub_samples() {
         }
     );
     assert_eq!(store_charges(&fixture.store, vehicle_id), charges);
-    assert_eq!(store_samples(&fixture.store, vehicle_id), samples);
+    let mut expected_samples = samples;
+    expected_samples.insert(2301, (23, T - 15 * MINUTE));
+    assert_eq!(store_samples(&fixture.store, vehicle_id), expected_samples);
     assert!(charge_links(&fixture.store, vehicle_id).is_empty(), "one id on both sides");
     let client = assert_every_head_holds_each_charge_once(&fixture, collected);
     assert_eq!(
@@ -652,7 +868,7 @@ fn import_seam_inherited_charge_the_source_covers_takes_the_source_copy() {
     assert_eq!(store_charges(&fixture.store, vehicle_id), covered);
     assert_eq!(
         store_samples(&fixture.store, vehicle_id),
-        BTreeMap::from([(H1, (23, T + 10 * MINUTE))])
+        BTreeMap::from([(2301, (23, T - 15 * MINUTE)), (H1, (23, T + 10 * MINUTE))])
     );
     // The store's replacement goes out as live sync after the pack.
     publish_sync_mutations_ahead_of_packs(
@@ -703,11 +919,11 @@ fn import_seam_charge_samples_follow_the_instant_rule() {
     );
     assert_eq!(
         store_charges(&fixture.store, vehicle_id),
-        BTreeMap::from([(H2, (T + 50 * MINUTE, Some(T + 65 * MINUTE)))])
+        BTreeMap::from([(24, (T - 10 * MINUTE, Some(T + 10 * MINUTE))), (H2, (T + 50 * MINUTE, Some(T + 65 * MINUTE)))])
     );
     assert_eq!(
         store_samples(&fixture.store, vehicle_id),
-        BTreeMap::from([(H1, (24, T + 3 * MINUTE)), (H2, (H2, T + 55 * MINUTE))])
+        BTreeMap::from([(2401, (24, T - 5 * MINUTE)), (H1, (24, T + 3 * MINUTE)), (H2, (H2, T + 55 * MINUTE))])
     );
     let tombstones: Vec<_> = charge_heads(&fixture.store, vehicle_id)
         .into_iter()
@@ -784,9 +1000,7 @@ fn import_seam_replay_after_a_window_keeps_every_charge() {
     assert_replay_changes_nothing(&fixture, &history, T + 5 * HOUR);
     let client = assert_every_head_holds_each_charge_once(&fixture, existing);
     assert_eq!(client.charges, expected);
-    let mut hub_samples = client.samples.clone();
-    hub_samples.retain(|id, _| *id >= HUB_ID_BASE);
-    assert_eq!(hub_samples, store_samples(&fixture.store, vehicle_id));
+    assert_eq!(client.samples, store_samples(&fixture.store, vehicle_id));
     assert_eq!(
         client.samples.keys().copied().collect::<Vec<_>>(),
         vec![2101, 2301, 2501, H1, H2, H3]

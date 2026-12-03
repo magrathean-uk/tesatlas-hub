@@ -1068,7 +1068,7 @@ fn promote_unchanged_direct_import(
     car_id: i64,
     updated_at_ms: i64,
     direct: &mut StagedProjectionPacks,
-    materialisation: Option<(&ProjectionCar, &[ProjectionDrive])>,
+    materialisation: Option<crate::db::DirectImportMaterialisation<'_>>,
     history: Option<&crate::db::PreparedHistorySuccessor<'_>>,
 ) -> Result<crate::db::OpenSessionSeedReport, SourceDbImportError> {
     // A full direct capture cannot become a delta. Keep the candidate from
@@ -1077,14 +1077,13 @@ fn promote_unchanged_direct_import(
     direct.keep_chunks();
     discard_unpublished_chunks(store, publication_gate, &direct.chunks)?;
     let promoted = match materialisation {
-        Some((car, drives)) => store.promote_import_generation_with_materialisation(
+        Some(materialisation) => store.promote_import_generation_with_charge_history(
             run_id,
             source_id,
             vehicle_id,
             car_id,
             updated_at_ms,
-            car,
-            drives,
+            materialisation,
             history,
         )?,
         None => {
