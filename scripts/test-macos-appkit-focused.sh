@@ -146,7 +146,7 @@ xcodebuild \
     -jobs 4 \
     -project "$project_root/TesatlasHubApp.xcodeproj" \
     -scheme TesatlasHubApp \
-    -configuration Debug \
+    -configuration HostedTests \
     -derivedDataPath "$derived_data" \
     -destination 'platform=macOS,arch=arm64' \
     ARCHS=arm64 \
