@@ -13,10 +13,7 @@ pub(crate) struct DirectImportMaterialisation<'a> {
 }
 
 impl<'a> DirectImportMaterialisation<'a> {
-    pub(crate) fn car_and_drives(
-        car: &'a ProjectionCar,
-        drives: &'a [ProjectionDrive],
-    ) -> Self {
+    pub(crate) fn car_and_drives(car: &'a ProjectionCar, drives: &'a [ProjectionDrive]) -> Self {
         Self {
             car,
             drives,
@@ -224,24 +221,30 @@ fn reconcile_imported_charge_history_in_transaction(
         return Err(StoreError::InvalidImportGeneration);
     }
     let vehicle_key = vehicle_id.to_string();
-    transaction.execute_batch(
-        "CREATE TEMP TABLE IF NOT EXISTS import_kept_charge_ids (id INTEGER PRIMARY KEY);
+    transaction
+        .execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS import_kept_charge_ids (id INTEGER PRIMARY KEY);
          DELETE FROM import_kept_charge_ids;
          CREATE TEMP TABLE IF NOT EXISTS import_seen_charge_samples (id INTEGER PRIMARY KEY);
          DELETE FROM import_seen_charge_samples;",
-    ).map_err(StoreError::LifecycleWrite)?;
+        )
+        .map_err(StoreError::LifecycleWrite)?;
     {
         let mut query = transaction.prepare(
             "SELECT charge_id FROM materialised_charges WHERE vehicle_id = ?1 AND charge_id < ?2",
         ).map_err(StoreError::LifecycleWrite)?;
-        let ids = query.query_map(params![vehicle_key.as_str(), HUB_ID_BASE], |row| row.get::<_, i64>(0))
+        let ids = query
+            .query_map(params![vehicle_key.as_str(), HUB_ID_BASE], |row| {
+                row.get::<_, i64>(0)
+            })
             .map_err(StoreError::LifecycleWrite)?;
         for id in ids {
             let id = id.map_err(StoreError::LifecycleWrite)?;
             if seam.is_some_and(|plan| plan.charges.hub_kept.contains(&id))
                 || sample_pack_plan.is_some_and(|plan| plan.retains_charge(id))
             {
-                transaction.execute("INSERT INTO import_kept_charge_ids VALUES (?1)", [id])
+                transaction
+                    .execute("INSERT INTO import_kept_charge_ids VALUES (?1)", [id])
                     .map_err(StoreError::LifecycleWrite)?;
             }
         }
@@ -278,10 +281,17 @@ fn reconcile_imported_charge_history_in_transaction(
             ),
         };
         transaction
-            .execute(&sql, params![vehicle_key.as_str(), HUB_ID_BASE, i64::from(ordinal)])
+            .execute(
+                &sql,
+                params![vehicle_key.as_str(), HUB_ID_BASE, i64::from(ordinal)],
+            )
             .map_err(StoreError::LifecycleWrite)
     };
-    delete_missing("materialised_charges", "charge_id", SourceDbProjectionStateEntity::Charge.ordinal())?;
+    delete_missing(
+        "materialised_charges",
+        "charge_id",
+        SourceDbProjectionStateEntity::Charge.ordinal(),
+    )?;
     delete_missing(
         "materialised_charge_samples",
         "sample_id",
@@ -290,7 +300,10 @@ fn reconcile_imported_charge_history_in_transaction(
 
     let imported_charge = |id: i64| {
         seam.map_or_else(
-            || sample_pack_plan.is_none_or(|plan| matches!(plan.charge(id), Some(PackedSession::Keep { .. }))),
+            || {
+                sample_pack_plan
+                    .is_none_or(|plan| matches!(plan.charge(id), Some(PackedSession::Keep { .. })))
+            },
             |plan| plan.charges.imported.binary_search(&id).is_ok(),
         )
     };
@@ -326,10 +339,13 @@ fn reconcile_imported_charge_history_in_transaction(
                 .find(|bounds| bounds.id == charge.id)
                 .map(|bounds| (bounds.start_ms, bounds.end_ms))
         });
-        let bounds = bounds.or_else(|| match sample_pack_plan.and_then(|plan| plan.charge(charge.id)) {
-            Some(PackedSession::Keep { bounds }) => bounds,
-            _ => None,
-        });
+        let bounds =
+            bounds.or_else(
+                || match sample_pack_plan.and_then(|plan| plan.charge(charge.id)) {
+                    Some(PackedSession::Keep { bounds }) => bounds,
+                    _ => None,
+                },
+            );
         let planned = planned_import_charge(charge, bounds);
         let json = serde_json::to_string(&planned).map_err(StoreError::SerializeLifecycleRow)?;
         transaction
@@ -393,13 +409,16 @@ fn reconcile_imported_charge_history_in_transaction(
                 }
             }
             if !imported_charge(sample.charge_process_id)
-                && seam.is_some_and(|plan| {
-                    !plan.charges.hub_kept.contains(&sample.charge_process_id)
-                })
+                && seam
+                    .is_some_and(|plan| !plan.charges.hub_kept.contains(&sample.charge_process_id))
             {
                 return Err(StoreError::InvalidImportGeneration);
             }
-            transaction.execute("INSERT INTO import_seen_charge_samples VALUES (?1)", [sample.id])
+            transaction
+                .execute(
+                    "INSERT INTO import_seen_charge_samples VALUES (?1)",
+                    [sample.id],
+                )
                 .map_err(StoreError::LifecycleWrite)?;
             let json = serde_json::to_string(&sample).map_err(StoreError::SerializeLifecycleRow)?;
             transaction
@@ -418,12 +437,14 @@ fn reconcile_imported_charge_history_in_transaction(
         match page.next_after_id {
             Some(next) => after_id = next,
             None => {
-                transaction.execute(
-                    "DELETE FROM materialised_charge_samples
+                transaction
+                    .execute(
+                        "DELETE FROM materialised_charge_samples
                      WHERE vehicle_id = ?1 AND sample_id < ?2
                        AND sample_id NOT IN (SELECT id FROM import_seen_charge_samples)",
-                    params![vehicle_key.as_str(), HUB_ID_BASE],
-                ).map_err(StoreError::LifecycleWrite)?;
+                        params![vehicle_key.as_str(), HUB_ID_BASE],
+                    )
+                    .map_err(StoreError::LifecycleWrite)?;
                 return Ok(());
             }
         }
