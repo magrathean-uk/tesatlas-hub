@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import AppKit
+import os
 
 /// Dock Quit and the application menu both enter NSApplication.terminate(_:).
 /// Handle sheets here, before AppKit can silently defer termination for them.
@@ -41,6 +42,7 @@ final class HubApplication: NSApplication {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private static let windowMenuTag = 104
+    private static let launchSignposter = OSSignposter(subsystem: "eu.tesatlas.hub.app", category: "Launch")
     private var mainWindowController: MainWindowController?
     /// The application controller. Tests may set it to reach `applicationShouldTerminate`
     /// without replacing global application state.
@@ -598,6 +600,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return
         }
         if mainWindowController == nil {
+            let construction = Self.launchSignposter.beginInterval("First Window Construction")
+            defer { Self.launchSignposter.endInterval("First Window Construction", construction) }
             mainWindowController = MainWindowController(controller: hubController,
                                                         onInitialRefresh: onInitialRefresh)
         }

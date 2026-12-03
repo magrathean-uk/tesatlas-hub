@@ -414,6 +414,43 @@ final class HubControllerTests: XCTestCase {
         XCTAssertEqual(runner.commands, ["doctor", "preflight", "status"])
     }
 
+    func testAddressLookupDefaultsToOffForMissingConfig() {
+        XCTAssertFalse(HubController.addressLookupEnabled(in: nil))
+    }
+
+    @MainActor
+    func testAddressLookupCacheLoadsSavedChoiceAndTracksEdits() throws {
+        let home = HubTestScratch.fixtureRoot("address-lookup-cache")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let writer = HubController(homeDirectory: home)
+        XCTAssertTrue(try writer.setAddressLookup(true))
+
+        let controller = HubController(homeDirectory: home)
+        XCTAssertNil(controller.cachedAddressLookupEnabled)
+        let loaded = expectation(description: "saved address lookup preference loaded")
+        controller.loadAddressLookupPreferenceIfNeeded {
+            XCTAssertEqual(controller.cachedAddressLookupEnabled, true)
+            loaded.fulfill()
+        }
+        wait(for: [loaded], timeout: 2)
+        XCTAssertTrue(try controller.setAddressLookup(false))
+        XCTAssertEqual(controller.cachedAddressLookupEnabled, false)
+    }
+
+    @MainActor
+    func testInitialAddressLookupLoadKeepsChoiceSavedDuringTheRead() throws {
+        let home = HubTestScratch.fixtureRoot("address-lookup-cache-edit")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let controller = HubController(homeDirectory: home)
+        let loaded = expectation(description: "initial address lookup read completed")
+        controller.loadAddressLookupPreferenceIfNeeded {
+            XCTAssertEqual(controller.cachedAddressLookupEnabled, true)
+            loaded.fulfill()
+        }
+        XCTAssertTrue(try controller.setAddressLookup(true))
+        wait(for: [loaded], timeout: 2)
+    }
+
     func testAddressLookupOptOutStopsALoadedDegradedServiceBeforeShowingOff() throws {
         let home = HubTestScratch.fixtureRoot("address-lookup-degraded")
         defer { try? FileManager.default.removeItem(at: home) }
