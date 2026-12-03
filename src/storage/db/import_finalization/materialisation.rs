@@ -12,6 +12,7 @@ pub(crate) struct DirectImportMaterialisation<'a> {
     pub(crate) sample_stage_planned: bool,
 }
 
+#[cfg(test)]
 impl<'a> DirectImportMaterialisation<'a> {
     pub(crate) fn car_and_drives(car: &'a ProjectionCar, drives: &'a [ProjectionDrive]) -> Self {
         Self {

@@ -958,6 +958,7 @@ impl HubStore {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn bridge_legacy_source_db_direct_import_with_materialisation(
         &self,
@@ -1635,8 +1636,8 @@ impl HubStore {
     }
 
     /// As [`Self::finalize_import_generation_with_projection_state`], while
-    /// atomically seeding the selected car, completed-drive and charge-history
-    /// read models.
+    /// atomically seeding the selected car and completed-drive read models.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn finalize_import_generation_with_projection_state_and_materialisation(
         &self,
@@ -1709,6 +1710,7 @@ impl HubStore {
 
     /// Rotate only a verified import lineage; generic second-base publication
     /// remains forbidden. Current state and prior checkpoint retention commit together.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn finalize_import_generation_replacing_base_with_materialisation(
         &self,
@@ -1898,6 +1900,7 @@ impl HubStore {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn finalize_import_generation_with_projection_state_and_schema_22_and_materialisation(
         &self,
@@ -2508,6 +2511,7 @@ impl HubStore {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn promote_import_generation_with_materialisation(
         &self,
         run_id: Uuid,
