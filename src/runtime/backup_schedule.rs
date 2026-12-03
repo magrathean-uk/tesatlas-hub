@@ -323,7 +323,12 @@ pub fn wall_ms() -> i64 {
 }
 
 impl Shared {
-    fn execute(&self, job: &BackupJob, now_ms: i64) -> Result<Value, OperatorRefusal> {
+    fn execute(
+        &self,
+        job: &BackupJob,
+        now_ms: i64,
+        scheduled: bool,
+    ) -> Result<Value, OperatorRefusal> {
         let _slot = RunSlot::take(&self.running)?;
         let result = self.runner.run(job);
         let mut state = lock(&self.state);
@@ -332,12 +337,23 @@ impl Shared {
             Ok(report) => {
                 state.last_success_ms = Some(now_ms);
                 state.last_failure_code = None;
+                state.consecutive_scheduled_failures = 0;
+                state.scheduled_failure_run_id = None;
                 state.last_generation = report
                     .get("generation")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
             }
-            Err(refusal) => state.last_failure_code = Some(refusal.code.clone()),
+            Err(refusal) => {
+                state.last_failure_code = Some(refusal.code.clone());
+                if scheduled && refusal.code != BACKUP_CANCELLED {
+                    state.consecutive_scheduled_failures =
+                        state.consecutive_scheduled_failures.saturating_add(1);
+                    state
+                        .scheduled_failure_run_id
+                        .get_or_insert_with(uuid::Uuid::new_v4);
+                }
+            }
         }
         *lock(&self.last_failure_message) = result.as_ref().err().map(|refusal| refusal.message.clone());
         if let Err(error) = state::store(&self.state_path, &state) {
@@ -372,7 +388,7 @@ impl Shared {
         let Some(job) = self.scheduled_job() else {
             return Tick::Disabled;
         };
-        match self.execute(&job, now_ms) {
+        match self.execute(&job, now_ms, true) {
             Err(refusal) if refusal.code == BACKUP_RUNNING => Tick::Busy,
             Ok(_) => {
                 tracing::info!("scheduled backup finished");
@@ -521,7 +537,7 @@ impl BackupScheduler {
             cancel: Arc::clone(&self.shared.cancel),
             scratch: settings.scratch.clone(),
         };
-        let mut report = self.shared.execute(&job, wall_ms())?;
+        let mut report = self.shared.execute(&job, wall_ms(), false)?;
         if let Value::Object(map) = &mut report {
             map.insert("trigger".to_owned(), Value::from("manual"));
         }
@@ -563,6 +579,8 @@ impl BackupScheduler {
             "lastGeneration": state.last_generation,
             "lastFailureCode": state.last_failure_code,
             "lastFailureMessage": state.last_failure_code.as_ref().and(message),
+            "consecutiveScheduledFailures": state.consecutive_scheduled_failures,
+            "scheduledFailureRunId": state.scheduled_failure_run_id,
             "blocked": blocked,
             "nextRunMs": next_run_ms,
         })

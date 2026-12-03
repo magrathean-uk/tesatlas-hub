@@ -1240,6 +1240,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func showEmbeddedServiceDetails() {
+        presentEmbeddedServiceDetails(revealBackups: false)
+    }
+
+    func showEmbeddedBackupSettings() {
+        presentEmbeddedServiceDetails(revealBackups: true)
+    }
+
+    private func presentEmbeddedServiceDetails(revealBackups: Bool) {
         guard canPresentEmbeddedDetail else { HubUIPresentation.playRefusalSound(); return }
         let details = ServiceDetailsWindowController(
             snapshot: lastPresentedSnapshot,
@@ -1255,6 +1263,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         detailsWindow = details
         let page = details.makeEmbeddedPage { [weak self] in self?.dismissEmbeddedDetail() }
         presentEmbeddedDetail(details, page: page, from: .settings)
+        if revealBackups, let backup = details.backupSettings,
+           let scroll = backup.enclosingScrollView, let document = scroll.documentView {
+            let origin = document.convert(backup.bounds, from: backup).origin
+            scroll.contentView.scroll(to: origin)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
     }
 
     /// Backups and Paired devices (M06-T04) run Hub commands, so a preview shows neither.
