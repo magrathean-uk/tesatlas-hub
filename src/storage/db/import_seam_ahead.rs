@@ -568,16 +568,18 @@ fn seam_effects_in_transaction(
     let gone = charge_plan
         .superseded
         .iter()
-        .map(|link| (link.loser_id, false))
-        .chain(charge_plan.skipped.iter().map(|link| (link.loser_id, true)))
-        .chain(charge_plan.stale.iter().map(|id| (*id, true)));
-    for (id, source) in gone {
+        .map(|link| (link.loser_id, false, true))
+        .chain(charge_plan.skipped.iter().map(|link| (link.loser_id, true, true)))
+        .chain(charge_plan.stale.iter().map(|id| (*id, true, false)));
+    for (id, source, journal) in gone {
         if source && is_hub_id(id) {
             return Err(StoreError::InvalidImportGeneration);
         }
         if let Some((car_id, _)) = seam_car(seam_row(connection, &effects.charges, SEAM_CHARGE_ROW, key, id)?)? {
             effects.charges.insert(id, None);
-            effects.record("charge", id, car_id, "tombstone", "{}".into());
+            if journal {
+                effects.record("charge", id, car_id, "tombstone", "{}".into());
+            }
         }
     }
     let widened: HashMap<i64, (i64, Option<i64>)> = charge_plan

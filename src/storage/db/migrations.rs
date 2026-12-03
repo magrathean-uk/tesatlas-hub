@@ -50,6 +50,7 @@ fn migrate(connection: &Connection) -> Result<(), StoreError> {
 }
 
 const IMPORT_CHARGE_BACKFILL_KEY: &str = "import_charge_history_backfill_v1";
+const OWNER_CHARGE_COST_BACKFILL_KEY: &str = "owner_charge_cost_backfill_v1";
 
 impl HubStore {
     /// Earlier direct imports published the charge history in compatibility
@@ -60,7 +61,6 @@ impl HubStore {
         connection: &mut Connection,
     ) -> Result<(), StoreError> {
         use crate::db::hub_ids::HUB_ID_BASE;
-        use crate::hub_pack::LineageFold;
 
         let done: bool = connection
             .query_row(
@@ -72,47 +72,12 @@ impl HubStore {
         if done {
             return Ok(());
         }
-        let vehicles = connection
-            .prepare(
-                "SELECT head.vehicle_id FROM sync_heads AS head
-                   JOIN v2_base_bindings AS binding
-                     ON binding.vehicle_id = head.vehicle_id AND binding.snapshot_id = head.base_snapshot_id
-                   JOIN sources ON sources.source_id = binding.account_id
-                  WHERE sources.source_kind = ?1 ORDER BY head.vehicle_id",
-            )
-            .and_then(|mut statement| {
-                statement.query_map([IMPORT_SOURCE_KIND], |row| row.get::<_, String>(0))?
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .map_err(StoreError::Migrate)?;
-
-        for vehicle_key in vehicles {
+        for vehicle_key in published_import_vehicles(connection, false)? {
             let vehicle_id = vehicle_key
                 .parse()
                 .map_err(|_| StoreError::LineageCatalogConflict)?;
-            let binding = Self::v2_projection_binding_in(connection, vehicle_id)?;
-            let lineage = self
-                .lineage_manifest_for_vehicle_with_verification(
-                    vehicle_id,
-                    LineagePackVerification::MetadataOnly,
-                )?
-                .ok_or(StoreError::LineageCatalogConflict)?;
-            let selected_car_id = binding.selected_car_id;
-            let fold = LineageFold::create_for_charges(self.packs_dir(), binding)?;
-            let content_path = |pack: &TransportPack| {
-                self.packs_dir()
-                    .join("sha256")
-                    .join(format!("{}.sqlite.zst", pack.sha256))
-            };
-            for pack in &lineage.base.packs {
-                self.verify_lineage_pack_metadata(pack)?;
-                fold.apply_base_pack(pack, &content_path(pack))?;
-            }
-            for delta in &lineage.deltas {
-                let pack = &delta.pack;
-                self.verify_lineage_pack_metadata(pack)?;
-                fold.apply_delta_pack(pack, &content_path(pack))?;
-            }
+            let (fold, selected_car_id) =
+                self.fold_import_charge_lineage(connection, vehicle_id, false)?;
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(StoreError::Migrate)?;
@@ -165,6 +130,132 @@ impl HubStore {
             .map_err(StoreError::Migrate)?;
         Ok(())
     }
+
+    /// Recover legacy manual totals on both v84 upgrades and existing v85
+    /// stores. An owner edit can already have a live delta, so compare with
+    /// the source publications and leave the existing price bytes in place.
+    fn backfill_owner_charge_costs(&self, connection: &mut Connection) -> Result<(), StoreError> {
+        use crate::db::hub_ids::HUB_ID_BASE;
+
+        if metadata_value_in(connection, OWNER_CHARGE_COST_BACKFILL_KEY)?.is_some() {
+            return Ok(());
+        }
+        for vehicle_key in published_import_vehicles(connection, true)? {
+            let vehicle_id = vehicle_key
+                .parse()
+                .map_err(|_| StoreError::LineageCatalogConflict)?;
+            let (fold, selected_car_id) =
+                self.fold_import_charge_lineage(connection, vehicle_id, true)?;
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(StoreError::Migrate)?;
+            {
+                let mut mark_owner = transaction
+                    .prepare(
+                        "UPDATE materialised_charges SET owner_cost_set = 1
+                       WHERE vehicle_id = ?1 AND charge_id = ?2 AND car_id = ?3
+                         AND owner_cost_set = 0
+                         AND json_extract(charge_json, '$.cost') IS NOT NULL
+                         AND json_extract(charge_json, '$.cost') IS NOT ?4",
+                    )
+                    .map_err(StoreError::Migrate)?;
+                fold.for_each_source_charge_summary::<StoreError>(HUB_ID_BASE, |charge| {
+                    if charge.car_id != selected_car_id {
+                        return Err(StoreError::LineageCatalogConflict);
+                    }
+                    mark_owner
+                        .execute(params![vehicle_key, charge.id, charge.car_id, charge.cost])
+                        .map_err(StoreError::Migrate)?;
+                    Ok(())
+                })?;
+            }
+            transaction.commit().map_err(StoreError::Migrate)?;
+        }
+        put_metadata_in(connection, OWNER_CHARGE_COST_BACKFILL_KEY, "done")
+    }
+
+    fn fold_import_charge_lineage(
+        &self,
+        connection: &Connection,
+        vehicle_id: Uuid,
+        source_only: bool,
+    ) -> Result<(crate::hub_pack::LineageFold, i64), StoreError> {
+        use crate::hub_pack::LineageFold;
+
+        let binding = Self::v2_projection_binding_in(connection, vehicle_id)?;
+        let lineage = self
+            .lineage_manifest_for_vehicle_with_verification(
+                vehicle_id,
+                LineagePackVerification::MetadataOnly,
+            )?
+            .ok_or(StoreError::LineageCatalogConflict)?;
+        let live_sequences = if source_only {
+            connection
+                .prepare("SELECT to_sequence FROM sync_live_delta_spans WHERE vehicle_id = ?1")
+                .and_then(|mut statement| {
+                    statement
+                        .query_map([vehicle_id.to_string()], |row| row.get::<_, i64>(0))?
+                        .collect::<Result<std::collections::HashSet<_>, _>>()
+                })
+                .map_err(StoreError::Migrate)?
+        } else {
+            std::collections::HashSet::new()
+        };
+        let selected_car_id = binding.selected_car_id;
+        let fold = LineageFold::create_for_charges(self.packs_dir(), binding)?;
+        let content_path = |pack: &TransportPack| {
+            self.packs_dir()
+                .join("sha256")
+                .join(format!("{}.sqlite.zst", pack.sha256))
+        };
+        for pack in &lineage.base.packs {
+            self.verify_lineage_pack_metadata(pack)?;
+            fold.apply_base_pack(pack, &content_path(pack))?;
+        }
+        for delta in &lineage.deltas {
+            let sequence =
+                i64::try_from(delta.to_sequence).map_err(|_| StoreError::SequenceTooLarge)?;
+            if live_sequences.contains(&sequence) {
+                continue;
+            }
+            let pack = &delta.pack;
+            self.verify_lineage_pack_metadata(pack)?;
+            fold.apply_delta_pack(pack, &content_path(pack))?;
+        }
+        Ok((fold, selected_car_id))
+    }
+}
+
+fn published_import_vehicles(
+    connection: &Connection,
+    with_legacy_prices: bool,
+) -> Result<Vec<String>, StoreError> {
+    use crate::db::hub_ids::HUB_ID_BASE;
+
+    connection
+        .prepare(
+            "SELECT head.vehicle_id FROM sync_heads AS head
+               JOIN v2_base_bindings AS binding
+                 ON binding.vehicle_id = head.vehicle_id AND binding.snapshot_id = head.base_snapshot_id
+               JOIN sources ON sources.source_id = binding.account_id
+              WHERE sources.source_kind = ?1
+                AND (NOT ?2 OR EXISTS (
+                    SELECT 1 FROM materialised_charges AS charge
+                     WHERE charge.vehicle_id = head.vehicle_id AND charge.charge_id < ?3
+                       AND charge.owner_cost_set = 0
+                       AND json_extract(charge.charge_json, '$.cost') IS NOT NULL
+                ))
+              ORDER BY head.vehicle_id",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map(
+                    params![IMPORT_SOURCE_KIND, with_legacy_prices, HUB_ID_BASE],
+                    |row| row.get(0),
+                )?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(StoreError::Migrate)
 }
 
 /// The version whose rung adds the charge row's plug-in continuation flag.
@@ -215,7 +306,8 @@ const _: () = assert!(
 );
 
 /// Schema v85 records explicit owner pricing. Legacy prices stay in the
-/// charge JSON. Their origin is unknown, so they start without the marker.
+/// charge JSON. Once the lineage is open, the price backfill can recover
+/// the owner marker from its published source comparison.
 fn owner_charge_cost_schema_rung(connection: &Connection) -> Result<(), StoreError> {
     if schema_version(connection)? != CHARGE_CONTINUITY_SCHEMA_VERSION {
         return Ok(());

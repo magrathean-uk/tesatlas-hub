@@ -647,18 +647,27 @@ impl LineageFold {
     pub(crate) fn for_each_source_charge<E: From<LineageFoldError>>(
         &self,
         before_id: i64,
-        mut charge: impl FnMut(ProjectionCharge) -> Result<(), E>,
+        charge: impl FnMut(ProjectionCharge) -> Result<(), E>,
         mut sample: impl FnMut(ProjectionChargeSample) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.for_each_source_charge_summary(before_id, charge)?;
+        let mut samples = self.prepare("SELECT * FROM charge_samples WHERE id < ?1 ORDER BY id")?;
+        let mut rows = samples.query([before_id]).map_err(fold_scratch)?;
+        while let Some(row) = rows.next().map_err(fold_scratch)? {
+            sample(decode_row(row, charge_sample_from_row)?)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn for_each_source_charge_summary<E: From<LineageFoldError>>(
+        &self,
+        before_id: i64,
+        mut charge: impl FnMut(ProjectionCharge) -> Result<(), E>,
     ) -> Result<(), E> {
         let mut charges = self.prepare("SELECT * FROM charges WHERE id < ?1 ORDER BY id")?;
         let mut rows = charges.query([before_id]).map_err(fold_scratch)?;
         while let Some(row) = rows.next().map_err(fold_scratch)? {
             charge(decode_row(row, charge_from_row)?)?;
-        }
-        let mut samples = self.prepare("SELECT * FROM charge_samples WHERE id < ?1 ORDER BY id")?;
-        let mut rows = samples.query([before_id]).map_err(fold_scratch)?;
-        while let Some(row) = rows.next().map_err(fold_scratch)? {
-            sample(decode_row(row, charge_sample_from_row)?)?;
         }
         Ok(())
     }

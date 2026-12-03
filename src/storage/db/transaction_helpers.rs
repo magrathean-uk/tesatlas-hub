@@ -1224,16 +1224,17 @@ fn import_seam_hub_charges_in_connection(
 /// (design M03-SEAM-R3, section 4), from a plan made by
 /// `import_seam_plan_in_transaction` in the same transaction.
 ///
-/// Hub charges that lost are removed with a tombstone; a stored source-id
-/// charge that was skipped or is stale goes the same way; Hub samples go by
+/// Hub charges that lost and source-id charges skipped by the seam are
+/// removed with a live tombstone. Source deletions travel in the import
+/// delta. Hub samples go by
 /// instant (outside coverage removed with a tombstone, never because their
 /// charge lost) and kept ones whose charge lost move to the winner; kept Hub
 /// charges widen to hold the samples they gained; every loser is recorded in
 /// `import_seam_links`. With `write_source_copies`, a winning source charge
 /// whose id the store holds (an inherited session whose source copy now
-/// covers the stored extent) replaces the stored row, journalled; import
-/// writes no other source charge to the store. Applied again, the plan finds
-/// its links and removed rows and changes nothing.
+/// covers the stored extent) replaces the stored row. The import delta
+/// carries the source copy. Applied again, the plan finds its links and
+/// removed rows and changes nothing.
 ///
 /// Publication (`write_source_copies`) also settles the lifecycle's open
 /// charge the Hub owns ([`settle_import_seam_open_charge_in_transaction`]) and
@@ -1268,7 +1269,7 @@ fn apply_import_seam_to_charges_in_transaction(
             .optional()
             .map_err(StoreError::Query)
     };
-    let remove = |id: i64, car_id: i64| -> Result<(), StoreError> {
+    let remove = |id: i64, car_id: i64, journal: bool| -> Result<(), StoreError> {
         transaction
             .execute(
                 "DELETE FROM address_enrichment_jobs
@@ -1282,28 +1283,31 @@ fn apply_import_seam_to_charges_in_transaction(
                 params![vehicle_key.as_str(), id],
             )
             .map_err(StoreError::LifecycleWrite)?;
-        record_sync_mutation_in_transaction(
-            transaction, vehicle_id, "charge", id, car_id, "tombstone", "{}",
-        )
+        if journal {
+            record_sync_mutation_in_transaction(
+                transaction, vehicle_id, "charge", id, car_id, "tombstone", "{}",
+            )?;
+        }
+        Ok(())
     };
     // Hub charges that lost. Their samples follow the instant rule below.
     for link in &charge_plan.superseded {
         if let Some((car_id, _)) = stored_charge(link.loser_id)? {
-            remove(link.loser_id, car_id)?;
+            remove(link.loser_id, car_id, true)?;
         }
     }
     // A stored source copy of a skipped or stale charge; never a Hub row.
     let source_gone = charge_plan
         .skipped
         .iter()
-        .map(|link| link.loser_id)
-        .chain(charge_plan.stale.iter().copied());
-    for id in source_gone {
+        .map(|link| (link.loser_id, true))
+        .chain(charge_plan.stale.iter().map(|id| (*id, false)));
+    for (id, journal) in source_gone {
         if is_hub_id(id) {
             return Err(StoreError::InvalidImportGeneration);
         }
         if let Some((car_id, _)) = stored_charge(id)? {
-            remove(id, car_id)?;
+            remove(id, car_id, journal)?;
         }
     }
     let widened: HashMap<i64, (i64, Option<i64>)> = charge_plan
@@ -1350,15 +1354,6 @@ fn apply_import_seam_to_charges_in_transaction(
                     params![vehicle_key.as_str(), id, planned.car_id, charge_json],
                 )
                 .map_err(StoreError::LifecycleWrite)?;
-            record_sync_mutation_in_transaction(
-                transaction,
-                vehicle_id,
-                "charge",
-                *id,
-                planned.car_id,
-                "upsert",
-                &charge_json,
-            )?;
         }
     }
     // Kept Hub charges widen to hold the samples they gained; totals stay.

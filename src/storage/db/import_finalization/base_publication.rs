@@ -108,7 +108,7 @@ fn publish_import_base_in_transaction(
                 vehicle_id,
                 car_id,
                 charges,
-                materialisation.charge_sample_stage,
+                ImportedChargeSamples::Reconcile(materialisation.charge_sample_stage),
                 None,
                 materialisation.sample_pack_plan,
                 materialisation.sample_stage_planned,

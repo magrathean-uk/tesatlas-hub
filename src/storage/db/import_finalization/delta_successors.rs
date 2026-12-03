@@ -255,7 +255,7 @@ fn publish_delta_successors_in_transaction(
                     vehicle_id,
                     car_id,
                     charges,
-                    materialisation.charge_sample_stage,
+                    ImportedChargeSamples::Reconcile(materialisation.charge_sample_stage),
                     charge_seam.as_ref().map(|(plan, _)| plan),
                     materialisation.sample_pack_plan,
                     materialisation.sample_stage_planned,

@@ -1177,6 +1177,7 @@ fn promote_unchanged_direct_import(
     discard_unpublished_chunks(store, publication_gate, &direct.chunks)?;
     let promoted = match materialisation {
         Some(materialisation) => store.promote_import_generation_with_charge_history(
+            publication_gate,
             run_id,
             source_id,
             vehicle_id,

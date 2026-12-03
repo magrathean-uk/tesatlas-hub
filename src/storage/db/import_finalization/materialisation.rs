@@ -199,6 +199,132 @@ fn reconcile_imported_materialisation_in_transaction(
     )
 }
 
+enum ImportedChargeSamples<'a> {
+    Reconcile(Option<&'a crate::source_db_stage::SourceDbStage>),
+    Unchanged,
+}
+
+/// Compare the exact, planned rows in source ID order before taking the
+/// catalogue writer. Return the first revision outside the read snapshot
+/// when the rows match, so promotion can check for intervening mutations.
+fn match_imported_charge_samples(
+    connection: &Connection,
+    vehicle_id: Uuid,
+    stage: &crate::source_db_stage::SourceDbStage,
+    pack_plan: Option<&crate::import::source_db::seam::SeamPackPlan>,
+    stage_planned: bool,
+) -> Result<Option<i64>, StoreError> {
+    use crate::db::hub_ids::HUB_ID_BASE;
+
+    let snapshot = connection
+        .unchecked_transaction()
+        .map_err(StoreError::Begin)?;
+    let vehicle_key = vehicle_id.to_string();
+    let next_revision: i64 = snapshot
+        .query_row(
+            "SELECT COALESCE(
+                (SELECT next_revision FROM sync_mutation_sequences WHERE vehicle_id = ?1), 1)",
+            [vehicle_key.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(StoreError::Query)?;
+    let mut statement = snapshot
+        .prepare(
+            "SELECT sample_id, charge_id, sample_json FROM materialised_charge_samples
+             WHERE vehicle_id = ?1 AND sample_id < ?2 ORDER BY sample_id",
+        )
+        .map_err(StoreError::Query)?;
+    let mut rows = statement
+        .query(params![vehicle_key, HUB_ID_BASE])
+        .map_err(StoreError::Query)?;
+    let all_match = visit_imported_charge_samples(stage, pack_plan, stage_planned, |sample| {
+        let Some(row) = rows.next().map_err(StoreError::Query)? else {
+            return Ok(false);
+        };
+        let id: i64 = row.get(0).map_err(StoreError::Query)?;
+        let charge_id: i64 = row.get(1).map_err(StoreError::Query)?;
+        let json: String = row.get(2).map_err(StoreError::Query)?;
+        let expected = serde_json::to_string(&sample).map_err(StoreError::SerializeLifecycleRow)?;
+        Ok(id == sample.id && charge_id == sample.charge_process_id && json == expected)
+    })?;
+    let matches = all_match && rows.next().map_err(StoreError::Query)?.is_none();
+    Ok(matches.then_some(next_revision))
+}
+
+fn source_charge_samples_changed_since(
+    transaction: &Transaction<'_>,
+    vehicle_id: Uuid,
+    revision: i64,
+) -> Result<bool, StoreError> {
+    use crate::db::hub_ids::HUB_ID_BASE;
+
+    transaction
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM sync_mutations WHERE vehicle_id = ?1 AND revision >= ?2
+                  AND entity = 'charge_sample' AND entity_id < ?3
+            )",
+            params![vehicle_id.to_string(), revision, HUB_ID_BASE],
+            |row| row.get(0),
+        )
+        .map_err(StoreError::Query)
+}
+
+/// Visit the planned source samples until they are exhausted or the caller
+/// returns false. Hub samples in a planned physical stage stay in the read
+/// model under their existing IDs.
+fn visit_imported_charge_samples(
+    stage: &crate::source_db_stage::SourceDbStage,
+    pack_plan: Option<&crate::import::source_db::seam::SeamPackPlan>,
+    stage_planned: bool,
+    mut visit: impl FnMut(crate::hub_pack::ProjectionChargeSample) -> Result<bool, StoreError>,
+) -> Result<bool, StoreError> {
+    use crate::db::hub_ids::is_hub_id;
+    use crate::import::source_db::seam::{ChildRow, PackedChild};
+
+    let mut after_id = 0_i64;
+    loop {
+        let page = stage
+            .charge_samples_page::<crate::source_db_projection::SourceDbChargePhysicalV2_2>(
+                after_id, 512,
+            )
+            .map_err(|error| StoreError::SourceDbStage(error.to_string()))?;
+        for row in page.rows {
+            if row.source_id <= after_id
+                || i64::from(row.value.id) != row.source_id
+                || row.value.charging_process_id <= 0
+            {
+                return Err(StoreError::InvalidImportGeneration);
+            }
+            after_id = row.source_id;
+            if is_hub_id(row.source_id) {
+                continue;
+            }
+            let mut sample =
+                crate::source_db_projection::project_physical_charge_sample_v2_2(&row.value);
+            if let Some(plan) = pack_plan.filter(|_| !stage_planned) {
+                match plan.charge_sample(ChildRow {
+                    id: sample.id,
+                    at_ms: sample.timestamp_ms,
+                    parent: Some(sample.charge_process_id),
+                }) {
+                    PackedChild::Skip => continue,
+                    PackedChild::Keep { parent } => {
+                        sample.charge_process_id = parent.unwrap_or(sample.charge_process_id);
+                    }
+                }
+            }
+            if !visit(sample)? {
+                return Ok(false);
+            }
+        }
+        match page.next_after_id {
+            Some(next) => after_id = next,
+            None => return Ok(true),
+        }
+    }
+}
+
 /// Reconcile the source charge history copied into the public HTTP read
 /// model. Summaries are already bounded in the direct capture; samples page
 /// from the sealed source stage so a long history never enters memory at
@@ -209,14 +335,14 @@ fn reconcile_imported_charge_history_in_transaction(
     vehicle_id: Uuid,
     car_id: i64,
     charges: &[crate::hub_pack::ProjectionCharge],
-    sample_stage: Option<&crate::source_db_stage::SourceDbStage>,
+    samples: ImportedChargeSamples<'_>,
     seam: Option<&crate::import::source_db::seam::SeamPlan>,
     sample_pack_plan: Option<&crate::import::source_db::seam::SeamPackPlan>,
     sample_stage_planned: bool,
     current_rows: ImportedProjectionRows,
 ) -> Result<(), StoreError> {
     use crate::db::hub_ids::{HUB_ID_BASE, is_hub_id};
-    use crate::import::source_db::seam::{ChildRow, PackedChild, PackedSession};
+    use crate::import::source_db::seam::PackedSession;
 
     if vehicle_id.is_nil() || car_id <= 0 {
         return Err(StoreError::InvalidImportGeneration);
@@ -229,9 +355,7 @@ fn reconcile_imported_charge_history_in_transaction(
     transaction
         .execute_batch(
             "CREATE TEMP TABLE IF NOT EXISTS import_kept_charge_ids (id INTEGER PRIMARY KEY);
-         DELETE FROM import_kept_charge_ids;
-         CREATE TEMP TABLE IF NOT EXISTS import_seen_charge_samples (id INTEGER PRIMARY KEY);
-         DELETE FROM import_seen_charge_samples;",
+         DELETE FROM import_kept_charge_ids;",
         )
         .map_err(StoreError::LifecycleWrite)?;
     {
@@ -295,12 +419,6 @@ fn reconcile_imported_charge_history_in_transaction(
         "charge_id",
         SourceDbProjectionStateEntity::Charge.ordinal(),
     )?;
-    delete_missing(
-        "materialised_charge_samples",
-        "sample_id",
-        SourceDbProjectionStateEntity::ChargeSample.ordinal(),
-    )?;
-
     let imported_charge = |id: i64| {
         seam.map_or_else(
             || {
@@ -375,94 +493,56 @@ fn reconcile_imported_charge_history_in_transaction(
             .map_err(StoreError::LifecycleWrite)?;
     }
 
-    let Some(stage) = sample_stage else {
+    let ImportedChargeSamples::Reconcile(sample_stage) = samples else {
         return Ok(());
     };
-    let mut after_id = 0_i64;
-    loop {
-        let page = stage
-            .charge_samples_page::<crate::source_db_projection::SourceDbChargePhysicalV2_2>(
-                after_id, 512,
+    let Some(stage) = sample_stage else {
+        delete_missing(
+            "materialised_charge_samples",
+            "sample_id",
+            SourceDbProjectionStateEntity::ChargeSample.ordinal(),
+        )?;
+        return Ok(());
+    };
+    transaction
+        .execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS import_seen_charge_samples (id INTEGER PRIMARY KEY);
+             DELETE FROM import_seen_charge_samples;",
+        )
+        .map_err(StoreError::LifecycleWrite)?;
+    visit_imported_charge_samples(stage, sample_pack_plan, sample_stage_planned, |sample| {
+        if seam.is_some()
+            && !imported_charge(sample.charge_process_id)
+            && !kept_by_hub(sample.charge_process_id)
+        {
+            return Err(StoreError::InvalidImportGeneration);
+        }
+        transaction
+            .execute("INSERT INTO import_seen_charge_samples VALUES (?1)", [sample.id])
+            .map_err(StoreError::LifecycleWrite)?;
+        let json = serde_json::to_string(&sample).map_err(StoreError::SerializeLifecycleRow)?;
+        transaction
+            .execute(
+                "INSERT INTO materialised_charge_samples(vehicle_id, sample_id, charge_id, sample_json)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(vehicle_id, sample_id) DO UPDATE SET
+                    charge_id = excluded.charge_id, sample_json = excluded.sample_json
+                 WHERE materialised_charge_samples.charge_id IS NOT excluded.charge_id
+                    OR materialised_charge_samples.sample_json IS NOT excluded.sample_json",
+                params![vehicle_key.as_str(), sample.id, sample.charge_process_id, json],
             )
-            .map_err(|error| StoreError::SourceDbStage(error.to_string()))?;
-        for row in page.rows {
-            if row.source_id <= after_id
-                || i64::from(row.value.id) != row.source_id
-                || row.value.charging_process_id <= 0
-            {
-                return Err(StoreError::InvalidImportGeneration);
-            }
-            // A planned physical stage also contains retained Hub samples.
-            // They already belong to the read model and must not be rewritten.
-            if is_hub_id(row.source_id) {
-                after_id = row.source_id;
-                continue;
-            }
-            let mut sample =
-                crate::source_db_projection::project_physical_charge_sample_v2_2(&row.value);
-            if let Some(plan) = sample_pack_plan.filter(|_| !sample_stage_planned) {
-                match plan.charge_sample(ChildRow {
-                    id: sample.id,
-                    at_ms: sample.timestamp_ms,
-                    parent: Some(sample.charge_process_id),
-                }) {
-                    PackedChild::Skip => {
-                        transaction
-                            .execute(
-                                "DELETE FROM materialised_charge_samples
-                                  WHERE vehicle_id = ?1 AND sample_id = ?2 AND sample_id < ?3",
-                                params![vehicle_key.as_str(), sample.id, HUB_ID_BASE],
-                            )
-                            .map_err(StoreError::LifecycleWrite)?;
-                        after_id = row.source_id;
-                        continue;
-                    }
-                    PackedChild::Keep { parent } => {
-                        sample.charge_process_id = parent.unwrap_or(sample.charge_process_id);
-                    }
-                }
-            }
-            if seam.is_some()
-                && !imported_charge(sample.charge_process_id)
-                && !kept_by_hub(sample.charge_process_id)
-            {
-                return Err(StoreError::InvalidImportGeneration);
-            }
-            transaction
-                .execute(
-                    "INSERT INTO import_seen_charge_samples VALUES (?1)",
-                    [sample.id],
-                )
-                .map_err(StoreError::LifecycleWrite)?;
-            let json = serde_json::to_string(&sample).map_err(StoreError::SerializeLifecycleRow)?;
-            transaction
-                .execute(
-                    "INSERT INTO materialised_charge_samples(vehicle_id, sample_id, charge_id, sample_json)
-                     VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(vehicle_id, sample_id) DO UPDATE SET
-                        charge_id = excluded.charge_id, sample_json = excluded.sample_json
-                     WHERE materialised_charge_samples.charge_id IS NOT excluded.charge_id
-                        OR materialised_charge_samples.sample_json IS NOT excluded.sample_json",
-                    params![vehicle_key.as_str(), sample.id, sample.charge_process_id, json],
-                )
-                .map_err(StoreError::LifecycleWrite)?;
-            after_id = row.source_id;
-        }
-        match page.next_after_id {
-            Some(next) => after_id = next,
-            None => {
-                transaction
-                    .execute(
-                        "DELETE FROM materialised_charge_samples
-                     WHERE vehicle_id = ?1 AND sample_id < ?2
-                       AND sample_id NOT IN (SELECT id FROM import_seen_charge_samples)",
-                        params![vehicle_key.as_str(), HUB_ID_BASE],
-                    )
-                    .map_err(StoreError::LifecycleWrite)?;
-                return Ok(());
-            }
-        }
-    }
+            .map_err(StoreError::LifecycleWrite)?;
+        Ok(true)
+    })?;
+    transaction
+        .execute(
+            "DELETE FROM materialised_charge_samples
+             WHERE vehicle_id = ?1 AND sample_id < ?2
+               AND sample_id NOT IN (SELECT id FROM import_seen_charge_samples)",
+            params![vehicle_key.as_str(), HUB_ID_BASE],
+        )
+        .map_err(StoreError::LifecycleWrite)?;
+    Ok(())
 }
 
 // A manual price carries its tariff copy into the refreshed charge.
@@ -557,7 +637,7 @@ fn charge_review_seam_indexes_kept_charges_and_widened_bounds() {
         vehicle,
         1,
         &imported,
-        Some(&stage),
+        ImportedChargeSamples::Reconcile(Some(&stage)),
         Some(&seam),
         None,
         true,

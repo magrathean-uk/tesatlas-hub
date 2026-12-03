@@ -1103,7 +1103,7 @@ impl HubStore {
                         vehicle_id,
                         selected_car_id,
                         charges,
-                        materialisation.charge_sample_stage,
+                        ImportedChargeSamples::Reconcile(materialisation.charge_sample_stage),
                         None,
                         materialisation.sample_pack_plan,
                         materialisation.sample_stage_planned,
@@ -2100,7 +2100,7 @@ impl HubStore {
                         vehicle_id,
                         car_id,
                         charges,
-                        materialisation.charge_sample_stage,
+                        ImportedChargeSamples::Reconcile(materialisation.charge_sample_stage),
                         None,
                         materialisation.sample_pack_plan,
                         materialisation.sample_stage_planned,
@@ -2523,22 +2523,23 @@ impl HubStore {
         materialised_drives: &[ProjectionDrive],
         history: Option<&PreparedHistorySuccessor<'_>>,
     ) -> Result<OpenSessionSeedReport, StoreError> {
-        self.promote_import_generation_with_charge_history(
+        self.promote_import_generation_inner(
             run_id,
             source_id,
             vehicle_id,
             car_id,
             updated_at_ms,
-            DirectImportMaterialisation::car_and_drives(
+            Some(DirectImportMaterialisation::car_and_drives(
                 materialised_car,
                 materialised_drives,
-            ),
+            )),
             history,
         )
     }
 
     pub(crate) fn promote_import_generation_with_charge_history(
         &self,
+        _publication_gate: &PublicationGate,
         run_id: Uuid,
         source_id: Uuid,
         vehicle_id: Uuid,
@@ -2569,6 +2570,20 @@ impl HubStore {
         history: Option<&PreparedHistorySuccessor<'_>>,
     ) -> Result<OpenSessionSeedReport, StoreError> {
         let mut connection = self.open()?;
+        let matching_sample_revision = if let Some(materialisation) = materialisation
+            && materialisation.charges.is_some()
+            && let Some(stage) = materialisation.charge_sample_stage
+        {
+            match_imported_charge_samples(
+                &connection,
+                vehicle_id,
+                stage,
+                materialisation.sample_pack_plan,
+                materialisation.sample_stage_planned,
+            )?
+        } else {
+            None
+        };
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
@@ -2609,12 +2624,22 @@ impl HubStore {
                 PriorImportedDriveRows::Durable,
             )?;
             if let Some(charges) = materialisation.charges {
+                // The publication gate serialises imports and handbacks.
+                // A collector can still close an inherited charge and
+                // journal source-range samples while the comparison runs.
+                let charge_samples = if let Some(revision) = matching_sample_revision
+                    && !source_charge_samples_changed_since(&transaction, vehicle_id, revision)?
+                {
+                    ImportedChargeSamples::Unchanged
+                } else {
+                    ImportedChargeSamples::Reconcile(materialisation.charge_sample_stage)
+                };
                 reconcile_imported_charge_history_in_transaction(
                     &transaction,
                     vehicle_id,
                     car_id,
                     charges,
-                    materialisation.charge_sample_stage,
+                    charge_samples,
                     None,
                     materialisation.sample_pack_plan,
                     materialisation.sample_stage_planned,
