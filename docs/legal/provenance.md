@@ -85,9 +85,9 @@ connectivity records to
 acknowledged only after Hub accepts them. The build then replaces the upstream
 `go.mod` and `go.sum` with the tracked
 `packaging/fleet-telemetry-bridge/module-graph/go.mod` (SHA-256
-`77d4b41b52532ae27118e2fe73bdd2214e678db5bfbf3cdaf3c134873bf0318c`) and
+`5ad70b954f7da4ed26b820a8cd43b880aa77fe0ec08851d65506d60f45d0ab19`) and
 `go.sum` (SHA-256
-`e0a1c9ba5d8d53fe3be4e9b949350ebb92242a22b4f1b9778b8a5698ab8037c7`), which
+`352c1765e77e30087e74696e22d7d97ad169c775134d674376ff955e24557907`), which
 update the module requirements; the replacement `go.mod` carries a change notice. The bridge lock records both digests. The
 bridge is built with Go 1.27.4 exactly, `CGO_ENABLED=0`, `-trimpath`, and stripped symbols for Darwin amd64 and
 ARM64 plus Linux amd64 and ARM64. The CGO-only Kafka and ZMQ integrations are

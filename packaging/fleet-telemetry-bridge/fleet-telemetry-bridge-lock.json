@@ -12,9 +12,9 @@
     "patch_sha256": "196f33e7e05b880a16540accfcabf6f0abc88e560a61dd42544789f714272a83",
     "module_graph": {
       "go_mod": "module-graph/go.mod",
-      "go_mod_sha256": "77d4b41b52532ae27118e2fe73bdd2214e678db5bfbf3cdaf3c134873bf0318c",
+      "go_mod_sha256": "5ad70b954f7da4ed26b820a8cd43b880aa77fe0ec08851d65506d60f45d0ab19",
       "go_sum": "module-graph/go.sum",
-      "go_sum_sha256": "e0a1c9ba5d8d53fe3be4e9b949350ebb92242a22b4f1b9778b8a5698ab8037c7"
+      "go_sum_sha256": "352c1765e77e30087e74696e22d7d97ad169c775134d674376ff955e24557907"
     }
   },
   "bridge": {

@@ -1,6 +1,6 @@
 {
   "schema": "tesatlas.fleet-telemetry-legal-lock/v1",
-  "bridge_lock_sha256": "1d904d49113fc2e1c23363f5a175d57272c170c9e624049405361e917b3a00ae",
+  "bridge_lock_sha256": "16814a451b342365e0d88f55a842cc70827afd9e8a09134ddd509b3fff17916f",
   "main": {
     "archive_sha256": "a30818d9d832cf6dcec7cf0d61b780d4bea52cc7c9f8edb31a111bc0f25cd6b9",
     "commit": "d64c73ab65e7c5fb5fc12b35fe507e2c6054227b",
@@ -689,11 +689,27 @@
     },
     {
       "path": "go.opentelemetry.io/otel",
-      "version": "v1.46.0",
-      "sum": "h1:FHt5/CDyVxi/8IM1CH7VE/rRgq3kLHa2mSTVMO8AWyc=",
-      "go_mod_sum": "h1:Gj3SEScelsNC45tp4nSxRYlS+f5iez7W8XPMCt905kE=",
-      "zip_sha256": "5f1b7d702ee2e6e41880ef279a6c7ecae78f7867f5b3e92a3a87828d472501a9",
-      "go_mod_sha256": "fba5554decb2577a8c886fe5732847ffc2d0eb430545ce2ecd77b369fa9bad4d",
+      "version": "v1.47.0",
+      "sum": "h1:j7ALJ/zgkS7Z6aeJW09p8VC9804bC+PpeTfCD4XPnOM=",
+      "go_mod_sum": "h1:8wS9O2qfXrYrzp6hIF/HOYJJf/wIhFPhR2xLuP+iXQU=",
+      "zip_sha256": "275ce19c11b3f26830a4b3d884e6a59f3e4ef51e519ef3fc3bcbcc5e71f9b37d",
+      "go_mod_sha256": "11a2e49dee71689b665e29148de1ad870d35a9c5e39c490f61ff98e9988ed616",
+      "license_expression": "Apache-2.0",
+      "license_files": [
+        {
+          "path": "LICENSE",
+          "sha256": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40",
+          "size": 12892
+        }
+      ]
+    },
+    {
+      "path": "go.opentelemetry.io/otel/log",
+      "version": "v1.47.0",
+      "sum": "h1:cOTS1CcLbSQeZKanGJ+0JpF/+t4PELi3O3bbl2lqCcI=",
+      "go_mod_sum": "h1:9byitSQ5pLC6PpqwGXjqdMKya6ZTswHRZh2vvXT33nw=",
+      "zip_sha256": "6f99ff1e779241c778d62872f651ea7bafce80246b5cfac321aa133f196ad811",
+      "go_mod_sha256": "5b5184d8361c106394eff6abc967f4933721f040867a2a07c406788ca391d724",
       "license_expression": "Apache-2.0",
       "license_files": [
         {
@@ -705,11 +721,11 @@
     },
     {
       "path": "go.opentelemetry.io/otel/metric",
-      "version": "v1.46.0",
-      "sum": "h1:yBnkXvgV7AXFILZc5K6IZe/CBFF3OS7BJ8ov6/lj0K8=",
-      "go_mod_sum": "h1:iPmdWqifKUdzziPkvvzIJXITl56fQx2mGM/DHLB3/2o=",
-      "zip_sha256": "9dfefa696b083e8d923b4bb531e8c6d38328a1a859c69236434c0b2d36cfc4c4",
-      "go_mod_sha256": "710cea0c90af658969bac9372a7f9dd1e23c084aca28b9ffcdcba7264a4e5773",
+      "version": "v1.47.0",
+      "sum": "h1:4PptaldXx3Eat1XjMZ68pPJEs5wrhlemctZE9a3UdWY=",
+      "go_mod_sum": "h1:ADGSXxRrXM6bjbvLo535EstVFlPpPYZm4LBKixjDHwU=",
+      "zip_sha256": "cfa35ad1f540114d39a381cf8773ba7d2aab47f0fa42040d409e86dee9ab27f6",
+      "go_mod_sha256": "95052b27898fbc50440e3fdf2a60a822063b396ddf65f6c12af4e8c3979d7280",
       "license_expression": "Apache-2.0",
       "license_files": [
         {
@@ -721,11 +737,11 @@
     },
     {
       "path": "go.opentelemetry.io/otel/trace",
-      "version": "v1.46.0",
-      "sum": "h1:OULy7ccdJnZtJ0UDYFOIGaCmiWzJ8Vi2G/Rsu60qs1c=",
-      "go_mod_sum": "h1:J7GAXweO77XSFkB/rmAqk9D6ihszhFjLU+d9WuUxDLI=",
-      "zip_sha256": "00c882750676e787b00f1c0328d99ed7ad0546e19af86c7af546c1343481c25a",
-      "go_mod_sha256": "3e68569992e4513145de69bea79bfe7551ddad7e0d4c174724bbb566e054dec1",
+      "version": "v1.47.0",
+      "sum": "h1:JOjX/Oci8K94QHddo+bbfya/Ai/nf6/dt9ZfrFNWSrM=",
+      "go_mod_sum": "h1:jNaSLa2PZEYFG6fRjJABAu+bw4FS08uDmPg28lTghu0=",
+      "zip_sha256": "dfffa6cb848954b5d3413007b6553ad3e508a9fc992a81ab4bd9026c236229be",
+      "go_mod_sha256": "ca9d8fff9fcde94b0a83aed11ddc87632ab4fcc75d2d5faca0178c286933d6cd",
       "license_expression": "Apache-2.0",
       "license_files": [
         {
