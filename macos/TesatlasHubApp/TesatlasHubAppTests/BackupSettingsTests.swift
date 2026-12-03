@@ -112,6 +112,34 @@ private extension Result {
 /// M06-T04: Back up now with its progress, the last good generation, the schedule
 /// settings bound to `[backup]`, and the refused-credentials block. No window is shown.
 final class BackupSettingsTests: XCTestCase {
+    func testScheduledBackupAlertUsesTheFailureRunAcrossMissedPolls() throws {
+        let firstID = try XCTUnwrap(UUID(uuidString: "00000000-0000-4000-8000-000000000001"))
+        let nextID = try XCTUnwrap(UUID(uuidString: "00000000-0000-4000-8000-000000000002"))
+        let legacy = try XCTUnwrap(HubBackupStatus(report:
+            #"{"enabled":true,"configured":true,"lastFailureCode":"backup_failed"}"#))
+        XCTAssertEqual(legacy.consecutiveScheduledFailures, 0)
+        XCTAssertNil(backupFailureAlert(for: legacy, lastHandledRunID: nil))
+
+        var status = try XCTUnwrap(HubBackupStatus(report:
+            #"{"enabled":true,"configured":true,"consecutiveScheduledFailures":2,"scheduledFailureRunId":"\#(firstID.uuidString)"}"#))
+        XCTAssertEqual(status.consecutiveScheduledFailures, 2)
+        let first = try XCTUnwrap(backupFailureAlert(for: status, lastHandledRunID: nil))
+        XCTAssertEqual(first.runID, firstID)
+        XCTAssertTrue(first.requestPermission)
+
+        status.consecutiveScheduledFailures = 3
+        XCTAssertNil(backupFailureAlert(for: status, lastHandledRunID: firstID))
+        XCTAssertNil(backupFailureAlert(for: HubBackupStatus(), lastHandledRunID: firstID))
+
+        status.scheduledFailureRunID = nextID
+        status.consecutiveScheduledFailures = 1
+        let next = try XCTUnwrap(backupFailureAlert(for: status, lastHandledRunID: firstID))
+        XCTAssertEqual(next.runID, nextID)
+        XCTAssertFalse(next.requestPermission)
+        status.enabled = false
+        XCTAssertNil(backupFailureAlert(for: status, lastHandledRunID: firstID))
+    }
+
     private let fixedDate: (Date) -> String = { "T\(Int($0.timeIntervalSince1970))" }
 
     private func statusJSON(_ fields: [String: Any]) -> String {

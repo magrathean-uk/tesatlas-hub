@@ -2,7 +2,7 @@
 
 //! What the schedule remembers across a restart: when the last attempt and the
 //! last success happened, so a restart neither repeats a backup that is not
-//! due nor skips one that is overdue. It holds times, a failure code and a
+//! due nor skips one that is overdue. It holds times, failure tracking and a
 //! generation identifier; never a password, a path or any content.
 
 use std::{
@@ -33,6 +33,12 @@ pub struct ScheduleState {
     /// The refusal code of the latest attempt; absent when it succeeded.
     #[serde(default)]
     pub last_failure_code: Option<String>,
+    /// Failed scheduled attempts since the last successful backup.
+    #[serde(default)]
+    pub consecutive_scheduled_failures: u32,
+    /// Stable across retries and service restarts, so the app can alert once.
+    #[serde(default)]
+    pub scheduled_failure_run_id: Option<uuid::Uuid>,
     /// The generation the latest success wrote.
     #[serde(default)]
     pub last_generation: Option<String>,

@@ -165,6 +165,75 @@ fn backup_schedule_a_failed_run_retries_after_the_retry_wait_and_keeps_its_code(
 }
 
 #[test]
+fn backup_schedule_failure_run_counts_retries_and_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = Arc::new(Script::default());
+    let settings = settings(true);
+    let first = settings.startup_delay_ms;
+    let retry = settings.retry_ms;
+    let interval = settings.interval_ms;
+    let path = dir.path().join(state::STATE_FILE);
+    fs::write(&path, br#"{"version":1,"last_failure_code":"backup_failed"}"#).unwrap();
+    let schedule = scheduler(settings.clone(), script.clone(), dir.path(), 0);
+    assert_eq!(schedule.status_at(0)["consecutiveScheduledFailures"], 0);
+    assert!(schedule.status_at(0)["scheduledFailureRunId"].is_null());
+    assert_eq!(schedule.status_at(0)["lastFailureCode"], BACKUP_FAILED);
+
+    script.next(Err(OperatorRefusal::new(BACKUP_FAILED, "destination is full")));
+    assert!(matches!(schedule.tick(first), Tick::Ran(Err(_))));
+    let status = schedule.status_at(first);
+    let run_id = status["scheduledFailureRunId"].as_str().unwrap();
+    assert_eq!(status["consecutiveScheduledFailures"], 1);
+    drop(schedule);
+
+    let schedule = scheduler(settings, script.clone(), dir.path(), first);
+    assert_eq!(schedule.status_at(first)["scheduledFailureRunId"], run_id);
+    assert_eq!(schedule.status_at(first)["consecutiveScheduledFailures"], 1);
+    script.next(Err(OperatorRefusal::new(BACKUP_FAILED, "destination is full")));
+    assert!(matches!(schedule.tick(first + retry), Tick::Ran(Err(_))));
+    assert_eq!(schedule.status_at(first + retry)["scheduledFailureRunId"], run_id);
+    assert_eq!(schedule.status_at(first + retry)["consecutiveScheduledFailures"], 2);
+
+    let recovered = first + 2 * retry;
+    assert!(matches!(schedule.tick(recovered), Tick::Ran(Ok(()))));
+    assert_eq!(state::load(&path).consecutive_scheduled_failures, 0);
+    assert!(state::load(&path).scheduled_failure_run_id.is_none());
+
+    let next = recovered + interval;
+    script.next(Err(OperatorRefusal::new(BACKUP_FAILED, "destination is full")));
+    assert!(matches!(schedule.tick(next), Tick::Ran(Err(_))));
+    let status = schedule.status_at(next);
+    assert_eq!(status["consecutiveScheduledFailures"], 1);
+    assert_ne!(status["scheduledFailureRunId"].as_str().unwrap(), run_id);
+}
+
+#[test]
+fn backup_schedule_manual_failures_and_cancellations_do_not_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = Arc::new(Script::default());
+    let settings = settings(true);
+    let first = settings.startup_delay_ms;
+    let retry = settings.retry_ms;
+    let schedule = scheduler(settings, script.clone(), dir.path(), 0);
+
+    script.next(Err(OperatorRefusal::new(BACKUP_CANCELLED, "service is stopping")));
+    assert!(matches!(schedule.tick(first), Tick::Ran(Err(_))));
+    assert_eq!(schedule.last().consecutive_scheduled_failures, 0);
+
+    script.next(Err(OperatorRefusal::new(BACKUP_FAILED, "destination is full")));
+    assert!(matches!(schedule.tick(first + retry), Tick::Ran(Err(_))));
+    let failed = schedule.last();
+    script.next(Err(OperatorRefusal::new(BACKUP_FAILED, "destination is full")));
+    assert!(schedule.run_now(None, None).is_err());
+    assert_eq!(schedule.last().consecutive_scheduled_failures, 1);
+    assert_eq!(schedule.last().scheduled_failure_run_id, failed.scheduled_failure_run_id);
+
+    assert!(schedule.run_now(None, None).is_ok());
+    assert_eq!(schedule.last().consecutive_scheduled_failures, 0);
+    assert!(schedule.last().scheduled_failure_run_id.is_none());
+}
+
+#[test]
 fn backup_schedule_refused_credentials_refuse_the_run_and_name_the_purge_command() {
     let refusal = refusal_from(
         &DataRecoveryError::Store(StoreError::BackupWaitsForCredentialCleanup),

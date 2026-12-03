@@ -290,6 +290,8 @@ struct HubBackupStatus: Equatable {
     var lastGeneration: String?
     var lastFailureCode: String?
     var lastFailureMessage: String?
+    var consecutiveScheduledFailures = 0
+    var scheduledFailureRunID: UUID?
     var blocked = false
     var nextRun: Date?
 
@@ -310,6 +312,8 @@ struct HubBackupStatus: Equatable {
         lastGeneration = root["lastGeneration"] as? String
         lastFailureCode = root["lastFailureCode"] as? String
         lastFailureMessage = root["lastFailureMessage"] as? String
+        consecutiveScheduledFailures = root["consecutiveScheduledFailures"] as? Int ?? 0
+        scheduledFailureRunID = (root["scheduledFailureRunId"] as? String).flatMap(UUID.init(uuidString:))
         blocked = root["blocked"] as? Bool ?? (lastFailureCode == Self.blockedCode)
         nextRun = HubCollectionStatus.date(root["nextRunMs"])
     }
@@ -368,6 +372,15 @@ struct HubBackupStatus: Equatable {
         if let text = lastResultText() { rows.append((HubL10n.text("hub.backup.row.lastAttempt", fallback: "Last attempt"), text)) }
         return rows
     }
+}
+
+/// A successful backup clears the service's run ID. Retaining the last handled
+/// ID lets the app recognise a new run even if it missed that success.
+func backupFailureAlert(for status: HubBackupStatus, lastHandledRunID: UUID?)
+    -> (runID: UUID, requestPermission: Bool)? {
+    guard status.enabled, status.configured, status.consecutiveScheduledFailures > 0,
+          let runID = status.scheduledFailureRunID, runID != lastHandledRunID else { return nil }
+    return (runID, lastHandledRunID == nil)
 }
 
 /// The Back up now progress as the Backups section shows it.
