@@ -536,7 +536,12 @@ fn charge_review_unchanged_reimport_preserves_owner_price() {
     let mut priced = source_process(22, T + HOUR, T + HOUR + MINUTE);
     priced.cost = Some(4.20);
     priced.charge_energy_used_kwh = Some(5.0);
-    let history = charge_history(vec![source_process(21, T, T + MINUTE), priced], vec![]);
+    let mut same_price = source_process(23, T + HOUR + MINUTE, T + HOUR + 2 * MINUTE);
+    same_price.cost = Some(6.00);
+    let mut history = charge_history(
+        vec![source_process(21, T, T + MINUTE), priced, same_price],
+        vec![],
+    );
     import(&fixture, &history, T + HOUR);
     fixture
         .store
@@ -546,21 +551,62 @@ fn charge_review_unchanged_reimport_preserves_owner_price() {
         .store
         .set_charge_cost_rate(vehicle, 22, 2.0, crate::hub_pack::GeofenceBillingType::PerKwh)
         .expect("owner rate");
+    let journalled = mutation_count(&fixture.store, vehicle);
+    fixture
+        .store
+        .set_charge_cost(vehicle, 23, 6.00)
+        .expect("owner confirms the existing total");
+    assert_eq!(mutation_count(&fixture.store, vehicle), journalled);
 
     import(&fixture, &history, T + 2 * HOUR);
-    let charge = fixture
-        .store
-        .materialised_charge_for_vehicle(vehicle, 21)
-        .unwrap()
-        .unwrap();
-    assert_eq!(charge.cost, Some(18.40));
-    let priced = fixture
-        .store
-        .materialised_charge_for_vehicle(vehicle, 22)
-        .unwrap()
-        .unwrap();
-    assert_eq!(priced.cost, Some(10.0));
-    assert_eq!(priced.cost_per_unit, Some(2.0));
+    let reopened = HubStore::open_read_only(fixture._temporary.path()).expect("reopen owner prices");
+    let assert_owner_prices = |store: &HubStore| {
+        let charge = |id| {
+            store
+                .materialised_charge_for_vehicle(vehicle, id)
+                .expect("read charge")
+                .expect("materialised charge")
+        };
+        assert_eq!(charge(21).cost, Some(18.40));
+        let priced = charge(22);
+        assert_eq!(priced.cost, Some(10.0));
+        assert_eq!(priced.cost_per_unit, Some(2.0));
+        assert_eq!(charge(23).cost, Some(6.00));
+    };
+    assert_owner_prices(&reopened);
+
+    history.charging_processes[0].cost = Some(5.00);
+    history.charging_processes[1].cost = None;
+    history.charging_processes[2].cost = None;
+    import(&fixture, &history, T + 3 * HOUR);
+    assert_owner_prices(&reopened);
+}
+
+#[test]
+fn charge_review_source_price_cleared_on_reimport() {
+    let fixture = fixture();
+    let vehicle = fixture.binding.vehicle_id;
+    let mut charge = source_process(21, T, T + MINUTE);
+    charge.cost = Some(4.20);
+    let stored_cost = || {
+        fixture
+            .store
+            .materialised_charge_for_vehicle(vehicle, 21)
+            .expect("read charge")
+            .expect("materialised charge")
+            .cost
+    };
+
+    import(
+        &fixture,
+        &charge_history(vec![charge.clone()], vec![]),
+        T + HOUR,
+    );
+    assert_eq!(stored_cost(), Some(4.20));
+
+    charge.cost = None;
+    import(&fixture, &charge_history(vec![charge], vec![]), T + 2 * HOUR);
+    assert_eq!(stored_cost(), None);
 }
 
 #[test]

@@ -249,7 +249,6 @@ fn broken_drive_repair_verified_prefix_undo_restores_a_prior_unverified_start() 
 fn broken_drive_repair_plan_store_migrates_to_v83_and_survives_reopen() {
     let (directory, store) = try_test_store().unwrap();
     let connection = raw(&store);
-    assert_eq!(SCHEMA_VERSION, DRIVE_REPAIR_SCHEMA_VERSION + 1);
     assert_eq!(schema_version(&connection).unwrap(), SCHEMA_VERSION);
     let strict = |connection: &Connection| -> i64 {
         DRIVE_REPAIR_TABLES
@@ -278,7 +277,7 @@ fn broken_drive_repair_plan_store_migrates_to_v83_and_survives_reopen() {
 
     // A v80 store, and one an earlier rung already stamped v81 or v82
     // without any repair table, gains the empty tables on its next writable
-    // open and reaches the head (v83, then the v84 charge continuity rung).
+    // open and reaches the head through the drive repair rung.
     let mut store = store;
     for version in [80, 81, 82] {
         let connection = raw(&store);

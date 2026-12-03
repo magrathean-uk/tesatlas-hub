@@ -22,13 +22,18 @@ fn catalogue_connection(directory: &tempfile::TempDir) -> Connection {
 
 /// A head catalogue stamped as the older `version`, as the existing rung tests
 /// make one: v79 lacks the two import seam tables, every version below v83
-/// lacks the drive repair tables, and every version below the head lacks the
-/// charge row's continuation column.
+/// lacks the drive repair tables, and every version below v84 lacks the
+/// charge row's continuation column. The owner price marker starts at v85.
 fn rewind_head_catalogue(directory: &tempfile::TempDir, version: i32) {
     let connection = catalogue_connection(directory);
     connection
-        .execute_batch("ALTER TABLE materialised_charges DROP COLUMN continues_plug_in;")
+        .execute_batch("ALTER TABLE materialised_charges DROP COLUMN owner_cost_set;")
         .unwrap();
+    if version < CHARGE_CONTINUITY_SCHEMA_VERSION {
+        connection
+            .execute_batch("ALTER TABLE materialised_charges DROP COLUMN continues_plug_in;")
+            .unwrap();
+    }
     if version < 83 {
         for table in DRIVE_REPAIR_TABLES {
             connection.execute_batch(&format!("DROP TABLE {table};")).unwrap();
@@ -61,7 +66,7 @@ fn assert_start_reaches_head(directory: &tempfile::TempDir, id: Uuid, from: i32)
 
 #[test]
 fn fresh_install_journey_marker_check_admits_every_older_rung_and_the_start_migrates() {
-    for version in [79, 80, 81, 82, 83] {
+    for version in [79, 80, 81, 82, 83, 84] {
         let (directory, id) = head_store();
         rewind_head_catalogue(&directory, version);
         assert_start_reaches_head(&directory, id, version);
@@ -243,4 +248,12 @@ fn migration_a_v83_store_with_charge_rows_reaches_the_flag_rung_with_its_rows_in
         )
         .unwrap();
     assert_eq!(flags, 0, "an upgraded row reads NULL");
+    let owner_prices: i64 = catalogue_connection(&directory)
+        .query_row(
+            "SELECT COUNT(*) FROM materialised_charges WHERE owner_cost_set = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(owner_prices, 0, "legacy prices have no owner marker");
 }

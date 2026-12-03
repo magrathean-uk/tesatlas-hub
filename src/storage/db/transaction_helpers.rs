@@ -1315,15 +1315,29 @@ fn apply_import_seam_to_charges_in_transaction(
     if write_source_copies {
         let by_id: HashMap<i64, &crate::hub_pack::ProjectionCharge> =
             charges.iter().map(|charge| (charge.id, charge)).collect();
+        let mut stored_charge_price = transaction
+            .prepare_cached(
+                "SELECT charge_json, owner_cost_set FROM materialised_charges
+                 WHERE vehicle_id = ?1 AND charge_id = ?2",
+            )
+            .map_err(StoreError::Query)?;
         for id in &charge_plan.imported {
             let Some(charge) = by_id.get(id) else {
                 return Err(StoreError::InvalidImportGeneration);
             };
-            let Some((_, stored_json)) = stored_charge(*id)? else {
+            let stored: Option<(String, bool)> = stored_charge_price
+                .query_row(params![vehicle_key.as_str(), id], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .optional()
+                .map_err(StoreError::Query)?;
+            let Some((stored_json, owner_cost_set)) = stored else {
                 continue;
             };
             let mut planned = planned_import_charge(charge, widened.get(id).copied());
-            preserve_imported_charge_cost(&mut planned, &stored_json, false)?;
+            if owner_cost_set {
+                preserve_owner_charge_cost(&mut planned, &stored_json)?;
+            }
             let charge_json =
                 serde_json::to_string(&planned).map_err(StoreError::SerializeLifecycleRow)?;
             if charge_json == stored_json {

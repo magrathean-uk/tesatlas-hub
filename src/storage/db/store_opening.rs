@@ -643,11 +643,14 @@ impl HubStore {
         // A v83 store (the head before the charge continuity rung) lacks only
         // the charge row's nullable `continues_plug_in` column, which only the
         // writable charge close and cost fill read.
+        // A v84 store also lacks the owner price marker used by import and
+        // manual pricing writes.
         if version != SCHEMA_VERSION
             && version != MIN_STORE_VERSION
             && version != CREDENTIAL_FORMAT_SCHEMA_VERSION
             && version != SEAM_SCHEMA_VERSION
             && version != DRIVE_REPAIR_SCHEMA_VERSION
+            && version != CHARGE_CONTINUITY_SCHEMA_VERSION
             && !standalone_migration_candidate
         {
             return Err(StoreError::UnsupportedSchema(version));

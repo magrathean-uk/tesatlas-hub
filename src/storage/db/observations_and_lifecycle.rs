@@ -1592,8 +1592,8 @@ impl HubStore {
     /// rate with no basis to price, a computed cost outside the pack's range.
     /// On any error nothing is written. On success one `IMMEDIATE`
     /// transaction updates the row, adds one `charge` sync mutation and marks
-    /// the export dirty; entering the value the row already holds writes
-    /// nothing and still returns the row (R6).
+    /// the export dirty. Entering the existing price records owner provenance
+    /// without a sync mutation when the charge itself is unchanged (R6).
     fn set_charge_cost_input(
         &self,
         vehicle_id: Uuid,
@@ -1631,19 +1631,18 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        let stored: Option<String> = transaction
+        let stored: Option<(String, bool)> = transaction
             .query_row(
-                "SELECT charge_json FROM materialised_charges
+                "SELECT charge_json, owner_cost_set FROM materialised_charges
                  WHERE vehicle_id = ?1 AND charge_id = ?2",
                 params![vehicle_key, charge_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(StoreError::Query)?;
-        let stored: crate::hub_pack::ProjectionCharge = serde_json::from_str(
-            &stored.ok_or(StoreError::UnknownCharge(charge_id))?,
-        )
-        .map_err(StoreError::DeserializeLifecycleRow)?;
+        let (stored_json, owner_cost_set) = stored.ok_or(StoreError::UnknownCharge(charge_id))?;
+        let stored: crate::hub_pack::ProjectionCharge =
+            serde_json::from_str(&stored_json).map_err(StoreError::DeserializeLifecycleRow)?;
         let mut row = stored.clone();
         match billing_type {
             None => row.cost = Some(entered),
@@ -1707,7 +1706,7 @@ impl HubStore {
                 serde_json::to_string(&row).map_err(StoreError::SerializeLifecycleRow)?;
             transaction
                 .execute(
-                    "UPDATE materialised_charges SET charge_json = ?3
+                    "UPDATE materialised_charges SET charge_json = ?3, owner_cost_set = 1
                      WHERE vehicle_id = ?1 AND charge_id = ?2",
                     params![vehicle_key, charge_id, charge_json],
                 )
@@ -1722,6 +1721,14 @@ impl HubStore {
                 &charge_json,
             )?;
             mark_export_dirty_in_transaction(&transaction, vehicle_id)?;
+        } else if !owner_cost_set {
+            transaction
+                .execute(
+                    "UPDATE materialised_charges SET owner_cost_set = 1
+                     WHERE vehicle_id = ?1 AND charge_id = ?2",
+                    params![vehicle_key, charge_id],
+                )
+                .map_err(StoreError::LifecycleWrite)?;
         }
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
         // R59: the vehicle id, the charge id and the outcome only (R7).
