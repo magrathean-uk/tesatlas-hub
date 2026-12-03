@@ -120,6 +120,36 @@ async fn finish_physical_v3_capture(
     Ok(stage)
 }
 
+/// A compatibility import needs the charge samples from the same snapshot
+/// for HTTP history, without staging the full physical export.
+pub(crate) async fn capture_charge_samples_from_lease(
+    lease: &ExportedSnapshotLease,
+    selected_car_id: i16,
+    limits: SourceDbReadLimits,
+    imports_dir: &Path,
+) -> Result<crate::source_db_stage::OwnedSourceDbStage, SourceDbReaderError> {
+    let stage = SourceDbStage::create_physical_v3(
+        imports_dir,
+        SourceDbStageLimits {
+            max_rows: u64::try_from(limits.maximum_rows).expect("usize fits u64"),
+            max_stage_bytes: limits.maximum_stage_bytes,
+            minimum_free_bytes: limits.minimum_free_bytes,
+        },
+    )?;
+    let mut owned = crate::source_db_stage::OwnedSourceDbStage::new(stage);
+    let mut retained_rows = 0;
+    capture_physical_charge_pages(
+        lease.client(),
+        selected_car_id,
+        limits,
+        &mut retained_rows,
+        owned.stage_mut(),
+    )
+    .await?;
+    owned.stage_mut().seal()?;
+    Ok(owned)
+}
+
 /// Retain the full physical image from the direct import's existing snapshot.
 /// Keeping the lease shared also binds the legacy cutover and token capture
 /// to precisely the rows that the phone will activate.

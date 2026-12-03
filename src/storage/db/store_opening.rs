@@ -255,10 +255,11 @@ impl HubStore {
         run_vehicle_identity_tidy(&mut connection, migration_clock_ms)?;
         ensure_installation_id(&connection)?;
         store.recover_legacy_v2_base_bindings(&mut connection)?;
-        phase("migrations");
         // Never discard a staged import while another process owns its
         // publication workflow. A busy gate makes startup retryable instead.
         let publication_gate = store.try_acquire_publication_gate()?;
+        store.backfill_import_charge_history(&mut connection)?;
+        phase("migrations");
         let reserved = handback_candidate_files_in(&connection)?;
         cleanup_pack_staging_with_reservations(store.packs_dir(), reserved.as_ref())?;
         store.recover_stale_import_projection_state_spools(&publication_gate, &connection)?;

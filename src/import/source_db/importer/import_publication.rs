@@ -1139,7 +1139,11 @@ async fn capture_direct_import_snapshot(
     let writer = ProjectionPackWriter::new(store.packs_dir())
         .with_minimum_free_bytes(limits.minimum_free_bytes);
     let imports_dir = store.imports_dir();
-    let physical_imports_dir = capture_physical.then_some(imports_dir.as_path());
+    let stage_capture = if capture_physical {
+        DirectStageCapture::PhysicalHistory(&imports_dir)
+    } else {
+        DirectStageCapture::ChargeSamples(&imports_dir)
+    };
     if legacy_bridge {
         return capture_direct_snapshot_for_legacy_bridge(
             source,
@@ -1150,7 +1154,7 @@ async fn capture_direct_import_snapshot(
             binding,
             capture_snapshot_id,
             capture_range,
-            physical_imports_dir,
+            stage_capture,
             progress,
             |state_limits| {
                 direct_projection_state_capture(
@@ -1201,7 +1205,7 @@ async fn capture_direct_import_snapshot(
             binding,
             capture_snapshot_id,
             capture_range,
-            physical_imports_dir,
+            stage_capture,
             position_reuse,
             require_checkpoint,
             progress,
@@ -1218,7 +1222,7 @@ async fn capture_direct_import_snapshot(
             binding,
             capture_snapshot_id,
             capture_range,
-            physical_imports_dir,
+            stage_capture,
             progress,
             capture_factory,
         )

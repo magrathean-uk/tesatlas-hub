@@ -1133,6 +1133,7 @@ fn import_seam_hub_charges_in_connection(
 ) -> Result<(), StoreError> {
     use crate::db::hub_ids::{HUB_ID_BASE, HUB_ID_MAX, is_hub_id};
     use crate::import::source_db::seam::{ChildRow, SessionRow};
+    let open = import_seam_open_charge_in_connection(connection, vehicle_key, coverage)?;
     {
         let mut statement = connection
             .prepare(
@@ -1189,6 +1190,9 @@ fn import_seam_hub_charges_in_connection(
         .map_err(StoreError::Query)?;
     for row in rows {
         let (id, start_ms, end_ms) = row.map_err(StoreError::Query)?;
+        if open.as_ref().is_some_and(|open| open.session.id == id) {
+            continue;
+        }
         // A stored charge without a start cannot be weighed; it stays.
         let Some(start_ms) = start_ms else { continue };
         let inherited = !prior_imported_charge_ids.contains(&id)
@@ -1204,7 +1208,7 @@ fn import_seam_hub_charges_in_connection(
             hub.imported_charges.push(id);
         }
     }
-    if let Some(open) = import_seam_open_charge_in_connection(connection, vehicle_key, coverage)? {
+    if let Some(open) = open {
         hub.charges.push(open.session);
         hub.charge_samples
             .extend(open.samples.iter().map(|(id, at_ms)| ChildRow {
@@ -1247,6 +1251,12 @@ fn apply_import_seam_to_charges_in_transaction(
     use crate::import::source_db::seam::InheritedCopy;
     let vehicle_key = vehicle_id.to_string();
     let charge_plan = &plan.charges;
+    let open_charge = if write_source_copies {
+        let coverage = import_seam_coverage_in_transaction(transaction, &vehicle_key)?;
+        import_seam_open_charge_in_connection(transaction, &vehicle_key, &coverage)?
+    } else {
+        None
+    };
     let stored_charge = |id: i64| -> Result<Option<(i64, String)>, StoreError> {
         transaction
             .query_row(
@@ -1312,7 +1322,8 @@ fn apply_import_seam_to_charges_in_transaction(
             let Some((_, stored_json)) = stored_charge(*id)? else {
                 continue;
             };
-            let planned = planned_import_charge(charge, widened.get(id).copied());
+            let mut planned = planned_import_charge(charge, widened.get(id).copied());
+            preserve_imported_charge_cost(&mut planned, &stored_json, false)?;
             let charge_json =
                 serde_json::to_string(&planned).map_err(StoreError::SerializeLifecycleRow)?;
             if charge_json == stored_json {
@@ -1441,13 +1452,8 @@ fn apply_import_seam_to_charges_in_transaction(
     }
     // The lifecycle's open charge the Hub owns, decided like any Hub charge,
     // is settled before promotion can clear its open rows (M03-T18).
-    if write_source_copies {
-        let coverage = import_seam_coverage_in_transaction(transaction, &vehicle_key)?;
-        if let Some(open) =
-            import_seam_open_charge_in_connection(transaction, &vehicle_key, &coverage)?
-        {
-            settle_import_seam_open_charge_in_transaction(transaction, vehicle_id, &open, plan)?;
-        }
+    if let Some(open) = open_charge {
+        settle_import_seam_open_charge_in_transaction(transaction, vehicle_id, &open, plan)?;
     }
     let decided: Vec<_> = charge_plan
         .skipped

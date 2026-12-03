@@ -333,6 +333,54 @@ async fn native_complete_corpus_publishes_a_durable_manifest_when_configured() {
     }
 }
 
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn charge_review_compatibility_import_materialises_samples() {
+    let source = ReadOnlySource::parse(
+        &std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL"),
+    )
+    .expect("fixture source");
+    assert_eq!(source.host(), "127.0.0.1");
+    assert_eq!(source.user(), Some("fixture_reader"));
+    assert_eq!(source.database_name(), "source_fixture");
+    let password = SourceDbPassword::from_bytes(b"fixture-password").unwrap();
+    let data = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(data.path()).unwrap();
+    let report = import_from_postgres(
+        &store,
+        &source,
+        &password,
+        &CursorKey::from_bytes([42; 32]),
+        &SourceDbImportRequest {
+            new_import_source: false,
+            source_key: "compatibility-charge-fixture".into(),
+            scope: SourceDbImportScope::Selected(101),
+            imported_at_ms: 1_800_000_000_000,
+        },
+        SourceDbReadLimits {
+            maximum_rows: 64,
+            maximum_stage_bytes: 16 * 1024 * 1024,
+            minimum_free_bytes: 0,
+            ..SourceDbReadLimits::default()
+        },
+    )
+    .await
+    .expect("compatibility import");
+    assert!(
+        store
+            .materialised_charge_for_vehicle(report.vehicle_id, 1201)
+            .unwrap()
+            .is_some()
+    );
+    let samples = store
+        .charge_samples_page(report.vehicle_id, 1201, 0, i64::MAX, None, 10)
+        .unwrap();
+    assert_eq!(
+        samples.iter().map(|sample| sample.id).collect::<Vec<_>>(),
+        [1401, 1402]
+    );
+}
+
 #[path = "capacity_fallback_tests.rs"]
 mod capacity_fallback;
 

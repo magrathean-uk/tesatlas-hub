@@ -50,6 +50,124 @@ fn migrate(connection: &Connection) -> Result<(), StoreError> {
     }
 }
 
+const IMPORT_CHARGE_BACKFILL_KEY: &str = "import_charge_history_backfill_v1";
+
+impl HubStore {
+    /// Earlier direct imports published the charge history in compatibility
+    /// packs without building its HTTP read model. Fold their local heads
+    /// once, with the publication gate held, and keep any existing Hub rows.
+    fn backfill_import_charge_history(
+        &self,
+        connection: &mut Connection,
+    ) -> Result<(), StoreError> {
+        use crate::db::hub_ids::HUB_ID_BASE;
+        use crate::hub_pack::LineageFold;
+
+        let done: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM hub_metadata WHERE key = ?1)",
+                [IMPORT_CHARGE_BACKFILL_KEY],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Migrate)?;
+        if done {
+            return Ok(());
+        }
+        let vehicles = connection
+            .prepare(
+                "SELECT head.vehicle_id FROM sync_heads AS head
+                   JOIN v2_base_bindings AS binding
+                     ON binding.vehicle_id = head.vehicle_id AND binding.snapshot_id = head.base_snapshot_id
+                   JOIN sources ON sources.source_id = binding.account_id
+                  WHERE sources.source_kind = ?1 ORDER BY head.vehicle_id",
+            )
+            .and_then(|mut statement| {
+                statement.query_map([IMPORT_SOURCE_KIND], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(StoreError::Migrate)?;
+
+        for vehicle_key in vehicles {
+            let vehicle_id = vehicle_key
+                .parse()
+                .map_err(|_| StoreError::LineageCatalogConflict)?;
+            let binding = Self::v2_projection_binding_in(connection, vehicle_id)?;
+            let lineage = self
+                .lineage_manifest_for_vehicle_with_verification(
+                    vehicle_id,
+                    LineagePackVerification::MetadataOnly,
+                )?
+                .ok_or(StoreError::LineageCatalogConflict)?;
+            let selected_car_id = binding.selected_car_id;
+            let fold = LineageFold::create_for_charges(self.packs_dir(), binding)?;
+            let content_path = |pack: &TransportPack| {
+                self.packs_dir()
+                    .join("sha256")
+                    .join(format!("{}.sqlite.zst", pack.sha256))
+            };
+            for pack in &lineage.base.packs {
+                self.verify_lineage_pack_metadata(pack)?;
+                fold.apply_base_pack(pack, &content_path(pack))?;
+            }
+            for delta in &lineage.deltas {
+                let pack = &delta.pack;
+                self.verify_lineage_pack_metadata(pack)?;
+                fold.apply_delta_pack(pack, &content_path(pack))?;
+            }
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(StoreError::Migrate)?;
+            {
+                let mut insert_charge = transaction.prepare(
+                    "INSERT INTO materialised_charges (vehicle_id, charge_id, car_id, charge_json)
+                     VALUES (?1, ?2, ?3, ?4) ON CONFLICT (vehicle_id, charge_id) DO NOTHING",
+                ).map_err(StoreError::Migrate)?;
+                let mut insert_sample = transaction.prepare(
+                    "INSERT INTO materialised_charge_samples (vehicle_id, sample_id, charge_id, sample_json)
+                     SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (
+                         SELECT 1 FROM materialised_charges WHERE vehicle_id = ?1 AND charge_id = ?3
+                     ) ON CONFLICT (vehicle_id, sample_id) DO NOTHING",
+                ).map_err(StoreError::Migrate)?;
+                fold.for_each_source_charge::<StoreError>(
+                    HUB_ID_BASE,
+                    |charge| {
+                        if charge.car_id != selected_car_id {
+                            return Err(StoreError::LineageCatalogConflict);
+                        }
+                        let json = serde_json::to_string(&charge)
+                            .map_err(StoreError::SerializeLifecycleRow)?;
+                        insert_charge
+                            .execute(params![vehicle_key, charge.id, charge.car_id, json])
+                            .map_err(StoreError::Migrate)?;
+                        Ok(())
+                    },
+                    |sample| {
+                        let json = serde_json::to_string(&sample)
+                            .map_err(StoreError::SerializeLifecycleRow)?;
+                        insert_sample
+                            .execute(params![
+                                vehicle_key,
+                                sample.id,
+                                sample.charge_process_id,
+                                json
+                            ])
+                            .map_err(StoreError::Migrate)?;
+                        Ok(())
+                    },
+                )?;
+            }
+            transaction.commit().map_err(StoreError::Migrate)?;
+        }
+        connection
+            .execute(
+                "INSERT INTO hub_metadata(key, value) VALUES(?1, 'done')",
+                [IMPORT_CHARGE_BACKFILL_KEY],
+            )
+            .map_err(StoreError::Migrate)?;
+        Ok(())
+    }
+}
+
 /// The version whose rung adds the charge row's plug-in continuation flag.
 const CHARGE_CONTINUITY_SCHEMA_VERSION: i32 = 84;
 const _: () = assert!(

@@ -529,6 +529,187 @@ const H1: i64 = HUB_ID_BASE + 1;
 const H2: i64 = HUB_ID_BASE + 2;
 const H3: i64 = HUB_ID_BASE + 3;
 
+#[test]
+fn charge_review_unchanged_reimport_preserves_owner_price() {
+    let fixture = fixture();
+    let vehicle = fixture.binding.vehicle_id;
+    let mut priced = source_process(22, T + HOUR, T + HOUR + MINUTE);
+    priced.cost = Some(4.20);
+    priced.charge_energy_used_kwh = Some(5.0);
+    let history = charge_history(vec![source_process(21, T, T + MINUTE), priced], vec![]);
+    import(&fixture, &history, T + HOUR);
+    fixture
+        .store
+        .set_charge_cost(vehicle, 21, 18.40)
+        .expect("owner price");
+    fixture
+        .store
+        .set_charge_cost_rate(vehicle, 22, 2.0, crate::hub_pack::GeofenceBillingType::PerKwh)
+        .expect("owner rate");
+
+    import(&fixture, &history, T + 2 * HOUR);
+    let charge = fixture
+        .store
+        .materialised_charge_for_vehicle(vehicle, 21)
+        .unwrap()
+        .unwrap();
+    assert_eq!(charge.cost, Some(18.40));
+    let priced = fixture
+        .store
+        .materialised_charge_for_vehicle(vehicle, 22)
+        .unwrap()
+        .unwrap();
+    assert_eq!(priced.cost, Some(10.0));
+    assert_eq!(priced.cost_per_unit, Some(2.0));
+}
+
+#[test]
+fn charge_review_imported_open_charge_keeps_later_hub_samples() {
+    let fixture = fixture();
+    let vehicle = fixture.binding.vehicle_id;
+    let source = fixture.binding.account_id;
+    let start = T - MINUTE;
+    let end = T + 30 * MINUTE;
+    let mut open = source_process(21, start, end);
+    open.end_date_ms = None;
+    import(&fixture, &charge_history(vec![open.clone()], vec![]), T - 1);
+    assert_eq!(store_charges(&fixture.store, vehicle)[&21], (start, None));
+    fixture
+        .store
+        .seed_imported_open_session(
+            source,
+            vehicle,
+            CAR,
+            &SourceDbOpenSession {
+                car_id: CAR,
+                charge: Some(open),
+                ..Default::default()
+            },
+            T - 1,
+        )
+        .expect("imported lifecycle tail");
+    super::seam_repair_packs::window(&fixture, 1, T, T + HOUR);
+    let instant = T + MINUTE;
+    let sample =
+        crate::source_db_projection::project_charge_sample(&source_sample(H1, 21, instant));
+    fixture.store.open().unwrap().execute(
+        "INSERT INTO lifecycle_open_rows
+         (source_id, source_table, source_row_id, vehicle_id, car_id, domain, parent_source_row_id, row_json)
+         VALUES (?1, 'charges', ?2, ?3, ?4, 'charge_sample', 21, ?5)",
+        params![source.to_string(), H1, vehicle.to_string(), CAR, serde_json::to_string(&sample).unwrap()],
+    ).expect("later Hub sample");
+
+    import(
+        &fixture,
+        &charge_history(vec![source_process(21, start, end)], vec![]),
+        T + 2 * HOUR,
+    );
+    assert_eq!(
+        store_charges(&fixture.store, vehicle)[&21],
+        (start, Some(end))
+    );
+    assert_eq!(
+        store_samples(&fixture.store, vehicle).get(&H1),
+        Some(&(21, instant))
+    );
+    assert!(
+        fixture
+            .store
+            .open_charge_samples(vehicle, 21)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn charge_review_handback_moves_source_sample_off_deleted_charge() {
+    let fixture = fixture();
+    let vehicle = fixture.binding.vehicle_id;
+    let instant = T - 5 * MINUTE;
+    let history = charge_history(
+        vec![source_process(21, T - 10 * MINUTE, T + 20 * MINUTE)],
+        vec![source_sample(2101, 21, instant), source_sample(2102, 21, T)],
+    );
+    import(&fixture, &history, T - 30 * MINUTE);
+    assert_eq!(
+        store_samples(&fixture.store, vehicle).get(&2101),
+        Some(&(21, instant))
+    );
+    hub_charges(
+        &fixture,
+        (1, T, T + HOUR),
+        &[(H1, T, T + 50 * MINUTE)],
+        &[(H1, H1, T + 30 * MINUTE)],
+        &[(H2, T + MINUTE)],
+    );
+    let projected = project_vehicle(&history, CAR).unwrap();
+
+    let (_, committed) = fixture
+        .store
+        .import_seam_for_handback(
+            &fixture.gate,
+            vehicle,
+            CAR,
+            &projected.snapshot.drives,
+            &projected.snapshot.charges,
+        )
+        .expect("handback");
+    assert!(committed);
+    assert!(
+        fixture
+            .store
+            .materialised_charge_for_vehicle(vehicle, 21)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store_samples(&fixture.store, vehicle),
+        BTreeMap::from([(2101, (H1, instant)), (H1, (H1, T + 30 * MINUTE)),])
+    );
+}
+
+#[test]
+fn charge_review_upgrade_backfills_published_charges_offline() {
+    let fixture = fixture();
+    let vehicle = fixture.binding.vehicle_id;
+    let history = charge_history(
+        vec![
+            source_process(21, T, T + 10 * MINUTE),
+            source_process(22, T + HOUR, T + 2 * HOUR),
+        ],
+        vec![
+            source_sample(2101, 21, T),
+            source_sample(2201, 22, T + HOUR),
+        ],
+    );
+    import(&fixture, &history, T + 3 * HOUR);
+    let corrected = charge_history(
+        vec![source_process(21, T, T + 20 * MINUTE)],
+        vec![source_sample(2101, 21, T + MINUTE)],
+    );
+    import(&fixture, &corrected, T + 4 * HOUR);
+    let connection = fixture.store.open().unwrap();
+    connection
+        .execute_batch(
+            "DELETE FROM materialised_charge_samples;
+         DELETE FROM materialised_charges;
+         DELETE FROM hub_metadata WHERE key = 'import_charge_history_backfill_v1';",
+        )
+        .expect("pre-upgrade read model");
+    drop(connection);
+    drop(fixture.gate);
+
+    let reopened = HubStore::initialize(fixture._temporary.path()).expect("offline upgrade");
+    assert_eq!(
+        store_charges(&reopened, vehicle),
+        BTreeMap::from([(21, (T, Some(T + 20 * MINUTE)))])
+    );
+    assert_eq!(
+        store_samples(&reopened, vehicle),
+        BTreeMap::from([(2101, (21, T + MINUTE))])
+    );
+}
+
 /// The source's charge 21 starts inside the window and crosses its end; the
 /// Hub's H1 is its part inside. The source's extent covers the Hub's, so it
 /// is stored once, as 21: H1 goes with a tombstone ahead of the packs, its

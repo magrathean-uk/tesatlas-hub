@@ -222,6 +222,10 @@ fn reconcile_imported_charge_history_in_transaction(
         return Err(StoreError::InvalidImportGeneration);
     }
     let vehicle_key = vehicle_id.to_string();
+    let kept_by_hub =
+        |id| seam.is_some_and(|plan| plan.charges.hub_kept.binary_search(&id).is_ok());
+    let retained_charge =
+        |id| kept_by_hub(id) || sample_pack_plan.is_some_and(|plan| plan.retains_charge(id));
     transaction
         .execute_batch(
             "CREATE TEMP TABLE IF NOT EXISTS import_kept_charge_ids (id INTEGER PRIMARY KEY);
@@ -241,9 +245,7 @@ fn reconcile_imported_charge_history_in_transaction(
             .map_err(StoreError::LifecycleWrite)?;
         for id in ids {
             let id = id.map_err(StoreError::LifecycleWrite)?;
-            if seam.is_some_and(|plan| plan.charges.hub_kept.contains(&id))
-                || sample_pack_plan.is_some_and(|plan| plan.retains_charge(id))
-            {
+            if retained_charge(id) {
                 transaction
                     .execute("INSERT INTO import_kept_charge_ids VALUES (?1)", [id])
                     .map_err(StoreError::LifecycleWrite)?;
@@ -308,6 +310,7 @@ fn reconcile_imported_charge_history_in_transaction(
             |plan| plan.charges.imported.binary_search(&id).is_ok(),
         )
     };
+    let unchanged = matches!(current_rows, ImportedProjectionRows::Durable);
     let mut previous_id = 0_i64;
     for charge in charges {
         if charge.id <= previous_id
@@ -319,9 +322,7 @@ fn reconcile_imported_charge_history_in_transaction(
         }
         previous_id = charge.id;
         if !imported_charge(charge.id) {
-            if seam.is_some_and(|plan| plan.charges.hub_kept.contains(&charge.id))
-                || sample_pack_plan.is_some_and(|plan| plan.retains_charge(charge.id))
-            {
+            if retained_charge(charge.id) {
                 continue;
             }
             transaction
@@ -334,11 +335,11 @@ fn reconcile_imported_charge_history_in_transaction(
             continue;
         }
         let bounds = seam.and_then(|plan| {
-            plan.charges
-                .widened
-                .iter()
-                .find(|bounds| bounds.id == charge.id)
-                .map(|bounds| (bounds.start_ms, bounds.end_ms))
+            let widened = &plan.charges.widened;
+            let index = widened
+                .binary_search_by_key(&charge.id, |bounds| bounds.id)
+                .ok()?;
+            Some((widened[index].start_ms, widened[index].end_ms))
         });
         let bounds =
             bounds.or_else(
@@ -347,7 +348,18 @@ fn reconcile_imported_charge_history_in_transaction(
                     _ => None,
                 },
             );
-        let planned = planned_import_charge(charge, bounds);
+        let mut planned = planned_import_charge(charge, bounds);
+        if unchanged || planned.cost.is_none() {
+            let stored: Option<String> = transaction
+                .prepare_cached(SEAM_CHARGE_ROW)
+                .map_err(StoreError::Query)?
+                .query_row(params![vehicle_key.as_str(), planned.id], |row| row.get(1))
+                .optional()
+                .map_err(StoreError::Query)?;
+            if let Some(json) = stored {
+                preserve_imported_charge_cost(&mut planned, &json, unchanged)?;
+            }
+        }
         let json = serde_json::to_string(&planned).map_err(StoreError::SerializeLifecycleRow)?;
         transaction
             .execute(
@@ -409,9 +421,9 @@ fn reconcile_imported_charge_history_in_transaction(
                     }
                 }
             }
-            if !imported_charge(sample.charge_process_id)
-                && seam
-                    .is_some_and(|plan| !plan.charges.hub_kept.contains(&sample.charge_process_id))
+            if seam.is_some()
+                && !imported_charge(sample.charge_process_id)
+                && !kept_by_hub(sample.charge_process_id)
             {
                 return Err(StoreError::InvalidImportGeneration);
             }
@@ -450,4 +462,125 @@ fn reconcile_imported_charge_history_in_transaction(
             }
         }
     }
+}
+
+// Keep the recorded price on an unchanged import. When the source changes,
+// a previously recorded cost still fills an absent source cost.
+fn preserve_imported_charge_cost(
+    planned: &mut crate::hub_pack::ProjectionCharge,
+    stored_json: &str,
+    unchanged: bool,
+) -> Result<(), StoreError> {
+    if unchanged || planned.cost.is_none() {
+        let stored: crate::hub_pack::ProjectionCharge =
+            serde_json::from_str(stored_json).map_err(StoreError::DeserializeLifecycleRow)?;
+        if let Some(cost) = stored.cost {
+            planned.cost = Some(cost);
+            if unchanged {
+                planned.billing_type = stored.billing_type;
+                planned.cost_per_unit = stored.cost_per_unit;
+                planned.session_fee = stored.session_fee;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn charge_review_seam_indexes_kept_charges_and_widened_bounds() {
+    use crate::db::hub_ids::HUB_ID_BASE;
+    use crate::hub_pack::{ProjectionCharge, ProjectionFixedNumericV2_2};
+    use crate::import::source_db::seam::{Bounds, SeamPlan};
+    use crate::source_db_stage::{SourceDbStage, SourceDbStageLimits, SourceDbStageTable};
+    use rustix::time::{ClockId, clock_gettime};
+    use std::time::Duration;
+
+    let root = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(root.path()).unwrap();
+    let source = store
+        .register_source(
+            &SourceDescriptor::new(IMPORT_SOURCE_KIND, "charge-index"),
+            1,
+        )
+        .unwrap();
+    let vehicle = store
+        .register_vehicle(&VehicleDescriptor::new(source.source_id, "car"), 1)
+        .unwrap()
+        .vehicle_id;
+    let mut connection = store.open().unwrap();
+    let vehicle_key = vehicle.to_string();
+    let mut stage = SourceDbStage::create_physical_v3(
+        root.path(),
+        SourceDbStageLimits {
+            max_rows: 16_384,
+            max_stage_bytes: 64 * 1024 * 1024,
+            minimum_free_bytes: 0,
+        },
+    )
+    .unwrap();
+    let mut seam = SeamPlan::default();
+    let retained = HUB_ID_BASE + 524_287;
+    seam.charges.hub_kept = (HUB_ID_BASE..=retained).collect();
+    seam.charges.imported = (500_001..=504_096).collect();
+    // Put the sampled winners and imported bounds late in the sorted lists.
+    seam.charges.widened = (1..=524_288)
+        .map(|id| Bounds {
+            id,
+            start_ms: 500,
+            end_ms: Some(2_500),
+        })
+        .collect();
+    let charge: ProjectionCharge = serde_json::from_value(serde_json::json!({
+        "id": 1, "car_id": 1, "start_date_ms": 1_000, "end_date_ms": 2_000,
+    }))
+    .unwrap();
+    let mut imported = Vec::new();
+    for id in &seam.charges.imported {
+        let mut charge = charge.clone();
+        charge.id = *id;
+        imported.push(charge);
+    }
+    let numeric = ProjectionFixedNumericV2_2::Finite(0);
+    for ids in (1_i64..=16_384).collect::<Vec<_>>().chunks(512) {
+        stage.insert_page(SourceDbStageTable::Charges, ids.iter().map(|&id| (id, serde_json::json!({
+            "id": id, "charging_process_id": retained, "date_pg_us": 0,
+            "charge_energy_added_e2": numeric, "charger_power": 0, "ideal_battery_range_km_e2": numeric,
+        })))).unwrap();
+    }
+    stage.seal().unwrap();
+    let transaction = connection.transaction().unwrap();
+    // Measure the reconciliation thread independently of parallel tests.
+    let cpu_time = || {
+        let now = clock_gettime(ClockId::ThreadCPUTime);
+        Duration::new(
+            now.tv_sec.try_into().unwrap(),
+            now.tv_nsec.try_into().unwrap(),
+        )
+    };
+    let began = cpu_time();
+    reconcile_imported_charge_history_in_transaction(
+        &transaction,
+        vehicle,
+        1,
+        &imported,
+        Some(&stage),
+        Some(&seam),
+        None,
+        true,
+        ImportedProjectionRows::Durable,
+    )
+    .unwrap();
+    let elapsed = cpu_time() - began;
+    assert!(
+        elapsed < Duration::from_secs(30),
+        "indexed charge reconciliation used {elapsed:?} CPU time"
+    );
+    let (start, samples): (i64, i64) = transaction.query_row(
+        "SELECT json_extract(charge_json, '$.start_date_ms'),
+                (SELECT COUNT(*) FROM materialised_charge_samples WHERE vehicle_id = ?1 AND charge_id = ?2)
+           FROM materialised_charges WHERE vehicle_id = ?1 AND charge_id = 504096",
+        params![vehicle_key, retained], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!((start, samples), (500, 16_384));
 }

@@ -47,7 +47,7 @@ use crate::{
     },
     source_db_connection::ReadOnlySource,
     source_db_direct::{
-        DirectSnapshotCapture, DirectUpdatesSourceV2_2, SourceDbDirectError,
+        DirectSnapshotCapture, DirectStageCapture, DirectUpdatesSourceV2_2, SourceDbDirectError,
         capture_direct_snapshot_for_legacy_bridge,
         capture_direct_successor_diff_with_projection_state,
         write_direct_full_snapshot_with_projection_state,
@@ -1166,6 +1166,7 @@ async fn import_pass(
     let updates_v2_2 = first_capture.updates_v2_2;
     let position_checkpoint = first_capture.position_checkpoint;
     let mut physical_stage = first_capture.physical_stage;
+    let compatibility_charge_samples = first_capture.compatibility_charge_samples;
     let physical_source = physical_stage
         .as_ref()
         .map(|_| (materialised_drives.clone(), materialised_charges.clone()));
@@ -1258,7 +1259,11 @@ async fn import_pass(
             None
         }
     };
-    let mut history_input = if source.verifies_history_role() && (successor || legacy_bridge) && !reuse_physical_head {
+    let mut history_input = if physical_stage.is_some()
+        && source.verifies_history_role()
+        && (successor || legacy_bridge)
+        && !reuse_physical_head
+    {
         Some(HistoryCatchupInput {
             intent: publication.as_ref().ok_or(StoreError::ImportGenerationConflict)?,
             legacy_head: prior_v2_head.ok_or(StoreError::ImportGenerationConflict)?,
@@ -1289,7 +1294,12 @@ async fn import_pass(
         let charge_sample_stage = history
             .as_ref()
             .map(|history| history.working.stage())
-            .or_else(|| physical_stage.as_ref().map(|stage| stage.stage()));
+            .or_else(|| physical_stage.as_ref().map(|stage| stage.stage()))
+            .or_else(|| {
+                compatibility_charge_samples
+                    .as_ref()
+                    .map(|stage| stage.stage())
+            });
         let bridged = store
             .bridge_legacy_source_db_direct_import_with_charge_history(
                 run_id,
@@ -1346,7 +1356,12 @@ async fn import_pass(
         let charge_sample_stage = history
             .as_ref()
             .map(|history| history.working.stage())
-            .or_else(|| physical_stage.as_ref().map(|stage| stage.stage()));
+            .or_else(|| physical_stage.as_ref().map(|stage| stage.stage()))
+            .or_else(|| {
+                compatibility_charge_samples
+                    .as_ref()
+                    .map(|stage| stage.stage())
+            });
         if let Some(budget) = refresh_budget {
             budget.check()?;
         }
@@ -1487,7 +1502,14 @@ async fn import_pass(
                     materialised_car: &materialised_car,
                     materialised_drives: &materialised_drives,
                     materialised_charges: &materialised_charges,
-                    charge_sample_stage: physical_stage.as_ref().map(|stage| stage.stage()),
+                    charge_sample_stage: physical_stage
+                        .as_ref()
+                        .map(|stage| stage.stage())
+                        .or_else(|| {
+                            compatibility_charge_samples
+                                .as_ref()
+                                .map(|stage| stage.stage())
+                        }),
                 },
                 &binding,
                 &selected_car,
@@ -1569,7 +1591,13 @@ async fn import_pass(
                 materialised_car: &materialised_car,
                 materialised_drives: &materialised_drives,
                 materialised_charges: &materialised_charges,
-                charge_sample_stage: physical_stage.as_ref().map(|stage| stage.stage()),
+                charge_sample_stage: physical_stage.as_ref().map(|stage| stage.stage()).or_else(
+                    || {
+                        compatibility_charge_samples
+                            .as_ref()
+                            .map(|stage| stage.stage())
+                    },
+                ),
             },
             expected,
             &manifest,
@@ -1692,7 +1720,12 @@ async fn import_pass(
     let charge_sample_stage = history
         .as_ref()
         .map(|history| history.working.stage())
-        .or_else(|| physical_stage.as_ref().map(|stage| stage.stage()));
+        .or_else(|| physical_stage.as_ref().map(|stage| stage.stage()))
+        .or_else(|| {
+            compatibility_charge_samples
+                .as_ref()
+                .map(|stage| stage.stage())
+        });
     // A pre-commit failure can leave only unreferenced candidate packs; repair
     // may remove those safely. After the transaction commits they are catalogued.
     let finalization = if let Some(expected) = replacement.as_ref() {

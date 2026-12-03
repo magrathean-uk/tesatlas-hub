@@ -46,6 +46,12 @@ struct FoldTable {
 
 use lineage_fold_schema::FOLD_TABLES;
 
+fn fold_tables(charges_only: bool) -> impl Iterator<Item = &'static FoldTable> {
+    FOLD_TABLES
+        .iter()
+        .filter(move |table| !charges_only || matches!(table.name, "charges" | "charge_samples"))
+}
+
 mod lineage_fold_schema {
     use super::FoldColumn::{Integer as I, Real as R, Text as T};
     use super::FoldTable;
@@ -448,6 +454,7 @@ pub(crate) struct LineageFold {
     connection: Connection,
     scratch: StagedFile,
     finished: bool,
+    charges_only: bool,
 }
 
 impl std::fmt::Debug for LineageFold {
@@ -466,6 +473,23 @@ impl LineageFold {
         packs_dir: &Path,
         binding: ProjectionBinding,
     ) -> Result<Self, LineageFoldError> {
+        Self::create_for_tables(packs_dir, binding, false)
+    }
+
+    /// A fold for the catalogue's one-time charge backfill. The same pack
+    /// verification and tombstone rules apply, but unrelated rows need no copy.
+    pub(crate) fn create_for_charges(
+        packs_dir: &Path,
+        binding: ProjectionBinding,
+    ) -> Result<Self, LineageFoldError> {
+        Self::create_for_tables(packs_dir, binding, true)
+    }
+
+    fn create_for_tables(
+        packs_dir: &Path,
+        binding: ProjectionBinding,
+        charges_only: bool,
+    ) -> Result<Self, LineageFoldError> {
         let staging_dir = packs_dir.join(".staging");
         ensure_private_staging_directory(&staging_dir).map_err(LineageFoldError::Scratch)?;
         let scratch = StagedFile::create(&staging_dir, LINEAGE_FOLD_SCRATCH)
@@ -479,7 +503,7 @@ impl LineageFold {
             "PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA trusted_schema = OFF;
              PRAGMA temp_store = FILE;",
         );
-        for table in &FOLD_TABLES {
+        for table in fold_tables(charges_only) {
             schema.push_str(&table.scratch_ddl());
         }
         schema.push_str(
@@ -495,6 +519,7 @@ impl LineageFold {
             connection,
             scratch,
             finished: false,
+            charges_only,
         })
     }
 
@@ -515,7 +540,7 @@ impl LineageFold {
 
     fn fold_attached_base(&self, pack: &TransportPack) -> Result<(), LineageFoldError> {
         self.connection.execute_batch("BEGIN").map_err(fold_scratch)?;
-        for table in &FOLD_TABLES {
+        for table in fold_tables(self.charges_only) {
             if table.pack_columns(pack.schema).is_none() {
                 continue;
             }
@@ -590,7 +615,7 @@ impl LineageFold {
             return Err(fold_damaged(pack, "tombstone names an entity without rows"));
         }
         self.connection.execute_batch("BEGIN").map_err(fold_scratch)?;
-        for table in &FOLD_TABLES {
+        for table in fold_tables(self.charges_only) {
             let columns = table.column_list();
             self.connection
                 .execute(
@@ -617,6 +642,25 @@ impl LineageFold {
             }
         }
         self.connection.execute_batch("COMMIT").map_err(fold_scratch)
+    }
+
+    pub(crate) fn for_each_source_charge<E: From<LineageFoldError>>(
+        &self,
+        before_id: i64,
+        mut charge: impl FnMut(ProjectionCharge) -> Result<(), E>,
+        mut sample: impl FnMut(ProjectionChargeSample) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut charges = self.prepare("SELECT * FROM charges WHERE id < ?1 ORDER BY id")?;
+        let mut rows = charges.query([before_id]).map_err(fold_scratch)?;
+        while let Some(row) = rows.next().map_err(fold_scratch)? {
+            charge(decode_row(row, charge_from_row)?)?;
+        }
+        let mut samples = self.prepare("SELECT * FROM charge_samples WHERE id < ?1 ORDER BY id")?;
+        let mut rows = samples.query([before_id]).map_err(fold_scratch)?;
+        while let Some(row) = rows.next().map_err(fold_scratch)? {
+            sample(decode_row(row, charge_sample_from_row)?)?;
+        }
+        Ok(())
     }
 
     /// Closes the fold: it must be one vehicle's representable history.

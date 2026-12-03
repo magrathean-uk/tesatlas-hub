@@ -289,6 +289,7 @@ impl HubStore {
                 charges,
                 false,
             )?;
+            reconcile_handback_charge_samples(&transaction, &vehicle_key, &coverage, &before)?;
             // What was applied is what the plan was accepted for: the same
             // journal, so the same rows.
             if seam_journal_in_transaction(&transaction, vehicle_id, &effects)? != effects.journal {
@@ -333,6 +334,45 @@ struct SeamRun {
     run: ImportSeamDryRun,
     committed: bool,
     stored: Option<ImportSeamStoredRows>,
+}
+
+// A handback publishes reparented source samples from the kept source stage.
+// Apply the same rule to its read model in the transaction that drops the
+// losing charge. These are source rows, so they carry no live mutations.
+fn reconcile_handback_charge_samples(
+    transaction: &Transaction<'_>,
+    vehicle_key: &str,
+    coverage: &crate::import::source_db::seam::HubCoverage,
+    plan: &crate::import::source_db::seam::SeamPlan,
+) -> Result<(), StoreError> {
+    use crate::db::hub_ids::HUB_ID_BASE;
+
+    for link in &plan.charges.skipped {
+        for (start, end) in coverage.intervals() {
+            transaction
+                .prepare_cached(
+                    "DELETE FROM materialised_charge_samples
+                      WHERE vehicle_id = ?1 AND charge_id = ?2 AND sample_id < ?3
+                        AND json_extract(sample_json, '$.timestamp_ms') >= ?4
+                        AND json_extract(sample_json, '$.timestamp_ms') < ?5",
+                )
+                .and_then(|mut statement| {
+                    statement.execute(params![vehicle_key, link.loser_id, HUB_ID_BASE, start, end])
+                })
+                .map_err(StoreError::LifecycleWrite)?;
+        }
+        transaction
+            .prepare_cached(
+                "UPDATE materialised_charge_samples
+                    SET charge_id = ?4, sample_json = json_set(sample_json, '$.charge_process_id', ?4)
+                  WHERE vehicle_id = ?1 AND charge_id = ?2 AND sample_id < ?3",
+            )
+            .and_then(|mut statement| {
+                statement.execute(params![vehicle_key, link.loser_id, HUB_ID_BASE, link.winner_id])
+            })
+            .map_err(StoreError::LifecycleWrite)?;
+    }
+    Ok(())
 }
 
 /// How often a seam run plans again after its snapshot went stale before
@@ -1089,7 +1129,7 @@ struct SeamOpenCharge {
 
 /// The lifecycle's open charge as the seam weighs it (M03-T18, second part):
 /// when the vehicle has coverage, the Hub owns the charge (see
-/// [`SeamOpenCharge`]) and the store holds no charge under its id. The charge
+/// [`SeamOpenCharge`]) and the store holds no completed charge under its id. The charge
 /// reader of both planners and publication's settling read it here, so they
 /// see the same charge. Reads only.
 fn import_seam_open_charge_in_connection(
@@ -1103,15 +1143,16 @@ fn import_seam_open_charge_in_connection(
     let Some(open) = import_seam_owned_open_charge_in_connection(connection, vehicle_key)? else {
         return Ok(None);
     };
-    let stored: bool = connection
+    let completed: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM materialised_charges
-                            WHERE vehicle_id = ?1 AND charge_id = ?2)",
+                            WHERE vehicle_id = ?1 AND charge_id = ?2
+                              AND json_extract(charge_json, '$.end_date_ms') IS NOT NULL)",
             params![vehicle_key, open.session.id],
             |row| row.get(0),
         )
         .map_err(StoreError::Query)?;
-    Ok((!stored).then_some(open))
+    Ok((!completed).then_some(open))
 }
 
 /// The lifecycle's open charge of one vehicle when the Hub owns it (see

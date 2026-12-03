@@ -123,7 +123,15 @@ pub(crate) struct DirectSnapshotCapture {
     pub updates_v2_2: DirectUpdatesSourceV2_2,
     pub open_session: SourceDbOpenSession,
     pub physical_stage: Option<crate::source_db_stage::OwnedSourceDbStage>,
+    pub compatibility_charge_samples: Option<crate::source_db_stage::OwnedSourceDbStage>,
     pub position_checkpoint: Option<crate::source_db_reader::SourceDbPositionCheckpoint>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DirectStageCapture<'a> {
+    None,
+    ChargeSamples(&'a Path),
+    PhysicalHistory(&'a Path),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -150,7 +158,7 @@ pub async fn write_direct_full_snapshot(
         |_| Ok(None),
         DirectCaptureMode::PublishPacks,
         false,
-        None,
+        DirectStageCapture::None,
         None,
     )
     .await
@@ -171,7 +179,7 @@ pub(crate) async fn write_direct_full_snapshot_with_projection_state<F>(
     binding: ProjectionBinding,
     snapshot_id: Uuid,
     sequence: SequenceRange,
-    physical_imports_dir: Option<&Path>,
+    stage_capture: DirectStageCapture<'_>,
     progress: SourceDbMigrationProgressReporter,
     mut capture_factory: F,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError>
@@ -193,7 +201,7 @@ where
         |limits| capture_factory(limits).map(Some),
         DirectCaptureMode::PublishPacks,
         true,
-        physical_imports_dir,
+        stage_capture,
         None,
     )
     .await
@@ -211,7 +219,7 @@ pub(crate) async fn capture_direct_successor_diff_with_projection_state<F>(
     binding: ProjectionBinding,
     snapshot_id: Uuid,
     sequence: SequenceRange,
-    physical_imports_dir: Option<&Path>,
+    stage_capture: DirectStageCapture<'_>,
     position_reuse: Option<crate::source_db_reader::HistoryPositionArchive>,
     require_checkpoint: bool,
     progress: SourceDbMigrationProgressReporter,
@@ -235,7 +243,7 @@ where
         |limits| capture_factory(limits).map(Some),
         DirectCaptureMode::SuccessorDiff { require_checkpoint },
         true,
-        physical_imports_dir,
+        stage_capture,
         position_reuse,
     )
     .await
@@ -255,7 +263,7 @@ pub(crate) async fn capture_direct_snapshot_for_legacy_bridge<F>(
     binding: ProjectionBinding,
     snapshot_id: Uuid,
     sequence: SequenceRange,
-    physical_imports_dir: Option<&Path>,
+    stage_capture: DirectStageCapture<'_>,
     progress: SourceDbMigrationProgressReporter,
     mut capture_factory: F,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError>
@@ -277,7 +285,7 @@ where
         |limits| capture_factory(limits).map(Some),
         DirectCaptureMode::LegacyBridgeCapture,
         true,
-        physical_imports_dir,
+        stage_capture,
         None,
     )
     .await
@@ -297,7 +305,7 @@ async fn write_direct_full_snapshot_with_capture_factory<F>(
     mut capture_factory: F,
     capture_mode: DirectCaptureMode,
     capture_projection_state: bool,
-    physical_imports_dir: Option<&Path>,
+    stage_capture: DirectStageCapture<'_>,
     position_reuse: Option<crate::source_db_reader::HistoryPositionArchive>,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError>
 where
@@ -305,6 +313,10 @@ where
         SourceDbProjectionStateLimits,
     ) -> Result<Option<SourceDbProjectionStateCapture>, SourceDbDirectError>,
 {
+    let physical_imports_dir = match stage_capture {
+        DirectStageCapture::PhysicalHistory(directory) => Some(directory),
+        _ => None,
+    };
     let capture_started = Instant::now();
     ensure_direct_capture_capacity(writer, read_limits.minimum_free_bytes)?;
     let (lease, selected_car_id_i16, schema) =
@@ -466,6 +478,14 @@ where
                     imports_dir,
                     None,
                     None,
+                )
+                .await?,
+            );
+        }
+        if let DirectStageCapture::ChargeSamples(directory) = stage_capture {
+            capture.compatibility_charge_samples = Some(
+                crate::source_db_reader::capture_charge_samples_from_lease(
+                    &lease, selected_car_id_i16, read_limits, directory,
                 )
                 .await?,
             );
@@ -1414,6 +1434,7 @@ async fn write_from_session(
         updates_v2_2,
         open_session,
         physical_stage: None,
+        compatibility_charge_samples: None,
         position_checkpoint: None,
     })
 }
