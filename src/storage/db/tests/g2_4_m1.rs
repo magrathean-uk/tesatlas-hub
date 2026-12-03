@@ -89,11 +89,11 @@ pub(crate) fn rows_after_import_state_compaction(rows: &Rows) -> Rows {
             ]);
         }
     }
-    // v84 adds the charge row's nullable continuation flag; an upgraded row
-    // keeps every value and reads `NULL` there.
+    // Upgraded charge rows keep their values and get a null continuation
+    // flag (v84) and a zero owner-cost marker (v85).
     if let Some(values) = kept.get_mut("materialised_charges") {
         for value in values.iter_mut() {
-            value.push("Null".to_owned());
+            value.extend(["Null".to_owned(), "Integer(0)".to_owned()]);
         }
     }
     if let Some(values) = kept.get_mut("import_projection_state_rows") {
