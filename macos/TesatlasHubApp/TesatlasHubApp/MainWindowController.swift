@@ -195,6 +195,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         applySnapshotPresentation(firstFrame)
+        controller.loadAddressLookupPreferenceIfNeeded { [weak self] in
+            guard let self else { return }
+            self.settingsPage.apply(snapshot: self.lastPresentedSnapshot)
+        }
         update()
         // The Overview keeps its own cadence while its window is shown, whether or not the
         // application is active: a window opened in the background must not stay stale.
@@ -367,10 +371,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             connectTesla: { [weak self] in self?.connectTeslaPressed() },
             accountMenu: { [weak self] in self?.teslaAccountMenu() ?? NSMenu() },
             appearance: { [weak self] in self?.appearancePressed() },
-            addressLookupEnabled: { [weak self] in
-                guard let self, !self.controller.previewMode else { return nil }
-                return self.controller.addressLookupEnabled
-            },
+            addressLookupEnabled: { [weak controller] in controller?.cachedAddressLookupEnabled },
             setAddressLookup: { [weak self] enabled in self?.setAddressLookup(enabled) }
         )
     }

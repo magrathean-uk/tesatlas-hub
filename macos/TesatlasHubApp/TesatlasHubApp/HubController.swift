@@ -3553,6 +3553,8 @@ final class HubController {
     private(set) var lastFleetFigures: HubFleetConsentReading?
     private let refreshRequestLock = NSLock()
     private var newestRefreshRequest: UInt64 = 0
+    private let addressLookupCacheLock = NSLock()
+    private var addressLookupCache: Bool?
 
     /// Stands for "build the production writer for `homeDirectory`" in the initializer
     /// defaults, which cannot read another argument; an explicit nil means none.
@@ -7795,6 +7797,10 @@ final class HubController {
     }
 
     private func readConfigIfPresent() throws -> String? {
+        try Self.readConfigIfPresent(at: configPath)
+    }
+
+    private static func readConfigIfPresent(at configPath: URL) throws -> String? {
         let descriptor = Darwin.open(configPath.path,
                                      O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
         guard descriptor >= 0 else {
@@ -7910,11 +7916,31 @@ final class HubController {
     static let addressLookupProviderName = "OpenStreetMap Nominatim"
     static let addressLookupEndpoint = "https://nominatim.openstreetmap.org/"
 
-    /// Whether the configuration on disk has address lookup on. A missing file or
-    /// table, or a value other than `true`, reads as off, as the Hub reads it.
+    /// Onboarding reads the saved choice when it reaches its finish step.
     var addressLookupEnabled: Bool {
-        guard let content = try? readConfigIfPresent() else { return false }
-        return Self.addressLookupEnabled(in: content)
+        Self.addressLookupEnabled(in: try? readConfigIfPresent())
+    }
+
+    /// Settings hides the row until the saved choice is available.
+    var cachedAddressLookupEnabled: Bool? {
+        addressLookupCacheLock.withLock { addressLookupCache }
+    }
+
+    @MainActor
+    func loadAddressLookupPreferenceIfNeeded(onLoaded: @escaping () -> Void) {
+        guard !previewMode, cachedAddressLookupEnabled == nil else { return }
+        let path = configPath
+        let publish: @MainActor @Sendable (Bool) -> Void = { [self] enabled in
+            addressLookupCacheLock.withLock {
+                // An edit can finish while the initial read is in flight.
+                if addressLookupCache == nil { addressLookupCache = enabled }
+            }
+            onLoaded()
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let enabled = Self.addressLookupEnabled(in: try? Self.readConfigIfPresent(at: path))
+            DispatchQueue.main.async { publish(enabled) }
+        }
     }
 
     // Persist the restart duty beside the config whose bytes the service reports.
@@ -7949,6 +7975,7 @@ final class HubController {
         let pending = FileManager.default.fileExists(atPath: addressLookupRestartRecord.path)
             || original.components(separatedBy: "\n").contains(Self.legacyAddressLookupRestartPending)
         guard pending || Self.settingAddressLookup(enabled, in: original) != original else {
+            addressLookupCacheLock.withLock { addressLookupCache = enabled }
             completion(.success(false))
             return
         }
@@ -8019,14 +8046,18 @@ final class HubController {
         if try readConfigIfPresent() == nil { try ensureConfig() }
         guard let original = try readConfigIfPresent() else { return false }
         let updated = Self.settingAddressLookup(enabled, in: original)
-        guard updated != original else { return false }
-        try restoreConfig(updated)
+        let changed = updated != original
+        if changed { try restoreConfig(updated) }
+        addressLookupCacheLock.withLock { addressLookupCache = enabled }
+        guard changed else { return false }
         HubAppLog.shared.record("address_lookup.changed", category: "config",
                                 fields: ["enabled": enabled ? "true" : "false"])
         return true
     }
 
-    static func addressLookupEnabled(in content: String) -> Bool {
+    /// A missing file or table, or a value other than `true`, reads as off.
+    static func addressLookupEnabled(in content: String?) -> Bool {
+        guard let content else { return false }
         let lines = content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         func uncommented(_ line: String) -> String {
             String(line.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0])
