@@ -259,6 +259,7 @@ impl HubStore {
         // publication workflow. A busy gate makes startup retryable instead.
         let publication_gate = store.try_acquire_publication_gate()?;
         store.backfill_import_charge_history(&mut connection)?;
+        store.backfill_owner_charge_costs(&mut connection)?;
         phase("migrations");
         let reserved = handback_candidate_files_in(&connection)?;
         cleanup_pack_staging_with_reservations(store.packs_dir(), reserved.as_ref())?;

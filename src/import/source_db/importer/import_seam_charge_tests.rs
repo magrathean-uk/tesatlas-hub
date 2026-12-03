@@ -610,6 +610,156 @@ fn charge_review_source_price_cleared_on_reimport() {
 }
 
 #[test]
+fn charge_followup_source_correction_allows_base_replacement_at_pack_limit() {
+    let fixture = fixture();
+    let vehicle = fixture.binding.vehicle_id;
+    let mut charge = source_process(21, T, T + MINUTE);
+    import(
+        &fixture,
+        &charge_history(
+            vec![charge.clone(), source_process(22, T + HOUR, T + HOUR + MINUTE)],
+            vec![],
+        ),
+        T + 2 * HOUR,
+    );
+    charge.end_date_ms = Some(T + 2 * MINUTE);
+    import(
+        &fixture,
+        &charge_history(vec![charge.clone()], vec![]),
+        T + 3 * HOUR,
+    );
+    publish_sync_mutations_ahead_of_packs(
+        &fixture.store,
+        &fixture.gate,
+        &fixture.cursor_key,
+        vehicle,
+    )
+    .expect("publish any queued mutations");
+    assert_eq!(
+        store_charges(&fixture.store, vehicle).get(&21),
+        Some(&(T, charge.end_date_ms))
+    );
+    assert!(
+        live_heads(&fixture.store, vehicle).is_empty(),
+        "source correction has no live span"
+    );
+    let heads = charge_heads(&fixture.store, vehicle);
+    assert!(
+        heads.last().unwrap().charges.contains(&(21, T, charge.end_date_ms)),
+        "the import delta carries the correction"
+    );
+    assert!(heads.last().unwrap().tombstones.contains(&("charge".to_owned(), 22)));
+
+    let pack_limit = fixture
+        .store
+        .v2_lineage_pack_count(vehicle)
+        .expect("pack count");
+    charge.end_date_ms = Some(T + 3 * MINUTE);
+    let projected = project_vehicle(&charge_history(vec![charge], vec![]), CAR).expect("projection");
+    let run_id = begin_run(&fixture, T + 4 * HOUR);
+    let mut capture = capture_all(&fixture, run_id, &projected);
+    let route = route_direct_successor(
+        &fixture.store,
+        &fixture.gate,
+        &fixture.cursor_key,
+        vehicle,
+        CAR,
+        &projected.snapshot.drives,
+        &projected.snapshot.charges,
+        &mut capture,
+        &fixture.binding,
+        &fixture.car,
+        pack_limit,
+        |_| Ok(()),
+    )
+    .expect("route at the pack limit");
+    assert!(matches!(route, DirectSuccessorRoute::NewBase(_)));
+}
+
+#[test]
+fn charge_followup_unchanged_import_does_not_write_charge_samples() {
+    let fixture = fixture();
+    let vehicle = fixture.binding.vehicle_id;
+    let history = charge_history(
+        vec![source_process(21, T, T + MINUTE)],
+        vec![source_sample(2101, 21, T)],
+    );
+    import(&fixture, &history, T + HOUR);
+    let connection = fixture.store.open().expect("catalogue");
+    connection
+        .execute_batch(
+            "CREATE TRIGGER repeat_import_sample_insert BEFORE INSERT ON materialised_charge_samples
+             BEGIN SELECT RAISE(ABORT, 'repeat import attempted to write a sample'); END;",
+        )
+        .expect("reject sample writes");
+    import(&fixture, &history, T + 2 * HOUR);
+    let samples = BTreeMap::from([(2101, (21, T))]);
+    assert_eq!(store_samples(&fixture.store, vehicle), samples);
+
+    connection
+        .execute_batch(
+            "DROP TRIGGER repeat_import_sample_insert;
+             DELETE FROM materialised_charge_samples;",
+        )
+        .expect("simulate a missing read-model sample");
+    import(&fixture, &history, T + 3 * HOUR);
+    assert_eq!(store_samples(&fixture.store, vehicle), samples);
+}
+
+#[test]
+fn charge_followup_legacy_owner_price_survives_a_null_reimport() {
+    let mut fixture = fixture();
+    let vehicle = fixture.binding.vehicle_id;
+    let mut source_priced = source_process(22, T + HOUR, T + HOUR + MINUTE);
+    source_priced.cost = Some(4.20);
+    let mut history = charge_history(
+        vec![source_process(21, T, T + MINUTE), source_priced],
+        vec![],
+    );
+    import(&fixture, &history, T + 2 * HOUR);
+    fixture
+        .store
+        .set_charge_cost(vehicle, 21, 18.40)
+        .expect("owner price");
+    publish_sync_mutations_ahead_of_packs(
+        &fixture.store,
+        &fixture.gate,
+        &fixture.cursor_key,
+        vehicle,
+    )
+    .expect("publish the owner's price");
+    assert!(!live_heads(&fixture.store, vehicle).is_empty());
+
+    fixture
+        .store
+        .open()
+        .expect("catalogue")
+        .execute_batch(
+            "ALTER TABLE materialised_charges DROP COLUMN owner_cost_set;
+             DELETE FROM hub_metadata WHERE key = 'owner_charge_cost_backfill_v1';
+             PRAGMA user_version = 84;",
+        )
+        .expect("simulate the v84 catalogue");
+    drop(fixture.gate);
+    fixture.store = HubStore::initialize(fixture._temporary.path()).expect("upgrade from v84");
+    fixture.store = HubStore::initialize(fixture._temporary.path()).expect("repeat the upgrade open");
+    fixture.gate = fixture.store.try_acquire_publication_gate().expect("gate");
+
+    history.charging_processes[1].cost = None;
+    import(&fixture, &history, T + 3 * HOUR);
+    let cost = |id| {
+        fixture
+            .store
+            .materialised_charge_for_vehicle(vehicle, id)
+            .expect("read charge")
+            .expect("materialised charge")
+            .cost
+    };
+    assert_eq!(cost(21), Some(18.40));
+    assert_eq!(cost(22), None);
+}
+
+#[test]
 fn charge_review_imported_open_charge_keeps_later_hub_samples() {
     let fixture = fixture();
     let vehicle = fixture.binding.vehicle_id;
