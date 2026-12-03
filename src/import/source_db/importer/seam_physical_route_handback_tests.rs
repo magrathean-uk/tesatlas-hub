@@ -1028,7 +1028,6 @@ fn seam_physical_route_import_after_windows_rebinds_only_a_window_only_base() {
         direct_import_route(&store, vehicle.vehicle_id, import.source_id, CAR),
         Err(SourceDbImportError::LegacyDirectImportRebaseRequired)
     ));
-
     // An import base with projection state: a successor, never rebound.
     let fixture = fixture();
     assert!(matches!(route(&fixture), Ok(DirectImportRoute::Successor)));
@@ -1308,7 +1307,6 @@ fn seam_physical_route_import_after_windows_rebases_a_window_client_onto_a_multi
     assert_eq!(status, axum::http::StatusCode::NOT_ACCEPTABLE, "{answer}");
     assert_eq!(answer["code"], "schema_range_unsupported");
 }
-
 
 /// DEC-151 follow-up (M03-T24): the rebind and its seam publish in one
 /// catalogue transaction. Interrupted at any step (the seam planned on the
@@ -2590,7 +2588,6 @@ mod m08_t19_lab {
         stage.seal().expect("seal");
         (OwnedSourceDbStage::new(stage), history)
     }
-
 
     /// LAB_DIR, LAB_DRIVES, LAB_PER_DRIVE, LAB_SCENARIO (`unchanged` or
     /// `drive`): an import of the history, a first window with drives and

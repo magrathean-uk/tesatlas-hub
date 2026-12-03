@@ -12,6 +12,105 @@
 // dropped, and a capture that cannot be used is refused, with the physical
 // head kept refused until the next import.
 
+struct ImportGenerationGuard<'a> {
+    store: &'a HubStore,
+    run_id: Option<Uuid>,
+}
+
+struct SourceDbIdentityRegistrationGuard<'a> {
+    store: &'a HubStore,
+    checkpoint: Option<SourceDbIdentityRegistrationCheckpoint>,
+}
+
+impl SourceDbIdentityRegistrationGuard<'_> {
+    fn rollback(&mut self) -> Result<(), StoreError> {
+        if let Some(checkpoint) = self.checkpoint.take() {
+            self.store
+                .rollback_source_db_identity_registration(&checkpoint)?;
+        }
+        Ok(())
+    }
+
+    fn disarm(&mut self) {
+        self.checkpoint = None;
+    }
+}
+
+impl Drop for SourceDbIdentityRegistrationGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(checkpoint) = self.checkpoint.take()
+            && let Err(error) = self
+                .store
+                .rollback_source_db_identity_registration(&checkpoint)
+        {
+            tracing::error!(%error, "could not roll back unproved source database identity registration");
+        }
+    }
+}
+
+/// Delta packs are content-addressed files before their transaction commits.
+/// Keep their ownership local to this importer so an error can never leave a
+/// newly-written sparse successor available for accidental later adoption.
+struct UnpublishedDirectDeltaPacks<'a> {
+    store: &'a HubStore,
+    publication_gate: &'a PublicationGate,
+    chunks: Vec<BuiltProjectionPack>,
+    published: bool,
+}
+
+impl<'a> UnpublishedDirectDeltaPacks<'a> {
+    fn new(store: &'a HubStore, publication_gate: &'a PublicationGate) -> Self {
+        Self {
+            store,
+            publication_gate,
+            chunks: Vec::new(),
+            published: false,
+        }
+    }
+
+    fn push(&mut self, chunk: BuiltProjectionPack) {
+        self.chunks.push(chunk);
+    }
+
+    fn published(&mut self) {
+        self.published = true;
+    }
+}
+
+impl Drop for UnpublishedDirectDeltaPacks<'_> {
+    fn drop(&mut self) {
+        if self.published {
+            return;
+        }
+        for chunk in &self.chunks {
+            if !chunk.may_remove_unpublished_file() {
+                continue;
+            }
+            if let Err(error) = self.store.remove_unretained_pack(
+                self.publication_gate,
+                chunk.metadata.sha256,
+                &chunk.path,
+            ) {
+                tracing::warn!(path = %chunk.path.display(), %error, "could not durably remove unpublished direct source database delta pack");
+            }
+        }
+    }
+}
+
+impl ImportGenerationGuard<'_> {
+    fn disarm(&mut self) {
+        self.run_id = None;
+    }
+}
+
+impl Drop for ImportGenerationGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(run_id) = self.run_id.take() {
+            let _ = self.store.abort_import_generation(run_id);
+        }
+    }
+}
+
 /// The directory under the packs directory that holds import captures.
 const IMPORT_PUBLICATION_DIRECTORY: &str = "import-publication";
 
