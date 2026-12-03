@@ -1320,6 +1320,7 @@ pub(crate) mod read_probe {
     }
 
     /// `(pack opens, whole-store reads)` on this thread since the last call.
+    #[cfg(target_os = "macos")]
     pub(crate) fn take() -> (usize, usize) {
         (PACK_OPENS.with(|count| count.replace(0)), WHOLE_STORE_READS.with(|count| count.replace(0)))
     }

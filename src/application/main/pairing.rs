@@ -909,7 +909,7 @@ fn setup_lan_tls_observed(
 /// configuration on disk on its configured listener. `readiness` is `ready`, or
 /// `between_windows` when the only unmet readiness check is the absent collector of
 /// a closed collection window. Every other `/readyz` reason is a failure.
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct ServingReport {
@@ -917,12 +917,12 @@ struct ServingReport {
     readiness: &'static str,
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 /// Consecutive matching observations of one process that count as serving.
 const SERVING_STABLE_OBSERVATIONS: usize = 3;
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 const SERVING_POLL: Duration = Duration::from_millis(200);
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 /// The longest `serving-check --wait-seconds` accepts.
 const SERVING_MAX_WAIT_SECONDS: u64 = 300;
 

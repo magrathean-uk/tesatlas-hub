@@ -85,7 +85,11 @@ pub fn read_password_file(path: &Path) -> Result<Zeroizing<String>, OperatorRefu
     let after = file
         .metadata()
         .map_err(|_| invalid("the backup password file cannot be read"))?;
-    if after.dev() != u64::try_from(before.st_dev).unwrap_or(u64::MAX)
+    #[cfg(target_os = "linux")]
+    let before_device = before.st_dev;
+    #[cfg(not(target_os = "linux"))]
+    let before_device = u64::try_from(before.st_dev).unwrap_or(u64::MAX);
+    if after.dev() != before_device
         || after.ino() != before.st_ino
         || after.len() != u64::try_from(before.st_size).unwrap_or(u64::MAX)
     {

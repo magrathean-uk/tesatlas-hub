@@ -21,7 +21,7 @@ use tesatlas_hub::hub_user_process::AdmittedUserHub;
 use tesatlas_hub::protocol::CursorKey;
 #[cfg(unix)]
 use tesatlas_hub::source_db_import::derive_effective_import_profile;
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 use tesatlas_hub::{fleet_api::FleetRegion, fleet_credentials::FleetSetupCredentials};
 use tesatlas_hub::{
     collector,

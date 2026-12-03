@@ -34,23 +34,21 @@
 
 use std::process::ExitCode;
 #[cfg(any(test, target_os = "macos"))]
+use std::{ffi::OsString, io, path::Path, time::Duration};
+#[cfg(target_os = "macos")]
 use std::{
-    ffi::OsString,
-    io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
 };
 
-#[cfg(any(test, target_os = "macos"))]
-use super::hand_over::LoadedJob;
-
-use super::hand_over::{self, Layout, Report, Status};
+#[cfg(target_os = "macos")]
+use super::hand_over::{self, Layout, LoadedJob};
+use super::hand_over::{Report, Status};
 
 /// The verb the app runs.
 pub const VERB: &str = "migrate-names";
@@ -161,11 +159,11 @@ pub const SERVING_PROBE_SECONDS: u64 = 2;
 /// request of at most 2.5 s).
 pub const CONFIRM_LIMIT: Duration = Duration::from_secs(60);
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 /// The refusal when [`CONFIRM_LIMIT`] passes.
 pub const NOT_CONFIRMED_IN_TIME: &str = "the Hub service did not confirm in time that it is serving its configuration";
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 /// launchd's side of the confirmation, for the installed current job.
 pub(super) trait CurrentService {
     /// The Hub binary that runs `serving-check` and the configuration the
@@ -181,7 +179,7 @@ pub(super) trait CurrentService {
     fn start(&mut self) -> io::Result<()>;
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 /// The step's confirmation in its real order, all of it inside `limit`: the
 /// installed file is decoded, then [`confirm_start`] runs.
 pub(super) fn confirm_installed(
@@ -195,7 +193,7 @@ pub(super) fn confirm_installed(
     })
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 /// Confirms the current service, loading it afresh only when it is loaded and
 /// not serving. A job that is not loaded is loaded and not restarted after; a
 /// stale loaded definition is replaced first, so the confirmed service runs the
@@ -230,7 +228,7 @@ pub(super) fn confirm_start(
     confirm_serving(program, config, SERVING_WAIT_SECONDS)
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 /// Runs `work` on its own thread and waits for it at most `limit`. Past the
 /// limit `given_up` is set and the wait ends with [`NOT_CONFIRMED_IN_TIME`].
 /// It bounds the wait only: the thread and any child it waits for are neither
@@ -273,7 +271,7 @@ pub(super) fn serving_check_arguments(config: &Path, wait_seconds: u64) -> Vec<O
     ]
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 /// Runs `serving-check` with `program` (the Hub binary) and judges its answer.
 pub(super) fn confirm_serving(program: &Path, config: &Path, wait_seconds: u64) -> io::Result<()> {
     let output = Command::new(program)

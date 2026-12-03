@@ -14,10 +14,11 @@
 // of the terminal receives none of a refused line, and that `stty -a` shows
 // echo, canonical input and signals back on after the child has gone.
 
+use std::{sync::mpsc, time::Duration};
+#[cfg(target_os = "macos")]
 use std::{
     process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use sha2::Sha256;
@@ -182,9 +183,11 @@ fn data_recovery_f2_stable_destination_link_is_refused() {
 /// Names the scenario for the child; holds no password.
 pub(super) const PTY_SCENARIO: &str = "TESATLAS_M06_T14_PTY_SCENARIO";
 /// How long the parent waits for any one step of the child.
+#[cfg(target_os = "macos")]
 const PTY_STEP: Duration = Duration::from_secs(60);
 /// Run by the shell on the pseudo-terminal: the child, then its exit status,
 /// the terminal settings it left and one line read by the next reader.
+#[cfg(target_os = "macos")]
 const PTY_SHELL: &str = "\"$@\"; status=$?; printf '\\nCHILD-STATUS %s\\n' \"$status\"; \
     /bin/stty -a; printf 'NEXT-READ\\n'; IFS= read -r line; printf 'NEXT-LINE[%s]\\n' \"$line\"";
 
@@ -211,6 +214,7 @@ pub(super) fn pty_child_report(outcome: Result<zeroize::Zeroizing<String>, DataR
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(super) struct Pty {
     script: Child,
     input: Option<ChildStdin>,
@@ -218,6 +222,7 @@ pub(super) struct Pty {
     seen: Vec<u8>,
 }
 
+#[cfg(target_os = "macos")]
 impl Pty {
     /// Starts the child test `child` (its path below the data-recovery
     /// `tests` module) with `scenario` on a fresh pseudo-terminal.
@@ -316,6 +321,7 @@ impl Pty {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for Pty {
     fn drop(&mut self) {
         let _ = self.script.kill();
@@ -323,11 +329,13 @@ impl Drop for Pty {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|window| window == needle)
 }
 
 /// After the child has gone: echo, canonical input and signals are on again.
+#[cfg(target_os = "macos")]
 pub(super) fn assert_terminal_restored(shown: &str) {
     let settings: Vec<&str> = shown.split_whitespace().collect();
     for setting in ["echo", "icanon", "isig"] {
@@ -339,6 +347,7 @@ pub(super) fn assert_terminal_restored(shown: &str) {
 }
 
 /// Lets the shell's next reader finish, then returns everything shown.
+#[cfg(target_os = "macos")]
 pub(super) fn finish_with_next_line(mut pty: Pty) -> String {
     if pty.wait_for("NEXT-READ", 0).is_none() {
         pty.fail("the child did not finish");
@@ -350,6 +359,7 @@ pub(super) fn finish_with_next_line(mut pty: Pty) -> String {
     pty.finish()
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn wait_for_prompt(pty: &mut Pty) {
     if pty.wait_for("Recovery password: ", 0).is_none() {
         pty.fail("no password prompt");
@@ -357,6 +367,7 @@ pub(super) fn wait_for_prompt(pty: &mut Pty) {
 }
 
 /// The child test of this module.
+#[cfg(target_os = "macos")]
 const CHILD: &str = "m06_t14::data_recovery_pty_child_reads_one_terminal_password";
 
 /// Finding 3: a line longer than the cap is read to its end and discarded

@@ -8,16 +8,15 @@
 use std::{cell::RefCell, rc::Rc};
 
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::data_recovery::{encrypted_backup::force_default_scratch, restore_encrypted_backup};
 use crate::data_recovery::{
     EncryptedBackupRequest, EncryptedBackupSpaceNeeds,
     archive_crypto::KdfParams,
     backup_admission::{VolumeTrust, test_seam},
     create_encrypted_backup, encrypted_backup_space_needs,
-    encrypted_backup::{
-        HookAction, clear_hook, force_default_scratch, force_scratch_above, scratch_need,
-        set_hook,
-    },
-    restore_encrypted_backup, verify_encrypted_backup,
+    encrypted_backup::{HookAction, clear_hook, force_scratch_above, scratch_need, set_hook},
+    verify_encrypted_backup,
 };
 use crate::runtime::config::BackupConfig;
 

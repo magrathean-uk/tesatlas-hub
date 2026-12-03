@@ -342,8 +342,12 @@ pub(crate) fn durable_sync_fd(fd: BorrowedFd<'_>) -> Result<(), DurabilityError>
         if let Some(events) = slot.borrow_mut().as_mut()
             && let Ok(facts) = rustix::fs::fstat(fd)
         {
+            #[cfg(target_os = "linux")]
+            let device = facts.st_dev;
+            #[cfg(not(target_os = "linux"))]
+            let device = facts.st_dev as u64;
             events.push((operation, FileType::from_raw_mode(facts.st_mode) == FileType::RegularFile,
-                facts.st_dev as u64, facts.st_ino));
+                device, facts.st_ino));
         }
     });
     result.map_err(|error| DurabilityError {

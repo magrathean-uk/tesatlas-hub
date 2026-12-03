@@ -561,6 +561,7 @@ impl HubStore {
 
     /// Admit a standalone catalogue within the supported schema range before
     /// startup. Consumers still require a fully migrated schema.
+    #[cfg(any(test, target_os = "macos"))]
     pub(crate) fn preflight_standalone_schema_read_only(data_dir: &Path) -> Result<(), StoreError> {
         Self::open_read_only_with_mode(data_dir, false, true).map(|_| ())
     }

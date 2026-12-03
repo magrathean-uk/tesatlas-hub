@@ -250,10 +250,10 @@ pub(super) fn clear_pack_pins(connection: &Connection) -> Result<(), rusqlite::E
 /// A pin's lease; a running backup renews it once half has passed.
 pub(super) const PACK_PIN_LEASE_MS: i64 = 6 * 60 * 60 * 1000;
 
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use test_hooks::force_default_scratch;
 #[cfg(test)]
-pub(super) use test_hooks::{
-    Action as HookAction, clear_hook, force_default_scratch, force_scratch_above, set_hook,
-};
+pub(super) use test_hooks::{Action as HookAction, clear_hook, force_scratch_above, set_hook};
 
 /// The default scratch location: the user's temporary folder.
 fn default_scratch_directory() -> PathBuf {
@@ -2277,6 +2277,7 @@ pub(super) mod test_hooks {
 
     /// Stand in `folder` for the user's temporary folder as the default
     /// scratch location on this thread (`None` restores it).
+    #[cfg(target_os = "macos")]
     pub fn force_default_scratch(folder: Option<std::path::PathBuf>) {
         DEFAULT_SCRATCH.with(|slot| *slot.borrow_mut() = folder);
     }

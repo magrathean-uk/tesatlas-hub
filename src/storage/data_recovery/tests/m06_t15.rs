@@ -1093,6 +1093,7 @@ fn data_recovery_restore_publishes_its_private_staged_tree() {
 
 /// Runs the child, waits past the delayed mode change, then shows the
 /// terminal settings and lets the next reader read one line.
+#[cfg(target_os = "macos")]
 const RACE_SHELL: &str = "\"$@\"; status=$?; sleep 3; printf '\\nCHILD-STATUS %s\\n' \"$status\"; \
     /bin/stty -a; printf 'NEXT-READ\\n'; IFS= read -r line; printf 'NEXT-LINE[%s]\\n' \"$line\"";
 

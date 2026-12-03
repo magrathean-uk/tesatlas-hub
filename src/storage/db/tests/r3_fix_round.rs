@@ -3,6 +3,7 @@
 // Tests of the B2 round-3 fix round (coordinator rulings of 2026-10-15) for the
 // catalogue store. Synthetic data only, in a temporary store; no network.
 
+#[cfg(target_os = "macos")]
 fn r3_take_credential_commit_pragmas() -> Vec<(i64, i64)> {
     CREDENTIAL_COMMIT_PRAGMAS.with(|cell| std::mem::take(&mut *cell.borrow_mut()))
 }

@@ -147,6 +147,7 @@ impl ServiceEffects for InstalledServiceEffects {
         }
         #[cfg(not(target_os = "macos"))]
         {
+            let _ = bounds;
             require_time(deadline)?;
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -170,7 +171,7 @@ pub(crate) fn require_time(deadline: Instant) -> io::Result<()> {
 
 /// A local helper has no pipe which a hung process can fill. Output is bounded
 /// when read, and every timeout kills and waits for the exact child we spawned.
-#[cfg(not(feature = "credential-relocation-fixture"))]
+#[cfg(all(target_os = "macos", not(feature = "credential-relocation-fixture")))]
 pub(crate) fn run_helper_until(
     program: &Path,
     arguments: &[&std::ffi::OsStr],
@@ -179,7 +180,10 @@ pub(crate) fn run_helper_until(
     run_spawned_helper_until(program, arguments, deadline)
 }
 
-#[cfg(not(feature = "credential-relocation-fixture"))]
+#[cfg(all(
+    any(target_os = "macos", debug_assertions),
+    not(feature = "credential-relocation-fixture")
+))]
 fn run_spawned_helper_until(
     program: &Path,
     arguments: &[&std::ffi::OsStr],

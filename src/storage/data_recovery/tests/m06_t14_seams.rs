@@ -8,8 +8,10 @@
 // open had no hook to reach it) and a terminal restoration that fails
 // (finding 6, through a seam in the PTY child). Synthetic data only.
 
+#[cfg(target_os = "macos")]
+use super::m06_t14::{Pty, finish_with_next_line, wait_for_prompt};
 use super::{
-    m06_t14::{PTY_SCENARIO, Pty, finish_with_next_line, pty_child_report, wait_for_prompt},
+    m06_t14::{PTY_SCENARIO, pty_child_report},
     *,
 };
 use crate::data_recovery::{

@@ -563,7 +563,7 @@ struct KeptTreeEntry {
     name: String,
     bytes: u64,
     regular: bool,
-    links: u64,
+    single_link: bool,
 }
 
 fn kept_tree_entries(
@@ -593,7 +593,7 @@ fn kept_tree_entries(
             name: name.to_owned(),
             bytes: if regular { u64::try_from(stat.st_size).unwrap_or(0) } else { 0 },
             regular,
-            links: u64::from(stat.st_nlink),
+            single_link: stat.st_nlink == 1,
         });
     }
     Ok(entries)
@@ -764,7 +764,7 @@ fn kept_stage_files(
             };
             let record = references.records.get(&vehicle);
             let (class, needed) = if !entry.regular
-                || entry.links != 1
+                || !entry.single_link
                 || references.unattributable
                 || matches!(record, Some(None))
                 || holds.holds_vehicle(vehicle)

@@ -32,6 +32,7 @@ impl OwnerRefreshProgress {
 
 /// The Owner API generations the stored one descends from by completed
 /// refreshes, the stored one included (`UNION` ends any cycle).
+#[cfg(target_os = "macos")]
 const OWNER_LINEAGE_SQL: &str = "WITH RECURSIVE lineage(generation) AS (
         SELECT ?1
         UNION
@@ -110,6 +111,7 @@ impl HubStore {
     /// other `signed_out` row, one without a stopped generation included,
     /// still holds. Nothing is written: the unit clears the stale stop itself
     /// when it starts (R44a), and no other refusal is touched.
+    #[cfg(target_os = "macos")]
     pub(crate) fn owner_sign_out_stop_holds(&self) -> Result<bool, StoreError> {
         let connection = self.open_read_only_connection()?;
         let transaction = connection.unchecked_transaction().map_err(StoreError::CredentialPairStore)?;

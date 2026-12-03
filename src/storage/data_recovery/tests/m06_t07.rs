@@ -15,6 +15,8 @@ use std::{
 use rusqlite::params;
 
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::data_recovery::encrypted_scratch::EncryptedScratch;
 use crate::data_recovery::{
     EncryptedBackupReport, EncryptedBackupRequest,
     archive_crypto::KdfParams,
@@ -25,7 +27,7 @@ use crate::data_recovery::{
         SCRATCH_CACHE_KIB, SCRATCH_THRESHOLD_BYTES, SERVICE_RESERVE_BYTES, STREAM_BUFFER_BYTES, archive_plaintext,
         clear_hook, force_scratch_above, set_hook,
     },
-    encrypted_scratch::{EncryptedScratch, test_support},
+    encrypted_scratch::test_support,
     restore_encrypted_backup, verify_encrypted_backup,
 };
 

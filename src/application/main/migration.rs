@@ -66,13 +66,12 @@ fn validate_history_only_config(config: &HubConfig) -> Result<(), Box<dyn std::e
 const MAX_MIGRATION_POSTGRES_PASSWORD_BYTES: usize = 4 * 1024;
 #[cfg(unix)]
 const MAX_MIGRATION_POSTGRES_PASSWORD_FILE_BYTES: usize = MAX_MIGRATION_POSTGRES_PASSWORD_BYTES + 2;
-#[cfg(all(unix, test))]
+#[cfg(all(test, target_os = "macos"))]
 const MAX_MIGRATION_TOKEN_BYTES: usize =
     tesatlas_hub::source_token_envelope::MAX_TOKEN_PLAINTEXT_BYTES;
-#[cfg(all(unix, test))]
+#[cfg(all(test, target_os = "macos"))]
 const MAX_MIGRATION_TOKEN_FILE_BYTES: usize = MAX_MIGRATION_TOKEN_BYTES + 2;
-#[cfg(unix)]
-#[cfg(all(unix, test))]
+#[cfg(all(test, target_os = "macos"))]
 const MAX_MIGRATION_ENCRYPTION_KEY_BYTES: usize = 16 * 1024;
 
 #[cfg(unix)]
@@ -585,7 +584,7 @@ fn read_recovery_encryption_key(
     Ok(key)
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(test, target_os = "macos"))]
 fn read_migration_encryption_key(
     path: &Path,
 ) -> Result<zeroize::Zeroizing<Vec<u8>>, Box<dyn std::error::Error>> {

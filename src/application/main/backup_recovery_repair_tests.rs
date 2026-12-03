@@ -221,16 +221,18 @@ async fn backup_f4_command_destination_must_be_owner_only() {
 /// configured temporary folder may be on one that ignores it, where the
 /// POSIX checks rightly do not apply.
 fn ownership_enforcing_base() -> Option<PathBuf> {
-    let mut candidates = vec![std::env::temp_dir()];
+    let candidates = std::iter::once(std::env::temp_dir());
     #[cfg(target_os = "macos")]
-    if let Ok(output) = std::process::Command::new("/usr/bin/getconf")
-        .arg("DARWIN_USER_TEMP_DIR")
-        .output()
-        && output.status.success()
-    {
-        candidates.push(PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()));
-    }
-    candidates.into_iter().find(|candidate| enforces_ownership(candidate))
+    let candidates = candidates.chain(
+        std::process::Command::new("/usr/bin/getconf")
+            .arg("DARWIN_USER_TEMP_DIR")
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())),
+    );
+    let mut candidates = candidates;
+    candidates.find(|candidate| enforces_ownership(candidate))
 }
 
 #[cfg(target_os = "macos")]

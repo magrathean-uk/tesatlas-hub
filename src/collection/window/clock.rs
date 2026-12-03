@@ -485,6 +485,7 @@ impl OffsetProbe for SntpProbe {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_vendor = "apple")]
     use std::process::Command;
 
     use super::*;
@@ -493,6 +494,7 @@ mod tests {
     /// Wall stepping by NTP since boot stays far inside this; a clock that
     /// did not count sleep, or a process-scoped origin, misses it by the
     /// whole time asleep or the whole uptime.
+    #[cfg(target_vendor = "apple")]
     const BOOT_ORIGIN_TOLERANCE_SECONDS: i64 = 30;
 
     /// Runs only inside the child process the restart test spawns: a fresh
@@ -510,6 +512,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_vendor = "apple")]
     fn probe_in_new_process() -> (u64, i64) {
         let module = module_path!().split_once("::").expect("crate path").1;
         let output = Command::new(std::env::current_exe().expect("test binary"))

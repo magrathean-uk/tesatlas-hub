@@ -425,7 +425,7 @@ pub(crate) fn admit_archive_file(
 /// The rights an `allow` ACL entry must not grant on an admitted object: any
 /// that writes, appends, adds or deletes an entry, or changes the object's
 /// attributes, security or owner.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 const UNSAFE_ACL_RIGHTS: [&str; 10] = [
     "write",
     "append",
@@ -443,7 +443,7 @@ const UNSAFE_ACL_RIGHTS: [&str; 10] = [
 /// is the object itself; each ACL entry follows on its own line, numbered
 /// `0:`, `1:`..., ending in `allow <rights>` or `deny <rights>` (an inherited
 /// entry says `inherited` before it).
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn acl_allow_entries(listing: &str) -> impl Iterator<Item = Vec<&str>> {
     listing.lines().skip(1).filter_map(|line| {
         let line = line.trim_start();
@@ -464,14 +464,14 @@ fn acl_allow_entries(listing: &str) -> impl Iterator<Item = Vec<&str>> {
 }
 
 /// Whether an `ls -le` listing holds an `allow` entry with an unsafe right.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 pub(crate) fn acl_listing_grants_write(listing: &str) -> bool {
     acl_allow_entries(listing).any(|rights| rights.iter().any(|right| UNSAFE_ACL_RIGHTS.contains(right)))
 }
 
 /// Whether an `ls -le` listing holds any `allow` entry: on an owner-only
 /// folder, every grant is access for someone else.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 pub(crate) fn acl_listing_grants_access(listing: &str) -> bool {
     acl_allow_entries(listing).next().is_some()
 }
