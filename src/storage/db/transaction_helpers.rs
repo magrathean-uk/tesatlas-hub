@@ -1233,8 +1233,8 @@ fn import_seam_hub_charges_in_connection(
 /// `import_seam_links`. With `write_source_copies`, a winning source charge
 /// whose id the store holds (an inherited session whose source copy now
 /// covers the stored extent) replaces the stored row. The import delta
-/// carries the source copy. Applied again, the plan finds its links and
-/// removed rows and changes nothing.
+/// carries the same planned charge and preserved price. Applied again, the
+/// plan finds its links and removed rows and changes nothing.
 ///
 /// Publication (`write_source_copies`) also settles the lifecycle's open
 /// charge the Hub owns ([`settle_import_seam_open_charge_in_transaction`]) and
@@ -1329,7 +1329,7 @@ fn apply_import_seam_to_charges_in_transaction(
             let Some(charge) = by_id.get(id) else {
                 return Err(StoreError::InvalidImportGeneration);
             };
-            let stored: Option<(String, bool)> = stored_charge_price
+            let stored: Option<(String, i64)> = stored_charge_price
                 .query_row(params![vehicle_key.as_str(), id], |row| {
                     Ok((row.get(0)?, row.get(1)?))
                 })
@@ -1339,8 +1339,10 @@ fn apply_import_seam_to_charges_in_transaction(
                 continue;
             };
             let mut planned = planned_import_charge(charge, widened.get(id).copied());
-            if owner_cost_set {
-                preserve_owner_charge_cost(&mut planned, &stored_json)?;
+            if let Some(price) =
+                preserved_import_charge_price(&stored_json, owner_cost_set, planned.cost)?
+            {
+                price.apply(&mut planned);
             }
             let charge_json =
                 serde_json::to_string(&planned).map_err(StoreError::SerializeLifecycleRow)?;
@@ -1680,4 +1682,91 @@ pub(crate) fn planned_import_charge(
         }
     }
     planned
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct ImportChargePrice {
+    cost: Option<f64>,
+    billing_type: Option<crate::hub_pack::GeofenceBillingType>,
+    cost_per_unit: Option<f64>,
+    session_fee: Option<f64>,
+}
+
+impl ImportChargePrice {
+    pub(crate) fn apply(&self, charge: &mut crate::hub_pack::ProjectionCharge) {
+        charge.cost = self.cost;
+        charge.billing_type = self.billing_type;
+        charge.cost_per_unit = self.cost_per_unit;
+        charge.session_fee = self.session_fee;
+    }
+}
+
+fn preserved_import_charge_price(
+    stored_json: &str,
+    owner_cost_set: i64,
+    source_cost: Option<f64>,
+) -> Result<Option<ImportChargePrice>, StoreError> {
+    let owner = owner_cost_set == 1;
+    if !owner && (owner_cost_set != 2 || source_cost.is_some()) {
+        return Ok(None);
+    }
+    let stored: crate::hub_pack::ProjectionCharge =
+        serde_json::from_str(stored_json).map_err(StoreError::DeserializeLifecycleRow)?;
+    Ok((owner || stored.cost.is_some()).then_some(ImportChargePrice {
+        cost: stored.cost,
+        billing_type: stored.billing_type,
+        cost_per_unit: stored.cost_per_unit,
+        session_fee: stored.session_fee,
+    }))
+}
+
+pub(crate) type ImportChargePrices = HashMap<i64, ImportChargePrice>;
+
+impl HubStore {
+    pub(crate) fn import_charge_prices(
+        &self,
+        vehicle_id: Uuid,
+        charges: &[crate::hub_pack::ProjectionCharge],
+        packs: &crate::import::source_db::seam::SeamPackPlan,
+    ) -> Result<ImportChargePrices, StoreError> {
+        import_charge_prices_in(&self.open_read_only_connection()?, vehicle_id, charges, packs)
+    }
+}
+
+fn import_charge_prices_in(
+    connection: &Connection,
+    vehicle_id: Uuid,
+    charges: &[crate::hub_pack::ProjectionCharge],
+    packs: &crate::import::source_db::seam::SeamPackPlan,
+) -> Result<ImportChargePrices, StoreError> {
+    use crate::import::source_db::seam::PackedSession;
+
+    let mut prices = HashMap::new();
+    if charges.is_empty() {
+        return Ok(prices);
+    }
+    let mut statement = connection
+        .prepare(
+            "SELECT charge_id, charge_json, owner_cost_set FROM materialised_charges
+             WHERE vehicle_id = ?1 AND owner_cost_set IN (1, 2)",
+        )
+        .map_err(StoreError::Query)?;
+    let mut rows = statement
+        .query([vehicle_id.to_string()])
+        .map_err(StoreError::Query)?;
+    while let Some(row) = rows.next().map_err(StoreError::Query)? {
+        let id = row.get(0).map_err(StoreError::Query)?;
+        if !matches!(packs.charge(id), Some(PackedSession::Keep { .. })) {
+            continue;
+        }
+        let Ok(index) = charges.binary_search_by_key(&id, |charge| charge.id) else {
+            continue;
+        };
+        let json: String = row.get(1).map_err(StoreError::Query)?;
+        let marker = row.get(2).map_err(StoreError::Query)?;
+        if let Some(price) = preserved_import_charge_price(&json, marker, charges[index].cost)? {
+            prices.insert(id, price);
+        }
+    }
+    Ok(prices)
 }

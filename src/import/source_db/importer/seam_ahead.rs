@@ -590,6 +590,8 @@ fn publish_planned_direct_successor_to(
     mut target: SuccessorTarget<'_, '_>,
 ) -> Result<PublishedDirectSuccessor, SourceDbImportError> {
     let vehicle_id = binding.vehicle_id;
+    let prices =
+        store.import_charge_prices(vehicle_id, run.materialised_charges, &planned.seam.packs)?;
     apply_seam_forms_to_capture(&mut capture, &mut planned.seam)?;
     let mut next_ordinal = match &target {
         SuccessorTarget::Head(_) => store.next_v2_pack_ordinal(run.base_snapshot_id)?,
@@ -646,7 +648,13 @@ fn publish_planned_direct_successor_to(
         selected_car,
         planned.remaining_delta_packs,
         Some(&mut planned.seam),
-        |batch| {
+        |mut batch| {
+            // Keep the capture's source digests independent of local prices.
+            for charge in &mut batch.charges {
+                if let Some(price) = prices.get(&charge.id) {
+                    price.apply(charge);
+                }
+            }
             let to_sequence =
                 store.reserve_full_snapshot_sequence_after(publication_gate, vehicle_id, seam_sequence)?;
             if to_sequence <= prior_sequence {
@@ -729,6 +737,7 @@ fn publish_planned_direct_successor_to(
             &planned.seam.packs,
             history.is_some(),
             planned.seam_digest,
+            &prices,
             &planned.seam_sync,
             history.as_ref().map(|history| &history.transaction),
         )?,
@@ -744,6 +753,7 @@ fn publish_planned_direct_successor_to(
                     fingerprint: run.fingerprint,
                     projection_state: &projection_state,
                     seam_digest: planned.seam_digest,
+                    prices: &prices,
                     pack_plan: &planned.seam.packs,
                     staged: &planned.seam_sync,
                 },

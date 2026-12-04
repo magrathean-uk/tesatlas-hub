@@ -256,6 +256,7 @@ impl HubStore {
             Some(ImportSeamPublication {
                 digest: seam_digest,
                 charges: materialised_charges,
+                prices: None,
                 staged: None,
             }),
             None,

@@ -72,6 +72,7 @@ pub(crate) struct WindowRebindSeam<'a> {
     /// The final projection state, the seam's forms held.
     pub(crate) projection_state: &'a SourceDbProjectionState,
     pub(crate) seam_digest: [u8; 32],
+    pub(crate) prices: &'a ImportChargePrices,
     pub(crate) pack_plan: &'a crate::import::source_db::seam::SeamPackPlan,
     pub(crate) staged: &'a [StagedSeamSync],
 }
@@ -257,6 +258,7 @@ impl HubStore {
             seam: Some(ImportSeamPublication {
                 digest: seam.seam_digest,
                 charges: base.charges,
+                prices: Some(seam.prices),
                 staged: Some(seam.staged),
             }),
         };

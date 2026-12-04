@@ -90,10 +90,10 @@ pub(crate) fn rows_after_import_state_compaction(rows: &Rows) -> Rows {
         }
     }
     // Upgraded charge rows keep their values and get a null continuation
-    // flag (v84) and a zero owner-cost marker (v85).
+    // flag (v84) and the legacy price marker (v85).
     if let Some(values) = kept.get_mut("materialised_charges") {
         for value in values.iter_mut() {
-            value.extend(["Null".to_owned(), "Integer(0)".to_owned()]);
+            value.extend(["Null".to_owned(), "Integer(2)".to_owned()]);
         }
     }
     if let Some(values) = kept.get_mut("import_projection_state_rows") {

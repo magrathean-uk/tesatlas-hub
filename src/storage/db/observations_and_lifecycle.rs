@@ -1633,7 +1633,7 @@ impl HubStore {
             .map_err(StoreError::Begin)?;
         let stored: Option<(String, bool)> = transaction
             .query_row(
-                "SELECT charge_json, owner_cost_set FROM materialised_charges
+                "SELECT charge_json, owner_cost_set = 1 FROM materialised_charges
                  WHERE vehicle_id = ?1 AND charge_id = ?2",
                 params![vehicle_key, charge_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),

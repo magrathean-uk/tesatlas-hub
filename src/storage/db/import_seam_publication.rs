@@ -110,12 +110,13 @@ pub(crate) struct StagedImportSeam {
 }
 
 /// The seam a publication applies (M03-T16, M03-T19): the pack plan digest it
-/// must find again, the source charges, and the staged sync it publishes
-/// (`None` when the seam was applied ahead, as the store's own tests do).
+/// must find again, the source charges, their preserved prices, and the staged
+/// sync it publishes (`None` when the seam was applied ahead in store tests).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ImportSeamPublication<'a> {
     pub(crate) digest: [u8; 32],
     pub(crate) charges: &'a [crate::hub_pack::ProjectionCharge],
+    pub(crate) prices: Option<&'a ImportChargePrices>,
     pub(crate) staged: Option<&'a [StagedSeamSync]>,
 }
 
@@ -325,6 +326,7 @@ impl HubStore {
         pack_plan: &crate::import::source_db::seam::SeamPackPlan,
         sample_stage_planned: bool,
         seam_digest: [u8; 32],
+        prices: &ImportChargePrices,
         staged: &[StagedSeamSync],
         history: Option<&PreparedHistorySuccessor<'_>>,
     ) -> Result<(), StoreError> {
@@ -355,6 +357,7 @@ impl HubStore {
             Some(ImportSeamPublication {
                 digest: seam_digest,
                 charges: materialised_charges,
+                prices: Some(prices),
                 staged: Some(staged),
             }),
             history,
@@ -766,6 +769,13 @@ fn replan_import_seam_in_transaction<'a>(
         import_seam_plan_in_transaction(transaction, vehicle_id, drives, seam.charges, &prior)?;
     let planned = crate::import::source_db::seam::SeamPackPlan::for_plan(&coverage, &plan);
     if planned.digest() != seam.digest {
+        return Err(StoreError::ImportGenerationConflict);
+    }
+    // Pricing a charge at its current total can change the owner marker
+    // without adding a journal entry. Prove the pack prices under the write lock.
+    if let Some(prices) = seam.prices
+        && &import_charge_prices_in(transaction, vehicle_id, seam.charges, &planned)? != prices
+    {
         return Err(StoreError::ImportGenerationConflict);
     }
     Ok(Some((plan, seam.charges)))

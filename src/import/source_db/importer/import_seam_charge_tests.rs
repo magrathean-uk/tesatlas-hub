@@ -609,6 +609,66 @@ fn charge_review_source_price_cleared_on_reimport() {
     assert_eq!(stored_cost(), None);
 }
 
+fn read_priced_charge(fixture: &Fixture, id: i64) -> ProjectionCharge {
+    fixture
+        .store
+        .materialised_charge_for_vehicle(fixture.binding.vehicle_id, id)
+        .expect("read charge")
+        .expect("materialised charge")
+}
+
+fn dec3_published_charge(fixture: &Fixture, pack: &crate::protocol::TransportPack) -> ProjectionCharge {
+    let fold = crate::hub_pack::LineageFold::create_for_charges(
+        fixture.store.packs_dir(),
+        fixture.binding.clone(),
+    )
+    .expect("read paired pack");
+    let path = ProjectionPackWriter::new(fixture.store.packs_dir()).content_path(pack.sha256);
+    if pack.sequence.from_exclusive == pack.sequence.to_inclusive {
+        fold.apply_base_pack(pack, &path).expect("read paired base");
+    } else {
+        fold.apply_delta_pack(pack, &path).expect("apply paired delta");
+    }
+    let mut charge = None;
+    fold.for_each_source_charge_summary::<crate::hub_pack::LineageFoldError>(HUB_ID_BASE, |row| {
+        if row.id == 21 {
+            charge = Some(row);
+        }
+        Ok(())
+    })
+    .expect("read published charge");
+    charge.expect("pack carries the charge correction")
+}
+
+#[test]
+fn dec3_fix_paired_delta_matches_the_corrected_owner_priced_charge() {
+    let fixture = fixture();
+    let vehicle = fixture.binding.vehicle_id;
+    let mut charge = source_process(21, T, T + MINUTE);
+    charge.cost = Some(4.20);
+    charge.charge_energy_used_kwh = Some(5.0);
+    let mut history = charge_history(vec![charge], vec![]);
+    import(&fixture, &history, T + HOUR);
+    let owner = fixture
+        .store
+        .set_charge_cost_rate(vehicle, 21, 2.0, crate::hub_pack::GeofenceBillingType::PerKwh)
+        .expect("owner rate");
+
+    history.charging_processes[0].end_date_ms = Some(T + 2 * MINUTE);
+    history.charging_processes[0].cost = Some(6.20);
+    import(&fixture, &history, T + 2 * HOUR);
+    let local = read_priced_charge(&fixture, 21);
+    assert_eq!(local.end_date_ms, Some(T + 2 * MINUTE));
+    assert_eq!(local.cost, owner.cost);
+    assert_eq!(local.billing_type, owner.billing_type);
+    assert_eq!(local.cost_per_unit, owner.cost_per_unit);
+    assert_eq!(local.session_fee, owner.session_fee);
+
+    let lineage = fixture.store.lineage_manifest_for_vehicle(vehicle).unwrap().unwrap();
+    let correction = &lineage.deltas.last().expect("import delta").pack;
+    assert_eq!(dec3_published_charge(&fixture, correction), local);
+}
+
 #[test]
 fn charge_followup_source_correction_allows_base_replacement_at_pack_limit() {
     let fixture = fixture();
@@ -708,7 +768,7 @@ fn charge_followup_unchanged_import_does_not_write_charge_samples() {
 
 #[test]
 fn charge_followup_legacy_owner_price_survives_a_null_reimport() {
-    let mut fixture = fixture();
+    let fixture = fixture();
     let vehicle = fixture.binding.vehicle_id;
     let mut source_priced = source_process(22, T + HOUR, T + HOUR + MINUTE);
     source_priced.cost = Some(4.20);
@@ -730,20 +790,7 @@ fn charge_followup_legacy_owner_price_survives_a_null_reimport() {
     .expect("publish the owner's price");
     assert!(!live_heads(&fixture.store, vehicle).is_empty());
 
-    fixture
-        .store
-        .open()
-        .expect("catalogue")
-        .execute_batch(
-            "ALTER TABLE materialised_charges DROP COLUMN owner_cost_set;
-             DELETE FROM hub_metadata WHERE key = 'owner_charge_cost_backfill_v1';
-             PRAGMA user_version = 84;",
-        )
-        .expect("simulate the v84 catalogue");
-    drop(fixture.gate);
-    fixture.store = HubStore::initialize(fixture._temporary.path()).expect("upgrade from v84");
-    fixture.store = HubStore::initialize(fixture._temporary.path()).expect("repeat the upgrade open");
-    fixture.gate = fixture.store.try_acquire_publication_gate().expect("gate");
+    let fixture = upgrade_legacy_charge_fixture(fixture);
 
     history.charging_processes[1].cost = None;
     import(&fixture, &history, T + 3 * HOUR);
@@ -756,7 +803,96 @@ fn charge_followup_legacy_owner_price_survives_a_null_reimport() {
             .cost
     };
     assert_eq!(cost(21), Some(18.40));
-    assert_eq!(cost(22), None);
+    assert_eq!(cost(22), Some(4.20));
+}
+
+fn upgrade_legacy_charge_fixture(mut fixture: Fixture) -> Fixture {
+    fixture
+        .store
+        .open()
+        .expect("catalogue")
+        .execute_batch(
+            "ALTER TABLE materialised_charges DROP COLUMN owner_cost_set;
+             PRAGMA user_version = 84;",
+        )
+        .expect("simulate the v84 catalogue");
+    // Releasing the gate lets writable open run the catalogue migration.
+    drop(fixture.gate);
+    fixture.store = HubStore::initialize(fixture._temporary.path()).expect("upgrade from v84");
+    fixture.store = HubStore::initialize(fixture._temporary.path()).expect("repeat the writable open");
+    fixture.gate = fixture.store.try_acquire_publication_gate().expect("gate");
+    fixture
+}
+
+#[test]
+fn dec3_fix_legacy_rate_with_the_same_total_survives_a_null_reimport() {
+    let fixture = fixture();
+    let mut source = source_process(21, T, T + MINUTE);
+    source.cost = Some(10.0);
+    source.charge_energy_used_kwh = Some(5.0);
+    let mut history = charge_history(vec![source], vec![]);
+    import(&fixture, &history, T + HOUR);
+    let owner = fixture
+        .store
+        .set_charge_cost_rate(fixture.binding.vehicle_id, 21, 2.0, crate::hub_pack::GeofenceBillingType::PerKwh)
+        .expect("owner rate");
+    assert_eq!(owner.cost, Some(10.0));
+    let fixture = upgrade_legacy_charge_fixture(fixture);
+
+    history.charging_processes[0].cost = None;
+    import(&fixture, &history, T + 2 * HOUR);
+    assert_eq!(read_priced_charge(&fixture, 21), owner);
+    assert_replay_changes_nothing(&fixture, &history, T + 3 * HOUR);
+    assert_eq!(read_priced_charge(&fixture, 21), owner);
+}
+
+#[test]
+fn dec3_fix_rebased_lineage_keeps_legacy_price_on_a_null_reimport() {
+    let fixture = fixture();
+    let vehicle = fixture.binding.vehicle_id;
+    let mut source = source_process(21, T, T + MINUTE);
+    source.cost = Some(4.20);
+    let mut history = charge_history(vec![source], vec![]);
+    import(&fixture, &history, T + HOUR);
+    let owner = fixture.store.set_charge_cost(vehicle, 21, 18.40).expect("owner price");
+    publish_sync_mutations_ahead_of_packs(&fixture.store, &fixture.gate, &fixture.cursor_key, vehicle)
+        .expect("publish owner price");
+    let rebased = fixture.store.build_v2_lineage_rebase(
+        &fixture.gate,
+        vehicle,
+        &fixture.cursor_key,
+        crate::db::V2LineageRebaseLimits::default(),
+        &|| false,
+    )
+    .expect("fold the owner price into a new base");
+    fixture.store.commit_v2_lineage_rebase(&fixture.gate, &rebased).expect("commit rebase");
+    let lineage = fixture.store.lineage_manifest_for_vehicle(vehicle).unwrap().unwrap();
+    assert!(lineage.deltas.is_empty());
+    let base = lineage.base.packs.iter().find(|pack| charge_rows(&fixture.store, pack.sha256)
+        .charges.iter().any(|(id, _, _)| *id == 21)).expect("rebased charge pack");
+    assert_eq!(dec3_published_charge(&fixture, base).cost, owner.cost);
+    let fixture = upgrade_legacy_charge_fixture(fixture);
+
+    history.charging_processes[0].cost = None;
+    import(&fixture, &history, T + 2 * HOUR);
+    assert_eq!(read_priced_charge(&fixture, 21), owner);
+}
+
+#[test]
+fn dec3_fix_a_non_null_source_price_corrects_an_unmarked_legacy_charge() {
+    let fixture = fixture();
+    let mut source = source_process(21, T, T + MINUTE);
+    source.cost = Some(4.20);
+    let mut history = charge_history(vec![source], vec![]);
+    import(&fixture, &history, T + HOUR);
+    let fixture = upgrade_legacy_charge_fixture(fixture);
+
+    history.charging_processes[0].cost = Some(6.20);
+    import(&fixture, &history, T + 2 * HOUR);
+    assert_eq!(read_priced_charge(&fixture, 21).cost, Some(6.20));
+    history.charging_processes[0].cost = None;
+    import(&fixture, &history, T + 3 * HOUR);
+    assert_eq!(read_priced_charge(&fixture, 21).cost, Some(6.20));
 }
 
 #[test]

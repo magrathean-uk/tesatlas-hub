@@ -428,10 +428,10 @@ fn reconcile_imported_charge_history_in_transaction(
             |plan| plan.charges.imported.binary_search(&id).is_ok(),
         )
     };
-    let mut owner_priced_charge = transaction
+    let mut priced_charge = transaction
         .prepare_cached(
-            "SELECT charge_json FROM materialised_charges
-             WHERE vehicle_id = ?1 AND charge_id = ?2 AND owner_cost_set = 1",
+            "SELECT charge_json, owner_cost_set FROM materialised_charges
+             WHERE vehicle_id = ?1 AND charge_id = ?2 AND owner_cost_set IN (1, 2)",
         )
         .map_err(StoreError::Query)?;
     let mut previous_id = 0_i64;
@@ -472,12 +472,16 @@ fn reconcile_imported_charge_history_in_transaction(
                 },
             );
         let mut planned = planned_import_charge(charge, bounds);
-        let stored: Option<String> = owner_priced_charge
-            .query_row(params![vehicle_key.as_str(), planned.id], |row| row.get(0))
+        let stored: Option<(String, i64)> = priced_charge
+            .query_row(params![vehicle_key.as_str(), planned.id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
             .optional()
             .map_err(StoreError::Query)?;
-        if let Some(json) = stored {
-            preserve_owner_charge_cost(&mut planned, &json)?;
+        if let Some((json, marker)) = stored
+            && let Some(price) = preserved_import_charge_price(&json, marker, planned.cost)?
+        {
+            price.apply(&mut planned);
         }
         let json = serde_json::to_string(&planned).map_err(StoreError::SerializeLifecycleRow)?;
         transaction
@@ -542,20 +546,6 @@ fn reconcile_imported_charge_history_in_transaction(
             params![vehicle_key.as_str(), HUB_ID_BASE],
         )
         .map_err(StoreError::LifecycleWrite)?;
-    Ok(())
-}
-
-// A manual price carries its tariff copy into the refreshed charge.
-fn preserve_owner_charge_cost(
-    planned: &mut crate::hub_pack::ProjectionCharge,
-    stored_json: &str,
-) -> Result<(), StoreError> {
-    let stored: crate::hub_pack::ProjectionCharge =
-        serde_json::from_str(stored_json).map_err(StoreError::DeserializeLifecycleRow)?;
-    planned.cost = stored.cost;
-    planned.billing_type = stored.billing_type;
-    planned.cost_per_unit = stored.cost_per_unit;
-    planned.session_fee = stored.session_fee;
     Ok(())
 }
 
