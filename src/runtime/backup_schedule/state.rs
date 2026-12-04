@@ -8,7 +8,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::Path,
 };
 
@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 pub const STATE_FILE: &str = "backup-schedule.json";
 const STATE_MAX_BYTES: u64 = 4096;
 const STATE_VERSION: u32 = 1;
+// The macOS app reads these run directories even while the service is stopped.
+const ALERTS_DIR: &str = "backup-failure-alerts";
+const DELIVERED_FILE: &str = "delivered";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -91,6 +94,54 @@ pub fn store(path: &Path, state: &ScheduleState) -> std::io::Result<()> {
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     File::open(parent)?.sync_all()
+}
+
+fn private_directory(path: &Path) -> std::io::Result<()> {
+    match fs::DirBuilder::new().mode(0o700).create(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists
+            && fs::symlink_metadata(path)?.is_dir() => Ok(()),
+        result => result,
+    }
+}
+
+/// One durable entry per run. The app adds a delivery receipt inside it; a
+/// retry of the same run must leave that receipt in place.
+pub(super) fn queue_failure_alert(directory: &Path, run: uuid::Uuid) -> std::io::Result<()> {
+    let alerts = directory.join(ALERTS_DIR);
+    private_directory(&alerts)?;
+    private_directory(&alerts.join(run.to_string()))?;
+    File::open(&alerts)?.sync_all()?;
+    File::open(directory)?.sync_all()
+}
+
+/// Keep the active run's receipt across retries. Rename a retired entry
+/// before removing it so the app never sees its receipt disappear first.
+pub(super) fn prune_delivered_alerts(directory: &Path, active: Option<uuid::Uuid>) -> std::io::Result<()> {
+    let entries = match fs::read_dir(directory.join(ALERTS_DIR)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let run_id = path.file_stem().and_then(|name| name.to_str()).and_then(|name| name.parse().ok());
+        if run_id.is_none() || run_id == active {
+            continue;
+        }
+        match path.extension().and_then(|extension| extension.to_str()) {
+            Some("retired") => fs::remove_dir_all(&path)?,
+            None if path.join(DELIVERED_FILE).is_file() => {
+                let retired = path.with_extension("retired");
+                fs::rename(&path, &retired)?;
+                fs::remove_dir_all(retired)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

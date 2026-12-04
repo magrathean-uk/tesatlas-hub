@@ -45,10 +45,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private static let windowMenuTag = 104
     private static let launchSignposter = OSSignposter(subsystem: "eu.tesatlas.hub.app", category: "Launch")
     private static let backupFailureNotificationPrefix = "hub.backup.failure."
-    private static let handledBackupFailureKey = "lastHandledScheduledBackupFailureRun"
     private var mainWindowController: MainWindowController?
     private var backupStatusTimer: Timer?
-    private var checkingBackupStatus = false
+    private var checkingBackupAlerts = false
     private var openBackupSettingsAfterLaunch = false
     /// The application controller. Tests may set it to reach `applicationShouldTerminate`
     /// without replacing global application state.
@@ -424,52 +423,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             openBackupSettingsAfterLaunch = false
             showBackupSettings()
         }
-        if !hubController.previewMode {
-            // Check on a timer so launch never requests notification permission.
+        if !hubController.previewMode, !HubUIPresentation.isSilentTestHost {
+            checkForBackupFailures(allowPermissionPrompt: false)
             let interval: TimeInterval = 60
             let timer = Timer(fire: Date(timeIntervalSinceNow: interval), interval: interval, repeats: true) { [weak self] _ in
-                self?.checkForBackupFailure()
+                self?.checkForBackupFailures(allowPermissionPrompt: true)
             }
             RunLoop.main.add(timer, forMode: .common)
             backupStatusTimer = timer
         }
     }
 
-    private func checkForBackupFailure() {
-        guard !checkingBackupStatus, hubController.snapshot.health != .needsInstall else { return }
-        checkingBackupStatus = true
-        HubControllerMaintenance(controller: hubController).readBackupStatus { [weak self] result in
-            guard let self else { return }
-            self.checkingBackupStatus = false
-            guard let status = try? result.get() else { return }
-            let defaults = UserDefaults.standard
-            let lastRunID = defaults.string(forKey: Self.handledBackupFailureKey).flatMap(UUID.init(uuidString:))
-            guard let alert = backupFailureAlert(for: status, lastHandledRunID: lastRunID) else { return }
-            // Record the run before asking, including when the owner declines.
-            defaults.set(alert.runID.uuidString, forKey: Self.handledBackupFailureKey)
+    private func checkForBackupFailures(allowPermissionPrompt: Bool) {
+        guard !checkingBackupAlerts else { return }
+        checkingBackupAlerts = true
+        let alerts = HubBackupFailureAlerts(dataDirectory: hubController.maintenanceDataDirectory)
+        let finish = { [weak self] in DispatchQueue.main.async { self?.checkingBackupAlerts = false } }
+        alerts.readPending { runs in
+            guard !runs.isEmpty else { finish(); return }
             let center = UNUserNotificationCenter.current()
-            if alert.requestPermission {
-                center.requestAuthorization(options: [.alert]) { granted, _ in
-                    if granted { Self.postBackupFailure(to: center, runID: alert.runID) }
-                }
-            } else {
-                center.getNotificationSettings { settings in
-                    if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
-                        Self.postBackupFailure(to: center, runID: alert.runID)
+            let post = {
+                let deliveries = DispatchGroup()
+                for run in runs {
+                    deliveries.enter()
+                    HubBackupFailureAlerts.post(run, using: { id, completion in
+                        Self.postBackupFailure(to: center, runID: id, completion: completion)
+                    }) { error in
+                        if error != nil { HubAppLog.shared.record("backup.notification_failed", category: "app") }
+                        deliveries.leave()
                     }
+                }
+                deliveries.notify(queue: .main, execute: finish)
+            }
+            center.getNotificationSettings { settings in
+                switch settings.authorizationStatus {
+                case .authorized, .provisional:
+                    post()
+                case .notDetermined where allowPermissionPrompt:
+                    center.requestAuthorization(options: [.alert]) { granted, _ in
+                        if granted { post() } else { finish() }
+                    }
+                default:
+                    finish()
                 }
             }
         }
     }
 
-    private static func postBackupFailure(to center: UNUserNotificationCenter, runID: UUID) {
+    private static func postBackupFailure(to center: UNUserNotificationCenter, runID: UUID,
+                                          completion: @escaping (Error?) -> Void) {
         let content = UNMutableNotificationContent()
         content.title = HubL10n.text("hub.backup.notification.title", fallback: "Scheduled backup failed")
         content.body = HubL10n.text("hub.backup.notification.body", fallback: "Open Backup settings to review the failure.")
         center.add(UNNotificationRequest(identifier: backupFailureNotificationPrefix + runID.uuidString,
-                                         content: content, trigger: nil)) { error in
-            if error != nil { HubAppLog.shared.record("backup.notification_failed", category: "app") }
-        }
+                                         content: content, trigger: nil), withCompletionHandler: completion)
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
@@ -496,8 +503,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             openBackupSettingsAfterLaunch = true
             return
         }
-        showDashboard()
-        mainWindowController?.showEmbeddedBackupSettings()
+        showDashboard(makeVisible: false)
+        mainWindowController?.showEmbeddedBackupSettings { [weak self] in self?.showDashboard() }
     }
 
     func presentStartupWindow(prepareDashboard: (Bool, @escaping (HubSnapshot) -> Void) -> Void) {

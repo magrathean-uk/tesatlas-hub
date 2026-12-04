@@ -51,6 +51,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private(set) var detailsWindow: ServiceDetailsWindowController?
     private(set) var importAfterWindowsSheet: ImportAfterWindowsSheetController?
     private var modalState = HubModalState()
+    private var pendingBackupNavigation: (() -> Void)?
     private var activeModalController: NSWindowController?
     private var logsCloseObserver: NSObjectProtocol?
     private(set) var activeOnboardingIdentifier: UUID?
@@ -195,10 +196,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         applySnapshotPresentation(firstFrame)
-        controller.loadAddressLookupPreferenceIfNeeded { [weak self] in
-            guard let self else { return }
-            self.settingsPage.apply(snapshot: self.lastPresentedSnapshot)
-        }
+        reloadAddressLookupPreference()
         update()
         // The Overview keeps its own cadence while its window is shown, whether or not the
         // application is active: a window opened in the background must not stay stale.
@@ -453,6 +451,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         }
         if changed { selectedView?.layoutSubtreeIfNeeded() }
         if changed || clearedEmbeddedDetail { navigationBar?.focus(section, in: window) }
+        if section == .settings { reloadAddressLookupPreference() }
+    }
+
+    private func reloadAddressLookupPreference() {
+        controller.reloadAddressLookupPreference { [weak self] in
+            guard let self else { return }
+            self.settingsPage.apply(snapshot: self.lastPresentedSnapshot)
+        }
     }
 
     private func updateDefaultButton() {
@@ -529,6 +535,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 return
             }
             self.applySnapshotPresentation(snapshot)
+            // A restart outside the app can complete between two status reads.
+            if self.selectedSection == .settings, self.embeddedDetailView == nil {
+                self.reloadAddressLookupPreference()
+            }
             let callback = self.onInitialRefresh
             self.onInitialRefresh = nil
             if let callback {
@@ -718,6 +728,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         updateDefaultButton()
+        schedulePendingBackupNavigation()
     }
 
     private func configureFlatButton(_ button: NSButton,
@@ -1048,6 +1059,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             !accountWorkflowActive && !serviceDetailsMutationPending
         )
         applySnapshotPresentation(snapshot)
+        if transition == .restarting || transition == .starting { reloadAddressLookupPreference() }
         if announceCompletion {
             HubAccessibility.announce(transition.completionAnnouncement,
                                       from: embeddedDetailView ?? pageContainer)
@@ -1244,8 +1256,27 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         presentEmbeddedServiceDetails(revealBackups: false)
     }
 
-    func showEmbeddedBackupSettings() {
-        presentEmbeddedServiceDetails(revealBackups: true)
+    func showEmbeddedBackupSettings(revealWindow: @escaping () -> Void = {}) {
+        pendingBackupNavigation = revealWindow
+        schedulePendingBackupNavigation()
+    }
+
+    private func schedulePendingBackupNavigation() {
+        guard pendingBackupNavigation != nil else { return }
+        // Default mode resumes after an application-modal alert returns. A sheet
+        // or a service transition schedules another attempt when it finishes.
+        RunLoop.main.perform(inModes: [.default]) { [weak self] in
+            guard let self, let revealWindow = self.pendingBackupNavigation,
+                  !self.initialRefreshPending, self.canPresentEmbeddedDetail, self.lifecycleIdle,
+                  self.window?.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+            self.pendingBackupNavigation = nil
+            self.presentEmbeddedServiceDetails(revealBackups: true)
+            revealWindow()
+        }
+    }
+
+    func windowDidEndSheet(_ notification: Notification) {
+        schedulePendingBackupNavigation()
     }
 
     private func presentEmbeddedServiceDetails(revealBackups: Bool) {
@@ -1591,6 +1622,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 parent.makeKeyAndOrderFront(nil)
             }
         }
+        schedulePendingBackupNavigation()
     }
 
     private func removeLogsCloseObserver() {

@@ -374,13 +374,50 @@ struct HubBackupStatus: Equatable {
     }
 }
 
-/// A successful backup clears the service's run ID. Retaining the last handled
-/// ID lets the app recognise a new run even if it missed that success.
-func backupFailureAlert(for status: HubBackupStatus, lastHandledRunID: UUID?)
-    -> (runID: UUID, requestPermission: Bool)? {
-    guard status.enabled, status.configured, status.consecutiveScheduledFailures > 0,
-          let runID = status.scheduledFailureRunID, runID != lastHandledRunID else { return nil }
-    return (runID, lastHandledRunID == nil)
+/// The service leaves run directories in its data folder across restarts and recoveries.
+struct HubBackupFailureAlerts {
+    private static let fileQueue = DispatchQueue(label: "eu.tesatlas.hub.backup-alerts", qos: .utility)
+    let dataDirectory: URL
+
+    struct Run {
+        let id: UUID
+        fileprivate let directory: URL
+
+        fileprivate var receipt: URL { directory.appendingPathComponent("delivered") }
+    }
+
+    func readPending(completion: @escaping ([Run]) -> Void) {
+        Self.fileQueue.async { completion(pendingRuns()) }
+    }
+
+    func pendingRuns() -> [Run] {
+        let alerts = dataDirectory.appendingPathComponent("backup-failure-alerts", isDirectory: true)
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: alerts.path) else { return [] }
+        return names.sorted().compactMap { name in
+            guard let id = UUID(uuidString: name) else { return nil }
+            let directory = alerts.appendingPathComponent(name, isDirectory: true)
+            let run = Run(id: id, directory: directory)
+            guard !FileManager.default.fileExists(atPath: run.receipt.path),
+                  let properties = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  properties.isDirectory == true, properties.isSymbolicLink == false else { return nil }
+            return run
+        }
+    }
+
+    static func post(_ run: Run, using add: (UUID, @escaping (Error?) -> Void) -> Void,
+                     completion: @escaping (Error?) -> Void) {
+        add(run.id) { error in
+            if let error { completion(error); return }
+            fileQueue.async {
+                do {
+                    try Data().write(to: run.receipt, options: .atomic)
+                    completion(nil)
+                } catch {
+                    completion(error)
+                }
+            }
+        }
+    }
 }
 
 /// The Back up now progress as the Backups section shows it.

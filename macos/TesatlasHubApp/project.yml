@@ -81,6 +81,7 @@ schemes:
         TesatlasHubApp: all
         TesatlasHubAppTests: [test]
     test:
+      config: HostedTests
       gatherCoverageData: false
       targets:
         - name: TesatlasHubAppTests

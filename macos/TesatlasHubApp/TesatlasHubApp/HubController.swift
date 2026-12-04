@@ -3555,6 +3555,7 @@ final class HubController {
     private var newestRefreshRequest: UInt64 = 0
     private let addressLookupCacheLock = NSLock()
     private var addressLookupCache: Bool?
+    private var addressLookupCacheGeneration: UInt64 = 0
 
     /// Stands for "build the production writer for `homeDirectory`" in the initializer
     /// defaults, which cannot read another argument; an explicit nil means none.
@@ -7927,19 +7928,30 @@ final class HubController {
     }
 
     @MainActor
-    func loadAddressLookupPreferenceIfNeeded(onLoaded: @escaping () -> Void) {
-        guard !previewMode, cachedAddressLookupEnabled == nil else { return }
+    func reloadAddressLookupPreference(onLoaded: @escaping () -> Void) {
+        guard !previewMode else { return }
         let path = configPath
-        let publish: @MainActor @Sendable (Bool) -> Void = { [self] enabled in
+        let generation = addressLookupCacheLock.withLock {
+            addressLookupCacheGeneration &+= 1
+            return addressLookupCacheGeneration
+        }
+        let publish: @MainActor @Sendable (Bool?) -> Void = { [self] saved in
             addressLookupCacheLock.withLock {
-                // An edit can finish while the initial read is in flight.
-                if addressLookupCache == nil { addressLookupCache = enabled }
+                // A newer read or a saved choice supersedes this result.
+                if addressLookupCacheGeneration == generation, let saved { addressLookupCache = saved }
             }
             onLoaded()
         }
         DispatchQueue.global(qos: .userInitiated).async {
-            let enabled = Self.addressLookupEnabled(in: try? Self.readConfigIfPresent(at: path))
-            DispatchQueue.main.async { publish(enabled) }
+            let saved = try? Self.addressLookupEnabled(in: Self.readConfigIfPresent(at: path))
+            DispatchQueue.main.async { publish(saved) }
+        }
+    }
+
+    private func cacheSavedAddressLookupPreference(_ enabled: Bool) {
+        addressLookupCacheLock.withLock {
+            addressLookupCacheGeneration &+= 1
+            addressLookupCache = enabled
         }
     }
 
@@ -7975,7 +7987,7 @@ final class HubController {
         let pending = FileManager.default.fileExists(atPath: addressLookupRestartRecord.path)
             || original.components(separatedBy: "\n").contains(Self.legacyAddressLookupRestartPending)
         guard pending || Self.settingAddressLookup(enabled, in: original) != original else {
-            addressLookupCacheLock.withLock { addressLookupCache = enabled }
+            cacheSavedAddressLookupPreference(enabled)
             completion(.success(false))
             return
         }
@@ -8048,7 +8060,7 @@ final class HubController {
         let updated = Self.settingAddressLookup(enabled, in: original)
         let changed = updated != original
         if changed { try restoreConfig(updated) }
-        addressLookupCacheLock.withLock { addressLookupCache = enabled }
+        cacheSavedAddressLookupPreference(enabled)
         guard changed else { return false }
         HubAppLog.shared.record("address_lookup.changed", category: "config",
                                 fields: ["enabled": enabled ? "true" : "false"])

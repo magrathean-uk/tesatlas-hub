@@ -423,16 +423,23 @@ final class HubControllerTests: XCTestCase {
         let home = HubTestScratch.fixtureRoot("address-lookup-cache")
         defer { try? FileManager.default.removeItem(at: home) }
         let writer = HubController(homeDirectory: home)
-        XCTAssertTrue(try writer.setAddressLookup(true))
+        _ = try writer.setAddressLookup(false)
 
         let controller = HubController(homeDirectory: home)
         XCTAssertNil(controller.cachedAddressLookupEnabled)
         let loaded = expectation(description: "saved address lookup preference loaded")
-        controller.loadAddressLookupPreferenceIfNeeded {
-            XCTAssertEqual(controller.cachedAddressLookupEnabled, true)
+        controller.reloadAddressLookupPreference {
+            XCTAssertEqual(controller.cachedAddressLookupEnabled, false)
             loaded.fulfill()
         }
         wait(for: [loaded], timeout: 2)
+        XCTAssertTrue(try writer.setAddressLookup(true))
+        let reloaded = expectation(description: "external address lookup edit loaded")
+        controller.reloadAddressLookupPreference {
+            XCTAssertEqual(controller.cachedAddressLookupEnabled, true)
+            reloaded.fulfill()
+        }
+        wait(for: [reloaded], timeout: 2)
         XCTAssertTrue(try controller.setAddressLookup(false))
         XCTAssertEqual(controller.cachedAddressLookupEnabled, false)
     }
@@ -443,12 +450,38 @@ final class HubControllerTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: home) }
         let controller = HubController(homeDirectory: home)
         let loaded = expectation(description: "initial address lookup read completed")
-        controller.loadAddressLookupPreferenceIfNeeded {
+        controller.reloadAddressLookupPreference {
             XCTAssertEqual(controller.cachedAddressLookupEnabled, true)
             loaded.fulfill()
         }
         XCTAssertTrue(try controller.setAddressLookup(true))
         wait(for: [loaded], timeout: 2)
+    }
+
+    @MainActor
+    func testBackupAlertWaitsForOnboardingAndServiceTransition() throws {
+        let controller = HubController(environment: ["TESATLAS_HUB_UI_PREVIEW": "1"])
+        let dashboard = MainWindowController(controller: controller)
+        _ = try XCTUnwrap(dashboard.showFirstRunOnboarding())
+        let identifier = try XCTUnwrap(dashboard.activeOnboardingIdentifier)
+        let revealed = expectation(description: "backup settings revealed")
+        revealed.assertForOverFulfill = true
+        dashboard.showEmbeddedBackupSettings {
+            XCTAssertNil(dashboard.activeModalKind)
+            XCTAssertTrue(dashboard.navigationAvailable)
+            XCTAssertEqual(dashboard.selectedSection, .settings)
+            XCTAssertNotNil(dashboard.detailsWindow)
+            revealed.fulfill()
+        }
+        let modalChecked = expectation(description: "navigation stays queued with onboarding open")
+        RunLoop.main.perform(inModes: [.default]) {
+            XCTAssertNil(dashboard.detailsWindow)
+            modalChecked.fulfill()
+        }
+        wait(for: [modalChecked], timeout: 2)
+        dashboard.completeOnboarding(identifier: identifier, completion: .hubStarted)
+        XCTAssertFalse(dashboard.navigationAvailable)
+        wait(for: [revealed], timeout: 2)
     }
 
     func testAddressLookupOptOutStopsALoadedDegradedServiceBeforeShowingOff() throws {

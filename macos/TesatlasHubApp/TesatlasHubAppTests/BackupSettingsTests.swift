@@ -113,31 +113,42 @@ private extension Result {
 /// settings bound to `[backup]`, and the refused-credentials block. No window is shown.
 final class BackupSettingsTests: XCTestCase {
     func testScheduledBackupAlertUsesTheFailureRunAcrossMissedPolls() throws {
+        let directory = HubTestScratch.fixtureRoot("backup-alerts")
+        defer { try? FileManager.default.removeItem(at: directory) }
         let firstID = try XCTUnwrap(UUID(uuidString: "00000000-0000-4000-8000-000000000001"))
         let nextID = try XCTUnwrap(UUID(uuidString: "00000000-0000-4000-8000-000000000002"))
-        let legacy = try XCTUnwrap(HubBackupStatus(report:
-            #"{"enabled":true,"configured":true,"lastFailureCode":"backup_failed"}"#))
-        XCTAssertEqual(legacy.consecutiveScheduledFailures, 0)
-        XCTAssertNil(backupFailureAlert(for: legacy, lastHandledRunID: nil))
+        let outbox = directory.appendingPathComponent("backup-failure-alerts", isDirectory: true)
+        for id in [firstID, nextID] {
+            try FileManager.default.createDirectory(at: outbox.appendingPathComponent(id.uuidString),
+                                                    withIntermediateDirectories: true)
+        }
+        let alerts = HubBackupFailureAlerts(dataDirectory: directory)
+        let pending = alerts.pendingRuns()
+        XCTAssertEqual(pending.map(\.id), [firstID, nextID])
+        let first = try XCTUnwrap(pending.first)
 
-        var status = try XCTUnwrap(HubBackupStatus(report:
-            #"{"enabled":true,"configured":true,"consecutiveScheduledFailures":2,"scheduledFailureRunId":"\#(firstID.uuidString)"}"#))
-        XCTAssertEqual(status.consecutiveScheduledFailures, 2)
-        let first = try XCTUnwrap(backupFailureAlert(for: status, lastHandledRunID: nil))
-        XCTAssertEqual(first.runID, firstID)
-        XCTAssertTrue(first.requestPermission)
+        let failed = expectation(description: "notification was refused")
+        HubBackupFailureAlerts.post(first, using: { id, reply in
+            XCTAssertEqual(id, firstID)
+            reply(CocoaError(.featureUnsupported))
+        }) { error in
+            XCTAssertNotNil(error)
+            failed.fulfill()
+        }
+        wait(for: [failed], timeout: 2)
+        XCTAssertEqual(alerts.pendingRuns().map(\.id), [firstID, nextID])
 
-        status.consecutiveScheduledFailures = 3
-        XCTAssertNil(backupFailureAlert(for: status, lastHandledRunID: firstID))
-        XCTAssertNil(backupFailureAlert(for: HubBackupStatus(), lastHandledRunID: firstID))
-
-        status.scheduledFailureRunID = nextID
-        status.consecutiveScheduledFailures = 1
-        let next = try XCTUnwrap(backupFailureAlert(for: status, lastHandledRunID: firstID))
-        XCTAssertEqual(next.runID, nextID)
-        XCTAssertFalse(next.requestPermission)
-        status.enabled = false
-        XCTAssertNil(backupFailureAlert(for: status, lastHandledRunID: firstID))
+        let delivered = expectation(description: "notification receipt written")
+        HubBackupFailureAlerts.post(first, using: { _, reply in
+            XCTAssertEqual(alerts.pendingRuns().map(\.id), [firstID, nextID])
+            reply(nil)
+        }) { error in
+            XCTAssertNil(error)
+            delivered.fulfill()
+        }
+        wait(for: [delivered], timeout: 2)
+        let nextLaunch = HubBackupFailureAlerts(dataDirectory: directory)
+        XCTAssertEqual(nextLaunch.pendingRuns().map(\.id), [nextID])
     }
 
     private let fixedDate: (Date) -> String = { "T\(Int($0.timeIntervalSince1970))" }

@@ -323,6 +323,28 @@ pub fn wall_ms() -> i64 {
 }
 
 impl Shared {
+    fn queue_failure_alert(&self, run: Option<uuid::Uuid>) {
+        if !cfg!(any(target_os = "macos", test)) {
+            return;
+        }
+        if let (Some(directory), Some(run)) = (self.state_path.parent(), run)
+            && let Err(error) = state::queue_failure_alert(directory, run)
+        {
+            tracing::warn!(kind = ?error.kind(), "the backup failure alert could not be queued");
+        }
+    }
+
+    fn prune_delivered_alerts(&self, active: Option<uuid::Uuid>) {
+        if !cfg!(any(target_os = "macos", test)) {
+            return;
+        }
+        if let Some(directory) = self.state_path.parent()
+            && let Err(error) = state::prune_delivered_alerts(directory, active)
+        {
+            tracing::warn!(kind = ?error.kind(), "delivered backup failure alerts could not be removed");
+        }
+    }
+
     fn execute(
         &self,
         job: &BackupJob,
@@ -332,6 +354,8 @@ impl Shared {
         let _slot = RunSlot::take(&self.running)?;
         let result = self.runner.run(job);
         let mut state = lock(&self.state);
+        let previous_run = state.scheduled_failure_run_id;
+        if result.is_ok() { self.queue_failure_alert(previous_run); }
         state.last_attempt_ms = Some(now_ms);
         match &result {
             Ok(report) => {
@@ -358,7 +382,10 @@ impl Shared {
         *lock(&self.last_failure_message) = result.as_ref().err().map(|refusal| refusal.message.clone());
         if let Err(error) = state::store(&self.state_path, &state) {
             tracing::warn!(kind = ?error.kind(), "the backup schedule state could not be written");
+        } else if result.is_ok() {
+            self.prune_delivered_alerts(None);
         }
+        self.queue_failure_alert(state.scheduled_failure_run_id);
         drop(state);
         self.wake.notify_all();
         result
@@ -458,6 +485,7 @@ impl BackupScheduler {
     ) -> std::io::Result<Self> {
         let enabled = settings.enabled;
         let loaded = state::load(&state_path);
+        let active_failure = loaded.scheduled_failure_run_id;
         let shared = Arc::new(Shared {
             settings,
             runner,
@@ -471,6 +499,8 @@ impl BackupScheduler {
             wake: Condvar::new(),
             wake_lock: Mutex::new(()),
         });
+        shared.queue_failure_alert(active_failure);
+        shared.prune_delivered_alerts(active_failure);
         let thread = if enabled && spawn_timer {
             let timer = Arc::clone(&shared);
             Some(
