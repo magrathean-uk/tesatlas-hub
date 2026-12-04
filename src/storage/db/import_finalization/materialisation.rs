@@ -478,21 +478,22 @@ fn reconcile_imported_charge_history_in_transaction(
             })
             .optional()
             .map_err(StoreError::Query)?;
-        if let Some((json, marker)) = stored
-            && let Some(price) = preserved_import_charge_price(&json, marker, planned.cost)?
-        {
-            price.apply(&mut planned);
-        }
+        let price_marker = match stored {
+            Some((json, marker)) => apply_import_charge_price(&mut planned, &json, marker)?,
+            None => 0,
+        };
         let json = serde_json::to_string(&planned).map_err(StoreError::SerializeLifecycleRow)?;
         transaction
             .execute(
-                "INSERT INTO materialised_charges(vehicle_id, charge_id, car_id, charge_json)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO materialised_charges(vehicle_id, charge_id, car_id, charge_json, owner_cost_set)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(vehicle_id, charge_id) DO UPDATE SET
-                    car_id = excluded.car_id, charge_json = excluded.charge_json
+                    car_id = excluded.car_id, charge_json = excluded.charge_json,
+                    owner_cost_set = excluded.owner_cost_set
                  WHERE materialised_charges.car_id IS NOT excluded.car_id
-                    OR materialised_charges.charge_json IS NOT excluded.charge_json",
-                params![vehicle_key.as_str(), planned.id, planned.car_id, json],
+                    OR materialised_charges.charge_json IS NOT excluded.charge_json
+                    OR materialised_charges.owner_cost_set IS NOT excluded.owner_cost_set",
+                params![vehicle_key.as_str(), planned.id, planned.car_id, json, price_marker],
             )
             .map_err(StoreError::LifecycleWrite)?;
     }

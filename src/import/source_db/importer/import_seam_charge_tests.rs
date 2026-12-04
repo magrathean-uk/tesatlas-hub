@@ -879,20 +879,66 @@ fn dec3_fix_rebased_lineage_keeps_legacy_price_on_a_null_reimport() {
 }
 
 #[test]
-fn dec3_fix_a_non_null_source_price_corrects_an_unmarked_legacy_charge() {
+fn dec3_fix2_source_correction_can_be_cleared_after_legacy_upgrade() {
     let fixture = fixture();
     let mut source = source_process(21, T, T + MINUTE);
     source.cost = Some(4.20);
     let mut history = charge_history(vec![source], vec![]);
     import(&fixture, &history, T + HOUR);
     let fixture = upgrade_legacy_charge_fixture(fixture);
+    let marker = || {
+        fixture
+            .store
+            .open()
+            .expect("catalogue")
+            .query_row(
+                "SELECT owner_cost_set FROM materialised_charges WHERE vehicle_id = ?1 AND charge_id = 21",
+                [fixture.binding.vehicle_id.to_string()],
+                |row| row.get::<_, i64>(0),
+            )
+            .expect("read charge price marker")
+    };
+    assert_eq!(marker(), 2);
 
     history.charging_processes[0].cost = Some(6.20);
     import(&fixture, &history, T + 2 * HOUR);
     assert_eq!(read_priced_charge(&fixture, 21).cost, Some(6.20));
+    assert_eq!(marker(), 0);
+
     history.charging_processes[0].cost = None;
     import(&fixture, &history, T + 3 * HOUR);
-    assert_eq!(read_priced_charge(&fixture, 21).cost, Some(6.20));
+    assert_eq!(read_priced_charge(&fixture, 21).cost, None);
+}
+
+#[test]
+fn dec3_fix2_equal_non_null_source_total_preserves_legacy_tariff() {
+    let fixture = fixture();
+    let vehicle = fixture.binding.vehicle_id;
+    let mut source = source_process(21, T, T + MINUTE);
+    source.cost = Some(10.0);
+    source.charge_energy_used_kwh = Some(5.0);
+    let mut history = charge_history(vec![source], vec![]);
+    import(&fixture, &history, T + HOUR);
+    let owner = fixture
+        .store
+        .set_charge_cost_rate(vehicle, 21, 2.0, crate::hub_pack::GeofenceBillingType::PerKwh)
+        .expect("owner rate");
+    assert_eq!(owner.cost, history.charging_processes[0].cost);
+    let fixture = upgrade_legacy_charge_fixture(fixture);
+
+    let corrected_end = T + 2 * MINUTE;
+    history.charging_processes[0].end_date_ms = Some(corrected_end);
+    import(&fixture, &history, T + 2 * HOUR);
+    let local = read_priced_charge(&fixture, 21);
+    assert_eq!(local.end_date_ms, Some(corrected_end));
+    assert_eq!(local.cost, owner.cost);
+    assert_eq!(local.billing_type, owner.billing_type);
+    assert_eq!(local.cost_per_unit, owner.cost_per_unit);
+    assert_eq!(local.session_fee, owner.session_fee);
+
+    let lineage = fixture.store.lineage_manifest_for_vehicle(vehicle).unwrap().unwrap();
+    let correction = &lineage.deltas.last().expect("import delta").pack;
+    assert_eq!(dec3_published_charge(&fixture, correction), local);
 }
 
 #[test]

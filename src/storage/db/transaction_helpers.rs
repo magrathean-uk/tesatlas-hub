@@ -1339,21 +1339,18 @@ fn apply_import_seam_to_charges_in_transaction(
                 continue;
             };
             let mut planned = planned_import_charge(charge, widened.get(id).copied());
-            if let Some(price) =
-                preserved_import_charge_price(&stored_json, owner_cost_set, planned.cost)?
-            {
-                price.apply(&mut planned);
-            }
+            let price_marker =
+                apply_import_charge_price(&mut planned, &stored_json, owner_cost_set)?;
             let charge_json =
                 serde_json::to_string(&planned).map_err(StoreError::SerializeLifecycleRow)?;
-            if charge_json == stored_json {
+            if charge_json == stored_json && price_marker == owner_cost_set {
                 continue;
             }
             transaction
                 .execute(
-                    "UPDATE materialised_charges SET car_id = ?3, charge_json = ?4
+                    "UPDATE materialised_charges SET car_id = ?3, charge_json = ?4, owner_cost_set = ?5
                       WHERE vehicle_id = ?1 AND charge_id = ?2",
-                    params![vehicle_key.as_str(), id, planned.car_id, charge_json],
+                    params![vehicle_key.as_str(), id, planned.car_id, charge_json, price_marker],
                 )
                 .map_err(StoreError::LifecycleWrite)?;
         }
@@ -1707,17 +1704,33 @@ fn preserved_import_charge_price(
     source_cost: Option<f64>,
 ) -> Result<Option<ImportChargePrice>, StoreError> {
     let owner = owner_cost_set == 1;
-    if !owner && (owner_cost_set != 2 || source_cost.is_some()) {
+    if !owner && owner_cost_set != 2 {
         return Ok(None);
     }
     let stored: crate::hub_pack::ProjectionCharge =
         serde_json::from_str(stored_json).map_err(StoreError::DeserializeLifecycleRow)?;
-    Ok((owner || stored.cost.is_some()).then_some(ImportChargePrice {
+    let keep_legacy =
+        stored.cost.is_some() && (source_cost.is_none() || source_cost == stored.cost);
+    Ok((owner || keep_legacy).then_some(ImportChargePrice {
         cost: stored.cost,
         billing_type: stored.billing_type,
         cost_per_unit: stored.cost_per_unit,
         session_fee: stored.session_fee,
     }))
+}
+
+fn apply_import_charge_price(
+    charge: &mut crate::hub_pack::ProjectionCharge,
+    stored_json: &str,
+    owner_cost_set: i64,
+) -> Result<i64, StoreError> {
+    if let Some(price) = preserved_import_charge_price(stored_json, owner_cost_set, charge.cost)? {
+        price.apply(charge);
+    } else if owner_cost_set == 2 && charge.cost.is_some() {
+        // A source correction takes ownership from this point on.
+        return Ok(0);
+    }
+    Ok(owner_cost_set)
 }
 
 pub(crate) type ImportChargePrices = HashMap<i64, ImportChargePrice>;
