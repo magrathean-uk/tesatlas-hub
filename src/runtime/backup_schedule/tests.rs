@@ -225,6 +225,94 @@ fn backup_schedule_failure_run_counts_retries_and_survives_a_restart() {
 }
 
 #[test]
+fn backup_schedule_keeps_recovered_alerts_until_the_outbox_is_writable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(state::STATE_FILE);
+    let alerts = dir.path().join("backup-failure-alerts");
+    fs::write(&alerts, b"outbox unavailable").unwrap();
+    let script = Arc::new(Script::default());
+    let settings = settings(true);
+    let schedule = scheduler(settings.clone(), script.clone(), dir.path(), 0);
+
+    let mut runs = Vec::new();
+    let mut due = settings.startup_delay_ms;
+    for _ in 0..2 {
+        script.next(Err(OperatorRefusal::new(BACKUP_FAILED, "destination is full")));
+        assert!(matches!(schedule.tick(due), Tick::Ran(Err(_))));
+        runs.push(schedule.last().scheduled_failure_run_id.unwrap());
+        due += settings.retry_ms;
+        assert!(matches!(schedule.tick(due), Tick::Ran(Ok(()))));
+        assert!(schedule.last().scheduled_failure_run_id.is_none());
+        assert_eq!(state::load(&path).pending_failure_alerts, runs);
+        due += settings.interval_ms;
+    }
+    assert_ne!(runs[0], runs[1]);
+    drop(schedule);
+
+    let schedule = scheduler(settings.clone(), script.clone(), dir.path(), due);
+    assert_eq!(schedule.last().pending_failure_alerts, runs);
+    drop(schedule);
+
+    fs::remove_file(&alerts).unwrap();
+    let schedule = scheduler(settings, script, dir.path(), due);
+    assert!(schedule.last().pending_failure_alerts.is_empty());
+    assert!(state::load(&path).pending_failure_alerts.is_empty());
+    for run in runs {
+        assert!(alerts.join(format!("{run}.pending")).is_file());
+    }
+    assert_eq!(fs::read_dir(&alerts).unwrap().count(), 2);
+}
+
+#[test]
+fn backup_schedule_upgrade_preserves_existing_alerts_for_an_active_run() {
+    for (legacy, delivered) in [(false, false), (false, true), (true, false), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = uuid::Uuid::new_v4();
+        let settings = settings(true);
+        let first = settings.startup_delay_ms;
+        let upgraded = first + settings.retry_ms;
+        fs::write(
+            dir.path().join(state::STATE_FILE),
+            json!({
+                "version": 1,
+                "last_attempt_ms": first,
+                "last_failure_code": BACKUP_FAILED,
+                "consecutive_scheduled_failures": 1,
+                "scheduled_failure_run_id": run,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let alerts = dir.path().join("backup-failure-alerts");
+        fs::create_dir(&alerts).unwrap();
+        let entry = if legacy {
+            let entry = alerts.join(run.to_string());
+            fs::create_dir(&entry).unwrap();
+            if delivered {
+                fs::write(entry.join("delivered"), []).unwrap();
+            }
+            entry
+        } else {
+            let suffix = if delivered { "delivered" } else { "pending" };
+            let entry = alerts.join(format!("{run}.{suffix}"));
+            fs::write(&entry, []).unwrap();
+            entry
+        };
+
+        let script = Arc::new(Script::default());
+        let schedule = scheduler(settings, script.clone(), dir.path(), first);
+        assert_eq!(schedule.last().scheduled_failure_run_id, Some(run));
+        assert_eq!(fs::read_dir(&alerts).unwrap().count(), 1, "upgrade duplicated {entry:?}");
+        script.next(Err(OperatorRefusal::new(BACKUP_FAILED, "destination is still full")));
+        assert!(matches!(schedule.tick(upgraded), Tick::Ran(Err(_))));
+        assert_eq!(schedule.last().scheduled_failure_run_id, Some(run));
+        assert_eq!(fs::read_dir(&alerts).unwrap().count(), 1, "retry duplicated {entry:?}");
+        assert!(entry.exists());
+    }
+}
+
+#[test]
 fn backup_schedule_manual_failures_and_cancellations_do_not_count() {
     let dir = tempfile::tempdir().unwrap();
     let script = Arc::new(Script::default());

@@ -204,8 +204,8 @@ impl std::ops::DerefMut for VaultGuard<'_> {
 }
 impl Drop for VaultGuard<'_> {
     fn drop(&mut self) {
-        drop(self.state.take());
         #[cfg(test)] if let Some(seam) = &self.seam { seam.record("release"); }
+        drop(self.state.take());
     }
 }
 #[cfg(test)]

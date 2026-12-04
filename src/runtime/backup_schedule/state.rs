@@ -7,7 +7,7 @@
 
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{BufReader, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::Path,
 };
@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 
 /// The state file's name inside the Hub data directory.
 pub const STATE_FILE: &str = "backup-schedule.json";
-const STATE_MAX_BYTES: u64 = 4096;
 const STATE_VERSION: u32 = 1;
 // The macOS app reads this outbox even while the service is stopped.
 const ALERTS_DIR: &str = "backup-failure-alerts";
@@ -45,31 +44,25 @@ pub struct ScheduleState {
     /// Stable across retries and service restarts, so the app can alert once.
     #[serde(default)]
     pub scheduled_failure_run_id: Option<uuid::Uuid>,
+    /// Recovered runs still waiting to enter the alert outbox.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_failure_alerts: Vec<uuid::Uuid>,
     /// The generation the latest success wrote.
     #[serde(default)]
     pub last_generation: Option<String>,
 }
 
-/// Loads the state; a missing, oversized or damaged file is no state, so a
+/// Loads the state; a missing or damaged file is no state, so a
 /// backup runs when it is next due rather than never.
 pub fn load(path: &Path) -> ScheduleState {
     let Ok(file) = File::open(path) else {
         return ScheduleState::default();
     };
-    let mut text = String::new();
-    if file
-        .take(STATE_MAX_BYTES + 1)
-        .read_to_string(&mut text)
-        .is_err()
-        || text.len() as u64 > STATE_MAX_BYTES
-    {
-        tracing::warn!("the backup schedule state is unreadable; scheduling as if no backup had run");
-        return ScheduleState::default();
-    }
-    match serde_json::from_str::<ScheduleState>(&text) {
+    // Recovered run IDs can accumulate while the outbox is unavailable.
+    match serde_json::from_reader::<_, ScheduleState>(BufReader::new(file)) {
         Ok(state) if state.version == STATE_VERSION => state,
         _ => {
-            tracing::warn!("the backup schedule state is damaged; scheduling as if no backup had run");
+            tracing::warn!("the backup schedule state is unreadable or damaged; scheduling as if no backup had run");
             ScheduleState::default()
         }
     }
@@ -125,6 +118,10 @@ pub(super) fn queue_failure_alert(directory: &Path, run: uuid::Uuid) -> std::io:
     let outbox = open_outbox(&alerts)?;
     // The app still handles legacy run directories. Keep their delivery state.
     if entry_type(&outbox, &run.to_string())? == Some(FileType::Directory) {
+        return Ok(());
+    }
+    let delivered = format!("{run}{DELIVERED_SUFFIX}");
+    if entry_type(&outbox, &delivered)? == Some(FileType::RegularFile) {
         return Ok(());
     }
     let pending = format!("{run}{PENDING_SUFFIX}");
@@ -225,6 +222,20 @@ mod tests {
         assert_eq!(fs::read(unrelated).unwrap(), b"keep");
         assert_eq!(fs::read(receipt_directory.join("sentinel")).unwrap(), b"keep");
         assert!(old_retired.is_dir());
+    }
+
+    #[test]
+    fn backup_schedule_state_loads_a_large_alert_backlog() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(STATE_FILE);
+        let pending_failure_alerts = (0..128).map(|_| uuid::Uuid::new_v4()).collect();
+        let state = ScheduleState {
+            pending_failure_alerts,
+            ..ScheduleState::default()
+        };
+
+        store(&path, &state).unwrap();
+        assert_eq!(load(&path).pending_failure_alerts, state.pending_failure_alerts);
     }
 
     #[test]
