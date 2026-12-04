@@ -392,6 +392,11 @@ fn window_status_json_reports_stall_candidates() {
 /// What only the binary can do inside the service: the code exchange with
 /// discovery, and credential recovery on the service's own store.
 pub trait ServiceBackend: Send + Sync {
+    /// The configuration the collector is using, or will use at its next start.
+    fn address_lookup_enabled(&self) -> Option<bool> {
+        None
+    }
+
     /// Called only while the window is Open.
     fn setup(
         &self,
@@ -611,7 +616,9 @@ impl OperatorService {
 
 impl OperatorHandler for OperatorService {
     fn handle(&self, request: OperatorRequest) -> Result<Value, OperatorRefusal> {
-        if self.shutdown.is_stopping() && !matches!(request, OperatorRequest::WindowStatus) {
+        if self.shutdown.is_stopping()
+            && !matches!(request, OperatorRequest::WindowStatus | OperatorRequest::SettingsStatus)
+        {
             return Err(OperatorRefusal::new(
                 SERVICE_STOPPING,
                 "the Hub service is stopping; try again after it restarts",
@@ -620,6 +627,7 @@ impl OperatorHandler for OperatorService {
         if self.recovery.pending() {
             match request {
                 OperatorRequest::WindowStatus
+                | OperatorRequest::SettingsStatus
                 | OperatorRequest::WindowClose
                 | OperatorRequest::RecoveryRestore { .. } => {}
                 _ => {
@@ -632,6 +640,9 @@ impl OperatorHandler for OperatorService {
         }
         match request {
             OperatorRequest::WindowStatus => Ok(self.status()),
+            OperatorRequest::SettingsStatus => {
+                Ok(json!({ "addressLookupEnabled": self.backend.address_lookup_enabled() }))
+            }
             OperatorRequest::WindowTrust { document } => {
                 let bytes = Self::decode(&document, TRUST_DOCUMENT_MAX_BYTES, "trust document")?;
                 self.trust

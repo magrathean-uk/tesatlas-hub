@@ -374,16 +374,18 @@ struct HubBackupStatus: Equatable {
     }
 }
 
-/// The service leaves run directories in its data folder across restarts and recoveries.
+/// The service leaves pending files in its data folder across restarts and recoveries.
 struct HubBackupFailureAlerts {
     private static let fileQueue = DispatchQueue(label: "eu.tesatlas.hub.backup-alerts", qos: .utility)
     let dataDirectory: URL
 
     struct Run {
         let id: UUID
-        fileprivate let directory: URL
+        fileprivate let outbox: URL
+        fileprivate let name: String
+        fileprivate let legacy: Bool
 
-        fileprivate var receipt: URL { directory.appendingPathComponent("delivered") }
+        fileprivate var receiptName: String { legacy ? "delivered" : "\(name).delivered" }
     }
 
     func readPending(completion: @escaping ([Run]) -> Void) {
@@ -392,14 +394,22 @@ struct HubBackupFailureAlerts {
 
     func pendingRuns() -> [Run] {
         let alerts = dataDirectory.appendingPathComponent("backup-failure-alerts", isDirectory: true)
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: alerts.path) else { return [] }
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        guard let outbox = try? alerts.resourceValues(forKeys: keys),
+              outbox.isDirectory == true, outbox.isSymbolicLink == false,
+              let names = try? FileManager.default.contentsOfDirectory(atPath: alerts.path) else { return [] }
         return names.sorted().compactMap { name in
-            guard let id = UUID(uuidString: name) else { return nil }
-            let directory = alerts.appendingPathComponent(name, isDirectory: true)
-            let run = Run(id: id, directory: directory)
-            guard !FileManager.default.fileExists(atPath: run.receipt.path),
-                  let properties = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
-                  properties.isDirectory == true, properties.isSymbolicLink == false else { return nil }
+            let legacy = !name.hasSuffix(".pending")
+            let stem = legacy ? name : String(name.dropLast(".pending".count))
+            guard let id = UUID(uuidString: stem),
+                  legacy || stem == id.uuidString.lowercased() else { return nil }
+            let run = Run(id: id, outbox: alerts, name: stem, legacy: legacy)
+            let entry = alerts.appendingPathComponent(name, isDirectory: legacy)
+            let receiptDirectory = legacy ? entry : alerts
+            guard !FileManager.default.fileExists(atPath: receiptDirectory.appendingPathComponent(run.receiptName).path),
+                  let properties = try? entry.resourceValues(forKeys: keys),
+                  properties.isSymbolicLink == false,
+                  legacy ? properties.isDirectory == true : properties.isRegularFile == true else { return nil }
             return run
         }
     }
@@ -410,13 +420,34 @@ struct HubBackupFailureAlerts {
             if let error { completion(error); return }
             fileQueue.async {
                 do {
-                    try Data().write(to: run.receipt, options: .atomic)
+                    try writeReceipt(for: run)
                     completion(nil)
                 } catch {
                     completion(error)
                 }
             }
         }
+    }
+
+    private static func writeReceipt(for run: Run) throws {
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        let outbox = open(run.outbox.path, flags)
+        guard outbox >= 0 else { throw POSIXError(.EIO) }
+        defer { close(outbox) }
+        let directory = run.legacy ? openat(outbox, run.name, flags) : outbox
+        guard directory >= 0 else { throw POSIXError(.EIO) }
+        defer { if run.legacy { close(directory) } }
+
+        let receipt = openat(directory, run.receiptName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        if receipt < 0 {
+            var entry = stat()
+            guard errno == EEXIST,
+                  fstatat(directory, run.receiptName, &entry, AT_SYMLINK_NOFOLLOW) == 0,
+                  entry.st_mode & S_IFMT == S_IFREG else { throw POSIXError(.EIO) }
+            return
+        }
+        defer { close(receipt) }
+        guard fsync(receipt) == 0, fsync(directory) == 0 else { throw POSIXError(.EIO) }
     }
 }
 

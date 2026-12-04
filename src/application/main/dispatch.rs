@@ -947,6 +947,10 @@ impl HubServiceBackend {
 
 #[cfg(unix)]
 impl operator::authority::ServiceBackend for HubServiceBackend {
+    fn address_lookup_enabled(&self) -> Option<bool> {
+        Some(self.collector.address_lookup_enabled())
+    }
+
     fn setup(
         &self,
         material: SetupMaterial,
@@ -1541,6 +1545,7 @@ impl operator::channel::OperatorHandler for HistoryOnlyOperator {
                 self.backup.run_now(destination.as_deref(), password_file.as_deref())
             }
             OperatorRequest::BackupStatus => Ok(self.backup.status()),
+            OperatorRequest::SettingsStatus => Ok(serde_json::json!({ "addressLookupEnabled": false })),
             _ => Err(history_only_refusal()),
         }
     }
@@ -1994,8 +1999,23 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             })?;
             let config = HubConfig::load(&config_path)?;
             let store = HubStore::open_read_only(&config.data_dir)?;
-            let report = build_status_report(&store, &config, current_epoch_ms()?)?;
+            #[allow(unused_mut)]
+            let mut report = build_status_report(&store, &config, current_epoch_ms()?)?;
+            #[cfg(unix)]
+            if let Ok(settings) = operator::channel::forward(
+                &config.data_dir,
+                &OperatorRequest::SettingsStatus,
+                Duration::from_secs(1),
+            ) && let Some(enabled) = settings["addressLookupEnabled"].as_bool()
+            {
+                report["effectiveAddressLookupEnabled"] = serde_json::json!(enabled);
+            }
             println!("{report}");
+            return Ok(());
+        }
+        Command::ConfigDataDirectory => {
+            let config = HubConfig::load(&config_path)?;
+            println!("{}", serde_json::json!({ "dataDirectory": config.data_dir }));
             return Ok(());
         }
         #[cfg(unix)]
@@ -2176,6 +2196,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         | Command::ServingCheck { .. }
         | Command::Doctor
         | Command::Status
+        | Command::ConfigDataDirectory
         | Command::SourceCheck { .. }
         | Command::Control { .. }
         | Command::Collector { .. }

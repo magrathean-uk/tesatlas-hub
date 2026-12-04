@@ -369,7 +369,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             connectTesla: { [weak self] in self?.connectTeslaPressed() },
             accountMenu: { [weak self] in self?.teslaAccountMenu() ?? NSMenu() },
             appearance: { [weak self] in self?.appearancePressed() },
-            addressLookupEnabled: { [weak controller] in controller?.cachedAddressLookupEnabled },
+            addressLookupPreference: { [weak controller] in controller?.addressLookupPreference },
             setAddressLookup: { [weak self] enabled in self?.setAddressLookup(enabled) }
         )
     }

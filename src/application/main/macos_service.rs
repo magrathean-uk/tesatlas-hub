@@ -700,6 +700,7 @@ struct ServiceCollectorSlotInner {
 #[cfg(unix)]
 struct ServiceCollectorRun {
     task: tokio::task::JoinHandle<()>,
+    address_lookup_enabled: bool,
     /// The collector's stop, with the supervisor's deadline when it gave one.
     stop: ServiceCollectorStop,
     /// Kept so the collector's startup handoff succeeds; the listener has its
@@ -794,6 +795,13 @@ impl ServiceCollectorSlot {
         self.lock().config = config;
     }
 
+    fn address_lookup_enabled(&self) -> bool {
+        let inner = self.lock();
+        inner.running.as_ref()
+            .filter(|run| !run.task.is_finished())
+            .map_or(inner.config.geocoder.enabled, |run| run.address_lookup_enabled)
+    }
+
     /// Signals the running collector to stop, with `deadline` if given: the signal is
     /// sent once, and a deadline given later still bounds its stop.
     fn send_stop(&self, deadline: Option<std::time::Instant>) {
@@ -846,6 +854,7 @@ impl tesatlas_hub::collection::window::CollectorSlot for ServiceCollectorSlot {
         let (stop, shutdown) = ServiceCollectorStop::channel();
         let store = inner.store.clone();
         let config = inner.config.clone();
+        let address_lookup_enabled = config.geocoder.enabled;
         let admission = std::sync::Arc::clone(&inner.admission);
         let progress = std::sync::Arc::<collector::LoopProgress>::default();
         inner.progress = progress.clone();
@@ -863,6 +872,7 @@ impl tesatlas_hub::collection::window::CollectorSlot for ServiceCollectorSlot {
         });
         inner.running = Some(ServiceCollectorRun {
             task,
+            address_lookup_enabled,
             stop,
             _ready: ready_receiver,
         });

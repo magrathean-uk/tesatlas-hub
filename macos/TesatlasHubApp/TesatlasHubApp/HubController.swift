@@ -600,6 +600,8 @@ struct HubSnapshot {
     var dataDirectory: URL?
     var diagnosticLines: [String]
     var checkingStatus = false
+    /// Only present when the running service reported the collector's setting.
+    var effectiveAddressLookupEnabled: Bool?
     /// The Hub's own login, credential state and collection window, when the
     /// controller observes them (M04-T03); nil when not read.
     var collection: HubCollectionStatus?
@@ -7729,6 +7731,16 @@ final class HubController {
     var maintenanceConfigPath: URL { configPath }
     var maintenanceDataDirectory: URL { dataDirectory }
 
+    func readBackupFailureAlerts(completion: @escaping ([HubBackupFailureAlerts.Run]) -> Void) {
+        runMaintenanceCommand(["config-data-directory"]) { result in
+            guard let output = try? result.get(),
+                  let path = HubBackupStatus.jsonObject(output)?["dataDirectory"] as? String,
+                  path.hasPrefix("/") else { completion([]); return }
+            HubBackupFailureAlerts(dataDirectory: URL(fileURLWithPath: path, isDirectory: true))
+                .readPending(completion: completion)
+        }
+    }
+
     /// M06-T04: one Hub command against this Hub's configuration (`backup-status`,
     /// `backup-now`, `control paired-devices`, `control revoke-device`). The answer
     /// comes back on the main queue. Preview mode runs nothing.
@@ -7922,9 +7934,18 @@ final class HubController {
         Self.addressLookupEnabled(in: try? readConfigIfPresent())
     }
 
-    /// Settings hides the row until the saved choice is available.
+    /// The saved choice, independent of the running collector.
     var cachedAddressLookupEnabled: Bool? {
         addressLookupCacheLock.withLock { addressLookupCache }
+    }
+
+    var addressLookupPreference: HubAddressLookupPreference? {
+        if let enabled = snapshot.effectiveAddressLookupEnabled {
+            return HubAddressLookupPreference(enabled: enabled, appliesAfterRestart: false)
+        }
+        return cachedAddressLookupEnabled.map {
+            HubAddressLookupPreference(enabled: $0, appliesAfterRestart: true)
+        }
     }
 
     @MainActor
@@ -7986,7 +8007,13 @@ final class HubController {
         guard let original = try readConfigIfPresent() else { throw POSIXError(.ENOENT) }
         let pending = FileManager.default.fileExists(atPath: addressLookupRestartRecord.path)
             || original.components(separatedBy: "\n").contains(Self.legacyAddressLookupRestartPending)
-        guard pending || Self.settingAddressLookup(enabled, in: original) != original else {
+        let liveChoiceNeedsRestart: Bool
+        if case .loaded = loaded {
+            liveChoiceNeedsRestart = snapshot.effectiveAddressLookupEnabled != enabled
+        } else {
+            liveChoiceNeedsRestart = false
+        }
+        guard pending || liveChoiceNeedsRestart || Self.settingAddressLookup(enabled, in: original) != original else {
             cacheSavedAddressLookupPreference(enabled)
             completion(.success(false))
             return
@@ -8500,6 +8527,7 @@ final class HubController {
                            dataDirectory: dataDirectory,
                            diagnosticLines: diagnosticLines)
         parsed.readinessReason = root["readinessReason"] as? String
+        parsed.effectiveAddressLookupEnabled = root["effectiveAddressLookupEnabled"] as? Bool
         parsed.collectionAttention = root["collectionAttention"] as? String
         parsed.historyFreshness = HubHistoryFreshness.parse(root["historyFreshness"])
         return parsed
@@ -8515,6 +8543,7 @@ final class HubController {
             descriptionState = status.health == .running ? .running : .attention
             result.service = status.health == .running ? HubL10n.text("hub.HubController.3789.1265", fallback: "Installed and running") : HubL10n.text("hub.HubController.3789.1266", fallback: "Installed · needs attention")
         case .unloaded:
+            result.effectiveAddressLookupEnabled = nil
             result.health = .stopped
             descriptionState = .stopped
             result.service = HubL10n.text("hub.HubController.3846.1290", fallback: "Installed but stopped")

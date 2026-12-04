@@ -12,15 +12,18 @@ use std::{
     path::Path,
 };
 
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, open, openat, statat, unlinkat};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 /// The state file's name inside the Hub data directory.
 pub const STATE_FILE: &str = "backup-schedule.json";
 const STATE_MAX_BYTES: u64 = 4096;
 const STATE_VERSION: u32 = 1;
-// The macOS app reads these run directories even while the service is stopped.
+// The macOS app reads this outbox even while the service is stopped.
 const ALERTS_DIR: &str = "backup-failure-alerts";
-const DELIVERED_FILE: &str = "delivered";
+const PENDING_SUFFIX: &str = ".pending";
+const DELIVERED_SUFFIX: &str = ".delivered";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -96,57 +99,133 @@ pub fn store(path: &Path, state: &ScheduleState) -> std::io::Result<()> {
     File::open(parent)?.sync_all()
 }
 
-fn private_directory(path: &Path) -> std::io::Result<()> {
-    match fs::DirBuilder::new().mode(0o700).create(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists
-            && fs::symlink_metadata(path)?.is_dir() => Ok(()),
-        result => result,
+fn open_outbox(path: &Path) -> std::io::Result<File> {
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "backup alert outbox is not a real directory"));
+    }
+    Ok(File::from(open(path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?))
+}
+
+fn entry_type(outbox: &File, name: &str) -> std::io::Result<Option<FileType>> {
+    match statat(outbox, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => Ok(Some(FileType::from_raw_mode(stat.st_mode))),
+        Err(Errno::NOENT) => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 
-/// One durable entry per run. The app adds a delivery receipt inside it; a
-/// retry of the same run must leave that receipt in place.
+/// One durable pending file per run. The app adds a sibling delivery receipt.
 pub(super) fn queue_failure_alert(directory: &Path, run: uuid::Uuid) -> std::io::Result<()> {
     let alerts = directory.join(ALERTS_DIR);
-    private_directory(&alerts)?;
-    private_directory(&alerts.join(run.to_string()))?;
-    File::open(&alerts)?.sync_all()?;
+    if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&alerts)
+        && error.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(error);
+    }
+    let outbox = open_outbox(&alerts)?;
+    // The app still handles legacy run directories. Keep their delivery state.
+    if entry_type(&outbox, &run.to_string())? == Some(FileType::Directory) {
+        return Ok(());
+    }
+    let pending = format!("{run}{PENDING_SUFFIX}");
+    match openat(&outbox, pending.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    ) {
+        Ok(file) => File::from(file).sync_all()?,
+        Err(Errno::EXIST) if entry_type(&outbox, &pending)? == Some(FileType::RegularFile) => {}
+        Err(error) => return Err(error.into()),
+    }
+    outbox.sync_all()?;
     File::open(directory)?.sync_all()
 }
 
-/// Keep the active run's receipt across retries. Rename a retired entry
-/// before removing it so the app never sees its receipt disappear first.
+/// Keep the active run's receipt across retries. Remove a retired run's
+/// pending file before its receipt so the app never sees it as undelivered.
 pub(super) fn prune_delivered_alerts(directory: &Path, active: Option<uuid::Uuid>) -> std::io::Result<()> {
-    let entries = match fs::read_dir(directory.join(ALERTS_DIR)) {
+    let outbox = match open_outbox(&directory.join(ALERTS_DIR)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         result => result?,
     };
-    for entry in entries {
+    for entry in Dir::read_from(&outbox)? {
         let entry = entry?;
-        let path = entry.path();
-        if !entry.file_type()?.is_dir() {
+        let Ok(name) = entry.file_name().to_str() else { continue };
+        let Some(stem) = name.strip_suffix(DELIVERED_SUFFIX) else { continue };
+        let Ok(run) = stem.parse::<uuid::Uuid>() else { continue };
+        if Some(run) == active || run.hyphenated().to_string() != stem
+            || entry_type(&outbox, name)? != Some(FileType::RegularFile)
+        {
             continue;
         }
-        let run_id = path.file_stem().and_then(|name| name.to_str()).and_then(|name| name.parse().ok());
-        if run_id.is_none() || run_id == active {
-            continue;
+        let pending = format!("{stem}{PENDING_SUFFIX}");
+        if entry_type(&outbox, &pending)? == Some(FileType::RegularFile) {
+            unlinkat(&outbox, pending.as_str(), AtFlags::empty())?;
+            outbox.sync_all()?;
         }
-        match path.extension().and_then(|extension| extension.to_str()) {
-            Some("retired") => fs::remove_dir_all(&path)?,
-            None if path.join(DELIVERED_FILE).is_file() => {
-                let retired = path.with_extension("retired");
-                fs::rename(&path, &retired)?;
-                fs::remove_dir_all(retired)?;
-            }
-            _ => {}
-        }
+        unlinkat(&outbox, name, AtFlags::empty())?;
     }
-    Ok(())
+    outbox.sync_all()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn backup_alerts_refuse_a_symlinked_or_non_directory_outbox() {
+        let directory = tempfile::tempdir().expect("temporary data directory");
+        let target = tempfile::tempdir().expect("temporary symlink target");
+        let run = uuid::Uuid::new_v4();
+        let pending = target.path().join(format!("{run}{PENDING_SUFFIX}"));
+        let receipt = target.path().join(format!("{run}{DELIVERED_SUFFIX}"));
+        fs::write(&pending, b"keep pending").unwrap();
+        fs::write(&receipt, b"keep receipt").unwrap();
+        let alerts = directory.path().join(ALERTS_DIR);
+        symlink(target.path(), &alerts).unwrap();
+
+        assert!(prune_delivered_alerts(directory.path(), None).is_err());
+        assert!(queue_failure_alert(directory.path(), uuid::Uuid::new_v4()).is_err());
+        assert_eq!(fs::read(&pending).unwrap(), b"keep pending");
+        assert_eq!(fs::read(&receipt).unwrap(), b"keep receipt");
+        assert_eq!(fs::read_dir(target.path()).unwrap().count(), 2);
+
+        fs::remove_file(&alerts).unwrap();
+        fs::write(&alerts, b"not a directory").unwrap();
+        assert!(prune_delivered_alerts(directory.path(), None).is_err());
+        assert!(queue_failure_alert(directory.path(), run).is_err());
+        assert_eq!(fs::read(alerts).unwrap(), b"not a directory");
+    }
+
+    #[test]
+    fn backup_alert_pruning_leaves_unexpected_entries_alone() {
+        let directory = tempfile::tempdir().expect("temporary data directory");
+        let alerts = directory.path().join(ALERTS_DIR);
+        fs::create_dir(&alerts).unwrap();
+        let linked_receipt = alerts.join(format!("{}{DELIVERED_SUFFIX}", uuid::Uuid::new_v4()));
+        let receipt_directory = alerts.join(format!("{}{DELIVERED_SUFFIX}", uuid::Uuid::new_v4()));
+        let unrelated = alerts.join("anything.delivered");
+        let old_retired = alerts.join(format!("{}.retired", uuid::Uuid::new_v4()));
+        fs::write(&unrelated, b"keep").unwrap();
+        symlink(&unrelated, &linked_receipt).unwrap();
+        fs::create_dir(&receipt_directory).unwrap();
+        fs::write(receipt_directory.join("sentinel"), b"keep").unwrap();
+        fs::create_dir(&old_retired).unwrap();
+
+        let run = uuid::Uuid::new_v4();
+        queue_failure_alert(directory.path(), run).unwrap();
+        let pending = alerts.join(format!("{run}{PENDING_SUFFIX}"));
+        let receipt = alerts.join(format!("{run}{DELIVERED_SUFFIX}"));
+        fs::write(&receipt, []).unwrap();
+        prune_delivered_alerts(directory.path(), None).unwrap();
+
+        assert!(!pending.exists());
+        assert!(!receipt.exists());
+        assert!(fs::symlink_metadata(linked_receipt).unwrap().is_symlink());
+        assert_eq!(fs::read(unrelated).unwrap(), b"keep");
+        assert_eq!(fs::read(receipt_directory.join("sentinel")).unwrap(), b"keep");
+        assert!(old_retired.is_dir());
+    }
 
     #[test]
     fn backup_schedule_state_reports_directory_sync_failure() {

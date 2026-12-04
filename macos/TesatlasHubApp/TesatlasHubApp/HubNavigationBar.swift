@@ -2,6 +2,11 @@
 
 import AppKit
 
+struct HubAddressLookupPreference: Equatable {
+    let enabled: Bool
+    let appliesAfterRestart: Bool
+}
+
 struct HubNavigationActions {
     let select: (HubMainSection) -> Void
     let diagnostics: () -> Void
@@ -13,7 +18,7 @@ struct HubNavigationActions {
     let appearance: () -> Void
     /// DEC-246: the address-lookup answer Settings shows, `nil` to hide the row, and
     /// the switch that writes a new answer.
-    var addressLookupEnabled: () -> Bool? = { nil }
+    var addressLookupPreference: () -> HubAddressLookupPreference? = { nil }
     var setAddressLookup: (Bool) -> Void = { _ in }
 }
 
@@ -504,15 +509,18 @@ final class HubSettingsView: HubCompactPageView {
            let index = stack.arrangedSubviews.firstIndex(of: importRow), index > 0 {
             stack.arrangedSubviews[index - 1].isHidden = hideImport
         }
-        let lookup = actions.addressLookupEnabled()
+        let lookup = actions.addressLookupPreference()
         addressLookupRow.isHidden = lookup == nil
         if let stack = addressLookupRow.superview as? NSStackView,
            let index = stack.arrangedSubviews.firstIndex(of: addressLookupRow), index > 0 {
             stack.arrangedSubviews[index - 1].isHidden = lookup == nil
         }
-        addressLookupRow.value = lookup == true
-            ? HubL10n.text("hub.settings.addressLookup.on", fallback: "On")
-            : HubL10n.text("hub.settings.addressLookup.off", fallback: "Off")
+        if let lookup {
+            let choice = lookup.enabled
+                ? HubL10n.text("hub.settings.addressLookup.on", fallback: "On")
+                : HubL10n.text("hub.settings.addressLookup.off", fallback: "Off")
+            addressLookupRow.value = addressLookupValue(choice, pending: lookup.appliesAfterRestart)
+        }
         serviceRow.value = snapshot.checkingStatus ? "Checking Hub" : snapshot.statusTitle
         serviceRow.tone = snapshot.betweenWindows != nil ? .neutral
             : snapshot.needsCollectionAttention ? .danger
@@ -530,22 +538,31 @@ final class HubSettingsView: HubCompactPageView {
     }
     /// Off, or on with the provider named and what it is sent; the current answer is ticked.
     func addressLookupMenu() -> NSMenu {
-        let enabled = actions.addressLookupEnabled() == true
+        let lookup = actions.addressLookupPreference()
         let menu = NSMenu(title: HubL10n.text("hub.settings.addressLookup.title", fallback: "Address lookup"))
         let off = NSMenuItem(title: HubL10n.text("hub.settings.addressLookup.turnOff",
                                                  fallback: "Off: no positions leave this Mac"),
                              action: #selector(addressLookupOffChosen), keyEquivalent: "")
-        off.state = enabled ? .off : .on
         let on = NSMenuItem(title: HubL10n.format("hub.settings.addressLookup.turnOn",
                                                   fallback: "On: send positions to %1$@",
                                                   arguments: [HubController.addressLookupProviderName]),
                             action: #selector(addressLookupOnChosen), keyEquivalent: "")
-        on.state = enabled ? .on : .off
+        if let lookup {
+            let selected = lookup.enabled ? on : off
+            selected.state = .on
+            selected.title = addressLookupValue(selected.title, pending: lookup.appliesAfterRestart)
+        }
         for item in [off, on] {
             item.target = self
             menu.addItem(item)
         }
         return menu
+    }
+
+    private func addressLookupValue(_ choice: String, pending: Bool) -> String {
+        guard pending else { return choice }
+        return HubL10n.format("hub.settings.addressLookup.appliesAfterRestart",
+                             fallback: "%1$@ · applies after restart", arguments: [choice])
     }
     @objc private func addressLookupOffChosen() { actions.setAddressLookup(false) }
     @objc private func addressLookupOnChosen() { actions.setAddressLookup(true) }

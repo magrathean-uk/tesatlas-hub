@@ -437,9 +437,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private func checkForBackupFailures(allowPermissionPrompt: Bool) {
         guard !checkingBackupAlerts else { return }
         checkingBackupAlerts = true
-        let alerts = HubBackupFailureAlerts(dataDirectory: hubController.maintenanceDataDirectory)
         let finish = { [weak self] in DispatchQueue.main.async { self?.checkingBackupAlerts = false } }
-        alerts.readPending { runs in
+        hubController.readBackupFailureAlerts { runs in
             guard !runs.isEmpty else { finish(); return }
             let center = UNUserNotificationCenter.current()
             let post = {

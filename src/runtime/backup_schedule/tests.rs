@@ -185,8 +185,8 @@ fn backup_schedule_failure_run_counts_retries_and_survives_a_restart() {
     let run_id = status["scheduledFailureRunId"].as_str().unwrap();
     assert_eq!(status["consecutiveScheduledFailures"], 1);
     let alerts = dir.path().join("backup-failure-alerts");
-    let first_alert = alerts.join(run_id);
-    assert!(first_alert.is_dir());
+    let first_alert = alerts.join(format!("{run_id}.pending"));
+    assert!(first_alert.is_file());
     drop(schedule);
 
     let schedule = scheduler(settings, script.clone(), dir.path(), first);
@@ -209,17 +209,19 @@ fn backup_schedule_failure_run_counts_retries_and_survives_a_restart() {
     assert_eq!(status["consecutiveScheduledFailures"], 1);
     let next_id = status["scheduledFailureRunId"].as_str().unwrap();
     assert_ne!(next_id, run_id);
-    let next_alert = alerts.join(next_id);
-    assert!(first_alert.is_dir(), "recovery must keep an undelivered run");
-    assert!(next_alert.is_dir(), "a second run has its own alert");
-    fs::write(next_alert.join("delivered"), []).unwrap();
+    let next_alert = alerts.join(format!("{next_id}.pending"));
+    let receipt = alerts.join(format!("{next_id}.delivered"));
+    assert!(first_alert.is_file(), "recovery must keep an undelivered run");
+    assert!(next_alert.is_file(), "a second run has its own alert");
+    fs::write(&receipt, []).unwrap();
     drop(schedule);
 
     let schedule = scheduler(self::settings(true), script, dir.path(), next);
-    assert!(next_alert.join("delivered").is_file(), "restart must keep a live run's receipt");
+    assert!(receipt.is_file(), "restart must keep a live run's receipt");
     assert!(matches!(schedule.tick(next + retry), Tick::Ran(Ok(()))));
-    assert!(first_alert.is_dir());
+    assert!(first_alert.is_file());
     assert!(!next_alert.exists(), "only a recovered and delivered run is retired");
+    assert!(!receipt.exists());
 }
 
 #[test]

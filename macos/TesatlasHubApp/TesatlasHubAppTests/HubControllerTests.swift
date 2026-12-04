@@ -445,6 +445,59 @@ final class HubControllerTests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsAddressLookupUsesEffectiveValueUntilServiceReportsRestart() throws {
+        let home = HubTestScratch.fixtureRoot("effective-address-lookup")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let service = PendingServiceRunner(loadState: .loaded)
+        let runner = RecordingCommandRunner(result: .success(#"{"ready":true,"effectiveAddressLookupEnabled":true}"#))
+        let controller = HubController(commandRunner: runner, serviceRunner: service,
+                                       homeDirectory: home, serviceInstalledOverride: true)
+        let configEditor = HubController(homeDirectory: home)
+        XCTAssertTrue(try configEditor.setAddressLookup(true))
+
+        func readPreference(_ expected: HubAddressLookupPreference) {
+            let refreshed = expectation(description: "service and saved preference read")
+            controller.refresh { _ in
+                controller.reloadAddressLookupPreference {
+                    XCTAssertEqual(controller.addressLookupPreference, expected)
+                    refreshed.fulfill()
+                }
+            }
+            wait(for: [refreshed], timeout: 2)
+        }
+
+        XCTAssertTrue(try configEditor.setAddressLookup(false))
+        readPreference(HubAddressLookupPreference(enabled: true, appliesAfterRestart: false))
+        runner.result = .success(#"{"ready":true}"#)
+        readPreference(HubAddressLookupPreference(enabled: false, appliesAfterRestart: true))
+        runner.result = .success(#"{"ready":true,"effectiveAddressLookupEnabled":false}"#)
+        readPreference(HubAddressLookupPreference(enabled: false, appliesAfterRestart: false))
+    }
+
+    func testBackupFailureAlertsReadTheConfiguredDataDirectory() throws {
+        let home = HubTestScratch.fixtureRoot("configured-backup-alerts")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let customData = home.appendingPathComponent("custom data", isDirectory: true)
+        let configuredPath = try JSONSerialization.data(withJSONObject: ["dataDirectory": customData.path])
+        let runner = RecordingCommandRunner(result: .success(String(decoding: configuredPath, as: UTF8.self)))
+        let controller = HubController(commandRunner: runner, homeDirectory: home)
+        let customID = UUID()
+        for (data, id) in [(customData, customID), (controller.maintenanceDataDirectory, UUID())] {
+            let outbox = data.appendingPathComponent("backup-failure-alerts", isDirectory: true)
+            try FileManager.default.createDirectory(at: outbox, withIntermediateDirectories: true)
+            try Data().write(to: outbox.appendingPathComponent(id.uuidString.lowercased() + ".pending"))
+        }
+
+        let read = expectation(description: "configured alert outbox read")
+        controller.readBackupFailureAlerts { runs in
+            XCTAssertEqual(runs.map(\.id), [customID])
+            read.fulfill()
+        }
+        wait(for: [read], timeout: 2)
+        XCTAssertEqual(runner.arguments, [["--config", controller.maintenanceConfigPath.path, "config-data-directory"]])
+    }
+
+    @MainActor
     func testInitialAddressLookupLoadKeepsChoiceSavedDuringTheRead() throws {
         let home = HubTestScratch.fixtureRoot("address-lookup-cache-edit")
         defer { try? FileManager.default.removeItem(at: home) }
@@ -5533,7 +5586,7 @@ private final class CommandMapRunner: HubCommandRunning {
 }
 
 private final class RecordingCommandRunner: HubCommandRunning {
-    private let result: Result<String, Error>
+    var result: Result<String, Error>
     private(set) var arguments: [[String]] = []
 
     init(result: Result<String, Error>) { self.result = result }

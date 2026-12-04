@@ -419,6 +419,9 @@ pub enum Command {
     Doctor,
     /// Print the redacted local status consumed by the native control app.
     Status,
+    /// Print the data directory selected by the service configuration.
+    #[command(hide = true)]
+    ConfigDataDirectory,
     /// Validate one source database, connection, and selected-car inventory without mutating source database or Hub.
     #[cfg(unix)]
     #[command(

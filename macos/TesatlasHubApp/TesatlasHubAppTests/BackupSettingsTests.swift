@@ -118,10 +118,10 @@ final class BackupSettingsTests: XCTestCase {
         let firstID = try XCTUnwrap(UUID(uuidString: "00000000-0000-4000-8000-000000000001"))
         let nextID = try XCTUnwrap(UUID(uuidString: "00000000-0000-4000-8000-000000000002"))
         let outbox = directory.appendingPathComponent("backup-failure-alerts", isDirectory: true)
-        for id in [firstID, nextID] {
-            try FileManager.default.createDirectory(at: outbox.appendingPathComponent(id.uuidString),
-                                                    withIntermediateDirectories: true)
-        }
+        let legacyRun = outbox.appendingPathComponent(nextID.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: legacyRun, withIntermediateDirectories: true)
+        let pendingFile = outbox.appendingPathComponent(firstID.uuidString.lowercased() + ".pending")
+        try Data().write(to: pendingFile)
         let alerts = HubBackupFailureAlerts(dataDirectory: directory)
         let pending = alerts.pendingRuns()
         XCTAssertEqual(pending.map(\.id), [firstID, nextID])
