@@ -283,10 +283,12 @@ fn rustls_server_config_from_pem_identity(
     }
     let key = key_result?;
     let signing_key =
-        rustls::crypto::ring::sign::any_supported_type(&key).map_err(std::io::Error::other)?;
+        rustls::crypto::aws_lc_rs::sign::any_supported_type(&key).map_err(std::io::Error::other)?;
     let certified_key = rustls::sign::CertifiedKey::new(certificates, signing_key);
     certified_key.keys_match().map_err(std::io::Error::other)?;
-    let mut config = rustls::ServerConfig::builder()
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(crate::crypto::provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(std::io::Error::other)?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(
             certified_key,

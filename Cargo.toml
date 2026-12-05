@@ -58,7 +58,7 @@ reqwest = { version = "0.13.4", default-features = false, features = ["http2", "
 rust_decimal = { version = "1.42.1", features = ["db-tokio-postgres"] }
 rustix = { version = "1.1.4", features = ["fs", "process", "time"] }
 rusqlite = { version = "0.41.0", features = ["backup", "bundled", "serialize"] }
-rustls = { version = "0.23.43", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.43", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 # `float_roundtrip` makes parsing exact, so the f64 accumulators of the open
 # charge survive a persisted-blob round trip bit for bit (C2 R2a, T19).
@@ -70,7 +70,7 @@ sha2 = "0.11.0"
 thiserror = "2"
 tokio = { version = "1.53.1", features = ["fs", "io-util", "macros", "rt-multi-thread", "signal", "net", "process", "time"] }
 tokio-postgres = { version = "0.7.18", features = ["with-time-0_3"] }
-tokio-postgres-rustls = { version = "0.14.0", default-features = false, features = ["native-certs", "ring"] }
+tokio-postgres-rustls = { version = "0.14.0", default-features = false, features = ["native-certs", "aws-lc-rs"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 toml = "1"

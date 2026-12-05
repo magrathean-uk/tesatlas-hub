@@ -2,14 +2,24 @@
 
 //! One explicit Rustls cryptography provider for every Hub TLS path.
 //!
-//! Hub uses `ring` rather than compiling the larger AWS-LC provider on each
-//! small native host. Installing it here also keeps TLS setup deterministic
-//! when the HTTP listener and source database PostgreSQL reader run in one process.
+//! All Hub TLS paths use AWS-LC with hybrid post-quantum key exchange first.
 
-/// Install the Hub's sole Rustls provider. Repeated calls are harmless: the
-/// first call wins and later calls observe the same provider already present.
+/// The TLS provider shared by the listener, clients and process default.
+pub fn provider() -> rustls::crypto::CryptoProvider {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+        rustls::crypto::aws_lc_rs::kx_group::X25519,
+    ];
+    provider
+}
+
+/// Install the Hub's Rustls provider once for clients that use the process default.
 pub fn install_default_provider() {
-    let _already_installed = rustls::crypto::ring::default_provider().install_default();
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        let _already_installed = provider().install_default();
+    });
 }
 
 /// A client configuration for the Hub's own readiness probes that trusts exactly
@@ -24,7 +34,7 @@ pub fn pinned_listener_client_config(
     certificate_pem: &[u8],
 ) -> std::io::Result<rustls::ClientConfig> {
     let pinned = first_pem_certificate(certificate_pem)?;
-    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let provider = std::sync::Arc::new(provider());
     let verifier = PinnedCertificateVerifier {
         pinned,
         algorithms: provider.signature_verification_algorithms,
@@ -281,7 +291,7 @@ mod tests {
         let der = params.self_signed(&key).unwrap().der().clone();
         let verifier = super::PinnedCertificateVerifier {
             pinned: der.clone(),
-            algorithms: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            algorithms: super::provider().signature_verification_algorithms,
         };
         let name = rustls::pki_types::ServerName::try_from("hub.test.local").unwrap();
         verifier.verify_server_cert(&der, &[], &name, &[], now).map(|_| ())
@@ -322,7 +332,14 @@ mod tests {
     }
 
     #[test]
-    fn ring_provider_is_available_to_tls_callers() {
+    fn provider_prefers_hybrid_then_x25519() {
+        let provider = super::provider();
+        let groups: Vec<_> = provider.kx_groups.iter().map(|group| group.name()).collect();
+        assert_eq!(groups, [rustls::NamedGroup::X25519MLKEM768, rustls::NamedGroup::X25519]);
+    }
+
+    #[test]
+    fn aws_lc_provider_is_available_to_tls_callers() {
         install_default_provider();
         let _config = rustls::ClientConfig::builder()
             .with_root_certificates(rustls::RootCertStore::empty())

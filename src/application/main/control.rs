@@ -5,6 +5,7 @@
 /// budget, the teardown reserve included, so a blocking task still running
 /// cannot hold the process open; other commands keep the plain teardown.
 fn main() -> ExitCode {
+    tesatlas_hub::crypto::install_default_provider();
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
