@@ -10,6 +10,8 @@ pub fn provider() -> rustls::crypto::CryptoProvider {
     provider.kx_groups = vec![
         rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
         rustls::crypto::aws_lc_rs::kx_group::X25519,
+        rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+        rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
     ];
     provider
 }
@@ -332,10 +334,18 @@ mod tests {
     }
 
     #[test]
-    fn provider_prefers_hybrid_then_x25519() {
+    fn provider_prefers_hybrid_with_classical_fallbacks() {
         let provider = super::provider();
         let groups: Vec<_> = provider.kx_groups.iter().map(|group| group.name()).collect();
-        assert_eq!(groups, [rustls::NamedGroup::X25519MLKEM768, rustls::NamedGroup::X25519]);
+        assert_eq!(
+            groups,
+            [
+                rustls::NamedGroup::X25519MLKEM768,
+                rustls::NamedGroup::X25519,
+                rustls::NamedGroup::secp256r1,
+                rustls::NamedGroup::secp384r1,
+            ]
+        );
     }
 
     #[test]
