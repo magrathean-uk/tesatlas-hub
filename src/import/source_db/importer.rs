@@ -1028,6 +1028,10 @@ async fn import_pass(
             return Err(error.into());
         }
     };
+    let _finalising = crate::source_db_progress::PhaseHeartbeat::start(
+        Some(vehicle.vehicle_id),
+        "finalizing",
+    );
     if let Err(error) = admit_session_source_ids(&first_capture.open_session) {
         store.abort_import_generation(run_id)?;
         return Err(error);
