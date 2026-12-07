@@ -1922,6 +1922,9 @@ pub struct ImportSourceConfig {
     pub connect_timeout_seconds: u64,
     #[serde(default = "default_import_source_copy_statement_timeout_seconds")]
     pub copy_statement_timeout_seconds: u64,
+    /// Per-statement limit of the windowed position-checkpoint probe.
+    #[serde(default = "default_import_source_checkpoint_statement_timeout_seconds")]
+    pub checkpoint_statement_timeout_seconds: u64,
     #[serde(default = "default_import_source_page_size")]
     pub page_size: i32,
     #[serde(default = "default_import_source_maximum_rows")]
@@ -1951,6 +1954,10 @@ impl fmt::Debug for ImportSourceConfig {
             .field(
                 "copy_statement_timeout_seconds",
                 &self.copy_statement_timeout_seconds,
+            )
+            .field(
+                "checkpoint_statement_timeout_seconds",
+                &self.checkpoint_statement_timeout_seconds,
             )
             .field("page_size", &self.page_size)
             .field("maximum_rows", &self.maximum_rows)
@@ -2021,6 +2028,10 @@ const fn default_import_source_copy_statement_timeout_seconds() -> u64 {
     2 * 60 * 60
 }
 
+const fn default_import_source_checkpoint_statement_timeout_seconds() -> u64 {
+    crate::source_db_reader::DEFAULT_CHECKPOINT_STATEMENT_TIMEOUT.as_secs()
+}
+
 const fn default_import_source_page_size() -> i32 {
     10_000
 }
@@ -2050,6 +2061,8 @@ impl Default for ImportSourceConfig {
             source_key: None,
             connect_timeout_seconds: default_import_source_connect_timeout_seconds(),
             copy_statement_timeout_seconds: default_import_source_copy_statement_timeout_seconds(),
+            checkpoint_statement_timeout_seconds:
+                default_import_source_checkpoint_statement_timeout_seconds(),
             page_size: default_import_source_page_size(),
             maximum_rows: default_import_source_maximum_rows(),
             maximum_stage_bytes: default_import_source_maximum_stage_bytes(),
@@ -2087,6 +2100,9 @@ impl ImportSourceConfig {
         let limits = SourceDbReadLimits {
             connect_timeout: Duration::from_secs(self.connect_timeout_seconds),
             copy_statement_timeout: Duration::from_secs(self.copy_statement_timeout_seconds),
+            checkpoint_statement_timeout: Duration::from_secs(
+                self.checkpoint_statement_timeout_seconds,
+            ),
             page_size: self.page_size,
             maximum_rows: self.maximum_rows,
             maximum_stage_bytes: self.maximum_stage_bytes,

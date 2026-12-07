@@ -401,6 +401,10 @@ pub enum SourceDbReaderError {
         "Source database PostgreSQL COPY statement timeout must be between 60 seconds and 24 hours"
     )]
     InvalidCopyStatementTimeout,
+    #[error(
+        "Source database position checkpoint statement timeout must be between 1 second and 1 hour"
+    )]
+    InvalidCheckpointStatementTimeout,
     #[error("Source database PostgreSQL snapshot rollback timed out")]
     SnapshotRollbackTimedOut,
     #[error("Source database PostgreSQL connection task did not stop before it was aborted")]
@@ -587,6 +591,7 @@ mod n1_src_import_source_db_reader_decoding_rs_display_tests {
                 SourceDbReaderError::ConnectTimedOut => (),
                 SourceDbReaderError::SourceReplyTimedOut => (),
                 SourceDbReaderError::InvalidCopyStatementTimeout => (),
+                SourceDbReaderError::InvalidCheckpointStatementTimeout => (),
                 SourceDbReaderError::SnapshotRollbackTimedOut => (),
                 SourceDbReaderError::SnapshotConnectionShutdownTimedOut => (),
                 SourceDbReaderError::SnapshotConnectionAbortTimedOut => (),
@@ -662,6 +667,7 @@ mod n1_src_import_source_db_reader_decoding_rs_display_tests {
         check_source_db_reader_error(SourceDbReaderError::ConnectTimedOut);
         check_source_db_reader_error(SourceDbReaderError::SourceReplyTimedOut);
         check_source_db_reader_error(SourceDbReaderError::InvalidCopyStatementTimeout);
+        check_source_db_reader_error(SourceDbReaderError::InvalidCheckpointStatementTimeout);
         check_source_db_reader_error(SourceDbReaderError::SnapshotRollbackTimedOut);
         check_source_db_reader_error(SourceDbReaderError::SnapshotConnectionShutdownTimedOut);
         check_source_db_reader_error(SourceDbReaderError::SnapshotConnectionAbortTimedOut);

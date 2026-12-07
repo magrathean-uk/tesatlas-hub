@@ -62,10 +62,19 @@ pub(crate) const SOURCE_CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 /// cancel request of its connection before it reports the error. That request
 /// is best effort and its failure is logged, not reported; the output the
 /// server has already queued is still bounded by the query's `LIMIT`.
+/// Default per-statement limit of the position-checkpoint probe.
+pub const DEFAULT_CHECKPOINT_STATEMENT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest per-statement limit the position-checkpoint probe accepts.
+pub const MAX_CHECKPOINT_STATEMENT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceDbReadLimits {
     pub connect_timeout: Duration,
     pub copy_statement_timeout: Duration,
+    /// Server-side limit of each position-checkpoint statement. The probe is
+    /// split into ID windows, so a large history needs more statements, not
+    /// a longer one.
+    pub checkpoint_statement_timeout: Duration,
     pub page_size: i32,
     pub maximum_rows: usize,
     pub maximum_stage_bytes: u64,
@@ -78,6 +87,7 @@ impl Default for SourceDbReadLimits {
         Self {
             connect_timeout: Duration::from_secs(10),
             copy_statement_timeout: Duration::from_secs(2 * 60 * 60),
+            checkpoint_statement_timeout: DEFAULT_CHECKPOINT_STATEMENT_TIMEOUT,
             page_size: 10_000,
             maximum_rows: 20_000_000,
             maximum_stage_bytes: 4 * 1024 * 1024 * 1024,
@@ -132,6 +142,11 @@ impl SourceDbReadLimits {
             || self.copy_statement_timeout > Duration::from_secs(24 * 60 * 60)
         {
             return Err(SourceDbReaderError::InvalidCopyStatementTimeout);
+        }
+        if self.checkpoint_statement_timeout.is_zero()
+            || self.checkpoint_statement_timeout > MAX_CHECKPOINT_STATEMENT_TIMEOUT
+        {
+            return Err(SourceDbReaderError::InvalidCheckpointStatementTimeout);
         }
         if !(1..=10_000).contains(&self.page_size) {
             return Err(SourceDbReaderError::InvalidPageSize);
