@@ -84,6 +84,7 @@ include!("main/source_check.rs");
 include!("main/dispatch.rs");
 include!("main/migration.rs");
 include!("main/pairing.rs");
+include!("main/history_lan.rs");
 
 #[cfg(test)]
 #[path = "main/tests.rs"]

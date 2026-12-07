@@ -1670,16 +1670,21 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         return run_container_healthcheck(ca_file, server_name).await;
     }
 
-    if let Command::LanTls { host } = &cli.command {
+    if let Command::LanTls { host, listen_ip, port, renew, identity_only } = &cli.command {
         #[cfg(unix)]
         {
-            let report = setup_lan_tls(&config_path, host, SystemTime::now())?;
-            println!("{}", serde_json::to_string(&report)?);
+            let output = match lan_tls_form(host.as_deref(), *listen_ip, *port, *renew, *identity_only)? {
+                LanTlsForm::Host(host) => serde_json::to_string(&setup_lan_tls(&config_path, host, SystemTime::now())?)?,
+                LanTlsForm::History(request) => {
+                    serde_json::to_string(&setup_history_lan_tls(&config_path, request, SystemTime::now())?)?
+                }
+            };
+            println!("{output}");
             return Ok(());
         }
         #[cfg(not(unix))]
         {
-            let _ = host;
+            let _ = (host, listen_ip, port, renew, identity_only);
             return Err("LAN TLS setup needs a Unix host".into());
         }
     }

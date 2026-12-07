@@ -2097,3 +2097,77 @@ fn source_credential_disabled_config_rejects_credential_shaped_keys() {
         assert!(!error.to_string().contains("synthetic"), "{extra}: the value is never echoed");
     }
 }
+
+/// History-only listener table (Linux-first gap 1): loopback by default, one
+/// exact RFC1918 IPv4 with TLS and a matching canonical URL, nothing else.
+#[test]
+fn history_only_listener_is_loopback_or_one_exact_private_ipv4() {
+    fn history(bind: &str, tls_url: Option<&str>) -> Result<HubConfig, ConfigError> {
+        let mut text = format!(
+            "data_dir = '/var/lib/tesatlas-hub'\nbind = '{bind}'\n\
+             [collector]\ninterval_seconds = 0\n[collector.legacy_auth]\nenabled = false\n\
+             [import_source]\nmode = 'history-only'\n"
+        );
+        if let Some(url) = tls_url {
+            text.push_str(&format!(
+                "[tls]\ncertificate_path = '/var/lib/tesatlas-hub/tls/c.pem'\n\
+                 private_key_path = '/var/lib/tesatlas-hub/tls/k.pem'\npublic_url = '{url}'\n"
+            ));
+        }
+        HubConfig::from_exact_bytes(text.as_bytes()).map(|(config, _)| config)
+    }
+
+    // Admitted: loopback with and without TLS, and each RFC1918 block's edges.
+    history("127.0.0.1:8080", None).expect("loopback default");
+    history("[::1]:8080", None).expect("IPv6 loopback");
+    history("127.0.0.1:8443", Some("https://127.0.0.1:8443/")).expect("loopback TLS");
+    for ip in [
+        "10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.254", "192.168.0.1", "192.168.255.254",
+    ] {
+        let config = history(&format!("{ip}:8443"), Some(&format!("https://{ip}:8443/")))
+            .unwrap_or_else(|error| panic!("{ip}: {error}"));
+        assert_eq!(config.bind.to_string(), format!("{ip}:8443"));
+    }
+    history("192.168.1.20:443", Some("https://192.168.1.20/")).expect("canonical default port");
+
+    // Refused with named errors.
+    for (bind, url, expected) in [
+        ("0.0.0.0:8443", Some("https://192.168.1.20:8443/"), "wildcard"),
+        ("[::]:8443", Some("https://192.168.1.20:8443/"), "wildcard"),
+        ("[fd00::1]:8443", Some("https://[fd00::1]:8443/"), "ipv6"),
+        ("[fe80::1]:8443", Some("https://[fe80::1]:8443/"), "ipv6"),
+        ("[::ffff:192.168.1.20]:8443", Some("https://192.168.1.20:8443/"), "ipv6"),
+        ("8.8.8.8:8443", Some("https://8.8.8.8:8443/"), "not_private"),
+        ("100.64.0.1:8443", Some("https://100.64.0.1:8443/"), "not_private"),
+        ("100.127.255.254:8443", Some("https://100.127.255.254:8443/"), "not_private"),
+        ("169.254.10.1:8443", Some("https://169.254.10.1:8443/"), "not_private"),
+        ("172.15.255.254:8443", Some("https://172.15.255.254:8443/"), "not_private"),
+        ("172.32.0.1:8443", Some("https://172.32.0.1:8443/"), "not_private"),
+        ("192.169.0.1:8443", Some("https://192.169.0.1:8443/"), "not_private"),
+        ("11.0.0.1:8443", Some("https://11.0.0.1:8443/"), "not_private"),
+        ("224.0.0.1:8443", Some("https://224.0.0.1:8443/"), "not_private"),
+        ("255.255.255.255:8443", Some("https://255.255.255.255:8443/"), "not_private"),
+        ("192.168.1.20:8443", None, "no_tls"),
+        ("192.168.1.20:8443", Some("http://192.168.1.20:8443/"), "plain_http"),
+        ("192.168.1.20:8443", Some("https://192.168.1.21:8443/"), "mismatch"),
+        ("192.168.1.20:8443", Some("https://192.168.1.20:8444/"), "mismatch"),
+        ("192.168.1.20:8443", Some("https://192.168.1.20/"), "mismatch"),
+        ("192.168.1.20:8443", Some("https://hub.local:8443/"), "mismatch"),
+        ("192.168.1.20:8443", Some("https://3232235796:8443/"), "mismatch"),
+        ("192.168.1.20:443", Some("https://192.168.1.20:443/"), "mismatch"),
+    ] {
+        let error = history(bind, url).expect_err(bind);
+        let named = match expected {
+            "wildcard" => matches!(error, ConfigError::HistoryListenerWildcard),
+            "ipv6" => matches!(error, ConfigError::HistoryListenerIpv6),
+            "not_private" => matches!(error, ConfigError::HistoryListenerNotPrivate),
+            "no_tls" => matches!(error, ConfigError::NonLoopbackBind),
+            "plain_http" => matches!(error, ConfigError::InvalidTlsPublicUrl),
+            "mismatch" => matches!(error, ConfigError::HistoryListenerUrlMismatch),
+            _ => unreachable!(),
+        };
+        assert!(named, "{bind} {url:?}: {error:?}");
+    }
+    assert_eq!(history_lan_public_url(Ipv4Addr::new(10, 0, 0, 2), 8443), "https://10.0.0.2:8443/");
+    assert_eq!(history_lan_public_url(Ipv4Addr::new(10, 0, 0, 2), 443), "https://10.0.0.2/");
+}

@@ -26,7 +26,15 @@ pub fn preflight_history_only(config: &crate::config::HubConfig) -> io::Result<u
     }
     config.validate().map_err(io::Error::other)?;
     let installation = setup_marker::read(&config.data_dir).map_err(io::Error::other)?;
-    if let Some(tls) = &config.tls {
+    if let Some(tls) = &config.tls
+        && let std::net::IpAddr::V4(ip) = config.bind.ip()
+        && !ip.is_loopback()
+    {
+        // `validate` admitted exactly one RFC1918 address with its canonical URL;
+        // the leaf the phone pins must also name that address.
+        crate::server::validate_tls_identity(tls)?;
+        history_lan_certificate_names(tls, ip)?;
+    } else if let Some(tls) = &config.tls {
         let public_url = url::Url::parse(&tls.public_url)
             .map_err(|_| invalid("history-only Hub TLS public URL is invalid"))?;
         if public_url.scheme() != "https"
@@ -73,6 +81,40 @@ pub fn preflight_history_only(config: &crate::config::HubConfig) -> io::Result<u
         }
     }
     store.published_vehicles().map(|vehicles| vehicles.len()).map_err(io::Error::other)
+}
+
+/// The leaf certificate of a history-only Hub's private LAN listener must carry
+/// an IP subject alternative name equal to the bind address: the phone pins the
+/// leaf and then evaluates it for that address, so a leaf for another address
+/// (the LAN address changed, or a hand-made identity) is refused before the
+/// listener opens rather than failing on every phone.
+pub fn history_lan_certificate_names(
+    tls: &crate::config::TlsListenerConfig,
+    ip: std::net::Ipv4Addr,
+) -> io::Result<()> {
+    use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+
+    let refused = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "history-only Hub LAN certificate does not name {ip}; run lan-tls --listen-ip {ip} --renew, then pair again"
+            ),
+        )
+    };
+    let pem = crate::server::read_tls_identity_file(
+        &tls.certificate_path,
+        crate::server::MAX_TLS_CERTIFICATE_CHAIN_BYTES,
+        false,
+    )?;
+    let leaf = CertificateDer::pem_slice_iter(&pem)
+        .next()
+        .transpose()
+        .map_err(|_| refused())?
+        .ok_or_else(refused)?;
+    let parsed = rustls::server::ParsedCertificate::try_from(&leaf).map_err(|_| refused())?;
+    rustls::client::verify_server_name(&parsed, &ServerName::IpAddress(std::net::IpAddr::V4(ip).into()))
+        .map_err(|_| refused())
 }
 
 /// The command-line `preflight` (not `--history-only`), whole: the check the Mac

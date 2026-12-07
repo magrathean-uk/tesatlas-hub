@@ -37,6 +37,17 @@ pub(crate) fn fleet_telemetry_ingress_bind() -> SocketAddr {
     )
 }
 
+/// The canonical public URL of a history-only Hub's private LAN listener: the
+/// exact IPv4 literal and port, origin only (`https://<ip>/` on port 443, as URL
+/// serialisation writes it). The pairing link carries this string unchanged.
+pub fn history_lan_public_url(ip: Ipv4Addr, port: u16) -> String {
+    if port == 443 {
+        format!("https://{ip}/")
+    } else {
+        format!("https://{ip}:{port}/")
+    }
+}
+
 fn fleet_telemetry_listener_collides(bind: SocketAddr) -> bool {
     if bind.port() != FLEET_TELEMETRY_INGRESS_PORT {
         return false;
@@ -2392,6 +2403,30 @@ impl HubConfig {
         Ok((config, digest))
     }
 
+    /// The one listener a history-only Hub may open: loopback (the default), or
+    /// exactly one RFC1918 IPv4 address (10/8, 172.16/12, 192.168/16) served over
+    /// TLS whose `public_url` is that address and port in canonical form. A
+    /// wildcard, IPv6 beyond loopback, CGNAT, link-local or public address is
+    /// refused, as is a private address without TLS. A loopback listener keeps its
+    /// own rules, checked at start ([`crate::platform::start_preflight`]).
+    fn validate_history_listener(&self) -> Result<(), ConfigError> {
+        let ip = match self.bind.ip() {
+            address if address.is_unspecified() => return Err(ConfigError::HistoryListenerWildcard),
+            address if address.is_loopback() => return Ok(()),
+            IpAddr::V6(_) => return Err(ConfigError::HistoryListenerIpv6),
+            IpAddr::V4(ip) if !ip.is_private() => return Err(ConfigError::HistoryListenerNotPrivate),
+            IpAddr::V4(ip) => ip,
+        };
+        let tls = self.tls.as_ref().ok_or(ConfigError::NonLoopbackBind)?;
+        if tls.public_url != history_lan_public_url(ip, self.bind.port()) {
+            if Url::parse(&tls.public_url).map_or(true, |url| url.scheme() != "https") {
+                return Err(ConfigError::InvalidTlsPublicUrl);
+            }
+            return Err(ConfigError::HistoryListenerUrlMismatch);
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.data_dir.as_os_str().is_empty() {
             return Err(ConfigError::Invalid("data_dir is required"));
@@ -2403,9 +2438,7 @@ impl HubConfig {
             return Err(ConfigError::Invalid("bind port must not be zero"));
         }
         if self.is_history_only() {
-            if !self.bind.ip().is_loopback() {
-                return Err(ConfigError::Invalid("history-only Hub requires a loopback bind"));
-            }
+            self.validate_history_listener()?;
             if self.collector.interval_seconds != 0
                 || self.collector.legacy_auth.enabled
                 || self.collector.legacy_auth.token_url.is_some()
@@ -2645,6 +2678,14 @@ pub enum ConfigError {
     InvalidCollectorCadence(CadenceViolation),
     #[error("non-loopback bind requires configured TLS")]
     NonLoopbackBind,
+    #[error("history-only Hub refuses a wildcard bind (0.0.0.0 or ::); bind loopback or one private IPv4 address")]
+    HistoryListenerWildcard,
+    #[error("history-only Hub serves IPv6 on loopback only; bind loopback or one private IPv4 address")]
+    HistoryListenerIpv6,
+    #[error("history-only Hub LAN bind must be one private IPv4 address in 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16")]
+    HistoryListenerNotPrivate,
+    #[error("history-only Hub LAN listener needs [tls] public_url to be https://<bind address>:<bind port>/")]
+    HistoryListenerUrlMismatch,
     #[error("TLS certificate and private-key paths must be absolute")]
     TlsPathMustBeAbsolute,
     #[error("TLS certificate and private-key paths must differ")]
@@ -2770,6 +2811,10 @@ mod n1_src_runtime_config_rs_display_tests {
                 ConfigError::SupervisedIntervalRequired => (),
                 ConfigError::InvalidCollectorCadence(..) => (),
                 ConfigError::NonLoopbackBind => (),
+                ConfigError::HistoryListenerWildcard => (),
+                ConfigError::HistoryListenerIpv6 => (),
+                ConfigError::HistoryListenerNotPrivate => (),
+                ConfigError::HistoryListenerUrlMismatch => (),
                 ConfigError::TlsPathMustBeAbsolute => (),
                 ConfigError::TlsPathsMustDiffer => (),
                 ConfigError::InvalidTlsPublicUrl => (),
@@ -2807,6 +2852,10 @@ mod n1_src_runtime_config_rs_display_tests {
         check_config_error(ConfigError::SupervisedIntervalRequired);
         check_config_error(ConfigError::InvalidCollectorCadence(example()));
         check_config_error(ConfigError::NonLoopbackBind);
+        check_config_error(ConfigError::HistoryListenerWildcard);
+        check_config_error(ConfigError::HistoryListenerIpv6);
+        check_config_error(ConfigError::HistoryListenerNotPrivate);
+        check_config_error(ConfigError::HistoryListenerUrlMismatch);
         check_config_error(ConfigError::TlsPathMustBeAbsolute);
         check_config_error(ConfigError::TlsPathsMustDiffer);
         check_config_error(ConfigError::InvalidTlsPublicUrl);
