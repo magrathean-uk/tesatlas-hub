@@ -59,11 +59,11 @@ Fleet checks below before changing credentials.
 Run the read-only checks first:
 
 ```sh
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml doctor
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml preflight
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml status
 ```
 

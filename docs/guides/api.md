@@ -187,7 +187,7 @@ completeness after raw-data pruning.
 Create a short-lived invitation on the Hub host:
 
 ```sh
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml pair \
   --label "Tesatlas iPhone" --expires-in-seconds 900
 ```

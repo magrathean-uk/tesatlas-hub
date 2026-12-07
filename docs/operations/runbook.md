@@ -6,9 +6,9 @@ For a Debian package installation, run data and configuration commands as the
 dedicated service account:
 
 ```sh
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml status
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml doctor
 ```
 
@@ -82,9 +82,9 @@ restoring an older, schema-incompatible binary.
 For a Debian package installation:
 
 ```sh
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml repair
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml doctor
 ```
 

@@ -765,9 +765,9 @@ Cached tiles remain local until removed under the operator's retention policy.
 Stop the service before changing credentials or paths, then run:
 
 ```sh
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml doctor
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml preflight
 ```
 
