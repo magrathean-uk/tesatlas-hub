@@ -1840,9 +1840,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         || matches!(&cli.command, Command::BackupPlaintextDirectory { .. })
     {
         let config = HubConfig::load(&config_path)?;
-        if config.is_history_only()
-            && matches!(&cli.command, Command::Bootstrap | Command::Observe { .. })
-        {
+        if config.is_history_only() && matches!(&cli.command, Command::Observe { .. }) {
             return Err(history_only_refusal().into());
         }
         if matches!(
@@ -2174,12 +2172,24 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(unix)]
         Command::Bootstrap => {
             let admission = admitted_user_hub.as_ref().cloned().ok_or("Bootstrap reached runtime without user admission")?;
-            let _entry = open_command_credential_vault(store.clone(), admission, &config.data_dir)
-                .map_err(tesatlas_hub::auth::credential_sign_in::credential_entry_error)?;
+            let profile = if config.is_history_only() {
+                // A history-only Hub holds its catalogue identity and the
+                // cursor key that signs its read cursors. It never opens the
+                // credential vault, so no provider keyring or sign-in
+                // authority is created.
+                admission.assert_sensitive_access()?;
+                load_or_create_cursor_key(&config.data_dir)?;
+                "history_only"
+            } else {
+                let _entry = open_command_credential_vault(store.clone(), admission, &config.data_dir)
+                    .map_err(tesatlas_hub::auth::credential_sign_in::credential_entry_error)?;
+                "collector"
+            };
             println!(
                 "{}",
                 serde_json::json!({
                     "status": "bootstrapped",
+                    "profile": profile,
                     "version": tesatlas_hub::BUILD_VERSION,
                     "database": store.database_path(),
                 })
