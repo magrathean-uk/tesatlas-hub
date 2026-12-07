@@ -338,7 +338,9 @@ where
         let total_rows = direct_source_row_count(source_counts)?;
         let require_checkpoint = matches!(capture_mode, DirectCaptureMode::SuccessorDiff { require_checkpoint: true });
         if require_checkpoint && total_rows > u64::try_from(read_limits.maximum_rows).unwrap_or(u64::MAX) {
-            return Err(SourceDbDirectError::HistoryCheckpointRequired);
+            return Err(SourceDbDirectError::HistoryCheckpointRequired(
+                HistoryRefreshLimit::HistoryTooLarge,
+            ));
         }
         progress.report(SourceDbMigrationPhase::Counting, 0, total_rows);
         tracing::info!(
@@ -398,14 +400,16 @@ where
         } else {
             None
         };
-        let mut position_reuse = match (&position_checkpoint, position_reuse) {
+        let (mut position_reuse, refusal) = match (&position_checkpoint, position_reuse) {
             (Some(current), Some(archive)) if current.bounded_change_count(&archive.checkpoint).is_some() => {
-                (archive.open)(archive.checkpoint)
+                ((archive.open)(archive.checkpoint), HistoryRefreshLimit::NoStoredCheckpoint)
             }
-            _ => None,
+            (None, _) => (None, HistoryRefreshLimit::CheckpointUnavailable),
+            (Some(_), None) => (None, HistoryRefreshLimit::NoStoredCheckpoint),
+            (Some(_), Some(_)) => (None, HistoryRefreshLimit::TooManyChanges),
         };
         if require_checkpoint && position_reuse.is_none() {
-            return Err(SourceDbDirectError::HistoryCheckpointRequired);
+            return Err(SourceDbDirectError::HistoryCheckpointRequired(refusal));
         }
         let mut physical_stage = match (
             physical_imports_dir,
@@ -2552,10 +2556,26 @@ fn checked_increment(value: u64) -> Result<u64, SourceDbDirectError> {
         .ok_or(SourceDbFragmentError::ReportOverflow.into())
 }
 
+/// Why a bounded, unattended history refresh refused to run. Each one leaves
+/// the published history unchanged; a manual import resolves all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum HistoryRefreshLimit {
+    #[error("the source is not the saved history binding")]
+    DifferentHistory,
+    #[error("the last import stored no usable position checkpoint")]
+    NoStoredCheckpoint,
+    #[error("the source position checkpoint could not be read")]
+    CheckpointUnavailable,
+    #[error("the selected car's history exceeds the automatic refresh row limit")]
+    HistoryTooLarge,
+    #[error("the source changed beyond the bounded catch-up")]
+    TooManyChanges,
+}
+
 #[derive(Debug, Error)]
 pub enum SourceDbDirectError {
-    #[error("bounded history refresh needs a verified checkpoint within its limits; run a manual import")]
-    HistoryCheckpointRequired,
+    #[error("bounded history refresh needs a verified checkpoint within its limits ({0}); run a manual import")]
+    HistoryCheckpointRequired(HistoryRefreshLimit),
     #[error("Source database selected car disappeared during direct import")]
     SelectedCarMissing,
     #[error("Source database direct import page did not progress for {0}")]
@@ -2669,7 +2689,7 @@ mod n1_src_import_source_db_direct_rs_display_tests {
     fn every_reachable_error_display_omits_the_source_project_name() {
         fn check_source_db_direct_error(error: SourceDbDirectError) {
             match &error {
-                SourceDbDirectError::HistoryCheckpointRequired => (),
+                SourceDbDirectError::HistoryCheckpointRequired(..) => (),
                 SourceDbDirectError::SelectedCarMissing => (),
                 SourceDbDirectError::NonProgressingPage(..) => (),
                 SourceDbDirectError::MaximumRowsExceeded { .. } => (),
@@ -2703,7 +2723,15 @@ mod n1_src_import_source_db_direct_rs_display_tests {
             }
             assert_name_free(&error);
         }
-        check_source_db_direct_error(SourceDbDirectError::HistoryCheckpointRequired);
+        for limit in [
+            HistoryRefreshLimit::DifferentHistory,
+            HistoryRefreshLimit::NoStoredCheckpoint,
+            HistoryRefreshLimit::CheckpointUnavailable,
+            HistoryRefreshLimit::HistoryTooLarge,
+            HistoryRefreshLimit::TooManyChanges,
+        ] {
+            check_source_db_direct_error(SourceDbDirectError::HistoryCheckpointRequired(limit));
+        }
         check_source_db_direct_error(SourceDbDirectError::SelectedCarMissing);
         check_source_db_direct_error(SourceDbDirectError::NonProgressingPage(example()));
         check_source_db_direct_error(SourceDbDirectError::MaximumRowsExceeded {

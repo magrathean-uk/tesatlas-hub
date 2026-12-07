@@ -579,6 +579,7 @@ impl HubStore {
         let state = serde_json::to_string(&HistoryRefreshState {
             outcome: HistoryRefreshOutcome::Current,
             last_success_ms: Some(at_ms),
+            reason: None,
         }).map_err(StoreError::SerializeLifecycleRow)?;
         put_metadata_in(&transaction, "history_refresh_state", &state)?;
         transaction.commit().map_err(StoreError::LifecycleWrite)
@@ -640,7 +641,8 @@ impl HubStore {
             (staging, None, None)
         };
         Ok(HistoryFreshness {
-            outcome: state.map(|state| state.outcome),
+            outcome: state.as_ref().map(|state| state.outcome),
+            reason: state.as_ref().and_then(|state| state.reason),
             stale: last_success_ms.is_none_or(|last| now_ms.saturating_sub(last) > freshness_ms),
             importing,
             last_source_observation_ms: observed,
@@ -654,6 +656,7 @@ impl HubStore {
     pub fn record_history_refresh_result(
         &self,
         outcome: crate::runtime::history_refresh::HistoryRefreshOutcome,
+        reason: Option<crate::runtime::history_refresh::HistoryRefreshReason>,
         at_ms: i64,
     ) -> Result<(), StoreError> {
         use crate::runtime::history_refresh::{HistoryRefreshOutcome, HistoryRefreshState};
@@ -666,7 +669,8 @@ impl HubStore {
                 .and_then(|value| serde_json::from_str::<HistoryRefreshState>(&value).ok())
                 .and_then(|state| state.last_success_ms)
         };
-        let value = serde_json::to_string(&HistoryRefreshState { outcome, last_success_ms })
+        let reason = reason.filter(|_| outcome == HistoryRefreshOutcome::NeedsAttention);
+        let value = serde_json::to_string(&HistoryRefreshState { outcome, last_success_ms, reason })
             .map_err(StoreError::SerializeLifecycleRow)?;
         put_metadata_in(&transaction, "history_refresh_state", &value)?;
         transaction.commit().map_err(StoreError::LifecycleWrite)

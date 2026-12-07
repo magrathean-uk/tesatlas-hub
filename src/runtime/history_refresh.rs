@@ -17,6 +17,10 @@ use crate::source_db_connection::ReadOnlySource;
 
 pub const FRESHNESS_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const OFFLINE_RETRY: Duration = Duration::from_secs(60);
+/// A refresh that needs attention is tried again on the normal interval: a
+/// transient cause clears by itself, a lasting one costs one short refusal
+/// every 30 minutes, and a manual import or restart is still picked up.
+pub const ATTENTION_RETRY: Duration = FRESHNESS_INTERVAL;
 
 /// The owner-selected connection for a successfully imported source. The
 /// password stays in the owner's separate protected file.
@@ -83,11 +87,67 @@ pub enum HistoryRefreshOutcome {
     NeedsAttention,
 }
 
+/// Why the last refresh needs attention. Names only, never source values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryRefreshReason {
+    /// The admitted user Hub refused access to its sensitive files.
+    AccessRefused,
+    /// The saved history source no longer parses or is not a reader role.
+    SavedSourceInvalid,
+    /// The saved source password file could not be read safely.
+    PasswordUnreadable,
+    /// The Hub's cursor key is missing or unreadable.
+    CursorKeyUnavailable,
+    /// The system clock is before the Unix epoch.
+    ClockUnavailable,
+    /// The source or car is not the saved history binding.
+    DifferentHistory,
+    /// The last import stored no usable position checkpoint.
+    NoStoredCheckpoint,
+    /// The source position checkpoint could not be read.
+    CheckpointUnavailable,
+    /// The history exceeds the automatic refresh row limit.
+    HistoryTooLarge,
+    /// The source changed beyond the bounded catch-up.
+    TooManyChanges,
+    /// The refresh reached its time limit.
+    RefreshTimedOut,
+    /// The source answered with an SQL error (permissions, statement timeout).
+    SourceRefused,
+    /// Any other import failure; the log line names the error.
+    ImportFailed,
+}
+
+impl HistoryRefreshReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AccessRefused => "access_refused",
+            Self::SavedSourceInvalid => "saved_source_invalid",
+            Self::PasswordUnreadable => "password_unreadable",
+            Self::CursorKeyUnavailable => "cursor_key_unavailable",
+            Self::ClockUnavailable => "clock_unavailable",
+            Self::DifferentHistory => "different_history",
+            Self::NoStoredCheckpoint => "no_stored_checkpoint",
+            Self::CheckpointUnavailable => "checkpoint_unavailable",
+            Self::HistoryTooLarge => "history_too_large",
+            Self::TooManyChanges => "too_many_changes",
+            Self::RefreshTimedOut => "refresh_timed_out",
+            Self::SourceRefused => "source_refused",
+            Self::ImportFailed => "import_failed",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HistoryRefreshState {
     pub outcome: HistoryRefreshOutcome,
     pub last_success_ms: Option<i64>,
+    /// Absent unless the outcome needs attention, so a current state reads
+    /// back unchanged in an earlier Hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<HistoryRefreshReason>,
 }
 
 /// Local status exposes times and availability for one selected history.
@@ -95,6 +155,7 @@ pub struct HistoryRefreshState {
 #[serde(rename_all = "camelCase")]
 pub struct HistoryFreshness {
     pub outcome: Option<HistoryRefreshOutcome>,
+    pub reason: Option<HistoryRefreshReason>,
     pub stale: bool,
     pub importing: bool,
     pub last_source_observation_ms: Option<i64>,
@@ -184,6 +245,8 @@ async fn refresh_loop<Run, Attempt>(
                 tokio::time::sleep(OFFLINE_RETRY).await;
             } else if outcome == HistoryRefreshOutcome::Current {
                 tokio::time::sleep(FRESHNESS_INTERVAL).await;
+            } else if outcome == HistoryRefreshOutcome::NeedsAttention {
+                tokio::time::sleep(ATTENTION_RETRY).await;
             } else {
                 std::future::pending::<()>().await;
             }
@@ -299,5 +362,92 @@ mod refusal_tests {
         wake.try_send(()).unwrap();
         assert_eq!(attempts.recv().await, Some(()));
         runner.request_stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn needs_attention_retries_on_the_bounded_interval_never_sooner() {
+        let (seen, mut attempts) = mpsc::unbounded_channel();
+        let runner = HistoryRefresh::start(MaintenanceExclusion::default(), move |_| {
+            seen.send(()).unwrap();
+            std::future::ready(HistoryRefreshOutcome::NeedsAttention)
+        });
+        assert_eq!(attempts.recv().await, Some(()));
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+            tokio::time::advance(ATTENTION_RETRY - Duration::from_secs(1)).await;
+            tokio::task::yield_now().await;
+            assert!(attempts.try_recv().is_err(), "no retry before the interval");
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert_eq!(attempts.recv().await, Some(()), "retried after the interval");
+        }
+        assert!(ATTENTION_RETRY >= Duration::from_secs(5 * 60));
+        runner.request_stop();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_names_why_the_last_refresh_needs_attention() {
+        let data = crate::private_tempdir().expect("Hub data directory");
+        let store = crate::db::HubStore::initialize(data.path()).expect("Hub store");
+        store
+            .record_history_refresh_result(HistoryRefreshOutcome::Current, None, 1_000)
+            .expect("current refresh");
+        store
+            .record_history_refresh_result(
+                HistoryRefreshOutcome::NeedsAttention,
+                Some(HistoryRefreshReason::NoStoredCheckpoint),
+                2_000,
+            )
+            .expect("refused refresh");
+        let freshness = store.history_freshness(None, 2_000).expect("freshness");
+        assert_eq!(freshness.outcome, Some(HistoryRefreshOutcome::NeedsAttention));
+        assert_eq!(freshness.reason, Some(HistoryRefreshReason::NoStoredCheckpoint));
+        assert_eq!(freshness.last_success_ms, Some(1_000));
+        let status = serde_json::to_value(&freshness).expect("status JSON");
+        assert_eq!(status["reason"], "no_stored_checkpoint");
+        assert_eq!(status["outcome"], "needs_attention");
+
+        // An unavailable source keeps no stale attention reason.
+        store
+            .record_history_refresh_result(
+                HistoryRefreshOutcome::SourceUnavailable,
+                Some(HistoryRefreshReason::ImportFailed),
+                3_000,
+            )
+            .expect("offline refresh");
+        assert_eq!(store.history_freshness(None, 3_000).unwrap().reason, None);
+        store
+            .record_history_refresh_result(HistoryRefreshOutcome::Current, None, 4_000)
+            .expect("current refresh");
+        let current = store.history_freshness(None, 4_000).unwrap();
+        assert_eq!((current.outcome, current.reason), (Some(HistoryRefreshOutcome::Current), None));
+    }
+
+    #[test]
+    fn a_current_state_without_reason_reads_back_in_the_earlier_shape() {
+        let state = HistoryRefreshState {
+            outcome: HistoryRefreshOutcome::Current,
+            last_success_ms: Some(5),
+            reason: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&state).unwrap(),
+            r#"{"outcome":"current","lastSuccessMs":5}"#
+        );
+        let attention = HistoryRefreshState {
+            outcome: HistoryRefreshOutcome::NeedsAttention,
+            last_success_ms: Some(5),
+            reason: Some(HistoryRefreshReason::NoStoredCheckpoint),
+        };
+        let stored = serde_json::to_string(&attention).unwrap();
+        assert_eq!(
+            stored,
+            r#"{"outcome":"needs_attention","lastSuccessMs":5,"reason":"no_stored_checkpoint"}"#
+        );
+        assert_eq!(serde_json::from_str::<HistoryRefreshState>(&stored).unwrap(), attention);
+        assert_eq!(
+            serde_json::to_value(HistoryRefreshReason::HistoryTooLarge).unwrap(),
+            HistoryRefreshReason::HistoryTooLarge.as_str()
+        );
     }
 }
