@@ -47,7 +47,43 @@ pub(crate) enum CredentialStoreError {
     DurabilityUnavailable, BackupExclusionFailed,
     SensitiveAccessUnavailable, LockPoisoned, InvalidTokenBytes, SignIn(SignInError),
     SourceCredentialDisabled(CredentialSlot), UnknownOrigin(CredentialSlot),
+    Directory(DirectoryProblem),
     Store(StoreError),
+}
+/// Why the vault could not open the data or secrets directory, when the cause
+/// is one an operator can name and fix. `secrets` is the `secrets` directory
+/// itself; otherwise the data directory or a directory above it. Every other
+/// directory failure stays `credential_store_unavailable`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DirectoryProblem {
+    NotOwned { secrets: bool },
+    UnsafeMode { secrets: bool },
+    PermissionDenied { secrets: bool },
+}
+impl DirectoryProblem {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::NotOwned { secrets: false } => "data_dir_not_owned",
+            Self::NotOwned { secrets: true } => "secrets_dir_not_owned",
+            Self::UnsafeMode { secrets: false } => "data_dir_unsafe_mode",
+            Self::UnsafeMode { secrets: true } => "secrets_dir_unsafe_mode",
+            Self::PermissionDenied { secrets: false } => "data_dir_permission_denied",
+            Self::PermissionDenied { secrets: true } => "secrets_dir_permission_denied",
+        }
+    }
+    /// The named cause of a refused directory, or `None` for the catch-all.
+    pub(crate) fn classify(error: &private_directory::PrivateDirectoryError, secrets_path: &Path) -> Option<Self> {
+        use private_directory::PrivateDirectoryError as E;
+        let (path, build): (&Path, fn(bool) -> Self) = match error {
+            E::UntrustedOwner(path) => (path, |secrets| Self::NotOwned { secrets }),
+            E::WritableByOthers(path) => (path, |secrets| Self::UnsafeMode { secrets }),
+            E::Io { path, source } if source.kind() == std::io::ErrorKind::PermissionDenied => (path, |secrets| Self::PermissionDenied { secrets }),
+            _ => return None,
+        };
+        // The walk reports symlink-resolved paths, so compare against both forms.
+        let resolved = secrets_path.parent().and_then(|data| std::fs::canonicalize(data).ok()).map(|data| data.join("secrets"));
+        Some(build(path == secrets_path || resolved.as_deref() == Some(path)))
+    }
 }
 impl std::fmt::Debug for CredentialStoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -87,6 +123,7 @@ impl CredentialStoreError {
             Self::SensitiveAccessUnavailable => "sensitive_access_unavailable", Self::LockPoisoned => "credential_lock_poisoned",
             Self::SignIn(error) => error.code(), Self::Store(StoreError::CredentialEnvelope(error)) => envelope(error),
             Self::SourceCredentialDisabled(_) => "source_credential_disabled", Self::UnknownOrigin(_) => "unknown_origin",
+            Self::Directory(problem) => problem.code(),
             Self::Store(_) => "credential_store_unavailable",
         }
     }
@@ -400,8 +437,10 @@ impl CredentialVault {
                 else { private_directory::open_validated(&secrets_path, true).map(Some) }
                 .map_err(|error| {
                     #[cfg(test)] fixtures::directory_open_failure(&error);
-                    #[cfg(not(test))] let _ = error;
-                    CredentialStoreError::Key(CredentialKeyError::Io { operation: "secrets_directory" })
+                    match DirectoryProblem::classify(&error, &secrets_path) {
+                        Some(problem) => CredentialStoreError::Directory(problem),
+                        None => CredentialStoreError::Key(CredentialKeyError::Io { operation: "secrets_directory" }),
+                    }
                 })?;
             fenced()?;
             let exclusion = match &state.secrets {

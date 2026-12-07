@@ -54,6 +54,8 @@ const FLEET_REFUSAL_CODES: &[&str] = &[
     // The vault's codes.
     "keyring_changed", "keyring_exists", "keyring_invalid", "keyring_missing", "keyring_newer",
     "keyring_unreadable", "keyring_unsafe", "credential_store_unavailable", "durability_unavailable",
+    "data_dir_not_owned", "secrets_dir_not_owned", "data_dir_unsafe_mode", "secrets_dir_unsafe_mode",
+    "data_dir_permission_denied", "secrets_dir_permission_denied",
     "secrets_backup_exclusion_failed", "binding_mismatch", "corrupt", "credential_lock_poisoned",
     "empty_access_token", "empty_refresh_token", "fresh_sign_in_required", "invalid_origin",
     "migration_pending", "over_cap", "refresh_token_spent", "sensitive_access_unavailable",
