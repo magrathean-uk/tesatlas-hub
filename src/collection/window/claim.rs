@@ -102,8 +102,17 @@ impl HostClaim {
     }
 
     /// The fixed per-user path, outside the Hub data directory.
+    #[cfg(target_os = "macos")]
     pub fn default_path(home: &Path) -> PathBuf {
         home.join("Library/Application Support/Tesatlas Hub Window/host-claim.lock")
+    }
+
+    /// The fixed per-user path. Other systems have no `Library` folder, and
+    /// the Debian service user's home is its data directory, so the claim sits
+    /// in a hidden state folder instead of a macOS-shaped one.
+    #[cfg(not(target_os = "macos"))]
+    pub fn default_path(home: &Path) -> PathBuf {
+        home.join(".local/state/tesatlas-hub/host-claim.lock")
     }
 }
 
@@ -140,6 +149,16 @@ mod tests {
         assert!(FileLock::acquire(&current, LockMode::Exclusive, false).unwrap().is_some());
         drop(old);
         assert!(HostClaim::acquire(&current).is_ok());
+    }
+
+    /// A Linux service user's home is the Hub data directory: the claim must
+    /// not create a macOS-style `Library` tree there.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_default_claim_path_has_no_macos_library_folder() {
+        let path = HostClaim::default_path(Path::new("/var/lib/tesatlas-hub"));
+        assert_eq!(path, PathBuf::from("/var/lib/tesatlas-hub/.local/state/tesatlas-hub/host-claim.lock"));
+        assert!(!path.components().any(|part| part.as_os_str() == "Library"));
     }
 
     #[test]

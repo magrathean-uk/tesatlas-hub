@@ -16,8 +16,8 @@ service=tesatlas-hub.service
 state_file=${TESATLAS_HUB_MAINTAINER_STATE_FILE:-/run/tesatlas-hub-maintainer.state}
 backup_dir=${TESATLAS_HUB_UPGRADE_BACKUP_DIR:-/run/tesatlas-hub-package-upgrade}
 hub_binary=${TESATLAS_HUB_BINARY:-/usr/bin/tesatlas-hub}
-unit_file=${TESATLAS_HUB_UNIT_FILE:-/lib/systemd/system/tesatlas-hub.service}
-terminal_failure_target_file=${TESATLAS_HUB_TERMINAL_FAILURE_TARGET_FILE:-/lib/systemd/system/tesatlas-hub-terminal-failure.target}
+unit_file=${TESATLAS_HUB_UNIT_FILE:-/usr/lib/systemd/system/tesatlas-hub.service}
+terminal_failure_target_file=${TESATLAS_HUB_TERMINAL_FAILURE_TARGET_FILE:-/usr/lib/systemd/system/tesatlas-hub-terminal-failure.target}
 
 unit_available() {
     systemctl cat "$1" >/dev/null 2>&1

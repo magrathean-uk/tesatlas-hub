@@ -32,6 +32,7 @@ export TESATLAS_HUB_BINARY="$installed_binary"
 export TESATLAS_HUB_UNIT_FILE="$installed_unit"
 export TESATLAS_HUB_TERMINAL_FAILURE_TARGET_FILE="$installed_terminal_failure_target"
 export HUB_SCHEMA_UPGRADED_FILE="$schema_upgraded"
+export TESATLAS_HUB_DATA_DIR="$test_root/data"
 
 grep -Fqx 'StateDirectoryMode=0700' "$root/packaging/linux/tesatlas-hub.service" || {
     echo 'test-linux-packaging: systemd state directory is not private' >&2
@@ -81,7 +82,7 @@ test_sha256() {
 # The Linux package ships only tesatlas-hub: the retired command proxy and Fleet
 # Telemetry sidecars have no unit, conffile, lock, binary or reference left.
 [ "$(cd "$root/packaging/linux" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" = \
-    './config.toml ./control.in ./postinst ./postrm ./preinst ./prerm ./tesatlas-hub.service ' ] \
+    './config.history-only.example.toml ./config.toml ./control.in ./postinst ./postrm ./preinst ./prerm ./tesatlas-hub.service ' ] \
     || fail 'packaging/linux holds files other than the Hub package payload'
 grep -Fqx 'Wants=network-online.target' "$root/packaging/linux/tesatlas-hub.service" \
     || fail 'Hub unit wants more than the network target'
@@ -142,8 +143,16 @@ printf '%s\n' \
     '#!/bin/sh' \
     'printf "%s\\n" "$*" >> "$HUB_STATUS_LOG"' \
     'case " $* " in' \
-    '  *" bootstrap "*) [ "${HUB_BOOTSTRAP_READY:-1}" = 1 ] || exit 1; : > "$HUB_SCHEMA_UPGRADED_FILE"; exit 0 ;;' \
+    '  *" bootstrap "*)' \
+    '    if [ "${HUB_HISTORY_ONLY:-0}" = 1 ]; then' \
+    '      echo "tesatlas-hub: history_only_hub: this Hub reads imported history" >&2; exit 1' \
+    '    fi' \
+    '    [ "${HUB_BOOTSTRAP_READY:-1}" = 1 ] || exit 1; : > "$HUB_SCHEMA_UPGRADED_FILE"; exit 0' \
+    '    ;;' \
     '  *" preflight "*)' \
+    '    if [ "${HUB_BOOTSTRAP_NEWER:-0}" = 1 ]; then' \
+    '      echo "tesatlas-hub: unsupported hub schema version 99: the data is newer than this build" >&2; exit 1' \
+    '    fi' \
     '    [ "${HUB_PREFLIGHT_READY:-1}" = 1 ] || exit 1' \
     '    if [ "${HUB_SCHEMA_UPGRADE:-0}" = 1 ] && [ ! -f "$HUB_SCHEMA_UPGRADED_FILE" ]; then exit 1; fi' \
     '    exit 0' \
@@ -449,6 +458,56 @@ grep -Fqx migration-failed-binary "$installed_binary" \
 [ ! -e "$upgrade_backup" ] || fail 'failed schema migration retained old payload backup'
 require_log 'stop tesatlas-hub.service'
 
+# An older build over newer data: the message says the data is newer and names
+# the backup route, the service stays stopped, and nothing is started.
+: > "$systemctl_log"
+: > "$hub_status_log"
+printf '%s\n' old-binary > "$installed_binary"
+printf '%s\n' old-unit > "$installed_unit"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
+    sh "$test_root/preinst" upgrade 1.0.0
+printf '%s\n' older-than-data-binary > "$installed_binary"
+printf '%s\n' older-than-data-unit > "$installed_unit"
+if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_PREFLIGHT_READY=0 HUB_BOOTSTRAP_NEWER=1 HUB_HISTORY_ONLY=1 \
+    sh "$test_root/postinst" configure 1.0.0 2> "$test_root/data-newer-output"; then
+    fail 'an older build was accepted over newer data'
+fi
+grep -Fq 'TESATLAS_DATA_NEWER_THAN_BUILD' "$test_root/data-newer-output" \
+    || fail 'older build over newer data does not say the data is newer'
+grep -Fq 'unsupported hub schema version 99' "$test_root/data-newer-output" \
+    || fail 'older build over newer data hides the schema version'
+grep -Fq 'restore a pre-upgrade backup' "$test_root/data-newer-output" \
+    || fail 'older build over newer data does not point to the backup route'
+grep -Fq 'docs/releases/upgrade.md' "$test_root/data-newer-output" \
+    || fail 'older build over newer data does not name the downgrade procedure'
+if grep -Fq 'schema migration failed' "$test_root/data-newer-output"; then
+    fail 'older build over newer data is reported as a failed migration'
+fi
+if grep -Fqx 'start tesatlas-hub.service' "$systemctl_log"; then
+    fail 'older build over newer data started the service'
+fi
+require_log 'stop tesatlas-hub.service'
+[ ! -e "$upgrade_backup" ] || fail 'older build over newer data retained a payload backup'
+[ ! -e "$maintainer_state" ] || fail 'older build over newer data retained service state'
+
+# Earlier Linux builds left a macOS-style Library folder holding only the host
+# claim lock in the data directory; the package removes that and nothing else.
+mkdir -p "$TESATLAS_HUB_DATA_DIR/Library/Application Support/Tesatlas Hub Window"
+: > "$TESATLAS_HUB_DATA_DIR/Library/Application Support/Tesatlas Hub Window/host-claim.lock"
+: > "$systemctl_log"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
+    sh "$test_root/postinst" configure ''
+[ ! -e "$TESATLAS_HUB_DATA_DIR/Library" ] || fail 'the stray Library folder with only the claim lock was kept'
+mkdir -p "$TESATLAS_HUB_DATA_DIR/Library/Application Support/Tesatlas Hub"
+: > "$TESATLAS_HUB_DATA_DIR/Library/Application Support/Tesatlas Hub/user-file"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
+    sh "$test_root/postinst" configure ''
+[ -f "$TESATLAS_HUB_DATA_DIR/Library/Application Support/Tesatlas Hub/user-file" ] \
+    || fail 'a Library folder holding other files was removed'
+rm -rf "$TESATLAS_HUB_DATA_DIR"
+
 : > "$systemctl_log"
 mkdir -p "$upgrade_backup"
 printf '%s\n' old-binary > "$upgrade_backup/tesatlas-hub"
@@ -598,6 +657,17 @@ PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
 
 : > "$maintscript_log"
 for action in remove purge; do
+    # The unit file is already gone: nothing is stopped, so systemctl cannot
+    # print "Failed to stop ... not loaded".
+    printf '%s\n' '1 1' > "$maintainer_state"
+    : > "$systemctl_log"
+    PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_HUB_PRESENT=0 \
+        sh "$test_root/postrm" "$action"
+    require_log 'daemon-reload'
+    if grep -Fqx 'stop tesatlas-hub.service' "$systemctl_log"; then
+        fail "$action stopped a unit that is no longer loaded"
+    fi
+    # While the unit is still loaded it is stopped.
     printf '%s\n' '1 1' > "$maintainer_state"
     : > "$systemctl_log"
     PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
@@ -703,16 +773,27 @@ printf '%s\n' \
     '# The package ships only tesatlas-hub: no sidecar, unit, conffile or lock.' \
     '[ "$(cat "$1/DEBIAN/conffiles")" = "/etc/tesatlas-hub/config.toml" ]' \
     '[ -f "$1/usr/bin/tesatlas-hub" ]' \
-    '[ "$(ls "$1/lib/systemd/system")" = tesatlas-hub.service ]' \
+    '[ "$(ls "$1/usr/lib/systemd/system")" = tesatlas-hub.service ]' \
+    '[ ! -e "$1/lib" ]' \
+    'cmp "$EXPECTED_HISTORY_EXAMPLE" "$1/usr/share/doc/tesatlas-hub/config.history-only.example.toml"' \
     '[ ! -e "$1/usr/lib/tesatlas-hub" ]' \
     '[ ! -e "$1/etc/systemd" ]' \
     '[ "$(ls "$1/etc/tesatlas-hub")" = config.toml ]' \
-    '[ "$(ls "$1/usr/share/doc/tesatlas-hub" | LC_ALL=C sort | tr "\\n" " ")" = "ADDITIONAL_TERMS.md NOTICE PROVENANCE.md RELEASE_VERIFICATION.md SOURCE_AVAILABILITY.md THIRD_PARTY_NOTICES.md copyright dependency-legal " ]' \
+    '[ "$(ls "$1/usr/share/doc/tesatlas-hub" | LC_ALL=C sort | tr "\\n" " ")" = "ADDITIONAL_TERMS.md NOTICE PROVENANCE.md RELEASE_VERIFICATION.md SOURCE_AVAILABILITY.md THIRD_PARTY_NOTICES.md config.history-only.example.toml copyright dependency-legal " ]' \
     'if (cd "$1" && find . | grep -Eiq "proxy|fleet|sidecar|terminal-failure"); then exit 1; fi' \
-    '! grep -Eiq "command-proxy|fleet-telemetry" "$1/lib/systemd/system/tesatlas-hub.service" "$1/DEBIAN/control"' \
+    '! grep -Eiq "command-proxy|fleet-telemetry" "$1/usr/lib/systemd/system/tesatlas-hub.service" "$1/DEBIAN/control"' \
     'cp "$1/DEBIAN/control" "$CAPTURED_CONTROL"' \
     ': > "$2"' > "$elf_bin/dpkg-deb"
 chmod 0755 "$elf_bin/dpkg-deb"
+strip_log="$test_root/strip.log"
+for strip_name in strip x86_64-linux-gnu-strip aarch64-linux-gnu-strip; do
+    printf '%s\n' \
+        '#!/bin/sh' \
+        'printf "%s\\n" "${0##*/} $*" >> "$STRIP_LOG"' > "$elf_bin/$strip_name"
+    chmod 0755 "$elf_bin/$strip_name"
+done
+printf '%s\n' '#!/bin/sh' '[ "${1:-}" = --print-architecture ] && printf "%s\\n" amd64' > "$elf_bin/dpkg"
+chmod 0755 "$elf_bin/dpkg"
 printf '%s\n' \
     '#!/bin/sh' \
     'case "${1:-}" in' \
@@ -819,6 +900,8 @@ run_package() {
             EXPECTED_SOURCE_AVAILABILITY="$root/docs/legal/source-availability.md" \
             EXPECTED_RELEASE_VERIFICATION="$root/docs/releases/verification.md" \
             EXPECTED_LEGAL_BUNDLE="$legal_bundle_base" \
+            EXPECTED_HISTORY_EXAMPLE="$root/packaging/linux/config.history-only.example.toml" \
+            STRIP_LOG="$strip_log" \
             PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
             sh "$package_builder" "$@"
     ) > "$test_root/package-output" 2>&1
@@ -857,14 +940,20 @@ if grep -Eiq 'command-proxy|fleet-telemetry|go-proxy|sidecar' "$root/scripts/bui
     fail 'build-deb.sh still mentions the retired sidecars'
 fi
 
+: > "$strip_log"
 run_package good_amd64 amd64 || fail 'valid amd64 ELF rejected'
+grep -Eq '^strip --strip-unneeded .*/usr/bin/tesatlas-hub$' "$strip_log" \
+    || fail 'the packaged amd64 binary was not stripped with the native strip'
 grep -Fqx 'Version: 1.0.0-1' "$captured_control" \
     || fail 'stable semver was not mapped to a Debian revision'
 grep -Fqx 'Depends: adduser, ca-certificates, systemd (>= 254), libc6 (>= 2.38), libgcc-s1 (>= 3.0)' \
     "$captured_control" || fail 'amd64 shared-library dependencies missing from control'
 grep -Fqx 'Description: Self-hosted multi-car Tesla telemetry hub' "$captured_control" \
     || fail 'package description does not describe multi-car support'
+: > "$strip_log"
 run_package good_arm64 arm64 || fail 'valid dynamic arm64 ELF rejected'
+grep -Eq '^aarch64-linux-gnu-strip --strip-unneeded .*/usr/bin/tesatlas-hub$' "$strip_log" \
+    || fail 'a foreign-architecture binary was not stripped with its cross strip'
 grep -Fqx 'Depends: adduser, ca-certificates, systemd (>= 254), libc6 (>= 2.38), libgcc-s1 (>= 3.0)' \
     "$captured_control" || fail 'arm64 shared-library dependencies missing from control'
 run_package good_arm64_static arm64 || fail 'valid static arm64 ELF rejected'
@@ -917,6 +1006,19 @@ for noisy_version_variable in FAKE_HUB_EXTRA_NEWLINE FAKE_HUB_STDERR; do
         "$test_root/noisy-version-output" \
         || fail "noisy Hub version output has no stable diagnostic: $noisy_version_variable"
 done
+# A missing strip tool refuses the build instead of shipping an unstripped binary.
+missing_strip_status=0
+(
+    cd "$test_root"
+    FAKE_HUB_VERSION=1.0.0 FAKE_HUB_SOURCE_COMMIT=$source_commit STRIP=tesatlas-no-such-strip \
+        PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
+        sh "$package_builder" --binary fake-binary --version 1.0.0 \
+        --source-commit "$source_commit" --architecture amd64 \
+        --output "$test_root/missing-strip.deb" --legal-bundle "$legal_bundle_base"
+) > "$test_root/missing-strip-output" 2>&1 || missing_strip_status=$?
+[ "$missing_strip_status" -eq 69 ] || fail "a missing strip tool exited $missing_strip_status, expected 69"
+grep -Fq 'is required to strip' "$test_root/missing-strip-output" \
+    || fail 'a missing strip tool has no stable diagnostic'
 for mode in bad_endian bad_abi bad_interpreter dynamic_without_interpreter relocatable shared_object; do
     if run_package "$mode" amd64; then
         fail "invalid ELF accepted: $mode"

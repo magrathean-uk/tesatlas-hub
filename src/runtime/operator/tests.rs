@@ -981,6 +981,21 @@ fn collection_window_operator_restore_admission_follows_the_host_claim() {
     drop(held);
 }
 
+/// A missing Hub home (a purged Debian package) is named, not a bare storage
+/// failure: the host claim cannot be created below a home that is absent.
+#[cfg(unix)]
+#[test]
+fn collection_window_operator_import_admission_names_a_missing_home() {
+    let rig = Rig::new();
+    let unwritable_root = rig.tmp.path().join("absent-parent");
+    std::fs::write(&unwritable_root, b"a file, so nothing can be created below it").expect("file");
+    let home = unwritable_root.join("tesatlas-hub");
+    let refusal = admission::admit_import(None, &home).unwrap_err();
+    assert_eq!(refusal.code, admission::HOME_MISSING);
+    assert!(refusal.message.contains(&home.display().to_string()), "{refusal}");
+    assert!(refusal.message.contains("/var/lib/tesatlas-hub"), "{refusal}");
+}
+
 /// Records when the handback reads the high-water marks.
 struct RecordingHandback(Arc<Calls>);
 

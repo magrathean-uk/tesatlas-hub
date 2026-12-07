@@ -11,9 +11,10 @@ health_timeout=${TESATLAS_HUB_HEALTH_TIMEOUT_SECONDS:-5}
 preflight_timeout=${TESATLAS_HUB_PREFLIGHT_TIMEOUT_SECONDS:-120}
 bootstrap_timeout=${TESATLAS_HUB_BOOTSTRAP_TIMEOUT_SECONDS:-300}
 hub_binary=${TESATLAS_HUB_BINARY:-/usr/bin/tesatlas-hub}
-unit_file=${TESATLAS_HUB_UNIT_FILE:-/lib/systemd/system/tesatlas-hub.service}
-terminal_failure_target_file=${TESATLAS_HUB_TERMINAL_FAILURE_TARGET_FILE:-/lib/systemd/system/tesatlas-hub-terminal-failure.target}
+unit_file=${TESATLAS_HUB_UNIT_FILE:-/usr/lib/systemd/system/tesatlas-hub.service}
+terminal_failure_target_file=${TESATLAS_HUB_TERMINAL_FAILURE_TARGET_FILE:-/usr/lib/systemd/system/tesatlas-hub-terminal-failure.target}
 config_file=${TESATLAS_HUB_CONFIG:-/etc/tesatlas-hub/config.toml}
+data_dir=${TESATLAS_HUB_DATA_DIR:-/var/lib/tesatlas-hub}
 runuser_binary=${TESATLAS_HUB_RUNUSER:-/usr/sbin/runuser}
 timeout_binary=${TESATLAS_HUB_TIMEOUT:-/usr/bin/timeout}
 forward_only=0
@@ -116,9 +117,15 @@ hub_is_ready() {
     printf '%s' "$status" | grep -Fq '"ready":true'
 }
 
+# The output is kept for the same reason as the bootstrap output: a history-only
+# Hub never reaches the store in bootstrap, so the preflight is where "newer data"
+# is told apart from a failed migration.
+preflight_output=
 hub_preflight() {
-    "$timeout_binary" "$preflight_timeout" "$runuser_binary" -u tesatlas -- \
-        "$hub_binary" --config "$config_file" preflight >/dev/null 2>&1
+    preflight_output=$(
+        "$timeout_binary" "$preflight_timeout" "$runuser_binary" -u tesatlas -- \
+            "$hub_binary" --config "$config_file" preflight 2>&1
+    ) || return 1
 }
 
 hub_is_unconfigured() {
@@ -139,9 +146,25 @@ hub_is_active_unconfigured() {
     printf '%s' "$status" | grep -Fq '"vehicles":[]'
 }
 
+# Runs the schema migration as the service user. The output is kept so that
+# "this build is older than the data" can be told apart from a failed migration.
+bootstrap_output=
 hub_bootstrap() {
-    "$timeout_binary" "$bootstrap_timeout" "$runuser_binary" -u tesatlas -- \
-        "$hub_binary" --config "$config_file" bootstrap >/dev/null 2>&1
+    bootstrap_output=$(
+        "$timeout_binary" "$bootstrap_timeout" "$runuser_binary" -u tesatlas -- \
+            "$hub_binary" --config "$config_file" bootstrap 2>&1
+    ) || return 1
+}
+
+# Earlier Linux builds created a macOS-style Library folder in the data
+# directory that held only the host-claim lock. Remove it when that is all it
+# holds; anything else in it is left alone.
+remove_stale_library_folder() {
+    stale_library="$data_dir/Library"
+    [ -d "$stale_library" ] && [ ! -L "$stale_library" ] || return 0
+    [ -z "$(find "$stale_library" ! -type d ! -name host-claim.lock 2>/dev/null | head -n 1)" ] \
+        || return 0
+    find "$stale_library" -depth -delete 2>/dev/null || true
 }
 
 ensure_offline_defaults() {
@@ -286,6 +309,22 @@ begin_forward_only() {
     fi
 }
 
+# The installed data was written by a newer build than this package. Nothing was
+# changed: the data is untouched, the service stays stopped, and the operator
+# gets the way back.
+fail_data_newer() {
+    newer_detail=$(printf '%s\n' "$bootstrap_output" | grep -F 'unsupported hub schema version' | head -n 1)
+    retain_forward_only_stopped || true
+    {
+        echo "TESATLAS_DATA_NEWER_THAN_BUILD: the Hub data in $data_dir is newer than this package can read."
+        [ -z "$newer_detail" ] || echo "  $newer_detail"
+        echo "  The data was not changed and the service is left stopped."
+        echo "  To go back to this build, restore a pre-upgrade backup into $data_dir with this build's"
+        echo "  restore-data; otherwise install the newer package again. See docs/releases/upgrade.md (Downgrade)."
+    } >&2
+    exit 1
+}
+
 fail_upgrade() {
     reason=$1
     if [ "$forward_only" = 1 ] \
@@ -319,7 +358,8 @@ if ! getent passwd tesatlas >/dev/null 2>&1; then
     adduser --system --group --home /var/lib/tesatlas-hub --no-create-home tesatlas
 fi
 
-install -d -o tesatlas -g tesatlas -m 0700 /var/lib/tesatlas-hub
+install -d -o tesatlas -g tesatlas -m 0700 "$data_dir"
+remove_stale_library_folder
 install -d -o root -g tesatlas -m 0750 /etc/tesatlas-hub
 if [ -e "$config_file" ] || [ -L "$config_file" ]; then
     [ -f "$config_file" ] && [ ! -L "$config_file" ] || {
@@ -333,7 +373,18 @@ fi
 
 if [ "${1:-}" = configure ] && [ -n "${2:-}" ] && ! hub_preflight; then
     begin_forward_only
-    hub_bootstrap || fail_upgrade "schema migration failed"
+    case $preflight_output in
+        *'unsupported hub schema version'*)
+            bootstrap_output=$preflight_output
+            fail_data_newer
+            ;;
+    esac
+    if ! hub_bootstrap; then
+        case $bootstrap_output in
+            *'unsupported hub schema version'*) fail_data_newer ;;
+        esac
+        fail_upgrade "schema migration failed"
+    fi
     hub_preflight || hub_is_unconfigured \
         || fail_upgrade "migrated Hub failed read-only admission"
 fi
