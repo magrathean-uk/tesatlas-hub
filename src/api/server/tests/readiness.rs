@@ -604,3 +604,32 @@ async fn fleet_unresolved_refresh_is_attention_not_service_failure() {
     );
     assert!(view.detail.is_empty(), "no duplicate healthy detail");
 }
+
+/// A history-only Hub with nothing imported is `ready` on the wire (the body
+/// keeps the closed hub-http-v1 shape) but says so in `x-teslatlas-history`;
+/// importing a vehicle flips it, and no other Hub sends the header.
+#[cfg(unix)]
+#[tokio::test]
+async fn history_only_readyz_reports_no_history_in_a_header_only() {
+    let temp = crate::private_tempdir().expect("temp directory");
+    let store = HubStore::initialize(temp.path()).expect("store");
+    let (plain_app, _) = readiness_app(&store, false, None);
+    let (_, headers, _) = ready_response(&plain_app).await;
+    assert!(!headers.contains_key("x-teslatlas-history"), "only a history-only Hub sends it");
+
+    let (_, state) = readiness_app(&store, false, None);
+    let state = state.with_history_only(true);
+    let app = router_for_state(state.clone(), CorsPolicy::default());
+    let (status, headers, body) = ready_response(&app).await;
+    assert_strict_12(status, &headers, &body, None);
+    assert_eq!(headers["x-teslatlas-history"], "no_history");
+
+    let vehicle = Uuid::from_u128(0xd2);
+    seed_active_vehicle_identity(&store, Uuid::from_u128(0xd1), vehicle);
+    mark_vehicle_published(&store, vehicle);
+    drop_cache(&state);
+    // The fixture publishes a vehicle without packs, so only the header is
+    // asserted here; the status is the service check's own business.
+    let (_, headers, _) = ready_response(&app).await;
+    assert_eq!(headers["x-teslatlas-history"], "present");
+}
