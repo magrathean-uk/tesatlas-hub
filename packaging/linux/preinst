@@ -7,10 +7,18 @@ command_proxy_service=tesatlas-command-proxy.service
 fleet_telemetry_service=tesatlas-fleet-telemetry.service
 
 # Conffiles of the retired command proxy and Fleet Telemetry sidecars; see postinst.
-dpkg-maintscript-helper rm_conffile /etc/tesatlas-hub/command-proxy.env "$last_sidecar_version" -- "$@"
-dpkg-maintscript-helper rm_conffile /etc/tesatlas-hub/fleet-telemetry.json "$last_sidecar_version" -- "$@"
+# dpkg-maintscript-helper only sets them aside here (an unmodified copy as
+# .dpkg-remove, a modified one as .dpkg-backup); postinst deletes them once the
+# upgrade has passed its health check, and postrm puts them back if it is aborted.
+retire_conffiles() {
+    dpkg-maintscript-helper rm_conffile /etc/tesatlas-hub/command-proxy.env "$last_sidecar_version" -- "$@"
+    dpkg-maintscript-helper rm_conffile /etc/tesatlas-hub/fleet-telemetry.json "$last_sidecar_version" -- "$@"
+}
 
-[ "${1:-}" = upgrade ] || exit 0
+[ "${1:-}" = upgrade ] || {
+    retire_conffiles "$@"
+    exit 0
+}
 
 service=tesatlas-hub.service
 state_file=${TESATLAS_HUB_MAINTAINER_STATE_FILE:-/run/tesatlas-hub-maintainer.state}
@@ -18,6 +26,13 @@ backup_dir=${TESATLAS_HUB_UPGRADE_BACKUP_DIR:-/run/tesatlas-hub-package-upgrade}
 hub_binary=${TESATLAS_HUB_BINARY:-/usr/bin/tesatlas-hub}
 unit_file=${TESATLAS_HUB_UNIT_FILE:-/usr/lib/systemd/system/tesatlas-hub.service}
 terminal_failure_target_file=${TESATLAS_HUB_TERMINAL_FAILURE_TARGET_FILE:-/usr/lib/systemd/system/tesatlas-hub-terminal-failure.target}
+command_proxy_binary=${TESATLAS_COMMAND_PROXY_BINARY:-/usr/lib/tesatlas-hub/tesla-http-proxy}
+fleet_telemetry_binary=${TESATLAS_FLEET_TELEMETRY_BINARY:-/usr/lib/tesatlas-hub/fleet-telemetry}
+command_proxy_unit_file=${TESATLAS_COMMAND_PROXY_UNIT_FILE:-/usr/lib/systemd/system/tesatlas-command-proxy.service}
+fleet_telemetry_unit_file=${TESATLAS_FLEET_TELEMETRY_UNIT_FILE:-/usr/lib/systemd/system/tesatlas-fleet-telemetry.service}
+command_proxy_config=${TESATLAS_COMMAND_PROXY_CONFIG:-/etc/tesatlas-hub/command-proxy.env}
+fleet_telemetry_config=${TESATLAS_FLEET_TELEMETRY_CONFIG:-/etc/tesatlas-hub/fleet-telemetry.json}
+systemd_admin_dir=${TESATLAS_HUB_SYSTEMD_ADMIN_DIR:-/etc/systemd/system}
 
 unit_available() {
     systemctl cat "$1" >/dev/null 2>&1
@@ -40,29 +55,131 @@ service_state() {
     return 0
 }
 
+# Without a running systemd there is nothing to ask: a sidecar is present when
+# its unit file or an enablement link is, and enabled when a link is.
+sidecar_links_present() {
+    for links_dir in "$systemd_admin_dir"/*.wants "$systemd_admin_dir"/*.requires; do
+        [ -d "$links_dir" ] || continue
+        if [ -L "$links_dir/$1" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+offline_service_state() {
+    inspected_present=0
+    inspected_active=0
+    inspected_enabled=0
+    if [ -f "$2" ] || sidecar_links_present "$1"; then
+        inspected_present=1
+    fi
+    if sidecar_links_present "$1"; then
+        inspected_enabled=1
+    fi
+    return 0
+}
+
+mark_enabled() {
+    [ "$2" = 1 ] || return 0
+    install -o root -g root -m 0600 /dev/null "$backup_dir/$1.enabled"
+}
+
 record_service_state() {
-    service_state "$service"
+    if [ -d /run/systemd/system ]; then
+        service_state "$service"
+    else
+        inspected_present=0
+        inspected_active=0
+        inspected_enabled=0
+    fi
     hub_present=$inspected_present
     hub_active=$inspected_active
     hub_enabled=$inspected_enabled
+    if [ -d /run/systemd/system ]; then
+        service_state "$command_proxy_service"
+    else
+        offline_service_state "$command_proxy_service" "$command_proxy_unit_file"
+    fi
+    proxy_present=$inspected_present
+    proxy_active=$inspected_active
+    proxy_enabled=$inspected_enabled
+    if [ -d /run/systemd/system ]; then
+        service_state "$fleet_telemetry_service"
+    else
+        offline_service_state "$fleet_telemetry_service" "$fleet_telemetry_unit_file"
+    fi
+    telemetry_present=$inspected_present
+    telemetry_active=$inspected_active
+    telemetry_enabled=$inspected_enabled
 
-    # Nine fields: Hub present, active, enabled, then the retired sidecars as
-    # absent. The layout is unchanged so the previous package's rollback scripts
-    # still parse it.
+    # Nine fields: Hub, command proxy, Fleet Telemetry, each present, active,
+    # enabled. The retired sidecars stay in the layout so a rollback, by these
+    # scripts or the previous package's, can put them back as they were.
+    # Without systemd nothing needs the file: the enablement links are put back
+    # from the markers in the backup directory.
+    mark_enabled "$command_proxy_service" "$proxy_enabled"
+    mark_enabled "$fleet_telemetry_service" "$telemetry_enabled"
+    [ -d /run/systemd/system ] || return 0
+
     state_tmp="${state_file}.$$"
-    (umask 077 && printf '%s %s %s 0 0 0 0 0 0\n' \
-        "$hub_present" "$hub_active" "$hub_enabled" > "$state_tmp")
+    (umask 077 && printf '%s %s %s %s %s %s %s %s %s\n' \
+        "$hub_present" "$hub_active" "$hub_enabled" \
+        "$proxy_present" "$proxy_active" "$proxy_enabled" \
+        "$telemetry_present" "$telemetry_active" "$telemetry_enabled" > "$state_tmp")
     mv -f "$state_tmp" "$state_file"
 }
 
-# The command proxy and Fleet Telemetry sidecars are retired. An older package
-# may have enabled them; stop and disable them while their units still exist,
-# before dpkg removes the files. A failure here must not block the upgrade.
-retire_sidecar() {
-    unit_available "$1" || return 0
-    systemctl stop "$1" || echo "could not stop retired $1" >&2
-    systemctl disable "$1" || echo "could not disable retired $1" >&2
+sidecar_is_retired() {
+    retired_active=$(systemctl is-active "$1" 2>/dev/null) || true
+    case $retired_active in inactive|failed) ;; *) return 1 ;; esac
+    retired_enabled=$(systemctl is-enabled "$1" 2>/dev/null) || true
+    case $retired_enabled in enabled|enabled-runtime) return 1 ;; esac
     return 0
+}
+
+remove_sidecar_links() {
+    for links_dir in "$systemd_admin_dir"/*.wants "$systemd_admin_dir"/*.requires; do
+        [ -d "$links_dir" ] || continue
+        if [ -L "$links_dir/$1" ]; then
+            rm -f "$links_dir/$1" || return 1
+        fi
+    done
+    ! sidecar_links_present "$1"
+}
+
+# The command proxy and Fleet Telemetry sidecars are retired. An older package
+# may have enabled and started them. Each one that is present must be stopped
+# and disabled before dpkg removes its files: removing a unit file does not
+# stop a running process and leaves a dangling enablement link. If that cannot
+# be verified the upgrade fails with the installation still in place.
+retire_sidecar() {
+    retired_service=$1
+    retired_present=$2
+    [ "$retired_present" = 1 ] || return 0
+    if [ -d /run/systemd/system ]; then
+        systemctl stop "$retired_service" || true
+        systemctl disable "$retired_service" || true
+        systemctl disable --runtime "$retired_service" >/dev/null 2>&1 || true
+        sidecar_is_retired "$retired_service" || {
+            echo "Cannot stop and disable the retired $retired_service." >&2
+            echo "The upgrade was stopped before it changed the installation." >&2
+            echo "Run: systemctl disable --now $retired_service, then upgrade again." >&2
+            return 1
+        }
+    else
+        remove_sidecar_links "$retired_service" || {
+            echo "Cannot remove the enablement links of the retired $retired_service." >&2
+            echo "The upgrade was stopped before it changed the installation." >&2
+            return 1
+        }
+    fi
+}
+
+# Undo retire_sidecar when the upgrade preparation fails after it ran.
+restore_sidecar_enablement() {
+    [ "$2" = 1 ] && [ "$3" = 1 ] || return 0
+    systemctl enable "$1"
 }
 
 stop_if_active() {
@@ -99,14 +216,33 @@ backup_optional_file() {
 }
 install -d -o root -g root -m 0700 "$backup_dir"
 services_recorded=0
+hub_active=0
+proxy_present=0
+proxy_active=0
+proxy_enabled=0
+telemetry_present=0
+telemetry_active=0
+telemetry_enabled=0
 
 cleanup_on_failure() {
     status=$?
     trap - EXIT HUP INT TERM
     if [ "$status" -ne 0 ]; then
         services_restored=1
+        if [ "$services_recorded" = 1 ]; then
+            # The sidecars may already be retired: put their enablement back
+            # first, then start everything that was running, in unit order.
+            restore_sidecar_enablement "$command_proxy_service" "$proxy_present" \
+                "$proxy_enabled" || services_restored=0
+            restore_sidecar_enablement "$fleet_telemetry_service" "$telemetry_present" \
+                "$telemetry_enabled" || services_restored=0
+        fi
         if [ "$services_recorded" = 1 ] && [ -d /run/systemd/system ]; then
+            [ "$proxy_active" = 0 ] || start_after_reset "$command_proxy_service" \
+                || services_restored=0
             [ "$hub_active" = 0 ] || start_after_reset "$service" || services_restored=0
+            [ "$telemetry_active" = 0 ] || start_after_reset "$fleet_telemetry_service" \
+                || services_restored=0
         fi
         rm -f "${state_file}.$$"
         if [ "$services_restored" = 1 ]; then
@@ -132,19 +268,23 @@ trap 'exit 1' HUP INT TERM
 install -o root -g root -m 0755 "$hub_binary" "$backup_dir/tesatlas-hub"
 install -o root -g root -m 0644 "$unit_file" "$backup_dir/tesatlas-hub.service"
 backup_optional_file "$terminal_failure_target_file" tesatlas-hub-terminal-failure.target 0644
+# The retired sidecars' payload and configuration stay in the backup until the
+# new Hub has passed its health check, so a rollback can bring them back.
+backup_optional_file "$command_proxy_binary" tesla-http-proxy 0755
+backup_optional_file "$fleet_telemetry_binary" fleet-telemetry 0755
+backup_optional_file "$command_proxy_unit_file" tesatlas-command-proxy.service 0644
+backup_optional_file "$fleet_telemetry_unit_file" tesatlas-fleet-telemetry.service 0644
+backup_optional_file "$command_proxy_config" command-proxy.env 0644
+backup_optional_file "$fleet_telemetry_config" fleet-telemetry.json 0644
 
-if [ -d /run/systemd/system ]; then
-    record_service_state
-    services_recorded=1
-else
-    hub_present=0
-    hub_active=0
-    hub_enabled=0
-fi
+record_service_state
+services_recorded=1
 
+# Retire the sidecars first: if one cannot be stopped the Hub is still running.
+retire_sidecar "$fleet_telemetry_service" "$telemetry_present" || exit 1
+retire_sidecar "$command_proxy_service" "$proxy_present" || exit 1
 if [ -d /run/systemd/system ]; then
     stop_if_active "$service" "$hub_active"
-    retire_sidecar "$fleet_telemetry_service"
-    retire_sidecar "$command_proxy_service"
 fi
+retire_conffiles "$@"
 trap - EXIT HUP INT TERM
