@@ -55,6 +55,53 @@ the maximum, rotating its bearer returns the current bearer unchanged with
 with `POST /v1/device/revoke`; clients call it only when discovery advertises
 `auth.revoke`, which the Hub does whenever paired-device authentication is on.
 
+## Private LAN listener for a history-only Hub
+
+A history-only Hub (`[import_source] mode = "history-only"`) listens on loopback
+by default. To let phones on your network pair and read history, it can instead
+listen on exactly one private IPv4 address, with TLS and the same paired-device
+bearer authorisation:
+
+```toml
+bind = "192.168.1.20:8443"
+
+[tls]
+certificate_path = "/var/lib/tesatlas-hub/tls/lan-tls-<id>-certificate.pem"
+private_key_path = "/var/lib/tesatlas-hub/tls/lan-tls-<id>-private-key.pem"
+public_url = "https://192.168.1.20:8443/"
+```
+
+The Hub refuses to load or start a history-only configuration that:
+
+- binds `0.0.0.0` or `::` (a wildcard listener);
+- binds any IPv6 address other than loopback;
+- binds an IPv4 address outside 10.0.0.0/8, 172.16.0.0/12 and 192.168.0.0/16,
+  including carrier-grade NAT (100.64.0.0/10), link-local and public addresses;
+- binds a private address without `[tls]`, or with an `http://` URL;
+- has a `public_url` other than `https://<bind address>:<bind port>/`
+  (`https://<bind address>/` on port 443);
+- has a certificate that does not name the bind address (checked at start).
+
+`lan-tls --listen-ip <address>` makes the identity: a self-signed P-256
+certificate valid for 397 days whose only name is that address, with its key in
+the data folder's `tls/` (folder 0700, files 0600, owned by the Hub user). It
+prints the `bind`, `[tls]` values and `tlsPin`, the certificate's SHA-256 that
+every pairing link carries; the key is never printed. Run it as the Hub user.
+Add `--port` for a port other than 8443. Without `--identity-only` it also
+writes `bind` and `[tls]` into the configuration, which needs a configuration
+folder the Hub user can write; with `--identity-only` it writes only the
+identity and you copy the printed values into the configuration yourself.
+Running it again for the same address answers `existing` and changes nothing.
+Restart the Hub after any change.
+
+To change the address, or to replace the certificate before it expires, run
+`lan-tls --listen-ip <address> --renew`. The new certificate has a new pin, so
+every paired phone must pair again; revoke phones you no longer use with
+`control revoke-device`. Without `--identity-only` the previous identity files
+are removed; with it, delete them yourself once the Hub serves the new one. See
+[Install on Debian](install-debian.md#pair-a-phone-over-your-network) for the
+packaged steps.
+
 ## Browser clients
 
 Cross-origin browser access is disabled by default. List each permitted browser

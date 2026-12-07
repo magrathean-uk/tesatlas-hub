@@ -86,10 +86,70 @@ check should confirm its `ready` response and match
 `x-teslatlas-native-process-id` to the selected unit's `MainPID`. Do not send pairing
 or bearer credentials over the packaged default's plain loopback HTTP listener.
 
+## Pair a phone over your network
+
+A history-only Hub reads its history from your recorder and serves it on
+loopback until you choose one private address for it (see
+[Private LAN listener](configuration.md#private-lan-listener-for-a-history-only-hub)).
+Pick the address this machine has on your network, such as `192.168.1.20`,
+and make the identity as the service user. The configuration folder belongs to
+root, so use `--identity-only`:
+
+```sh
+sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+  --config /etc/tesatlas-hub/config.toml \
+  lan-tls --listen-ip 192.168.1.20 --identity-only
+```
+
+It prints `bind`, `publicUrl`, `certificatePath`, `privateKeyPath` and
+`tlsPin`. Put them in `/etc/tesatlas-hub/config.toml` with
+`sudoedit /etc/tesatlas-hub/config.toml`:
+
+```toml
+bind = "192.168.1.20:8443"
+
+[tls]
+certificate_path = "<certificatePath>"
+private_key_path = "<privateKeyPath>"
+public_url = "https://192.168.1.20:8443/"
+```
+
+Restart the Hub and check that it listens on that address alone:
+
+```sh
+sudo systemctl restart tesatlas-hub.service
+sudo ss -ltn 'sport = :8443'
+```
+
+Create a single-use pairing link while the Hub runs and open it in the
+Tesatlas app on the phone:
+
+```sh
+sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+  --config /etc/tesatlas-hub/config.toml control pair --label "My iPhone"
+```
+
+The link expires after 15 minutes (`--expires-in-seconds` changes this). It
+carries the address and the certificate pin; the phone connects only to a Hub
+showing that certificate. List and revoke paired phones with:
+
+```sh
+sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+  --config /etc/tesatlas-hub/config.toml control paired-devices
+sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+  --config /etc/tesatlas-hub/config.toml control revoke-device <device id>
+```
+
+If the address changes, or before the certificate expires (397 days), run the
+same `lan-tls` command with the new address and `--renew`, update `bind` and
+`[tls]`, restart, then pair each phone again. Allow TCP 8443 from your network
+only in any host firewall; never forward it from the internet.
+
 ## Paths and sandboxing
 
 Keep `data_dir = "/var/lib/tesatlas-hub"` for the packaged unit. TLS keys and
-certificates belong below `/etc/tesatlas-hub`; `ProtectHome=true` prevents the
+certificates belong below `/etc/tesatlas-hub`, or in the data folder's `tls/`
+when `lan-tls` makes them, owned by `tesatlas`; `ProtectHome=true` prevents the
 service from reading `/home`, `/root`, or `/run/user`.
 
 To add another writable data path, create it as the service user and add an
