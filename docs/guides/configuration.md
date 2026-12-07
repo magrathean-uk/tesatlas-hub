@@ -531,8 +531,8 @@ and are not undone by a collector retry.
 
 Fleet mode uses Fleet API credentials and can use native Fleet Telemetry push:
 
-The example below is for the packaged Debian services. Its command proxy is
-fixed to loopback port `4445` by `/etc/tesatlas-hub/command-proxy.env`:
+The Debian package ships no command proxy or Fleet Telemetry receiver. The example
+below assumes a separately run command proxy on loopback port `4445`:
 
 ```toml
 [collector]

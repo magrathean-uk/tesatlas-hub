@@ -33,8 +33,8 @@ dpkg-deb --field \
 ```
 
 The Debian metadata must report package `tesatlas-hub`, version
-`2026.36.2-1`, and the selected architecture. The core-only package omits Fleet
-sidecars. Its product-version source route does not replace the separately
+`2026.36.2-1`, and the selected architecture. The package ships only `tesatlas-hub`: it
+has no command-proxy or Fleet Telemetry sidecar. Its product-version source route does not replace the separately
 recorded exact source commit and source-export checksum.
 
 ## Current source-built 2026.36.2 Linux ARM64 container
@@ -160,7 +160,9 @@ dpkg-deb --contents dist/tesatlas-hub_1.0.0_amd64.deb
 ```
 
 The package must report `tesatlas-hub`, version `1.0.0-1`, and the architecture
-of its Hub and sidecar binaries. Repeat with the ARM64 package on ARM64.
+of its Hub binary. The contents must list `/usr/bin/tesatlas-hub` and
+`tesatlas-hub.service` only: no command-proxy or Fleet Telemetry binary, unit or
+configuration file. Repeat with the ARM64 package on ARM64.
 
 ## Verify source and notices
 

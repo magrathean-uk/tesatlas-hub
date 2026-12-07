@@ -3,32 +3,24 @@
 set -eu
 
 usage() {
-    echo "usage: SOURCE_DATE_EPOCH=UNIX_SECONDS $0 --binary PATH --version VERSION --source-commit 40_HEX --output PATH --legal-bundle PATH [--architecture amd64|arm64] [--command-proxy-binary PATH --fleet-telemetry-binary PATH --go-proxy-evidence PATH --fleet-telemetry-evidence PATH]" >&2
+    echo "usage: SOURCE_DATE_EPOCH=UNIX_SECONDS $0 --binary PATH --version VERSION --source-commit 40_HEX --output PATH --legal-bundle PATH [--architecture amd64|arm64]" >&2
     exit 64
 }
 
 binary=
-command_proxy_binary=
-fleet_telemetry_binary=
 version=
 source_commit=
 output=
 architecture=
 legal_bundle=
-go_proxy_evidence=
-fleet_telemetry_evidence=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --binary) [ "$#" -ge 2 ] || usage; binary=$2; shift 2 ;;
-        --command-proxy-binary) [ "$#" -ge 2 ] || usage; command_proxy_binary=$2; shift 2 ;;
-        --fleet-telemetry-binary) [ "$#" -ge 2 ] || usage; fleet_telemetry_binary=$2; shift 2 ;;
         --version) [ "$#" -ge 2 ] || usage; version=$2; shift 2 ;;
         --source-commit) [ "$#" -ge 2 ] || usage; source_commit=$2; shift 2 ;;
         --output) [ "$#" -ge 2 ] || usage; output=$2; shift 2 ;;
         --architecture) [ "$#" -ge 2 ] || usage; architecture=$2; shift 2 ;;
         --legal-bundle) [ "$#" -ge 2 ] || usage; legal_bundle=$2; shift 2 ;;
-        --go-proxy-evidence) [ "$#" -ge 2 ] || usage; go_proxy_evidence=$2; shift 2 ;;
-        --fleet-telemetry-evidence) [ "$#" -ge 2 ] || usage; fleet_telemetry_evidence=$2; shift 2 ;;
         *) usage ;;
     esac
 done
@@ -45,15 +37,6 @@ esac
 [ "${#source_date_epoch}" -le 10 ] \
     || { echo "SOURCE_DATE_EPOCH must be an explicit Unix timestamp" >&2; exit 65; }
 export SOURCE_DATE_EPOCH=$source_date_epoch
-case "${command_proxy_binary:+set}:${fleet_telemetry_binary:+set}" in
-    :) include_fleet_sidecars=false
-       [ -z "$go_proxy_evidence" ] && [ -z "$fleet_telemetry_evidence" ] \
-           || { echo "sidecar evidence requires sidecar binaries" >&2; exit 64; } ;;
-    set:set) include_fleet_sidecars=true
-       [ -n "$go_proxy_evidence" ] && [ -n "$fleet_telemetry_evidence" ] \
-           || { echo "sidecar binaries require both sidecar evidence directories" >&2; exit 64; } ;;
-    *) echo "both sidecar binaries must be supplied together" >&2; exit 64 ;;
-esac
 regular_binary_path() {
     input=$1
     label=$2
@@ -88,20 +71,6 @@ require_hub_source_commit() {
     [ "$source_output" = "$expected_output" ]
 }
 binary=$(regular_binary_path "$binary" 'binary')
-if [ "$include_fleet_sidecars" = true ]; then
-    command_proxy_binary=$(regular_binary_path "$command_proxy_binary" 'command proxy binary')
-    fleet_telemetry_binary=$(regular_binary_path "$fleet_telemetry_binary" 'Fleet Telemetry binary')
-fi
-sha256_file() {
-    if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | awk '{print $1}'
-    elif command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 "$1" | awk '{print $1}'
-    else
-        echo "sha256sum or shasum is required" >&2
-        exit 69
-    fi
-}
 command -v readelf >/dev/null 2>&1 || {
     echo "readelf is required; install binutils" >&2
     exit 69
@@ -129,48 +98,10 @@ legal_helper="$root/scripts/legal-bundle.py"
 [ -f "$legal_helper" ] && [ ! -L "$legal_helper" ] \
     || { echo "dependency legal bundle verifier is missing or unsafe" >&2; exit 65; }
 verify_legal_bundle() {
-    if [ "$include_fleet_sidecars" = true ]; then
-        python3 "$legal_helper" --repo "$root" --verify-dir "$legal_bundle" \
-            --go-proxy-evidence "$go_proxy_evidence" \
-            --fleet-telemetry-evidence "$fleet_telemetry_evidence"
-    else
-        python3 "$legal_helper" --repo "$root" --verify-dir "$legal_bundle"
-    fi
+    python3 "$legal_helper" --repo "$root" --verify-dir "$legal_bundle"
 }
 verify_legal_bundle >/dev/null \
     || { echo "dependency legal bundle is invalid" >&2; exit 65; }
-if [ "$include_fleet_sidecars" = true ]; then
-    sidecar_lock="$root/packaging/linux/sidecar-sha256.lock"
-    [ -f "$sidecar_lock" ] && [ ! -L "$sidecar_lock" ] \
-        || { echo "reviewed Linux sidecar lock is missing or unsafe" >&2; exit 65; }
-    lock_values=$(awk -v wanted="$architecture" '
-        /^[[:space:]]*(#|$)/ { next }
-        NF != 3 || ($1 != "amd64" && $1 != "arm64") { invalid = 1; next }
-        seen[$1]++
-        $1 == wanted { selected = $2 " " $3 }
-        END {
-            if (invalid || seen["amd64"] != 1 || seen["arm64"] != 1 || selected == "") exit 1
-            print selected
-        }
-    ' "$sidecar_lock") || {
-        echo "reviewed Linux sidecar lock is invalid" >&2
-        exit 65
-    }
-    command_proxy_sha256=${lock_values%% *}
-    fleet_telemetry_sha256=${lock_values#* }
-    [ "$command_proxy_sha256" != "$lock_values" ] \
-        && [ "$fleet_telemetry_sha256" != "$lock_values" ] \
-        && [ "${fleet_telemetry_sha256#* }" = "$fleet_telemetry_sha256" ] \
-        || { echo "reviewed Linux sidecar lock is invalid" >&2; exit 65; }
-    for reviewed_digest in "$command_proxy_sha256" "$fleet_telemetry_sha256"; do
-        printf '%s\n' "$reviewed_digest" | grep -Eq '^[0-9a-f]{64}$' \
-            || { echo "reviewed Linux sidecar lock is invalid" >&2; exit 65; }
-    done
-    [ "$(sha256_file "$command_proxy_binary")" = "$command_proxy_sha256" ] \
-        || { echo "command proxy does not match the reviewed Linux build" >&2; exit 65; }
-    [ "$(sha256_file "$fleet_telemetry_binary")" = "$fleet_telemetry_sha256" ] \
-        || { echo "Fleet Telemetry receiver does not match the reviewed Linux build" >&2; exit 65; }
-fi
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
     || { echo "version must be semver with an optional prerelease" >&2; exit 65; }
 printf '%s\n' "$source_commit" | grep -Eq '^[0-9a-f]{40}$' \
@@ -271,39 +202,12 @@ validate_elf_binary() {
 
 validate_elf_binary "$binary" 'binary'
 binary_is_dynamic=$validated_binary_is_dynamic
-command_proxy_is_dynamic=false
-fleet_telemetry_is_dynamic=false
-if [ "$include_fleet_sidecars" = true ]; then
-    validate_elf_binary "$command_proxy_binary" 'command proxy binary'
-    command_proxy_is_dynamic=$validated_binary_is_dynamic
-    validate_elf_binary "$fleet_telemetry_binary" 'Fleet Telemetry binary'
-    fleet_telemetry_is_dynamic=$validated_binary_is_dynamic
-fi
 
 stage=$(mktemp -d "${TMPDIR:-/tmp}/tesatlas-hub-deb.XXXXXX")
 trap 'find "$stage" -depth -delete' EXIT HUP INT TERM
 package_root="$stage/debian/tesatlas-hub"
 
 install -D -m 0755 "$binary" "$package_root/usr/bin/tesatlas-hub"
-if [ "$include_fleet_sidecars" = true ]; then
-    install -D -m 0755 "$command_proxy_binary" \
-        "$package_root/usr/lib/tesatlas-hub/tesla-http-proxy"
-    install -D -m 0755 "$fleet_telemetry_binary" \
-        "$package_root/usr/lib/tesatlas-hub/fleet-telemetry"
-    [ "$(sha256_file "$package_root/usr/lib/tesatlas-hub/tesla-http-proxy")" \
-        = "$command_proxy_sha256" ] \
-        || { echo "staged command proxy digest changed" >&2; exit 65; }
-    [ "$(sha256_file "$package_root/usr/lib/tesatlas-hub/fleet-telemetry")" \
-        = "$fleet_telemetry_sha256" ] \
-        || { echo "staged Fleet Telemetry receiver digest changed" >&2; exit 65; }
-    mkdir -p "$package_root/usr/share/doc/tesatlas-hub"
-    printf '%s  %s\n%s  %s\n' \
-        "$command_proxy_sha256" tesla-http-proxy \
-        "$fleet_telemetry_sha256" fleet-telemetry \
-        > "$package_root/usr/share/doc/tesatlas-hub/SIDECAR_SHA256SUMS"
-    install -m 0644 "$sidecar_lock" \
-        "$package_root/usr/share/doc/tesatlas-hub/SIDECAR_BUILD_LOCK"
-fi
 mkdir -p "$stage/debian"
 printf '%s\n' \
     'Source: tesatlas-hub' \
@@ -315,20 +219,12 @@ printf '%s\n' \
     "Architecture: $architecture" \
     'Description: Self-hosted multi-car Tesla telemetry hub' > "$stage/debian/control"
 runtime_dependencies=
-if [ "$binary_is_dynamic" = true ] \
-    || [ "$command_proxy_is_dynamic" = true ] \
-    || [ "$fleet_telemetry_is_dynamic" = true ]; then
+if [ "$binary_is_dynamic" = true ]; then
     command -v dpkg-shlibdeps >/dev/null 2>&1 || {
         echo "dpkg-shlibdeps is required for dynamic binaries; install dpkg-dev" >&2
         exit 69
     }
-    set -- -O
-    [ "$binary_is_dynamic" = false ] \
-        || set -- "$@" -e "debian/tesatlas-hub/usr/bin/tesatlas-hub"
-    [ "$command_proxy_is_dynamic" = false ] \
-        || set -- "$@" -e "debian/tesatlas-hub/usr/lib/tesatlas-hub/tesla-http-proxy"
-    [ "$fleet_telemetry_is_dynamic" = false ] \
-        || set -- "$@" -e "debian/tesatlas-hub/usr/lib/tesatlas-hub/fleet-telemetry"
+    set -- -O -e "debian/tesatlas-hub/usr/bin/tesatlas-hub"
     if ! shlib_substvars=$(CDPATH='' cd -- "$stage" && dpkg-shlibdeps "$@"); then
         echo "failed to determine shared-library dependencies" >&2
         exit 65
@@ -362,20 +258,8 @@ escaped_runtime_dependency_suffix=$(printf '%s' "$runtime_dependency_suffix" | s
 
 install -D -m 0644 "$root/packaging/linux/tesatlas-hub.service" \
     "$package_root/lib/systemd/system/tesatlas-hub.service"
-install -D -m 0644 "$root/packaging/linux/tesatlas-hub-terminal-failure.target" \
-    "$package_root/lib/systemd/system/tesatlas-hub-terminal-failure.target"
 install -D -m 0644 "$root/packaging/linux/config.toml" \
     "$package_root/etc/tesatlas-hub/config.toml"
-if [ "$include_fleet_sidecars" = true ]; then
-    install -D -m 0644 "$root/packaging/linux/tesatlas-command-proxy.service" \
-        "$package_root/lib/systemd/system/tesatlas-command-proxy.service"
-    install -D -m 0644 "$root/packaging/linux/tesatlas-fleet-telemetry.service" \
-        "$package_root/lib/systemd/system/tesatlas-fleet-telemetry.service"
-    install -D -m 0644 "$root/packaging/linux/command-proxy.env" \
-        "$package_root/etc/tesatlas-hub/command-proxy.env"
-    install -D -m 0644 "$root/packaging/linux/fleet-telemetry.json" \
-        "$package_root/etc/tesatlas-hub/fleet-telemetry.json"
-fi
 install -D -m 0644 "$root/LICENSE" "$package_root/usr/share/doc/tesatlas-hub/copyright"
 install -D -m 0644 "$root/NOTICE" "$package_root/usr/share/doc/tesatlas-hub/NOTICE"
 install -D -m 0644 "$root/docs/legal/third-party-notices.md" \
@@ -394,15 +278,6 @@ for legal_component in RUST_THIRD_PARTY_NOTICES.generated.md \
     rust-dependency-inventory.json rust-sbom.spdx.json legal-bundle-manifest.json; do
     install -m 0644 "$legal_bundle/$legal_component" "$dependency_legal/$legal_component"
 done
-if [ "$include_fleet_sidecars" = true ]; then
-    for legal_component in FLEET_TELEMETRY_THIRD_PARTY_NOTICES.generated.md \
-        GO_THIRD_PARTY_NOTICES.generated.md fleet-telemetry-bridge-lock.json \
-        fleet-telemetry-dependency-inventory.json fleet-telemetry-legal-lock.json \
-        fleet-telemetry-license-material.tar.gz fleet-telemetry-sbom.spdx.json \
-        go-dependency-inventory.json go-sbom.spdx.json; do
-        install -m 0644 "$legal_bundle/$legal_component" "$dependency_legal/$legal_component"
-    done
-fi
 verify_legal_bundle >/dev/null \
     || { echo "dependency legal bundle changed while packaging" >&2; exit 65; }
 for legal_component in "$legal_bundle"/*; do
@@ -420,11 +295,6 @@ sed \
     -e "s|@RUNTIME_DEPENDS@|$escaped_runtime_dependency_suffix|g" \
     "$root/packaging/linux/control.in" > "$package_root/DEBIAN/control"
 printf '%s\n' '/etc/tesatlas-hub/config.toml' > "$package_root/DEBIAN/conffiles"
-if [ "$include_fleet_sidecars" = true ]; then
-    printf '%s\n' \
-        '/etc/tesatlas-hub/command-proxy.env' \
-        '/etc/tesatlas-hub/fleet-telemetry.json' >> "$package_root/DEBIAN/conffiles"
-fi
 
 mkdir -p "$(dirname -- "$output")"
 dpkg-deb --root-owner-group --build "$package_root" "$output"

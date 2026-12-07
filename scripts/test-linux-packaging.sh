@@ -16,13 +16,8 @@ config_file="$test_root/config.toml"
 installed_binary="$test_root/tesatlas-hub"
 installed_unit="$test_root/tesatlas-hub.service"
 installed_terminal_failure_target="$test_root/tesatlas-hub-terminal-failure.target"
-installed_proxy="$test_root/tesla-http-proxy"
-installed_fleet="$test_root/fleet-telemetry"
-installed_proxy_unit="$test_root/tesatlas-command-proxy.service"
-installed_fleet_unit="$test_root/tesatlas-fleet-telemetry.service"
-installed_proxy_config="$test_root/command-proxy.env"
-installed_fleet_config="$test_root/fleet-telemetry.json"
 schema_upgraded="$test_root/schema-upgraded"
+maintscript_log="$test_root/maintscript.log"
 captured_control="$test_root/control"
 mkdir -p "$maintainer_bin" "$elf_bin" "$systemd_dir"
 export TESATLAS_HUB_MAINTAINER_STATE_FILE="$maintainer_state"
@@ -36,27 +31,16 @@ export TESATLAS_HUB_CONFIG="$config_file"
 export TESATLAS_HUB_BINARY="$installed_binary"
 export TESATLAS_HUB_UNIT_FILE="$installed_unit"
 export TESATLAS_HUB_TERMINAL_FAILURE_TARGET_FILE="$installed_terminal_failure_target"
-export TESATLAS_COMMAND_PROXY_BINARY="$installed_proxy"
-export TESATLAS_FLEET_TELEMETRY_BINARY="$installed_fleet"
-export TESATLAS_COMMAND_PROXY_UNIT_FILE="$installed_proxy_unit"
-export TESATLAS_FLEET_TELEMETRY_UNIT_FILE="$installed_fleet_unit"
-export TESATLAS_COMMAND_PROXY_CONFIG="$installed_proxy_config"
-export TESATLAS_FLEET_TELEMETRY_CONFIG="$installed_fleet_config"
 export HUB_SCHEMA_UPGRADED_FILE="$schema_upgraded"
 
 grep -Fqx 'StateDirectoryMode=0700' "$root/packaging/linux/tesatlas-hub.service" || {
     echo 'test-linux-packaging: systemd state directory is not private' >&2
     exit 1
 }
-for unit in \
-    "$root/packaging/linux/tesatlas-hub.service" \
-    "$root/packaging/linux/tesatlas-command-proxy.service" \
-    "$root/packaging/linux/tesatlas-fleet-telemetry.service"; do
-    grep -Fqx 'StartLimitIntervalSec=300' "$unit" \
-        || { echo "test-linux-packaging: missing service restart interval limit: $unit" >&2; exit 1; }
-    grep -Fqx 'StartLimitBurst=5' "$unit" \
-        || { echo "test-linux-packaging: missing service restart burst limit: $unit" >&2; exit 1; }
-done
+grep -Fqx 'StartLimitIntervalSec=300' "$root/packaging/linux/tesatlas-hub.service" \
+    || { echo 'test-linux-packaging: missing service restart interval limit' >&2; exit 1; }
+grep -Fqx 'StartLimitBurst=5' "$root/packaging/linux/tesatlas-hub.service" \
+    || { echo 'test-linux-packaging: missing service restart burst limit' >&2; exit 1; }
 for setting in \
     'UMask=0077' \
     'CapabilityBoundingSet=' \
@@ -94,54 +78,46 @@ test_sha256() {
     fi
 }
 
-grep -Fqx 'Before=tesatlas-hub.service' \
-    "$root/packaging/linux/tesatlas-command-proxy.service" \
-    || fail 'command proxy is not ordered before Hub'
-grep -Fq 'ExecStartPost=/bin/bash -ec' \
-    "$root/packaging/linux/tesatlas-command-proxy.service" \
-    || fail 'command proxy has no bounded listener readiness gate'
-grep -Fq '$${TESLA_HTTP_PROXY_HOST}' \
-    "$root/packaging/linux/tesatlas-command-proxy.service" \
-    || fail 'command proxy readiness does not use configured host'
-grep -Fq '$${TESLA_HTTP_PROXY_PORT}' \
-    "$root/packaging/linux/tesatlas-command-proxy.service" \
-    || fail 'command proxy readiness does not use configured port'
-grep -Fqx 'TimeoutStartSec=20' "$root/packaging/linux/tesatlas-command-proxy.service" \
-    || fail 'command proxy readiness is not time bounded'
-grep -Fqx 'Wants=network-online.target tesatlas-command-proxy.service tesatlas-fleet-telemetry.service' \
-    "$root/packaging/linux/tesatlas-hub.service" \
-    || fail 'Hub does not pull in configured sidecars'
-grep -Fqx 'OnFailure=tesatlas-hub-terminal-failure.target' \
-    "$root/packaging/linux/tesatlas-hub.service" \
-    || fail 'Hub does not stop companions after restart exhaustion'
+# The Linux package ships only tesatlas-hub: the retired command proxy and Fleet
+# Telemetry sidecars have no unit, conffile, lock, binary or reference left.
+[ "$(cd "$root/packaging/linux" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" = \
+    './config.toml ./control.in ./postinst ./postrm ./preinst ./prerm ./tesatlas-hub.service ' ] \
+    || fail 'packaging/linux holds files other than the Hub package payload'
+grep -Fqx 'Wants=network-online.target' "$root/packaging/linux/tesatlas-hub.service" \
+    || fail 'Hub unit wants more than the network target'
+for retired in command-proxy fleet-telemetry terminal-failure; do
+    if grep -Fiq "$retired" "$root/packaging/linux/tesatlas-hub.service" \
+        "$root/packaging/linux/control.in" "$root/packaging/linux/config.toml"; then
+        fail "Hub unit, control or config still mention $retired"
+    fi
+done
+if grep -Fq python3 "$root/packaging/linux/control.in"; then
+    fail 'package still depends on python3, which no maintainer script uses'
+fi
+for script in preinst postinst prerm postrm; do
+    if grep -Eiq 'python' "$root/packaging/linux/$script"; then
+        fail "maintainer script uses python: $script"
+    fi
+done
 grep -Fqx 'Restart=always' "$root/packaging/linux/tesatlas-hub.service" \
     || fail 'Hub does not self-heal after an unexpected clean exit'
 grep -Fqx 'RestartMode=direct' "$root/packaging/linux/tesatlas-hub.service" \
-    || fail 'Hub transient restarts incorrectly notify companion units'
-for sidecar_unit in "$root/packaging/linux/tesatlas-command-proxy.service" \
-    "$root/packaging/linux/tesatlas-fleet-telemetry.service"; do
-    grep -Fqx 'PartOf=tesatlas-hub.service' "$sidecar_unit" \
-        || fail "sidecar does not follow Hub stop/restart: $sidecar_unit"
-    if grep -Fqx 'BindsTo=tesatlas-hub.service' "$sidecar_unit"; then
-        fail "sidecar cannot run independently during Fleet setup: $sidecar_unit"
-    fi
-done
-grep -Fqx 'Conflicts=tesatlas-command-proxy.service tesatlas-fleet-telemetry.service' \
-    "$root/packaging/linux/tesatlas-hub-terminal-failure.target" \
-    || fail 'terminal failure target does not stop both companions'
-grep -Fqx 'StopWhenUnneeded=yes' \
-    "$root/packaging/linux/tesatlas-hub-terminal-failure.target" \
-    || fail 'terminal failure target can block later recovery'
-grep -Fqx 'RefuseManualStart=yes' \
-    "$root/packaging/linux/tesatlas-hub-terminal-failure.target" \
-    || fail 'terminal failure target accepts unsafe manual activation'
-grep -Fqx 'TESLA_HTTP_PROXY_PORT=4445' "$root/packaging/linux/command-proxy.env" \
-    || fail 'packaged command proxy port is not 4445'
+    || fail 'Hub unit does not restart directly'
+
 
 for utility in getent adduser chown chmod; do
     printf '%s\n' '#!/bin/sh' 'exit 0' > "$maintainer_bin/$utility"
     chmod 0755 "$maintainer_bin/$utility"
 done
+printf '%s\n' \
+    '#!/bin/sh' \
+    'printf "%s\n" "$*" >> "$MAINTSCRIPT_LOG"' > "$maintainer_bin/dpkg-maintscript-helper"
+chmod 0755 "$maintainer_bin/dpkg-maintscript-helper"
+export MAINTSCRIPT_LOG="$maintscript_log"
+: > "$maintscript_log"
+require_maintscript() {
+    grep -Fqx "$1" "$maintscript_log" || fail "missing dpkg-maintscript-helper call: $1"
+}
 printf '%s\n' \
     '#!/bin/sh' \
     'set -eu' \
@@ -269,16 +245,11 @@ printf '%s\n' old-unit > "$installed_unit"
 printf '%s\n' old-terminal-failure-target > "$installed_terminal_failure_target"
 if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
     SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
-    SYSTEMCTL_PROXY_PRESENT=1 SYSTEMCTL_PROXY_ACTIVE=1 SYSTEMCTL_PROXY_ENABLED=1 \
-    SYSTEMCTL_TELEMETRY_PRESENT=1 SYSTEMCTL_TELEMETRY_ACTIVE=1 \
-    SYSTEMCTL_TELEMETRY_ENABLED=1 \
-    SYSTEMCTL_FAIL_STOP_SERVICE=tesatlas-command-proxy.service \
+    SYSTEMCTL_FAIL_STOP_SERVICE=tesatlas-hub.service \
     sh "$test_root/preinst" upgrade 1.0.0; then
     fail 'failed service stop was accepted during upgrade preparation'
 fi
-require_log 'start tesatlas-command-proxy.service'
 require_log 'start tesatlas-hub.service'
-require_log 'start tesatlas-fleet-telemetry.service'
 [ ! -e "$maintainer_state" ] || fail 'recovered preinst failure retained service state'
 [ ! -e "$upgrade_backup" ] || fail 'recovered preinst failure retained payload backup'
 
@@ -306,41 +277,54 @@ require_log 'start tesatlas-hub.service'
 printf '%s\n' old-binary > "$installed_binary"
 printf '%s\n' old-unit > "$installed_unit"
 printf '%s\n' old-terminal-failure-target > "$installed_terminal_failure_target"
-printf '%s\n' old-proxy > "$installed_proxy"
-printf '%s\n' old-fleet > "$installed_fleet"
-printf '%s\n' old-proxy-unit > "$installed_proxy_unit"
-printf '%s\n' old-fleet-unit > "$installed_fleet_unit"
-printf '%s\n' old-proxy-config > "$installed_proxy_config"
-printf '%s\n' old-fleet-config > "$installed_fleet_config"
 PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
     SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
     SYSTEMCTL_PROXY_PRESENT=1 SYSTEMCTL_PROXY_ACTIVE=1 SYSTEMCTL_PROXY_ENABLED=1 \
     SYSTEMCTL_TELEMETRY_PRESENT=1 SYSTEMCTL_TELEMETRY_ACTIVE=1 \
     SYSTEMCTL_TELEMETRY_ENABLED=1 \
-    sh "$test_root/preinst" upgrade 1.0.0
-[ "$(cat "$maintainer_state")" = '1 1 1 1 1 1 1 1 1' ] \
-    || fail 'upgrade did not preserve Hub and sidecar state'
-require_log 'stop tesatlas-fleet-telemetry.service'
+    sh "$test_root/preinst" upgrade 2026.36.1
+[ "$(cat "$maintainer_state")" = '1 1 1 0 0 0 0 0 0' ] \
+    || fail 'upgrade did not record Hub-only state'
 require_log 'stop tesatlas-hub.service'
-require_log 'stop tesatlas-command-proxy.service'
+for retired_service in tesatlas-command-proxy.service tesatlas-fleet-telemetry.service; do
+    require_log "stop $retired_service"
+    require_log "disable $retired_service"
+done
+require_maintscript 'rm_conffile /etc/tesatlas-hub/command-proxy.env 2026.36.2-1 -- upgrade 2026.36.1'
+require_maintscript 'rm_conffile /etc/tesatlas-hub/fleet-telemetry.json 2026.36.2-1 -- upgrade 2026.36.1'
 printf '%s\n' new-binary > "$installed_binary"
 printf '%s\n' new-unit > "$installed_unit"
 PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
     SYSTEMCTL_ACTIVE=1 HUB_READY=1 \
     SYSTEMCTL_START_LIMIT_HIT=1 \
-    SYSTEMCTL_PROXY_PRESENT=1 SYSTEMCTL_PROXY_ACTIVE=1 \
-    SYSTEMCTL_TELEMETRY_PRESENT=1 SYSTEMCTL_TELEMETRY_ACTIVE=1 \
-    sh "$test_root/postinst" configure 1.0.0
+    sh "$test_root/postinst" configure 2026.36.1
 require_log 'daemon-reload'
-require_log 'reset-failed tesatlas-command-proxy.service'
-require_log 'start tesatlas-command-proxy.service'
 require_log 'reset-failed tesatlas-hub.service'
 require_log 'start tesatlas-hub.service'
-require_log 'reset-failed tesatlas-fleet-telemetry.service'
-require_log 'start tesatlas-fleet-telemetry.service'
+require_maintscript 'rm_conffile /etc/tesatlas-hub/command-proxy.env 2026.36.2-1 -- configure 2026.36.1'
+require_maintscript 'rm_conffile /etc/tesatlas-hub/fleet-telemetry.json 2026.36.2-1 -- configure 2026.36.1'
+for retired_service in tesatlas-command-proxy.service tesatlas-fleet-telemetry.service; do
+    if grep -Fqx "start $retired_service" "$systemctl_log" \
+        || grep -Fqx "enable $retired_service" "$systemctl_log"; then
+        fail "upgrade started or enabled retired $retired_service"
+    fi
+done
 grep -Fqx -- "-u tesatlas -- $installed_binary --config $config_file status" \
     "$hub_status_log" || fail 'upgrade did not query Hub readiness as the service user'
 [ ! -e "$upgrade_backup" ] || fail 'successful upgrade retained old payload'
+
+: > "$systemctl_log"
+printf '%s\n' old-binary > "$installed_binary"
+printf '%s\n' old-unit > "$installed_unit"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
+    SYSTEMCTL_PROXY_PRESENT=1 SYSTEMCTL_PROXY_ACTIVE=1 SYSTEMCTL_PROXY_ENABLED=1 \
+    SYSTEMCTL_FAIL_STOP_SERVICE=tesatlas-command-proxy.service \
+    sh "$test_root/preinst" upgrade 2026.36.1 2>/dev/null \
+    || fail 'a retired sidecar that cannot be stopped blocked the upgrade'
+require_log 'disable tesatlas-command-proxy.service'
+rm -f "$maintainer_state"
+rm -rf "$upgrade_backup"
 
 : > "$systemctl_log"
 : > "$hub_status_log"
@@ -352,12 +336,6 @@ PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
 printf '%s\n' same-schema-unhealthy > "$installed_binary"
 printf '%s\n' same-schema-unit > "$installed_unit"
 printf '%s\n' new-terminal-failure-target > "$installed_terminal_failure_target"
-printf '%s\n' new-proxy > "$installed_proxy"
-printf '%s\n' new-fleet > "$installed_fleet"
-printf '%s\n' new-proxy-unit > "$installed_proxy_unit"
-printf '%s\n' new-fleet-unit > "$installed_fleet_unit"
-printf '%s\n' new-proxy-config > "$installed_proxy_config"
-printf '%s\n' new-fleet-config > "$installed_fleet_config"
 if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
     SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_READY=0 \
     sh "$test_root/postinst" configure 1.0.0; then
@@ -367,25 +345,10 @@ grep -Fqx old-binary "$installed_binary" \
     || fail 'same-schema health failure did not restore old binary'
 grep -Fqx old-terminal-failure-target "$installed_terminal_failure_target" \
     || fail 'same-schema health failure did not restore terminal failure target'
-for restored_pair in \
-    "$installed_proxy:old-proxy" \
-    "$installed_fleet:old-fleet" \
-    "$installed_proxy_unit:old-proxy-unit" \
-    "$installed_fleet_unit:old-fleet-unit" \
-    "$installed_proxy_config:old-proxy-config" \
-    "$installed_fleet_config:old-fleet-config"; do
-    restored_path=${restored_pair%%:*}
-    restored_value=${restored_pair#*:}
-    grep -Fqx "$restored_value" "$restored_path" \
-        || fail "same-schema health failure did not restore $restored_path"
-done
 
 : > "$systemctl_log"
 : > "$hub_status_log"
-rm -f "$installed_proxy" "$installed_fleet" \
-    "$installed_proxy_unit" "$installed_fleet_unit" \
-    "$installed_proxy_config" "$installed_fleet_config" \
-    "$installed_terminal_failure_target"
+rm -f "$installed_terminal_failure_target"
 printf '%s\n' old-binary > "$installed_binary"
 printf '%s\n' old-unit > "$installed_unit"
 PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
@@ -394,25 +357,13 @@ PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
 printf '%s\n' new-binary > "$installed_binary"
 printf '%s\n' new-unit > "$installed_unit"
 printf '%s\n' newly-unpacked > "$installed_terminal_failure_target"
-for new_sidecar_path in \
-    "$installed_proxy" "$installed_fleet" \
-    "$installed_proxy_unit" "$installed_fleet_unit" \
-    "$installed_proxy_config" "$installed_fleet_config"; do
-    printf '%s\n' newly-unpacked > "$new_sidecar_path"
-done
 if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
     SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_READY=0 \
     sh "$test_root/postinst" configure 1.0.0; then
-    fail 'same-schema unhealthy Hub with new sidecars was accepted'
+    fail 'same-schema unhealthy Hub with a new terminal failure target was accepted'
 fi
-for absent_sidecar_path in \
-    "$installed_proxy" "$installed_fleet" \
-    "$installed_proxy_unit" "$installed_fleet_unit" \
-    "$installed_proxy_config" "$installed_fleet_config" \
-    "$installed_terminal_failure_target"; do
-    [ ! -e "$absent_sidecar_path" ] \
-        || fail "rollback retained newly introduced sidecar: $absent_sidecar_path"
-done
+[ ! -e "$installed_terminal_failure_target" ] \
+    || fail 'rollback retained a newly introduced terminal failure target'
 
 : > "$systemctl_log"
 : > "$hub_status_log"
@@ -540,47 +491,65 @@ PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
     sh "$test_root/prerm" remove
 require_log 'is-active --quiet tesatlas-hub.service'
 require_log 'is-enabled --quiet tesatlas-hub.service'
-require_log 'is-active --quiet tesatlas-command-proxy.service'
-require_log 'is-enabled --quiet tesatlas-command-proxy.service'
-require_log 'is-active --quiet tesatlas-fleet-telemetry.service'
-require_log 'is-enabled --quiet tesatlas-fleet-telemetry.service'
-require_log 'stop tesatlas-fleet-telemetry.service'
-require_log 'disable tesatlas-fleet-telemetry.service'
 require_log 'stop tesatlas-hub.service'
 require_log 'disable tesatlas-hub.service'
-require_log 'stop tesatlas-command-proxy.service'
-require_log 'disable tesatlas-command-proxy.service'
-[ "$(cat "$maintainer_state")" = '1 1 1 1 1 1 1 1 1' ] \
-    || fail 'remove did not preserve active/enabled Hub and sidecar state'
+for retired_service in tesatlas-command-proxy.service tesatlas-fleet-telemetry.service; do
+    if grep -Fq "$retired_service" "$systemctl_log"; then
+        fail "remove still tracks retired $retired_service"
+    fi
+done
+[ "$(cat "$maintainer_state")" = '1 1 1 0 0 0 0 0 0' ] \
+    || fail 'remove did not preserve active/enabled Hub state'
 
 : > "$systemctl_log"
 PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
     SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
-    SYSTEMCTL_PROXY_PRESENT=1 SYSTEMCTL_PROXY_ACTIVE=1 \
-    SYSTEMCTL_TELEMETRY_PRESENT=1 SYSTEMCTL_TELEMETRY_ACTIVE=1 \
     sh "$test_root/postinst" abort-remove
 require_log 'daemon-reload'
 require_log 'enable tesatlas-hub.service'
-require_log 'enable tesatlas-command-proxy.service'
-require_log 'enable tesatlas-fleet-telemetry.service'
-require_log 'start tesatlas-command-proxy.service'
 require_log 'start tesatlas-hub.service'
-require_log 'start tesatlas-fleet-telemetry.service'
 [ ! -e "$maintainer_state" ] || fail 'successful abort-remove retained rollback state'
+
+# A state file written by the previous package, which tracked both sidecars,
+# still parses. Only the Hub is restored: the retired sidecars are never
+# enabled or started again.
+printf '%s\n' '1 1 1 1 1 1 1 1 1' > "$maintainer_state"
+: > "$systemctl_log"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_PROXY_PRESENT=1 SYSTEMCTL_PROXY_ACTIVE=1 \
+    SYSTEMCTL_TELEMETRY_PRESENT=1 SYSTEMCTL_TELEMETRY_ACTIVE=1 \
+    sh "$test_root/postinst" abort-remove \
+    || fail 'nine-field state from the previous package was rejected'
+require_log 'enable tesatlas-hub.service'
+require_log 'start tesatlas-hub.service'
+for retired_service in tesatlas-command-proxy.service tesatlas-fleet-telemetry.service; do
+    if grep -Fq "$retired_service" "$systemctl_log"; then
+        fail "previous-package state restored retired $retired_service"
+    fi
+done
+[ ! -e "$maintainer_state" ] || fail 'nine-field state retained after a successful restore'
+
+for bad_state in '1 1 1 1 1 1 1 1 2' '1 1 1' '1 1 1 1 1 1 1 1 1 1' 'a b'; do
+    printf '%s\n' "$bad_state" > "$maintainer_state"
+    : > "$systemctl_log"
+    if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=1 \
+        sh "$test_root/postinst" abort-remove; then
+        fail "invalid service state accepted: $bad_state"
+    fi
+done
+rm -f "$maintainer_state"
 
 printf '%s\n' '1 1 1 1 1 1 1 1 1' > "$maintainer_state"
 : > "$systemctl_log"
 if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
-    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_PROXY_PRESENT=1 SYSTEMCTL_PROXY_ACTIVE=0 \
-    SYSTEMCTL_TELEMETRY_PRESENT=1 SYSTEMCTL_TELEMETRY_ACTIVE=1 \
+    SYSTEMCTL_ACTIVE=0 \
     sh "$test_root/postinst" abort-remove; then
-    fail 'inactive command proxy passed bounded sidecar restore health checks'
+    fail 'inactive Hub passed bounded restore health checks'
 fi
-[ "$(grep -Fc 'is-active --quiet tesatlas-command-proxy.service' "$systemctl_log")" -eq 2 ] \
-    || fail 'command proxy restore health check was not bounded'
-[ -f "$maintainer_state" ] || fail 'failed sidecar restore discarded rollback state'
+[ "$(grep -Fc 'is-active --quiet tesatlas-hub.service' "$systemctl_log")" -eq 2 ] \
+    || fail 'Hub restore health check was not bounded'
+[ -f "$maintainer_state" ] || fail 'failed Hub restore discarded rollback state'
 rm -f "$maintainer_state"
-
 : > "$systemctl_log"
 PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
     SYSTEMCTL_ACTIVE=0 SYSTEMCTL_ENABLED=1 \
@@ -627,29 +596,28 @@ PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
     sh "$test_root/prerm" upgrade
 [ ! -s "$systemctl_log" ] || fail 'upgrade prerm changed service state'
 
+: > "$maintscript_log"
 for action in remove purge; do
     printf '%s\n' '1 1' > "$maintainer_state"
     : > "$systemctl_log"
     PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
         sh "$test_root/postrm" "$action"
     require_log 'daemon-reload'
-    require_log 'stop tesatlas-fleet-telemetry.service'
     require_log 'stop tesatlas-hub.service'
-    require_log 'stop tesatlas-command-proxy.service'
+    if grep -Fq -e command-proxy -e fleet-telemetry "$systemctl_log"; then
+        fail "$action still manages a retired sidecar"
+    fi
     if grep -Fqx 'disable tesatlas-hub.service' "$systemctl_log"; then
         fail "$action tried to disable an already removed unit"
     fi
     [ ! -e "$maintainer_state" ] || fail "$action retained rollback state"
+    require_maintscript "rm_conffile /etc/tesatlas-hub/command-proxy.env 2026.36.2-1 -- $action"
+    require_maintscript "rm_conffile /etc/tesatlas-hub/fleet-telemetry.json 2026.36.2-1 -- $action"
 done
 
 printf '%s\n' \
     '#!/bin/sh' \
-    'path=${2-}' \
     'mode=${FAKE_ELF_MODE:-good_amd64}' \
-    'case "${path##*/}" in' \
-    '  fake-command-proxy) mode=${FAKE_PROXY_ELF_MODE:-$mode} ;;' \
-    '  fake-fleet-telemetry) mode=${FAKE_FLEET_ELF_MODE:-$mode} ;;' \
-    'esac' \
     'case "$1" in' \
     '  -h)' \
     '    case "$mode" in' \
@@ -722,7 +690,6 @@ printf '%s\n' \
     '[ "$1" = --build ] && shift' \
     '[ -f "$1/DEBIAN/preinst" ]' \
     '[ -f "$1/DEBIAN/postrm" ]' \
-    'cmp "$EXPECTED_TERMINAL_FAILURE_TARGET" "$1/lib/systemd/system/tesatlas-hub-terminal-failure.target"' \
     'cmp "$EXPECTED_LICENSE" "$1/usr/share/doc/tesatlas-hub/copyright"' \
     'cmp "$EXPECTED_NOTICE" "$1/usr/share/doc/tesatlas-hub/NOTICE"' \
     'cmp "$EXPECTED_THIRD_PARTY_NOTICES" "$1/usr/share/doc/tesatlas-hub/THIRD_PARTY_NOTICES.md"' \
@@ -733,29 +700,16 @@ printf '%s\n' \
     'for legal_component in "$EXPECTED_LEGAL_BUNDLE"/*; do' \
     '  cmp "$legal_component" "$1/usr/share/doc/tesatlas-hub/dependency-legal/$(basename "$legal_component")"' \
     'done' \
-    'if [ "${EXPECT_SIDECARS:-0}" = 1 ]; then' \
-    '  cmp "$EXPECTED_PROXY" "$1/usr/lib/tesatlas-hub/tesla-http-proxy"' \
-    '  cmp "$EXPECTED_FLEET" "$1/usr/lib/tesatlas-hub/fleet-telemetry"' \
-    '  grep -Fqx "$EXPECTED_PROXY_SHA  tesla-http-proxy" "$1/usr/share/doc/tesatlas-hub/SIDECAR_SHA256SUMS"' \
-    '  grep -Fqx "$EXPECTED_FLEET_SHA  fleet-telemetry" "$1/usr/share/doc/tesatlas-hub/SIDECAR_SHA256SUMS"' \
-    '  cmp "$EXPECTED_SIDECAR_LOCK" "$1/usr/share/doc/tesatlas-hub/SIDECAR_BUILD_LOCK"' \
-    '  grep -Fqx "ExecStart=/usr/lib/tesatlas-hub/tesla-http-proxy" "$1/lib/systemd/system/tesatlas-command-proxy.service"' \
-    '  grep -Fqx "ExecStart=/usr/lib/tesatlas-hub/fleet-telemetry -config=/etc/tesatlas-hub/fleet-telemetry.json" "$1/lib/systemd/system/tesatlas-fleet-telemetry.service"' \
-    '  grep -Fqx "CapabilityBoundingSet=CAP_NET_BIND_SERVICE" "$1/lib/systemd/system/tesatlas-fleet-telemetry.service"' \
-    '  grep -Fqx "NoNewPrivileges=true" "$1/lib/systemd/system/tesatlas-command-proxy.service"' \
-    '  grep -Fqx "NoNewPrivileges=true" "$1/lib/systemd/system/tesatlas-fleet-telemetry.service"' \
-    '  grep -Fqx "/etc/tesatlas-hub/command-proxy.env" "$1/DEBIAN/conffiles"' \
-    '  grep -Fqx "/etc/tesatlas-hub/fleet-telemetry.json" "$1/DEBIAN/conffiles"' \
-    '  grep -Fq '"'"'"V": ["tesatlas"]'"'"' "$1/etc/tesatlas-hub/fleet-telemetry.json"' \
-    '  grep -Fq '"'"'"connectivity": ["tesatlas"]'"'"' "$1/etc/tesatlas-hub/fleet-telemetry.json"' \
-    '  grep -Fq '"'"'"V": "tesatlas"'"'"' "$1/etc/tesatlas-hub/fleet-telemetry.json"' \
-    '  ! grep -Eq '"'"'"(alerts|errors)"[[:space:]]*:'"'"' "$1/etc/tesatlas-hub/fleet-telemetry.json"' \
-    '  [ ! -e "$1/etc/systemd/system/multi-user.target.wants/tesatlas-command-proxy.service" ]' \
-    '  [ ! -e "$1/etc/systemd/system/multi-user.target.wants/tesatlas-fleet-telemetry.service" ]' \
-    'else' \
-    '  [ ! -e "$1/usr/lib/tesatlas-hub/tesla-http-proxy" ]' \
-    '  [ ! -e "$1/usr/lib/tesatlas-hub/fleet-telemetry" ]' \
-    'fi' \
+    '# The package ships only tesatlas-hub: no sidecar, unit, conffile or lock.' \
+    '[ "$(cat "$1/DEBIAN/conffiles")" = "/etc/tesatlas-hub/config.toml" ]' \
+    '[ -f "$1/usr/bin/tesatlas-hub" ]' \
+    '[ "$(ls "$1/lib/systemd/system")" = tesatlas-hub.service ]' \
+    '[ ! -e "$1/usr/lib/tesatlas-hub" ]' \
+    '[ ! -e "$1/etc/systemd" ]' \
+    '[ "$(ls "$1/etc/tesatlas-hub")" = config.toml ]' \
+    '[ "$(ls "$1/usr/share/doc/tesatlas-hub" | LC_ALL=C sort | tr "\\n" " ")" = "ADDITIONAL_TERMS.md NOTICE PROVENANCE.md RELEASE_VERIFICATION.md SOURCE_AVAILABILITY.md THIRD_PARTY_NOTICES.md copyright dependency-legal " ]' \
+    'if (cd "$1" && find . | grep -Eiq "proxy|fleet|sidecar|terminal-failure"); then exit 1; fi' \
+    '! grep -Eiq "command-proxy|fleet-telemetry" "$1/lib/systemd/system/tesatlas-hub.service" "$1/DEBIAN/control"' \
     'cp "$1/DEBIAN/control" "$CAPTURED_CONTROL"' \
     ': > "$2"' > "$elf_bin/dpkg-deb"
 chmod 0755 "$elf_bin/dpkg-deb"
@@ -770,8 +724,6 @@ printf '%s\n' \
     '[ "${FAKE_HUB_STDERR:-0}" != 1 ] || printf "%s\n" warning >&2' \
     > "$test_root/fake-binary"
 chmod 0755 "$test_root/fake-binary"
-: > "$test_root/fake-command-proxy"
-: > "$test_root/fake-fleet-telemetry"
 package_fixture="$test_root/package-fixture"
 mkdir -p "$package_fixture/scripts" "$package_fixture/packaging"
 cp "$root/scripts/build-deb.sh" "$package_fixture/scripts/build-deb.sh"
@@ -784,21 +736,12 @@ import sys
 parser = argparse.ArgumentParser()
 parser.add_argument("--repo")
 parser.add_argument("--verify-dir", type=Path, required=True)
-parser.add_argument("--go-proxy-evidence")
-parser.add_argument("--fleet-telemetry-evidence")
 args = parser.parse_args()
-sidecars = (args.go_proxy_evidence is not None, args.fleet_telemetry_evidence is not None)
-if sidecars[0] != sidecars[1] or not args.verify_dir.is_dir() or args.verify_dir.is_symlink():
+if not args.verify_dir.is_dir() or args.verify_dir.is_symlink():
     raise SystemExit(1)
 base = {"RUST_THIRD_PARTY_NOTICES.generated.md", "rust-dependency-inventory.json",
         "rust-sbom.spdx.json", "legal-bundle-manifest.json"}
-extra = {"FLEET_TELEMETRY_THIRD_PARTY_NOTICES.generated.md",
-         "GO_THIRD_PARTY_NOTICES.generated.md", "fleet-telemetry-bridge-lock.json",
-         "fleet-telemetry-dependency-inventory.json", "fleet-telemetry-legal-lock.json",
-         "fleet-telemetry-license-material.tar.gz", "fleet-telemetry-sbom.spdx.json",
-         "go-dependency-inventory.json", "go-sbom.spdx.json"}
-expected = base | (extra if sidecars[0] else set())
-if {path.name for path in args.verify_dir.iterdir()} != expected:
+if {path.name for path in args.verify_dir.iterdir()} != base:
     raise SystemExit(1)
 if any(not path.is_file() or path.is_symlink() for path in args.verify_dir.iterdir()):
     raise SystemExit(1)
@@ -811,33 +754,15 @@ for package_file in LICENSE NOTICE docs/legal/third-party-notices.md \
     docs/legal/source-availability.md docs/releases/verification.md; do
     cp "$root/$package_file" "$package_fixture/$package_file"
 done
-package_proxy_sha=$(test_sha256 "$test_root/fake-command-proxy")
-package_fleet_sha=$(test_sha256 "$test_root/fake-fleet-telemetry")
-printf '%s\n' \
-    '# tesatlas-linux-sidecars/v1' \
-    '# architecture tesla-http-proxy-sha256 fleet-telemetry-sha256' \
-    "amd64 $package_proxy_sha $package_fleet_sha" \
-    "arm64 $package_proxy_sha $package_fleet_sha" \
-    > "$package_fixture/packaging/linux/sidecar-sha256.lock"
 package_builder="$package_fixture/scripts/build-deb.sh"
 source_commit=0123456789abcdef0123456789abcdef01234567
 SOURCE_DATE_EPOCH=1789859251
 export SOURCE_DATE_EPOCH
 legal_bundle_base="$test_root/legal-bundle-base"
-legal_bundle_sidecar="$test_root/legal-bundle-sidecar"
-mkdir "$legal_bundle_base" "$legal_bundle_sidecar" \
-    "$test_root/go-evidence" "$test_root/fleet-evidence"
+mkdir "$legal_bundle_base"
 for legal_component in RUST_THIRD_PARTY_NOTICES.generated.md \
     rust-dependency-inventory.json rust-sbom.spdx.json legal-bundle-manifest.json; do
     printf '%s\n' "$legal_component fixture" >"$legal_bundle_base/$legal_component"
-    cp "$legal_bundle_base/$legal_component" "$legal_bundle_sidecar/$legal_component"
-done
-for legal_component in FLEET_TELEMETRY_THIRD_PARTY_NOTICES.generated.md \
-    GO_THIRD_PARTY_NOTICES.generated.md fleet-telemetry-bridge-lock.json \
-    fleet-telemetry-dependency-inventory.json fleet-telemetry-legal-lock.json \
-    fleet-telemetry-license-material.tar.gz fleet-telemetry-sbom.spdx.json \
-    go-dependency-inventory.json go-sbom.spdx.json; do
-    printf '%s\n' "$legal_component fixture" >"$legal_bundle_sidecar/$legal_component"
 done
 
 for bad_source_date_epoch in unset invalid multiline-before multiline-after too-long; do
@@ -881,36 +806,19 @@ run_package() {
         package_architecture=$2
         package_shlibdeps_mode=${3:-good}
         package_version=${4:-1.0.0}
-        package_sidecars=${5:-0}
-        package_proxy_mode=${6:-$package_elf_mode}
-        package_fleet_mode=${7:-$package_elf_mode}
         set -- --binary fake-binary --version "$package_version" \
             --source-commit "$source_commit" \
             --architecture "$package_architecture" --output "$test_root/output.deb" \
             --legal-bundle "$legal_bundle_base"
-        if [ "$package_sidecars" = 1 ]; then
-            set -- "$@" --command-proxy-binary fake-command-proxy \
-                --fleet-telemetry-binary fake-fleet-telemetry \
-                --legal-bundle "$legal_bundle_sidecar" \
-                --go-proxy-evidence "$test_root/go-evidence" \
-                --fleet-telemetry-evidence "$test_root/fleet-evidence"
-        fi
         FAKE_HUB_VERSION=$package_version FAKE_HUB_SOURCE_COMMIT=$source_commit \
             FAKE_ELF_MODE=$package_elf_mode FAKE_SHLIBDEPS_MODE=$package_shlibdeps_mode \
-            FAKE_PROXY_ELF_MODE=$package_proxy_mode FAKE_FLEET_ELF_MODE=$package_fleet_mode \
-            EXPECT_SIDECARS=$package_sidecars \
             CAPTURED_CONTROL="$captured_control" EXPECTED_LICENSE="$root/LICENSE" \
             EXPECTED_NOTICE="$root/NOTICE" EXPECTED_THIRD_PARTY_NOTICES="$root/docs/legal/third-party-notices.md" \
             EXPECTED_PROVENANCE="$root/docs/legal/provenance.md" \
             EXPECTED_ADDITIONAL_TERMS="$root/docs/legal/additional-terms.md" \
             EXPECTED_SOURCE_AVAILABILITY="$root/docs/legal/source-availability.md" \
             EXPECTED_RELEASE_VERIFICATION="$root/docs/releases/verification.md" \
-            EXPECTED_TERMINAL_FAILURE_TARGET="$root/packaging/linux/tesatlas-hub-terminal-failure.target" \
-            EXPECTED_LEGAL_BUNDLE="$([ "$package_sidecars" = 1 ] && printf %s "$legal_bundle_sidecar" || printf %s "$legal_bundle_base")" \
-            EXPECTED_PROXY="$test_root/fake-command-proxy" \
-            EXPECTED_FLEET="$test_root/fake-fleet-telemetry" \
-            EXPECTED_PROXY_SHA="$package_proxy_sha" EXPECTED_FLEET_SHA="$package_fleet_sha" \
-            EXPECTED_SIDECAR_LOCK="$package_fixture/packaging/linux/sidecar-sha256.lock" \
+            EXPECTED_LEGAL_BUNDLE="$legal_bundle_base" \
             PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
             sh "$package_builder" "$@"
     ) > "$test_root/package-output" 2>&1
@@ -927,45 +835,40 @@ if (
     fail 'symlinked binary accepted'
 fi
 
-for lone_option in --command-proxy-binary --fleet-telemetry-binary; do
-    if (
+# The sidecar build options are retired: the builder must refuse them, and
+# must not accept a sidecar binary or evidence directory in any form.
+for retired_option in --command-proxy-binary --fleet-telemetry-binary \
+    --go-proxy-evidence --fleet-telemetry-evidence; do
+    retired_status=0
+    (
         cd "$test_root"
         PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
             sh "$package_builder" --binary fake-binary \
             --version 1.0.0 --source-commit "$source_commit" \
-            --architecture amd64 --output "$test_root/lone.deb" \
-            "$lone_option" fake-command-proxy
-    ) >"$test_root/lone-output" 2>&1; then
-        fail "accepted unpaired sidecar option: $lone_option"
-    fi
+            --architecture amd64 --output "$test_root/retired-option.deb" \
+            --legal-bundle "$legal_bundle_base" "$retired_option" fake-binary
+    ) >"$test_root/retired-option-output" 2>&1 || retired_status=$?
+    [ "$retired_status" -eq 64 ] \
+        || fail "retired sidecar option $retired_option exited $retired_status, expected 64"
+    [ ! -e "$test_root/retired-option.deb" ] \
+        || fail "retired sidecar option $retired_option produced a package"
 done
-
-printf '%s' changed > "$test_root/fake-command-proxy"
-if (
-    cd "$test_root"
-    PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
-        sh "$package_builder" --binary fake-binary \
-        --version 1.0.0 --source-commit "$source_commit" \
-        --architecture amd64 --output "$test_root/bad-digest.deb" \
-        --command-proxy-binary fake-command-proxy \
-        --fleet-telemetry-binary fake-fleet-telemetry
-) >"$test_root/bad-digest-output" 2>&1; then
-    fail 'mismatched sidecar digests accepted'
+if grep -Eiq 'command-proxy|fleet-telemetry|go-proxy|sidecar' "$root/scripts/build-deb.sh"; then
+    fail 'build-deb.sh still mentions the retired sidecars'
 fi
-: > "$test_root/fake-command-proxy"
 
 run_package good_amd64 amd64 || fail 'valid amd64 ELF rejected'
 grep -Fqx 'Version: 1.0.0-1' "$captured_control" \
     || fail 'stable semver was not mapped to a Debian revision'
-grep -Fqx 'Depends: adduser, ca-certificates, python3 (>= 3.10), systemd (>= 254), libc6 (>= 2.38), libgcc-s1 (>= 3.0)' \
+grep -Fqx 'Depends: adduser, ca-certificates, systemd (>= 254), libc6 (>= 2.38), libgcc-s1 (>= 3.0)' \
     "$captured_control" || fail 'amd64 shared-library dependencies missing from control'
 grep -Fqx 'Description: Self-hosted multi-car Tesla telemetry hub' "$captured_control" \
     || fail 'package description does not describe multi-car support'
 run_package good_arm64 arm64 || fail 'valid dynamic arm64 ELF rejected'
-grep -Fqx 'Depends: adduser, ca-certificates, python3 (>= 3.10), systemd (>= 254), libc6 (>= 2.38), libgcc-s1 (>= 3.0)' \
+grep -Fqx 'Depends: adduser, ca-certificates, systemd (>= 254), libc6 (>= 2.38), libgcc-s1 (>= 3.0)' \
     "$captured_control" || fail 'arm64 shared-library dependencies missing from control'
 run_package good_arm64_static arm64 || fail 'valid static arm64 ELF rejected'
-grep -Fqx 'Depends: adduser, ca-certificates, python3 (>= 3.10), systemd (>= 254)' "$captured_control" \
+grep -Fqx 'Depends: adduser, ca-certificates, systemd (>= 254)' "$captured_control" \
     || fail 'static arm64 package gained shared-library dependencies'
 run_package good_amd64 amd64 good 1.0.0-beta.1 || fail 'valid prerelease rejected'
 grep -Fqx 'Version: 1.0.0~beta.1-1' "$captured_control" \
@@ -1014,18 +917,6 @@ for noisy_version_variable in FAKE_HUB_EXTRA_NEWLINE FAKE_HUB_STDERR; do
         "$test_root/noisy-version-output" \
         || fail "noisy Hub version output has no stable diagnostic: $noisy_version_variable"
 done
-run_package good_amd64 amd64 good 1.0.0 1 good_amd64_static good_amd64_static \
-    || fail 'valid static Fleet sidecars rejected'
-run_package good_amd64 amd64 good 1.0.0 1 good_amd64 good_amd64_static \
-    || fail 'dynamic command proxy dependencies were not collected'
-[ "$(cat "$test_root/shlibdeps-count")" = 2 ] \
-    || fail 'dynamic command proxy was omitted from dependency collection'
-if run_package good_amd64 amd64 good 1.0.0 1 good_arm64 good_arm64_static; then
-    fail 'wrong-architecture command proxy accepted'
-fi
-if run_package good_amd64 amd64 good 1.0.0 1 good_amd64_static bad_interpreter; then
-    fail 'invalid Fleet Telemetry ELF accepted'
-fi
 for mode in bad_endian bad_abi bad_interpreter dynamic_without_interpreter relocatable shared_object; do
     if run_package "$mode" amd64; then
         fail "invalid ELF accepted: $mode"

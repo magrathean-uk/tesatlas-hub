@@ -102,10 +102,8 @@ component, with directions in the generated third-party notice.
 The receiver remains a separately executed program; no upstream Go source is
 linked into the Rust Hub. Public receiver certificate/key material and the
 private loopback bearer are runtime deployment inputs and are never bundled.
-Debian Fleet packages accept only the exact amd64 or ARM64 command-proxy and
-receiver outputs recorded in `packaging/linux/sidecar-sha256.lock`. The package
-embeds that candidate-bound lock and the selected pair of digests; caller-
-supplied digest values cannot authorize different sidecar bytes.
+The Debian package carries neither program: it ships only `tesatlas-hub`, and its
+sidecar digest lock is retired.
 
 ## File classification
 

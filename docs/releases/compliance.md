@@ -43,7 +43,7 @@ this gate. GitHub Release assets are outside the v1.0.0 publication scope.
 - The app and embedded Hub CLI versions agree with the app-build authority in
   `Cargo.toml`.
 - Debian packages are built natively for their target architecture and contain
-  matching Hub, sidecar, legal-bundle, and evidence inputs.
+  matching Hub binary, legal-bundle, and evidence inputs. They carry no sidecar.
 - Local package installation, first run, migration, repeat import, diagnostics,
   start, restart, stop, and removal flows are tested before the tag is pushed.
 

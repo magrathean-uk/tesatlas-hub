@@ -48,13 +48,8 @@ Tesla streaming, terminates supervised command-proxy and receiver connections,
 stops the HTTP listener, and waits only for the bounded shutdown grace period.
 It does not delete history.
 
-On Debian, the Hub unit conditionally pulls in both optional sidecar units.
-`PartOf` propagates explicit stop/restart operations. Unexpected exits restart
-Hub directly without dropping healthy companions; after restart exhaustion, a
-short-lived failure target conflicts with both companions and stops them. The
-command proxy remains independently startable while Hub is stopped for Fleet
-enrolment. The single Hub service command is otherwise the lifecycle control
-for all network-owning processes.
+On Debian, the package ships only the Hub unit, so the Hub service command is the
+whole lifecycle control.
 
 ## Upgrade
 

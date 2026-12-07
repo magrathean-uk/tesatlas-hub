@@ -2,22 +2,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 set -eu
 
+last_sidecar_version=2026.36.2-1
+command_proxy_service=tesatlas-command-proxy.service
+fleet_telemetry_service=tesatlas-fleet-telemetry.service
+
+# Conffiles of the retired command proxy and Fleet Telemetry sidecars; see postinst.
+dpkg-maintscript-helper rm_conffile /etc/tesatlas-hub/command-proxy.env "$last_sidecar_version" -- "$@"
+dpkg-maintscript-helper rm_conffile /etc/tesatlas-hub/fleet-telemetry.json "$last_sidecar_version" -- "$@"
+
 [ "${1:-}" = upgrade ] || exit 0
 
 service=tesatlas-hub.service
-command_proxy_service=tesatlas-command-proxy.service
-fleet_telemetry_service=tesatlas-fleet-telemetry.service
 state_file=${TESATLAS_HUB_MAINTAINER_STATE_FILE:-/run/tesatlas-hub-maintainer.state}
 backup_dir=${TESATLAS_HUB_UPGRADE_BACKUP_DIR:-/run/tesatlas-hub-package-upgrade}
 hub_binary=${TESATLAS_HUB_BINARY:-/usr/bin/tesatlas-hub}
 unit_file=${TESATLAS_HUB_UNIT_FILE:-/lib/systemd/system/tesatlas-hub.service}
 terminal_failure_target_file=${TESATLAS_HUB_TERMINAL_FAILURE_TARGET_FILE:-/lib/systemd/system/tesatlas-hub-terminal-failure.target}
-command_proxy_binary=${TESATLAS_COMMAND_PROXY_BINARY:-/usr/lib/tesatlas-hub/tesla-http-proxy}
-fleet_telemetry_binary=${TESATLAS_FLEET_TELEMETRY_BINARY:-/usr/lib/tesatlas-hub/fleet-telemetry}
-command_proxy_unit_file=${TESATLAS_COMMAND_PROXY_UNIT_FILE:-/lib/systemd/system/tesatlas-command-proxy.service}
-fleet_telemetry_unit_file=${TESATLAS_FLEET_TELEMETRY_UNIT_FILE:-/lib/systemd/system/tesatlas-fleet-telemetry.service}
-command_proxy_config=${TESATLAS_COMMAND_PROXY_CONFIG:-/etc/tesatlas-hub/command-proxy.env}
-fleet_telemetry_config=${TESATLAS_FLEET_TELEMETRY_CONFIG:-/etc/tesatlas-hub/fleet-telemetry.json}
 
 unit_available() {
     systemctl cat "$1" >/dev/null 2>&1
@@ -45,21 +45,24 @@ record_service_state() {
     hub_present=$inspected_present
     hub_active=$inspected_active
     hub_enabled=$inspected_enabled
-    service_state "$command_proxy_service"
-    proxy_present=$inspected_present
-    proxy_active=$inspected_active
-    proxy_enabled=$inspected_enabled
-    service_state "$fleet_telemetry_service"
-    telemetry_present=$inspected_present
-    telemetry_active=$inspected_active
-    telemetry_enabled=$inspected_enabled
 
+    # Nine fields: Hub present, active, enabled, then the retired sidecars as
+    # absent. The layout is unchanged so the previous package's rollback scripts
+    # still parse it.
     state_tmp="${state_file}.$$"
-    (umask 077 && printf '%s %s %s %s %s %s %s %s %s\n' \
-        "$hub_present" "$hub_active" "$hub_enabled" \
-        "$proxy_present" "$proxy_active" "$proxy_enabled" \
-        "$telemetry_present" "$telemetry_active" "$telemetry_enabled" > "$state_tmp")
+    (umask 077 && printf '%s %s %s 0 0 0 0 0 0\n' \
+        "$hub_present" "$hub_active" "$hub_enabled" > "$state_tmp")
     mv -f "$state_tmp" "$state_file"
+}
+
+# The command proxy and Fleet Telemetry sidecars are retired. An older package
+# may have enabled them; stop and disable them while their units still exist,
+# before dpkg removes the files. A failure here must not block the upgrade.
+retire_sidecar() {
+    unit_available "$1" || return 0
+    systemctl stop "$1" || echo "could not stop retired $1" >&2
+    systemctl disable "$1" || echo "could not disable retired $1" >&2
+    return 0
 }
 
 stop_if_active() {
@@ -77,7 +80,7 @@ backup_optional_file() {
     backup_mode=$3
     if [ -e "$source_file" ] || [ -L "$source_file" ]; then
         [ -f "$source_file" ] && [ ! -L "$source_file" ] || {
-            echo "Installed Tesatlas sidecar payload is unsafe: $source_file" >&2
+            echo "Installed Tesatlas Hub payload is unsafe: $source_file" >&2
             return 1
         }
         install -o root -g root -m "$backup_mode" "$source_file" "$backup_dir/$backup_name"
@@ -103,11 +106,7 @@ cleanup_on_failure() {
     if [ "$status" -ne 0 ]; then
         services_restored=1
         if [ "$services_recorded" = 1 ] && [ -d /run/systemd/system ]; then
-            [ "$proxy_active" = 0 ] || start_after_reset "$command_proxy_service" \
-                || services_restored=0
             [ "$hub_active" = 0 ] || start_after_reset "$service" || services_restored=0
-            [ "$telemetry_active" = 0 ] || start_after_reset "$fleet_telemetry_service" \
-                || services_restored=0
         fi
         rm -f "${state_file}.$$"
         if [ "$services_restored" = 1 ]; then
@@ -133,12 +132,6 @@ trap 'exit 1' HUP INT TERM
 install -o root -g root -m 0755 "$hub_binary" "$backup_dir/tesatlas-hub"
 install -o root -g root -m 0644 "$unit_file" "$backup_dir/tesatlas-hub.service"
 backup_optional_file "$terminal_failure_target_file" tesatlas-hub-terminal-failure.target 0644
-backup_optional_file "$command_proxy_binary" tesla-http-proxy 0755
-backup_optional_file "$fleet_telemetry_binary" fleet-telemetry 0755
-backup_optional_file "$command_proxy_unit_file" tesatlas-command-proxy.service 0644
-backup_optional_file "$fleet_telemetry_unit_file" tesatlas-fleet-telemetry.service 0644
-backup_optional_file "$command_proxy_config" command-proxy.env 0644
-backup_optional_file "$fleet_telemetry_config" fleet-telemetry.json 0644
 
 if [ -d /run/systemd/system ]; then
     record_service_state
@@ -147,17 +140,11 @@ else
     hub_present=0
     hub_active=0
     hub_enabled=0
-    proxy_present=0
-    proxy_active=0
-    proxy_enabled=0
-    telemetry_present=0
-    telemetry_active=0
-    telemetry_enabled=0
 fi
 
 if [ -d /run/systemd/system ]; then
-    stop_if_active "$fleet_telemetry_service" "$telemetry_active"
     stop_if_active "$service" "$hub_active"
-    stop_if_active "$command_proxy_service" "$proxy_active"
+    retire_sidecar "$fleet_telemetry_service"
+    retire_sidecar "$command_proxy_service"
 fi
 trap - EXIT HUP INT TERM

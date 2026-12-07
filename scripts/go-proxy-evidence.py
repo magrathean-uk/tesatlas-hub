@@ -458,37 +458,6 @@ def target_policy(lock: dict[str, Any], target: str) -> dict[str, Any]:
 def locked_subject(repo: Path, lock: dict[str, Any], target: str) -> dict[str, Any]:
     target_policy(lock, target)
     subject = lock["subjects"][target]
-    if target.startswith("linux-"):
-        architecture = target.removeprefix("linux-")
-        lock_data = regular_bytes(
-            repo / "packaging" / "linux" / "sidecar-sha256.lock",
-            "Linux sidecar lock",
-            MAX_LOCK_BYTES,
-        )
-        selected: str | None = None
-        seen: set[str] = set()
-        try:
-            lines = lock_data.decode("ascii").splitlines()
-        except UnicodeDecodeError as exc:
-            raise GateError("Linux sidecar lock is not ASCII") from exc
-        for line in lines:
-            stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            fields = stripped.split()
-            if len(fields) != 3 or fields[0] not in {"amd64", "arm64"}:
-                raise GateError("Linux sidecar lock has an invalid row")
-            if fields[0] in seen:
-                raise GateError("Linux sidecar lock has a duplicate architecture")
-            seen.add(fields[0])
-            validate_sha(fields[1], f"Linux {fields[0]} command-proxy digest")
-            validate_sha(fields[2], f"Linux {fields[0]} Fleet digest")
-            if fields[0] == architecture:
-                selected = fields[1]
-        if seen != {"amd64", "arm64"} or selected is None:
-            raise GateError("Linux sidecar lock is incomplete")
-        if selected != subject["sha256"]:
-            raise GateError(f"Linux command-proxy subject disagrees with sidecar lock: {target}")
     return subject
 
 

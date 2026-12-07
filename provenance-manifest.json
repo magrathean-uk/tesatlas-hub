@@ -288,19 +288,6 @@
       }
     },
     {
-      "id": "generated-sidecar-digests",
-      "class": "GENERATED",
-      "rationale": "Candidate-bound sidecar digest allow-list produced from separately built binaries.",
-      "paths": [
-        "packaging/linux/sidecar-sha256.lock"
-      ],
-      "exception": {
-        "origin": "SHA-256 values generated from the reviewed amd64 and arm64 Tesla command-proxy and Fleet Telemetry receiver builds.",
-        "licensing": "Digest facts carry no replacement licence; the corresponding Apache-2.0 sources and notices remain authoritative.",
-        "release_treatment": "Regenerate only through the reviewed build/evidence flow and verify every packaged sidecar against this exact lock."
-      }
-    },
-    {
       "id": "fixture-data-and-facts",
       "class": "DATA-OR-FACTS",
       "rationale": "Deterministic test packs, manifests, checksums, lineage facts, and a synthetic source-schema corpus.",
@@ -535,17 +522,12 @@
       "class": "MAGRATHEAN-ORIGINAL",
       "rationale": "Repository-maintained launchd, systemd, Debian, and macOS package configuration and lifecycle scripts.",
       "paths": [
-        "packaging/linux/command-proxy.env",
         "packaging/linux/config.toml",
         "packaging/linux/control.in",
-        "packaging/linux/fleet-telemetry.json",
         "packaging/linux/postinst",
         "packaging/linux/postrm",
         "packaging/linux/preinst",
         "packaging/linux/prerm",
-        "packaging/linux/tesatlas-command-proxy.service",
-        "packaging/linux/tesatlas-fleet-telemetry.service",
-        "packaging/linux/tesatlas-hub-terminal-failure.target",
         "packaging/linux/tesatlas-hub.service"
       ]
     },

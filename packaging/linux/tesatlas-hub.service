@@ -1,8 +1,7 @@
 [Unit]
 Description=Tesatlas Hub
 After=network-online.target
-Wants=network-online.target tesatlas-command-proxy.service tesatlas-fleet-telemetry.service
-OnFailure=tesatlas-hub-terminal-failure.target
+Wants=network-online.target
 StartLimitIntervalSec=300
 StartLimitBurst=5
 

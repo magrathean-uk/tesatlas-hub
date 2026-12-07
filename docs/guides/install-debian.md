@@ -2,9 +2,8 @@
 
 Tesatlas Hub targets Debian 13 on amd64 and ARM64. First
 [build a local package](build-from-source.md); no prebuilt releases are provided.
-The current `2026.36.2` core-only package contains core/Legacy collection
-without Fleet command-proxy or Fleet Telemetry companions. It is not a
-complete Fleet installation. [Verify the package](../releases/verification.md)
+The current `2026.36.2` package ships only `tesatlas-hub`: it has no command
+proxy, Fleet Telemetry receiver or other companion service. [Verify the package](../releases/verification.md)
 before installing. For an existing deployment, follow
 [Upgrade and rollback](../releases/upgrade.md). The historical `2026.36.1`
 limits remain in its [release note](../releases/release-notes-2026.36.1.md).
@@ -35,8 +34,13 @@ The package creates:
 - service account `tesatlas`;
 - configuration `/etc/tesatlas-hub/config.toml`;
 - data directory `/var/lib/tesatlas-hub`;
-- hardened `tesatlas-hub.service`;
-- optional disabled Fleet command-proxy and Telemetry units when included.
+- hardened `tesatlas-hub.service`.
+
+Upgrading from an older package that shipped the command-proxy and Fleet
+Telemetry units stops and disables them, and removes their
+`/etc/tesatlas-hub/command-proxy.env` and `/etc/tesatlas-hub/fleet-telemetry.json`
+conffiles (a copy you edited is kept as `.dpkg-bak`). Hub data under
+`/var/lib/tesatlas-hub` is not touched.
 
 ## Configure credentials
 
