@@ -28,7 +28,7 @@ from source on 7 December 2026 at the commit named in each receipt:
 | --- | --- | --- |
 | Linux amd64 | Engine 26.1.4, no user-namespace remap, Compose v2.27.1, Buildx 0.13.1 | core Hub `healthy`, restart count 0; history-only Hub imports and serves one car; restart and `down`/`up` keep data |
 | Linux amd64 | Engine 29.1.3 with `userns-remap`, client and Compose as above | same |
-| Linux ARM64 | not run on a native host | not claimed for the Compose route, see [ARM64](#arm64) |
+| Linux ARM64, emulated (qemu-user on an amd64 host) | Engine 26.1.4, Compose v2.27.1, Buildx 0.13.1 | image builds; core Hub `healthy`, restart count 0; history-only Hub imports and serves one car. Not native hardware, see [ARM64](#arm64) |
 
 The reproducible archive wrapper below stays Linux ARM64 only; it validates the
 ARM64 base-image digests. The Compose route is not limited by it.
@@ -301,13 +301,17 @@ Publishing a port is not enough. Options, with their costs:
 
 ## ARM64
 
-The Compose route is **claimed for Linux amd64 only**. The source image was not
-run on a native ARM64 host, and qemu emulation is not a runtime acceptance, so
-ARM64 stays at the archive wrapper's own claim below (a build for `linux/arm64`,
-runtime evidence still required). Cross-building the Compose image with
-`docker buildx build --platform linux/arm64 --load` needs the host's qemu binfmt
-handlers and is slow (hours for the Rust build); that is a build check, not a
-claim.
+The Compose route builds and runs for `linux/arm64` under qemu-user emulation:
+`docker buildx build --platform linux/arm64 --load -t tesatlas-hub:arm64 .` with the
+build arguments from [Build and start](#build-and-start) (about an hour for the
+Rust build on a loaded 32-vCPU amd64 host with the host's qemu binfmt handlers),
+then `docker tag tesatlas-hub:arm64 tesatlas-hub:local` and the same Compose
+steps. On 7 December 2026 that gave a `healthy`, restart count 0 core Hub and a
+history-only Hub that imported and served one car. Emulation shows the image and
+Compose model are architecture-neutral; it is **not** acceptance on native ARM64
+hardware, which this project still has not run. Treat ARM64 as supported by
+design and unproven on a real device, and use the archive wrapper below when you
+need ARM64 evidence.
 
 ## Create a reproducibility-candidate local image archive
 
