@@ -560,7 +560,10 @@
         "scripts/make-source-token-vector.swift",
         "fixtures/history-recorder/README.md",
         "fixtures/history-recorder/up.sh",
-        "fixtures/history-recorder/generate-schema.py"
+        "fixtures/history-recorder/generate-schema.py",
+        "scripts/vm/README.md",
+        "scripts/vm/vm.sh",
+        "scripts/vm/journey-probe.py"
       ],
       "globs": [
         "scripts/*.py",
