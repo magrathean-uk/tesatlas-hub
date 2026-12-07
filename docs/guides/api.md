@@ -41,6 +41,11 @@ and 1.1.0 profiles have been retired and are no longer part of the protocol pack
 | `GET` | `/v1/vehicles` | List vehicles visible to the paired device. |
 | `GET` | `/v1/vehicles/{vehicle_id}/current` | Get bounded current state. |
 | `GET` | `/v1/vehicles/{vehicle_id}/drives` | Get one bounded, newest-first drive page. |
+| `GET` | `/v1/vehicles/{vehicle_id}/drives/{drive_id}` | Get one closed drive. |
+| `GET` | `/v1/vehicles/{vehicle_id}/drives/{drive_id}/positions` | Get one bounded page of a closed drive's positions. |
+| `GET` | `/v1/vehicles/{vehicle_id}/charges` | Get one bounded, newest-first charge page. |
+| `GET` | `/v1/vehicles/{vehicle_id}/charges/{charge_id}` | Get one closed charge. |
+| `GET` | `/v1/vehicles/{vehicle_id}/charges/{charge_id}/samples` | Get one bounded page of a closed charge's samples. |
 | `GET` | `/v1/vehicles/{vehicle_id}/sync/signing-keys` | Get the authenticated signing-key manifest. |
 | `POST` | `/v1/vehicles/{vehicle_id}/sync/changes-since` | Request a signed no-op, changed set, or replacement for a verified base. |
 | `GET` | `/v1/vehicles/{vehicle_id}/sync/manifest` | Get a signed sync manifest. |
@@ -59,6 +64,21 @@ appear in `tesatlas-hub status`, `doctor` and the Mac app, never in this body, a
 change the status code. The body and its headers keep the shape published since `hub-http-v1@1.2.0`, unchanged in 1.3.0; an
 optional detail member and a cadence diagnostic are held for the next protocol
 declaration. See [Configuration](configuration.md#sign-in-status).
+
+`/readyz` is about the service, not about how much it holds. A history-only Hub
+(`[import_source] mode = "history-only"`) that has imported nothing yet answers
+`200 {"status":"ready"}`, because it can serve, and adds the response header
+`x-teslatlas-history: no_history`; once a vehicle is imported the value is
+`present`. Other Hubs do not send the header. A reason of its own was not added
+because the `reason` list is closed in the published `hub-http-v1` profile and
+strict clients reject a word they do not know. Probes that must not send traffic
+to an empty Hub check the header; `curl -sI --cacert ca.pem https://HOST:PORT/readyz`
+shows it. The container health check (`tesatlas-hub healthcheck`) reads `/healthz`
+only, and the 7.0 app's Hub client reads neither endpoint.
+
+One further body is outside the six reasons: on a collecting Hub whose credential
+store cannot be read, `/readyz` answers `503` with `"reason":"credential_store_error"`
+(history-only Hubs never read that store).
 
 Pack objects are content-addressed and served only when an authorized manifest
 references the digest and one of the vehicles that owns it is granted to the
@@ -171,6 +191,16 @@ Public drive objects include `vehicle_id` and projection values, but exclude
 source-private `car_id` and projection-maintenance `optimized_at_ms` fields.
 Responses use `Cache-Control: no-store` and a strong `ETag`. Send that value in
 `If-None-Match` to receive `304 Not Modified` when the page bytes are unchanged.
+
+`GET /v1/vehicles/{vehicle_id}/charges` takes the same query parameters, bounds,
+cursor rules and caching headers as the drive list. The positions of a drive and
+the samples of a charge page the same way, with `limit` from `1` through
+`2048`; an unknown or unfinished parent answers `drive_not_found` or
+`charge_not_found` whatever the query says. The single-drive and single-charge
+routes ignore any query string. The table above and the routers in
+`src/api/server.rs` are kept equal by the test `route_docs` (run
+`cargo test --locked --lib route_docs`): adding a route without a table row, or a row
+without a route, fails it.
 
 Drive-query failures use an `error.code` plus human-readable `error.message`.
 Stable codes are `invalid_query`, `invalid_time_range`, `invalid_limit`,

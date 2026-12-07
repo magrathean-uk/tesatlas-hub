@@ -78,6 +78,9 @@ mod public_history;
 #[path = "tests/discovery.rs"]
 mod discovery_tests;
 
+#[path = "tests/route_docs.rs"]
+mod route_docs;
+
 include!("tests/server_limits.rs");
 
 fn private_test_directory(path: &std::path::Path) {
