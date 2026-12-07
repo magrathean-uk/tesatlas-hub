@@ -82,15 +82,18 @@ When standard input is not a terminal, the commands read the password from it
 instead, for example from a protected password file:
 
 ```sh
-sudo systemctl stop tesatlas-hub.service
-sudo install -d -o tesatlas -g tesatlas -m 0700 \
-  /srv/tesatlas-hub-backups
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+systemctl stop tesatlas-hub.service
+install -d -o tesatlas -g tesatlas -m 0700 /srv/tesatlas-hub-backups
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml backup \
   --destination /srv/tesatlas-hub-backups
-sudo -u tesatlas -- /usr/bin/tesatlas-hub verify-backup \
+runuser -u tesatlas -- /usr/bin/tesatlas-hub verify-backup \
   --source /srv/tesatlas-hub-backups/teslatlas-hub-backup-<time>-<generation>.tlbk
 ```
+
+(The commands run as `root`; a minimal Debian has no `sudo`. The same sequence,
+with the password handled for you, is in
+[Upgrade and rollback](../releases/upgrade.md#debian-package-upgrade-and-going-back).)
 
 Standard input is read in one of two modes:
 
@@ -109,8 +112,8 @@ Standard input is read in one of two modes:
   the file:
 
 ```sh
-{ printf '#pw-file\n'; sudo -u tesatlas cat /etc/tesatlas-hub/backup-password; } | \
-  sudo -u tesatlas -- /usr/bin/tesatlas-hub verify-backup \
+{ printf '#pw-file\n'; runuser -u tesatlas -- cat /etc/tesatlas-hub/backup-password; } | \
+  runuser -u tesatlas -- /usr/bin/tesatlas-hub verify-backup \
   --source /srv/tesatlas-hub-backups/teslatlas-hub-backup-<time>-<generation>.tlbk
 ```
 
