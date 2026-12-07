@@ -7,7 +7,7 @@ bind = "0.0.0.0:8443"
 [tls]
 certificate_path = "/etc/tesatlas-hub/tls/server.pem"
 private_key_path = "/etc/tesatlas-hub/tls/server-key.pem"
-public_url = "https://hub.example.invalid/"
+public_url = "https://hub.example.invalid:8443/"
 
 [geocoder]
 enabled = false

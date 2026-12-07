@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Example for the recorder-backed (history-only) Compose profile. Copy it to
+# secrets/history-config.toml (git-ignored; or the file named by
+# TESATLAS_HUB_HISTORY_CONFIG), owned as docs/guides/install-docker.md explains.
+# It holds no credentials; the reader password is a separate Compose secret.
+# This is the first-import form: loopback inside the container, no TLS. After the
+# first import, docs/guides/install-docker.md replaces `bind` and adds [tls] so
+# the Hub serves on its one private bridge address.
+data_dir = "/var/lib/tesatlas-hub"
+bind = "127.0.0.1:8443"
+
+[collector.legacy_auth]
+enabled = false
+
+[import_source]
+mode = "history-only"
+
+[geocoder]
+enabled = false
+
+[terrain]
+enabled = false

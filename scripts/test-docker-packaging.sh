@@ -13,6 +13,9 @@ test -s packaging/docker/config.toml.example
 test -s packaging/docker/base-images.json
 test -s docs/guides/install-docker.md
 test -x packaging/docker/prepare-volumes.sh
+test -x packaging/docker/check-host-files.sh
+test -s packaging/docker/config.history.toml.example
+test -s packaging/docker/compose.history-lan.yaml
 test -x packaging/docker/initialize-volume.sh
 test -x scripts/finalize-container-runtime-evidence.py
 test -x scripts/build-container-image.sh
@@ -20,27 +23,35 @@ test -x scripts/canonicalize-docker-archive.py
 test -x scripts/normalize-tree-mtimes.py
 
 # Compose is optional on source-build hosts; when present, validate the
-# resolved service definition without creating containers or touching volumes.
+# resolved service definitions without creating containers or touching volumes:
+# the core Hub, the history profile, and the macvlan overlay for phones.
+check_compose_render() (
+    export TESATLAS_HUB_SOURCE_COMMIT=0123456789abcdef0123456789abcdef01234567
+    export SOURCE_DATE_EPOCH=1700000000
+    export TESATLAS_HUB_TLS_SERVER_NAME=hub.example.invalid
+    "$@" -f compose.yaml config --quiet
+    "$@" -f compose.yaml config --format json \
+        | python3 scripts/check-docker-compose-render.py
+)
+check_history_render() (
+    export TESATLAS_HUB_SOURCE_COMMIT=0123456789abcdef0123456789abcdef01234567
+    export SOURCE_DATE_EPOCH=1700000000
+    export TESATLAS_HUB_TLS_SERVER_NAME=hub.example.invalid
+    docker compose -f compose.yaml --profile history config --quiet
+    docker compose -f compose.yaml --profile history config --format json \
+        | python3 scripts/check-docker-compose-render.py history
+    # The overlay needs Compose 2.24 or later for its !reset and !override tags.
+    TESATLAS_HUB_LAN_PARENT=eth0 TESATLAS_HUB_LAN_SUBNET=192.168.1.0/24 \
+    TESATLAS_HUB_LAN_GATEWAY=192.168.1.1 TESATLAS_HUB_LAN_IP=192.168.1.60 \
+        docker compose -f compose.yaml -f packaging/docker/compose.history-lan.yaml \
+        --profile history config --format json \
+        | python3 scripts/check-docker-compose-render.py history-lan
+)
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-    TESATLAS_HUB_SOURCE_COMMIT=0123456789abcdef0123456789abcdef01234567 \
-    SOURCE_DATE_EPOCH=1700000000 \
-    TESATLAS_HUB_TLS_SERVER_NAME=hub.example.invalid \
-        docker compose -f compose.yaml config --quiet
-    TESATLAS_HUB_SOURCE_COMMIT=0123456789abcdef0123456789abcdef01234567 \
-    SOURCE_DATE_EPOCH=1700000000 \
-    TESATLAS_HUB_TLS_SERVER_NAME=hub.example.invalid \
-        docker compose -f compose.yaml config --format json \
-        | python3 scripts/check-docker-compose-render.py
+    check_compose_render docker compose
+    check_history_render
 elif command -v docker-compose >/dev/null 2>&1 && docker-compose version >/dev/null 2>&1; then
-    TESATLAS_HUB_SOURCE_COMMIT=0123456789abcdef0123456789abcdef01234567 \
-    SOURCE_DATE_EPOCH=1700000000 \
-    TESATLAS_HUB_TLS_SERVER_NAME=hub.example.invalid \
-        docker-compose -f compose.yaml config --quiet
-    TESATLAS_HUB_SOURCE_COMMIT=0123456789abcdef0123456789abcdef01234567 \
-    SOURCE_DATE_EPOCH=1700000000 \
-    TESATLAS_HUB_TLS_SERVER_NAME=hub.example.invalid \
-        docker-compose -f compose.yaml config --format json \
-        | python3 scripts/check-docker-compose-render.py
+    check_compose_render docker-compose
 fi
 
 python3 - <<'PY'
@@ -236,10 +247,132 @@ grep -F 'volume-init' packaging/docker/prepare-volumes.sh >/dev/null
 grep -F 'cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE"]' compose.yaml >/dev/null
 grep -F 'condition: service_completed_successfully' compose.yaml >/dev/null
 grep -F '/usr/local/libexec/tesatlas-hub-initialize-volume' compose.yaml >/dev/null
-test "$(grep -Fc 'cap_drop: ["ALL"]' compose.yaml)" -eq 2
+test "$(grep -Fc 'cap_drop: ["ALL"]' compose.yaml)" -eq 4
+
+# Container start-up fixes found by the first clean-host run: a 64 MiB /tmp
+# crash-looped the Hub, the image has no /etc/machine-id, and the image user has
+# no writable home for imports.
+grep -F 'size=256m' compose.yaml >/dev/null
+if grep -F 'size=64m' compose.yaml >/dev/null; then
+    printf '%s\n' 'compose /tmp tmpfs is below the Hub start-up need' >&2
+    exit 1
+fi
+test "$(grep -Fc 'target: /etc/machine-id' compose.yaml)" -eq 2
+test "$(grep -Ec '^ +create_host_path: false$' compose.yaml)" -eq 2
+test "$(grep -Fc 'HOME: /var/lib/tesatlas-hub' compose.yaml)" -eq 2
+
+# History-only profile: own volume, reader password as a secret, recorder
+# network, one fixed bridge address, loopback publish, operator-channel health.
+test "$(grep -Fc 'profiles: ["history"]' compose.yaml)" -eq 2
+grep -F 'volume-init-history:' compose.yaml >/dev/null
+grep -F 'hub-history-data:/var/lib/tesatlas-hub' compose.yaml >/dev/null
+grep -F 'source: recorder_password' compose.yaml >/dev/null
+grep -F 'target: recorder-password' compose.yaml >/dev/null
+grep -F 'TESATLAS_RECORDER_NETWORK' compose.yaml >/dev/null
+grep -F 'ipv4_address: ${TESATLAS_HUB_API_IP:-10.213.77.2}' compose.yaml >/dev/null
+grep -F '${TESATLAS_HUB_HISTORY_PUBLISH_IP:-127.0.0.1}' compose.yaml >/dev/null
+grep -F -- '- paired-devices' compose.yaml >/dev/null
+grep -F 'mode = "history-only"' packaging/docker/config.history.toml.example >/dev/null
+grep -F 'bind = "127.0.0.1:8443"' packaging/docker/config.history.toml.example >/dev/null
+grep -F 'enabled = false' packaging/docker/config.history.toml.example >/dev/null
+grep -F 'volume-init-history' packaging/docker/prepare-volumes.sh >/dev/null
+grep -F 'driver: macvlan' packaging/docker/compose.history-lan.yaml >/dev/null
+grep -F 'check-host-files.sh' docs/guides/install-docker.md >/dev/null
+grep -F -- '--profile history' docs/guides/install-docker.md >/dev/null
+grep -F -- '--history-only' docs/guides/install-docker.md >/dev/null
+grep -F 'lan-tls --listen-ip' docs/guides/install-docker.md >/dev/null
+grep -F 'Compose **v2.27.1**' docs/guides/install-docker.md >/dev/null
+grep -F '/etc/machine-id' docs/guides/install-docker.md >/dev/null
+grep -F 'Phones on your network' docs/guides/install-docker.md >/dev/null
+sh -n packaging/docker/check-host-files.sh
+sh -n packaging/docker/prepare-volumes.sh
+
+# check-host-files.sh against a fake docker: it must accept files the container
+# user can use, name the host id that maps to UID 10001, and print the fix for
+# files it cannot. No daemon is used.
+check_host_files_case() (
+    case_root=$(mktemp -d)
+    trap 'find "$case_root" -depth -delete' EXIT HUP INT TERM
+    mkdir "$case_root/bin" "$case_root/work"
+    cat > "$case_root/bin/docker" <<'FAKE'
+#!/bin/sh
+# Handles only the calls check-host-files.sh makes.
+case "$1" in
+    image) exit 0 ;;
+    run)
+        while [ "$#" -gt 0 ]; do
+            if [ "$1" = -v ]; then : > "${2%%:*}/owner"; fi
+            shift
+        done
+        exit 0 ;;
+    compose)
+        while [ "$#" -gt 0 ] && [ "$1" != sh ]; do shift; done
+        shift
+        for path in "$@"; do
+            line=$(grep -F "$path " "$FAKE_STAT" || true)
+            if [ -n "$line" ]; then printf '%s\n' "$line"; else printf '%s ? 000\n' "$path"; fi
+        done ;;
+esac
+FAKE
+    chmod 0755 "$case_root/bin/docker"
+    cp "$root/packaging/docker/check-host-files.sh" "$case_root/work/check-host-files.sh"
+    cd "$case_root/work"
+    mkdir tls
+    : > config.toml
+    : > tls/server.pem
+    : > tls/server-key.pem
+    : > tls/ca.pem
+    export PATH="$case_root/bin:$PATH" FAKE_STAT="$case_root/stat"
+    printf '%s\n' \
+        '/etc/tesatlas-hub/config.toml 10001 644' \
+        '/etc/tesatlas-hub/tls 10001 700' \
+        '/etc/tesatlas-hub/tls/server.pem 10001 644' \
+        '/etc/tesatlas-hub/tls/server-key.pem 10001 600' \
+        '/etc/tesatlas-hub/tls/ca.pem 0 644' > "$FAKE_STAT"
+    sh ./check-host-files.sh core >"$case_root/good.out"
+    grep -F 'ok    config.toml' "$case_root/good.out" >/dev/null
+    # A config the user created with cp (their own uid) and a key that is group readable.
+    printf '%s\n' \
+        '/etc/tesatlas-hub/config.toml 3001 644' \
+        '/etc/tesatlas-hub/tls 10001 700' \
+        '/etc/tesatlas-hub/tls/server.pem 10001 666' \
+        '/etc/tesatlas-hub/tls/server-key.pem 10001 640' > "$FAKE_STAT"
+    if sh ./check-host-files.sh core >"$case_root/bad.out" 2>"$case_root/bad.err"; then
+        printf '%s\n' 'check-host-files.sh accepted files the container user cannot use' >&2
+        exit 1
+    fi
+    host_owner="$(id -u):$(id -g)"
+    grep -F "BAD   config.toml" "$case_root/bad.out" >/dev/null
+    grep -F "BAD   tls/server.pem" "$case_root/bad.out" >/dev/null
+    grep -F "BAD   tls/server-key.pem" "$case_root/bad.out" >/dev/null
+    grep -F "BAD   tls/ca.pem" "$case_root/bad.out" >/dev/null
+    grep -F "chown $host_owner config.toml" "$case_root/bad.err" >/dev/null
+    grep -F "chmod 0600 tls/server-key.pem" "$case_root/bad.err" >/dev/null
+    # History profile: the password file must be owned by the container user.
+    rm -rf secrets
+    mkdir secrets
+    : > secrets/recorder-password
+    : > secrets/history-config.toml
+    printf '%s\n' \
+        '/etc/tesatlas-hub/config.toml 0 644' \
+        '/run/secrets/recorder-password 10001 600' > "$FAKE_STAT"
+    sh ./check-host-files.sh history >"$case_root/history.out"
+    grep -F 'ok    ./secrets/recorder-password' "$case_root/history.out" >/dev/null
+    printf '%s\n' \
+        '/etc/tesatlas-hub/config.toml 0 644' \
+        '/run/secrets/recorder-password 3001 600' > "$FAKE_STAT"
+    if sh ./check-host-files.sh history >/dev/null 2>&1; then
+        printf '%s\n' 'check-host-files.sh accepted a password file owned by another user' >&2
+        exit 1
+    fi
+)
+check_host_files_case
 
 sh scripts/test-docker-volume-init.sh
-grep -F 'setup --tokens-stdin' docs/guides/install-docker.md >/dev/null
+if grep -F -- '--tokens-stdin' docs/guides/install-docker.md >/dev/null; then
+    printf '%s\n' 'install-docker.md names the removed setup --tokens-stdin input' >&2
+    exit 1
+fi
 grep -F 'docker compose run --rm hub source' docs/guides/install-docker.md >/dev/null
 grep -F 'packaging/docker/base-images.json' docs/guides/install-docker.md >/dev/null
 grep -F '/config.toml' .gitignore >/dev/null

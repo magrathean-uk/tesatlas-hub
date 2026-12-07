@@ -3,58 +3,112 @@
 Tesatlas Hub can be built locally from this repository and run as a non-root
 Compose service. This is a source-build workflow; the project does not publish
 an image registry or prebuilt image. Native macOS and Debian service installs
-remain separate workflows.
+remain separate workflows. Two roles share one Compose file and never share a
+data volume:
+
+- **core Hub** (the default service `hub`): the Hub that collects for itself;
+- **history-only Hub** (profile `history`, service `hub-history`): imports
+  history from an existing recorder's PostgreSQL with a `SELECT`-only reader
+  role and serves it read-only. See [History-only Hub for a
+  recorder](#history-only-hub-for-a-recorder).
 
 Both official base-image tags are bound to immutable multi-platform index
 digests in the Dockerfile. Their resolved index identities and Linux ARM64
-child manifests are recorded in `packaging/docker/base-images.json`. The index
-form preserves ordinary Docker platform selection, but this project currently
-claims container acceptance only for Linux ARM64. The runtime stage does not
-contact a package repository: it copies the public CA root bundle from the
-digest-pinned Rust builder and uses the Hub binary itself for the private TLS
-health probe.
+child manifests are recorded in `packaging/docker/base-images.json`. The
+runtime stage does not contact a package repository: it copies the public CA
+root bundle from the digest-pinned Rust builder and uses the Hub binary itself
+for the private TLS health probe.
 
-The current Compose file is a core Hub candidate. Optional Fleet and Home
-Assistant services require their own reviewed source cohort and
-acceptance evidence.
+## What is proven
 
-The Dockerfile deliberately avoids `COPY --chmod`, but the candidate
-distributable container path requires Docker 26, its Buildx CLI component, and
-the classic image store. Its supported Docker 26.1.5/Buildx 0.13.1 save output
-is a hybrid OCI/Docker envelope. Docker 26's optional containerd image store
-emits a different layout and is intentionally rejected. The wrapper uses
-`docker buildx build --load`; the BuildKit-only validation step prevents a
-legacy-builder fallback, and the selected pushed commit's exact timestamp is
-passed as `SOURCE_DATE_EPOCH`. The ordinary Compose runtime evidence remains
-bounded separately; this build path does not add lifecycle or F6 acceptance by
-itself.
+Receipts are in the project records, not this repository. Compose route, built
+from source on 7 December 2026 at the commit named in each receipt:
+
+| Platform | Docker | Result |
+| --- | --- | --- |
+| Linux amd64 | Engine 26.1.4, no user-namespace remap, Compose v2.27.1, Buildx 0.13.1 | core Hub `healthy`, restart count 0; history-only Hub imports and serves one car; restart and `down`/`up` keep data |
+| Linux amd64 | Engine 29.1.3 with `userns-remap`, client and Compose as above | same |
+| Linux ARM64 | not run on a native host | not claimed for the Compose route, see [ARM64](#arm64) |
+
+The reproducible archive wrapper below stays Linux ARM64 only; it validates the
+ARM64 base-image digests. The Compose route is not limited by it.
+
+## Requirements
+
+- Docker Engine 26 or later and Compose **v2.27.1** (`docker compose version`).
+  Do not mix this with Compose v5, which needs Buildx 0.17 or later; the Buildx
+  pinned for the archive wrapper is 0.13.1. Docker Desktop is not tested.
+- `/etc/machine-id` on the Docker host (every systemd distribution has it).
+  The Hub derives its host identity from it and the image carries none, so
+  Compose mounts the host's file read-only. Without one run
+  `sudo systemd-machine-id-setup`, or point `TESATLAS_HUB_MACHINE_ID_FILE` at a
+  file that holds a stable 8 or more character id.
+- `openssl` for the certificate recipe below, an account in the `docker` group,
+  and `sudo` (or root) once, to hand private files to the container user.
+
+## Who owns the mounted files
+
+The container runs as UID/GID `10001:10001`. The Hub refuses a configuration
+file that is neither owned by that user (or root) nor free of group and other
+write bits (`configuration file is unsafe`), and refuses a TLS key or password
+file that it does not own with private modes. A file you created with `cp` is
+owned by your own account, so the container restarts forever until the owner is
+corrected.
+
+Which host id is container UID 10001 depends on the Docker host: 10001 on a
+standard host, 110000 or similar with `userns-remap`. Do not guess. After the
+image is built, `packaging/docker/check-host-files.sh` measures the mapping with a
+throwaway container, shows every file as the container sees it, and prints (or,
+with `--apply`, runs) the exact `chown` and `chmod` commands:
+
+```sh
+./packaging/docker/check-host-files.sh core --apply      # or: history --apply
+```
+
+Run it again after you replace a file: an editor that writes a new file hands
+ownership back to you.
 
 ## Prepare a private configuration
 
-Install Docker Engine or Docker Desktop with Compose v2, then copy the example
-configuration and create a trusted certificate for the hostname that browsers
-will use:
+Copy the example configuration, then create a certificate for the hostname that
+clients will use. A private CA is enough; `tls/ca.pem` is used only by the
+container health probe and must validate `server.pem`:
 
 ```sh
 cp packaging/docker/config.toml.example config.toml
+export TESATLAS_HUB_TLS_SERVER_NAME=hub.example.invalid # the DNS name clients and public_url use
+sed -i "s#https://hub.example.invalid:8443/#https://$TESATLAS_HUB_TLS_SERVER_NAME:8443/#" config.toml
+work=$(mktemp -d)
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 \
+  -subj "/CN=Tesatlas Hub private CA" -addext basicConstraints=critical,CA:TRUE \
+  -addext keyUsage=critical,keyCertSign -keyout "$work/ca-key.pem" -out "$work/ca.pem"
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -subj "/CN=$TESATLAS_HUB_TLS_SERVER_NAME" -keyout "$work/server-key.pem" -out "$work/server.csr"
+printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' \
+  "$TESATLAS_HUB_TLS_SERVER_NAME" > "$work/ext.cnf"
+openssl x509 -req -in "$work/server.csr" -CA "$work/ca.pem" -CAkey "$work/ca-key.pem" \
+  -CAcreateserial -days 90 -extfile "$work/ext.cnf" -out "$work/server.pem"
 mkdir -m 700 tls
+cp "$work/server.pem" "$work/server-key.pem" "$work/ca.pem" tls/ && chmod 600 tls/server-key.pem
+cp "$work/ca.pem" hub-ca.pem   # clients trust this; `tls/` becomes unreadable to you below
 ```
 
-Set `tls/server.pem`, `tls/server-key.pem`, and `tls/ca.pem` with ownership and
-modes accepted by the host. `tls/ca.pem` is used only by the container health
-probe; it must validate `server.pem`. Configure `public_url` to the same
-trusted origin that clients will use. Do not place Tesla or pairing secrets in
-the image, Compose file, environment, build arguments, or Git.
+Keep `$work/ca-key.pem` outside the repository and never in `tls/`; once
+`check-host-files.sh` has handed `tls/` to the container user you can no longer
+read it, which is why a copy of the CA certificate stays in `hub-ca.pem`. A certificate
+from a public CA works the same way; `ca.pem` is then that CA's certificate.
+Do not place Tesla or pairing secrets in the image, Compose file, environment,
+build arguments, or Git.
 
 ## Build and start
 
-Build from the locked Rust source, initialise the store while the service is
-stopped, then start the foreground Hub process:
+Build from the locked Rust source, fix file ownership, initialise the store while
+the service is stopped, then start the foreground Hub process:
 
 ```sh
+export TESATLAS_HUB_TLS_SERVER_NAME=hub.example.invalid # the DNS name in server.pem and public_url
 export TESATLAS_HUB_SOURCE_COMMIT=$(git rev-parse HEAD)
 export SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$TESATLAS_HUB_SOURCE_COMMIT")
-export TESATLAS_HUB_TLS_SERVER_NAME=hub.example.invalid # replace with the DNS name in server.pem and public_url
 test -z "$(git status --short)"
 test "$(git config --get remote.origin.url)" = \
   https://github.com/magrathean-uk/tesatlas-hub.git
@@ -69,15 +123,21 @@ GIT_NO_REPLACE_OBJECTS=1 git merge-base --is-ancestor \
 docker compose build hub
 test "$(docker compose run --rm hub source)" = \
   "https://github.com/magrathean-uk/tesatlas-hub/tree/$TESATLAS_HUB_SOURCE_COMMIT"
+./packaging/docker/check-host-files.sh core --apply
 ./packaging/docker/prepare-volumes.sh
 docker compose run --rm hub --config /etc/tesatlas-hub/config.toml bootstrap
-# Keep the token JSON on a private pipe; `--tokens-stdin` is the bounded setup input.
-printf '%s\n' '{"accessToken":"<access-token>","refreshToken":"<refresh-token>"}' \
-  | docker compose run --rm -T hub --config /etc/tesatlas-hub/config.toml setup --tokens-stdin
 docker compose up -d hub
+docker inspect -f '{{.State.Health.Status}} {{.RestartCount}}' tesatlas-hub-hub-1
 docker compose exec hub tesatlas-hub --config /etc/tesatlas-hub/config.toml status
+curl --cacert hub-ca.pem --resolve "$TESATLAS_HUB_TLS_SERVER_NAME:8443:127.0.0.1" \
+  "https://$TESATLAS_HUB_TLS_SERVER_NAME:8443/readyz"
 docker compose logs --tail 100 hub
 ```
+
+The container is `healthy` with restart count 0 within about a minute (the probe
+starts after 10 s and runs every 30 s). Sign the Hub in to Tesla afterwards by
+the route in [Collection paths](collection-paths.md); no credential goes through
+this Compose file.
 
 Compose requires that explicit exact pushed commit and its commit timestamp.
 The Docker build fails closed when either is absent or malformed; it never
@@ -87,7 +147,13 @@ binary source route name that repository. Do not treat a successful build alone
 as source-provenance evidence. The build context also excludes Git metadata,
 local configuration, TLS material and the Cargo target cache; only the
 Dockerfile's explicit source and legal `COPY` inputs enter the build. Use the
-artifact wrapper—not this live Compose context—for distribution evidence.
+artifact wrapper, not this live Compose context, for distribution evidence.
+
+The root filesystem is read-only, every capability is dropped, and
+`no-new-privileges` is set. Two settings keep that working: `/tmp` is a 256 MiB
+tmpfs (start-up needs about 65 MiB; the earlier 64 MiB crash-looped), and
+`HOME` is the data volume, because the image user has no home and the Hub
+writes there during an import.
 
 The one-shot volume initializer runs only after the image exists. It drops all
 capabilities and adds back only `CHOWN`, `FOWNER`, and `DAC_OVERRIDE`, changes
@@ -97,12 +163,151 @@ empty regular `.tesatlas-volume-initialized` sentinel with UID/GID
 `10001:10001` and mode `0600`, so Docker does not treat the volume as empty and
 replace those root-directory permissions from the image on the next mount. A
 pre-existing symlink, non-regular entry, non-empty file, or wrong sentinel
-metadata/link count fails without following or rewriting that entry. Compose completion-
-orders this initializer before Hub, including a generic `docker compose up`, so
-the privileged one-shot service cannot race normal startup. The normal Hub
-service still drops every capability and never recursively changes ownership.
-Bind-mounted data must already have the private ownership and modes required by
-Hub.
+metadata/link count fails without following or rewriting that entry. Compose
+completion-orders this initializer before Hub, including a generic
+`docker compose up`, so the privileged one-shot service cannot race normal
+startup. The normal Hub service still drops every capability and never
+recursively changes ownership. Bind-mounted data must already have the private
+ownership and modes required by Hub.
+
+## History-only Hub for a recorder
+
+Use this when a recorder already keeps your history in PostgreSQL and you want a
+Hub that only imports and serves it: no Tesla sign-in, no collection. It needs a
+reader role that can only `SELECT` the recorder's history tables; the Hub reads
+with a snapshot and never writes to the recorder. Source schema and role grants
+are in [Getting started](getting-started.md#prepare-the-postgresql-reader).
+
+**Network design.** A history-only Hub refuses a wildcard bind and serves on
+loopback or on exactly one private IPv4 address with TLS, and its `public_url`,
+certificate and pairing link must all name that address
+([Private LAN listener](configuration.md#private-lan-listener-for-a-history-only-hub)).
+Inside a container the Hub's own address is its bridge address, so this profile
+gives the Hub a fixed address on its own network, `tesatlas-hub-api`
+(`10.213.77.2` on `10.213.77.0/24`; change `TESATLAS_HUB_API_IP` and
+`TESATLAS_HUB_API_SUBNET` if that overlaps your network), and binds it. The Hub
+is also attached to the recorder's network, whose name is
+`TESATLAS_RECORDER_NETWORK` (default `tesatlas-recorder`; the network must
+already exist). Consequences:
+
+- Clients on the same host, and containers on `tesatlas-hub-api`, use
+  `https://10.213.77.2:8443/` directly. That is the only name the certificate
+  has.
+- The port is also published to host loopback (`127.0.0.1:8443`). That is a NAT
+  alias to the bridge address: a client using it must still verify the
+  certificate as `10.213.77.2` (for example `curl --connect-to
+  10.213.77.2:8443:127.0.0.1:8443`), or check the pin.
+  `TESATLAS_HUB_HISTORY_PUBLISH_IP` may be set to one RFC1918 host address and
+  `TESATLAS_HUB_HISTORY_PUBLISH_PORT` to another port, but a phone that connects
+  there will fail the certificate and pairing-link checks, because both name the
+  bridge address. **Phones on your network cannot pair with this default.** They
+  need the Hub to own the address they dial; see [Phones on your
+  network](#phones-on-your-network).
+- Docker bridge addresses are not reachable from other machines, so the default
+  exposes nothing beyond the host.
+
+**Steps.** Compose reads the whole file for every command, so export the build
+variables from [Build and start](#build-and-start) (`TESATLAS_HUB_SOURCE_COMMIT`
+and `SOURCE_DATE_EPOCH`) first, and give `TESATLAS_HUB_TLS_SERVER_NAME` any
+lowercase DNS name: only the core Hub's health probe uses it. Create the files
+and fix ownership (the reader password is the only secret; Compose mounts it at
+`/run/secrets/recorder-password`):
+
+```sh
+export TESATLAS_HUB_TLS_SERVER_NAME=${TESATLAS_HUB_TLS_SERVER_NAME:-history.example.invalid}
+mkdir -m 700 secrets
+cp packaging/docker/config.history.toml.example secrets/history-config.toml
+printf '%s\n' "<reader password>" > secrets/recorder-password
+chmod 600 secrets/recorder-password
+export TESATLAS_RECORDER_NETWORK=<recorder network>   # default: tesatlas-recorder
+docker compose build hub
+./packaging/docker/check-host-files.sh history --apply
+./packaging/docker/prepare-volumes.sh history
+```
+
+Initialise the store and run the first import. The `migrate` command takes the
+store lock, so the history Hub must not be running; the `--source` URL carries no
+password, and `recorder-db` is the recorder's database host name on its network.
+Add `?sslmode=verify-full` for verified TLS to a recorder that offers it:
+
+```sh
+docker compose --profile history run --rm --no-deps hub-history \
+  --config /etc/tesatlas-hub/config.toml init
+docker compose --profile history run --rm --no-deps hub-history \
+  --config /etc/tesatlas-hub/config.toml migrate \
+  --source 'postgresql://<reader>@recorder-db:5432/<database>' --car-id <car id> \
+  --postgres-password-file /run/secrets/recorder-password \
+  --online-snapshot --history-only --accept-schema-evidence
+```
+
+Only the car you name is imported. Then give the Hub its address: make the
+certificate (it names `10.213.77.2` only), write the printed `bind` and
+`[tls]` values into `secrets/history-config.toml` (a different file from the
+core Hub's `config.toml`; `TESATLAS_HUB_HISTORY_CONFIG` names another path), and
+start it:
+
+```sh
+docker compose --profile history run --rm --no-deps hub-history \
+  --config /etc/tesatlas-hub/config.toml lan-tls --listen-ip 10.213.77.2 --identity-only
+```
+
+```toml
+bind = "10.213.77.2:8443"
+
+[tls]
+certificate_path = "<certificatePath>"
+private_key_path = "<privateKeyPath>"
+public_url = "https://10.213.77.2:8443/"
+```
+
+Keep the rest of the file (`[collector.legacy_auth]`, `[import_source]`,
+`[geocoder]`, `[terrain]`). The file is owned by the container user, so edit it
+with `sudo`; run `check-host-files.sh history --apply` again afterwards, then:
+
+```sh
+docker compose --profile history up -d hub-history
+docker inspect -f '{{.State.Health.Status}} {{.RestartCount}}' tesatlas-hub-hub-history-1
+docker compose --profile history exec hub-history tesatlas-hub \
+  --config /etc/tesatlas-hub/config.toml control pair --label "my reader"
+```
+
+The history Hub's health check calls the running service's operator channel
+(`control paired-devices`); the stock TLS probe dials `127.0.0.1` with a DNS name
+and cannot reach this listener. It proves the service is alive; `/readyz` over
+HTTPS reports serving state. The Hub re-imports on start and every 30 minutes.
+Restarting it, or `docker compose --profile history down` and `up`, keeps the
+data and every pairing: the volume `tesatlas-hub-history-data` is only removed by
+an explicit `docker volume rm`.
+
+Read the API from a peer on the Hub's network (`tesatlas-hub-api`), pinning the
+certificate's SHA-256 that `lan-tls` printed as `tlsPin` (it is also in every
+pairing link). `GET /readyz` answers without credentials; everything under
+`/v1/` needs the bearer a pairing claim returns. See the [API guide](api.md) for
+`/v1/vehicles`, `/v1/vehicles/{id}/drives` and `/v1/vehicles/{id}/charges`.
+
+### Phones on your network
+
+The iPhone app connects only to the address in the pairing link and checks the
+certificate for that address, so the Hub must own a private LAN address.
+Publishing a port is not enough. Options, with their costs:
+
+- Give the container its own LAN address with a macvlan network (the
+  `compose.history-lan.yaml` overlay: `TESATLAS_HUB_LAN_PARENT`,
+  `TESATLAS_HUB_LAN_SUBNET`, `TESATLAS_HUB_LAN_IP`), then run `lan-tls
+  --listen-ip <that address>` and set `bind` and `public_url` to it. The Docker
+  host itself cannot reach a macvlan address (a Linux limitation); other LAN
+  devices can.
+- Run the Debian package, which binds the host's own address.
+
+## ARM64
+
+The Compose route is **claimed for Linux amd64 only**. The source image was not
+run on a native ARM64 host, and qemu emulation is not a runtime acceptance, so
+ARM64 stays at the archive wrapper's own claim below (a build for `linux/arm64`,
+runtime evidence still required). Cross-building the Compose image with
+`docker buildx build --platform linux/arm64 --load` needs the host's qemu binfmt
+handlers and is slow (hours for the Rust build); that is a build check, not a
+claim.
 
 ## Create a reproducibility-candidate local image archive
 
@@ -171,13 +376,9 @@ Source readback, Compose health/security/persistence and the remaining upgrade,
 rollback, backup/restore, failed-candidate and removal gates still need retained
 runtime evidence.
 
-Replace the placeholders from a protected local secret source. Do not put the
-tokens in Compose environment values, build arguments, command history, the
-image, or a checked-in file. The `setup` command takes the exclusive store lock,
-so run it before starting the resident service.
-
-The published port defaults to `127.0.0.1:8443`. Change the explicit host bind
-only when the certificate, `public_url`, firewall and trusted hostname agree.
+The core Hub's published port defaults to `127.0.0.1:8443`. Change the explicit
+host bind only when the certificate, `public_url`, firewall and trusted hostname
+agree.
 The private Fleet ingestion and command-proxy ports are not published by the
 core service. Direct Fleet polling and a self-hosted telemetry receiver are separate collection choices.
 
@@ -266,12 +467,19 @@ credentials, and unredacted logs must never enter its input.
 The checked-in packaging script validates immutable base references, absence of
 runtime package-manager inputs, explicit copy/permission steps, mandatory
 BuildKit epoch/source binding, the health command, adversarial sentinel
-preservation,
-and the rendered Compose dependency/security topology without creating
-containers. The first exact-export ARM64 runtime attempt was rejected after
-cleanup because its raw evidence was not retained for independent inspection
-and its original empty-volume handoff was unsafe. A Docker build, health
-response or local synthetic test does not establish native Linux ARM64/AMD64
-support, Fleet telemetry, or live Tesla
-collection. Those claims require the isolated runtime, upgrade, recovery and
-consumer acceptance records described by the compatibility plan.
+preservation, the rendered Compose dependency/security topology for the core
+Hub, the history profile and the LAN overlay, and the file-ownership checker
+against a fake Docker, without creating containers.
+
+The Compose runs in [What is proven](#what-is-proven) used synthetic data only
+(a two-car synthetic recorder database). They show the container healthy with
+UID `10001:10001`, a read-only root filesystem, dropped capabilities and a
+loopback publish, a history-only import of one selected car, and data kept
+across restart and `down`/`up`. They do not show Fleet telemetry, live Tesla
+collection, a phone pairing from a real LAN, upgrade, rollback or backup/restore
+inside the container, or reproducible-archive equality. The first exact-export
+ARM64 runtime attempt of the archive path was rejected after cleanup because its
+raw evidence was not retained for independent inspection and its original
+empty-volume handoff was unsafe. Those claims require the isolated runtime,
+upgrade, recovery and consumer acceptance records described by the compatibility
+plan.

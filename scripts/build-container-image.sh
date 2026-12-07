@@ -229,6 +229,10 @@ fi
 
 # Dockerfile's RUN --mount gate also rejects any accidental legacy-builder
 # fallback. --load is required for the validated classic docker-save path.
+# The archive path is ARM64 only on purpose: the archive canonicaliser pins
+# the ARM64 Debian rootfs layer and base-images.json records ARM64 children. An
+# amd64 archive needs its own recorded digests and validator update. The plain
+# `docker compose build hub` route in docs/guides/install-docker.md is not so limited.
 DOCKER_BUILDKIT=1 docker buildx build \
     --load \
     --no-cache \

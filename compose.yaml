@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 name: tesatlas-hub
 
+# Two Hub roles share this file and never share a data volume:
+#   hub          core Hub (default; no profile)          docs/guides/install-docker.md
+#   hub-history  recorder-backed, history-only (profile "history")
+
 services:
   hub:
     build:
@@ -18,14 +22,27 @@ services:
     read_only: true
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
+    # The image user has no home directory and the root filesystem is read-only,
+    # so HOME=/ made history imports fail with "window_io: window storage failed".
+    environment:
+      HOME: /var/lib/tesatlas-hub
+    # Start-up scratch space needs about 65 MiB; 64m crash-looped the container.
     tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700
+      - /tmp:rw,noexec,nosuid,nodev,size=256m,uid=10001,gid=10001,mode=0700
     ports:
       - "127.0.0.1:8443:8443"
     volumes:
       - hub-data:/var/lib/tesatlas-hub
       - ./config.toml:/etc/tesatlas-hub/config.toml:ro
       - ./tls:/etc/tesatlas-hub/tls:ro
+      # The Hub derives its host id from the machine id, and the image has none.
+      # create_host_path: false fails loudly instead of creating a directory.
+      - type: bind
+        source: ${TESATLAS_HUB_MACHINE_ID_FILE:-/etc/machine-id}
+        target: /etc/machine-id
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
       test:
         - CMD
@@ -55,6 +72,100 @@ services:
       - hub-data:/var/lib/tesatlas-hub
     restart: "no"
 
+  # Recorder-backed Hub: imports history from a recorder's PostgreSQL with a
+  # SELECT-only reader role and serves it read-only. It binds ONE private
+  # address that it owns on its own bridge network (the Hub refuses wildcard and
+  # public binds in this mode), so its certificate and public_url name that
+  # address. See docs/guides/install-docker.md#history-only-hub-for-a-recorder.
+  hub-history:
+    profiles: ["history"]
+    image: tesatlas-hub:local
+    pull_policy: never
+    depends_on:
+      volume-init-history:
+        condition: service_completed_successfully
+    command: ["--config", "/etc/tesatlas-hub/config.toml", "serve"]
+    user: "10001:10001"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      HOME: /var/lib/tesatlas-hub
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m,uid=10001,gid=10001,mode=0700
+    networks:
+      api:
+        ipv4_address: ${TESATLAS_HUB_API_IP:-10.213.77.2}
+      recorder: {}
+    # Host publishing is NAT to the bridge address above: loopback by default.
+    ports:
+      - "${TESATLAS_HUB_HISTORY_PUBLISH_IP:-127.0.0.1}:${TESATLAS_HUB_HISTORY_PUBLISH_PORT:-8443}:8443"
+    volumes:
+      - hub-history-data:/var/lib/tesatlas-hub
+      - ${TESATLAS_HUB_HISTORY_CONFIG:-./secrets/history-config.toml}:/etc/tesatlas-hub/config.toml:ro
+      - type: bind
+        source: ${TESATLAS_HUB_MACHINE_ID_FILE:-/etc/machine-id}
+        target: /etc/machine-id
+        read_only: true
+        bind:
+          create_host_path: false
+    secrets:
+      - source: recorder_password
+        target: recorder-password
+    healthcheck:
+      test:
+        - CMD
+        - /usr/local/bin/tesatlas-hub
+        - --config
+        - /etc/tesatlas-hub/config.toml
+        - control
+        - paired-devices
+      # The stock probe dials 127.0.0.1 with a DNS name; this Hub listens on its
+      # bridge address with an IP certificate. The operator channel answers only
+      # while the serving process runs, so this proves liveness; use /readyz for
+      # serving state.
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  volume-init-history:
+    profiles: ["history"]
+    image: tesatlas-hub:local
+    pull_policy: never
+    entrypoint: ["/usr/local/libexec/tesatlas-hub-initialize-volume"]
+    command: []
+    user: "0:0"
+    read_only: true
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE"]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - hub-history-data:/var/lib/tesatlas-hub
+    restart: "no"
+
 volumes:
   hub-data:
     name: tesatlas-hub-data
+  hub-history-data:
+    name: tesatlas-hub-history-data
+
+networks:
+  # The Hub's own network. Peers that read the API join it by name.
+  api:
+    name: tesatlas-hub-api
+    ipam:
+      config:
+        - subnet: ${TESATLAS_HUB_API_SUBNET:-10.213.77.0/24}
+  # The recorder's existing network, created by the recorder's own Compose
+  # project or by hand. Only the history profile uses it.
+  recorder:
+    name: ${TESATLAS_RECORDER_NETWORK:-tesatlas-recorder}
+    external: true
+
+secrets:
+  # Read-only PostgreSQL reader password; mounted at /run/secrets/recorder-password.
+  recorder_password:
+    file: ${TESATLAS_RECORDER_PASSWORD_FILE:-./secrets/recorder-password}

@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Optional overlay for phones on your network: the history-only Hub owns one
+# private LAN address through a macvlan network, which is what the Hub's exact
+# bind, certificate and pairing link need. Use it with the core file from the
+# repository root:
+#
+#   docker compose -f compose.yaml -f packaging/docker/compose.history-lan.yaml \
+#     --profile history up -d hub-history
+#
+# Set TESATLAS_HUB_LAN_PARENT (host interface on the LAN), TESATLAS_HUB_LAN_SUBNET,
+# TESATLAS_HUB_LAN_GATEWAY and TESATLAS_HUB_LAN_IP (a free RFC1918 address
+# outside your router's DHCP range). Run `lan-tls --listen-ip <that address>`
+# and set bind and public_url to it, as docs/guides/install-docker.md explains.
+# The Docker host itself cannot reach a macvlan address; other LAN devices can.
+services:
+  hub-history:
+    ports: !reset []
+    networks: !override
+      lan:
+        ipv4_address: ${TESATLAS_HUB_LAN_IP:?set TESATLAS_HUB_LAN_IP to the private LAN address the Hub should own}
+      recorder: {}
+
+networks:
+  lan:
+    name: tesatlas-hub-lan
+    driver: macvlan
+    driver_opts:
+      parent: ${TESATLAS_HUB_LAN_PARENT:?set TESATLAS_HUB_LAN_PARENT to the host interface on the LAN}
+    ipam:
+      config:
+        - subnet: ${TESATLAS_HUB_LAN_SUBNET:?set TESATLAS_HUB_LAN_SUBNET, for example 192.168.1.0/24}
+          gateway: ${TESATLAS_HUB_LAN_GATEWAY:?set TESATLAS_HUB_LAN_GATEWAY, for example 192.168.1.1}
