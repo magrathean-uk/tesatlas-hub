@@ -154,6 +154,19 @@ payload alone. Follow the [administrator cleanup](../guides/install-macos.md#ins
 only after all local users have replaced or removed their older agents.
 Local apps are ad-hoc signed and unnotarised.
 
+### Going back to a build before the Linux core at the same schema
+
+Builds from before the Linux core share schema 85 with this one, so nothing
+stops the package install, but they cannot read the history refresh row that
+this build writes when a refresh needs attention (it now carries a `reason`).
+On such a build `hub status` can fail with an import generation conflict
+until its first refresh replaces the row, and a package health check that runs
+`status` can fail with it. This build and later ones ignore fields they do not
+know in that row, so the problem does not repeat for future fields. To go back,
+restore the backup you made before upgrading, as above, instead of installing
+the older package over the newer data. A backup taken by this build holds the
+same row and fails in the same way.
+
 ## Prepare
 
 1. Record the installed version, platform, configuration location, and current
