@@ -11,7 +11,7 @@ fn start_history_service_refresh(
     use tesatlas_hub::{
         legacy_owner_credentials::load_existing_cursor_key,
         runtime::{
-            history_rebuild::{HistoryRebuilder, RebuildOutcome},
+            history_rebuild::{HistoryRebuilder, RebuildOutcome, RebuildWaiting},
             history_refresh::{
                 ATTENTION_RETRY, HistoryRefresh, HistoryRefreshOutcome, HistoryRefreshReason,
                 HistoryRefreshTurn,
@@ -107,12 +107,25 @@ fn start_history_service_refresh(
                 Ok(outcome) => {
                     // The incremental path keeps the JSON read model current but
                     // not the App's sync packs, which stay at the last full
-                    // import: bring them up with the same rate-limited rebuild.
+                    // import: bring them up with the same rate-limited rebuild,
+                    // but only while an App device is paired to read them (a
+                    // full import is hours of CPU and tens of GiB on a long
+                    // history). A refusal-triggered rebuild does not wait for one.
                     if store.history_refresh_view_is_ahead(saved.vehicle_id).unwrap_or(false) {
-                        if let RebuildOutcome::Interrupted =
-                            rebuild(HistoryRefreshReason::SyncPacksBehind).await
-                        {
-                            return HistoryRefreshTurn::from(HistoryRefreshOutcome::NeedsAttention);
+                        let app_paired = store
+                            .has_active_paired_device(current_epoch_ms().unwrap_or(0))
+                            .unwrap_or(true);
+                        if app_paired {
+                            if let RebuildOutcome::Interrupted =
+                                rebuild(HistoryRefreshReason::SyncPacksBehind).await
+                            {
+                                return HistoryRefreshTurn::from(HistoryRefreshOutcome::NeedsAttention);
+                            }
+                        } else {
+                            rebuilder.note_waiting(RebuildWaiting::NoPairedApp);
+                            tracing::info!(
+                                "the JSON view is ahead of the App's packs; no rebuild until an App device is paired"
+                            );
                         }
                     } else {
                         rebuilder.note_current();

@@ -1893,3 +1893,15 @@ fn the_v68_check_constraints_reject_violating_rows() {
         "an update below the creation time",
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn an_app_counts_as_paired_until_it_is_revoked_or_expires() {
+    let (_temporary, store) = credential_store();
+    assert!(!store.has_active_paired_device(1).unwrap(), "nothing is paired yet");
+    let access = credential_claim(&store, 15_000, PAIRED_DEVICE_MAX_LIFETIME_MS);
+    assert!(store.has_active_paired_device(16_000).unwrap());
+    assert!(!store.has_active_paired_device(access.expires_at_ms).unwrap(), "an expired device does not count");
+    store.revoke_device_at(access.device_id, 16_500).expect("revoke");
+    assert!(!store.has_active_paired_device(16_501).unwrap(), "a revoked device does not count");
+}

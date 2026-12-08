@@ -27,6 +27,19 @@ impl HubStore {
             .map(|(_, checkpoint)| checkpoint.source_rows()))
     }
 
+    /// Whether any App device is paired and not revoked or expired at
+    /// `now_ms`: the only readers of the App's sync packs.
+    pub fn has_active_paired_device(&self, now_ms: i64) -> Result<bool, StoreError> {
+        self.open_read_only_connection()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM paired_devices
+                  WHERE revoked_at_ms IS NULL AND expires_at_ms > ?1)",
+                params![now_ms],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Query)
+    }
+
     /// The incremental refresh has brought the JSON read model ahead of the
     /// last full import (the App's sync packs are bound to that import) and
     /// no full import has reconciled it since.
