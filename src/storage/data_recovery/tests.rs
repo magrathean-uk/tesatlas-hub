@@ -1339,11 +1339,58 @@ fn restore_refuses_existing_destination_and_leaves_it_untouched() {
     fs::create_dir(&destination).expect("existing destination");
     fs::write(destination.join("owner-file"), b"preserve").expect("owner file");
 
-    assert!(restore_data_backup(&backup, &destination).is_err());
+    let error = restore_data_backup(&backup, &destination).expect_err("existing destination");
+    assert!(error.to_string().contains("destination_exists"), "{error}");
     assert_eq!(
         fs::read(destination.join("owner-file")).expect("preserved owner file"),
         b"preserve"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_reports_the_saved_history_source_without_its_password() {
+    use crate::runtime::history_refresh::HistoryRefreshSource;
+    let (temporary, store) = create_fixture();
+    let saved = HistoryRefreshSource {
+        source_url: "postgresql://reader@192.168.1.20:5432/sourcedb?sslmode=verify-full".to_owned(),
+        source_key: "home-recorder".to_owned(),
+        vehicle_id: Uuid::from_u128(7),
+        car_id: 101,
+        password_file: PathBuf::from("/etc/tesatlas-hub/source-password"),
+    };
+    store.record_history_refresh_source(Some(&saved), 1_700_000_000_000).expect("saved source");
+    let backup = temporary.path().join("backup-generation");
+    create_data_backup(&store, &backup).expect("create data backup");
+
+    let restored = temporary.path().join("restored");
+    let report = restore_data_backup(&backup, &restored).expect("restore");
+    let source = report.saved_history_source.as_ref().expect("saved source in the report");
+    assert_eq!(source.source_url, saved.source_url);
+    assert_eq!(source.password_file, saved.password_file);
+    let json = serde_json::to_string(&report).expect("report JSON");
+    assert!(json.contains("\"passwordFile\":\"/etc/tesatlas-hub/source-password\""), "{json}");
+    assert!(!json.to_lowercase().contains("secret"), "{json}");
+    let restored_store = HubStore::open_immutable_read_only(&restored).expect("restored store");
+    assert_eq!(
+        restored_store.history_refresh_source().expect("read").expect("kept").password_file,
+        saved.password_file,
+        "the saved source survives the restore in the catalogue"
+    );
+}
+
+#[test]
+fn restore_names_a_missing_destination_parent_and_its_repair() {
+    let (temporary, store) = create_fixture();
+    let backup = temporary.path().join("backup-generation");
+    create_data_backup(&store, &backup).expect("create data backup");
+    let destination = temporary.path().join("no-such-folder").join("data");
+
+    let error = restore_data_backup(&backup, &destination).expect_err("missing parent");
+    let text = error.to_string();
+    assert!(text.contains("destination_parent_missing"), "{text}");
+    assert!(text.contains("no-such-folder"), "{text}");
+    assert!(!temporary.path().join("no-such-folder").exists(), "nothing is created");
 }
 
 #[test]

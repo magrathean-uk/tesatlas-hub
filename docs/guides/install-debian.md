@@ -313,6 +313,17 @@ same `lan-tls` command with the new address and `--renew`, update `bind` and
 `[tls]`, restart, then pair each phone again. Allow TCP 8443 from your network
 only in any host firewall; never forward it from the internet.
 
+## Back up, and restore on a new host
+
+`hub backup` writes one encrypted file with the history and the saved source
+(the exact commands are in
+[Upgrade and rollback](../releases/upgrade.md#upgrade)). It holds no password,
+configuration, TLS identity or pairing. To bring a Hub back on a clean Debian 13
+host, install the package as above, restore the backup and give the new host the
+few things it does not hold (configuration, reader password, recorder CA, TLS
+identity, paired phones): follow
+[Restore onto a clean host](../operations/backup-and-recovery.md#restore-onto-a-clean-host-debian).
+
 ## Collection mode (account tokens)
 
 The packaged configuration, left as it is, is the collection-capable shape. For

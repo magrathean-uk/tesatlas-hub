@@ -71,6 +71,10 @@ const STATUS_DATA_RESTORED: &str = "data_restored";
 /// Carried by a successful restore report only (C3 R7, R25, R27): the restore
 /// returns the Fleet counts and reservations of the backup and forces no cap.
 const FLEET_REQUEST_COUNTS_NOTICE: &str = "Fleet request counts and reservations come from the backup. A restore from earlier in the same UTC calendar month can undercount requests already billed and allow the Hub's local monthly cap to be exceeded. No cap has been forced. Tesla's billing remains authoritative.";
+/// Carried by a successful restore report only: the restored data holds the
+/// history and the saved history source (its URL, car and password-file path,
+/// never the password), and nothing of the host.
+const HOST_INPUTS_NOTICE: &str = "The restored data holds the history, the saved history source (URL, car and the path of its password file, not the password) and the refresh state. It does not hold the Hub configuration, the source password file, the source's CA certificate, the TLS identity, the signing keys or any pairing. Provide them as docs/operations/backup-and-recovery.md (Restore onto a clean host) says, then pair each phone again.";
 const DATA_DIRECTORY: &str = "data";
 const CATALOGUE_MEMBER: &str = "data/hub.sqlite";
 const PACK_DIRECTORY: &str = "data/packs/sha256";
@@ -324,6 +328,24 @@ pub struct DataRecoveryReport {
     /// in the same UTC month can undercount requests already billed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fleet_request_counts_notice: Option<&'static str>,
+    /// Present only on a successful restore: what the restored data does not
+    /// carry and the operator provides on a clean host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_inputs_notice: Option<&'static str>,
+    /// Present on a successful restore of a history-only Hub: the source the
+    /// restored Hub refreshes from, as saved in its catalogue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_history_source: Option<SavedHistorySource>,
+}
+
+/// The history source a restored Hub refreshes from: the recorder's
+/// password-free URL and the path of the file that holds the reader password,
+/// which the operator puts back on a new host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedHistorySource {
+    pub source_url: String,
+    pub password_file: PathBuf,
 }
 
 /// Create and atomically publish one private data-backup generation. No
@@ -635,6 +657,10 @@ fn finalize_restore(
     }
     restored_store.verify_immutable_snapshot_unchanged()?;
     validate_restored_data_tree(&root, members, true)?;
+    // The saved history source rides in the catalogue (its URL and the path of
+    // its password file; the password never does). The report names it so the
+    // operator knows where the restored Hub looks for the password.
+    let saved_history_source = saved_history_source_of(&restored_store);
     drop(restored_store);
     // The bundle carries no cursor key. With the tree verified against it,
     // write a fresh key into the staged tree and re-sign every stored cursor
@@ -645,9 +671,24 @@ fn finalize_restore(
     sync_restored_data(&root, members)?;
     staging.check_bound()?;
 
-    let report = report(STATUS_DATA_RESTORED, destination, manifest)?;
+    let mut report = report(STATUS_DATA_RESTORED, destination, manifest)?;
+    report.saved_history_source = saved_history_source;
     staging.publish(destination)?;
     Ok(report)
+}
+
+#[cfg(unix)]
+fn saved_history_source_of(store: &HubStore) -> Option<SavedHistorySource> {
+    let saved = store.history_refresh_source().ok().flatten()?;
+    Some(SavedHistorySource {
+        source_url: saved.source_url,
+        password_file: saved.password_file,
+    })
+}
+
+#[cfg(not(unix))]
+fn saved_history_source_of(_store: &HubStore) -> Option<SavedHistorySource> {
+    None
 }
 
 fn expected_protocol() -> BackupProtocol {
@@ -684,6 +725,8 @@ fn report(
         excluded_host_state: EXCLUDED_HOST_STATE.to_vec(),
         fleet_request_counts_notice: (status == STATUS_DATA_RESTORED)
             .then_some(FLEET_REQUEST_COUNTS_NOTICE),
+        host_inputs_notice: (status == STATUS_DATA_RESTORED).then_some(HOST_INPUTS_NOTICE),
+        saved_history_source: None,
     })
 }
 
@@ -914,10 +957,24 @@ fn prepare_new_destination(destination: &Path) -> Result<(PathBuf, PathBuf), Dat
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let parent_metadata = fs::symlink_metadata(parent)
-        .map_err(|source| io_error("inspecting destination parent", parent, source))?;
+    let parent_metadata = match fs::symlink_metadata(parent) {
+        Ok(metadata) => metadata,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {
+            return Err(invalid(format!(
+                "destination_parent_missing: {} does not exist. Fix: {}, then run the command again",
+                parent.display(),
+                backup_admission::create_fix(parent)
+            )));
+        }
+        Err(source) => {
+            return Err(io_error("inspecting destination parent", parent, source));
+        }
+    };
     if !parent_metadata.file_type().is_dir() {
-        return Err(invalid("destination parent must be a real directory"));
+        return Err(invalid(format!(
+            "destination_parent_not_a_folder: {} must be a real folder, not a file or a symbolic link",
+            parent.display()
+        )));
     }
     let parent = parent
         .canonicalize()
@@ -930,7 +987,7 @@ fn prepare_new_destination(destination: &Path) -> Result<(PathBuf, PathBuf), Dat
 fn require_absent(path: &Path) -> Result<(), DataRecoveryError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Err(invalid(format!(
-            "destination already exists: {}",
+            "destination_exists: {} already exists, and the destination must be a new folder. To replace live data, restore into a new name beside it, then move it into place (docs/operations/backup-and-recovery.md, Restore onto a clean host)",
             path.display()
         ))),
         Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),

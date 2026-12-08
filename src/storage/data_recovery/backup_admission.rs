@@ -241,19 +241,22 @@ pub(crate) fn admit_destination(
             DestinationAccess::NoForeignWrite => (
                 FOREIGN_WRITE_BITS,
                 AclRule::NoWrite,
-                "the backup destination must be owned by the Hub's user and not writable by \
-                 other accounts, by its mode or by an access control list",
+                "must be owned by the Hub's user and not writable by other accounts, by its \
+                 mode or by an access control list",
             ),
             DestinationAccess::OwnerOnly => (
                 FOREIGN_ACCESS_BITS,
                 AclRule::NoAccess,
-                "the backup destination must be a private folder: owned by the Hub's user, \
-                 with no access for other accounts by its mode (use 0700) or by an access \
-                 control list",
+                "must be a private folder: owned by the Hub's user, with no access for other \
+                 accounts by its mode (use 0700) or by an access control list",
             ),
         };
         admit_held_directory(&fd, &canonical, bits, rule).map_err(|error| match error {
-            DataRecoveryError::InvalidBackup(_) => invalid(message),
+            DataRecoveryError::InvalidBackup(_) => invalid(format!(
+                "destination_not_owned: the backup destination {} {message}. Fix: {}",
+                canonical.display(),
+                ownership_fix(&canonical)
+            )),
             other => other,
         })?;
     }
@@ -262,6 +265,28 @@ pub(crate) fn admit_destination(
         path: canonical,
         trust,
     })
+}
+
+/// The exact repair for a destination folder the Hub's user cannot use.
+pub(crate) fn ownership_fix(path: &Path) -> String {
+    let shown = path.display();
+    if cfg!(target_os = "linux") {
+        format!(
+            "as root, chown tesatlas:tesatlas '{shown}' && chmod 0700 '{shown}'; run the Hub command as that user with runuser -u tesatlas -- /usr/bin/tesatlas-hub ..., not as root"
+        )
+    } else {
+        format!("chmod 0700 '{shown}' as the user that runs the Hub")
+    }
+}
+
+/// The exact command that makes a missing destination parent.
+pub(crate) fn create_fix(path: &Path) -> String {
+    let shown = path.display();
+    if cfg!(target_os = "linux") {
+        format!("as root, install -d -o tesatlas -g tesatlas -m 0700 '{shown}'")
+    } else {
+        format!("mkdir -m 0700 '{shown}' as the user that runs the Hub")
+    }
 }
 
 /// Both restore formats and directory backups write private plaintext.

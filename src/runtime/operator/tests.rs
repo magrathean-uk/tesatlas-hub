@@ -996,6 +996,27 @@ fn collection_window_operator_import_admission_names_a_missing_home() {
     assert!(refusal.message.contains("/var/lib/tesatlas-hub"), "{refusal}");
 }
 
+/// A Hub home the owner cannot write to (a mode left at 0500, or a restore run
+/// before the folder was repaired) is named with its repair, not reported as a
+/// bare storage failure.
+#[cfg(unix)]
+#[test]
+fn collection_window_operator_import_admission_names_an_unwritable_home() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        return; // root writes anywhere: the refusal cannot arise
+    }
+    let rig = Rig::new();
+    let home = rig.tmp.path().join("tesatlas-hub-home");
+    std::fs::create_dir(&home).expect("home");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o500)).expect("mode");
+    let refusal = admission::admit_import(None, &home).unwrap_err();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).expect("mode back");
+    assert_eq!(refusal.code, admission::HOME_NOT_WRITABLE, "{refusal}");
+    assert!(refusal.message.contains(&home.display().to_string()), "{refusal}");
+    assert!(refusal.message.contains("chmod u+w"), "{refusal}");
+}
+
 /// Records when the handback reads the high-water marks.
 struct RecordingHandback(Arc<Calls>);
 

@@ -90,6 +90,8 @@ impl std::error::Error for OperatorRefusal {}
 
 pub const SERVICE_NOT_RUNNING: &str = "service_not_running";
 pub const HOME_MISSING: &str = "home_missing";
+pub const HOME_NOT_OWNED: &str = "home_not_owned";
+pub const HOME_NOT_WRITABLE: &str = "home_not_writable";
 pub const PROVIDER_PARKED: &str = "provider_parked";
 pub const SOURCE_CREDENTIAL_DISABLED: &str = "source_credential_disabled";
 pub const SETUP_INPUT_INVALID: &str = "setup_input_invalid";
@@ -176,6 +178,52 @@ fn home_missing(home: &Path) -> OperatorRefusal {
     )
 }
 
+/// Names a storage failure under the Hub home or data folder by its cause: a
+/// folder that belongs to another account (typically one made by root, or a
+/// command run as root over the service user's data) or one the owner cannot
+/// write, with the command that repairs it. Any other cause stays `window_io`.
+fn name_folder_failure(
+    refusal: OperatorRefusal,
+    home: &Path,
+    folders: &[&Path],
+) -> OperatorRefusal {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if refusal.code != Refusal::Io.code() {
+        return refusal;
+    }
+    if !home.is_dir() {
+        return home_missing(home);
+    }
+    let me = rustix::process::geteuid().as_raw();
+    for folder in folders.iter().copied().chain([home]) {
+        let Ok(metadata) = std::fs::metadata(folder) else {
+            continue;
+        };
+        if metadata.uid() != me {
+            return OperatorRefusal::new(
+                HOME_NOT_OWNED,
+                format!(
+                    "{} belongs to another account (uid {}; this command runs as uid {me}). Fix: as root, chown -R tesatlas:tesatlas '{}' (the Debian package's service user), and run the command as that user with runuser -u tesatlas -- /usr/bin/tesatlas-hub ..., not as root",
+                    folder.display(),
+                    metadata.uid(),
+                    home.display()
+                ),
+            );
+        }
+        if metadata.permissions().mode() & 0o200 == 0 {
+            return OperatorRefusal::new(
+                HOME_NOT_WRITABLE,
+                format!(
+                    "{} is not writable by its owner. Fix: chmod u+w '{}' as that user",
+                    folder.display(),
+                    folder.display()
+                ),
+            );
+        }
+    }
+    refusal
+}
+
 /// Creates `dir` (and its missing parents) private to this user.
 fn private_dir(dir: &Path) -> Result<(), OperatorRefusal> {
     use std::os::unix::fs::DirBuilderExt;
@@ -241,15 +289,10 @@ pub fn admit_import_observed(
 ) -> Result<ImportAdmission, OperatorRefusal> {
     let claim_path = HostClaim::default_path(home);
     if let Some(parent) = claim_path.parent() {
-        private_dir(parent).map_err(|refusal| {
-            if home.is_dir() {
-                refusal
-            } else {
-                home_missing(home)
-            }
-        })?;
+        private_dir(parent).map_err(|refusal| name_folder_failure(refusal, home, &[parent]))?;
     }
-    let claim = stable_shared_lock(&claim_path)?
+    let claim = stable_shared_lock(&claim_path)
+        .map_err(|refusal| name_folder_failure(refusal, home, &[]))?
         .ok_or_else(|| OperatorRefusal::window(Refusal::WindowActive))?;
     let Some(data_dir) = data_dir.filter(|dir| dir.is_dir()) else {
         locked();
@@ -269,8 +312,10 @@ pub fn admit_import_observed(
             other => OperatorRefusal::new("hub_admission_refused", other.to_string()),
         })?;
     let store = WindowStore::new(&super::window_dir(data_dir));
-    private_dir(store.dir())?;
-    let window = stable_shared_lock(&store.lock_path())?
+    private_dir(store.dir())
+        .map_err(|refusal| name_folder_failure(refusal, home, &[data_dir, store.dir()]))?;
+    let window = stable_shared_lock(&store.lock_path())
+        .map_err(|refusal| name_folder_failure(refusal, home, &[data_dir, store.dir()]))?
         .ok_or_else(|| OperatorRefusal::window(Refusal::WindowActive))?;
     locked();
     let loaded = store.load().map_err(OperatorRefusal::window)?;

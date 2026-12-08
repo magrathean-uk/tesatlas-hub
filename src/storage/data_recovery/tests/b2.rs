@@ -573,10 +573,13 @@ fn b2_same_month_restore_reports_rewound_counts_without_forcing_a_cap() {
                 "{name} report omits the notice"
             );
             assert_eq!(omitted.fleet_request_counts_notice, None);
+            assert_eq!(omitted.host_inputs_notice, None, "{name} report omits the host notice");
         }
         let json = serde_json::to_value(&report).expect("restore report JSON");
         assert_eq!(json["status"], "data_restored");
         assert_eq!(json["fleetRequestCountsNotice"], NOTICE);
         assert_eq!(report.fleet_request_counts_notice, Some(NOTICE));
+        let host = json["hostInputsNotice"].as_str().expect("host inputs notice");
+        assert!(host.contains("password file") && host.contains("TLS identity"), "{host}");
     }
 }
