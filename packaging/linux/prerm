@@ -30,9 +30,9 @@ record_service_state() {
     hub_active=$inspected_active
     hub_enabled=$inspected_enabled
 
-    # Nine fields: Hub present, active, enabled, then the retired sidecars as
-    # absent. The layout is unchanged so the previous package's rollback scripts
-    # still parse it.
+    # Nine fields: Hub present, active, enabled, then six zeros for services
+    # this package no longer manages. The layout is unchanged so the previous
+    # package's rollback scripts still parse it.
     state_tmp="${state_file}.$$"
     if ! (umask 077 && printf '%s %s %s 0 0 0 0 0 0\n' \
         "$hub_present" "$hub_active" "$hub_enabled" > "$state_tmp"); then

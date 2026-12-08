@@ -49,11 +49,12 @@ The package creates:
 - an example history-only configuration,
   `/usr/share/doc/tesatlas-hub/config.history-only.example.toml`.
 
-Upgrading from an older package that shipped the command-proxy and Fleet
-Telemetry units stops and disables them, and removes their
-`/etc/tesatlas-hub/command-proxy.env` and `/etc/tesatlas-hub/fleet-telemetry.json`
-conffiles (a copy you edited is kept as `.dpkg-bak`). Hub data under
-`/var/lib/tesatlas-hub` is not touched.
+An installation that still has the retired command-proxy or Fleet Telemetry
+service (a source build that added them) is not upgraded: the package stops
+before it changes anything and prints the commands that stop, disable and remove
+them and keep a copy of their configuration. See
+[Upgrade and rollback](../releases/upgrade.md#installations-with-the-retired-command-proxy-or-fleet-telemetry-services).
+Hub data under `/var/lib/tesatlas-hub` is never touched.
 
 ## Prepare the recorder's reader role
 

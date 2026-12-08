@@ -16,7 +16,9 @@
 #   through the paired API, a fixture advance appearing once after a refresh, stop and catch-up,
 #   kill -9 restart, a true reboot, encrypted backup, verify and restore to scratch (equal IDs,
 #   counts and schema hash), remove and purge hygiene and, with PREVIOUS_DEB, upgrade from the
-#   previous build, the downgrade refusal and the documented downgrade.
+#   previous build (first refused while a retired command proxy and Fleet Telemetry are planted on it,
+#   with the old install intact; then upgraded after the printed commands), the downgrade refusal, the
+#   documented downgrade and a clean Hub-only upgrade again.
 #
 # Needs on this host: docker, qemu (plus qemu-efi-aarch64 for arm64), cloud-image-utils, openssl, ssh,
 # python3; see scripts/vm/README.md. The guest runs under software emulation unless /dev/kvm exists,
@@ -434,8 +436,80 @@ cp /var/lib/tesatlas-hub/hub.sqlite /root/pkg/hub.sqlite.previous
 EOF
 # The upgrade block as written, with --reinstall because both builds carry the same version string.
 { settings_script; echo 'cd /root/pkg/new'; need_block "$upgrade_guide" upgrade | sed 's|^apt install |apt install --reinstall |'; } > "$OUT/script-upgrade.sh"
+
+step "retired command proxy and Fleet Telemetry on the previous build: the upgrade is refused with the install intact, the printed commands clear them"
+# Plant what a source build that added the two services leaves: programs, units, owner-edited 0600
+# configuration files, both enabled and running (stand-in daemons that only sleep).
+gr <<'EOF'
+set -eu
+install -d -m 0755 /usr/lib/tesatlas-hub
+for program in tesla-http-proxy fleet-telemetry; do
+  printf '#!/bin/sh\nexec sleep 100000\n' > /usr/lib/tesatlas-hub/$program
+  chmod 0755 /usr/lib/tesatlas-hub/$program
+done
+for unit in tesatlas-command-proxy:tesla-http-proxy tesatlas-fleet-telemetry:fleet-telemetry; do
+  cat > /usr/lib/systemd/system/${unit%%:*}.service <<UNIT
+[Unit]
+Description=Retired sidecar stand-in
+[Service]
+ExecStart=/usr/lib/tesatlas-hub/${unit##*:}
+[Install]
+WantedBy=multi-user.target
+UNIT
+done
+printf 'TESLA_PROXY=owner-edited\n' > /etc/tesatlas-hub/command-proxy.env
+printf '{"owner":"edited"}\n' > /etc/tesatlas-hub/fleet-telemetry.json
+chmod 0600 /etc/tesatlas-hub/command-proxy.env /etc/tesatlas-hub/fleet-telemetry.json
+systemctl daemon-reload
+systemctl enable --now tesatlas-command-proxy.service tesatlas-fleet-telemetry.service
+EOF
+sidecar_facts() { gr <<'EOF'
+for u in tesatlas-hub tesatlas-command-proxy tesatlas-fleet-telemetry; do
+  echo "$u pid=$(systemctl show -p MainPID --value $u) $(systemctl is-active $u) $(systemctl is-enabled $u 2>&1)"
+done
+sha256sum /usr/bin/tesatlas-hub /usr/lib/systemd/system/tesatlas-hub.service /usr/lib/systemd/system/tesatlas-command-proxy.service \
+  /usr/lib/systemd/system/tesatlas-fleet-telemetry.service /usr/lib/tesatlas-hub/tesla-http-proxy /usr/lib/tesatlas-hub/fleet-telemetry \
+  /etc/tesatlas-hub/command-proxy.env /etc/tesatlas-hub/fleet-telemetry.json /etc/tesatlas-hub/config.toml
+stat -c '%a %n' /etc/tesatlas-hub/command-proxy.env /etc/tesatlas-hub/fleet-telemetry.json
+dpkg -s tesatlas-hub | grep '^Status:'
+EOF
+}
+sidecar_facts > "$OUT/sidecar-before.txt"
+yes_no "the planted sidecars are running and enabled beside the Hub" 'grep -q "^tesatlas-command-proxy pid=[1-9][0-9]* active enabled" "$OUT/sidecar-before.txt" && grep -q "^tesatlas-fleet-telemetry pid=[1-9][0-9]* active enabled" "$OUT/sidecar-before.txt"' "$(grep -c active "$OUT/sidecar-before.txt") units active"
+gr < "$OUT/script-upgrade.sh" 2>&1 | tee "$OUT/upgrade-refused.log"; refused_rc=${PIPESTATUS[0]}
+yes_no "the upgrade over the sidecars fails" '[ "$refused_rc" != 0 ]' "rc $refused_rc"
+yes_no "the message says the retired services are why, and that nothing was changed" 'grep -q "Tesatlas Hub cannot be upgraded" "$OUT/upgrade-refused.log" && grep -q "Nothing was changed. Run these as root, then upgrade again:" "$OUT/upgrade-refused.log"' "$(grep -m1 'cannot be upgraded' "$OUT/upgrade-refused.log" | cut -c1-120)"
+yes_no "the message lists the services, programs and configuration files" 'grep -q "tesatlas-command-proxy.service: active" "$OUT/upgrade-refused.log" && grep -q "/usr/lib/tesatlas-hub/tesla-http-proxy" "$OUT/upgrade-refused.log" && grep -q "/etc/tesatlas-hub/fleet-telemetry.json" "$OUT/upgrade-refused.log"' "traces named"
+sidecar_facts > "$OUT/sidecar-after-refusal.txt"
+yes_no "the old installation is intact: same processes, files, modes and package state" 'cmp -s "$OUT/sidecar-before.txt" "$OUT/sidecar-after-refusal.txt"' "$(grep '^tesatlas-hub ' "$OUT/sidecar-after-refusal.txt")"
+yes_no "the Hub's unit state is the same after the refused upgrade" '[ "$(grep "^tesatlas-hub " "$OUT/sidecar-before.txt")" = "$(grep "^tesatlas-hub " "$OUT/sidecar-after-refusal.txt")" ]' "$(grep '^tesatlas-hub ' "$OUT/sidecar-after-refusal.txt")"
+yes_no "the refused upgrade left no backup or state behind" '! g "test -e /run/tesatlas-hub-package-upgrade || test -e /run/tesatlas-hub-maintainer.state"' "none in /run"
+# The commands as printed (four-space lines of the message), run as root.
+tr -d '\r' < "$OUT/upgrade-refused.log" | sed -n 's/^    \(.*\)$/\1/p' > "$OUT/script-retire.sh"
+yes_no "the message prints commands" '[ -s "$OUT/script-retire.sh" ] && grep -q "^systemctl stop \"tesatlas-command-proxy.service\"" "$OUT/script-retire.sh" && grep -q "^cp -p " "$OUT/script-retire.sh"' "$(wc -l < "$OUT/script-retire.sh") lines"
+gr < "$OUT/script-retire.sh" 2>&1 | tee "$OUT/retire.log"; retire_rc=${PIPESTATUS[0]}
+yes_no "the printed commands run" '[ "$retire_rc" = 0 ]' "rc $retire_rc"
+gr <<'EOF' | tee "$OUT/sidecar-cleared.txt"
+for u in tesatlas-command-proxy tesatlas-fleet-telemetry; do
+  echo "$u load=$(systemctl show -p LoadState --value $u) active=$(systemctl is-active $u 2>&1) enabled=$(systemctl is-enabled $u 2>&1 | head -n 1)"
+done
+echo "files: $(find /usr/lib/tesatlas-hub /usr/lib/systemd/system/tesatlas-command-proxy.service /usr/lib/systemd/system/tesatlas-fleet-telemetry.service /etc/tesatlas-hub/command-proxy.env /etc/tesatlas-hub/fleet-telemetry.json -type f 2>/dev/null | tr '\n' ' ')"
+echo "links: $(find /etc/systemd/system -name 'tesatlas-command-proxy*' -o -name 'tesatlas-fleet-telemetry*' | tr '\n' ' ')"
+stat -c 'kept %a %n' /root/tesatlas-hub-retired-sidecars /root/tesatlas-hub-retired-sidecars/*
+cat /root/tesatlas-hub-retired-sidecars/command-proxy.env
+echo "hub: $(systemctl is-active tesatlas-hub) $(systemctl is-enabled tesatlas-hub) pid=$(systemctl show -p MainPID --value tesatlas-hub)"
+EOF
+yes_no "systemd no longer knows either service" 'grep -q "^tesatlas-command-proxy load=not-found active=inactive" "$OUT/sidecar-cleared.txt" && grep -q "^tesatlas-fleet-telemetry load=not-found active=inactive" "$OUT/sidecar-cleared.txt"' "load=not-found"
+yes_no "their programs, unit files, links and configuration files are gone" 'grep -q "^files: *$" "$OUT/sidecar-cleared.txt" && grep -q "^links: *$" "$OUT/sidecar-cleared.txt"' "none left"
+yes_no "the old configuration is kept in a private directory with its 0600 modes" 'grep -q "^kept 700 /root/tesatlas-hub-retired-sidecars$" "$OUT/sidecar-cleared.txt" && grep -q "^kept 600 .*command-proxy.env" "$OUT/sidecar-cleared.txt" && grep -q "^kept 600 .*fleet-telemetry.json" "$OUT/sidecar-cleared.txt" && grep -q "^TESLA_PROXY=owner-edited" "$OUT/sidecar-cleared.txt"' "copies"
+before_hub_pid=$(sed -n 's/^tesatlas-hub pid=\([0-9]*\) .*/\1/p' "$OUT/sidecar-before.txt")
+before_hub_state=$(sed -n 's/^tesatlas-hub pid=[0-9]* \(.*\)$/\1/p' "$OUT/sidecar-before.txt")
+yes_no "the printed commands left the Hub's process and unit state alone" 'grep -q "^hub: $before_hub_state pid=$before_hub_pid$" "$OUT/sidecar-cleared.txt"' "$before_hub_state pid $before_hub_pid"
+
 gr < "$OUT/script-upgrade.sh" 2>&1 | tee "$OUT/upgrade.log"; upgrade_rc=${PIPESTATUS[0]}
 yes_no "the upgrade block succeeds" '[ "$upgrade_rc" = 0 ]' "rc $upgrade_rc"
+yes_no "after the printed commands the upgrade leaves no retired service, file or link" '[ -z "$(g "find /usr/lib/tesatlas-hub /usr/lib/systemd/system/tesatlas-command-proxy.service /usr/lib/systemd/system/tesatlas-fleet-telemetry.service /etc/tesatlas-hub/command-proxy.env /etc/tesatlas-hub/fleet-telemetry.json -type f 2>/dev/null")" ] && [ "$(g "systemctl show -p LoadState --value tesatlas-command-proxy; systemctl show -p LoadState --value tesatlas-fleet-telemetry" | tr "\n" " ")" = "not-found not-found " ]' "none"
+yes_no "the upgrade kept the Hub enabled and left no state or backup in /run" 'g "systemctl is-enabled --quiet tesatlas-hub" && ! g "test -e /run/tesatlas-hub-package-upgrade || test -e /run/tesatlas-hub-maintainer.state"' "enabled"
 yes_no "this build serves after the upgrade" 'wait_ready http://127.0.0.1:8080/readyz 300' "readyz"
 g 'sudo python3 /root/pkg/journey-probe.py db /var/lib/tesatlas-hub' > "$OUT/db-upgraded.json"
 upgraded_schema=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['user_version'])" "$OUT/db-upgraded.json")
@@ -510,6 +584,7 @@ downgraded_schema=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1
 yes_no "the restored data is back at the previous schema" '[ "$downgraded_schema" = "$previous_schema" ]' "schema $downgraded_schema"
 yes_no "the restored Hub shows car 101 only" 'status_has "[v[\"displayName\"] for v in d[\"vehicles\"]] == [\"Fixture 101\"]"' "status"
 gr < "$OUT/script-upgrade.sh" 2>&1 | tee "$OUT/upgrade-again.log" > /dev/null; again_rc=${PIPESTATUS[0]}
-yes_no "upgrading again over the restored data works" '[ "$again_rc" = 0 ] && wait_ready http://127.0.0.1:8080/readyz 300' "rc $again_rc"
+yes_no "upgrading again over the restored data works (a clean Hub-only upgrade: no retired service to clear)" '[ "$again_rc" = 0 ] && wait_ready http://127.0.0.1:8080/readyz 300' "rc $again_rc"
+yes_no "the clean upgrade did not mention the retired services" '! grep -qi "cannot be upgraded\|retired" "$OUT/upgrade-again.log"' "no refusal"
 
 finish

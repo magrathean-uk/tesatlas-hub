@@ -28,8 +28,11 @@ No prebuilt GitHub releases are provided. Retain your previous local package and
 its source commit for recovery.
 
 The current `2026.36.2` Debian core package contains core/Legacy collection
-only. It omits Fleet companions. Do not replace an existing Fleet deployment
-with a core-only package without separately verified compatible companions.
+only. It omits the command proxy and Fleet Telemetry companions, and it refuses
+to upgrade an installation that still has them (see
+[below](#installations-with-the-retired-command-proxy-or-fleet-telemetry-services)).
+Do not replace an existing Fleet deployment with a core-only package without
+separately verified compatible companions.
 
 The commands below run as `root` in the shell you used for the
 [install guide](../guides/install-debian.md#choose-the-settings) (its `hub` function is
@@ -66,6 +69,32 @@ The package keeps your configuration, the data is migrated forward by the new
 build, and the service restarts if it was running. When the new package has the same
 version string as the one installed (a rebuilt local package), add
 `--reinstall` to the `apt install` line.
+
+### Installations with the retired command proxy or Fleet Telemetry services
+
+No prebuilt package ever shipped these two services; only a local source build
+could have added them. The package does not migrate or restore them. If
+`tesatlas-command-proxy.service`, `tesatlas-fleet-telemetry.service`, their
+programs under `/usr/lib/tesatlas-hub/`, their enablement links under
+`/etc/systemd/system` or their two configuration files
+(`/etc/tesatlas-hub/command-proxy.env`, `/etc/tesatlas-hub/fleet-telemetry.json`)
+are present, `apt install` stops before it unpacks anything. The old
+installation keeps running unchanged, and the message lists what it found with
+the exact commands to run as `root`:
+
+- create a private directory (`/root/tesatlas-hub-retired-sidecars`) and copy
+  the old configuration files into it with `cp -p`, which keeps their modes;
+- stop and disable each service;
+- remove the unit files, enablement links, programs and configuration files it
+  names, then `systemctl daemon-reload` and `systemctl reset-failed` for each
+  service (an error that a unit does not exist can be ignored).
+
+Run them, then repeat the `apt install` above. The Hub's own service, data and
+configuration are not part of those commands. The Hub does not read the kept
+copies; delete them when you no longer need the old settings. Keys, certificates
+and tokens the two services created (for example `tls.key` or
+`fleet-telemetry-bearer`) are not in that list and stay where they are: delete
+them yourself once nothing needs them.
 
 ### Installing an older package over newer data
 
