@@ -1,0 +1,52 @@
+[package]
+name = "tesatlas-hub-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tesatlas-hub = { path = ".." }
+hex = "0.4"
+serde = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+uuid = { version = "1", features = ["serde"] }
+zstd = { version = "0.14", features = ["zstdmt"] }
+
+# Its own workspace: the Hub workspace never builds or locks the fuzz crate.
+[workspace]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "protocol_manifest"
+path = "fuzz_targets/protocol_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transport_pack_verify"
+path = "fuzz_targets/transport_pack_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "updates_logical"
+path = "fuzz_targets/updates_logical.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text_parsers"
+path = "fuzz_targets/text_parsers.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,36 @@
+# Build and run image for the Teslatlas Hub fuzz targets. Multi-arch: the same file builds for
+# linux/amd64 (hostman) and linux/arm64 (AIRR Isambard-AI, Grace). Nothing here is architecture specific.
+#
+#   podman build -f fuzz/Containerfile -t teslatlas-fuzz fuzz/        # or docker build
+#   apptainer build teslatlas-fuzz.sif docker-daemon://teslatlas-fuzz:latest
+#
+# Build the targets inside it (bind the repo read-only, the campaign directory read-write):
+#
+#   apptainer exec --bind "$REPO:/src:ro" --bind "$FZ:/work/fuzz-teslatlas" teslatlas-fuzz.sif \
+#       bash /src/fuzz/hostman-build.sh
+#
+# The script copies the source into $FZ/repos, so the bind of the repo can stay read-only. FZ defaults to
+# /work/fuzz-teslatlas inside the container; set FZ to bind somewhere else.
+FROM ubuntu:24.04
+
+ARG NIGHTLY=nightly-2026-12-01
+ARG CARGO_FUZZ_VERSION=0.13.2
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    RUSTUP_TOOLCHAIN=${NIGHTLY} \
+    PATH=/opt/cargo/bin:$PATH
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential clang cmake pkg-config python3 git rsync curl ca-certificates \
+        libssl-dev util-linux \
+    && rm -rf /var/lib/apt/lists/*
+
+# rustup with no default toolchain, then the pinned nightly (rust-src is needed for cargo-fuzz --build-std).
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none \
+    && rustup toolchain install ${NIGHTLY} --profile minimal --component rust-src \
+    && cargo install cargo-fuzz --locked --version ${CARGO_FUZZ_VERSION} \
+    && chmod -R a+rX /opt/rustup /opt/cargo
+
+WORKDIR /work/fuzz-teslatlas

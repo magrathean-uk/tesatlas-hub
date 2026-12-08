@@ -1,0 +1,4 @@
+protocol_manifest	1	65536	10	2048
+transport_pack_verify	1	65536	20	2560
+updates_logical	1	65536	10	2048
+text_parsers	1	65536	10	2048
