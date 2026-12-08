@@ -2478,6 +2478,28 @@ impl HubConfig {
         Ok((config, digest))
     }
 
+    /// A loopback listener with TLS must advertise the very address and port it
+    /// binds: `127.0.0.1:8443` may not publish `https://127.0.0.2:8443/` or a
+    /// name. Without TLS there is no URL to compare.
+    fn validate_history_loopback_tls(&self, bind: IpAddr) -> Result<(), ConfigError> {
+        let Some(tls) = self.tls.as_ref() else {
+            return Ok(());
+        };
+        let url = Url::parse(&tls.public_url)
+            .ok()
+            .filter(|url| url.scheme() == "https")
+            .ok_or(ConfigError::InvalidTlsPublicUrl)?;
+        let host = match url.host() {
+            Some(url::Host::Ipv4(ip)) => Some(IpAddr::V4(ip)),
+            Some(url::Host::Ipv6(ip)) => Some(IpAddr::V6(ip)),
+            _ => None,
+        };
+        if host != Some(bind) || url.port_or_known_default() != Some(self.bind.port()) {
+            return Err(ConfigError::HistoryLoopbackUrlMismatch);
+        }
+        Ok(())
+    }
+
     /// The one listener a history-only Hub may open: loopback (the default), or
     /// exactly one RFC1918 IPv4 address (10/8, 172.16/12, 192.168/16) served over
     /// TLS whose `public_url` is that address and port in canonical form. A
@@ -2487,7 +2509,7 @@ impl HubConfig {
     fn validate_history_listener(&self) -> Result<(), ConfigError> {
         let ip = match self.bind.ip() {
             address if address.is_unspecified() => return Err(ConfigError::HistoryListenerWildcard),
-            address if address.is_loopback() => return Ok(()),
+            address if address.is_loopback() => return self.validate_history_loopback_tls(address),
             IpAddr::V6(_) => return Err(ConfigError::HistoryListenerIpv6),
             IpAddr::V4(ip) if !ip.is_private() => return Err(ConfigError::HistoryListenerNotPrivate),
             IpAddr::V4(ip) => ip,
@@ -2762,6 +2784,8 @@ pub enum ConfigError {
     HistoryListenerNotPrivate,
     #[error("history-only Hub LAN listener needs [tls] public_url to be https://<bind address>:<bind port>/")]
     HistoryListenerUrlMismatch,
+    #[error("history-only Hub loopback TLS needs [tls] public_url to be https://<bind address>:<bind port>/, the address and port it binds")]
+    HistoryLoopbackUrlMismatch,
     #[error("TLS certificate and private-key paths must be absolute")]
     TlsPathMustBeAbsolute,
     #[error("TLS certificate and private-key paths must differ")]
@@ -2891,6 +2915,7 @@ mod n1_src_runtime_config_rs_display_tests {
                 ConfigError::HistoryListenerIpv6 => (),
                 ConfigError::HistoryListenerNotPrivate => (),
                 ConfigError::HistoryListenerUrlMismatch => (),
+                ConfigError::HistoryLoopbackUrlMismatch => (),
                 ConfigError::TlsPathMustBeAbsolute => (),
                 ConfigError::TlsPathsMustDiffer => (),
                 ConfigError::InvalidTlsPublicUrl => (),
@@ -2932,6 +2957,7 @@ mod n1_src_runtime_config_rs_display_tests {
         check_config_error(ConfigError::HistoryListenerIpv6);
         check_config_error(ConfigError::HistoryListenerNotPrivate);
         check_config_error(ConfigError::HistoryListenerUrlMismatch);
+        check_config_error(ConfigError::HistoryLoopbackUrlMismatch);
         check_config_error(ConfigError::TlsPathMustBeAbsolute);
         check_config_error(ConfigError::TlsPathsMustDiffer);
         check_config_error(ConfigError::InvalidTlsPublicUrl);
