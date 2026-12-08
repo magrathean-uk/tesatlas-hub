@@ -49,6 +49,20 @@ fn lan_tls_form(
     }
 }
 
+#[cfg(all(unix, target_os = "linux"))]
+fn unprivileged_port_start(contents: Result<String, std::io::Error>) -> u32 {
+    contents.ok().and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|port| *port <= 65536).unwrap_or(1024)
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+fn warn_privileged_history_port(port: u16) {
+    let start = unprivileged_port_start(fs::read_to_string("/proc/sys/net/ipv4/ip_unprivileged_port_start"));
+    if u32::from(port) < start {
+        eprintln!("Warning: port {port} is privileged on this host; the packaged tesatlas service may not be able to bind it (unprivileged ports start at {start}).");
+    }
+}
+
 /// What `lan-tls --listen-ip` reports. It names no secret: the pin is the public
 /// leaf's digest and the private key stays in its file.
 #[cfg(unix)]
@@ -100,14 +114,47 @@ fn configured_leaf_pin(
     Ok(leaf_certificate_sha256_from_pem(&pem)?)
 }
 
-/// A file one `lan-tls` run made in `directory` (by name), which a renewal may retire.
+/// A private receipt ties one generated pair to its exact contents.
 #[cfg(unix)]
-fn is_lan_tls_run_file(directory: &Path, path: &Path) -> bool {
-    path.parent() == Some(directory)
-        && path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
-            name.starts_with(LAN_TLS_FILE_PREFIX)
-                && (name.ends_with(LAN_TLS_CERTIFICATE_SUFFIX) || name.ends_with(LAN_TLS_PRIVATE_KEY_SUFFIX))
-        })
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HistoryLanReceipt {
+    certificate_path: PathBuf,
+    certificate_sha256: String,
+    private_key_path: PathBuf,
+    private_key_sha256: String,
+}
+
+#[cfg(unix)]
+fn history_receipt_path(directory: &Path, certificate: &Path, key: &Path) -> Option<PathBuf> {
+    let name = certificate.file_name()?.to_str()?;
+    let id = name.strip_prefix(LAN_TLS_FILE_PREFIX)?.strip_suffix(LAN_TLS_CERTIFICATE_SUFFIX)?;
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+        return None;
+    }
+    let [expected_cert, expected_key, _] = lan_tls_run_paths(directory, id);
+    if certificate != expected_cert || key != expected_key {
+        return None;
+    }
+    Some(directory.join(format!("{LAN_TLS_FILE_PREFIX}{id}.receipt.json")))
+}
+
+#[cfg(unix)]
+fn retire_history_identity(directory: &Path, previous: &[PathBuf]) {
+    if previous.len() != 2 { return; }
+    let Some(receipt_path) = history_receipt_path(directory, &previous[0], &previous[1]) else { return; };
+    let Ok(metadata) = fs::symlink_metadata(&receipt_path) else { return; };
+    if !metadata.file_type().is_file() || metadata.len() > 8192 { return; }
+    let Ok(bytes) = fs::read(&receipt_path) else { return; };
+    let Ok(receipt) = serde_json::from_slice::<HistoryLanReceipt>(&bytes) else { return; };
+    if receipt.certificate_path != previous[0] || receipt.private_key_path != previous[1] { return; }
+    let mut removed = true;
+    for (path, expected) in [(&previous[0], &receipt.certificate_sha256), (&previous[1], &receipt.private_key_sha256)] {
+        let matches = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
+            && fs::read(path).is_ok_and(|bytes| hex::encode(Sha256::digest(&bytes)) == *expected);
+        if !matches || fs::remove_file(path).is_err() { removed = false; }
+    }
+    if removed { let _ = fs::remove_file(receipt_path); }
+    let _ = sync_directory(directory);
 }
 
 #[cfg(unix)]
@@ -195,7 +242,7 @@ fn setup_history_lan_tls_observed(
         server::validate_tls_identity(tls)?;
         history_lan_certificate_names(tls, request.ip)?;
         if !request.identity_only {
-            // Housekeeping only, as in `setup_lan_tls`.
+            // Housekeeping only, as in `setup_lan_tls`: settles pending markers.
             let _ = recover_lan_tls_runs(
                 &directory,
                 &[tls.certificate_path.as_path(), tls.private_key_path.as_path()],
@@ -227,6 +274,7 @@ fn setup_history_lan_tls_observed(
     }
     let id = uuid::Uuid::new_v4().simple().to_string();
     let [certificate_path, private_key_path, marker_path] = lan_tls_run_paths(&directory, &id);
+    let receipt_path = history_receipt_path(&directory, &certificate_path, &private_key_path).expect("generated paths");
     let certificate_text = utf8_path(&certificate_path)?;
     let private_key_text = utf8_path(&private_key_path)?;
 
@@ -256,6 +304,13 @@ fn setup_history_lan_tls_observed(
         }
         write_new_private_file(&private_key_path, private_key_pem.as_bytes(), &mut created)?;
         write_new_private_file(&certificate_path, certificate.pem().as_bytes(), &mut created)?;
+        let receipt = HistoryLanReceipt {
+            certificate_path: certificate_path.clone(),
+            certificate_sha256: hex::encode(Sha256::digest(certificate.pem().as_bytes())),
+            private_key_path: private_key_path.clone(),
+            private_key_sha256: hex::encode(Sha256::digest(private_key_pem.as_bytes())),
+        };
+        write_new_private_file(&receipt_path, &serde_json::to_vec(&receipt)?, &mut created)?;
         sync_directory(&directory)?;
         server::validate_tls_identity(&identity)?;
         history_lan_certificate_names(&identity, request.ip)?;
@@ -314,15 +369,7 @@ fn setup_history_lan_tls_observed(
         if fs::remove_file(&marker_path).is_ok() {
             let _ = sync_directory(&directory);
         }
-        // The configuration no longer names the previous identity: retire the
-        // files an earlier lan-tls run made. Anything else is the owner's.
-        let mut retired = false;
-        for path in previous.iter().filter(|path| is_lan_tls_run_file(&directory, path)) {
-            retired |= fs::remove_file(path).is_ok();
-        }
-        if retired {
-            let _ = sync_directory(&directory);
-        }
+        retire_history_identity(&directory, &previous);
     }
     Ok(HistoryLanTlsReport {
         status: if renewed { "renewed" } else { "created" },

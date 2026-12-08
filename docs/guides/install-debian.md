@@ -254,7 +254,9 @@ address for it (see
 [Private LAN listener](configuration.md#private-lan-listener-for-a-history-only-hub)).
 `LAN_IP` is the address this machine has on your network, such as `192.168.1.20`.
 Make the identity as the service user. The configuration folder belongs to
-root, so use `--identity-only`:
+root, so use `--identity-only`. The packaged service has no extra capabilities,
+so choose a port at or above the host's `net.ipv4.ip_unprivileged_port_start`
+(1024 by default); `lan-tls` warns when the port is below it:
 
 <!-- journey: lan-identity -->
 ```sh

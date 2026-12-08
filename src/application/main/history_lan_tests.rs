@@ -80,7 +80,9 @@ fn listen_ip_identity_names_the_address_and_publishes_the_listener() {
     assert_eq!(mode(&data.join("tls")), 0o700);
     assert_eq!(mode(&tls.private_key_path), 0o600);
     assert_eq!(mode(&tls.certificate_path), 0o600);
-    assert_eq!(tls_files(&data).len(), 2, "no pending marker left: {:?}", tls_files(&data));
+    let receipt = super::history_receipt_path(&data.join("tls"), &tls.certificate_path, &tls.private_key_path).unwrap();
+    assert_eq!(mode(&receipt), 0o600);
+    assert_eq!(tls_files(&data).len(), 3, "identity and receipt, no pending marker: {:?}", tls_files(&data));
     assert_eq!(super::configured_leaf_pin(tls).expect("pin"), report.tls_pin);
     tesatlas_hub::platform::start_preflight::history_lan_certificate_names(tls, "10.77.0.2".parse().unwrap())
         .expect("leaf names the address");
@@ -130,7 +132,7 @@ fn rerun_keeps_the_identity_and_a_new_address_needs_renew() {
     // The previous run's files are retired; only the new pair remains.
     assert!(!std::path::Path::new(&created.certificate_path).exists());
     assert!(!std::path::Path::new(&created.private_key_path).exists());
-    assert_eq!(tls_files(&data).len(), 2);
+    assert_eq!(tls_files(&data).len(), 3);
 }
 
 #[test]
@@ -178,7 +180,7 @@ fn identity_only_writes_no_configuration_and_its_values_load() {
         .collect();
     beside.sort();
     assert_eq!(beside, ["config.toml", "data"]);
-    assert_eq!(tls_files(&data).len(), 2);
+    assert_eq!(tls_files(&data).len(), 3);
     // The owner pastes the printed values; the result is admitted at start.
     let mut text = String::from_utf8(before).expect("UTF-8");
     text = text.replace("bind = \"127.0.0.1:8080\"", &format!("bind = {:?}", report.bind));
@@ -295,4 +297,63 @@ fn lan_tls_flags_pick_exactly_one_form() {
     ] {
         assert!(form(args).is_err(), "{args:?}");
     }
+}
+
+#[test]
+fn renewal_keeps_manually_installed_identity_with_generated_looking_names() {
+    let (_root, config_path, data) = history_hub("127.0.0.1:8080");
+    let created = setup_history_lan_tls(&config_path, request("10.1.2.3"), SystemTime::now()).unwrap();
+    let cert = data.join("tls/lan-tls-custom-certificate.pem");
+    let key = data.join("tls/lan-tls-custom-private-key.pem");
+    fs::copy(&created.certificate_path, &cert).unwrap();
+    fs::copy(&created.private_key_path, &key).unwrap();
+    let text = fs::read_to_string(&config_path).unwrap()
+        .replace(&created.certificate_path, cert.to_str().unwrap())
+        .replace(&created.private_key_path, key.to_str().unwrap());
+    fs::write(&config_path, text).unwrap();
+    let mut renew = request("10.1.2.3");
+    renew.renew = true;
+    setup_history_lan_tls(&config_path, renew, SystemTime::now()).unwrap();
+    assert!(cert.exists());
+    assert!(key.exists());
+}
+
+#[test]
+fn tampered_receipt_cannot_delete_outside_tls() {
+    let (root, config_path, data) = history_hub("127.0.0.1:8080");
+    let created = setup_history_lan_tls(&config_path, request("10.1.2.3"), SystemTime::now()).unwrap();
+    let outside = root.path().join("owner.pem");
+    fs::write(&outside, b"owner data").unwrap();
+    let receipt = super::history_receipt_path(&data.join("tls"), created.certificate_path.as_ref(), created.private_key_path.as_ref()).unwrap();
+    let mut document: serde_json::Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    document["certificate_path"] = outside.to_str().unwrap().into();
+    fs::write(receipt, serde_json::to_vec(&document).unwrap()).unwrap();
+    let mut renew = request("10.1.2.3");
+    renew.renew = true;
+    setup_history_lan_tls(&config_path, renew, SystemTime::now()).unwrap();
+    assert_eq!(fs::read(outside).unwrap(), b"owner data");
+    assert!(std::path::Path::new(&created.certificate_path).exists());
+    assert!(std::path::Path::new(&created.private_key_path).exists());
+}
+
+#[test]
+fn renewal_preserves_modified_generated_file() {
+    let (_root, config_path, _data) = history_hub("127.0.0.1:8080");
+    let created = setup_history_lan_tls(&config_path, request("10.1.2.3"), SystemTime::now()).unwrap();
+    fs::write(&created.certificate_path, b"owner replacement").unwrap();
+    let mut renew = request("10.1.2.3");
+    renew.renew = true;
+    setup_history_lan_tls(&config_path, renew, SystemTime::now()).unwrap();
+    assert_eq!(fs::read(created.certificate_path).unwrap(), b"owner replacement");
+    assert!(!std::path::Path::new(&created.private_key_path).exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unprivileged_port_threshold_uses_kernel_value_or_fallback() {
+    use super::unprivileged_port_start;
+    assert_eq!(unprivileged_port_start(Ok("0\n".into())), 0);
+    assert_eq!(unprivileged_port_start(Ok("1024\n".into())), 1024);
+    assert_eq!(unprivileged_port_start(Ok("bad".into())), 1024);
+    assert_eq!(unprivileged_port_start(Err(std::io::ErrorKind::NotFound.into())), 1024);
 }
