@@ -146,6 +146,12 @@ configuration, and service state. A restore does not need the excluded keys
 from the old host: it generates a new cursor-signing key itself (see
 [Restore](#restore)).
 
+A history-only Hub's catalogue also holds its saved history source: the
+recorder's password-free URL, the selected car and the path of the reader
+password file. That is how the restored Hub knows where to refresh from. The
+password itself is never in a backup, and neither is a private key. For a
+whole new host, see [Restore onto a clean host](#restore-onto-a-clean-host-debian).
+
 A backup has no fixed limit on its number of files. The bundle streams them
 one at a time, each with its own path, size and SHA-256 digest; its manifest
 records only how many files and bytes follow, and `verify-backup` and
@@ -264,6 +270,129 @@ How each source behaves:
   another account access (`setfacl -b` removes one; on macOS it lists the ACL
   of the opened file itself) with `backup_password_file_invalid`. A manual `backup-now --password-file` reads
   the file it names this way on every system.
+
+## Restore onto a clean host (Debian)
+
+This is the recovery path for a history-only Hub whose host is gone: a new
+Debian 13 machine, the package, the encrypted backup, and the few things a
+backup deliberately does not hold. It ends with a Hub that serves the same
+drives and charges, refreshes from the recorder (`historyFreshness.outcome` is
+`current`) and has its phones paired again. Run the commands as `root`.
+
+### What comes back and what you provide
+
+| | Comes back with `restore-data` | You provide on the new host |
+|---|---|---|
+| History | the catalogue and every pack: drives, charges, the car, the installation ID | nothing |
+| Saved source | the recorder's URL (no password), the selected car and the **path** of the password file, plus the last refresh result | the reader password, in a file at that path (mode 0600, owned by `tesatlas`) |
+| Recorder CA | not held | the CA certificate, when the URL says `sslmode=verify-full` |
+| Configuration | not held | `/etc/tesatlas-hub/config.toml`: the packaged history-only example |
+| TLS identity | not held; a new signing key for sync cursors is made by the restore | `lan-tls` for this host's address, if phones connect over your network |
+| Paired phones | not held; every earlier bearer is refused | pair each phone again |
+
+Why the backup stays this small, and no secret is added to it:
+
+- The reader password stays out so that the backup password never unlocks the
+  recorder, and a stolen backup never holds a credential.
+- The TLS identity belongs to one address, and its pin is inside every pairing
+  link. A new host has a new address and so needs a new identity anyway.
+- Pairing records are bound to the sync-cursor signing key, which every restore
+  replaces, so no old bearer could work on the restored Hub.
+
+`restore-data` prints `savedHistorySource` with the URL and the password-file
+path it brought back, and `hostInputsNotice` with this list. Hub never needs the
+old host to be reachable.
+
+### Keep with each backup
+
+Keep these beside the encrypted backup file, in a place that survives the host:
+
+- the recovery password (at least 12 characters);
+- the reader password (in your password manager) and the path of its file;
+- the recorder's CA certificate, if you use verified TLS;
+- the values you set in [Choose the settings](../guides/install-debian.md#choose-the-settings):
+  recorder address, port, database and car.
+
+`config.toml` is not worth restoring from a copy: the packaged example is the
+whole of a history-only configuration, and a copy with a `[tls]` section points
+at certificate files that the new host does not have.
+
+### Procedure
+
+1. Install Debian 13 and the same or a newer package, with `apt`, as in
+   [Install](../guides/install-debian.md#install). Do not import or enable
+   anything. Copy the backup file to the machine (for example to `/root`).
+   Set the same placeholders as in
+   [Choose the settings](../guides/install-debian.md#choose-the-settings), plus
+   `BACKUP_PASSWORD`.
+2. Put the history-only configuration in place, as in
+   [Configure history-only mode](../guides/install-debian.md#configure-history-only-mode).
+3. Put the backup where the Hub's user can read it, verify it and restore it.
+   The Hub reads a backup only from a folder and a file that belong to its user,
+   so a file in `/root` is refused. `restore-data` needs a new folder: it cannot
+   write into `/var/lib/tesatlas-hub`, which exists, so it restores to a folder
+   beside it and you move that into place. The new package's own
+   `/var/lib/tesatlas-hub` holds only lock files at this point. Run this in the
+   folder that holds the copied `.tlbk` file:
+
+<!-- journey: clean-restore-stage -->
+```sh
+install -d -o tesatlas -g tesatlas -m 0700 /srv/tesatlas-hub-backups
+install -o tesatlas -g tesatlas -m 0600 teslatlas-hub-backup-*.tlbk /srv/tesatlas-hub-backups/
+BACKUP_FILE=$(ls -t /srv/tesatlas-hub-backups/*.tlbk | head -n 1)
+```
+
+<!-- journey: clean-restore -->
+```sh
+systemctl stop tesatlas-hub.service
+install -d -o tesatlas -g tesatlas -m 0700 /srv/tesatlas-hub-restore
+printf '%s\n' "$BACKUP_PASSWORD" | hub verify-backup --source "$BACKUP_FILE"
+printf '%s\n' "$BACKUP_PASSWORD" | hub restore-data --source "$BACKUP_FILE" \
+  --destination /srv/tesatlas-hub-restore/data
+mv /var/lib/tesatlas-hub /var/lib/tesatlas-hub.empty
+mv /srv/tesatlas-hub-restore/data /var/lib/tesatlas-hub
+rmdir /srv/tesatlas-hub-restore
+```
+
+   The report ends with `"status":"data_restored"`, the same `generation` and
+   `installationId` as `verify-backup`, and the `savedHistorySource` the Hub will
+   use. Remove `/var/lib/tesatlas-hub.empty` once the Hub works.
+4. Give the Hub the reader password at the path `savedHistorySource.passwordFile`
+   names (the guide's `/etc/tesatlas-hub/source-password` unless you chose another),
+   and trust the recorder's CA when the URL uses verified TLS:
+   [Store the reader password](../guides/install-debian.md#store-the-reader-password)
+   and [Choose how the Hub reaches the database](../guides/install-debian.md#choose-how-the-hub-reaches-the-database).
+   Then check the recorder is reachable with the restored settings:
+   [Check the source](../guides/install-debian.md#check-the-source).
+5. Start the Hub and check it, with the same commands as
+   [Start and check](../guides/install-debian.md#start-and-check). `hub status`
+   must show the same car and `historyFreshness.outcome` `current`. The refresh runs
+   at start: the first one can take a short while, and until it has run the
+   status still shows the last result from the old host. Check
+   `journalctl -u tesatlas-hub -n 50 --no-pager` for
+   `history refresh finished outcome=Current`.
+6. Optional, for phones: make a new identity and pair each phone again
+   ([Pair a phone](../guides/install-debian.md#pair-a-phone-over-your-network)).
+
+If the refresh does not become `current`, `hub status` names the cause in
+`historyFreshness.reason`: `password_unreadable` is the password file (missing,
+wrong owner or mode, or at another path than the saved one), `source_unavailable`
+is the recorder or its certificate. Repair it, then restart
+(`systemctl restart tesatlas-hub.service`): a refresh that needs attention is retried
+only every 30 minutes, and a restart refreshes at once.
+
+### When `restore-data` refuses
+
+Each refusal names the folder and the repair:
+
+| Code | Cause | Repair |
+|---|---|---|
+| `home_missing` | `/var/lib/tesatlas-hub` does not exist (a purged package) | `install -d -o tesatlas -g tesatlas -m 0700 /var/lib/tesatlas-hub`, or reinstall the package |
+| `home_not_owned` | the folder belongs to another account, typically because root created it or ran the command | `chown -R tesatlas:tesatlas /var/lib/tesatlas-hub`, and run the Hub commands as `runuser -u tesatlas -- ...` |
+| `home_not_writable` | its owner cannot write to it | `chmod u+w` on the folder, as the owner |
+| `destination_parent_missing` | the folder that should hold the restored directory does not exist | `install -d -o tesatlas -g tesatlas -m 0700 <folder>` |
+| `destination_not_owned` | that folder belongs to another account or others can write to it | `chown tesatlas:tesatlas <folder> && chmod 0700 <folder>` |
+| `destination_exists` | the destination is not new, as `/var/lib/tesatlas-hub` never is | restore to a new name and move it in, as in step 3 |
 
 ## Export recovery credentials
 
