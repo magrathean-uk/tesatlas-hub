@@ -42,6 +42,8 @@ export TESATLAS_FLEET_TELEMETRY_UNIT_FILE="$sidecar_dir/unit/tesatlas-fleet-tele
 export TESATLAS_COMMAND_PROXY_CONFIG="$sidecar_dir/etc/command-proxy.env"
 export TESATLAS_FLEET_TELEMETRY_CONFIG="$sidecar_dir/etc/fleet-telemetry.json"
 export TESATLAS_HUB_SYSTEMD_ADMIN_DIR="$test_root/etc-systemd"
+retired_keep_dir="$test_root/retired-keep"
+export TESATLAS_HUB_RETIRED_KEEP_DIR="$retired_keep_dir"
 
 grep -Fqx 'StateDirectoryMode=0700' "$root/packaging/linux/tesatlas-hub.service" || {
     echo 'test-linux-packaging: systemd state directory is not private' >&2
@@ -109,6 +111,18 @@ for script in preinst postinst prerm postrm; do
         fail "maintainer script uses python: $script"
     fi
 done
+# No sidecar migration, backup, restore or conffile helper is left in the scripts:
+# only preinst names the sidecars, to refuse an upgrade over them.
+for script in postinst postrm prerm; do
+    if grep -Eiq 'proxy|telemetry|sidecar|conffile|maintscript' "$root/packaging/linux/$script"; then
+        fail "maintainer script still mentions the retired sidecars: $script"
+    fi
+done
+if grep -Eq 'rm_conffile|maintscript|restore_sidecar|retire_sidecar|\.enabled|systemctl (enable|start|stop|disable) .*(proxy|telemetry)|backup_optional_file .*(proxy|telemetry)' \
+    "$root/packaging/linux/preinst"; then
+    fail 'preinst still migrates, backs up or restores a retired sidecar'
+fi
+grep -Fq 'sidecar' "$root/packaging/linux/preinst" || fail 'preinst does not refuse over the retired sidecars'
 grep -Fqx 'Restart=always' "$root/packaging/linux/tesatlas-hub.service" \
     || fail 'Hub does not self-heal after an unexpected clean exit'
 grep -Fqx 'RestartMode=direct' "$root/packaging/linux/tesatlas-hub.service" \
@@ -124,14 +138,18 @@ printf '%s\n' \
     'printf "%s\n" "$*" >> "$MAINTSCRIPT_LOG"' > "$maintainer_bin/dpkg-maintscript-helper"
 chmod 0755 "$maintainer_bin/dpkg-maintscript-helper"
 export MAINTSCRIPT_LOG="$maintscript_log"
+export TEST_ROOT="$test_root"
 : > "$maintscript_log"
-require_maintscript() {
-    grep -Fqx "$1" "$maintscript_log" || fail "missing dpkg-maintscript-helper call: $1"
-}
 printf '%s\n' \
     '#!/bin/sh' \
     'set -eu' \
-    'case " $* " in *" -d "*) exit 0 ;; esac' \
+    'case " $* " in' \
+    '  *" -d "*)' \
+    '    for dir_argument; do :; done' \
+    '    case "$dir_argument" in "$TEST_ROOT"/*) mkdir -p "$dir_argument" ;; esac' \
+    '    exit 0' \
+    '    ;;' \
+    'esac' \
     'previous=' \
     'last=' \
     'for value in "$@"; do previous=$last; last=$value; done' \
@@ -182,6 +200,7 @@ printf '%s\n' \
     '#!/bin/sh' \
     'printf "%s\\n" "$*" >> "$SYSTEMCTL_LOG"' \
     'service_name=${3:-${2:-}}' \
+    'if [ "$1" = show ]; then for service_name; do :; done; fi' \
     'case "$service_name" in' \
     '  tesatlas-hub.service)' \
     '    present=${SYSTEMCTL_HUB_PRESENT:-1}' \
@@ -217,6 +236,14 @@ printf '%s\n' \
     'esac' \
     'case "$1" in' \
     '  cat) [ "$present" = 1 ] ;;' \
+    '  show)' \
+    '    [ "${SYSTEMCTL_SHOW_FAIL:-0}" != 1 ] || exit 1' \
+    '    [ "${SYSTEMCTL_SHOW_EMPTY:-0}" != 1 ] || exit 0' \
+    '    if [ "$present" = 1 ]; then load=loaded; else load=not-found; fi' \
+    '    if [ "$active" = 1 ]; then state=active; elif [ "$failed" = 1 ]; then state=failed; else state=inactive; fi' \
+    '    if [ "$enabled" = 1 ]; then unitfile=enabled; elif [ "$present" = 1 ]; then unitfile=disabled; else unitfile=; fi' \
+    '    printf "LoadState=%s\nActiveState=%s\nUnitFileState=%s\n" "$load" "$state" "$unitfile"' \
+    '    ;;' \
     '  is-active)' \
     '    if [ "${SYSTEMCTL_FAIL_AFTER_START:-0}" = 1 ] && grep -Fq "start tesatlas-hub.service" "$SYSTEMCTL_LOG"; then exit 1; fi' \
     '    if [ "$active" = 1 ]; then state=active; else state=inactive; fi' \
@@ -258,11 +285,6 @@ seed_sidecars() {
     printf '%s\n' telemetry-unit > "$TESATLAS_FLEET_TELEMETRY_UNIT_FILE"
     printf '%s\n' proxy-config-edited-by-the-owner > "$TESATLAS_COMMAND_PROXY_CONFIG"
     printf '%s\n' telemetry-config > "$TESATLAS_FLEET_TELEMETRY_CONFIG"
-}
-unpack_new_package() {
-    rm -rf "$sidecar_dir"
-    printf '%s\n' new-binary > "$installed_binary"
-    printf '%s\n' new-unit > "$installed_unit"
 }
 assert_file_is() {
     [ "$(cat "$1" 2>/dev/null)" = "$2" ] || fail "$3: $1 is not $2"
@@ -347,191 +369,297 @@ require_log 'reset-failed tesatlas-hub.service'
 require_log 'start tesatlas-hub.service'
 [ ! -e "$upgrade_backup" ] || fail 'failed-service recovery retained old payload'
 
-: > "$systemctl_log"
-: > "$hub_status_log"
-printf '%s\n' old-binary > "$installed_binary"
-printf '%s\n' old-unit > "$installed_unit"
-printf '%s\n' old-terminal-failure-target > "$installed_terminal_failure_target"
+# The retired sidecars: no published package ever shipped them, so an upgrade
+# does not migrate or restore them. preinst refuses before it changes anything
+# when it finds any trace of one, and the commands it prints clear the traces.
+hub_install_old() {
+    : > "$systemctl_log"
+    : > "$maintscript_log"
+    rm -rf "$sidecar_dir" "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR" "$retired_keep_dir"
+    printf '%s\n' old-binary > "$installed_binary"
+    printf '%s\n' old-unit > "$installed_unit"
+    printf '%s\n' old-terminal-failure-target > "$installed_terminal_failure_target"
+    chmod 0750 "$installed_binary"
+    chmod 0640 "$installed_unit"
+    chmod 0600 "$installed_terminal_failure_target"
+}
+file_mode() {
+    ls -ld "$1" | cut -c1-10
+}
+# The old Hub's files, with their original modes, and no helper calls.
+assert_old_hub_files() {
+    assert_file_is "$installed_binary" old-binary "$1"
+    assert_file_is "$installed_unit" old-unit "$1"
+    assert_file_is "$installed_terminal_failure_target" old-terminal-failure-target "$1"
+    [ "$(file_mode "$installed_binary")" = -rwxr-x--- ] || fail "$1: the Hub binary mode changed"
+    [ "$(file_mode "$installed_unit")" = -rw-r----- ] || fail "$1: the Hub unit mode changed"
+    [ "$(file_mode "$installed_terminal_failure_target")" = -rw------- ] \
+        || fail "$1: the Hub terminal failure target mode changed"
+    [ ! -s "$maintscript_log" ] || fail "$1: called dpkg-maintscript-helper"
+}
+# The same, with no service state, backup or systemctl change left behind.
+assert_old_hub_intact() {
+    assert_old_hub_files "$1"
+    [ ! -e "$maintainer_state" ] || fail "$1: left service state"
+    [ ! -e "$upgrade_backup" ] || fail "$1: left a payload backup"
+    if grep -Eq '^(stop|start|restart|enable|disable|reset-failed|daemon-reload)( |$)' "$systemctl_log"; then
+        fail "$1: changed service state"
+    fi
+}
+# expect_refusal LABEL SCRIPT PATTERN [VAR=VALUE...]: preinst upgrade must fail
+# with PATTERN in its message and leave the installation untouched.
+expect_refusal() {
+    refusal_label=$1
+    refusal_script=$2
+    refusal_pattern=$3
+    shift 3
+    if env "$@" PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
+        SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
+        sh "$test_root/$refusal_script" upgrade 2026.36.1 2> "$test_root/refusal-output"; then
+        fail "upgrade went on over a retired sidecar: $refusal_label"
+    fi
+    grep -Fq -- "$refusal_pattern" "$test_root/refusal-output" \
+        || fail "refusal ($refusal_label) does not name what it found: $refusal_pattern"
+    grep -Fq 'Nothing was changed. Run these as root, then upgrade again:' "$test_root/refusal-output" \
+        || fail "refusal ($refusal_label) does not give the manual commands"
+    assert_old_hub_intact "refusal ($refusal_label)"
+}
+admin_wants_dir="$TESATLAS_HUB_SYSTEMD_ADMIN_DIR/multi-user.target.wants"
+
+hub_install_old
 seed_sidecars
-PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
-    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
-    SYSTEMCTL_PROXY_PRESENT=1 SYSTEMCTL_PROXY_ACTIVE=1 SYSTEMCTL_PROXY_ENABLED=1 \
-    SYSTEMCTL_TELEMETRY_PRESENT=1 SYSTEMCTL_TELEMETRY_ACTIVE=1 \
-    SYSTEMCTL_TELEMETRY_ENABLED=1 \
-    sh "$test_root/preinst" upgrade 2026.36.1
-[ "$(cat "$maintainer_state")" = '1 1 1 1 1 1 1 1 1' ] \
-    || fail 'upgrade did not record the sidecar state for a rollback'
-for kept in tesla-http-proxy fleet-telemetry tesatlas-command-proxy.service \
-    tesatlas-fleet-telemetry.service command-proxy.env fleet-telemetry.json; do
-    [ -f "$upgrade_backup/$kept" ] || fail "upgrade backup dropped the sidecar file $kept"
+expect_refusal 'unit file only' preinst "$TESATLAS_COMMAND_PROXY_UNIT_FILE"
+rm -rf "$sidecar_dir"
+
+hub_install_old
+expect_refusal 'loaded in systemd without a unit file' preinst \
+    'tesatlas-command-proxy.service: loaded in systemd' SYSTEMCTL_PROXY_PRESENT=1
+require_log 'show -p LoadState -p ActiveState -p UnitFileState tesatlas-command-proxy.service'
+
+hub_install_old
+expect_refusal 'Fleet Telemetry loaded in systemd' preinst \
+    'tesatlas-fleet-telemetry.service: loaded in systemd' SYSTEMCTL_TELEMETRY_PRESENT=1
+
+# A unit whose file is already gone can still be running; the answer comes from systemd.
+hub_install_old
+expect_refusal 'running with no unit file' preinst \
+    'tesatlas-fleet-telemetry.service: active' SYSTEMCTL_TELEMETRY_ACTIVE=1
+hub_install_old
+expect_refusal 'failed with no unit file' preinst \
+    'tesatlas-command-proxy.service: failed' SYSTEMCTL_PROXY_FAILED=1
+hub_install_old
+expect_refusal 'enabled' preinst \
+    'tesatlas-command-proxy.service: enabled' SYSTEMCTL_PROXY_PRESENT=1 SYSTEMCTL_PROXY_ENABLED=1
+hub_install_old
+expect_refusal 'active' preinst \
+    'tesatlas-command-proxy.service: active' SYSTEMCTL_PROXY_PRESENT=1 SYSTEMCTL_PROXY_ACTIVE=1
+# If systemd cannot say what a unit is, the answer is no, not "clean".
+hub_install_old
+expect_refusal 'systemd cannot report' preinst \
+    'systemd could not report its state' SYSTEMCTL_SHOW_FAIL=1
+hub_install_old
+expect_refusal 'systemd reports nothing' preinst \
+    'systemd did not report a load state' SYSTEMCTL_SHOW_EMPTY=1
+
+hub_install_old
+seed_sidecars
+rm -f "$TESATLAS_COMMAND_PROXY_UNIT_FILE" "$TESATLAS_FLEET_TELEMETRY_UNIT_FILE" \
+    "$TESATLAS_FLEET_TELEMETRY_BINARY" "$TESATLAS_COMMAND_PROXY_CONFIG" "$TESATLAS_FLEET_TELEMETRY_CONFIG"
+expect_refusal 'command proxy program only' preinst "$TESATLAS_COMMAND_PROXY_BINARY"
+hub_install_old
+seed_sidecars
+rm -f "$TESATLAS_COMMAND_PROXY_UNIT_FILE" "$TESATLAS_FLEET_TELEMETRY_UNIT_FILE" \
+    "$TESATLAS_COMMAND_PROXY_BINARY" "$TESATLAS_COMMAND_PROXY_CONFIG" "$TESATLAS_FLEET_TELEMETRY_CONFIG"
+expect_refusal 'Fleet Telemetry program only' preinst "$TESATLAS_FLEET_TELEMETRY_BINARY"
+hub_install_old
+seed_sidecars
+rm -f "$TESATLAS_COMMAND_PROXY_UNIT_FILE" "$TESATLAS_FLEET_TELEMETRY_UNIT_FILE" \
+    "$TESATLAS_COMMAND_PROXY_BINARY" "$TESATLAS_FLEET_TELEMETRY_BINARY" "$TESATLAS_FLEET_TELEMETRY_CONFIG"
+expect_refusal 'command proxy conffile only' preinst "$TESATLAS_COMMAND_PROXY_CONFIG"
+grep -Fq "cp -p \"$TESATLAS_COMMAND_PROXY_CONFIG\" \"$retired_keep_dir/\"" "$test_root/refusal-output" \
+    || fail 'refusal does not tell the owner to keep a copy of the old conffile'
+hub_install_old
+seed_sidecars
+rm -f "$TESATLAS_COMMAND_PROXY_UNIT_FILE" "$TESATLAS_FLEET_TELEMETRY_UNIT_FILE" \
+    "$TESATLAS_COMMAND_PROXY_BINARY" "$TESATLAS_FLEET_TELEMETRY_BINARY" "$TESATLAS_COMMAND_PROXY_CONFIG"
+expect_refusal 'Fleet Telemetry conffile only' preinst "$TESATLAS_FLEET_TELEMETRY_CONFIG"
+
+# Without a running systemd the links and files are all there is to read.
+hub_install_old
+mkdir -p "$admin_wants_dir"
+ln -s "$sidecar_dir/unit/tesatlas-command-proxy.service" "$admin_wants_dir/tesatlas-command-proxy.service"
+expect_refusal 'offline enablement link' offline-preinst \
+    "$admin_wants_dir/tesatlas-command-proxy.service"
+hub_install_old
+mkdir -p "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR/sockets.target.requires"
+ln -s "$sidecar_dir/unit/tesatlas-fleet-telemetry.service" \
+    "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR/sockets.target.requires/tesatlas-fleet-telemetry.service"
+expect_refusal 'offline requires link' offline-preinst \
+    "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR/sockets.target.requires/tesatlas-fleet-telemetry.service"
+hub_install_old
+mkdir -p "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR"
+printf '%s\n' admin-copy > "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR/tesatlas-fleet-telemetry.service"
+expect_refusal 'offline administrator copy of a unit' offline-preinst \
+    "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR/tesatlas-fleet-telemetry.service"
+hub_install_old
+mkdir -p "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR/tesatlas-command-proxy.service.d"
+expect_refusal 'offline drop-in directory' offline-preinst \
+    "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR/tesatlas-command-proxy.service.d"
+hub_install_old
+seed_sidecars
+expect_refusal 'offline unit file' offline-preinst "$TESATLAS_COMMAND_PROXY_UNIT_FILE"
+rm -rf "$sidecar_dir" "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR"
+
+# A full sidecar installation: refused with the installation intact, then the
+# printed commands (and nothing else) clear every trace, an owner's 0600 file
+# keeps its mode in the copy, and the upgrade goes through.
+hub_install_old
+seed_sidecars
+chmod 0600 "$TESATLAS_COMMAND_PROXY_CONFIG"
+mkdir -p "$admin_wants_dir" "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR/tesatlas-command-proxy.service.d"
+ln -s "$TESATLAS_COMMAND_PROXY_UNIT_FILE" "$admin_wants_dir/tesatlas-command-proxy.service"
+ln -s "$TESATLAS_FLEET_TELEMETRY_UNIT_FILE" "$admin_wants_dir/tesatlas-fleet-telemetry.service"
+sidecar_env="SYSTEMCTL_PROXY_PRESENT=1 SYSTEMCTL_PROXY_ACTIVE=1 SYSTEMCTL_PROXY_ENABLED=1 SYSTEMCTL_TELEMETRY_PRESENT=1 SYSTEMCTL_TELEMETRY_ACTIVE=1 SYSTEMCTL_TELEMETRY_ENABLED=1"
+# shellcheck disable=SC2086
+expect_refusal 'a full sidecar installation' preinst \
+    'tesatlas-command-proxy.service: enabled' $sidecar_env
+for found in "$TESATLAS_COMMAND_PROXY_BINARY" "$TESATLAS_FLEET_TELEMETRY_BINARY" \
+    "$TESATLAS_COMMAND_PROXY_UNIT_FILE" "$TESATLAS_FLEET_TELEMETRY_UNIT_FILE" \
+    "$TESATLAS_COMMAND_PROXY_CONFIG" "$TESATLAS_FLEET_TELEMETRY_CONFIG" \
+    "$admin_wants_dir/tesatlas-command-proxy.service" \
+    "$admin_wants_dir/tesatlas-fleet-telemetry.service" \
+    'tesatlas-fleet-telemetry.service: active'; do
+    grep -Fq -- "$found" "$test_root/refusal-output" || fail "the refusal does not list $found"
 done
-unpack_new_package
-require_log 'stop tesatlas-hub.service'
+assert_sidecars_present 'the refusal changed the sidecar installation'
+# Run the commands as printed, root-less, with only the fake systemctl in front.
+manual_bin="$test_root/manual-bin"
+mkdir -p "$manual_bin"
+cp "$maintainer_bin/systemctl" "$manual_bin/systemctl"
+sed -n 's/^    \(.*\)$/\1/p' "$test_root/refusal-output" > "$test_root/manual-commands.sh"
+[ -s "$test_root/manual-commands.sh" ] || fail 'the refusal printed no commands'
+awk '!/^(install -d -m 0700 "|cp -p "|systemctl (stop|disable|reset-failed) "|systemctl daemon-reload$|rm -f "|rm -rf ")/ { bad = 1 } /[*?]/ { bad = 1 } END { exit bad }' \
+    "$test_root/manual-commands.sh" || fail 'the printed commands are broader than the traces'
+: > "$systemctl_log"
+PATH="$manual_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" sh "$test_root/manual-commands.sh" \
+    > "$test_root/manual-output" 2>&1 || fail 'the printed commands failed'
 for retired_service in tesatlas-command-proxy.service tesatlas-fleet-telemetry.service; do
     require_log "stop $retired_service"
     require_log "disable $retired_service"
+    require_log "reset-failed $retired_service"
 done
-require_maintscript 'rm_conffile /etc/tesatlas-hub/command-proxy.env 2026.36.2-1 -- upgrade 2026.36.1'
-require_maintscript 'rm_conffile /etc/tesatlas-hub/fleet-telemetry.json 2026.36.2-1 -- upgrade 2026.36.1'
+require_log 'daemon-reload'
+assert_sidecars_absent 'the printed commands'
+[ ! -e "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR/tesatlas-command-proxy.service.d" ] \
+    || fail 'the printed commands left the drop-in directory'
+for retired_service in tesatlas-command-proxy.service tesatlas-fleet-telemetry.service; do
+    if [ -L "$admin_wants_dir/$retired_service" ]; then
+        fail "the printed commands left the enablement link of $retired_service"
+    fi
+done
+assert_file_is "$retired_keep_dir/command-proxy.env" proxy-config-edited-by-the-owner \
+    'the kept copy of the owner-edited conffile'
+assert_file_is "$retired_keep_dir/fleet-telemetry.json" telemetry-config 'the kept copy of the conffile'
+[ "$(file_mode "$retired_keep_dir")" = drwx------ ] || fail 'the keep directory is not private'
+[ "$(file_mode "$retired_keep_dir/command-proxy.env")" = -rw------- ] \
+    || fail 'the kept copy widened the owner mode of the conffile'
+assert_old_hub_files 'the printed commands'
+# Retry: the sidecars are gone, so the upgrade goes through.
+: > "$systemctl_log"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
+    sh "$test_root/preinst" upgrade 2026.36.1 \
+    || fail 'the upgrade was refused after the printed commands had cleared the traces'
+[ "$(cat "$maintainer_state")" = '1 1 1 0 0 0 0 0 0' ] \
+    || fail 'the retried upgrade did not record the Hub state'
+require_log 'stop tesatlas-hub.service'
 printf '%s\n' new-binary > "$installed_binary"
 printf '%s\n' new-unit > "$installed_unit"
 PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
-    SYSTEMCTL_ACTIVE=1 HUB_READY=1 \
-    SYSTEMCTL_START_LIMIT_HIT=1 \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_READY=1 SYSTEMCTL_START_LIMIT_HIT=1 \
     sh "$test_root/postinst" configure 2026.36.1
-require_log 'daemon-reload'
-require_log 'reset-failed tesatlas-hub.service'
 require_log 'start tesatlas-hub.service'
-require_maintscript 'rm_conffile /etc/tesatlas-hub/command-proxy.env 2026.36.2-1 -- configure 2026.36.1'
-require_maintscript 'rm_conffile /etc/tesatlas-hub/fleet-telemetry.json 2026.36.2-1 -- configure 2026.36.1'
 for retired_service in tesatlas-command-proxy.service tesatlas-fleet-telemetry.service; do
-    if grep -Fqx "start $retired_service" "$systemctl_log" \
-        || grep -Fqx "enable $retired_service" "$systemctl_log"; then
-        fail "upgrade started or enabled retired $retired_service"
+    if grep -Eq "^(start|enable) $retired_service" "$systemctl_log"; then
+        fail "the upgrade started or enabled retired $retired_service"
     fi
 done
-grep -Fqx -- "-u tesatlas -- $installed_binary --config $config_file status" \
-    "$hub_status_log" || fail 'upgrade did not query Hub readiness as the service user'
-[ ! -e "$upgrade_backup" ] || fail 'successful upgrade retained old payload'
+[ ! -e "$upgrade_backup" ] || fail 'the retried upgrade retained the old payload'
+[ ! -e "$maintainer_state" ] || fail 'the retried upgrade retained service state'
+[ ! -s "$maintscript_log" ] || fail 'the retried upgrade called dpkg-maintscript-helper'
+rm -rf "$sidecar_dir" "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR" "$retired_keep_dir"
 
-# A retired sidecar that cannot be stopped or disabled fails the upgrade before
-# anything is changed: the Hub keeps running, the other sidecar is put back, and
-# no state or backup is left behind.
-for retire_failure in FAIL_STOP FAIL_DISABLE; do
-    : > "$systemctl_log"
-    printf '%s\n' old-binary > "$installed_binary"
-    printf '%s\n' old-unit > "$installed_unit"
-    seed_sidecars
-    if env "SYSTEMCTL_${retire_failure}_SERVICE=tesatlas-command-proxy.service" \
-        PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
-        SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
-        SYSTEMCTL_PROXY_PRESENT=1 SYSTEMCTL_PROXY_ACTIVE=1 SYSTEMCTL_PROXY_ENABLED=1 \
-        SYSTEMCTL_TELEMETRY_PRESENT=1 SYSTEMCTL_TELEMETRY_ACTIVE=1 \
-        SYSTEMCTL_TELEMETRY_ENABLED=1 \
-        sh "$test_root/preinst" upgrade 2026.36.1 2> "$test_root/retire-output"; then
-        fail "an upgrade went on with a retired sidecar that could not be stopped ($retire_failure)"
-    fi
-    grep -Fq 'Cannot stop and disable the retired tesatlas-command-proxy.service' \
-        "$test_root/retire-output" || fail "failed sidecar retirement ($retire_failure) is not explained"
-    if grep -Fqx 'stop tesatlas-hub.service' "$systemctl_log"; then
-        fail "the Hub was stopped although a sidecar could not be retired ($retire_failure)"
-    fi
-    require_log 'enable tesatlas-fleet-telemetry.service'
-    require_log 'start tesatlas-fleet-telemetry.service'
-    require_log 'start tesatlas-command-proxy.service'
-    assert_sidecars_present "failed sidecar retirement ($retire_failure) changed the installation"
-    assert_file_is "$installed_binary" old-binary "failed sidecar retirement ($retire_failure)"
-    [ ! -e "$maintainer_state" ] || fail "failed sidecar retirement ($retire_failure) kept service state"
-    [ ! -e "$upgrade_backup" ] || fail "failed sidecar retirement ($retire_failure) kept the backup"
-done
-
-# Without a running systemd the enablement links are removed instead, and put
-# back from the backup if the unpack is aborted.
-: > "$systemctl_log"
-: > "$maintscript_log"
-printf '%s\n' old-binary > "$installed_binary"
-printf '%s\n' old-unit > "$installed_unit"
-seed_sidecars
-mkdir -p "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR/multi-user.target.wants"
-ln -s "$TESATLAS_COMMAND_PROXY_UNIT_FILE" \
-    "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR/multi-user.target.wants/tesatlas-command-proxy.service"
-ln -s "$TESATLAS_FLEET_TELEMETRY_UNIT_FILE" \
-    "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR/multi-user.target.wants/tesatlas-fleet-telemetry.service"
-ln -s "$installed_unit" \
-    "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR/multi-user.target.wants/tesatlas-hub.service"
-PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
-    sh "$test_root/offline-preinst" upgrade 2026.36.1
-for retired_service in tesatlas-command-proxy.service tesatlas-fleet-telemetry.service; do
-    if [ -L "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR/multi-user.target.wants/$retired_service" ]; then
-        fail "offline upgrade left the enablement link of $retired_service"
-    fi
-    [ -f "$upgrade_backup/$retired_service.enabled" ] \
-        || fail "offline upgrade did not record that $retired_service was enabled"
-done
-[ -L "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR/multi-user.target.wants/tesatlas-hub.service" ] \
-    || fail 'offline upgrade removed the enablement link of the Hub'
-require_maintscript 'rm_conffile /etc/tesatlas-hub/command-proxy.env 2026.36.2-1 -- upgrade 2026.36.1'
-unpack_new_package
-PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
-    sh "$test_root/offline-postrm" abort-upgrade
-assert_sidecars_present 'offline aborted upgrade did not restore the sidecars'
-assert_file_is "$installed_binary" old-binary 'offline aborted upgrade'
-require_log 'enable tesatlas-command-proxy.service'
-require_log 'enable tesatlas-fleet-telemetry.service'
-[ ! -e "$upgrade_backup" ] || fail 'offline aborted upgrade kept the backup'
-rm -rf "$TESATLAS_HUB_SYSTEMD_ADMIN_DIR" "$sidecar_dir"
-
-# An unpack that fails restores the sidecars, their enablement and their run state.
-: > "$systemctl_log"
-printf '%s\n' old-binary > "$installed_binary"
-printf '%s\n' old-unit > "$installed_unit"
-seed_sidecars
+# A Hub-only upgrade whose new Hub is unhealthy is rolled back with the data, the
+# unit state and every file mode as they were: nothing is widened.
+hub_install_old
 PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
     SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
-    SYSTEMCTL_PROXY_PRESENT=1 SYSTEMCTL_PROXY_ACTIVE=1 SYSTEMCTL_PROXY_ENABLED=1 \
-    SYSTEMCTL_TELEMETRY_PRESENT=1 SYSTEMCTL_TELEMETRY_ACTIVE=1 \
-    SYSTEMCTL_TELEMETRY_ENABLED=1 \
     sh "$test_root/preinst" upgrade 2026.36.1
-unpack_new_package
-PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
-    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
-    SYSTEMCTL_PROXY_PRESENT=1 SYSTEMCTL_PROXY_ACTIVE=1 SYSTEMCTL_PROXY_ENABLED=1 \
-    SYSTEMCTL_TELEMETRY_PRESENT=1 SYSTEMCTL_TELEMETRY_ACTIVE=1 \
-    SYSTEMCTL_TELEMETRY_ENABLED=1 \
-    sh "$test_root/postrm" abort-upgrade
-assert_sidecars_present 'aborted unpack did not restore the sidecars'
-for retired_service in tesatlas-command-proxy.service tesatlas-fleet-telemetry.service; do
-    require_log "enable $retired_service"
-    require_log "start $retired_service"
-done
-[ ! -e "$maintainer_state" ] || fail 'aborted unpack kept service state'
-[ ! -e "$upgrade_backup" ] || fail 'aborted unpack kept the backup'
-rm -rf "$sidecar_dir"
-
-# The new Hub fails its health check after an upgrade from an enabled-sidecar
-# predecessor: the rollback brings back the old Hub and both sidecars, with
-# their payload, owner-edited conffile and enabled and active state, and the
-# conffiles are not retired.
-: > "$systemctl_log"
-: > "$hub_status_log"
-: > "$maintscript_log"
-printf '%s\n' old-binary > "$installed_binary"
-printf '%s\n' old-unit > "$installed_unit"
-seed_sidecars
-PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
-    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
-    SYSTEMCTL_PROXY_PRESENT=1 SYSTEMCTL_PROXY_ACTIVE=1 SYSTEMCTL_PROXY_ENABLED=1 \
-    SYSTEMCTL_TELEMETRY_PRESENT=1 SYSTEMCTL_TELEMETRY_ACTIVE=1 \
-    SYSTEMCTL_TELEMETRY_ENABLED=1 \
-    sh "$test_root/preinst" upgrade 2026.36.1
-require_log 'disable tesatlas-command-proxy.service'
-require_log 'disable tesatlas-fleet-telemetry.service'
-unpack_new_package
-# dpkg-maintscript-helper set the owner-edited conffile aside in preinst.
-mkdir -p "$sidecar_dir/etc"
-printf '%s\n' proxy-config-edited-by-the-owner > "$TESATLAS_COMMAND_PROXY_CONFIG.dpkg-backup"
+[ "$(cat "$maintainer_state")" = '1 1 1 0 0 0 0 0 0' ] || fail 'Hub-only upgrade did not record the Hub state'
+printf '%s\n' new-binary > "$installed_binary"
+printf '%s\n' new-unit > "$installed_unit"
+printf '%s\n' new-terminal-failure-target > "$installed_terminal_failure_target"
+chmod 0755 "$installed_binary"
+chmod 0644 "$installed_unit" "$installed_terminal_failure_target"
 if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
     SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_READY=0 \
-    SYSTEMCTL_PROXY_PRESENT=1 SYSTEMCTL_PROXY_ACTIVE=1 SYSTEMCTL_PROXY_ENABLED=1 \
-    SYSTEMCTL_TELEMETRY_PRESENT=1 SYSTEMCTL_TELEMETRY_ACTIVE=1 \
-    SYSTEMCTL_TELEMETRY_ENABLED=1 \
     sh "$test_root/postinst" configure 2026.36.1; then
-    fail 'an unhealthy Hub was accepted after an upgrade from a sidecar predecessor'
+    fail 'an unhealthy Hub was accepted after a Hub-only upgrade'
 fi
-assert_file_is "$installed_binary" old-binary 'rollback of a sidecar predecessor'
-assert_sidecars_present 'health failure did not bring the sidecars back'
-[ ! -e "$TESATLAS_COMMAND_PROXY_CONFIG.dpkg-backup" ] \
-    || fail 'rollback left the conffile helper backup next to the restored conffile'
-for retired_service in tesatlas-command-proxy.service tesatlas-fleet-telemetry.service; do
-    require_log "enable $retired_service"
-    require_log "start $retired_service"
-done
-if grep -Fq -e '-- configure' "$maintscript_log"; then
-    fail 'conffiles were retired although the upgrade was rolled back'
-fi
+assert_old_hub_files 'health-check rollback of a Hub-only upgrade'
 [ ! -e "$maintainer_state" ] || fail 'rollback kept service state'
 [ ! -e "$upgrade_backup" ] || fail 'rollback kept the backup'
-rm -rf "$sidecar_dir"
+require_log 'start tesatlas-hub.service'
+
+# A rollback whose copy fails is not a rollback: the backup and the state stay,
+# the failure is said, and nothing after the failed copy hides it.
+failcp_bin="$test_root/failcp-bin"
+mkdir -p "$failcp_bin"
+printf '%s\n' \
+    '#!/bin/sh' \
+    'for argument in "$@"; do' \
+    '  case "$argument" in *"$CP_FAIL_MATCH"*) [ -z "$CP_FAIL_MATCH" ] || exit 1 ;; esac' \
+    'done' \
+    'exec "$REAL_CP" "$@"' > "$failcp_bin/cp"
+chmod 0755 "$failcp_bin/cp"
+REAL_CP=$(command -v cp)
+export REAL_CP
+export CP_FAIL_MATCH=
+hub_install_old
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
+    sh "$test_root/preinst" upgrade 2026.36.1
+printf '%s\n' new-binary > "$installed_binary"
+printf '%s\n' new-unit > "$installed_unit"
+if PATH="$failcp_bin:$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
+    CP_FAIL_MATCH=tesatlas-hub.service.tesatlas-restore \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_READY=0 \
+    sh "$test_root/postinst" configure 2026.36.1 2> "$test_root/failed-rollback-output"; then
+    fail 'a rollback with a failed copy was accepted'
+fi
+grep -Fq 'automatic rollback failed, retained' "$test_root/failed-rollback-output" \
+    || fail 'a failed rollback copy is not reported'
+[ -d "$upgrade_backup" ] || fail 'a failed rollback copy dropped the backup'
+[ -f "$maintainer_state" ] || fail 'a failed rollback copy dropped the service state'
+assert_file_is "$upgrade_backup/tesatlas-hub.service" old-unit 'the retained backup'
+# The same failure while dpkg aborts the unpack.
+if PATH="$failcp_bin:$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
+    CP_FAIL_MATCH=tesatlas-hub.service.tesatlas-restore \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
+    sh "$test_root/postrm" abort-upgrade 2> "$test_root/failed-abort-output"; then
+    fail 'an aborted unpack with a failed restore copy was accepted'
+fi
+grep -Fq 'could not be put back' "$test_root/failed-abort-output" \
+    || fail 'a failed restore copy during an aborted unpack is not reported'
+[ -d "$upgrade_backup" ] || fail 'a failed restore copy during an aborted unpack dropped the backup'
+# With the copy working again the retained backup restores everything, with the old modes.
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
+    sh "$test_root/postrm" abort-upgrade
+assert_old_hub_files 'aborted unpack of a Hub-only upgrade'
+[ ! -e "$maintainer_state" ] || fail 'aborted unpack kept service state'
+[ ! -e "$upgrade_backup" ] || fail 'aborted unpack kept the backup'
+: > "$systemctl_log"
 : > "$maintscript_log"
 
 : > "$systemctl_log"
@@ -883,8 +1011,7 @@ for action in remove purge; do
         fail "$action tried to disable an already removed unit"
     fi
     [ ! -e "$maintainer_state" ] || fail "$action retained rollback state"
-    require_maintscript "rm_conffile /etc/tesatlas-hub/command-proxy.env 2026.36.2-1 -- $action"
-    require_maintscript "rm_conffile /etc/tesatlas-hub/fleet-telemetry.json 2026.36.2-1 -- $action"
+    [ ! -s "$maintscript_log" ] || fail "$action called dpkg-maintscript-helper"
 done
 
 printf '%s\n' \
