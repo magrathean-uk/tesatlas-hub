@@ -217,7 +217,7 @@ record one.
 ### Background full rebuild
 
 A history-only Hub that the bounded refresh cannot catch up (`history_too_large`,
-`too_many_changes`, `no_stored_checkpoint` or `refresh_timed_out`) rebuilds its
+`too_many_changes`, `no_stored_checkpoint`, `basis_changed` or `refresh_timed_out`) rebuilds its
 history in the background through the same pipeline as `migrate --history-only`,
 so new drives and charges appear without an operator. The previous history stays
 served, and `/readyz` stays ready, until the rebuild succeeds and publishes the
@@ -245,7 +245,11 @@ full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the 
 
 - **Pacing.** At most one rebuild runs at a time, and the next starts no sooner
   than `full_rebuild_interval_minutes` after the last one ended, whether it
-  succeeded or failed. A refusal inside the interval waits for it; refusals that
+  succeeded or failed. A refusal inside the interval waits for it, except
+  `basis_changed` (and `no_stored_checkpoint`): the first refresh after an upgrade
+  finds that the stored basis was made by another build, reports `basis_changed`
+  and rebuilds in the background at once, unless the last rebuild failed or
+  crashed, which still waits. Refusals that
   arrive while a rebuild runs join it. A rebuild a clean stop interrupted runs again
   at the next start, without waiting. A rebuild found still running at start ended
   without a stop (a kill, an out-of-memory exit, a power loss); the first such end

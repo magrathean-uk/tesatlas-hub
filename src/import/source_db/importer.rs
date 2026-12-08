@@ -617,11 +617,12 @@ pub async fn refresh_selected_history(
     if stop.is_cancelled() {
         return Err(SourceDbImportError::HistoryRefreshInterrupted);
     }
+    let mut basis_changed = false;
     let unchanged = tokio::select! {
         biased;
         _ = stop.cancelled() => return Err(SourceDbImportError::HistoryRefreshInterrupted),
         _ = tokio::time::sleep(HISTORY_REFRESH_CHECKPOINT_DEADLINE) => return Err(SourceDbImportError::HistoryRefreshTimedOut),
-        unchanged = refresh_if_source_unchanged(store, source, password, request, vehicle_id, limits) => unchanged?,
+        unchanged = refresh_if_source_unchanged(store, source, password, request, vehicle_id, limits, &mut basis_changed) => unchanged?,
     };
     if let Some(report) = unchanged {
         return Ok(report);
@@ -640,6 +641,25 @@ pub async fn refresh_selected_history(
             store, source, password, cursor_key, request, limits, true,
             SourceDbMigrationProgressReporter::default(), policy,
         ) => captured.map(|captured| captured.report),
+    }
+    .map_err(|error| if basis_changed { name_basis_changed(error) } else { error })
+}
+
+/// The checkpoint comparison found no comparable basis (the stored one has
+/// another basis or projector revision, or none), so the full path that
+/// followed cannot catch up either. Name that as the cause of its refusal
+/// instead of the size, change or time limit it reached: no comparable basis
+/// is what the rebuild has to fix, and it need not wait out the interval
+/// that spaces out the ordinary refusals.
+fn name_basis_changed(error: SourceDbImportError) -> SourceDbImportError {
+    match error {
+        SourceDbImportError::Direct(SourceDbDirectError::HistoryCheckpointRequired(
+            HistoryRefreshLimit::HistoryTooLarge | HistoryRefreshLimit::TooManyChanges,
+        ))
+        | SourceDbImportError::HistoryRefreshTimedOut => {
+            SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::BasisChanged).into()
+        }
+        other => other,
     }
 }
 

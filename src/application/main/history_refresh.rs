@@ -134,7 +134,9 @@ fn start_history_service_refresh(
                             {
                                 // Stopped, or yielded to a backup: it was
                                 // recorded as interrupted and runs again at
-                                // once, in the turn after the backup's.
+                                // once, in the turn after the backup's. The
+                                // refresh that led here succeeded: record it.
+                                record_refresh_result(&store, outcome, None);
                                 let retry_after = (!stop.is_cancelled()).then_some(EARLIEST_REBUILD_RETRY);
                                 return HistoryRefreshTurn {
                                     outcome: HistoryRefreshOutcome::NeedsAttention,
@@ -167,11 +169,7 @@ fn start_history_service_refresh(
                     if outcome == HistoryRefreshOutcome::NeedsAttention && reason.routes_to_full_rebuild() {
                         // The history is behind its source from here until the
                         // rebuild publishes: say so while it runs.
-                        if current_epoch_ms().ok().is_none_or(|now| {
-                            store.record_history_refresh_result(outcome, Some(reason), now).is_err()
-                        }) {
-                            tracing::warn!("could not record the history refresh result");
-                        }
+                        record_refresh_result(&store, outcome, Some(reason));
                         match rebuild(reason, false).await {
                             RebuildOutcome::Succeeded => (HistoryRefreshOutcome::Current, None),
                             RebuildOutcome::Failed(failure) => (failure.outcome, Some(failure.reason)),
@@ -198,15 +196,24 @@ fn start_history_service_refresh(
                     }
                 }
             };
-            if current_epoch_ms().ok().is_none_or(|now| {
-                store.record_history_refresh_result(outcome, reason, now).is_err()
-            }) {
-                tracing::warn!("could not record the history refresh result");
-            }
+            record_refresh_result(&store, outcome, reason);
             tracing::info!(?outcome, "history refresh finished");
             HistoryRefreshTurn { outcome, retry_after }
         }
     }))
+}
+
+/// Records a refresh's result for the status and freshness readers; a
+/// failure to write it is logged, never fatal.
+#[cfg(unix)]
+fn record_refresh_result(
+    store: &HubStore,
+    outcome: tesatlas_hub::runtime::history_refresh::HistoryRefreshOutcome,
+    reason: Option<tesatlas_hub::runtime::history_refresh::HistoryRefreshReason>,
+) {
+    if current_epoch_ms().ok().is_none_or(|now| store.record_history_refresh_result(outcome, reason, now).is_err()) {
+        tracing::warn!("could not record the history refresh result");
+    }
 }
 
 /// One background full rebuild through the existing history-only pipeline
@@ -383,6 +390,7 @@ fn history_refresh_refusal(
                 }
                 HistoryRefreshLimit::HistoryTooLarge => HistoryRefreshReason::HistoryTooLarge,
                 HistoryRefreshLimit::TooManyChanges => HistoryRefreshReason::TooManyChanges,
+                HistoryRefreshLimit::BasisChanged => HistoryRefreshReason::BasisChanged,
             });
         }
         SourceDbImportError::HistoryRefreshTimedOut => {
@@ -430,6 +438,21 @@ mod history_refresh_source_error_tests {
             io::Error::new(kind, "fixture"),
         )))
         .0
+    }
+
+    /// N2: a refresh that succeeded and then yielded its rebuild to a backup
+    /// is still recorded, so last success and the status stay honest.
+    #[test]
+    fn a_recorded_current_refresh_advances_the_last_success() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let store = super::HubStore::initialize(directory.path()).expect("store");
+        super::record_refresh_result(&store, HistoryRefreshOutcome::NeedsAttention, None);
+        let before = store.history_refresh_state().expect("state").expect("recorded");
+        assert_eq!(before.last_success_ms, None);
+        super::record_refresh_result(&store, HistoryRefreshOutcome::Current, None);
+        let after = store.history_refresh_state().expect("state").expect("recorded");
+        assert_eq!(after.outcome, HistoryRefreshOutcome::Current);
+        assert!(after.last_success_ms.is_some());
     }
 
     #[test]
@@ -500,6 +523,7 @@ mod history_refresh_source_error_tests {
             (HistoryRefreshLimit::CheckpointUnavailable, HistoryRefreshReason::CheckpointUnavailable),
             (HistoryRefreshLimit::HistoryTooLarge, HistoryRefreshReason::HistoryTooLarge),
             (HistoryRefreshLimit::TooManyChanges, HistoryRefreshReason::TooManyChanges),
+            (HistoryRefreshLimit::BasisChanged, HistoryRefreshReason::BasisChanged),
         ] {
             assert_eq!(
                 history_refresh_refusal(&SourceDbImportError::Direct(

@@ -31,16 +31,23 @@ async fn refresh_if_source_unchanged(
     request: &SourceDbImportRequest,
     vehicle_id: Uuid,
     limits: SourceDbReadLimits,
+    basis_changed: &mut bool,
 ) -> Result<Option<SourceDbImportReport>, SourceDbImportError> {
     // A history the bounded full path can still read publishes every layer,
     // the App's packs included; only a larger one takes the incremental view.
-    Ok(refresh_from_checkpoint(store, source, password, request, vehicle_id, limits, limits.maximum_rows)
+    Ok(refresh_from_checkpoint(
+        store, source, password, request, vehicle_id, limits, limits.maximum_rows, basis_changed,
+    )
         .await?
         .map(|(report, _)| report))
 }
 
 /// `full_path_rows`: a changed history of at most this many source rows is
 /// left to the full path, which also publishes the App's layers.
+/// `basis_changed` is set when `None` means that no comparable basis exists
+/// (none stored, or another basis or projector revision), as opposed to a
+/// change the bounded refresh could not take.
+#[allow(clippy::too_many_arguments)]
 async fn refresh_from_checkpoint(
     store: &HubStore,
     source: &ReadOnlySource,
@@ -49,10 +56,12 @@ async fn refresh_from_checkpoint(
     vehicle_id: Uuid,
     limits: SourceDbReadLimits,
     full_path_rows: usize,
+    basis_changed: &mut bool,
 ) -> Result<Option<(SourceDbImportReport, Option<HistoryViewRefreshStats>)>, SourceDbImportError> {
     let selected_car_id = selected_car_id(request)?;
     let Some((binding, stored)) = store.history_refresh_basis(vehicle_id)? else {
         tracing::info!("history refresh has no committed checkpoint to compare; reading the whole history");
+        *basis_changed = true;
         return Ok(None);
     };
     if !stored.has_refresh_basis()
@@ -60,6 +69,7 @@ async fn refresh_from_checkpoint(
         || binding.installation_id != store.installation_id()?
     {
         tracing::info!("history refresh has no comparable refresh basis; reading the whole history");
+        *basis_changed = true;
         return Ok(None);
     }
     let started = std::time::Instant::now();
@@ -195,6 +205,7 @@ async fn refresh_from_checkpoint(
         }
         None => {
             tracing::info!(duration_ms = duration_ms(), "history refresh basis revision differs; reading the whole history");
+            *basis_changed = true;
             Ok(None)
         }
     }

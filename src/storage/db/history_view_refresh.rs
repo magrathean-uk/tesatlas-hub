@@ -32,11 +32,12 @@ struct HistoryRefreshView {
     /// history freshness reports while the view is ahead of the import.
     #[serde(default)]
     completed_dates: Option<CompletedHistoryDates>,
-    /// The run of the full import revision this view was built on. The view
-    /// counts only while that is still the published revision: an import that
-    /// published since (an older build's, which does not supersede the view)
-    /// reconciled the read model itself. A record without it counts for
-    /// nothing.
+    /// The run of the full import revision this view was built on. Its basis,
+    /// freshness and is-ahead count only while that is still the published
+    /// revision: an import that published since (an older build's, which does
+    /// not supersede the view) reconciled the read model itself. A record
+    /// without it (a previous build's) counts for none of those. Its drive and
+    /// charge IDs count either way: they are source IDs.
     #[serde(default)]
     revision: Option<Uuid>,
 }
@@ -48,7 +49,8 @@ fn history_refresh_view_in(connection: &Connection, vehicle_key: &str) -> Result
 
 /// The view record, only while it was built on the vehicle's published import
 /// revision (R3-5). Everything that reads the view as the read model's state
-/// (basis, freshness, imported IDs, whether it is ahead) goes through this.
+/// (basis, freshness, whether it is ahead) goes through this. The imported
+/// IDs do not: they are source IDs whatever the revision.
 fn current_history_refresh_view_in(
     connection: &Connection,
     vehicle_key: &str,
@@ -64,13 +66,15 @@ fn current_history_refresh_view_in(
 }
 
 /// Source IDs of one entity the incremental view wrote, which a full import
-/// counts with the prior import's own (see [`HistoryRefreshView`]).
+/// counts with the prior import's own (see [`HistoryRefreshView`]), whatever
+/// revision the record names: a record from before the revision was stored
+/// must not turn its IDs into Hub-owned rows (N1).
 fn history_refresh_view_imported_ids_in(
     connection: &Connection,
     vehicle_key: &str,
     entity: SourceDbProjectionStateEntity,
 ) -> Result<Vec<i64>, StoreError> {
-    let Some(view) = current_history_refresh_view_in(connection, vehicle_key)? else {
+    let Some(view) = history_refresh_view_in(connection, vehicle_key)? else {
         return Ok(Vec::new());
     };
     Ok(match entity {
@@ -406,9 +410,9 @@ impl HubStore {
             .unwrap_or(0);
         }
 
-        // A view of an older revision is not carried forward: that import
-        // lists its rows itself.
-        let prior = current_history_refresh_view_in(&transaction, &vehicle_key)?;
+        // The IDs of an earlier record carry forward whatever its revision
+        // (they are source IDs); its basis and dates do not.
+        let prior = history_refresh_view_in(&transaction, &vehicle_key)?;
         let revision = physical_v3_import_revision_in(&transaction, vehicle_id)?.map(|revision| revision.run_id);
         let mut drives = prior.as_ref().map(|view| view.drives.clone()).unwrap_or_default();
         let mut charges = prior.map(|view| view.charges).unwrap_or_default();
@@ -498,15 +502,71 @@ mod view_revision_tests {
         // Another import publishes without superseding it.
         publish(&connection, vehicle, run(11));
         assert!(current_history_refresh_view_in(&connection, &key).unwrap().is_none());
-        assert!(ids(&connection).is_empty(), "its IDs are the new import's own now");
         assert_eq!(history_refresh_view_completed_dates_in(&connection, vehicle).unwrap(), None);
+        assert_eq!(ids(&connection), [7], "its IDs are source IDs whatever the revision (N1)");
 
-        // A record that names no revision counts for nothing either.
+        // A record that names no revision (a previous build's) gives no basis
+        // or dates either, but its IDs still count.
         put_view(&connection, vehicle, None);
         assert!(current_history_refresh_view_in(&connection, &key).unwrap().is_none());
+        assert_eq!(ids(&connection), [7]);
         // Nor does one when no revision is published.
         connection.execute("DELETE FROM hub_metadata WHERE key LIKE 'physical_v3_import_revision:%'", []).unwrap();
         put_view(&connection, vehicle, Some(run(10)));
         assert!(current_history_refresh_view_in(&connection, &key).unwrap().is_none());
+        assert_eq!(ids(&connection), [7]);
+    }
+
+    /// N1: after an upgrade the view record has no revision and the next full
+    /// import follows a refusal straight away. The view's drives are still
+    /// source-owned for the seam: not Hub-side, and one the source deleted
+    /// goes as stale instead of surviving as a Hub row.
+    #[test]
+    fn a_record_without_a_revision_keeps_its_drives_source_owned_in_a_full_import_plan() {
+        use crate::import::source_db::seam::HubCoverage;
+        let directory = crate::private_tempdir().expect("tempdir");
+        let store = HubStore::initialize(directory.path()).expect("store");
+        let source = store
+            .register_source(&SourceDescriptor::new(crate::db::IMPORT_SOURCE_KIND, "n1"), 1_000)
+            .expect("source");
+        let vehicle = store
+            .register_vehicle(&VehicleDescriptor::new(source.source_id, "n1"), 1_001)
+            .expect("vehicle")
+            .vehicle_id;
+        let key = vehicle.to_string();
+        let connection = store.open().expect("connection");
+        for id in [41_000_i64, 41_001] {
+            connection
+                .execute(
+                    "INSERT INTO materialised_drives(vehicle_id, drive_id, car_id, drive_json)
+                     VALUES (?1, ?2, 1, '{\"start_date_ms\": 1000, \"end_date_ms\": 2000}')",
+                    params![key.as_str(), id],
+                )
+                .expect("stored drive");
+        }
+        // The previous build's record: no revision, both drives in it.
+        let view = serde_json::json!({
+            "binding": {
+                "installation_id": run(1), "account_id": run(2), "vehicle_id": vehicle,
+                "generation": 1, "selected_car_id": 101
+            },
+            "checkpoint": { "version": 1, "ranges": [] },
+            "superseded": false,
+            "drives": [41_000, 41_001],
+            "charges": [],
+        });
+        put_metadata_in(&connection, &history_refresh_view_key(&key), &view.to_string()).unwrap();
+        assert!(history_refresh_view_in(&connection, &key).unwrap().is_some_and(|view| view.revision.is_none()));
+
+        let prior = durable_prior_imported_drive_ids_in_transaction(&connection, &key).unwrap();
+        assert_eq!(prior, HashSet::from([41_000, 41_001]));
+        let coverage = HubCoverage::for_store(&connection, &key).unwrap();
+        let hub = import_seam_hub_drives_in_connection(&connection, &key, &coverage, &prior).unwrap();
+        assert!(hub.hub_side.is_empty(), "no Hub-owned planning: {:?}", hub.hub_side);
+        assert_eq!(hub.rows.imported_drives, [41_000, 41_001]);
+        // The source no longer has either: both go, neither is kept as the Hub's.
+        let (_, plan) = import_seam_plan_in_transaction(&connection, vehicle, &[], &[], &prior).unwrap();
+        assert_eq!(plan.drives.stale, [41_000, 41_001]);
+        assert!(plan.drives.hub_kept.is_empty() && plan.drives.superseded.is_empty(), "{plan:?}");
     }
 }
