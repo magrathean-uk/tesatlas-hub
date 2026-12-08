@@ -9,7 +9,9 @@
 #                             2: add one more completed drive and charge per car
 #   up.sh tls on|off          switch the server's TLS (a configuration reload)
 #   up.sh env                 print the connection settings again
-#   up.sh down                remove the container and the state directory
+#   up.sh down                remove the container and the state directory (only a container
+#                             with the fixture label and a state folder with the marker file;
+#                             anything else is refused, and so is `up` over it)
 #
 # Options (up): --name N (default tesatlas-history-recorder), --port P (55432),
 #   --bind ADDR (127.0.0.1, the host address the port is published on),
@@ -71,6 +73,25 @@ done
 [ -n "$state" ] || state=${TMPDIR:-/tmp}/$name.state
 command -v docker >/dev/null 2>&1 || die "docker is required"
 
+# `up` and `down` delete a state folder and remove a container by the names the
+# caller gave. They touch only what this script made: a state folder holding the
+# marker file, and a container carrying the fixture label.
+fixture_marker=.tesatlas-history-recorder-fixture
+fixture_label=tesatlas.fixture
+fixture_label_value=history-recorder
+
+refuse_foreign_fixture() {
+    local label
+    if label=$(docker inspect -f "{{index .Config.Labels \"$fixture_label\"}}" "$name" 2>/dev/null); then
+        [ "$label" = "$fixture_label_value" ] \
+            || die "refusing to remove container $name: it has no $fixture_label=$fixture_label_value label, so it is not a recorder fixture"
+    fi
+    if [ -e "$state" ] || [ -L "$state" ]; then
+        { [ -d "$state" ] && [ ! -L "$state" ] && [ -f "$state/$fixture_marker" ]; } \
+            || die "refusing to delete $state: it has no $fixture_marker file, so it is not a recorder fixture state folder (remove it yourself if it is)"
+    fi
+}
+
 psql_owner() { docker exec -i "$name" psql -X -q -v ON_ERROR_STOP=1 -U "$owner" -d "$db" "$@"; }
 
 write_env() {
@@ -108,6 +129,7 @@ make_tls() {
 
 case "$cmd" in
 down)
+    refuse_foreign_fixture
     docker rm -f "$name" >/dev/null 2>&1 || true
     rm -rf "$state"
     echo "up.sh: removed $name and $state"
@@ -140,9 +162,10 @@ env)
 esac
 
 command -v openssl >/dev/null 2>&1 || die "openssl is required"
+refuse_foreign_fixture
 docker rm -f "$name" >/dev/null 2>&1 || true
 rm -rf "$state"
-(umask 077 && mkdir -p "$state")
+(umask 077 && mkdir -p "$state" && : > "$state/$fixture_marker")
 make_tls
 random_secret() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 (umask 077 && random_secret > "$state/reader-password" && printf '\n' >> "$state/reader-password")
@@ -153,7 +176,7 @@ owner_password=$(random_secret)
 # recorder, and "up.sh tls on" turns on verified TLS without a restart. The key
 # is copied into the container, so it belongs to the postgres user whoever runs
 # this and whatever the Docker user mapping is.
-docker create --name "$name" \
+docker create --name "$name" --label "$fixture_label=$fixture_label_value" \
     -e POSTGRES_USER="$owner" -e POSTGRES_PASSWORD="$owner_password" -e POSTGRES_DB="$db" \
     -p "$bind:$port:5432" --entrypoint bash "$image" -c '
         install -d -o postgres -g postgres -m 0700 /pgtls &&
