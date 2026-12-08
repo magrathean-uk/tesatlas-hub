@@ -34,7 +34,7 @@ use std::{
         fd::{AsFd, BorrowedFd, OwnedFd},
         unix::fs::MetadataExt,
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use rustix::{
@@ -272,13 +272,14 @@ pub(crate) fn admit_destination(
 /// left alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FolderRepair {
-    /// The folder is the Hub's own, or one the operator named for it: giving
-    /// it to the Hub's user and making it private is the repair.
+    /// The folder lies inside the Hub's own data folder: giving it to the
+    /// Hub's user and making it private is the repair.
     Own,
-    /// A system folder, a sticky world-writable folder, or a login account's
-    /// home (and anything inside `/root`, which the service user cannot
-    /// reach): changing its owner or mode would break the host or hand it
-    /// over, so the operator makes a dedicated folder instead.
+    /// Any other folder (a system folder, a login account's home, anything
+    /// inside `/root`, an operator-named destination such as `/var/backups`,
+    /// a sticky world-writable folder): changing its owner or mode would
+    /// break the host or hand it over, so the operator makes a dedicated
+    /// folder instead.
     Shared,
 }
 
@@ -353,53 +354,52 @@ fn shared_by_name(path: &Path, logins: &[PathBuf]) -> bool {
             .is_some_and(|parent| parent == Path::new("/home") || parent == Path::new("/Users"))
 }
 
-/// Decide whether `path` may be repaired by `chown` and `chmod`. It may when
-/// it lies inside one of `hub_owned` (the Hub's own data folders) or is a
-/// folder the operator named, unless it is a shared system path, any
-/// login account's home or a world-writable sticky folder.
+/// Decide whether `path` may be repaired by `chown` and `chmod`. It may only
+/// when its resolved path lies inside one of `hub_owned` (the Hub's data
+/// folders, resolved too) and is not itself a shared system path, a login
+/// account's home, `/root` or anything under it, or a sticky world-writable
+/// folder. Everything else is [`FolderRepair::Shared`].
 pub(crate) fn folder_repair(path: &Path, hub_owned: &[&Path]) -> FolderRepair {
     let canonical = path.canonicalize().ok();
     let names: Vec<&Path> = std::iter::once(path).chain(canonical.as_deref()).collect();
     let logins = fs::read_to_string("/etc/passwd")
         .map(|passwd| login_homes(&passwd))
         .unwrap_or_default();
-    let exact_shared = names
-        .iter()
-        .any(|name| SHARED_SYSTEM_FOLDERS.iter().any(|shared| name.components().eq(Path::new(shared).components())));
     let sticky_shared = fs::metadata(path)
         .is_ok_and(|metadata| metadata.is_dir() && metadata.mode() & 0o1002 == 0o1002);
-    if exact_shared || sticky_shared {
+    if sticky_shared || names.iter().any(|name| shared_by_name(name, &logins)) {
         return FolderRepair::Shared;
     }
-    if names.iter().any(|name| hub_owned.iter().any(|own| name.starts_with(own))) {
-        return FolderRepair::Own;
-    }
-    if names.iter().any(|name| shared_by_name(name, &logins)) {
-        return FolderRepair::Shared;
-    }
-    FolderRepair::Own
+    // A folder that cannot be resolved is judged by its name, and a name with
+    // `..` in it is never trusted to stay inside the data folder.
+    let resolved = canonical.unwrap_or_else(|| path.components().collect());
+    let inside = !resolved.components().any(|part| part == Component::ParentDir)
+        && hub_owned.iter().any(|own| {
+            let own = own.canonicalize().unwrap_or_else(|_| own.components().collect());
+            resolved.starts_with(own)
+        });
+    if inside { FolderRepair::Own } else { FolderRepair::Shared }
 }
 
 /// The dedicated folder to suggest for backups and restored data.
 pub(crate) const DEDICATED_BACKUP_FOLDER: &str = "/srv/tesatlas-hub-backups";
 
-/// What to do about a shared folder: leave it, make a folder that is the
+/// What to do about a folder that is not the Hub's own: leave it, make a folder that is the
 /// Hub's alone (exact command) and use that.
 pub(crate) fn dedicated_folder_fix(suggested: &str) -> String {
     if cfg!(target_os = "linux") {
         format!(
-            "this is a shared folder, so do not change its owner or mode; as root, install -d -o tesatlas -g tesatlas -m 0700 {suggested} and use that folder (or one inside it) instead; run the Hub command as that user with runuser -u tesatlas -- /usr/bin/tesatlas-hub ..., not as root"
+            "this folder is not inside the Hub's own data folder, so do not change its owner or mode; as root, install -d -o tesatlas -g tesatlas -m 0700 {suggested} and use that folder (or one inside it) instead; run the Hub command as that user with runuser -u tesatlas -- /usr/bin/tesatlas-hub ..., not as root"
         )
     } else {
         let _ = suggested;
-        "this is a shared folder, so do not change its owner or mode; make a dedicated one with mkdir -m 0700 ~/tesatlas-hub-backups as the user that runs the Hub and use that folder (or one inside it) instead".to_owned()
+        "this folder is not inside the Hub's own data folder, so do not change its owner or mode; make a dedicated one with mkdir -m 0700 ~/tesatlas-hub-backups as the user that runs the Hub and use that folder (or one inside it) instead".to_owned()
     }
 }
 
 /// The exact repair for a destination folder the Hub's user cannot use:
-/// `chown` and `chmod` only for a folder that is the Hub's or the operator's
-/// own to give away, otherwise a dedicated folder. `hub_owned` lists the
-/// Hub's own data folders.
+/// `chown` and `chmod` only for a folder inside the Hub's own data folders
+/// (`hub_owned`), otherwise a dedicated folder.
 pub(crate) fn ownership_fix(path: &Path, hub_owned: &[&Path]) -> String {
     if folder_repair(path, hub_owned) == FolderRepair::Shared {
         return dedicated_folder_fix(DEDICATED_BACKUP_FOLDER);
@@ -798,7 +798,8 @@ mod repair_tests {
         for shared in [
             "/", "/tmp", "/var/tmp", "/root", "/home", "/etc", "/usr", "/var", "/srv", "/opt",
             "/var/lib", "/root/backups", "/root/.local/state/tesatlas-hub", "/home/alice",
-            "/tmp/", "/tmp/.",
+            "/tmp/", "/tmp/.", "/var/backups", "/etc/tesatlas", "/usr/local/bin", "/boot/efi",
+            "/var/lib/postgresql", "/var/lib/tesatlas-hub/../../../etc",
         ] {
             let path = Path::new(shared);
             assert_eq!(folder_repair(path, &[]), FolderRepair::Shared, "{shared}");
@@ -825,11 +826,13 @@ mod repair_tests {
         fs::create_dir(&sticky).expect("sticky");
         fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("mode");
         assert_eq!(folder_repair(&sticky, &[]), FolderRepair::Shared);
-        // The same folder, named by the operator as an ordinary private one.
+        // An ordinary operator-named folder outside the data folder is not
+        // repaired in place either.
         let plain = temporary.path().join("plain");
         fs::create_dir(&plain).expect("plain");
         fs::set_permissions(&plain, fs::Permissions::from_mode(0o755)).expect("mode");
-        assert_eq!(folder_repair(&plain, &[]), FolderRepair::Own);
+        assert_eq!(folder_repair(&plain, &[]), FolderRepair::Shared);
+        assert_eq!(folder_repair(&plain, &[temporary.path()]), FolderRepair::Own);
 
         let passwd = "root:x:0:0:root:/root:/bin/bash\n\
                       tesatlas:x:998:998::/var/lib/tesatlas-hub:/usr/sbin/nologin\n\
@@ -847,24 +850,33 @@ mod repair_tests {
         assert!(!super::shared_by_name(Path::new("/var/lib/tesatlas-hub"), &homes));
     }
 
-    /// A folder the operator named, or one inside the Hub's data folder,
-    /// is repaired in place; the Hub's own home is repairable too.
+    /// Only a folder inside the Hub's data folder keeps the chown; an
+    /// operator-named destination gets the dedicated folder.
     #[cfg(target_os = "linux")]
     #[test]
-    fn operator_named_and_hub_own_folders_keep_the_chown() {
+    fn only_folders_inside_the_data_folder_keep_the_chown() {
         let temporary = tempfile::tempdir().expect("tempdir");
-        let named = temporary.path().join("backups");
-        fs::create_dir(&named).expect("named");
-        let advice = ownership_fix(&named, &[]);
+        let data = temporary.path().join("data");
+        let inside = data.join("backups");
+        fs::create_dir_all(&inside).expect("inside");
+        let advice = ownership_fix(&inside, &[&data]);
         assert!(advice.contains("chown tesatlas:tesatlas"), "{advice}");
         assert!(advice.contains("chmod 0700"), "{advice}");
-        assert!(advice.contains(&named.display().to_string()), "{advice}");
+        assert!(advice.contains(&inside.display().to_string()), "{advice}");
+        assert_dedicated(&ownership_fix(temporary.path(), &[&data]), "above the data folder");
+        // A link inside the data folder to somewhere else is not inside it.
+        let link = data.join("out");
+        std::os::unix::fs::symlink("/var/backups", &link).expect("link");
+        assert_dedicated(&ownership_fix(&link, &[&data]), "link");
 
         let own = Path::new("/var/lib/tesatlas-hub/.local/state/tesatlas-hub");
         assert_eq!(folder_repair(own, &[Path::new("/var/lib/tesatlas-hub")]), FolderRepair::Own);
-        assert_eq!(folder_repair(Path::new("/var/lib/tesatlas-hub"), &[]), FolderRepair::Own);
-        // Inside the Hub's data folder wins over a login-home name, but a
-        // system folder stays shared even when listed as the data folder.
+        assert_eq!(folder_repair(Path::new("/var/lib/tesatlas-hub"), &[]), FolderRepair::Shared);
+        // A system folder or login home stays shared even when it is the data folder.
         assert_eq!(folder_repair(Path::new("/tmp"), &[Path::new("/tmp")]), FolderRepair::Shared);
+        for shared in ["/home/alice", "/root/.local/state/tesatlas-hub"] {
+            let shared = Path::new(shared);
+            assert_eq!(folder_repair(shared, &[shared]), FolderRepair::Shared, "{shared:?}");
+        }
     }
 }

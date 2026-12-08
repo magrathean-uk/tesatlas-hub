@@ -224,17 +224,17 @@ fn name_folder_failure(
 }
 
 /// The refusal for a folder that belongs to another account. The folder is
-/// given to the service user only when it is the Hub's own or a folder the
-/// operator named for it (`hub_owned` lists the Hub's data folders); a shared
-/// folder (`/tmp`, `/root`, a login account's home) is never to be changed:
-/// the operator runs the command as the service user, with its own home, or
-/// makes a dedicated home.
+/// given to the service user only when it was opened, lies inside the Hub's
+/// own data folder (`hub_owned`) and is not a login home or under `/root`;
+/// any other folder (`/tmp`, `/root`, a login account's home, one that cannot
+/// be opened) is never to be changed: the operator runs the command as the
+/// service user, with its own home, or makes a dedicated home.
 pub(super) fn foreign_folder(folder: &Path, owner: Option<u32>, me: u32, hub_owned: &[&Path]) -> OperatorRefusal {
     let whose = owner.map_or_else(
         || "cannot be opened by this account".to_owned(),
         |uid| format!("belongs to another account (uid {uid})"),
     );
-    let fix = if folder_repair(folder, hub_owned) == FolderRepair::Own {
+    let fix = if owner.is_some() && folder_repair(folder, hub_owned) == FolderRepair::Own {
         format!(
             "as root, chown -R tesatlas:tesatlas '{}' (the Debian package's service user), and run the command as that user with runuser -u tesatlas -- /usr/bin/tesatlas-hub ..., not as root",
             folder.display()

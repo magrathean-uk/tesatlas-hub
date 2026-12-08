@@ -1018,8 +1018,9 @@ fn collection_window_operator_import_admission_names_an_unwritable_home() {
 }
 
 /// A folder that belongs to another account is given to the service user
-/// only when it is the Hub's own or one the operator named; a shared folder
-/// (the review's `/tmp`, `/root`, HOME=/root cases) is never to be changed.
+/// only when it lies inside the Hub's own data folder; any other folder
+/// (the review's `/tmp`, `/root`, HOME=/root and login-home cases) is never
+/// to be changed.
 #[cfg(unix)]
 #[test]
 fn collection_window_operator_foreign_folder_advice_never_repairs_shared_folders() {
@@ -1035,14 +1036,25 @@ fn collection_window_operator_foreign_folder_advice_never_repairs_shared_folders
             "{shared}: {refusal}"
         );
     }
-    // HOME=/root as the service user cannot even be opened: the same advice.
-    let refusal = admission::foreign_folder(Path::new("/root"), None, 998, &[Path::new("/root/.local/state/tesatlas-hub")]);
+    // HOME=/root as the service user cannot even be opened, and the folder is
+    // its own hub-owned entry (the real call shape): the same advice.
+    let home_folder = Path::new("/root/.local/state/tesatlas-hub");
+    let refusal = admission::foreign_folder(home_folder, None, 998, &[home_folder]);
     assert!(refusal.message.contains("cannot be opened"), "{refusal}");
     assert!(!refusal.message.contains("chown"), "{refusal}");
+    assert!(!refusal.message.contains("chmod"), "{refusal}");
+    // An operator data folder that is a login home, and a folder that cannot
+    // be opened even inside the data folder, are not repaired either.
+    for (folder, owner) in [("/home/alice", Some(0)), ("/home/alice", None), ("/var/lib/tesatlas-hub/.local/state/tesatlas-hub", None)] {
+        let folder = Path::new(folder);
+        let refusal = admission::foreign_folder(folder, owner, 998, &[folder]);
+        assert!(!refusal.message.contains("chown"), "{folder:?}: {refusal}");
+        assert!(!refusal.message.contains("chmod"), "{folder:?}: {refusal}");
+    }
 }
 
-/// The Hub's own folders, and folders the operator named, keep the chown of
-/// the folder itself (never of a home above it).
+/// A folder inside the Hub's own data folder keeps the chown of the folder
+/// itself (never of a home above it); the home itself gets the install line.
 #[cfg(all(unix, target_os = "linux"))]
 #[test]
 fn collection_window_operator_foreign_folder_advice_repairs_the_hubs_own_folder() {
@@ -1054,8 +1066,12 @@ fn collection_window_operator_foreign_folder_advice_repairs_the_hubs_own_folder(
         "{refusal}"
     );
     let home = Path::new("/var/lib/tesatlas-hub");
-    let refusal = admission::foreign_folder(home, Some(0), 998, &[]);
-    assert!(refusal.message.contains("chown -R tesatlas:tesatlas '/var/lib/tesatlas-hub'"), "{refusal}");
+    let refusal = admission::foreign_folder(home, Some(0), 998, &[own]);
+    assert!(!refusal.message.contains("chown"), "{refusal}");
+    assert!(
+        refusal.message.contains("install -d -o tesatlas -g tesatlas -m 0700 /var/lib/tesatlas-hub"),
+        "{refusal}"
+    );
 }
 
 /// Records when the handback reads the high-water marks.
