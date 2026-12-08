@@ -1435,6 +1435,10 @@ mod m06_t02;
 #[path = "tests/m06_t07.rs"]
 mod m06_t07;
 
+#[cfg(target_os = "linux")]
+#[path = "tests/h8_linux_scratch.rs"]
+mod h8_linux_scratch;
+
 #[path = "tests/m06_t08.rs"]
 mod m06_t08;
 

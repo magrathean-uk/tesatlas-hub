@@ -58,6 +58,10 @@ actually opened, so renaming a parent folder during the run cannot redirect it.
 Scheduled backups and `backup-now` keep their own rule: no other account may
 write to the folder.
 
+A catalogue above about 192 MiB also needs scratch space, by default in the
+data directory on Linux; see
+[Scratch space for a large catalogue](#scratch-space-for-a-large-catalogue).
+
 Offline backup takes the exclusive Hub instance lock and refuses to run while
 Serve owns it. Stop Hub before `backup` or `backup-plaintext-directory`.
 While Hub runs, `backup-now` makes the same encrypted backup through the service.
@@ -163,6 +167,50 @@ Bundles made before this format list every file in their manifest. They still
 verify and restore unchanged; the manifest's format version tells the two
 apart. Such a bundle never held more than 4,096 files, and a listed manifest
 above that bound is refused.
+
+### Scratch space for a large catalogue
+
+An encrypted backup copies the catalogue, removes the credential and pairing
+rows from the copy and rebuilds it before encrypting it into the archive. A
+catalogue up to about 192 MiB is copied in memory. A larger one is copied to a
+scratch folder, which needs free space of about 2.6 times the catalogue plus
+277 MiB (a 1.66 GB catalogue needs about 4.6 GB). Packs never pass through
+scratch. The `backup` report's `spaceNeeds` names the catalogue, scratch and
+destination needs and folders; a run that does not fit is refused before
+anything is copied. When the scratch and the destination are on the same
+filesystem, both needs must fit together.
+
+Where the scratch goes:
+
+- `backup.scratch_directory` in the configuration, when it is set: an existing
+  folder of the service account with mode 0700, outside the data directory and
+  the destination.
+- Otherwise `TMPDIR`, when it names an absolute folder; the same rules apply.
+- Otherwise, on Linux and in the container, the Hub's own folder
+  `backup-scratch` in the data directory (`/var/lib/tesatlas-hub/backup-scratch`
+  for the package). The Hub creates it with mode 0700 the first time it is
+  needed, so the packaged service and `runuser -u tesatlas -- tesatlas-hub backup`
+  need no setting.
+- On the Mac, the user's temporary folder.
+
+On the Mac the copy lives in an encrypted disk image whose key exists only
+while the run does. On Linux an unprivileged service has no such volume, so
+the copy is plain SQLite, kept the way the live catalogue itself is kept: in a
+folder with mode 0700 owned by the service account, its files 0600, on the
+same filesystem as the data directory. A scratch folder on any other
+filesystem (a separate disk, a `tmpfs`) is refused for a large catalogue. The
+unsealed copy is removed as soon as the rebuilt copy exists, and the rebuilt
+copy is unlinked as soon as the run has opened it, so during the long
+encryption step no copy has a name on disk. Every error or cancellation
+removes the run's folder. If the process is killed (power loss, `kill -9`, out
+of memory) while it still holds a copy, the folder stays until the service
+next starts or the next backup runs; both remove it. To remove it by hand,
+stop the service and delete
+`/var/lib/tesatlas-hub/backup-scratch/teslatlas-hub-backup-scratch-*`.
+
+The archive format is the same on every platform: a backup made on Linux
+verifies and restores with any Hub that reads this format, and older backups
+still restore.
 
 ### Older plaintext directory backups
 

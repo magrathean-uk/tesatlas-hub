@@ -88,6 +88,16 @@
 //! exceeds the need admitted. The scratch volume lives in the user's
 //! temporary folder or in a configured private folder.
 //!
+//! Linux (H8). The working copy is a confined plaintext folder rather than a
+//! volume ([`super::encrypted_scratch`]): its scratch folder must be on the
+//! live data directory's filesystem, and by default (no configured folder and
+//! no `TMPDIR`) it is the Hub's own `backup-scratch` folder in the data
+//! directory, which the packaged service can write. The copy is unlinked once
+//! the sealed file is built and the sealed file once it is open for
+//! streaming. On the same filesystem as the destination, the scratch need and
+//! the archive must fit together. The archive format is the same on every
+//! platform.
+//!
 //! Secret exclusion (M06-T02). The seal removes credential rows, the
 //! credential unit's status row, pairing and collector authority, then
 //! vacuums the copy, so free pages copied from the live catalogue cannot
@@ -250,18 +260,91 @@ pub(super) fn clear_pack_pins(connection: &Connection) -> Result<(), rusqlite::E
 /// A pin's lease; a running backup renews it once half has passed.
 pub(super) const PACK_PIN_LEASE_MS: i64 = 6 * 60 * 60 * 1000;
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 pub(super) use test_hooks::force_default_scratch;
 #[cfg(test)]
 pub(super) use test_hooks::{Action as HookAction, clear_hook, force_scratch_above, set_hook};
 
-/// The default scratch location: the user's temporary folder.
-fn default_scratch_directory() -> PathBuf {
+/// The Hub's own scratch folder inside its data directory, the default where
+/// no temporary folder is named (H8): the packaged Linux service (no `TMPDIR`,
+/// and only its state directory writable) and the container. The Hub makes it
+/// 0700 on first need. It is the one scratch folder a run accepts inside the
+/// live data directory.
+pub(super) const DATA_SCRATCH_DIRECTORY: &str = "backup-scratch";
+
+/// The default scratch location (H8): on the Mac the user's temporary folder;
+/// elsewhere `TMPDIR` when it names an absolute folder, otherwise the Hub's
+/// own folder in `live_data`.
+fn default_scratch_directory(live_data: &Path) -> PathBuf {
     #[cfg(test)]
     if let Some(folder) = test_hooks::DEFAULT_SCRATCH.with(|slot| slot.borrow().clone()) {
         return folder;
     }
-    std::env::temp_dir()
+    default_scratch_for(std::env::var_os("TMPDIR"), live_data)
+}
+
+/// [`default_scratch_directory`] for a given `TMPDIR` value.
+pub(super) fn default_scratch_for(
+    temporary: Option<std::ffi::OsString>,
+    live_data: &Path,
+) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        return std::env::temp_dir();
+    }
+    temporary
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_absolute())
+        .unwrap_or_else(|| live_data.join(DATA_SCRATCH_DIRECTORY))
+}
+
+/// Whether `directory` names the Hub's own scratch folder in `live_data`.
+fn is_data_scratch(directory: &Path, live_data: &Path) -> bool {
+    directory == live_data.join(DATA_SCRATCH_DIRECTORY)
+}
+
+/// Make the Hub's own scratch folder, 0700, through the live data directory
+/// opened as named; one that exists already is admitted as it is.
+fn ensure_data_scratch(live_data: &Path) -> Result<(), DataRecoveryError> {
+    use rustix::fs::{Mode, OFlags};
+    let data = rustix::fs::open(
+        live_data,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|source| io_error("opening the live Hub data directory", live_data, source.into()))?;
+    match rustix::fs::mkdirat(&data, DATA_SCRATCH_DIRECTORY, Mode::RWXU) {
+        Ok(()) | Err(rustix::io::Errno::EXIST) => Ok(()),
+        Err(source) => Err(io_error(
+            "creating the backup scratch folder",
+            live_data.join(DATA_SCRATCH_DIRECTORY),
+            source.into(),
+        )),
+    }
+}
+
+/// On Linux the working copy is plaintext (see [`super::encrypted_scratch`]):
+/// its folder must be on the live data directory's filesystem. The Mac volume
+/// is encrypted wherever it lies.
+fn admit_working_copy_place(
+    place: &AdmittedDirectory,
+    live_data: &Path,
+) -> Result<(), DataRecoveryError> {
+    if cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    let held = rustix::fs::fstat(&place.fd)
+        .map_err(|source| io_error("inspecting the backup scratch folder", &place.path, source.into()))?;
+    let live = rustix::fs::stat(live_data)
+        .map_err(|source| io_error("inspecting live Hub data directory", live_data, source.into()))?;
+    if held.st_dev != live.st_dev {
+        return Err(invalid(
+            "the backup's working copy of a large catalogue is not encrypted on this \
+             platform, so its scratch folder must be on the same filesystem as the Hub data \
+             directory; leave backup.scratch_directory and TMPDIR unset to use the Hub's own \
+             folder there",
+        ));
+    }
+    Ok(())
 }
 
 /// The size above which a run copies through the encrypted scratch volume;
@@ -911,6 +994,7 @@ fn copy_catalogue_into_scratch(
     let scratch = EncryptedScratch::create_in(&prepared.place, prepared.capacity)?;
     #[cfg(test)]
     hook("scratch_attached", &scratch.image())?;
+    scratch.create_private_file(SCRATCH_COPY)?;
     let mut copy = open_scratch_database(&scratch.path(SCRATCH_COPY))?;
     step_backup(&source, &mut copy, page_size, room, too_large)?;
     Ok((copy, scratch))
@@ -1014,10 +1098,15 @@ fn seal_scratch_catalogue(
     let target = sealed_path
         .to_str()
         .ok_or_else(|| invalid("the backup scratch path is not UTF-8"))?;
+    // `VACUUM INTO` accepts an empty file, so the rebuilt file is private
+    // from its first byte.
+    scratch.create_private_file(SCRATCH_SEALED)?;
     connection
         .execute("VACUUM INTO ?1", [target])
         .map_err(DataRecoveryError::CatalogueIdentity)?;
     drop(connection);
+    // The unsealed copy is no longer needed by name.
+    scratch.discard(SCRATCH_COPY)?;
     let sealed = open_scratch_database(&sealed_path)?;
     let free_pages: i64 = sealed
         .query_row("PRAGMA freelist_count", [], |row| row.get(0))
@@ -1033,6 +1122,9 @@ fn seal_scratch_catalogue(
     drop(sealed);
     let mut file = File::open(&sealed_path)
         .map_err(|source| io_error("opening the sealed catalogue", &sealed_path, source))?;
+    // From here the sealed file is read through this descriptor only: a run
+    // killed while it streams leaves no name behind.
+    scratch.discard(SCRATCH_SEALED)?;
     let size = file
         .metadata()
         .map_err(|source| io_error("inspecting the sealed catalogue", &sealed_path, source))?
@@ -1189,7 +1281,10 @@ fn scratch_location(
             Ok((admitted.path.clone(), Some(admitted)))
         }
         None => {
-            let directory = default_scratch_directory();
+            let directory = default_scratch_directory(live_data);
+            if is_data_scratch(&directory, live_data) {
+                return Ok((directory, None));
+            }
             Ok((directory.canonicalize().unwrap_or(directory), None))
         }
     }
@@ -1199,12 +1294,18 @@ fn scratch_location(
 /// (REV-CX-B3-STORAGE F2): a private folder of the Hub's user (no access for
 /// other accounts, by mode or ACL, where the volume enforces ownership),
 /// opened as named and not a link, outside the live data directory and the
-/// destination. The folder stays held for every later use (F3).
+/// destination. The folder stays held for every later use (F3). The Hub's own
+/// folder in the data directory is the one exception to "outside", and the
+/// Hub makes it when it is missing (H8).
 fn admit_scratch(
     directory: &Path,
     destination: &AdmittedDirectory,
     live_data: &Path,
 ) -> Result<AdmittedDirectory, DataRecoveryError> {
+    let own = is_data_scratch(directory, live_data);
+    if own {
+        ensure_data_scratch(live_data)?;
+    }
     let refused = |message: &'static str| {
         move |error: DataRecoveryError| match error {
             DataRecoveryError::InvalidBackup(_) => invalid(message),
@@ -1220,13 +1321,27 @@ fn admit_scratch(
          (no access for other accounts by its mode or by an access control list), not a \
          symbolic link",
     ))?;
-    backup_admission::refuse_inside(&admitted, live_data).map_err(refused(
-        "the backup scratch folder must not be inside the live Hub data directory",
-    ))?;
+    if !own {
+        backup_admission::refuse_inside(&admitted, live_data).map_err(refused(
+            "the backup scratch folder must not be inside the live Hub data directory",
+        ))?;
+    }
     backup_admission::refuse_inside(&admitted, &destination.path).map_err(refused(
         "the backup scratch folder must not be inside the backup destination",
     ))?;
     Ok(admitted)
+}
+
+/// Remove the working copies of killed backup runs (H8): the default scratch
+/// location for `live_data` and the configured folder, if any. The service
+/// calls this when it starts; each backup run also sweeps its own location.
+/// Only folders this user made for a run, whose lock no live run holds, are
+/// touched; a missing location is left alone.
+pub fn sweep_backup_scratch(live_data: &Path, configured: Option<&Path>) {
+    super::encrypted_scratch::sweep_location(&default_scratch_directory(live_data));
+    if let Some(configured) = configured {
+        super::encrypted_scratch::sweep_location(configured);
+    }
 }
 
 /// The three needs, and the live pack count for pin-row admission.
@@ -1274,8 +1389,21 @@ pub fn encrypted_backup_space_needs(
     let (admitted, live_data) = admit_run_destination(store, request)?;
     let (scratch_directory, configured) = scratch_location(request, &admitted, live_data)?;
     let needs = measure_space_needs(store, request, &admitted.path, scratch_directory)?.0;
-    if needs.scratch_bytes > 0 && configured.is_none() {
-        admit_scratch(&needs.scratch_directory, &admitted, live_data)?;
+    if needs.scratch_bytes > 0 {
+        let place = match configured {
+            Some(place) => Some(place),
+            // Measuring writes nothing: the Hub's own folder is admitted only
+            // once it exists.
+            None if is_data_scratch(&needs.scratch_directory, live_data)
+                && !needs.scratch_directory.exists() =>
+            {
+                None
+            }
+            None => Some(admit_scratch(&needs.scratch_directory, &admitted, live_data)?),
+        };
+        if let Some(place) = place {
+            admit_working_copy_place(&place, live_data)?;
+        }
     }
     Ok(needs)
 }
@@ -1293,6 +1421,12 @@ pub fn create_encrypted_backup(
     let (admitted, live_data) = admit_run_destination(store, request)?;
     let destination = admitted.path.clone();
     let (scratch_directory, configured_scratch) = scratch_location(request, &admitted, live_data)?;
+    // A killed run's working copy goes first, whichever path this run takes:
+    // in the configured folder through its held descriptor.
+    match &configured_scratch {
+        Some(place) => super::encrypted_scratch::sweep_held(place),
+        None => super::encrypted_scratch::sweep_location(&scratch_directory),
+    }
     // The memory-hard derivation runs, and frees its memory, before the run
     // takes the gate or copies anything.
     let key = SealingKey::derive(request.password, request.kdf, request.chunk_bytes)?;
@@ -1325,6 +1459,7 @@ pub fn create_encrypted_backup(
             Some(place) => place,
             None => admit_scratch(&space_needs.scratch_directory, &admitted, live_data)?,
         };
+        admit_working_copy_place(&place, live_data)?;
         admit_known_capacity(
             &place.path,
             space_needs.scratch_bytes,
@@ -1345,9 +1480,22 @@ pub fn create_encrypted_backup(
     // Before the gate and before any pin row or archive byte: the archive
     // must fit the destination, and the pin rows the live data volume
     // (REV-CX-M06-T10 finding 2).
+    // Scratch on the destination's filesystem (the Hub's own folder beside a
+    // destination on the data disk) must fit with the archive.
+    let shared_scratch = match &scratch {
+        Some(prepared)
+            if rustix::fs::fstat(&prepared.place.fd)
+                .ok()
+                .zip(rustix::fs::fstat(&admitted.fd).ok())
+                .is_some_and(|(scratch, archive)| scratch.st_dev == archive.st_dev) =>
+        {
+            space_needs.scratch_bytes
+        }
+        _ => 0,
+    };
     admit_known_capacity(
         &destination,
-        space_needs.destination_bytes,
+        checked_capacity_add(space_needs.destination_bytes, shared_scratch)?,
         available_bytes(&destination)?,
     )?;
     admit_pin_rows(store, live_packs)?;
@@ -2275,9 +2423,8 @@ pub(super) mod test_hooks {
             const { RefCell::new(None) };
     }
 
-    /// Stand in `folder` for the user's temporary folder as the default
-    /// scratch location on this thread (`None` restores it).
-    #[cfg(target_os = "macos")]
+    /// Stand in `folder` for the default scratch location on this thread
+    /// (`None` restores it).
     pub fn force_default_scratch(folder: Option<std::path::PathBuf>) {
         DEFAULT_SCRATCH.with(|slot| *slot.borrow_mut() = folder);
     }

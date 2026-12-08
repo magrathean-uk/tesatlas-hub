@@ -861,6 +861,39 @@ enabled = false
 
 Cached tiles remain local until removed under the operator's retention policy.
 
+## Backups
+
+`[backup]` schedules encrypted backups; `backup-now` and the offline `backup`
+command use the same scratch settings. `enabled` turns the schedule on,
+`destination` names an existing folder outside `data_dir`, `interval_hours`
+(1 to 8784, default 24) and `keep` (1 to 1000 generations, default 7) set the
+rhythm, and the recovery password's source (`password_source`,
+`password_file`) is described in
+[Backup and recovery](../operations/backup-and-recovery.md#where-scheduled-encrypted-backups-read-the-recovery-password).
+Two optional keys control where a large catalogue is copied while a backup
+runs:
+
+```toml
+[backup]
+scratch_budget_bytes = 8000000000
+scratch_directory = "/srv/tesatlas-hub-scratch"
+```
+
+- `scratch_budget_bytes`: the most scratch space a run may use. A run whose
+  catalogue needs more is refused before anything is copied. Absent sets no
+  budget; zero is refused.
+- `scratch_directory`: where a catalogue above about 192 MiB is copied while the
+  backup runs. Absent means `TMPDIR` when it is set, otherwise the Hub's own
+  `backup-scratch` folder in `data_dir` on Linux and in the container (the Hub
+  creates it, mode 0700) and the user's temporary folder on the Mac. A
+  configured folder must be absolute, exist, belong to the service account with
+  mode 0700, and lie outside `data_dir` and the destination. On Linux it must
+  also be on the same filesystem as `data_dir`, because the working copy there
+  is not encrypted. The packaged unit can write only `/var/lib/tesatlas-hub`,
+  so leave the key unset there unless a systemd drop-in adds the folder to
+  `ReadWritePaths=`. See
+  [Scratch space for a large catalogue](../operations/backup-and-recovery.md#scratch-space-for-a-large-catalogue).
+
 ## Validate changes
 
 Stop the service before changing credentials or paths, then run:

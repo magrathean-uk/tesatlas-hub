@@ -8,7 +8,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use super::*;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::data_recovery::{encrypted_backup::force_default_scratch, restore_encrypted_backup};
 use crate::data_recovery::{
     EncryptedBackupRequest, EncryptedBackupSpaceNeeds,
@@ -186,7 +186,7 @@ fn backup_scratch_budget_below_the_need_refuses_before_attaching_or_copying() {
 /// A catalogue that grows past the budget between the measurement and the
 /// gate is refused under the gate, before any scratch is attached or anything
 /// copied (REV-CX-B3-STORAGE F4).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn backup_catalogue_growing_past_the_budget_under_the_gate_refuses_before_copying() {
     let hub = hub();
@@ -227,7 +227,7 @@ fn backup_catalogue_growing_past_the_budget_under_the_gate_refuses_before_copyin
 /// admission as a configured one: inside the live data or the destination,
 /// or reached through a link into either, it is refused before any scratch
 /// is created there (REV-CX-B3-STORAGE F2).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn backup_default_scratch_inside_data_or_destination_is_refused_before_creating_scratch() {
     let hub = hub();
@@ -258,7 +258,7 @@ fn backup_default_scratch_inside_data_or_destination_is_refused_before_creating_
 /// The admitted scratch folder is held: replaced by a link into the live
 /// data after admission, the run still creates, uses and removes its scratch
 /// in the folder it admitted, never through the link (REV-CX-B3-STORAGE F3).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn backup_scratch_folder_replaced_after_admission_is_not_followed() {
     let hub = hub();
@@ -298,7 +298,7 @@ fn backup_scratch_folder_replaced_after_admission_is_not_followed() {
 
 /// Without a budget, a catalogue that outgrows the room its scratch volume
 /// was prepared with is refused under the gate instead of filling the volume.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn backup_catalogue_outgrowing_its_scratch_room_under_the_gate_stops_before_copying() {
     let hub = hub();
@@ -333,7 +333,7 @@ fn backup_catalogue_outgrowing_its_scratch_room_under_the_gate_stops_before_copy
     assert_eq!(hub.pin_rows(), 0);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn live_bytes(store: &HubStore) -> u64 {
     let connection = store.open().unwrap();
     let pages: i64 = connection.query_row("PRAGMA page_count", [], |row| row.get(0)).unwrap();
@@ -344,7 +344,7 @@ fn live_bytes(store: &HubStore) -> u64 {
 /// Within the budget the run uses the approved folder, reports the needs it
 /// measured, leaves no scratch behind and restores on a clean host with every
 /// dependency; an interrupted run there keeps the last good archive.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn backup_within_the_scratch_budget_uses_the_approved_folder_and_restores() {
     let hub = hub();

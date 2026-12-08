@@ -25,6 +25,12 @@ fn start_backup_schedule(
     use tesatlas_hub::runtime::backup_schedule::{
         BackupScheduler, BackupSettings, StoreBackupRunner, state::STATE_FILE,
     };
+    // A backup killed while it held its working copy leaves it for this start
+    // to remove (H8).
+    tesatlas_hub::data_recovery::sweep_backup_scratch(
+        &config.data_dir,
+        config.backup.scratch_directory.as_deref(),
+    );
     let paused = std::sync::Arc::clone(recovery);
     let scheduler = BackupScheduler::start(
         BackupSettings::from_config(&config.backup),
