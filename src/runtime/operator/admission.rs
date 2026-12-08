@@ -29,6 +29,7 @@ use crate::collection::window::{
     controller::handback_coverage,
     state::{HubEntry, WindowStore},
 };
+use crate::data_recovery::{FolderRepair, dedicated_folder_fix, folder_repair};
 use crate::db::{
     CoverageError, open_coverage_store, record_coverage_handback, seal_restored_open_windows,
 };
@@ -196,19 +197,17 @@ fn name_folder_failure(
     }
     let me = rustix::process::geteuid().as_raw();
     for folder in folders.iter().copied().chain([home]) {
-        let Ok(metadata) = std::fs::metadata(folder) else {
-            continue;
+        let metadata = match std::fs::metadata(folder) {
+            Ok(metadata) => metadata,
+            // A folder this account cannot even look at (a `/root` HOME) is
+            // another account's.
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                return foreign_folder(folder, None, me, folders);
+            }
+            Err(_) => continue,
         };
         if metadata.uid() != me {
-            return OperatorRefusal::new(
-                HOME_NOT_OWNED,
-                format!(
-                    "{} belongs to another account (uid {}; this command runs as uid {me}). Fix: as root, chown -R tesatlas:tesatlas '{}' (the Debian package's service user), and run the command as that user with runuser -u tesatlas -- /usr/bin/tesatlas-hub ..., not as root",
-                    folder.display(),
-                    metadata.uid(),
-                    home.display()
-                ),
-            );
+            return foreign_folder(folder, Some(metadata.uid()), me, folders);
         }
         if metadata.permissions().mode() & 0o200 == 0 {
             return OperatorRefusal::new(
@@ -222,6 +221,34 @@ fn name_folder_failure(
         }
     }
     refusal
+}
+
+/// The refusal for a folder that belongs to another account. The folder is
+/// given to the service user only when it is the Hub's own or a folder the
+/// operator named for it (`hub_owned` lists the Hub's data folders); a shared
+/// folder (`/tmp`, `/root`, a login account's home) is never to be changed:
+/// the operator runs the command as the service user, with its own home, or
+/// makes a dedicated home.
+pub(super) fn foreign_folder(folder: &Path, owner: Option<u32>, me: u32, hub_owned: &[&Path]) -> OperatorRefusal {
+    let whose = owner.map_or_else(
+        || "cannot be opened by this account".to_owned(),
+        |uid| format!("belongs to another account (uid {uid})"),
+    );
+    let fix = if folder_repair(folder, hub_owned) == FolderRepair::Own {
+        format!(
+            "as root, chown -R tesatlas:tesatlas '{}' (the Debian package's service user), and run the command as that user with runuser -u tesatlas -- /usr/bin/tesatlas-hub ..., not as root",
+            folder.display()
+        )
+    } else {
+        dedicated_folder_fix("/var/lib/tesatlas-hub")
+    };
+    OperatorRefusal::new(
+        HOME_NOT_OWNED,
+        format!(
+            "{} {whose}; this command runs as uid {me}. Fix: {fix}",
+            folder.display()
+        ),
+    )
 }
 
 /// Creates `dir` (and its missing parents) private to this user.
