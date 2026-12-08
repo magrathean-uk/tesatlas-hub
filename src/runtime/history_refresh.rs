@@ -25,7 +25,7 @@ pub const ATTENTION_RETRY: Duration = FRESHNESS_INTERVAL;
 /// The owner-selected connection for a successfully imported source. The
 /// password stays in the owner's separate protected file.
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+// Stored row: unknown fields are ignored so a rollback keeps reading it.
 pub struct HistoryRefreshSource {
     pub source_url: String,
     pub source_key: String,
@@ -166,7 +166,9 @@ impl HistoryRefreshReason {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+// No `deny_unknown_fields`: a later build may add a field to this stored row,
+// and an earlier build that reads it back must still read the rest.
+#[serde(rename_all = "camelCase")]
 pub struct HistoryRefreshState {
     pub outcome: HistoryRefreshOutcome,
     pub last_success_ms: Option<i64>,
@@ -532,5 +534,22 @@ mod refusal_tests {
             serde_json::to_value(HistoryRefreshReason::HistoryTooLarge).unwrap(),
             HistoryRefreshReason::HistoryTooLarge.as_str()
         );
+    }
+
+    #[test]
+    fn stored_rows_with_an_added_field_still_read_back() {
+        let state = serde_json::from_str::<HistoryRefreshState>(
+            r#"{"outcome":"needs_attention","lastSuccessMs":7,"reason":"history_too_large","nextField":{"a":1}}"#,
+        )
+        .expect("a later build's extra field is ignored");
+        assert_eq!(state.outcome, HistoryRefreshOutcome::NeedsAttention);
+        assert_eq!(state.last_success_ms, Some(7));
+        assert_eq!(state.reason, Some(HistoryRefreshReason::HistoryTooLarge));
+        let source = serde_json::from_str::<HistoryRefreshSource>(&format!(
+            r#"{{"source_url":"postgres://u@h/d","source_key":"k","vehicle_id":"{id}","car_id":1,"password_file":"/p","nextField":true}}"#,
+            id = Uuid::nil(),
+        ))
+        .expect("a later build's extra source field is ignored");
+        assert_eq!(source.car_id, 1);
     }
 }

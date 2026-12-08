@@ -2134,6 +2134,9 @@ fn history_only_listener_is_loopback_or_one_exact_private_ipv4() {
     history("127.0.0.1:8080", None).expect("loopback default");
     history("[::1]:8080", None).expect("IPv6 loopback");
     history("127.0.0.1:8443", Some("https://127.0.0.1:8443/")).expect("loopback TLS");
+    history("127.0.0.2:8443", Some("https://127.0.0.2:8443/")).expect("another loopback address, named exactly");
+    history("[::1]:8443", Some("https://[::1]:8443/")).expect("IPv6 loopback TLS");
+    history("127.0.0.1:443", Some("https://127.0.0.1/")).expect("loopback TLS on the default port");
     for ip in [
         "10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.254", "192.168.0.1", "192.168.255.254",
     ] {
@@ -2168,6 +2171,13 @@ fn history_only_listener_is_loopback_or_one_exact_private_ipv4() {
         ("192.168.1.20:8443", Some("https://hub.local:8443/"), "mismatch"),
         ("192.168.1.20:8443", Some("https://3232235796:8443/"), "mismatch"),
         ("192.168.1.20:443", Some("https://192.168.1.20:443/"), "mismatch"),
+        ("127.0.0.1:8443", Some("https://127.0.0.2:8443/"), "loopback_mismatch"),
+        ("127.0.0.1:8443", Some("https://127.0.0.1:8444/"), "loopback_mismatch"),
+        ("127.0.0.1:8443", Some("https://127.0.0.1/"), "loopback_mismatch"),
+        ("127.0.0.1:8443", Some("https://localhost:8443/"), "loopback_mismatch"),
+        ("127.0.0.1:8443", Some("https://[::1]:8443/"), "loopback_mismatch"),
+        ("[::1]:8443", Some("https://127.0.0.1:8443/"), "loopback_mismatch"),
+        ("127.0.0.1:8443", Some("http://127.0.0.1:8443/"), "plain_http"),
     ] {
         let error = history(bind, url).expect_err(bind);
         let named = match expected {
@@ -2177,6 +2187,7 @@ fn history_only_listener_is_loopback_or_one_exact_private_ipv4() {
             "no_tls" => matches!(error, ConfigError::NonLoopbackBind),
             "plain_http" => matches!(error, ConfigError::InvalidTlsPublicUrl),
             "mismatch" => matches!(error, ConfigError::HistoryListenerUrlMismatch),
+            "loopback_mismatch" => matches!(error, ConfigError::HistoryLoopbackUrlMismatch),
             _ => unreachable!(),
         };
         assert!(named, "{bind} {url:?}: {error:?}");
