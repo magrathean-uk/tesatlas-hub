@@ -225,8 +225,14 @@ rebuilds.
 The incremental refresh of a long history updates the JSON read model only; the
 App's sync packs stay at the last full import. While the read model is ahead of
 them (`sync_packs_behind` in the log), the same rate-limited rebuild runs, and
-its publication brings the packs up and ends the lag. The refresh itself stays
-`current`: a deferred or failed rebuild shows only in `historyFreshness.rebuild`.
+its publication brings the packs up and ends the lag, but only while at least one
+App device is paired and not revoked or expired: nothing reads the packs
+otherwise, and a long history would pay a full import every interval. While none
+is paired `historyFreshness.rebuild` shows `deferred` with `waitingFor`
+`no_paired_app`, and the rebuild starts at the next refresh after a device
+pairs. A refusal (`history_too_large` and the others above) rebuilds with or
+without a paired device. The refresh itself stays `current`: a deferred or
+failed rebuild shows only in `historyFreshness.rebuild`.
 
 ```toml
 [import_source]
@@ -238,8 +244,13 @@ full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the 
 - **Pacing.** At most one rebuild runs at a time, and the next starts no sooner
   than `full_rebuild_interval_minutes` after the last one ended, whether it
   succeeded or failed. A refusal inside the interval waits for it; refusals that
-  arrive while a rebuild runs join it. A rebuild a restart interrupted runs again
-  at the next start, without waiting. The full pipeline took 81 minutes at
+  arrive while a rebuild runs join it. A rebuild a clean stop interrupted runs again
+  at the next start, without waiting. A rebuild found still running at start ended
+  without a stop (a kill, an out-of-memory exit, a power loss); the first such end
+  also resumes at once, but from the second in a row the interval applies and the
+  reason is `rebuild_crashed`, so a rebuild that kills the Hub cannot restart
+  itself in a loop. A rebuild record this version cannot read counts as a rebuild
+  that just ran: the next attempt waits one interval. The full pipeline took 81 minutes at
   12.2 million positions on a 2-vCPU server; the history is current again only
   when it finishes.
 - **Priority (Linux).** The rebuild runs on its own thread with a two-worker
@@ -264,12 +275,18 @@ full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the 
   scheduled backup or broken-drive repair waits for it to finish.
 - **Status.** `status` adds `historyFreshness.rebuild` while a rebuild runs
   (`state` `rebuilding`, its `phase`, `completedRows`, `totalRows`, `startedMs`,
-  `updatedMs`) and while one is scheduled (`state` `deferred`,
-  `nextAttemptMs`), with `lastResult`, `lastFinishedMs` and `lastReason` of the
+  `updatedMs`) and while one is scheduled or waiting (`state` `deferred`,
+  `nextAttemptMs` or `waitingFor`), with `lastResult`, `lastFinishedMs` and `lastReason` of the
   previous one. `outcome` and `reason` keep describing the refresh. Progress
   older than five minutes is not shown, so a stopped Hub does not show a rebuild.
   The log carries one "history rebuild progress" line every 15 seconds and the
   import's once-a-minute finalising lines.
+- **Going back to an earlier build.** The `[import_source]` table refuses keys
+  it does not know, so a build from before these settings will not start while
+  `full_rebuild`, `full_rebuild_interval_minutes` or
+  `full_rebuild_parallel_copy_lanes` is in `config.toml`. Remove those keys
+  before installing the earlier build. The rebuild record in the data folder
+  needs no change.
 
 The current-state key must match an existing `source_db` import identity. On a
 mismatch, the worker stops with the stored keys in its guidance and `doctor`
