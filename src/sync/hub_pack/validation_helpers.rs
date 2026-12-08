@@ -203,12 +203,19 @@ fn validate_optional_text_with_source_width(
     Ok(())
 }
 
+/// Create `path` and any missing ancestors at mode 0700, whatever the umask
+/// (a group-writable umask must not leave an `imports` or `packs` folder at
+/// 0755 for a later strict check to refuse). Existing folders are untouched.
+pub(crate) fn create_private_directories(path: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().recursive(true).mode(PRIVATE_STAGING_DIRECTORY_MODE).create(path)
+}
+
 pub(crate) fn ensure_private_staging_directory(path: &Path) -> Result<(), ProjectionPackError> {
     // The caller may run with a group-writable umask. Create this sensitive
     // leaf at its private mode rather than admitting and repairing an unsafe
     // directory after the fact.
     crate::platform::file_attempts::note(path);
-    fs::create_dir_all(path.parent().expect("staging path has a parent")).map_err(|source| {
+    create_private_directories(path.parent().expect("staging path has a parent")).map_err(|source| {
         ProjectionPackError::CreateDirectory {
             path: path.to_path_buf(),
             source,

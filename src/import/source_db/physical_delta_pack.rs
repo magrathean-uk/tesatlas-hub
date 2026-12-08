@@ -19,7 +19,7 @@ use crate::{
     db::PendingPhysicalV3Admission,
     hub_pack::{
         PHYSICAL_DELTA_TEMP_RANDOM_BYTES, PHYSICAL_TABLES_2_2, PackCheck, ProjectionBinding,
-        ProjectionPackError, available_bytes, ensure_private_staging_directory,
+        ProjectionPackError, available_bytes, create_private_directories, ensure_private_staging_directory,
         open_verified_physical_pack_2_2,
     },
     manifest_signing::ManifestSigning,
@@ -649,7 +649,7 @@ fn publish_pack(
     }
     let sha256 = Sha256Digest::from_bytes(hash.finalize().into());
     let content = packs_dir.join("sha256");
-    fs::create_dir_all(&content)?;
+    create_private_directories(&content)?;
     let path = content.join(format!("{sha256}.sqlite.zst"));
     fs::set_permissions(compressed.path(), fs::Permissions::from_mode(0o640))?;
     compressed.as_file().sync_all()?;

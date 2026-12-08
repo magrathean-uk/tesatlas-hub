@@ -514,6 +514,41 @@ fn staging_directory_creation_is_private_under_a_group_writable_umask() {
     assert!(status.success(), "isolated umask probe must pass");
 }
 
+/// An `imports` folder created as the parent of its `.staging` leaf must be
+/// 0700 under umask 022, or the next stage creation refuses it.
+#[test]
+fn missing_parents_of_a_staging_directory_are_private_under_umask_022() {
+    const PROBE: &str = "TESATLAS_HUB_PARENT_UMASK_PROBE";
+    if env::var_os(PROBE).is_some() {
+        rustix::process::umask(rustix::fs::Mode::from_bits_retain(0o022));
+        let temporary = crate::private_tempdir().expect("data root");
+        let imports = temporary.path().join("imports");
+        ensure_private_staging_directory(&imports.join(".staging")).expect("private staging");
+        for folder in [imports.clone(), imports.join(".staging")] {
+            assert_eq!(
+                fs::symlink_metadata(&folder).unwrap().permissions().mode() & 0o777,
+                0o700,
+                "{}",
+                folder.display(),
+            );
+        }
+        let nested = temporary.path().join("packs").join("sha256");
+        create_private_directories(&nested).expect("private ancestors");
+        for folder in [temporary.path().join("packs"), nested] {
+            assert_eq!(fs::symlink_metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        return;
+    }
+
+    let status = std::process::Command::new(env::current_exe().expect("current test binary"))
+        .arg("sync::hub_pack::tests::missing_parents_of_a_staging_directory_are_private_under_umask_022")
+        .arg("--exact")
+        .env(PROBE, "1")
+        .status()
+        .expect("run isolated umask probe");
+    assert!(status.success(), "isolated umask probe must pass");
+}
+
 #[test]
 fn startup_cleanup_rejects_an_owned_name_symlink() {
     use std::os::unix::fs::symlink;
