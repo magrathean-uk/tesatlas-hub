@@ -2865,3 +2865,38 @@ fn broken_drive_staged_upgrade_emits_only_recovered_positions_without_rebuilding
     assert_eq!(retry.sequence, upgraded.sequence);
     assert_eq!(store.lineage_manifest_for_vehicle(prior.vehicle_id).unwrap().unwrap(), lineage);
 }
+
+#[test]
+fn a_changed_basis_names_the_full_path_refusals_it_caused() {
+    let required = |limit| SourceDbImportError::Direct(SourceDbDirectError::HistoryCheckpointRequired(limit));
+    let is_basis_changed = |error: SourceDbImportError| {
+        matches!(
+            error,
+            SourceDbImportError::Direct(SourceDbDirectError::HistoryCheckpointRequired(
+                HistoryRefreshLimit::BasisChanged
+            ))
+        )
+    };
+    for limit in [HistoryRefreshLimit::HistoryTooLarge, HistoryRefreshLimit::TooManyChanges] {
+        assert!(is_basis_changed(name_basis_changed(required(limit))), "{limit:?}");
+    }
+    assert!(is_basis_changed(name_basis_changed(SourceDbImportError::HistoryRefreshTimedOut)));
+    // Refusals with another cause keep their own name.
+    for limit in [
+        HistoryRefreshLimit::DifferentHistory,
+        HistoryRefreshLimit::NoStoredCheckpoint,
+        HistoryRefreshLimit::CheckpointUnavailable,
+    ] {
+        assert!(
+            matches!(
+                name_basis_changed(required(limit)),
+                SourceDbImportError::Direct(SourceDbDirectError::HistoryCheckpointRequired(kept)) if kept == limit
+            ),
+            "{limit:?}"
+        );
+    }
+    assert!(matches!(
+        name_basis_changed(SourceDbImportError::HistoryRefreshInterrupted),
+        SourceDbImportError::HistoryRefreshInterrupted
+    ));
+}

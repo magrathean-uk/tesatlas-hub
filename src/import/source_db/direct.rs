@@ -2570,6 +2570,8 @@ pub enum HistoryRefreshLimit {
     HistoryTooLarge,
     #[error("the source changed beyond the bounded catch-up")]
     TooManyChanges,
+    #[error("the stored basis cannot be compared with the source (its basis or projector revision differs)")]
+    BasisChanged,
 }
 
 #[derive(Debug, Error)]
@@ -2732,6 +2734,7 @@ mod n1_src_import_source_db_direct_rs_display_tests {
             HistoryRefreshLimit::CheckpointUnavailable,
             HistoryRefreshLimit::HistoryTooLarge,
             HistoryRefreshLimit::TooManyChanges,
+            HistoryRefreshLimit::BasisChanged,
         ] {
             check_source_db_direct_error(SourceDbDirectError::HistoryCheckpointRequired(limit));
         }

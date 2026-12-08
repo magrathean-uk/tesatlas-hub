@@ -190,11 +190,23 @@ pub enum RebuildDecision {
 
 /// Run unless the last rebuild ended less than one interval ago. An
 /// interrupted rebuild, or none yet, runs at once. A clock set back cannot
-/// hold a rebuild off for longer than one interval.
-pub fn decide(interval: Duration, now_ms: i64, last: Option<&RebuildFinished>) -> RebuildDecision {
+/// hold a rebuild off for longer than one interval. `no_comparable_basis`
+/// (the refusal is that the stored basis cannot be compared with the source)
+/// also runs at once after a rebuild that succeeded: that rebuild's basis is
+/// the one that no longer matches. A failed rebuild, a crashed one included,
+/// still holds it off for the interval.
+pub fn decide(
+    interval: Duration,
+    now_ms: i64,
+    last: Option<&RebuildFinished>,
+    no_comparable_basis: bool,
+) -> RebuildDecision {
     let Some(last) = last.filter(|last| last.result != RebuildResult::Interrupted) else {
         return RebuildDecision::Run;
     };
+    if no_comparable_basis && last.result == RebuildResult::Succeeded {
+        return RebuildDecision::Run;
+    }
     let interval_ms = i64::try_from(interval.as_millis()).unwrap_or(i64::MAX);
     let due = last
         .finished_ms
@@ -484,7 +496,7 @@ impl HistoryRebuilder {
             }
         };
         if let RebuildDecision::Defer { next_attempt_ms } =
-            decide(self.policy.interval, now, state.last.as_ref())
+            decide(self.policy.interval, now, state.last.as_ref(), refusal.rebuilds_at_once())
         {
             if (state.next_attempt_ms != Some(next_attempt_ms) || state.waiting.is_some())
                 && self
@@ -516,6 +528,7 @@ impl HistoryRebuilder {
         }
         tracing::info!(
             refusal = refusal.as_str(),
+            at_once = refusal.rebuilds_at_once(),
             interval_minutes = self.policy.interval.as_secs() / 60,
             "history rebuild started; the published history stays served until it succeeds"
         );
@@ -819,23 +832,26 @@ mod tests {
     fn the_schedule_runs_unless_the_last_rebuild_ended_inside_the_interval() {
         let interval = Duration::from_secs(30 * 60);
         let done = |finished_ms, result| RebuildFinished { finished_ms, result, reason: None };
-        assert_eq!(decide(interval, START, None), RebuildDecision::Run);
+        assert_eq!(decide(interval, START, None, false), RebuildDecision::Run);
         let last = done(START, RebuildResult::Succeeded);
         assert_eq!(
-            decide(interval, START + INTERVAL_MS - 1, Some(&last)),
+            decide(interval, START + INTERVAL_MS - 1, Some(&last), false),
             RebuildDecision::Defer { next_attempt_ms: START + INTERVAL_MS }
         );
-        assert_eq!(decide(interval, START + INTERVAL_MS, Some(&last)), RebuildDecision::Run);
+        assert_eq!(decide(interval, START + INTERVAL_MS, Some(&last), false), RebuildDecision::Run);
         // A failure waits as long as a success.
         let failure = done(START, RebuildResult::Failed);
-        assert!(matches!(decide(interval, START + 1, Some(&failure)), RebuildDecision::Defer { .. }));
+        assert!(matches!(decide(interval, START + 1, Some(&failure), false), RebuildDecision::Defer { .. }));
+        // A refusal that is "no comparable basis" skips the wait after a success only.
+        assert_eq!(decide(interval, START + 1, Some(&last), true), RebuildDecision::Run);
+        assert!(matches!(decide(interval, START + 1, Some(&failure), true), RebuildDecision::Defer { .. }));
         // An interrupted rebuild resumes at once.
         let stopped = done(START, RebuildResult::Interrupted);
-        assert_eq!(decide(interval, START, Some(&stopped)), RebuildDecision::Run);
+        assert_eq!(decide(interval, START, Some(&stopped), false), RebuildDecision::Run);
         // A clock set back cannot hold it off for more than one interval.
         let future = done(START + 10 * INTERVAL_MS, RebuildResult::Succeeded);
         assert_eq!(
-            decide(interval, START, Some(&future)),
+            decide(interval, START, Some(&future), false),
             RebuildDecision::Defer { next_attempt_ms: START + INTERVAL_MS }
         );
     }
@@ -878,6 +894,88 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_basis_changed_refusal_rebuilds_at_once_after_a_finished_rebuild() {
+        let (rebuilder, clock, store, _data) = rebuilder(true);
+        let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+        let first = rebuilder
+            .consider(HistoryRefreshReason::SyncPacksBehind, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(first, RebuildOutcome::Succeeded), "{first:?}");
+
+        // An ordinary refusal inside the interval waits for it.
+        clock.store(START + 60_000, Ordering::SeqCst);
+        let ordinary = rebuilder
+            .consider(HistoryRefreshReason::HistoryTooLarge, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(ordinary, RebuildOutcome::Deferred { .. }), "{ordinary:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert!(store.history_rebuild_state().unwrap().next_attempt_ms.is_some());
+
+        // The same minute, with no comparable basis: it starts, and the wait is gone.
+        let upgraded = rebuilder
+            .consider(HistoryRefreshReason::BasisChanged, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(upgraded, RebuildOutcome::Succeeded), "{upgraded:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        assert_eq!(store.history_rebuild_state().unwrap().next_attempt_ms, None);
+
+        // No stored checkpoint is the same cause.
+        clock.store(START + 120_000, Ordering::SeqCst);
+        let none_stored = rebuilder
+            .consider(HistoryRefreshReason::NoStoredCheckpoint, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(none_stored, RebuildOutcome::Succeeded), "{none_stored:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_rebuild_still_holds_a_basis_changed_refusal_off_for_the_interval() {
+        let (rebuilder, clock, _store, _data) = rebuilder(true);
+        let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+        let first = rebuilder
+            .consider(
+                HistoryRefreshReason::BasisChanged,
+                &stop,
+                counted(&runs, || failed(HistoryRefreshReason::InsufficientFreeSpace)),
+            )
+            .await;
+        assert!(matches!(first, RebuildOutcome::Failed(_)), "{first:?}");
+        clock.store(START + 60_000, Ordering::SeqCst);
+        let again = rebuilder
+            .consider(HistoryRefreshReason::BasisChanged, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(
+            matches!(again, RebuildOutcome::Deferred { next_attempt_ms } if next_attempt_ms == START + INTERVAL_MS),
+            "{again:?}"
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_crash_back_off_wins_over_a_basis_changed_refusal() {
+        let (rebuilder, clock, store, _data) = rebuilder(true);
+        let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+        // Two rebuilds in a row ended without a stop.
+        mark_running(&store);
+        rebuilder.recover_after_restart();
+        mark_running(&store);
+        clock.store(START + 5_000, Ordering::SeqCst);
+        rebuilder.recover_after_restart();
+        let state = store.history_rebuild_state().unwrap();
+        assert_eq!(state.last.as_ref().and_then(|last| last.reason), Some(HistoryRefreshReason::RebuildCrashed));
+
+        clock.store(START + 10_000, Ordering::SeqCst);
+        let outcome = rebuilder
+            .consider(HistoryRefreshReason::BasisChanged, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(
+            matches!(outcome, RebuildOutcome::Deferred { next_attempt_ms } if next_attempt_ms == START + 5_000 + INTERVAL_MS),
+            "{outcome:?}"
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn only_the_routed_refusals_rebuild_and_the_owner_can_turn_it_off() {
         let (rebuilder, _clock, _store, _data) = rebuilder(true);
         let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
@@ -896,10 +994,21 @@ mod tests {
             HistoryRefreshReason::HistoryTooLarge,
             HistoryRefreshReason::TooManyChanges,
             HistoryRefreshReason::NoStoredCheckpoint,
+            HistoryRefreshReason::BasisChanged,
             HistoryRefreshReason::RefreshTimedOut,
             HistoryRefreshReason::SyncPacksBehind,
         ] {
             assert!(reason.routes_to_full_rebuild(), "{reason:?}");
+        }
+        for (reason, at_once) in [
+            (HistoryRefreshReason::BasisChanged, true),
+            (HistoryRefreshReason::NoStoredCheckpoint, true),
+            (HistoryRefreshReason::HistoryTooLarge, false),
+            (HistoryRefreshReason::TooManyChanges, false),
+            (HistoryRefreshReason::RefreshTimedOut, false),
+            (HistoryRefreshReason::SyncPacksBehind, false),
+        ] {
+            assert_eq!(reason.rebuilds_at_once(), at_once, "{reason:?}");
         }
         let (off, _clock, store, _data) = self::rebuilder(false);
         let outcome = off
@@ -1131,7 +1240,7 @@ mod tests {
         let state = store.history_rebuild_state().unwrap();
         assert_eq!(state.unclean_ends, 1);
         assert_eq!(state.last.as_ref().map(|last| last.result), Some(RebuildResult::Interrupted));
-        assert_eq!(decide(interval, START, state.last.as_ref()), RebuildDecision::Run);
+        assert_eq!(decide(interval, START, state.last.as_ref(), false), RebuildDecision::Run);
 
         // The second in a row is a crash: the interval applies and the reason is named.
         clock.store(START + 60_000, Ordering::SeqCst);

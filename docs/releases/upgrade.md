@@ -70,6 +70,11 @@ build, and the service restarts if it was running. When the new package has the 
 version string as the one installed (a rebuilt local package), add
 `--reinstall` to the `apt install` line.
 
+A history-only Hub's first refresh after an upgrade finds that its stored basis
+was made by the old build, reports `basis_changed` and rebuilds the history in
+the background at once, without waiting for `full_rebuild_interval_minutes`;
+until it finishes `status` shows the earlier history, with the rebuild's progress.
+
 ### A loopback history-only configuration with TLS
 
 A history-only configuration that binds loopback and has a `[tls]` table now

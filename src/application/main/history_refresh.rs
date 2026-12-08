@@ -390,6 +390,7 @@ fn history_refresh_refusal(
                 }
                 HistoryRefreshLimit::HistoryTooLarge => HistoryRefreshReason::HistoryTooLarge,
                 HistoryRefreshLimit::TooManyChanges => HistoryRefreshReason::TooManyChanges,
+                HistoryRefreshLimit::BasisChanged => HistoryRefreshReason::BasisChanged,
             });
         }
         SourceDbImportError::HistoryRefreshTimedOut => {
@@ -522,6 +523,7 @@ mod history_refresh_source_error_tests {
             (HistoryRefreshLimit::CheckpointUnavailable, HistoryRefreshReason::CheckpointUnavailable),
             (HistoryRefreshLimit::HistoryTooLarge, HistoryRefreshReason::HistoryTooLarge),
             (HistoryRefreshLimit::TooManyChanges, HistoryRefreshReason::TooManyChanges),
+            (HistoryRefreshLimit::BasisChanged, HistoryRefreshReason::BasisChanged),
         ] {
             assert_eq!(
                 history_refresh_refusal(&SourceDbImportError::Direct(

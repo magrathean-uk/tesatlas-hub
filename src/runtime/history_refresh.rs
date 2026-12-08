@@ -115,6 +115,11 @@ pub enum HistoryRefreshReason {
     HistoryTooLarge,
     /// The source changed beyond the bounded catch-up.
     TooManyChanges,
+    /// The stored basis cannot be compared with the source: its basis or
+    /// projector revision differs (every release upgrade changes it). The
+    /// bounded refresh cannot work from it, so the full rebuild is the only
+    /// way forward and it starts at once.
+    BasisChanged,
     /// The refresh reached its time limit.
     RefreshTimedOut,
     /// The source answered with an SQL error (permissions, statement timeout).
@@ -149,6 +154,7 @@ impl HistoryRefreshReason {
             Self::CheckpointUnavailable => "checkpoint_unavailable",
             Self::HistoryTooLarge => "history_too_large",
             Self::TooManyChanges => "too_many_changes",
+            Self::BasisChanged => "basis_changed",
             Self::RefreshTimedOut => "refresh_timed_out",
             Self::SourceRefused => "source_refused",
             Self::InsufficientFreeSpace => "insufficient_free_space",
@@ -168,9 +174,18 @@ impl HistoryRefreshReason {
             Self::HistoryTooLarge
                 | Self::TooManyChanges
                 | Self::NoStoredCheckpoint
+                | Self::BasisChanged
                 | Self::RefreshTimedOut
                 | Self::SyncPacksBehind
         )
+    }
+
+    /// The refusals whose cause is that no comparable basis exists. The
+    /// published history cannot be caught up any other way, so its rebuild is
+    /// not held off by the interval that spaces out the other refusals (a
+    /// failed or crashed rebuild still is).
+    pub fn rebuilds_at_once(self) -> bool {
+        matches!(self, Self::BasisChanged | Self::NoStoredCheckpoint)
     }
 }
 
@@ -544,6 +559,11 @@ mod refusal_tests {
             serde_json::to_value(HistoryRefreshReason::HistoryTooLarge).unwrap(),
             HistoryRefreshReason::HistoryTooLarge.as_str()
         );
+        assert_eq!(
+            serde_json::to_value(HistoryRefreshReason::BasisChanged).unwrap(),
+            HistoryRefreshReason::BasisChanged.as_str()
+        );
+        assert_eq!(HistoryRefreshReason::BasisChanged.as_str(), "basis_changed");
     }
 
     #[test]
