@@ -204,7 +204,12 @@ pub fn decide(
     let Some(last) = last.filter(|last| last.result != RebuildResult::Interrupted) else {
         return RebuildDecision::Run;
     };
-    if no_comparable_basis && last.result == RebuildResult::Succeeded {
+    // A rebuild that itself ran at once for a missing basis and still left
+    // none must not chain into another at once: the interval holds then.
+    if no_comparable_basis
+        && last.result == RebuildResult::Succeeded
+        && !last.reason.is_some_and(HistoryRefreshReason::rebuilds_at_once)
+    {
         return RebuildDecision::Run;
     }
     let interval_ms = i64::try_from(interval.as_millis()).unwrap_or(i64::MAX);
@@ -549,7 +554,11 @@ impl HistoryRebuilder {
         };
         let finished_ms = (self.clock)();
         let (result, reason, next) = match &run {
-            RebuildRun::Succeeded => (RebuildResult::Succeeded, None, None),
+            // A success keeps the at-once cause it ran for, so `decide` can
+            // tell a chain of at-once rebuilds from a first one.
+            RebuildRun::Succeeded => {
+                (RebuildResult::Succeeded, refusal.rebuilds_at_once().then_some(refusal), None)
+            }
             RebuildRun::Failed(failure) => (
                 RebuildResult::Failed,
                 Some(failure.reason),
@@ -845,6 +854,16 @@ mod tests {
         // A refusal that is "no comparable basis" skips the wait after a success only.
         assert_eq!(decide(interval, START + 1, Some(&last), true), RebuildDecision::Run);
         assert!(matches!(decide(interval, START + 1, Some(&failure), true), RebuildDecision::Defer { .. }));
+        let at_once = RebuildFinished {
+            finished_ms: START,
+            result: RebuildResult::Succeeded,
+            reason: Some(HistoryRefreshReason::BasisChanged),
+        };
+        assert!(
+            matches!(decide(interval, START + 1, Some(&at_once), true), RebuildDecision::Defer { .. }),
+            "an at-once rebuild that left no basis does not chain into another"
+        );
+        assert_eq!(decide(interval, START + INTERVAL_MS, Some(&at_once), true), RebuildDecision::Run);
         // An interrupted rebuild resumes at once.
         let stopped = done(START, RebuildResult::Interrupted);
         assert_eq!(decide(interval, START, Some(&stopped), false), RebuildDecision::Run);
@@ -919,13 +938,27 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 2);
         assert_eq!(store.history_rebuild_state().unwrap().next_attempt_ms, None);
 
-        // No stored checkpoint is the same cause.
+        // That rebuild ran at once; if it still left no comparable basis,
+        // another at-once cause does not chain into a second one: it waits.
         clock.store(START + 120_000, Ordering::SeqCst);
+        let chained = rebuilder
+            .consider(HistoryRefreshReason::NoStoredCheckpoint, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(chained, RebuildOutcome::Deferred { .. }), "{chained:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+
+        // No stored checkpoint after an ordinary rebuild is the same at-once cause.
+        clock.store(START + 60_000 + INTERVAL_MS, Ordering::SeqCst);
+        let ordinary_run = rebuilder
+            .consider(HistoryRefreshReason::HistoryTooLarge, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(ordinary_run, RebuildOutcome::Succeeded), "{ordinary_run:?}");
+        clock.store(START + 120_000 + INTERVAL_MS, Ordering::SeqCst);
         let none_stored = rebuilder
             .consider(HistoryRefreshReason::NoStoredCheckpoint, &stop, counted(&runs, || RebuildRun::Succeeded))
             .await;
         assert!(matches!(none_stored, RebuildOutcome::Succeeded), "{none_stored:?}");
-        assert_eq!(runs.load(Ordering::SeqCst), 3);
+        assert_eq!(runs.load(Ordering::SeqCst), 4);
     }
 
     #[tokio::test(start_paused = true)]
