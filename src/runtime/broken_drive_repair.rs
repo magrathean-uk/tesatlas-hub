@@ -50,7 +50,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread::JoinHandle,
     time::Duration,
@@ -177,6 +177,34 @@ struct MaintenanceState {
     busy: Mutex<bool>,
     blocking: Condvar,
     asynchronous: tokio::sync::Notify,
+    /// The full rebuild now holding the turn, if any. Also orders a backup's
+    /// arrival against the rebuild's registration.
+    rebuild: Mutex<Option<RebuildHold>>,
+    /// Backups blocked in [`MaintenanceExclusion::take_for_backup`].
+    backups_waiting: AtomicUsize,
+}
+
+struct RebuildHold {
+    token: tokio_util::sync::CancellationToken,
+    yields_to_backup: bool,
+}
+
+/// Marks the turn's holder as a full rebuild; dropping it clears the mark.
+pub struct RebuildMark(Arc<MaintenanceState>);
+
+impl Drop for RebuildMark {
+    fn drop(&mut self) {
+        *lock(&self.0.rebuild) = None;
+    }
+}
+
+/// A backup waiting for the turn; dropping it stops counting it.
+struct WaitingBackup<'a>(&'a AtomicUsize);
+
+impl Drop for WaitingBackup<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Holds the maintenance turn; dropping it frees the turn.
@@ -201,6 +229,60 @@ impl MaintenanceExclusion {
         }
         *busy = true;
         MaintenanceTurn(Arc::clone(&self.0))
+    }
+
+    /// The turn for a backup. When a full rebuild holds it, the backup says
+    /// so and waits; a rebuild that yields (the one that only brings the
+    /// App's sync packs up to the JSON view) is cancelled, so it runs again
+    /// at once as interrupted once the backup is done. One that a refusal
+    /// started is not cancelled: it is the only way the history catches up.
+    pub fn take_for_backup(&self) -> MaintenanceTurn {
+        if let Some(turn) = self.try_take() {
+            return turn;
+        }
+        let _waiting = {
+            let hold = lock(&self.0.rebuild);
+            self.0.backups_waiting.fetch_add(1, Ordering::SeqCst);
+            let waiting = WaitingBackup(&self.0.backups_waiting);
+            if let Some(hold) = hold.as_ref() {
+                if hold.yields_to_backup {
+                    tracing::info!("a backup is waiting for the history rebuild; the rebuild yields");
+                    hold.token.cancel();
+                } else {
+                    tracing::info!("a backup is waiting for the history rebuild to finish");
+                }
+            }
+            waiting
+        };
+        self.take()
+    }
+
+    /// The holder of the turn is a full rebuild that stops when `token` is
+    /// cancelled. With `yields_to_backup` a backup that waits (or arrives
+    /// while the mark is held) cancels it.
+    pub fn mark_rebuild(
+        &self,
+        token: tokio_util::sync::CancellationToken,
+        yields_to_backup: bool,
+    ) -> RebuildMark {
+        let mut hold = lock(&self.0.rebuild);
+        if yields_to_backup && self.0.backups_waiting.load(Ordering::SeqCst) > 0 {
+            tracing::info!("a backup is waiting; the history rebuild yields before it starts");
+            token.cancel();
+        }
+        *hold = Some(RebuildHold { token, yields_to_backup });
+        RebuildMark(Arc::clone(&self.0))
+    }
+
+    #[cfg(test)]
+    fn backups_waiting(&self) -> usize {
+        self.0.backups_waiting.load(Ordering::SeqCst)
+    }
+
+    /// A backup is waiting for a full rebuild to end (`status` says so).
+    pub fn backup_waiting_for_rebuild(&self) -> bool {
+        let hold = lock(&self.0.rebuild);
+        hold.is_some() && self.0.backups_waiting.load(Ordering::SeqCst) > 0
     }
 
     /// The same turn for an async caller. Register before checking so a

@@ -28,7 +28,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use super::history_refresh::{HistoryRefreshOutcome, HistoryRefreshReason};
+use super::history_refresh::{ATTENTION_RETRY, HistoryRefreshOutcome, HistoryRefreshReason};
 use crate::{db::HubStore, source_db_progress::SourceDbMigrationPhase};
 
 pub const DEFAULT_REBUILD_INTERVAL_MINUTES: u64 = 6 * 60;
@@ -384,12 +384,17 @@ impl HistoryRebuilder {
         if self
             .store
             .history_rebuild_state()
-            .is_ok_and(|state| state.next_attempt_ms.is_some() || state.waiting.is_some())
+            .is_ok_and(|state| {
+                state.next_attempt_ms.is_some() || state.waiting.is_some() || state.unclean_ends != 0
+            })
             && self
                 .store
                 .update_history_rebuild_state(|state| {
                     state.next_attempt_ms = None;
                     state.waiting = None;
+                    // Nothing needs the interrupted rebuild any more: a
+                    // later crash is a first one, not the second in a row.
+                    state.unclean_ends = 0;
                 })
                 .is_err()
         {
@@ -441,15 +446,23 @@ impl HistoryRebuilder {
             Err(error) => {
                 // A record this version cannot parse (a newer Hub wrote it) is
                 // "ran now", not "never ran": defer by one interval. The
-                // replacement keeps only that fact. Any other read error
-                // writes nothing and waits the same way.
-                let next_attempt_ms = now.saturating_add(interval_ms);
+                // replacement keeps only that fact. Any other read error (a
+                // busy or failing store) says nothing about the record: write
+                // nothing and try again at the normal attention retry.
+                let unparseable = matches!(error, crate::db::StoreError::ImportGenerationConflict);
+                let wait_ms = if unparseable {
+                    interval_ms
+                } else {
+                    i64::try_from(ATTENTION_RETRY.as_millis()).unwrap_or(i64::MAX)
+                };
+                let next_attempt_ms = now.saturating_add(wait_ms);
                 tracing::warn!(
                     %error,
                     next_attempt_ms,
-                    "could not read the history rebuild record; deferring by one interval"
+                    unparseable,
+                    "could not read the history rebuild record; deferring"
                 );
-                if matches!(error, crate::db::StoreError::ImportGenerationConflict)
+                if unparseable
                     && self
                         .store
                         .update_history_rebuild_state(|state| {
@@ -1205,6 +1218,50 @@ mod tests {
             .consider(HistoryRefreshReason::HistoryTooLarge, &stop, counted(&runs, || RebuildRun::Succeeded))
             .await;
         assert!(matches!(later, RebuildOutcome::Succeeded), "{later:?}");
+    }
+
+    #[test]
+    fn a_current_history_ends_the_crash_count() {
+        let (rebuilder, clock, store, _data) = rebuilder(true);
+        mark_running(&store);
+        rebuilder.recover_after_restart();
+        assert_eq!(store.history_rebuild_state().unwrap().unclean_ends, 1);
+        // The resumed rebuild is never needed: the history is current.
+        rebuilder.note_current();
+        assert_eq!(store.history_rebuild_state().unwrap().unclean_ends, 0);
+        // A single crash weeks later is a first one, not the second in a row.
+        clock.store(START + 21 * 24 * 60 * 60 * 1_000, Ordering::SeqCst);
+        mark_running(&store);
+        rebuilder.recover_after_restart();
+        let state = store.history_rebuild_state().unwrap();
+        assert_eq!(state.unclean_ends, 1);
+        assert_eq!(state.last.as_ref().map(|last| last.result), Some(RebuildResult::Interrupted));
+        assert_eq!(state.last.and_then(|last| last.reason), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_read_of_the_record_retries_at_the_attention_retry_not_a_whole_interval() {
+        let data = crate::private_tempdir().expect("Hub data directory");
+        let store = HubStore::initialize(data.path()).expect("Hub store");
+        let policy = RebuildPolicy {
+            enabled: true,
+            interval: Duration::from_secs(6 * 60 * 60),
+            parallel_copy_lanes: 2,
+        };
+        let rebuilder = HistoryRebuilder::new(store.clone(), policy, || START);
+        store.open().unwrap().execute("ALTER TABLE hub_metadata RENAME TO hub_metadata_away", []).unwrap();
+        let error = store.history_rebuild_state().expect_err("the store cannot read the record");
+        assert!(!matches!(error, crate::db::StoreError::ImportGenerationConflict), "{error:?}");
+        let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+        let held = rebuilder
+            .consider(HistoryRefreshReason::HistoryTooLarge, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        let retry_ms = i64::try_from(ATTENTION_RETRY.as_millis()).unwrap();
+        assert!(
+            matches!(held, RebuildOutcome::Deferred { next_attempt_ms } if next_attempt_ms == START + retry_ms),
+            "{held:?}"
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
     }
 
     #[test]

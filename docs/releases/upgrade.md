@@ -70,6 +70,16 @@ build, and the service restarts if it was running. When the new package has the 
 version string as the one installed (a rebuilt local package), add
 `--reinstall` to the `apt install` line.
 
+### A loopback history-only configuration with TLS
+
+A history-only configuration that binds loopback and has a `[tls]` table now
+needs its `public_url` to be `https://` at exactly the bind address and port.
+A hostname there (a TLS-passthrough proxy or tunnel name) makes the Hub refuse
+to load the configuration, so the service does not start after the upgrade.
+Change `public_url` to the bind address, or remove `[tls]` to serve loopback
+over plain HTTP, before installing. The shipped Linux configuration binds
+`127.0.0.1:8080` without TLS and is not affected.
+
 ### Before going back to a build without the background rebuild
 
 A build from before the background full rebuild refuses to start when
@@ -170,7 +180,9 @@ this build writes when a refresh needs attention (it now carries a `reason`).
 On such a build `hub status` can fail with an import generation conflict
 until its first refresh replaces the row, and a package health check that runs
 `status` can fail with it. This build and later ones ignore fields they do not
-know in that row, so the problem does not repeat for future fields. To go back,
+know in that row and read an outcome or reason value they do not know as
+`unknown` in `status`, so neither a new field nor a new reason value makes the
+row unreadable. A change to the shape of an existing field is not covered. To go back,
 restore the backup you made before upgrading, as above, instead of installing
 the older package over the newer data. A backup taken by this build holds the
 same row and fails in the same way.

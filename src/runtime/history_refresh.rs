@@ -85,6 +85,10 @@ pub enum HistoryRefreshOutcome {
     Current,
     SourceUnavailable,
     NeedsAttention,
+    /// A value a later build stored that this build does not know. Only ever
+    /// read back (shown as `unknown` in status), never written by an attempt.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Why the last refresh needs attention. Names only, never source values.
@@ -126,6 +130,10 @@ pub enum HistoryRefreshReason {
     RebuildCrashed,
     /// Any other import failure; the log line names the error.
     ImportFailed,
+    /// A reason a later build stored that this build does not know. Only ever
+    /// read back (shown as `unknown` in status), never written by an attempt.
+    #[serde(other)]
+    Unknown,
 }
 
 impl HistoryRefreshReason {
@@ -147,6 +155,7 @@ impl HistoryRefreshReason {
             Self::SyncPacksBehind => "sync_packs_behind",
             Self::RebuildCrashed => "rebuild_crashed",
             Self::ImportFailed => "import_failed",
+            Self::Unknown => "unknown",
         }
     }
 
@@ -167,7 +176,8 @@ impl HistoryRefreshReason {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 // No `deny_unknown_fields`: a later build may add a field to this stored row,
-// and an earlier build that reads it back must still read the rest.
+// and an earlier build that reads it back must still read the rest. An
+// outcome or reason value it does not know reads back as `Unknown`.
 #[serde(rename_all = "camelCase")]
 pub struct HistoryRefreshState {
     pub outcome: HistoryRefreshOutcome,
@@ -551,5 +561,21 @@ mod refusal_tests {
         ))
         .expect("a later build's extra source field is ignored");
         assert_eq!(source.car_id, 1);
+    }
+
+    #[test]
+    fn stored_rows_with_an_unknown_outcome_or_reason_read_back_as_unknown() {
+        let state = serde_json::from_str::<HistoryRefreshState>(
+            r#"{"outcome":"some_future_outcome","lastSuccessMs":7,"reason":"some_future_reason"}"#,
+        )
+        .expect("a later build's new values do not make the row unreadable");
+        assert_eq!(state.outcome, HistoryRefreshOutcome::Unknown);
+        assert_eq!(state.last_success_ms, Some(7));
+        assert_eq!(state.reason, Some(HistoryRefreshReason::Unknown));
+        assert_eq!(HistoryRefreshReason::Unknown.as_str(), "unknown");
+        assert_eq!(
+            serde_json::to_value(HistoryRefreshReason::Unknown).unwrap(),
+            HistoryRefreshReason::Unknown.as_str()
+        );
     }
 }

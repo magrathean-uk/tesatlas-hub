@@ -32,11 +32,35 @@ struct HistoryRefreshView {
     /// history freshness reports while the view is ahead of the import.
     #[serde(default)]
     completed_dates: Option<CompletedHistoryDates>,
+    /// The run of the full import revision this view was built on. The view
+    /// counts only while that is still the published revision: an import that
+    /// published since (an older build's, which does not supersede the view)
+    /// reconciled the read model itself. A record without it counts for
+    /// nothing.
+    #[serde(default)]
+    revision: Option<Uuid>,
 }
 
 fn history_refresh_view_in(connection: &Connection, vehicle_key: &str) -> Result<Option<HistoryRefreshView>, StoreError> {
     Ok(metadata_value_in(connection, &history_refresh_view_key(vehicle_key))?
         .and_then(|value| serde_json::from_str(&value).ok()))
+}
+
+/// The view record, only while it was built on the vehicle's published import
+/// revision (R3-5). Everything that reads the view as the read model's state
+/// (basis, freshness, imported IDs, whether it is ahead) goes through this.
+fn current_history_refresh_view_in(
+    connection: &Connection,
+    vehicle_key: &str,
+) -> Result<Option<HistoryRefreshView>, StoreError> {
+    let Some(view) = history_refresh_view_in(connection, vehicle_key)? else {
+        return Ok(None);
+    };
+    let Ok(vehicle_id) = Uuid::parse_str(vehicle_key) else {
+        return Ok(None);
+    };
+    let published = physical_v3_import_revision_in(connection, vehicle_id)?.map(|revision| revision.run_id);
+    Ok(view.revision.zip(published).filter(|(built_on, published)| built_on == published).map(|_| view))
 }
 
 /// Source IDs of one entity the incremental view wrote, which a full import
@@ -46,7 +70,7 @@ fn history_refresh_view_imported_ids_in(
     vehicle_key: &str,
     entity: SourceDbProjectionStateEntity,
 ) -> Result<Vec<i64>, StoreError> {
-    let Some(view) = history_refresh_view_in(connection, vehicle_key)? else {
+    let Some(view) = current_history_refresh_view_in(connection, vehicle_key)? else {
         return Ok(Vec::new());
     };
     Ok(match entity {
@@ -76,7 +100,7 @@ fn history_refresh_view_completed_dates_in(
     connection: &Connection,
     vehicle_id: Uuid,
 ) -> Result<Option<CompletedHistoryDates>, StoreError> {
-    Ok(history_refresh_view_in(connection, &vehicle_id.to_string())?
+    Ok(current_history_refresh_view_in(connection, &vehicle_id.to_string())?
         .filter(|view| !view.superseded)
         .and_then(|view| view.completed_dates))
 }
@@ -92,7 +116,7 @@ fn history_refresh_basis_in(
     let Some((binding, committed)) = history_refresh_checkpoint_in(connection, vehicle_id)? else {
         return Ok(None);
     };
-    Ok(Some(match history_refresh_view_in(connection, &vehicle_id.to_string())? {
+    Ok(Some(match current_history_refresh_view_in(connection, &vehicle_id.to_string())? {
         Some(view) if !view.superseded && view.binding == binding => (binding, view.checkpoint),
         _ => (binding, committed),
     }))
@@ -382,7 +406,10 @@ impl HubStore {
             .unwrap_or(0);
         }
 
-        let prior = history_refresh_view_in(&transaction, &vehicle_key)?;
+        // A view of an older revision is not carried forward: that import
+        // lists its rows itself.
+        let prior = current_history_refresh_view_in(&transaction, &vehicle_key)?;
+        let revision = physical_v3_import_revision_in(&transaction, vehicle_id)?.map(|revision| revision.run_id);
         let mut drives = prior.as_ref().map(|view| view.drives.clone()).unwrap_or_default();
         let mut charges = prior.map(|view| view.charges).unwrap_or_default();
         drives.extend(commit.drives.iter().map(|drive| drive.id));
@@ -409,11 +436,77 @@ impl HubStore {
             drives,
             charges,
             completed_dates: Some(completed_dates),
+            revision,
         };
         let value = serde_json::to_string(&view).map_err(StoreError::SerializeLifecycleRow)?;
         put_metadata_in(&transaction, &history_refresh_view_key(&vehicle_key), &value)?;
         self.maybe_stream_fault(StreamFaultPoint::Commit)?;
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
         Ok(Ok(writes))
+    }
+}
+
+#[cfg(test)]
+mod view_revision_tests {
+    use super::*;
+
+    fn run(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    fn put_view(connection: &Connection, vehicle: Uuid, revision: Option<Uuid>) {
+        let view = serde_json::json!({
+            "binding": {
+                "installation_id": run(1), "account_id": run(2), "vehicle_id": vehicle,
+                "generation": 1, "selected_car_id": 101
+            },
+            "checkpoint": { "version": 1, "ranges": [] },
+            "superseded": false,
+            "drives": [7],
+            "charges": [8],
+            "completed_dates": { "drive_end_ms": 5, "charge_end_ms": 6 },
+            "revision": revision,
+        });
+        put_metadata_in(connection, &history_refresh_view_key(&vehicle.to_string()), &view.to_string()).unwrap();
+    }
+
+    fn publish(connection: &Connection, vehicle: Uuid, run_id: Uuid) {
+        let revision = PhysicalV3ImportRevision { run_id, kept: None, head: None, completed_dates: None };
+        put_physical_v3_import_revision_in(connection, vehicle, &revision).unwrap();
+    }
+
+    /// R3-5: a full import that published after the view (an older build's, which
+    /// does not supersede it) leaves the view counting for nothing.
+    #[test]
+    fn a_view_counts_only_while_its_import_revision_is_the_published_one() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute("CREATE TABLE hub_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)", [])
+            .unwrap();
+        let vehicle = run(3);
+        let key = vehicle.to_string();
+        let ids = |connection: &Connection| {
+            history_refresh_view_imported_ids_in(connection, &key, SourceDbProjectionStateEntity::Drive).unwrap()
+        };
+
+        publish(&connection, vehicle, run(10));
+        put_view(&connection, vehicle, Some(run(10)));
+        assert!(current_history_refresh_view_in(&connection, &key).unwrap().is_some());
+        assert_eq!(ids(&connection), [7]);
+        assert!(history_refresh_view_completed_dates_in(&connection, vehicle).unwrap().is_some());
+
+        // Another import publishes without superseding it.
+        publish(&connection, vehicle, run(11));
+        assert!(current_history_refresh_view_in(&connection, &key).unwrap().is_none());
+        assert!(ids(&connection).is_empty(), "its IDs are the new import's own now");
+        assert_eq!(history_refresh_view_completed_dates_in(&connection, vehicle).unwrap(), None);
+
+        // A record that names no revision counts for nothing either.
+        put_view(&connection, vehicle, None);
+        assert!(current_history_refresh_view_in(&connection, &key).unwrap().is_none());
+        // Nor does one when no revision is published.
+        connection.execute("DELETE FROM hub_metadata WHERE key LIKE 'physical_v3_import_revision:%'", []).unwrap();
+        put_view(&connection, vehicle, Some(run(10)));
+        assert!(current_history_refresh_view_in(&connection, &key).unwrap().is_none());
     }
 }

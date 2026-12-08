@@ -28,10 +28,15 @@
 //! unsafe code a page-encrypting SQLite VFS would need (H8 design note), so
 //! there the working copy is a confined plaintext folder instead: made 0700 by
 //! the Hub's user in an admitted scratch folder on the same filesystem as the
-//! live data directory (the run refuses any other), its files pre-created 0600,
-//! reached through the held folder's identity path (`/proc/self/fd/<fd>`), the
-//! copy unlinked once the sealed file is built and the sealed file once it is
-//! open for streaming. Drop empties and removes it on every error path; a
+//! live data directory (the run refuses any other), its files pre-created 0600
+//! through the held descriptor (O_EXCL, no links followed), the copy unlinked
+//! once the sealed file is built and the sealed file once it is open for
+//! streaming. Only the pre-creation and the open of the sealed file go through
+//! the held folder itself (`/proc/self/fd/<fd>`). SQLite resolves that path
+//! to the folder's current textual path before it opens its files, so the
+//! database opens rest on the folder being 0700 and owned by the Hub's user
+//! (nobody else can rename or replace anything inside its private parent),
+//! not on the held descriptor. Drop empties and removes it on every error path; a
 //! killed run's folder (its lock gone with the process) is emptied and removed
 //! by the next run's sweep and by [`sweep_location`] when the service starts.
 //! Its live data and this copy share a filesystem, an owner and a mode, so the
@@ -349,9 +354,11 @@ fn identity_path(folder: &OwnedFd, root: &Path) -> Result<PathBuf, DataRecoveryE
     }
 }
 
-/// The held folder's identity path, `/proc/self/fd/<fd>`: SQLite takes paths,
-/// and this one names the held folder itself, whatever has become of the path
-/// it was made under. A system without `/proc` is refused.
+/// The held folder's identity path, `/proc/self/fd/<fd>`: a path that names
+/// the held folder itself through the kernel, whatever has become of the path
+/// it was made under. SQLite resolves it to the folder's textual path, so it
+/// does not pin SQLite's own opens (see the module note). A system without
+/// `/proc` is refused.
 #[cfg(target_os = "linux")]
 fn identity_path(folder: &OwnedFd, root: &Path) -> Result<PathBuf, DataRecoveryError> {
     use std::os::fd::AsRawFd;
@@ -562,6 +569,19 @@ fn detach(_mount: &Path) -> bool {
     true
 }
 
+/// The order a scratch folder's files go in: the lock last. A kill part way
+/// through then leaves the lock, so the sweep treats the folder as a killed
+/// run's at once instead of keeping the remaining plaintext copy for
+/// [`ORPHAN_AGE`].
+fn removal_order(names: Vec<String>) -> Vec<String> {
+    [IMAGE_NAME, MOUNT_RECORD]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(names.into_iter().filter(|name| name != LOCK_NAME))
+        .chain([LOCK_NAME.to_owned()])
+        .collect()
+}
+
 /// Remove the held scratch folder `folder`, named `name` in `parent`, and
 /// its files. A name that now leads somewhere else is left alone.
 fn remove_root(parent: &OwnedFd, name: &str, folder: &OwnedFd) {
@@ -578,11 +598,7 @@ fn remove_root(parent: &OwnedFd, name: &str, folder: &OwnedFd) {
             }
         }
     }
-    for entry in [IMAGE_NAME, MOUNT_RECORD, LOCK_NAME]
-        .into_iter()
-        .map(str::to_owned)
-        .chain(names)
-    {
+    for entry in removal_order(names) {
         let _ = unlinkat(folder, entry.as_str(), AtFlags::empty());
     }
     if let (Ok(named), Ok(held)) = (statat(parent, name, AtFlags::SYMLINK_NOFOLLOW), fstat(folder))
@@ -685,5 +701,24 @@ pub(super) mod test_support {
     pub(in crate::storage::data_recovery) fn mount_of(root: &Path) -> Option<PathBuf> {
         let folder = rustix::fs::open(root, FOLDER_FLAGS, Mode::empty()).ok()?;
         read_mount_record(&folder)
+    }
+}
+
+#[cfg(test)]
+mod removal_order_tests {
+    use super::{IMAGE_NAME, LOCK_NAME, MOUNT_RECORD, removal_order};
+
+    #[test]
+    fn the_lock_goes_last_so_a_kill_never_leaves_working_files_without_it() {
+        let order = removal_order(vec![
+            "catalogue.sqlite".to_owned(),
+            LOCK_NAME.to_owned(),
+            "sealed.sqlite-journal".to_owned(),
+        ]);
+        assert_eq!(order.last().map(String::as_str), Some(LOCK_NAME));
+        assert_eq!(order.iter().filter(|name| *name == LOCK_NAME).count(), 1);
+        for name in [IMAGE_NAME, MOUNT_RECORD, "catalogue.sqlite", "sealed.sqlite-journal"] {
+            assert!(order.iter().any(|entry| entry == name), "{name} is removed");
+        }
     }
 }

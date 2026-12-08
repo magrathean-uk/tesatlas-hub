@@ -48,7 +48,7 @@ impl HubStore {
         let Some((binding, _)) = history_refresh_checkpoint_in(&connection, vehicle_id)? else {
             return Ok(false);
         };
-        Ok(history_refresh_view_in(&connection, &vehicle_id.to_string())?
+        Ok(current_history_refresh_view_in(&connection, &vehicle_id.to_string())?
             .is_some_and(|view| !view.superseded && view.binding == binding))
     }
 
