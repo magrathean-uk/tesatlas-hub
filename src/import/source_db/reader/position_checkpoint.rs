@@ -16,6 +16,111 @@ const POSITION_CHECKPOINT_WINDOW_RANGES: i32 = 1024;
 pub(crate) struct SourceDbPositionCheckpoint {
     version: u16,
     ranges: Vec<SourceDbPositionRange>,
+    /// Everything else the projection reads, from the same snapshot. Absent
+    /// on checkpoints written before it existed and when it could not be
+    /// read; a refresh then cannot prove the source unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    basis: Option<SourceDbRefreshBasis>,
+}
+
+// A refresh compares the whole basis, so a Hub upgrade or a source schema
+// migration forces one full pass even when no row changed.
+const REFRESH_BASIS_VERSION: u16 = 1;
+const REFRESH_BASIS_PROJECTOR: &str = concat!(env!("CARGO_PKG_VERSION"), "/refresh-basis-1");
+
+/// The rest of the source a history projection depends on: the charge
+/// samples of the car in the same 256-ID ranges as positions, one digest per
+/// smaller table, the observed schema and the projector revision.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SourceDbRefreshBasis {
+    version: u16,
+    projector: String,
+    schema: String,
+    charge_ranges: Vec<SourceDbPositionRange>,
+    tables: Vec<SourceDbTableDigest>,
+    /// One digest per drive and charging process of the car, so a change
+    /// names the sessions it affects.
+    drives: Vec<SourceDbRowDigest>,
+    charging_processes: Vec<SourceDbRowDigest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct SourceDbRowDigest {
+    id: i64,
+    digest: crate::protocol::Sha256Digest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct SourceDbTableDigest {
+    table: String,
+    rows: i64,
+    digest: crate::protocol::Sha256Digest,
+}
+
+/// What differs between a stored and a current checkpoint, and the sessions
+/// it affects: every drive and charging process whose own row changed,
+/// appeared or went, and every parent of a row in a changed range, before or
+/// after. Empty means the source the published history was projected from is
+/// unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SourceDbRefreshChanges {
+    pub(crate) position_ranges: usize,
+    pub(crate) charge_ranges: usize,
+    pub(crate) tables: usize,
+    pub(crate) drives: Vec<i64>,
+    pub(crate) charging_processes: Vec<i64>,
+}
+
+impl SourceDbRefreshChanges {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+fn find_range(ranges: &[SourceDbPositionRange], first_id: i32) -> Option<&SourceDbPositionRange> {
+    ranges
+        .binary_search_by_key(&first_id, |range| range.first_id)
+        .ok()
+        .map(|index| &ranges[index])
+}
+
+/// Ranges added, replaced or removed between two sorted range lists, and the
+/// parents of their rows on either side.
+fn changed_ranges(current: &[SourceDbPositionRange], prior: &[SourceDbPositionRange]) -> (usize, Vec<i64>) {
+    let mut count = 0;
+    let mut parents: Vec<i32> = Vec::new();
+    for range in current {
+        let before = find_range(prior, range.first_id);
+        if before.is_some_and(|before| before.same_rows(range)) {
+            continue;
+        }
+        count += 1;
+        parents.extend(range.parents.iter().chain(before.into_iter().flat_map(|before| &before.parents)));
+    }
+    for range in prior {
+        if find_range(current, range.first_id).is_none() {
+            count += 1;
+            parents.extend(&range.parents);
+        }
+    }
+    (count, parents.into_iter().map(i64::from).collect())
+}
+
+/// Rows added, changed or removed between two ID-ordered digest lists.
+fn changed_rows(current: &[SourceDbRowDigest], prior: &[SourceDbRowDigest]) -> Vec<i64> {
+    let find = |rows: &[SourceDbRowDigest], id| rows.binary_search_by_key(&id, |row: &SourceDbRowDigest| row.id);
+    current
+        .iter()
+        .filter(|row| find(prior, row.id).map_or(true, |index| prior[index].digest != row.digest))
+        .chain(prior.iter().filter(|row| find(current, row.id).is_err()))
+        .map(|row| row.id)
+        .collect()
+}
+
+fn sorted_ids(mut ids: Vec<i64>) -> Vec<i64> {
+    ids.sort_unstable();
+    ids.dedup();
+    ids
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -23,6 +128,17 @@ struct SourceDbPositionRange {
     first_id: i32,
     count: u16,
     digest: crate::protocol::Sha256Digest,
+    /// The distinct parents of the range's rows, ascending: drives of
+    /// positions, charging processes of charge samples. They name what a
+    /// changed range affects; they are not part of the range's identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parents: Vec<i32>,
+}
+
+impl SourceDbPositionRange {
+    fn same_rows(&self, other: &Self) -> bool {
+        self.first_id == other.first_id && self.count == other.count && self.digest == other.digest
+    }
 }
 
 /// The verified raw archive for the exact predecessor named by the census.
@@ -40,9 +156,62 @@ pub(crate) struct HistoryPositionArchive {
 
 impl SourceDbPositionCheckpoint {
     fn has_range(&self, wanted: &SourceDbPositionRange) -> bool {
-        self.ranges
-            .binary_search_by_key(&wanted.first_id, |range| range.first_id)
-            .is_ok_and(|index| &self.ranges[index] == wanted)
+        find_range(&self.ranges, wanted.first_id).is_some_and(|range| range.same_rows(wanted))
+    }
+
+    /// The changes since `stored`, or `None` when the two cannot be
+    /// compared: either side lacks a basis, or the checkpoint, basis,
+    /// projector or schema revision differs (a full pass is then needed).
+    pub(crate) fn refresh_changes(&self, stored: &Self) -> Option<SourceDbRefreshChanges> {
+        let (Some(current), Some(prior)) = (&self.basis, &stored.basis) else {
+            return None;
+        };
+        if self.version != POSITION_CHECKPOINT_VERSION
+            || stored.version != self.version
+            || current.version != REFRESH_BASIS_VERSION
+            || prior.version != current.version
+            || current.projector != prior.projector
+            || current.schema != prior.schema
+        {
+            return None;
+        }
+        let tables = current
+            .tables
+            .iter()
+            .filter(|table| !prior.tables.contains(table))
+            .count()
+            + prior
+                .tables
+                .iter()
+                .filter(|table| !current.tables.iter().any(|current| current.table == table.table))
+                .count();
+        let (position_ranges, mut drives) = changed_ranges(&self.ranges, &stored.ranges);
+        let (charge_ranges, mut charging_processes) =
+            changed_ranges(&current.charge_ranges, &prior.charge_ranges);
+        drives.extend(changed_rows(&current.drives, &prior.drives));
+        charging_processes.extend(changed_rows(&current.charging_processes, &prior.charging_processes));
+        Some(SourceDbRefreshChanges {
+            position_ranges,
+            charge_ranges,
+            tables,
+            drives: sorted_ids(drives),
+            charging_processes: sorted_ids(charging_processes),
+        })
+    }
+
+    pub(crate) fn has_refresh_basis(&self) -> bool {
+        self.basis.is_some()
+    }
+
+    /// Rows the checkpoint read from the source: one per range and table.
+    pub(crate) fn basis_rows(&self) -> usize {
+        self.ranges.len()
+            + self.basis.as_ref().map_or(0, |basis| {
+                basis.charge_ranges.len()
+                    + basis.tables.len()
+                    + basis.drives.len()
+                    + basis.charging_processes.len()
+            })
     }
 
     pub(crate) fn bounded_change_count(&self, prior: &Self) -> Option<usize> {
@@ -142,7 +311,9 @@ fn source_db_position_checkpoint_sql() -> String {
                     pg_catalog.encode(pg_catalog.sha256(
                         pg_catalog.record_send(ROW({columns}))
                     ), 'hex'), '' ORDER BY position.id
-                ), 'UTF8')) AS digest
+                ), 'UTF8')) AS digest,
+                pg_catalog.array_agg(DISTINCT position.drive_id ORDER BY position.drive_id)
+                    FILTER (WHERE position.drive_id IS NOT NULL) AS parent_ids
            FROM public.positions AS position
           WHERE position.car_id = $1
             AND position.id BETWEEN $2 AND $3
@@ -150,6 +321,188 @@ fn source_db_position_checkpoint_sql() -> String {
           ORDER BY 1
           LIMIT $4"
     )
+}
+
+fn source_db_charge_checkpoint_sql() -> String {
+    let columns = crate::source_db_schema::pinned_source_column_names(SourceTable::Charges)
+        .map(|column| format!("charge.\"{column}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "SELECT charge.id / {POSITION_CHECKPOINT_WIDTH} * {POSITION_CHECKPOINT_WIDTH} AS first_id,
+                count(*)::integer AS row_count,
+                min(charge.id) AS minimum_id,
+                pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.string_agg(
+                    pg_catalog.encode(pg_catalog.sha256(
+                        pg_catalog.record_send(ROW({columns}))
+                    ), 'hex'), '' ORDER BY charge.id
+                ), 'UTF8')) AS digest,
+                pg_catalog.array_agg(DISTINCT charge.charging_process_id ORDER BY charge.charging_process_id)
+                    AS parent_ids
+           FROM public.charges AS charge
+           JOIN public.charging_processes AS process ON process.id = charge.charging_process_id
+          WHERE process.car_id = $1
+            AND charge.id BETWEEN $2 AND $3
+          GROUP BY 1
+          ORDER BY 1
+          LIMIT $4"
+    )
+}
+
+const CHARGE_CHECKPOINT_NEXT_ID_SQL: &str = "SELECT min(charge.id) AS next_id
+       FROM public.charges AS charge
+       JOIN public.charging_processes AS process ON process.id = charge.charging_process_id
+      WHERE process.car_id = $1 AND charge.id >= $2";
+
+/// The smaller relations a history projection reads, each with the rows of
+/// the selected car (`$1`) it reads. Positions and charge samples are
+/// digested in ranges instead.
+const REFRESH_BASIS_TABLES: [(SourceTable, &str); 7] = [
+    (SourceTable::Cars, "t.id = $1"),
+    (
+        SourceTable::CarSettings,
+        "t.id IN (SELECT car.settings_id FROM public.cars AS car WHERE car.id = $1)",
+    ),
+    (SourceTable::Settings, "true"),
+    (SourceTable::States, "t.car_id = $1"),
+    (SourceTable::Updates, "t.car_id = $1"),
+    (SourceTable::Addresses, "true"),
+    (SourceTable::Geofences, "true"),
+];
+
+// The sessions of the car, one digest per row, bounded like the direct
+// reader's retained drives and charging processes.
+const REFRESH_BASIS_SESSION_TABLES: [SourceTable; 2] = [SourceTable::Drives, SourceTable::ChargingProcesses];
+const MAX_REFRESH_BASIS_SESSION_ROWS: usize = 32_768;
+
+fn source_db_refresh_basis_rows_sql(table: SourceTable) -> String {
+    let columns = crate::source_db_schema::pinned_source_column_names(table)
+        .map(|column| format!("t.\"{column}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "SELECT t.id::bigint AS id,
+                pg_catalog.sha256(pg_catalog.record_send(ROW({columns}))) AS digest
+           FROM public.\"{name}\" AS t
+          WHERE t.car_id = $1
+          ORDER BY t.id",
+        name = table.name(),
+    )
+}
+
+/// One statement: per table the row count and the digest of its pinned
+/// columns in primary-key order, encoded as the range digests are.
+fn source_db_refresh_basis_tables_sql() -> String {
+    REFRESH_BASIS_TABLES
+        .iter()
+        .map(|(table, filter)| {
+            let columns = crate::source_db_schema::pinned_source_column_names(*table)
+                .map(|column| format!("t.\"{column}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let name = table.name();
+            format!(
+                "SELECT '{name}'::text AS table_name,
+                        count(*)::bigint AS row_count,
+                        pg_catalog.sha256(pg_catalog.convert_to(COALESCE(pg_catalog.string_agg(
+                            pg_catalog.encode(pg_catalog.sha256(
+                                pg_catalog.record_send(ROW({columns}))
+                            ), 'hex'), '' ORDER BY t.id
+                        ), ''), 'UTF8')) AS digest
+                   FROM public.\"{name}\" AS t
+                  WHERE {filter}"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n UNION ALL\n")
+}
+
+async fn read_refresh_basis(
+    client: &Client,
+    selected_car_id: i16,
+    limits: SourceDbReadLimits,
+    schema_fingerprint: &str,
+) -> Result<SourceDbRefreshBasis, SourceDbReaderError> {
+    const TABLE: &str = "refresh_basis";
+    let charges = RangeDigestQueries {
+        table: "charge_checkpoint",
+        next_id_sql: CHARGE_CHECKPOINT_NEXT_ID_SQL.to_owned(),
+        window_sql: source_db_charge_checkpoint_sql(),
+    };
+    let charge_ranges = read_range_digests_in_windows(
+        client, selected_car_id, limits, POSITION_CHECKPOINT_WINDOW_RANGES, &charges,
+    )
+    .await?;
+    let reply_deadline = limits
+        .checkpoint_statement_timeout
+        .saturating_add(SOURCE_REPLY_GRACE)
+        .min(source_reply_deadline(limits));
+    let rows = query_bounded(
+        client,
+        &source_db_refresh_basis_tables_sql(),
+        &[&selected_car_id],
+        TABLE,
+        SourceReadBudget::new(REFRESH_BASIS_TABLES.len(), MIN_SOURCE_PAGE_BYTES)
+            .with_reply_deadline(reply_deadline),
+    )
+    .await?;
+    if rows.len() != REFRESH_BASIS_TABLES.len() {
+        return Err(SourceDbReaderError::NonProgressingPage { table: TABLE });
+    }
+    let mut tables = Vec::with_capacity(rows.len());
+    for (row, (expected, _)) in rows.iter().zip(REFRESH_BASIS_TABLES) {
+        let table: String = row.try_get("table_name")?;
+        let count = required_i64(row, TABLE, "row_count")?;
+        let digest: &[u8] = row.try_get("digest")?;
+        if table != expected.name() || count < 0 || digest.len() != 32 {
+            return Err(SourceDbReaderError::NonProgressingPage { table: TABLE });
+        }
+        tables.push(SourceDbTableDigest {
+            table,
+            rows: count,
+            digest: crate::protocol::Sha256Digest::from_bytes(
+                digest.try_into().expect("validated SHA-256 length"),
+            ),
+        });
+    }
+    let mut sessions = Vec::with_capacity(REFRESH_BASIS_SESSION_TABLES.len());
+    for table in REFRESH_BASIS_SESSION_TABLES {
+        let rows = query_bounded(
+            client,
+            &source_db_refresh_basis_rows_sql(table),
+            &[&selected_car_id],
+            table.name(),
+            SourceReadBudget::new(MAX_REFRESH_BASIS_SESSION_ROWS, 4 * MIN_SOURCE_PAGE_BYTES)
+                .with_reply_deadline(reply_deadline),
+        )
+        .await?;
+        let mut digests: Vec<SourceDbRowDigest> = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id = required_i64(&row, table.name(), "id")?;
+            let digest: &[u8] = row.try_get("digest")?;
+            if id <= 0 || digest.len() != 32 || digests.last().is_some_and(|last| last.id >= id) {
+                return Err(SourceDbReaderError::NonProgressingPage { table: table.name() });
+            }
+            digests.push(SourceDbRowDigest {
+                id,
+                digest: crate::protocol::Sha256Digest::from_bytes(
+                    digest.try_into().expect("validated SHA-256 length"),
+                ),
+            });
+        }
+        sessions.push(digests);
+    }
+    let charging_processes = sessions.pop().expect("charging process digests");
+    let drives = sessions.pop().expect("drive digests");
+    Ok(SourceDbRefreshBasis {
+        version: REFRESH_BASIS_VERSION,
+        projector: REFRESH_BASIS_PROJECTOR.to_owned(),
+        schema: schema_fingerprint.to_owned(),
+        charge_ranges,
+        tables,
+        drives,
+        charging_processes,
+    })
 }
 
 // The primary-key index finds the next selected-car position, so a gap in the
@@ -177,6 +530,7 @@ pub(crate) async fn read_source_db_position_checkpoint(
     password: &SourceDbPassword,
     selected_car_id: i16,
     limits: SourceDbReadLimits,
+    schema_fingerprint: &str,
 ) -> Result<SourceDbPositionCheckpoint, SourceDbReaderError> {
     // A capped optional probe must not abort the owner's exported transaction.
     let lane = open_snapshot_capture_lane(source, password, lease.snapshot_id(), limits).await?;
@@ -190,8 +544,43 @@ pub(crate) async fn read_source_db_position_checkpoint(
     }
     .await;
     let closed = lane.finish().await;
+    let mut checkpoint = match (result, closed) {
+        (Ok(checkpoint), Ok(())) => checkpoint,
+        (Err(error), _) | (_, Err(error)) => return Err(error),
+    };
+    // The basis is optional and has its own lane on the same snapshot: a
+    // failure leaves this checkpoint for position reuse, and the next
+    // refresh takes the full path.
+    match read_source_db_refresh_basis(lease, source, password, selected_car_id, limits, schema_fingerprint).await {
+        Ok(basis) => checkpoint.basis = Some(basis),
+        Err(error) => {
+            tracing::warn!(%error, "refresh basis unavailable; the next refresh reads the whole history");
+        }
+    }
+    Ok(checkpoint)
+}
+
+async fn read_source_db_refresh_basis(
+    lease: &ExportedSnapshotLease,
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    selected_car_id: i16,
+    limits: SourceDbReadLimits,
+    schema_fingerprint: &str,
+) -> Result<SourceDbRefreshBasis, SourceDbReaderError> {
+    let lane = open_snapshot_capture_lane(source, password, lease.snapshot_id(), limits).await?;
+    let result = async {
+        lane.client()
+            .batch_execute(&position_checkpoint_statement_timeout_sql(
+                limits.checkpoint_statement_timeout,
+            ))
+            .await?;
+        read_refresh_basis(lane.client(), selected_car_id, limits, schema_fingerprint).await
+    }
+    .await;
+    let closed = lane.finish().await;
     match (result, closed) {
-        (Ok(checkpoint), Ok(())) => Ok(checkpoint),
+        (Ok(basis), Ok(())) => Ok(basis),
         (Err(error), _) | (_, Err(error)) => Err(error),
     }
 }
@@ -211,7 +600,35 @@ async fn read_position_ranges_in_windows(
     limits: SourceDbReadLimits,
     window: i32,
 ) -> Result<SourceDbPositionCheckpoint, SourceDbReaderError> {
-    const TABLE: &str = "position_checkpoint";
+    let queries = RangeDigestQueries {
+        table: "position_checkpoint",
+        next_id_sql: POSITION_CHECKPOINT_NEXT_ID_SQL.to_owned(),
+        window_sql: source_db_position_checkpoint_sql(),
+    };
+    let ranges = read_range_digests_in_windows(client, selected_car_id, limits, window, &queries).await?;
+    Ok(SourceDbPositionCheckpoint {
+        version: POSITION_CHECKPOINT_VERSION,
+        ranges,
+        basis: None,
+    })
+}
+
+/// The two statements of one windowed range digest: the next ID of the car
+/// at or after `$2`, and the ranges of one aligned window `$2..=$3`.
+struct RangeDigestQueries {
+    table: &'static str,
+    next_id_sql: String,
+    window_sql: String,
+}
+
+async fn read_range_digests_in_windows(
+    client: &Client,
+    selected_car_id: i16,
+    limits: SourceDbReadLimits,
+    window: i32,
+    queries: &RangeDigestQueries,
+) -> Result<Vec<SourceDbPositionRange>, SourceDbReaderError> {
+    let table = queries.table;
     debug_assert!((1..=i32::MAX / POSITION_CHECKPOINT_WIDTH).contains(&window));
     let max_ranges = MAX_POSITION_CHECKPOINT_RANGES.min(limits.maximum_rows);
     let window_ranges = usize::try_from(window).expect("positive window");
@@ -222,7 +639,7 @@ async fn read_position_ranges_in_windows(
         .checkpoint_statement_timeout
         .saturating_add(SOURCE_REPLY_GRACE)
         .min(source_reply_deadline(limits));
-    let window_sql = source_db_position_checkpoint_sql();
+    let window_sql = &queries.window_sql;
     let started = std::time::Instant::now();
     let mut statements = 0_u64;
     let mut ranges = Vec::new();
@@ -231,42 +648,49 @@ async fn read_position_ranges_in_windows(
     loop {
         let next = query_bounded(
             client,
-            POSITION_CHECKPOINT_NEXT_ID_SQL,
+            &queries.next_id_sql,
             &[&selected_car_id, &from_id],
-            TABLE,
+            table,
             SourceReadBudget::new(1, MIN_SOURCE_PAGE_BYTES).with_reply_deadline(reply_deadline),
         )
         .await?;
         statements += 1;
         let next_id: Option<i32> = match next.as_slice() {
             [row] => row.try_get("next_id")?,
-            _ => return Err(SourceDbReaderError::NonProgressingPage { table: TABLE }),
+            _ => return Err(SourceDbReaderError::NonProgressingPage { table }),
         };
         let Some(next_id) = next_id else {
             break;
         };
         if next_id < from_id {
-            return Err(SourceDbReaderError::NonProgressingPage { table: TABLE });
+            return Err(SourceDbReaderError::NonProgressingPage { table });
         }
         let (window_first, window_last) = position_checkpoint_window(next_id, window);
         let rows = query_bounded(
             client,
-            &window_sql,
+            window_sql,
             &[&selected_car_id, &window_first, &window_last, &lookahead],
-            TABLE,
+            table,
             SourceReadBudget::new(window_ranges, MAX_POSITION_CHECKPOINT_BYTES)
                 .with_reply_deadline(reply_deadline),
         )
         .await?;
         statements += 1;
         if rows.is_empty() {
-            return Err(SourceDbReaderError::NonProgressingPage { table: TABLE });
+            return Err(SourceDbReaderError::NonProgressingPage { table });
         }
         for row in rows {
-            let first_id = required_i32(&row, TABLE, "first_id")?;
-            let minimum_id = required_i32(&row, TABLE, "minimum_id")?;
-            let count = required_i32(&row, TABLE, "row_count")?;
+            let first_id = required_i32(&row, table, "first_id")?;
+            let minimum_id = required_i32(&row, table, "minimum_id")?;
+            let count = required_i32(&row, table, "row_count")?;
             let digest: &[u8] = row.try_get("digest")?;
+            let parents = row.try_get::<_, Option<Vec<i32>>>("parent_ids")?.unwrap_or_default();
+            if parents.len() > usize::try_from(count).unwrap_or(0)
+                || parents.iter().any(|parent| *parent <= 0)
+                || parents.windows(2).any(|pair| pair[0] >= pair[1])
+            {
+                return Err(SourceDbReaderError::NonProgressingPage { table });
+            }
             if minimum_id <= 0
                 || first_id < 0
                 || first_id % POSITION_CHECKPOINT_WIDTH != 0
@@ -275,11 +699,11 @@ async fn read_position_ranges_in_windows(
                 || !(1..=POSITION_CHECKPOINT_WIDTH).contains(&count)
                 || digest.len() != 32
             {
-                return Err(SourceDbReaderError::NonProgressingPage { table: TABLE });
+                return Err(SourceDbReaderError::NonProgressingPage { table });
             }
             if ranges.len() == max_ranges {
                 return Err(SourceDbReaderError::SourceReadBudgetExceeded {
-                    table: TABLE,
+                    table,
                     limit: SourceBudgetLimit::Rows,
                     maximum: max_ranges,
                 });
@@ -291,6 +715,7 @@ async fn read_position_ranges_in_windows(
                 digest: crate::protocol::Sha256Digest::from_bytes(
                     digest.try_into().expect("validated SHA-256 length"),
                 ),
+                parents,
             });
         }
         let Some(after) = window_last.checked_add(1) else {
@@ -299,15 +724,13 @@ async fn read_position_ranges_in_windows(
         from_id = after;
     }
     tracing::info!(
+        table,
         ranges = ranges.len(),
         statements,
         duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-        "read the source position checkpoint"
+        "read the source range checkpoint"
     );
-    Ok(SourceDbPositionCheckpoint {
-        version: POSITION_CHECKPOINT_VERSION,
-        ranges,
-    })
+    Ok(ranges)
 }
 
 /// Use the physical capture as the compatibility input with the same
@@ -376,8 +799,10 @@ fn position_checkpoint_budget_counts_removed_and_replaced_ranges_once() {
                     first_id: i32::try_from(index).unwrap() * POSITION_CHECKPOINT_WIDTH,
                     count: 1,
                     digest: crate::protocol::Sha256Digest::from_bytes([0; 32]),
+                    parents: Vec::new(),
                 })
                 .collect(),
+            basis: None,
         }
     }
     let prior = checkpoint(MAX_CHANGED_POSITION_RANGES + 1);
@@ -387,6 +812,192 @@ fn position_checkpoint_budget_counts_removed_and_replaced_ranges_once() {
     assert_eq!(one_replacement.bounded_change_count(&prior), Some(1));
     assert_eq!(checkpoint(1).bounded_change_count(&prior), Some(MAX_CHANGED_POSITION_RANGES));
     assert_eq!(prior.bounded_change_count(&prior), Some(0));
+}
+
+#[cfg(test)]
+fn refresh_basis_checkpoint(ranges: usize, charge_ranges: usize) -> SourceDbPositionCheckpoint {
+    // Range i holds rows of drive (or process) 1000 + i; sessions 1000.. exist.
+    let range = |index: usize, digest: u8| SourceDbPositionRange {
+        first_id: i32::try_from(index).unwrap() * POSITION_CHECKPOINT_WIDTH,
+        count: 3,
+        digest: crate::protocol::Sha256Digest::from_bytes([digest; 32]),
+        parents: vec![1000 + i32::try_from(index).unwrap()],
+    };
+    let sessions = |count: usize| {
+        (0..count)
+            .map(|index| SourceDbRowDigest {
+                id: 1000 + i64::try_from(index).unwrap(),
+                digest: crate::protocol::Sha256Digest::from_bytes([5; 32]),
+            })
+            .collect()
+    };
+    SourceDbPositionCheckpoint {
+        version: POSITION_CHECKPOINT_VERSION,
+        ranges: (0..ranges).map(|index| range(index, 1)).collect(),
+        basis: Some(SourceDbRefreshBasis {
+            version: REFRESH_BASIS_VERSION,
+            projector: REFRESH_BASIS_PROJECTOR.to_owned(),
+            schema: "schema-fingerprint".to_owned(),
+            charge_ranges: (0..charge_ranges).map(|index| range(index, 2)).collect(),
+            tables: REFRESH_BASIS_TABLES
+                .iter()
+                .map(|(table, _)| SourceDbTableDigest {
+                    table: table.name().to_owned(),
+                    rows: 4,
+                    digest: crate::protocol::Sha256Digest::from_bytes([3; 32]),
+                })
+                .collect(),
+            drives: sessions(ranges),
+            charging_processes: sessions(charge_ranges),
+        }),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn refresh_changes_name_the_sessions_each_change_affects() {
+    let stored = refresh_basis_checkpoint(200, 10);
+    assert!(refresh_basis_checkpoint(200, 10).refresh_changes(&stored).unwrap().is_empty());
+    assert_eq!(stored.basis_rows(), 200 + 10 + REFRESH_BASIS_TABLES.len() + 200 + 10);
+
+    // An edited old position range names only the drive its rows belong to.
+    let mut edited = stored.clone();
+    edited.ranges[3].digest = crate::protocol::Sha256Digest::from_bytes([9; 32]);
+    assert_eq!(
+        edited.refresh_changes(&stored),
+        Some(SourceDbRefreshChanges { position_ranges: 1, drives: vec![1003], ..Default::default() }),
+    );
+
+    // An appended drive and charge: the new drive and process rows, their new
+    // ranges, and the previous last range that the new rows joined.
+    let mut appended = stored.clone();
+    appended.ranges[199].digest = crate::protocol::Sha256Digest::from_bytes([8; 32]);
+    appended.ranges[199].parents.push(1200);
+    appended.ranges.push(SourceDbPositionRange {
+        first_id: 200 * POSITION_CHECKPOINT_WIDTH,
+        count: 256,
+        digest: crate::protocol::Sha256Digest::from_bytes([8; 32]),
+        parents: vec![1200],
+    });
+    let basis = appended.basis.as_mut().unwrap();
+    basis.drives.push(SourceDbRowDigest { id: 1200, digest: crate::protocol::Sha256Digest::from_bytes([5; 32]) });
+    basis.charging_processes.push(SourceDbRowDigest {
+        id: 1010,
+        digest: crate::protocol::Sha256Digest::from_bytes([5; 32]),
+    });
+    basis.charge_ranges.push(SourceDbPositionRange {
+        first_id: 10 * POSITION_CHECKPOINT_WIDTH,
+        count: 2,
+        digest: crate::protocol::Sha256Digest::from_bytes([8; 32]),
+        parents: vec![1010],
+    });
+    basis.tables[3].rows += 1;
+    assert_eq!(
+        appended.refresh_changes(&stored),
+        Some(SourceDbRefreshChanges {
+            position_ranges: 2,
+            charge_ranges: 1,
+            tables: 1,
+            drives: vec![1199, 1200],
+            charging_processes: vec![1010],
+        }),
+    );
+
+    // A deleted charging process and its samples: the stored parents name it.
+    let mut deleted = stored.clone();
+    let basis = deleted.basis.as_mut().unwrap();
+    basis.charge_ranges.remove(4);
+    basis.charging_processes.remove(4);
+    assert_eq!(
+        deleted.refresh_changes(&stored),
+        Some(SourceDbRefreshChanges { charge_ranges: 1, charging_processes: vec![1004], ..Default::default() }),
+    );
+    // An edited drive row alone names that drive.
+    let mut drive_row = stored.clone();
+    drive_row.basis.as_mut().unwrap().drives[7].digest = crate::protocol::Sha256Digest::from_bytes([6; 32]);
+    assert_eq!(drive_row.refresh_changes(&stored).unwrap().drives, [1007]);
+    let mut gone = stored.clone();
+    gone.ranges.clear();
+    assert_eq!(gone.refresh_changes(&stored).unwrap().position_ranges, 200);
+}
+
+#[cfg(test)]
+#[test]
+fn range_parents_do_not_change_a_ranges_identity_for_reuse() {
+    let stored = refresh_basis_checkpoint(70, 0);
+    let mut without_parents = stored.clone();
+    for range in &mut without_parents.ranges {
+        range.parents.clear();
+    }
+    assert_eq!(without_parents.bounded_change_count(&stored), Some(0));
+    assert!(without_parents.ranges.iter().all(|range| stored.has_range(range)));
+}
+
+#[cfg(test)]
+#[test]
+fn refresh_changes_need_the_same_basis_revision_on_both_sides() {
+    let stored = refresh_basis_checkpoint(5, 1);
+    let mut without = stored.clone();
+    without.basis = None;
+    assert_eq!(without.refresh_changes(&stored), None);
+    assert_eq!(stored.refresh_changes(&without), None);
+    for change in [
+        |basis: &mut SourceDbRefreshBasis| basis.projector.push('x'),
+        |basis: &mut SourceDbRefreshBasis| basis.schema.push('x'),
+        |basis: &mut SourceDbRefreshBasis| basis.version += 1,
+    ] {
+        let mut current = stored.clone();
+        change(current.basis.as_mut().unwrap());
+        assert_eq!(current.refresh_changes(&stored), None);
+    }
+    let mut other_version = stored.clone();
+    other_version.version += 1;
+    assert_eq!(other_version.refresh_changes(&stored), None);
+}
+
+#[cfg(test)]
+#[test]
+fn a_checkpoint_written_before_the_basis_reads_back_in_its_earlier_shape() {
+    // Intents and committed checkpoints are compared after a JSON round trip.
+    let digest = serde_json::to_value(crate::protocol::Sha256Digest::from_bytes([7; 32])).unwrap();
+    let earlier = serde_json::json!({
+        "version": 1,
+        "ranges": [{"first_id": 256, "count": 2, "digest": digest}],
+    });
+    let checkpoint: SourceDbPositionCheckpoint =
+        serde_json::from_value(earlier.clone()).expect("earlier shape");
+    assert!(!checkpoint.has_refresh_basis());
+    assert_eq!(serde_json::to_value(&checkpoint).unwrap(), earlier);
+    let current = refresh_basis_checkpoint(1, 1);
+    let round_trip: SourceDbPositionCheckpoint =
+        serde_json::from_str(&serde_json::to_string(&current).unwrap()).unwrap();
+    assert_eq!(round_trip, current);
+}
+
+#[cfg(test)]
+#[test]
+fn refresh_basis_statements_digest_every_projection_input_in_key_order() {
+    let tables = source_db_refresh_basis_tables_sql();
+    for (table, filter) in REFRESH_BASIS_TABLES {
+        assert!(tables.contains(&format!("FROM public.\"{}\" AS t", table.name())), "{tables}");
+        assert!(tables.contains(filter), "{tables}");
+    }
+    assert_eq!(tables.matches("ORDER BY t.id").count(), REFRESH_BASIS_TABLES.len());
+    assert_eq!(tables.matches("UNION ALL").count(), REFRESH_BASIS_TABLES.len() - 1);
+    // Positions and charge samples are digested in ranges, never whole.
+    assert!(!tables.contains("public.\"positions\"") && !tables.contains("public.\"charges\""));
+    for table in REFRESH_BASIS_SESSION_TABLES {
+        let rows = source_db_refresh_basis_rows_sql(table);
+        assert!(rows.contains("WHERE t.car_id = $1") && rows.contains("ORDER BY t.id"), "{rows}");
+        assert!(!tables.contains(&format!("public.\"{}\"", table.name())), "{tables}");
+    }
+    assert!(source_db_position_checkpoint_sql().contains("AS parent_ids"));
+    let charges = source_db_charge_checkpoint_sql();
+    assert!(charges.contains("AS parent_ids"), "{charges}");
+    assert!(charges.contains("charge.id BETWEEN $2 AND $3"), "{charges}");
+    assert!(charges.contains("process.car_id = $1"), "{charges}");
+    assert!(charges.contains("LIMIT $4"), "{charges}");
+    assert!(CHARGE_CHECKPOINT_NEXT_ID_SQL.contains("process.car_id = $1"));
 }
 
 #[cfg(test)]
@@ -511,5 +1122,60 @@ async fn position_checkpoint_windows_finish_under_a_limit_one_whole_car_statemen
     assert_eq!(production, single);
     assert_eq!(windowed.bounded_change_count(&single), Some(0));
     drop(client);
+    let _ = connection.await;
+}
+
+/// H6: the refresh basis names what each change affects. Point
+/// TESATLAS_HUB_W07_TEST_SOURCE and TESATLAS_HUB_W07_TEST_SOCKET at a fresh
+/// disposable two-car fixture; the test edits it as the fixture owner.
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn refresh_basis_names_the_sessions_a_source_edit_affects() {
+    let url = std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL");
+    let mut config: tokio_postgres::Config = url.parse().expect("credential-free fixture URL");
+    assert_eq!(config.get_user(), Some("fixture_reader"));
+    config.password("fixture-password");
+    let (client, connection) = config.connect(tokio_postgres::NoTls).await.expect("fixture reader");
+    let connection = tokio::spawn(connection);
+    let port = config.get_ports().first().copied().expect("fixture port");
+    let (owner, owner_connection) = tokio_postgres::Config::new()
+        .host_path(std::env::var("TESATLAS_HUB_W07_TEST_SOCKET").expect("fixture owner socket"))
+        .port(port)
+        .dbname("source_fixture")
+        .user("fixture_owner")
+        .connect(tokio_postgres::NoTls)
+        .await
+        .expect("disposable fixture owner");
+    let owner_connection = tokio::spawn(owner_connection);
+    let limits = SourceDbReadLimits::default();
+    let read = || async {
+        client.batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await.unwrap();
+        let mut checkpoint = read_position_ranges(&client, 101, limits).await.expect("position ranges");
+        checkpoint.basis = Some(read_refresh_basis(&client, 101, limits, "fixture").await.expect("basis"));
+        client.batch_execute("ROLLBACK").await.unwrap();
+        checkpoint
+    };
+    let mut stored = read().await;
+    assert!(read().await.refresh_changes(&stored).unwrap().is_empty());
+    // Positions 1301..1304 share one 256-ID range, which holds drives 1101 and 1102.
+    for (change, drives, processes) in [
+        ("UPDATE public.positions SET latitude = latitude + 0.000001 WHERE id = 1301", vec![1101, 1102], vec![]),
+        ("UPDATE public.drives SET distance = 15.5 WHERE id = 1101", vec![1101], vec![]),
+        ("UPDATE public.charges SET battery_level = 43 WHERE id = 1401", vec![], vec![1201]),
+        ("UPDATE public.charging_processes SET duration_min = 61 WHERE id = 1201", vec![], vec![1201]),
+        ("DELETE FROM public.charges WHERE id = 1402", vec![], vec![1201]),
+        // The other car's rows are outside the basis.
+        ("UPDATE public.positions SET latitude = latitude + 0.000001 WHERE id = 2301", vec![], vec![]),
+    ] {
+        owner.batch_execute(change).await.unwrap_or_else(|error| panic!("{change}: {error}"));
+        let current = read().await;
+        let changes = current.refresh_changes(&stored).expect("comparable basis");
+        assert_eq!((changes.drives, changes.charging_processes), (drives, processes), "{change}");
+        stored = current;
+    }
+    drop(owner);
+    drop(client);
+    let _ = owner_connection.await;
     let _ = connection.await;
 }
