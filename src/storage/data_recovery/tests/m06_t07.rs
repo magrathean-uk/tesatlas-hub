@@ -242,10 +242,11 @@ fn backup_large_catalogue_pin_table_comes_from_the_schema_migration() {
 
 /// A sealed copy and a restored catalogue keep the pin table and carry no pin
 /// rows, and no bytes of rows deleted from the live catalogue, on the
-/// in-memory path and on the encrypted scratch path.
+/// in-memory path and on the scratch path (the encrypted volume on the Mac,
+/// the private working folder on Linux).
 #[test]
 fn backup_large_catalogue_sealed_copies_carry_no_pins_or_deleted_bytes() {
-    let paths: &[Option<u64>] = if cfg!(target_os = "macos") {
+    let paths: &[Option<u64>] = if cfg!(any(target_os = "macos", target_os = "linux")) {
         &[None, Some(0)]
     } else {
         &[None]
@@ -451,7 +452,7 @@ fn backup_large_catalogue_stale_scratch_of_a_killed_run_is_removed() {
 /// Back up and restore a catalogue above the in-memory cap in a process of its
 /// own, under a memory limit below one copy of that catalogue, scanning the
 /// disk while the run holds the copy.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn backup_large_catalogue_backs_up_and_restores_above_the_cap_under_a_memory_limit() {
     let work = tempfile::tempdir().expect("work folder");
@@ -459,9 +460,17 @@ fn backup_large_catalogue_backs_up_and_restores_above_the_cap_under_a_memory_lim
     let module = module_path!()
         .split_once("::")
         .map_or(module_path!(), |(_, rest)| rest);
-    let output = std::process::Command::new("/usr/bin/time")
-        .arg("-l")
-        .arg(std::env::current_exe().expect("test binary"))
+    // The Mac measures the child's peak with time(1); Linux reads the child's
+    // own high-water mark (VmHWM), which it reports.
+    let test_binary = std::env::current_exe().expect("test binary");
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = std::process::Command::new("/usr/bin/time");
+        command.arg("-l").arg(&test_binary);
+        command
+    } else {
+        std::process::Command::new(&test_binary)
+    };
+    let output = command
         .args([
             "--exact",
             &format!("{module}::backup_large_catalogue_child_run"),
@@ -478,12 +487,6 @@ fn backup_large_catalogue_backs_up_and_restores_above_the_cap_under_a_memory_lim
         output.status.success() && stdout.contains("1 passed"),
         "the large run failed:\n{stdout}\n{stderr}"
     );
-    let peak: u64 = stderr
-        .lines()
-        .find(|line| line.contains("maximum resident set size"))
-        .and_then(|line| line.split_whitespace().next())
-        .and_then(|value| value.parse().ok())
-        .expect("peak resident set size");
     let fields: BTreeMap<String, String> = fs::read_to_string(&report)
         .expect("child report")
         .lines()
@@ -491,6 +494,21 @@ fn backup_large_catalogue_backs_up_and_restores_above_the_cap_under_a_memory_lim
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
         .collect();
     let number = |key: &str| -> u64 { fields[key].parse().expect(key) };
+    let peak: u64 = if cfg!(target_os = "macos") {
+        stderr
+            .lines()
+            .find(|line| line.contains("maximum resident set size"))
+            .and_then(|line| line.split_whitespace().next())
+            .and_then(|value| value.parse().ok())
+            .expect("peak resident set size")
+    } else {
+        number("peak_rss_bytes")
+    };
+    println!(
+        "large run: catalogue {} bytes, archive {} bytes, peak RSS {peak} bytes",
+        number("catalogue_bytes"),
+        number("archive_bytes")
+    );
     assert!(
         number("catalogue_bytes") > MAX_CATALOGUE_IMAGE_BYTES,
         "the catalogue is above the in-memory cap"
@@ -571,17 +589,30 @@ fn backup_large_catalogue_child_run() {
     let (seen_image, scanned, written, leaked) =
         (image.clone(), scans.clone(), writes.clone(), leaks.clone());
     let needle = canary.clone();
+    let data_device = fs::metadata(hub.data()).unwrap().dev();
     set_hook(move |stage, path| {
         if stage == "scratch_copied" {
             let root = path.parent().unwrap();
-            match test_support::mount_of(root) {
-                Some(mount) if attached(&mount) => {
-                    if file_holds(&mount.join("catalogue.sqlite"), &[needle.as_bytes()]).is_empty()
-                    {
-                        leaked.borrow_mut().push("the copy is not on the volume".into());
+            if cfg!(target_os = "macos") {
+                match test_support::mount_of(root) {
+                    Some(mount) if attached(&mount) => {
+                        if file_holds(&mount.join("catalogue.sqlite"), &[needle.as_bytes()])
+                            .is_empty()
+                        {
+                            leaked.borrow_mut().push("the copy is not on the volume".into());
+                        }
                     }
+                    _ => leaked.borrow_mut().push("the scratch is not a mounted volume".into()),
                 }
-                _ => leaked.borrow_mut().push("the scratch is not a mounted volume".into()),
+            } else {
+                // Linux: the copy is plaintext only in a private working
+                // folder on the data directory's filesystem.
+                if let Some(problem) = working_folder_problem(root, data_device) {
+                    leaked.borrow_mut().push(problem);
+                }
+                if file_holds(&root.join("catalogue.sqlite"), &[needle.as_bytes()]).is_empty() {
+                    leaked.borrow_mut().push("the copy is not in the working folder".into());
+                }
             }
             *seen_image.borrow_mut() = Some(path.to_path_buf());
         }
@@ -601,6 +632,9 @@ fn backup_large_catalogue_child_run() {
         {
             scanned.set(scanned.get() + 1);
             for path in files_holding(&temporary_root, needle.as_bytes(), since, &skip) {
+                if held_working_copy(stage, &path, seen_image.borrow().as_deref()) {
+                    continue;
+                }
                 leaked
                     .borrow_mut()
                     .push(format!("canary in {} at {stage}", path.display()));
@@ -658,12 +692,69 @@ fn backup_large_catalogue_child_run() {
         format!(
             "catalogue_bytes={catalogue_bytes}\narchive_bytes={}\nscans={}\nwrites={}\n\
              bulk_rows={bulk_rows}\nrestored_rows={restored_rows}\n\
-             restored_canary={restored_canary}\nleaks={}\n",
+             restored_canary={restored_canary}\npeak_rss_bytes={}\nleaks={}\n",
             report.archive_bytes,
             scans.get(),
             writes.get(),
+            peak_resident_bytes(),
             leaks.borrow().join("; "),
         ),
     )
     .expect("child report");
+}
+
+/// This process's peak resident set (Linux `VmHWM`), 0 where it is unknown.
+fn peak_resident_bytes() -> u64 {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            status.lines().find_map(|line| {
+                let kib = line.strip_prefix("VmHWM:")?.trim().strip_suffix("kB")?.trim();
+                kib.parse::<u64>().ok()
+            })
+        })
+        .map_or(0, |kib| kib * 1024)
+}
+
+/// Why `root`, a Linux run's working folder, is not private: not owned by
+/// this user, a mode other than 0700, another filesystem than the data
+/// directory's, or a file in it that others could read.
+pub(super) fn working_folder_problem(root: &Path, data_device: u64) -> Option<String> {
+    let uid = rustix::process::getuid().as_raw();
+    let metadata = fs::symlink_metadata(root).ok()?;
+    if !metadata.is_dir()
+        || metadata.uid() != uid
+        || metadata.mode() & 0o7777 != 0o700
+        || metadata.dev() != data_device
+    {
+        return Some(format!(
+            "the working folder {} is not private (mode {:o}, uid {}, device {})",
+            root.display(),
+            metadata.mode() & 0o7777,
+            metadata.uid(),
+            metadata.dev()
+        ));
+    }
+    for entry in fs::read_dir(root).ok()?.flatten() {
+        let file = entry.metadata().ok()?;
+        if file.uid() != uid || file.mode() & 0o077 != 0 {
+            return Some(format!(
+                "{} in the working folder has mode {:o}",
+                entry.path().display(),
+                file.mode() & 0o7777
+            ));
+        }
+    }
+    None
+}
+
+/// On Linux the copy is held in plaintext in the run's working folder until
+/// the seal has rebuilt it: a canary found there before the seal is the
+/// copy itself. From the seal on nothing on disk may hold it.
+fn held_working_copy(stage: &str, path: &Path, image: Option<&Path>) -> bool {
+    cfg!(target_os = "linux")
+        && matches!(stage, "scratch_copied" | "catalogue_copied")
+        && image
+            .and_then(Path::parent)
+            .is_some_and(|root| path.starts_with(root))
 }

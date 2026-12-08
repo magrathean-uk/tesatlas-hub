@@ -2549,7 +2549,7 @@ pub(crate) use encrypted_backup::test_hooks::{Action as TestHookAction, clear_ho
 pub use encrypted_backup::{
     EncryptedBackupReport, EncryptedBackupRequest, EncryptedBackupSpaceNeeds,
     create_encrypted_backup, encrypted_backup_space_needs, restore_encrypted_backup,
-    verify_encrypted_backup,
+    sweep_backup_scratch, verify_encrypted_backup,
 };
 
 #[cfg(test)]

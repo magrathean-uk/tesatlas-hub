@@ -24,9 +24,22 @@
 //! (`/.vol/<device>/<inode>`), so a folder renamed or replaced by a link
 //! after its admission is never followed.
 //!
-//! Only macOS provides the encrypted volume today; elsewhere a catalogue above
-//! the cap is refused with a clear error until the Linux Hub gains one.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
+//! Linux has no unprivileged encrypted volume, and the crate forbids the
+//! unsafe code a page-encrypting SQLite VFS would need (H8 design note), so
+//! there the working copy is a confined plaintext folder instead: made 0700 by
+//! the Hub's user in an admitted scratch folder on the same filesystem as the
+//! live data directory (the run refuses any other), its files pre-created 0600,
+//! reached through the held folder's identity path (`/proc/self/fd/<fd>`), the
+//! copy unlinked once the sealed file is built and the sealed file once it is
+//! open for streaming. Drop empties and removes it on every error path; a
+//! killed run's folder (its lock gone with the process) is emptied and removed
+//! by the next run's sweep and by [`sweep_location`] when the service starts.
+//! Its live data and this copy share a filesystem, an owner and a mode, so the
+//! copy adds no reader and no device the live catalogue does not already have.
+//!
+//! Other platforms refuse a catalogue above the cap.
+#![cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+#![cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 
 use std::{
     fs::{self, File},
@@ -82,9 +95,14 @@ impl EncryptedScratch {
     /// Create and attach a scratch volume that can hold `capacity_bytes` in
     /// the user's temporary folder. Stale scratch volumes of killed runs are
     /// removed first.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(super) fn create(capacity_bytes: u64) -> Result<Self, DataRecoveryError> {
-        let path = std::env::temp_dir();
+        Self::create_at(std::env::temp_dir(), capacity_bytes)
+    }
+
+    /// [`Self::create`] in `path`.
+    #[cfg(test)]
+    pub(super) fn create_at(path: PathBuf, capacity_bytes: u64) -> Result<Self, DataRecoveryError> {
         let fd = rustix::fs::open(
             &path,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -114,9 +132,56 @@ impl EncryptedScratch {
         create(held, &parent.path, capacity_bytes)
     }
 
-    /// A path inside the attached volume.
+    /// A path inside the attached volume (macOS) or the private working
+    /// folder (Linux).
     pub(super) fn path(&self, name: &str) -> PathBuf {
         self.mount.join(name)
+    }
+
+    /// Create the empty database file `name` readable and writable by its
+    /// owner only, before SQLite opens it: SQLite gives a database it creates
+    /// the process's default mode, and its journals take the database's mode.
+    /// On the Mac the volume is private as a whole.
+    pub(super) fn create_private_file(&self, name: &str) -> Result<(), DataRecoveryError> {
+        #[cfg(target_os = "linux")]
+        {
+            let file = openat(
+                &self.folder,
+                name,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .map_err(at_error("creating a backup scratch file", &self.root.join(name)))?;
+            rustix::fs::fchmod(&file, Mode::RUSR | Mode::WUSR)
+                .map_err(at_error("protecting a backup scratch file", &self.root.join(name)))?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = name;
+        Ok(())
+    }
+
+    /// Unlink the database `name` and its side files from the working folder
+    /// as soon as the run no longer needs them by name; an open descriptor
+    /// still reads it, and a later crash leaves nothing of it. Only the Linux
+    /// folder holds plaintext; the Mac volume goes as a whole.
+    pub(super) fn discard(&self, name: &str) -> Result<(), DataRecoveryError> {
+        #[cfg(target_os = "linux")]
+        for suffix in ["", "-journal", "-wal", "-shm"] {
+            let entry = format!("{name}{suffix}");
+            match unlinkat(&self.folder, entry.as_str(), AtFlags::empty()) {
+                Ok(()) | Err(rustix::io::Errno::NOENT) => {}
+                Err(source) => {
+                    return Err(io_error(
+                        "removing a backup scratch file",
+                        self.root.join(&entry),
+                        source.into(),
+                    ));
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = name;
+        Ok(())
     }
 
     /// The private folder that holds the encrypted image.
@@ -132,7 +197,7 @@ impl EncryptedScratch {
     }
 
     /// Where the decrypted view of the volume is attached.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(super) fn mount(&self) -> &Path {
         &self.mount
     }
@@ -157,25 +222,13 @@ impl Drop for EncryptedScratch {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn create(
-    _parent: OwnedFd,
-    _parent_path: &Path,
-    _capacity_bytes: u64,
-) -> Result<EncryptedScratch, DataRecoveryError> {
-    Err(invalid(format!(
-        "the Hub catalogue is larger than the {} MiB that an encrypted backup may hold in \
-         memory, and this platform has no encrypted scratch volume for it yet",
-        super::encrypted_backup::MAX_CATALOGUE_IMAGE_BYTES / (1024 * 1024)
-    )))
-}
-
-#[cfg(target_os = "macos")]
-fn create(
+/// Make this run's private folder in the held `parent` and take its lock.
+/// From the moment it exists a failure unwinds through Drop, which removes it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn new_run_folder(
     parent: OwnedFd,
     parent_path: &Path,
-    capacity_bytes: u64,
-) -> Result<EncryptedScratch, DataRecoveryError> {
+) -> Result<(EncryptedScratch, String), DataRecoveryError> {
     let id = Uuid::new_v4().simple().to_string();
     let name = format!("{SCRATCH_PREFIX}{id}");
     let root = parent_path.join(&name);
@@ -210,8 +263,61 @@ fn create(
         return Err(invalid("the backup scratch lock is held by another process"));
     }
     scratch.lock = Some(lock);
+    Ok((scratch, id))
+}
+
+#[cfg(target_os = "macos")]
+fn create(
+    parent: OwnedFd,
+    parent_path: &Path,
+    capacity_bytes: u64,
+) -> Result<EncryptedScratch, DataRecoveryError> {
+    let (mut scratch, id) = new_run_folder(parent, parent_path)?;
     scratch.mount = attach_new_volume(&scratch.folder, &scratch.root, &id, capacity_bytes)?;
     Ok(scratch)
+}
+
+/// The Linux working folder: this run's private folder itself, checked to be
+/// owned by this user, mode 0700 and on the held parent's filesystem, and
+/// reached through its identity path. The run's size is bounded by the copy's
+/// room (`step_backup`) and the admission of the scratch need.
+#[cfg(target_os = "linux")]
+fn create(
+    parent: OwnedFd,
+    parent_path: &Path,
+    _capacity_bytes: u64,
+) -> Result<EncryptedScratch, DataRecoveryError> {
+    let (mut scratch, _) = new_run_folder(parent, parent_path)?;
+    rustix::fs::fchmod(&scratch.folder, Mode::RWXU)
+        .map_err(at_error("protecting the backup scratch folder", &scratch.root))?;
+    let held = fstat(&scratch.folder)
+        .map_err(at_error("inspecting the backup scratch folder", &scratch.root))?;
+    let holder = fstat(&scratch.parent)
+        .map_err(at_error("inspecting the backup scratch folder", &scratch.root))?;
+    if FileType::from_raw_mode(held.st_mode) != FileType::Directory
+        || held.st_uid != rustix::process::getuid().as_raw()
+        || held.st_mode & 0o7777 != PRIVATE_DIRECTORY_MODE
+        || held.st_dev != holder.st_dev
+    {
+        return Err(invalid(
+            "the backup scratch folder is not a private folder of this user",
+        ));
+    }
+    scratch.mount = identity_path(&scratch.folder, &scratch.root)?;
+    Ok(scratch)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn create(
+    _parent: OwnedFd,
+    _parent_path: &Path,
+    _capacity_bytes: u64,
+) -> Result<EncryptedScratch, DataRecoveryError> {
+    Err(invalid(format!(
+        "the Hub catalogue is larger than the {} MiB that an encrypted backup may hold in \
+         memory, and this platform has no backup scratch for it yet",
+        super::encrypted_backup::MAX_CATALOGUE_IMAGE_BYTES / (1024 * 1024)
+    )))
 }
 
 const FOLDER_FLAGS: OFlags = OFlags::RDONLY
@@ -239,6 +345,22 @@ fn identity_path(folder: &OwnedFd, root: &Path) -> Result<PathBuf, DataRecoveryE
         _ => Err(invalid(
             "the backup scratch folder is on a volume that cannot name it by its identity; \
              choose a scratch folder on an APFS or Mac OS Extended volume",
+        )),
+    }
+}
+
+/// The held folder's identity path, `/proc/self/fd/<fd>`: SQLite takes paths,
+/// and this one names the held folder itself, whatever has become of the path
+/// it was made under. A system without `/proc` is refused.
+#[cfg(target_os = "linux")]
+fn identity_path(folder: &OwnedFd, root: &Path) -> Result<PathBuf, DataRecoveryError> {
+    use std::os::fd::AsRawFd;
+    let held = fstat(folder).map_err(at_error("inspecting the backup scratch folder", root))?;
+    let path = PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd()));
+    match rustix::fs::stat(&path) {
+        Ok(named) if named.st_dev == held.st_dev && named.st_ino == held.st_ino => Ok(path),
+        _ => Err(invalid(
+            "the backup scratch folder cannot be named by its identity (is /proc mounted?)",
         )),
     }
 }
@@ -443,14 +565,51 @@ fn detach(_mount: &Path) -> bool {
 /// Remove the held scratch folder `folder`, named `name` in `parent`, and
 /// its files. A name that now leads somewhere else is left alone.
 fn remove_root(parent: &OwnedFd, name: &str, folder: &OwnedFd) {
-    for entry in [IMAGE_NAME, MOUNT_RECORD, LOCK_NAME] {
-        let _ = unlinkat(folder, entry, AtFlags::empty());
+    // The Mac folder holds the image, the mount record and the lock; the
+    // Linux one the working copies, their journals and the lock. Every file
+    // the held folder holds goes; a folder inside it (never made) keeps it.
+    let mut names = Vec::new();
+    if let Ok(entries) = Dir::read_from(folder) {
+        for entry in entries.flatten() {
+            if entry.file_type() != FileType::Directory
+                && let Ok(entry_name) = entry.file_name().to_str()
+            {
+                names.push(entry_name.to_owned());
+            }
+        }
+    }
+    for entry in [IMAGE_NAME, MOUNT_RECORD, LOCK_NAME]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(names)
+    {
+        let _ = unlinkat(folder, entry.as_str(), AtFlags::empty());
     }
     if let (Ok(named), Ok(held)) = (statat(parent, name, AtFlags::SYMLINK_NOFOLLOW), fstat(folder))
         && (named.st_dev, named.st_ino) == (held.st_dev, held.st_ino)
     {
         let _ = unlinkat(parent, name, AtFlags::REMOVEDIR);
     }
+}
+
+/// Sweep the scratch folders of killed runs in `location` (a scratch
+/// location, opened as named, never through a link at its end, and owned by
+/// this user). Nothing happens when the location does not exist. The service
+/// calls this at start, so a run killed before it could clean up loses its
+/// working copy at the next start even if no backup runs again.
+pub(super) fn sweep_location(location: &Path) {
+    let Ok(parent) = rustix::fs::open(location, FOLDER_FLAGS, Mode::empty()) else {
+        return;
+    };
+    if fstat(&parent).is_ok_and(|held| held.st_uid == rustix::process::getuid().as_raw()) {
+        sweep_stale(&parent);
+    }
+}
+
+/// [`sweep_location`] in an admitted scratch folder, through its held
+/// descriptor.
+pub(super) fn sweep_held(place: &AdmittedDirectory) {
+    sweep_stale(&place.fd);
 }
 
 /// Detach and remove the scratch volumes of killed runs in the held folder
