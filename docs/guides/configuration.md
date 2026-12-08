@@ -176,6 +176,18 @@ mismatch, the worker stops with the stored keys in its guidance and `doctor`
 reports the same failure. Hub continues serving. An explicit second historical
 source needs a distinct `--source-key` and `--new-import-source`.
 
+### History refresh interval
+
+A Hub that serves imported history re-reads the source on its own. It checks
+once at start. After a refresh that ends `Current`, it checks again every 30
+minutes (`FRESHNESS_INTERVAL` in `src/runtime/history_refresh.rs`); the interval
+is fixed and has no configuration key. If the source cannot be reached, it tries
+once more after 60 seconds. After a second miss, or after any outcome that needs
+attention (`NeedsAttention`), it sets no timer: it waits for a refresh request,
+or on macOS for the Mac to wake from sleep, or for a restart. Read the last
+outcome as `historyFreshness.outcome` in `tesatlas-hub status`. A change in the
+source can therefore take up to 30 minutes to appear in the API.
+
 ## Collector mode
 
 The collector reads from Tesla in one of three modes. Two settings choose it.

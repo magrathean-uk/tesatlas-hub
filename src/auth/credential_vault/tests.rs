@@ -1508,3 +1508,48 @@ fn credential_startup_fence_refuses_when_the_window_ends_while_begin_waits() {
     connection.reserve_credential_invocations(key, 2).expect("an unfenced write lands");
     assert_eq!(connection.credential_reserved_invocations(key).expect("reservations"), 2, "the connection is usable after the refusal");
 }
+
+/// A refused data or secrets directory is named by its cause (ownership, mode,
+/// access) and by which directory it is; every other directory failure keeps
+/// the catch-all code.
+#[test]
+fn directory_problems_are_named_and_the_rest_stay_unavailable() {
+    use private_directory::PrivateDirectoryError as E;
+    let secrets = Path::new("/srv/tesatlas/data/secrets");
+    let denied = |path: &str| E::Io { path: PathBuf::from(path), source: std::io::Error::from(std::io::ErrorKind::PermissionDenied) };
+    let code = |error: E| DirectoryProblem::classify(&error, secrets).map(DirectoryProblem::code);
+    assert_eq!(code(E::UntrustedOwner(PathBuf::from("/srv/tesatlas/data"))), Some("data_dir_not_owned"));
+    assert_eq!(code(E::UntrustedOwner(PathBuf::from("/srv/tesatlas/data/secrets"))), Some("secrets_dir_not_owned"));
+    assert_eq!(code(E::WritableByOthers(PathBuf::from("/srv/tesatlas"))), Some("data_dir_unsafe_mode"));
+    assert_eq!(code(E::WritableByOthers(PathBuf::from("/srv/tesatlas/data/secrets"))), Some("secrets_dir_unsafe_mode"));
+    assert_eq!(code(denied("/srv/tesatlas/data")), Some("data_dir_permission_denied"));
+    assert_eq!(code(denied("/srv/tesatlas/data/secrets")), Some("secrets_dir_permission_denied"));
+    for other in [
+        E::InvalidPath, E::Symlink(secrets.to_path_buf()), E::NotDirectory(secrets.to_path_buf()),
+        E::Io { path: secrets.to_path_buf(), source: std::io::Error::from(std::io::ErrorKind::NotFound) },
+    ] {
+        assert_eq!(code(other), None, "catch-all kept");
+    }
+    assert_eq!(CredentialStoreError::Directory(DirectoryProblem::NotOwned { secrets: false }).code(), "data_dir_not_owned");
+    assert_eq!(CredentialStoreError::Key(CredentialKeyError::Io { operation: "secrets_directory" }).code(), "credential_store_unavailable");
+}
+
+/// The real open path: a secrets directory its owner cannot enter is
+/// `secrets_dir_permission_denied`, not `credential_store_unavailable`.
+#[test]
+fn vault_open_names_an_unenterable_secrets_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() { return; }
+    let root = crate::private_tempdir().expect("root");
+    let store = HubStore::initialize(root.path()).expect("store");
+    let secrets = root.path().join("secrets");
+    fs::create_dir(&secrets).expect("secrets directory");
+    fs::set_permissions(&secrets, fs::Permissions::from_mode(0o000)).expect("deny");
+    let admission = fixtures::fixture_admission(&store, root.path());
+    let result = fixtures::open_admitted_fixture_vault(store, root.path(), admission);
+    fs::set_permissions(&secrets, fs::Permissions::from_mode(0o700)).expect("restore");
+    match result {
+        Err(error) => assert_eq!(error.code(), "secrets_dir_permission_denied", "{error:?}"),
+        Ok(_) => panic!("a secrets directory its owner cannot enter must refuse"),
+    }
+}

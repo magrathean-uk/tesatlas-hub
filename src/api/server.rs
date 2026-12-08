@@ -299,6 +299,8 @@ fn rustls_server_config_from_pem_identity(
 
 pub const MANIFEST_SIGNATURE_HEADER: &str = "x-teslatlas-manifest-signature";
 pub const NATIVE_CONFIG_DIGEST_HEADER: &str = "x-teslatlas-native-config-sha256";
+/// `/readyz` of a history-only Hub: `present`, or `no_history` before any vehicle is imported.
+const HISTORY_HEADER: &str = "x-teslatlas-history";
 pub const SUPPORTED_SCHEMAS_HEADER: &str = "x-teslatlas-supported-schemas";
 pub const SYNC_CAPABILITY_HEADER: &str = "x-teslatlas-sync-capability";
 pub const SYNC_PROFILE_HEADER: &str = "x-teslatlas-sync-profile";
@@ -1514,6 +1516,22 @@ async fn ready(State(state): State<AppState>) -> impl IntoResponse {
         )
             .into_response(),
     };
+    if state.history_only {
+        // The wire body keeps the published hub-http-v1 shape (a closed reason
+        // list that strict clients validate), so a Hub with nothing imported
+        // says so in a header instead of a new reason.
+        let store = Arc::clone(&state.store);
+        let published = tokio::task::spawn_blocking(move || {
+            store.published_vehicles_in_scope(crate::db::VehicleScope::Unrestricted)
+        })
+        .await;
+        if let Ok(Ok(vehicles)) = published {
+            response.headers_mut().insert(
+                header::HeaderName::from_static(HISTORY_HEADER),
+                HeaderValue::from_static(if vehicles.is_empty() { "no_history" } else { "present" }),
+            );
+        }
+    }
     response.headers_mut().insert(
         header::HeaderName::from_static("x-teslatlas-native-process-id"),
         HeaderValue::from_str(&std::process::id().to_string()).expect("process ID is decimal"),

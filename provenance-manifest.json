@@ -713,6 +713,7 @@
         "src/api/server/tests/public_history.rs",
         "src/api/server/tests/readiness.rs",
         "src/api/server/tests/receiver.rs",
+        "src/api/server/tests/route_docs.rs",
         "src/api/server/tests/server_limits.rs",
         "src/api/server/tests/vehicle_grants.rs",
         "src/collection/current_state/b3_c6_c1_tests.rs",
