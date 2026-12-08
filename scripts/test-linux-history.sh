@@ -447,10 +447,10 @@ rmdir /srv/rootowned
 echo '--- nothing was restored'
 ls -A /var/lib/tesatlas-hub | grep -v -E '^\.|^window$|^operator$' || echo "no data in the live folder"
 EOF
-yes_no "restore-data names a home folder owned by another account, with the chown" 'grep -q "home_not_owned" "$OUT/b-refusals.log" && grep -q "chown -R tesatlas:tesatlas" "$OUT/b-refusals.log" && ! grep -q "window_io" "$OUT/b-refusals.log"' "$(grep -m1 home_not_owned "$OUT/b-refusals.log" | cut -c1-200)"
+yes_no "restore-data names a home folder owned by another account, with the install -d and no chown of it" 'grep -q "home_not_owned" "$OUT/b-refusals.log" && grep -q "install -d -o tesatlas -g tesatlas -m 0700" "$OUT/b-refusals.log" && ! grep "chown -R" "$OUT/b-refusals.log" | grep -q ".local/state" && ! grep -q "window_io" "$OUT/b-refusals.log"' "$(grep -m1 home_not_owned "$OUT/b-refusals.log" | cut -c1-200)"
 yes_no "restore-data names a missing destination parent, with the install -d" 'grep -q "destination_parent_missing" "$OUT/b-refusals.log" && grep -q "install -d -o tesatlas" "$OUT/b-refusals.log"' "$(grep -m1 destination_parent_missing "$OUT/b-refusals.log" | cut -c1-200)"
 yes_no "restore-data names an existing destination and the way round it" 'grep -q "destination_exists" "$OUT/b-refusals.log"' "$(grep -m1 destination_exists "$OUT/b-refusals.log" | cut -c1-200)"
-yes_no "restore-data names a destination parent owned by root, with the chown" 'grep -q "destination_not_owned" "$OUT/b-refusals.log"' "$(grep -m1 destination_not_owned "$OUT/b-refusals.log" | cut -c1-200)"
+yes_no "restore-data names a destination parent owned by root" 'grep -q "destination_not_owned" "$OUT/b-refusals.log"' "$(grep -m1 destination_not_owned "$OUT/b-refusals.log" | cut -c1-200)"
 yes_no "no refusal left data behind" 'grep -q "no data in the live folder" "$OUT/b-refusals.log"' "live folder empty"
 
 # The documented restore.
