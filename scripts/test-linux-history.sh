@@ -28,7 +28,8 @@
 # so a run takes tens of minutes.
 #
 # Env: PREVIOUS_DEB   an older package of the same architecture (upgrade and downgrade steps)
-#      OUT            result directory (default ./linux-history-out/<arch>)
+#      OUT            result directory (default ${TMPDIR:-/tmp}/linux-history-out/<arch>, outside the repository:
+#                     it holds pairing links, journals and a backup; the reader password is never written there)
 #      FIXTURE_PORT   host port of the recorder container (default 55432)
 #      REUSE_VM=1     use the guest that is already up; KEEP_VM=1 leaves guest and recorder up
 #      STOP_AFTER=N   stop after step N (development)
@@ -50,7 +51,7 @@ upgrade_guide=$root/docs/releases/upgrade.md
 recovery_guide=$root/docs/operations/backup-and-recovery.md
 previous_deb=${PREVIOUS_DEB:-}
 [ -z "$previous_deb" ] || previous_deb=$(readlink -f "$previous_deb")
-OUT=${OUT:-$PWD/linux-history-out/$arch}
+OUT=${OUT:-${TMPDIR:-/tmp}/linux-history-out/$arch}
 FIXTURE_PORT=${FIXTURE_PORT:-55432}
 mkdir -p "$OUT"; : > "$OUT/checks.tsv"
 exec > >(tee "$OUT/journey.log") 2>&1
@@ -99,6 +100,10 @@ vmx() { # vm.sh for the guest in use
 }
 g()  { vmx ssh "$arch" "$@"; }            # a command in the guest, as the sudo-capable user
 gr() { vmx ssh "$arch" sudo bash -s; }    # a root script from stdin
+# The reader password is never written under $OUT: script files carry the placeholder
+# @@READER_PASSWORD@@, and it is filled in on the way to the guest.
+with_secrets() { READER_PASSWORD=$reader_password awk '{ while ((i = index($0, "@@READER_PASSWORD@@")) > 0) $0 = substr($0, 1, i - 1) ENVIRON["READER_PASSWORD"] substr($0, i + 19) } 1'; }
+gr_file() { with_secrets < "$1" | gr; }   # a saved script, with its secrets, as root
 
 # block FILE NAME: the fenced block that follows "<!-- journey: NAME -->".
 block() {
@@ -127,14 +132,14 @@ settings_script() {
 run_blocks() {
     local logname=$1 guide=$2 b; shift 2
     { settings_script; for b in "$@"; do echo "echo '--- guide block: $b'"; need_block "$guide" "$b"; done; } > "$OUT/script-$logname.sh"
-    gr < "$OUT/script-$logname.sh" 2>&1 | tee "$OUT/$logname.log"
+    gr_file "$OUT/script-$logname.sh" 2>&1 | tee "$OUT/$logname.log"
     return "${PIPESTATUS[0]}"
 }
 # run_script LOGNAME: the settings, then stdin, as root in the guest (steps that are not guide blocks).
 run_script() {
     local logname=$1
     { settings_script; cat; } > "$OUT/script-$logname.sh"
-    gr < "$OUT/script-$logname.sh" 2>&1 | tee "$OUT/$logname.log"
+    gr_file "$OUT/script-$logname.sh" 2>&1 | tee "$OUT/$logname.log"
     return "${PIPESTATUS[0]}"
 }
 wait_ready() { # [url] [seconds]
@@ -239,12 +244,12 @@ yes_no "the reader role cannot write" '! reader_psql -c "update public.drives se
 yes_no "the reader role cannot read the credential-table sentinel" '! reader_psql -c "select * from private.tokens" >/dev/null 2>&1' "private.tokens refused"
 guest_ip=$(g 'ip -4 -o route get 10.0.2.2 | sed -n "s/.* src \([0-9.]*\).*/\1/p"')
 echo "guest address: $guest_ip"
-reader_password=$(cat "$reader_password_file")
+reader_password=$(cat "$reader_password_file")   # in memory only: see with_secrets
 backup_password="journey backup password"
 overrides="SOURCE_HOST=10.0.2.2
 SOURCE_PORT=$FIXTURE_PORT
 LAN_IP=$guest_ip
-SOURCE_PASSWORD='$reader_password'
+SOURCE_PASSWORD='@@READER_PASSWORD@@'
 BACKUP_PASSWORD='$backup_password'"
 
 # ---------------------------------------------------------------------------------------------
@@ -409,7 +414,7 @@ guest_ip_b=$(g 'ip -4 -o route get 10.0.2.2 | sed -n "s/.* src \([0-9.]*\).*/\1/
 overrides="SOURCE_HOST=10.0.2.2
 SOURCE_PORT=$FIXTURE_PORT
 LAN_IP=$guest_ip_b
-SOURCE_PASSWORD='$reader_password'
+SOURCE_PASSWORD='@@READER_PASSWORD@@'
 BACKUP_PASSWORD='$backup_password'"
 verified_tls=1   # host A's saved source says sslmode=verify-full
 g 'sudo rm -rf /root/pkg; sudo mkdir -p /root/pkg; sudo chmod 0700 /root/pkg'
@@ -568,7 +573,7 @@ run_script prev-start <<'EOF'
 systemctl enable --now tesatlas-hub.service
 EOF
 { settings_script; echo 'wait_for() { for i in $(seq 120); do curl -fsS -m 5 http://127.0.0.1:8080/readyz >/dev/null 2>&1 && return 0; sleep 2; done; return 1; }'; echo wait_for; } > "$OUT/script-prev-ready.sh"
-yes_no "the previous build serves and is ready (plain loopback)" 'gr < "$OUT/script-prev-ready.sh" >/dev/null 2>&1' "readyz"
+yes_no "the previous build serves and is ready (plain loopback)" 'gr_file "$OUT/script-prev-ready.sh" >/dev/null 2>&1' "readyz"
 gr <<'EOF'
 python3 /root/pkg/journey-probe.py db /var/lib/tesatlas-hub > /root/pkg/db-previous.json 2>/dev/null || true
 EOF
@@ -625,7 +630,7 @@ EOF
 }
 sidecar_facts > "$OUT/sidecar-before.txt"
 yes_no "the planted sidecars are running and enabled beside the Hub" 'grep -q "^tesatlas-command-proxy pid=[1-9][0-9]* active enabled" "$OUT/sidecar-before.txt" && grep -q "^tesatlas-fleet-telemetry pid=[1-9][0-9]* active enabled" "$OUT/sidecar-before.txt"' "$(grep -c active "$OUT/sidecar-before.txt") units active"
-gr < "$OUT/script-upgrade.sh" 2>&1 | tee "$OUT/upgrade-refused.log"; refused_rc=${PIPESTATUS[0]}
+gr_file "$OUT/script-upgrade.sh" 2>&1 | tee "$OUT/upgrade-refused.log"; refused_rc=${PIPESTATUS[0]}
 yes_no "the upgrade over the sidecars fails" '[ "$refused_rc" != 0 ]' "rc $refused_rc"
 yes_no "the message says the retired services are why, and that nothing was changed" 'grep -q "Tesatlas Hub cannot be upgraded" "$OUT/upgrade-refused.log" && grep -q "Nothing was changed. Run this one command as root, then upgrade again:" "$OUT/upgrade-refused.log"' "$(grep -m1 'cannot be upgraded' "$OUT/upgrade-refused.log" | cut -c1-120)"
 yes_no "the message lists the services, programs and configuration files" 'grep -q "tesatlas-command-proxy.service: active" "$OUT/upgrade-refused.log" && grep -q "/usr/lib/tesatlas-hub/tesla-http-proxy" "$OUT/upgrade-refused.log" && grep -q "/etc/tesatlas-hub/fleet-telemetry.json" "$OUT/upgrade-refused.log"' "traces named"
@@ -636,7 +641,7 @@ yes_no "the refused upgrade left no backup or state behind" '! g "test -e /run/t
 # The commands as printed (four-space lines of the message), run as root.
 tr -d '\r' < "$OUT/upgrade-refused.log" | sed -n 's/^    \(.*\)$/\1/p' > "$OUT/script-retire.sh"
 yes_no "the message prints commands" '[ -s "$OUT/script-retire.sh" ] && grep -q "^systemctl stop \"tesatlas-command-proxy.service\"" "$OUT/script-retire.sh" && grep -q "^cp -p " "$OUT/script-retire.sh"' "$(wc -l < "$OUT/script-retire.sh") lines"
-gr < "$OUT/script-retire.sh" 2>&1 | tee "$OUT/retire.log"; retire_rc=${PIPESTATUS[0]}
+gr_file "$OUT/script-retire.sh" 2>&1 | tee "$OUT/retire.log"; retire_rc=${PIPESTATUS[0]}
 yes_no "the printed commands run" '[ "$retire_rc" = 0 ]' "rc $retire_rc"
 gr <<'EOF' | tee "$OUT/sidecar-cleared.txt"
 for u in tesatlas-command-proxy tesatlas-fleet-telemetry; do
@@ -655,7 +660,7 @@ before_hub_pid=$(sed -n 's/^tesatlas-hub pid=\([0-9]*\) .*/\1/p' "$OUT/sidecar-b
 before_hub_state=$(sed -n 's/^tesatlas-hub pid=[0-9]* \(.*\)$/\1/p' "$OUT/sidecar-before.txt")
 yes_no "the printed commands left the Hub's process and unit state alone" 'grep -q "^hub: $before_hub_state pid=$before_hub_pid$" "$OUT/sidecar-cleared.txt"' "$before_hub_state pid $before_hub_pid"
 
-gr < "$OUT/script-upgrade.sh" 2>&1 | tee "$OUT/upgrade.log"; upgrade_rc=${PIPESTATUS[0]}
+gr_file "$OUT/script-upgrade.sh" 2>&1 | tee "$OUT/upgrade.log"; upgrade_rc=${PIPESTATUS[0]}
 yes_no "the upgrade block succeeds" '[ "$upgrade_rc" = 0 ]' "rc $upgrade_rc"
 yes_no "after the printed commands the upgrade leaves no retired service, file or link" '[ -z "$(g "find /usr/lib/tesatlas-hub /usr/lib/systemd/system/tesatlas-command-proxy.service /usr/lib/systemd/system/tesatlas-fleet-telemetry.service /etc/tesatlas-hub/command-proxy.env /etc/tesatlas-hub/fleet-telemetry.json -type f 2>/dev/null")" ] && [ "$(g "systemctl show -p LoadState --value tesatlas-command-proxy; systemctl show -p LoadState --value tesatlas-fleet-telemetry" | tr "\n" " ")" = "not-found not-found " ]' "none"
 yes_no "the upgrade kept the Hub enabled and left no state or backup in /run" 'g "systemctl is-enabled --quiet tesatlas-hub" && ! g "test -e /run/tesatlas-hub-package-upgrade || test -e /run/tesatlas-hub-maintainer.state"' "enabled"
@@ -732,7 +737,7 @@ g 'sudo python3 /root/pkg/journey-probe.py db /var/lib/tesatlas-hub' > "$OUT/db-
 downgraded_schema=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['user_version'])" "$OUT/db-downgraded.json")
 yes_no "the restored data is back at the previous schema" '[ "$downgraded_schema" = "$previous_schema" ]' "schema $downgraded_schema"
 yes_no "the restored Hub shows car 101 only" 'status_has "[v[\"displayName\"] for v in d[\"vehicles\"]] == [\"Fixture 101\"]"' "status"
-gr < "$OUT/script-upgrade.sh" 2>&1 | tee "$OUT/upgrade-again.log" > /dev/null; again_rc=${PIPESTATUS[0]}
+gr_file "$OUT/script-upgrade.sh" 2>&1 | tee "$OUT/upgrade-again.log" > /dev/null; again_rc=${PIPESTATUS[0]}
 yes_no "upgrading again over the restored data works (a clean Hub-only upgrade: no retired service to clear)" '[ "$again_rc" = 0 ] && wait_ready http://127.0.0.1:8080/readyz 300' "rc $again_rc"
 yes_no "the clean upgrade did not mention the retired services" '! grep -qi "cannot be upgraded\|retired" "$OUT/upgrade-again.log"' "no refusal"
 
