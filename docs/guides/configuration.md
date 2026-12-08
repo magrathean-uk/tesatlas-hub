@@ -137,8 +137,9 @@ ID ranges and one digest for each smaller table the history uses, with the
 source schema and the Hub version. Each automatic refresh reads this
 checkpoint first and compares it with the one stored with the published
 history. When they match, the refresh ends `current` having read only the
-checkpoint rows, however long the history is. Any difference, an edited old
-row included, sends the refresh down the full path, which is limited to
+checkpoint rows, however long the history is; the comparison may take up to
+15 minutes, after which the refresh reports `refresh_timed_out` and retries. Any difference, an edited
+old row included, sends the refresh down the full path, which is limited to
 250,000 source rows and otherwise reports `history_too_large`. A history
 imported by an earlier Hub version has no stored checkpoint of this kind; run
 its history import once more to record one.

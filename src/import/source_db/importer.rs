@@ -611,20 +611,26 @@ pub async fn refresh_selected_history(
     limits.copy_statement_timeout = limits.copy_statement_timeout.min(Duration::from_secs(60));
     limits.maximum_rows = limits.maximum_rows.min(250_000);
     limits.maximum_stage_bytes = limits.maximum_stage_bytes.min(384 * 1024 * 1024);
-    let budget = HistoryRefreshBudget {
-        deadline: std::time::Instant::now() + Duration::from_secs(180),
-        stop,
-    };
-    budget.check()?;
+    // The checkpoint grows with the history (one statement per 262,144 IDs,
+    // each under its own limit), so it has its own deadline; the full path
+    // keeps its bounded budget from the moment it starts.
+    if stop.is_cancelled() {
+        return Err(SourceDbImportError::HistoryRefreshInterrupted);
+    }
     let unchanged = tokio::select! {
         biased;
-        _ = budget.stop.cancelled() => return Err(SourceDbImportError::HistoryRefreshInterrupted),
-        _ = tokio::time::sleep_until(budget.deadline.into()) => return Err(SourceDbImportError::HistoryRefreshTimedOut),
+        _ = stop.cancelled() => return Err(SourceDbImportError::HistoryRefreshInterrupted),
+        _ = tokio::time::sleep(HISTORY_REFRESH_CHECKPOINT_DEADLINE) => return Err(SourceDbImportError::HistoryRefreshTimedOut),
         unchanged = refresh_if_source_unchanged(store, source, password, request, vehicle_id, limits) => unchanged?,
     };
     if let Some(report) = unchanged {
         return Ok(report);
     }
+    let budget = HistoryRefreshBudget {
+        deadline: std::time::Instant::now() + Duration::from_secs(180),
+        stop,
+    };
+    budget.check()?;
     let policy = CaptureCutoverPolicy::HistoryRefresh { vehicle_id, budget: &budget };
     tokio::select! {
         biased;

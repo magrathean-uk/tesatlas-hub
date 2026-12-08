@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+/// How long the refresh may spend reading and comparing the checkpoint.
+const HISTORY_REFRESH_CHECKPOINT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
 /// The refresh fast path. When a fresh checkpoint of the source (position
 /// ranges, charge ranges, the smaller tables, schema and projector revision)
 /// equals the one committed with the published import revision, the published
@@ -76,6 +79,8 @@ async fn refresh_if_source_unchanged(
                 changed_position_ranges = changes.position_ranges,
                 changed_charge_ranges = changes.charge_ranges,
                 changed_tables = changes.tables,
+                affected_drives = changes.drives.len(),
+                affected_charging_processes = changes.charging_processes.len(),
                 checkpoint_rows = current.basis_rows(),
                 duration_ms,
                 "history refresh found source changes"
