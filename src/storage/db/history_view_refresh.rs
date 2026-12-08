@@ -256,9 +256,26 @@ impl HubStore {
                         )
                         .optional()
                         .map_err(StoreError::Query)?;
-                    if let Some(stored_car_id) = stored {
-                        remove_seam_drive_in_transaction(&transaction, vehicle_id, *id, stored_car_id)?;
-                        writes.drives_removed += 1;
+                    if stored.is_some() {
+                        // Not journalled: the App layer stays at the last full
+                        // import, and the next one publishes the removal with
+                        // everything else (as a charge removal below).
+                        transaction
+                            .execute(
+                                "DELETE FROM address_enrichment_jobs
+                                  WHERE vehicle_id = ?1 AND target_type = 'drive' AND target_id = ?2",
+                                params![vehicle_key.as_str(), id],
+                            )
+                            .map_err(StoreError::LifecycleWrite)?;
+                        writes.drives_removed += u64::try_from(
+                            transaction
+                                .execute(
+                                    "DELETE FROM materialised_drives WHERE vehicle_id = ?1 AND drive_id = ?2",
+                                    params![vehicle_key.as_str(), id],
+                                )
+                                .map_err(StoreError::LifecycleWrite)?,
+                        )
+                        .unwrap_or(0);
                     }
                 }
             }
