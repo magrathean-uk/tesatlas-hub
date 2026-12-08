@@ -1676,6 +1676,8 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let output = match lan_tls_form(host.as_deref(), *listen_ip, *port, *renew, *identity_only)? {
                 LanTlsForm::Host(host) => serde_json::to_string(&setup_lan_tls(&config_path, host, SystemTime::now())?)?,
                 LanTlsForm::History(request) => {
+                    #[cfg(target_os = "linux")]
+                    warn_privileged_history_port(request.port);
                     serde_json::to_string(&setup_history_lan_tls(&config_path, request, SystemTime::now())?)?
                 }
             };
