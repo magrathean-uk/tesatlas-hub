@@ -53,6 +53,10 @@ into `$FZ/campaign.tsv`). It is idempotent and uses half of `HOSTMAN_JOBS`.
 
 Box layout: `/work/fuzz-teslatlas/{repos/hub,repos/app,build/hub,build/core,bin,seeds,dicts,corpus,crashes,tools,logs}`.
 
+Measured on hm-build-2 (x86_64, 8 December 2026, 60 s, CPUs 0-1): protocol_manifest 8531 exec/s (cov 4065),
+transport_pack_verify 548 (491), updates_logical 6300 (597), text_parsers 32770 (2473); no crashes. A cold build
+of both repositories took 15 and 10 minutes on six shared CPUs.
+
 60 second smoke of all four targets on two CPUs each (`hostman-smoke.sh` writes `$FZ/logs/smoke-hub.tsv`):
 
 ```sh
