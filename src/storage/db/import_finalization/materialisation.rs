@@ -196,7 +196,10 @@ fn reconcile_imported_materialisation_in_transaction(
         vehicle_id,
         drives,
         &prior_imported_drive_ids,
-    )
+    )?;
+    // This import reconciles the whole read model: its committed checkpoint
+    // is the next refresh's basis again (H6 P2).
+    supersede_history_refresh_view_in(transaction, &vehicle_key)
 }
 
 enum ImportedChargeSamples<'a> {

@@ -628,9 +628,14 @@ impl HubStore {
                 params![binding.vehicle_id.to_string(), binding.selected_car_id, binding.account_id.to_string()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             ).map_err(StoreError::Query)?;
-            let completed = physical_v3_import_revision_in(&transaction, binding.vehicle_id)?
-                .filter(|revision| revision.head.is_some())
-                .and_then(|revision| revision.completed_dates);
+            // The incremental history view (H6 P2) may show newer sessions
+            // than the last import revision.
+            let completed = match history_refresh_view_completed_dates_in(&transaction, binding.vehicle_id)? {
+                Some(dates) => Some(dates),
+                None => physical_v3_import_revision_in(&transaction, binding.vehicle_id)?
+                    .filter(|revision| revision.head.is_some())
+                    .and_then(|revision| revision.completed_dates),
+            };
             (importing, observed, completed)
         } else {
             let staging = transaction.query_row(
@@ -858,34 +863,14 @@ impl HubStore {
     /// and the binding it was read under, while no import publication is
     /// pending for the vehicle. A refresh compares a fresh source checkpoint
     /// with it to prove the published history current without a capture.
+    #[cfg(test)]
     pub(crate) fn history_refresh_checkpoint(
         &self,
         vehicle_id: Uuid,
     ) -> Result<Option<(ProjectionBinding, crate::source_db_reader::SourceDbPositionCheckpoint)>, StoreError> {
         let mut connection = self.open_read_only_connection()?;
         let transaction = connection.transaction().map_err(StoreError::Begin)?;
-        if metadata_value_in(&transaction, &import_publication_intent_key(vehicle_id))?.is_some() {
-            return Ok(None);
-        }
-        let Some(revision) = physical_v3_import_revision_in(&transaction, vehicle_id)? else {
-            return Ok(None);
-        };
-        let Some(recorded) = metadata_value_in(&transaction, &history_position_checkpoint_key(vehicle_id))?
-            .and_then(|value| serde_json::from_str::<CommittedHistoryPositionCheckpoint>(&value).ok())
-            .filter(|recorded| {
-                recorded.binding.vehicle_id == vehicle_id
-                    && recorded.run_id == revision.run_id
-                    && revision.head.is_some()
-                    && revision.kept.is_some()
-                    && recorded.kept.archive.as_ref().map(|archive| archive.generation) == revision.kept
-            })
-        else {
-            return Ok(None);
-        };
-        let current_kept = metadata_value_in(&transaction, &physical_v3_kept_key(vehicle_id))?
-            .and_then(|value| serde_json::from_str::<PhysicalV3Kept>(&value).ok());
-        Ok((current_kept.as_ref() == Some(&recorded.kept))
-            .then_some((recorded.binding, recorded.checkpoint)))
+        history_refresh_checkpoint_in(&transaction, vehicle_id)
     }
 
     pub(crate) fn history_position_archive(
@@ -960,4 +945,33 @@ impl HubStore {
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
         Ok(true)
     }
+}
+
+/// The committed checkpoint of the vehicle's published import revision and
+/// the binding it was read under, while no import publication is pending.
+fn history_refresh_checkpoint_in(
+    connection: &Connection,
+    vehicle_id: Uuid,
+) -> Result<Option<(ProjectionBinding, crate::source_db_reader::SourceDbPositionCheckpoint)>, StoreError> {
+    if metadata_value_in(connection, &import_publication_intent_key(vehicle_id))?.is_some() {
+        return Ok(None);
+    }
+    let Some(revision) = physical_v3_import_revision_in(connection, vehicle_id)? else {
+        return Ok(None);
+    };
+    let Some(recorded) = metadata_value_in(connection, &history_position_checkpoint_key(vehicle_id))?
+        .and_then(|value| serde_json::from_str::<CommittedHistoryPositionCheckpoint>(&value).ok())
+        .filter(|recorded| {
+            recorded.binding.vehicle_id == vehicle_id
+                && recorded.run_id == revision.run_id
+                && revision.head.is_some()
+                && revision.kept.is_some()
+                && recorded.kept.archive.as_ref().map(|archive| archive.generation) == revision.kept
+        })
+    else {
+        return Ok(None);
+    };
+    let current_kept = metadata_value_in(connection, &physical_v3_kept_key(vehicle_id))?
+        .and_then(|value| serde_json::from_str::<PhysicalV3Kept>(&value).ok());
+    Ok((current_kept.as_ref() == Some(&recorded.kept)).then_some((recorded.binding, recorded.checkpoint)))
 }
