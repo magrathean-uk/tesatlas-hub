@@ -437,12 +437,13 @@ const REFRESH_BASIS_TABLES: [(SourceTable, &str); 7] = [
     (SourceTable::Geofences, "true"),
 ];
 
-// The sessions of the car, one digest per row, bounded like the direct
-// reader's retained drives and charging processes.
+// The sessions of the car, one digest per row. They are read in ID pages of
+// at most this many rows from the one snapshot, so the history's size does not
+// decide whether the basis can be read.
 const REFRESH_BASIS_SESSION_TABLES: [SourceTable; 2] = [SourceTable::Drives, SourceTable::ChargingProcesses];
-const MAX_REFRESH_BASIS_SESSION_ROWS: usize = 32_768;
+const REFRESH_BASIS_SESSION_PAGE_ROWS: usize = 32_768;
 // Every address a drive (start, end) or charging process of the car refers to.
-const MAX_REFRESH_BASIS_ADDRESS_ROWS: usize = 3 * MAX_REFRESH_BASIS_SESSION_ROWS;
+const REFRESH_BASIS_ADDRESS_PAGE_ROWS: usize = 3 * REFRESH_BASIS_SESSION_PAGE_ROWS;
 const REFRESH_BASIS_REFERENCED_ADDRESSES: &str = "t.id IN (
             SELECT drive.start_address_id FROM public.drives AS drive WHERE drive.car_id = $1
             UNION SELECT drive.end_address_id FROM public.drives AS drive WHERE drive.car_id = $1
@@ -462,8 +463,9 @@ fn source_db_refresh_basis_rows_sql(table: SourceTable) -> String {
         "SELECT t.id::bigint AS id,
                 pg_catalog.sha256(pg_catalog.record_send(ROW({columns}))) AS digest
            FROM public.\"{name}\" AS t
-          WHERE {filter}
-          ORDER BY t.id",
+          WHERE {filter} AND t.id > $2::bigint
+          ORDER BY t.id
+          LIMIT $3::bigint",
         name = table.name(),
     )
 }
@@ -493,6 +495,41 @@ fn source_db_refresh_basis_tables_sql() -> String {
         })
         .collect::<Vec<_>>()
         .join("\n UNION ALL\n")
+}
+
+/// Every row digest of one table, read as ID pages of at most `page_rows`
+/// rows. `fetch(after)` returns the next page of rows with an ID above
+/// `after`; a short page ends the table. IDs must be positive and strictly
+/// increasing across pages, so a page that does not advance is refused instead
+/// of repeating forever.
+async fn collect_row_digest_pages<F, Fut>(
+    table: &'static str,
+    page_rows: usize,
+    mut fetch: F,
+) -> Result<Vec<SourceDbRowDigest>, SourceDbReaderError>
+where
+    F: FnMut(i64) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<SourceDbRowDigest>, SourceDbReaderError>>,
+{
+    let mut digests: Vec<SourceDbRowDigest> = Vec::new();
+    let mut after = 0_i64;
+    loop {
+        let page = fetch(after).await?;
+        if page.len() > page_rows {
+            return Err(SourceDbReaderError::NonProgressingPage { table });
+        }
+        for row in &page {
+            if row.id <= after {
+                return Err(SourceDbReaderError::NonProgressingPage { table });
+            }
+            after = row.id;
+        }
+        let full = page.len() == page_rows;
+        digests.extend(page);
+        if !full {
+            return Ok(digests);
+        }
+    }
 }
 
 async fn read_refresh_basis(
@@ -545,33 +582,42 @@ async fn read_refresh_basis(
     }
     let mut sessions = Vec::with_capacity(REFRESH_BASIS_SESSION_TABLES.len() + 1);
     for table in REFRESH_BASIS_SESSION_TABLES.into_iter().chain([SourceTable::Addresses]) {
-        let (maximum_rows, page_bytes) = if table == SourceTable::Addresses {
-            (MAX_REFRESH_BASIS_ADDRESS_ROWS, 12 * MIN_SOURCE_PAGE_BYTES)
+        let (page_rows, page_bytes) = if table == SourceTable::Addresses {
+            (REFRESH_BASIS_ADDRESS_PAGE_ROWS, 12 * MIN_SOURCE_PAGE_BYTES)
         } else {
-            (MAX_REFRESH_BASIS_SESSION_ROWS, 4 * MIN_SOURCE_PAGE_BYTES)
+            (REFRESH_BASIS_SESSION_PAGE_ROWS, 4 * MIN_SOURCE_PAGE_BYTES)
         };
-        let rows = query_bounded(
-            client,
-            &source_db_refresh_basis_rows_sql(table),
-            &[&selected_car_id],
-            table.name(),
-            SourceReadBudget::new(maximum_rows, page_bytes).with_reply_deadline(reply_deadline),
-        )
-        .await?;
-        let mut digests: Vec<SourceDbRowDigest> = Vec::with_capacity(rows.len());
-        for row in rows {
-            let id = required_i64(&row, table.name(), "id")?;
-            let digest: &[u8] = row.try_get("digest")?;
-            if id <= 0 || digest.len() != 32 || digests.last().is_some_and(|last| last.id >= id) {
-                return Err(SourceDbReaderError::NonProgressingPage { table: table.name() });
+        let sql = source_db_refresh_basis_rows_sql(table);
+        let digests = collect_row_digest_pages(table.name(), page_rows, |after| {
+            let sql = &sql;
+            async move {
+                let limit = i64::try_from(page_rows).expect("page rows fit i64");
+                let rows = query_bounded(
+                    client,
+                    sql,
+                    &[&selected_car_id, &after, &limit],
+                    table.name(),
+                    SourceReadBudget::new(page_rows, page_bytes).with_reply_deadline(reply_deadline),
+                )
+                .await?;
+                let mut page = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let id = required_i64(&row, table.name(), "id")?;
+                    let digest: &[u8] = row.try_get("digest")?;
+                    if digest.len() != 32 {
+                        return Err(SourceDbReaderError::NonProgressingPage { table: table.name() });
+                    }
+                    page.push(SourceDbRowDigest {
+                        id,
+                        digest: crate::protocol::Sha256Digest::from_bytes(
+                            digest.try_into().expect("validated SHA-256 length"),
+                        ),
+                    });
+                }
+                Ok(page)
             }
-            digests.push(SourceDbRowDigest {
-                id,
-                digest: crate::protocol::Sha256Digest::from_bytes(
-                    digest.try_into().expect("validated SHA-256 length"),
-                ),
-            });
-        }
+        })
+        .await?;
         sessions.push(digests);
     }
     let addresses = sessions.pop().expect("address digests");
@@ -1057,6 +1103,82 @@ fn refresh_changes_need_the_same_basis_revision_on_both_sides() {
     let mut other_version = stored.clone();
     other_version.version += 1;
     assert_eq!(other_version.refresh_changes(&stored), None);
+}
+
+/// R2-4: a car with more drives than one page reads back whole, in order.
+#[cfg(test)]
+#[tokio::test]
+async fn row_digests_are_read_in_pages_beyond_one_pages_rows() {
+    const PAGE: usize = REFRESH_BASIS_SESSION_PAGE_ROWS;
+    let total = PAGE * 2 + 5;
+    let calls = std::cell::RefCell::new(Vec::new());
+    let digests = collect_row_digest_pages("drives", PAGE, |after| {
+        calls.borrow_mut().push(after);
+        // Sparse, increasing IDs: every third ID is a drive of the car.
+        let page = (1..)
+            .map(|index: i64| index * 3)
+            .filter(|id| *id > after)
+            .take(PAGE)
+            .take_while(|id| (*id as usize) <= total * 3)
+            .map(|id| SourceDbRowDigest {
+                id,
+                digest: crate::protocol::Sha256Digest::from_bytes([1; 32]),
+            })
+            .collect::<Vec<_>>();
+        async move { Ok(page) }
+    })
+    .await
+    .expect("more rows than one page");
+    assert_eq!(digests.len(), total);
+    assert!(digests.windows(2).all(|pair| pair[0].id < pair[1].id));
+    assert_eq!(calls.borrow().len(), 3, "two full pages and a short one");
+    assert_eq!(calls.borrow()[1], PAGE as i64 * 3, "the next page starts after the last ID");
+
+    // An exact multiple of the page ends on one empty page, not a loop.
+    let exact = collect_row_digest_pages("drives", 2, |after| {
+        let page: Vec<SourceDbRowDigest> = if after < 4 {
+            (after + 1..=after + 2)
+                .map(|id| SourceDbRowDigest {
+                    id,
+                    digest: crate::protocol::Sha256Digest::from_bytes([1; 32]),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        async move { Ok(page) }
+    })
+    .await
+    .unwrap();
+    assert_eq!(exact.len(), 4);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_page_that_does_not_advance_is_refused() {
+    let stuck = collect_row_digest_pages("drives", 2, |_| async {
+        Ok(vec![
+            SourceDbRowDigest { id: 7, digest: crate::protocol::Sha256Digest::from_bytes([1; 32]) },
+            SourceDbRowDigest { id: 8, digest: crate::protocol::Sha256Digest::from_bytes([1; 32]) },
+        ])
+    })
+    .await;
+    assert!(matches!(stuck, Err(SourceDbReaderError::NonProgressingPage { table: "drives" })));
+    let zero = collect_row_digest_pages("drives", 2, |_| async {
+        Ok(vec![SourceDbRowDigest { id: 0, digest: crate::protocol::Sha256Digest::from_bytes([1; 32]) }])
+    })
+    .await;
+    assert!(matches!(zero, Err(SourceDbReaderError::NonProgressingPage { table: "drives" })));
+}
+
+#[cfg(test)]
+#[test]
+fn session_digest_statements_page_by_id() {
+    for table in [SourceTable::Drives, SourceTable::ChargingProcesses, SourceTable::Addresses] {
+        let sql = source_db_refresh_basis_rows_sql(table);
+        assert!(sql.contains("t.id > $2::bigint") && sql.contains("LIMIT $3::bigint"), "{sql}");
+        assert!(sql.find("ORDER BY t.id").unwrap() < sql.find("LIMIT").unwrap(), "{sql}");
+    }
 }
 
 /// The revision a basis records changes with the build's source commit, not
