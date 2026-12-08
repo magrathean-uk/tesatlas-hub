@@ -365,8 +365,97 @@ FAKE
         printf '%s\n' 'check-host-files.sh accepted a password file owned by another user' >&2
         exit 1
     fi
+    # Operator paths with spaces and shell metacharacters stay one quoted word in
+    # the printed fix, and --apply passes them as arguments, never to sh -c.
+    hostile='secrets/pw $(touch pwned); touch pwned2 .txt'
+    TESATLAS_RECORDER_PASSWORD_FILE="./$hostile"
+    export TESATLAS_RECORDER_PASSWORD_FILE
+    : > "$hostile"
+    printf '%s\n' \
+        '/etc/tesatlas-hub/config.toml 0 644' \
+        "/run/secrets/recorder-password 3001 600" > "$FAKE_STAT"
+    if sh ./check-host-files.sh history >"$case_root/hostile.out" 2>"$case_root/hostile.err"; then
+        printf '%s\n' 'check-host-files.sh accepted a password file owned by another user (spaced path)' >&2
+        exit 1
+    fi
+    grep -F "BAD   ./$hostile" "$case_root/hostile.out" >/dev/null
+    grep -F "sudo chown $host_owner './$hostile' && sudo chmod 0600 './$hostile'" "$case_root/hostile.err" >/dev/null
+    if grep -F 'sh -c' "$case_root/hostile.err" >/dev/null; then
+        printf '%s\n' 'check-host-files.sh still prints sh -c commands' >&2
+        exit 1
+    fi
+    # --apply: fake sudo records its argv one argument per line.
+    printf '%s\n' '#!/bin/sh' 'for a; do printf "%s\n" "$a"; done > "$FAKE_SUDO_ARGS.$$"; cat "$FAKE_SUDO_ARGS.$$" >> "$FAKE_SUDO_ARGS"; rm -f "$FAKE_SUDO_ARGS.$$"' > "$case_root/bin/sudo"
+    chmod 0755 "$case_root/bin/sudo"
+    : > "$case_root/sudo.args"
+    FAKE_SUDO_ARGS="$case_root/sudo.args" sh ./check-host-files.sh history --apply >/dev/null 2>&1 || true
+    [ ! -e pwned ]
+    [ ! -e pwned2 ]
+    grep -Fx "./$hostile" "$case_root/sudo.args" >/dev/null
+    grep -Fx 'chown' "$case_root/sudo.args" >/dev/null
+    grep -Fx 'chmod' "$case_root/sudo.args" >/dev/null
+    # A path the entry format cannot carry is refused, not guessed.
+    if TESATLAS_RECORDER_PASSWORD_FILE='./secrets/a:b' sh ./check-host-files.sh history >/dev/null 2>&1; then
+        printf '%s\n' 'check-host-files.sh accepted a path with a colon' >&2
+        exit 1
+    fi
 )
 check_host_files_case
+
+# fixtures/history-recorder/up.sh deletes a state folder and removes a container
+# by the names it is given. Against a fake docker it must touch only what carries
+# the fixture marker file and label.
+check_fixture_guards_case() (
+    case_root=$(mktemp -d)
+    trap 'find "$case_root" -depth -delete' EXIT HUP INT TERM
+    mkdir "$case_root/bin"
+    cat > "$case_root/bin/docker" <<'FAKE'
+#!/bin/sh
+case "$1" in
+    inspect)
+        [ "${FAKE_CONTAINER:-0}" = 1 ] || exit 1
+        printf '%s\n' "${FAKE_LABEL:-}" ;;
+    rm) printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG" ;;
+    *) exit 0 ;;
+esac
+FAKE
+    chmod 0755 "$case_root/bin/docker"
+    export PATH="$case_root/bin:$PATH" FAKE_DOCKER_LOG="$case_root/docker.log"
+    up="$root/fixtures/history-recorder/up.sh"
+    : > "$FAKE_DOCKER_LOG"
+    # A folder that is not a fixture state folder (a home folder, say) survives down and up.
+    mkdir "$case_root/home"
+    : > "$case_root/home/precious"
+    if bash "$up" down --name fixture --state "$case_root/home" >/dev/null 2>"$case_root/err"; then
+        printf '%s\n' 'up.sh down deleted a folder without the fixture marker' >&2
+        exit 1
+    fi
+    grep -F 'fixture state folder' "$case_root/err" >/dev/null
+    [ -e "$case_root/home/precious" ]
+    if bash "$up" up --name fixture --state "$case_root/home" >/dev/null 2>"$case_root/err"; then
+        printf '%s\n' 'up.sh up replaced a folder without the fixture marker' >&2
+        exit 1
+    fi
+    [ -e "$case_root/home/precious" ]
+    [ ! -s "$FAKE_DOCKER_LOG" ]
+    # A container without the fixture label is never removed, even over a marked state folder.
+    mkdir "$case_root/marked"
+    : > "$case_root/marked/.tesatlas-history-recorder-fixture"
+    if FAKE_CONTAINER=1 FAKE_LABEL='' bash "$up" down --name postgres --state "$case_root/marked" >/dev/null 2>"$case_root/err"; then
+        printf '%s\n' 'up.sh down removed a container without the fixture label' >&2
+        exit 1
+    fi
+    grep -F 'fixture label' "$case_root/err" >/dev/null || grep -F 'tesatlas.fixture' "$case_root/err" >/dev/null
+    [ -d "$case_root/marked" ]
+    [ ! -s "$FAKE_DOCKER_LOG" ]
+    # The fixture's own container and state folder are removed.
+    FAKE_CONTAINER=1 FAKE_LABEL=history-recorder bash "$up" down --name fixture --state "$case_root/marked" >/dev/null
+    [ ! -e "$case_root/marked" ]
+    grep -F 'rm -f fixture' "$FAKE_DOCKER_LOG" >/dev/null
+    # A state folder that does not exist yet is fine.
+    bash "$up" down --name fixture --state "$case_root/absent" >/dev/null
+)
+check_fixture_guards_case
 
 sh scripts/test-docker-volume-init.sh
 if grep -F -- '--tokens-stdin' docs/guides/install-docker.md >/dev/null; then

@@ -2542,6 +2542,7 @@ pub use recovery_password::{
     RECOVERY_PASSWORD_MAX_BYTES, read_recovery_password, recovery_password_from,
 };
 pub(crate) use encrypted_backup::live_backup_pack_pins;
+pub(crate) use backup_admission::{FolderRepair, dedicated_folder_fix, folder_repair};
 #[cfg(test)]
 pub(crate) use archive_crypto::KdfParams as TestKdfParams;
 #[cfg(test)]

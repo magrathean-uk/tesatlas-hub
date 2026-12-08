@@ -203,8 +203,14 @@ already exist). Consequences:
   bridge address. **Phones on your network cannot pair with this default.** They
   need the Hub to own the address they dial; see [Phones on your
   network](#phones-on-your-network).
-- Docker bridge addresses are not reachable from other machines, so the default
-  exposes nothing beyond the host.
+- Docker 28 or later drops traffic that another machine routes straight to a
+  container's bridge address, so on those versions the default exposes nothing
+  beyond the host. Docker 26 and 27 do not: a machine on your network that
+  routes `10.213.77.0/24` through this host can reach the Hub's port 8443
+  directly, even with `TESATLAS_HUB_HISTORY_PUBLISH_IP` set to `127.0.0.1`. `/v1`
+  still needs the bearer token and pairing secret, so this is not an open
+  listener, but on Docker 26 or 27 either upgrade Docker or block that route
+  with a `DOCKER-USER` firewall rule before you start this profile.
 
 **Steps.** Compose reads the whole file for every command, so export the build
 variables from [Build and start](#build-and-start) (`TESATLAS_HUB_SOURCE_COMMIT`
@@ -217,7 +223,10 @@ and fix ownership (the reader password is the only secret; Compose mounts it at
 export TESATLAS_HUB_TLS_SERVER_NAME=${TESATLAS_HUB_TLS_SERVER_NAME:-history.example.invalid}
 mkdir -m 700 secrets
 cp packaging/docker/config.history.toml.example secrets/history-config.toml
-printf '%s\n' "<reader password>" > secrets/recorder-password
+# A hidden prompt: the password stays out of the command line and the shell history.
+printf 'PostgreSQL reader password: '; stty -echo; IFS= read -r reader_password; stty echo; echo
+(umask 077; printf '%s\n' "$reader_password" > secrets/recorder-password)
+unset reader_password
 chmod 600 secrets/recorder-password
 export TESATLAS_RECORDER_NETWORK=<recorder network>   # default: tesatlas-recorder
 docker compose build hub

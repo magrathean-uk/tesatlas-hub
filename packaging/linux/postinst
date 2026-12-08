@@ -313,16 +313,22 @@ begin_forward_only() {
     fi
 }
 
-# The installed data was written by a newer build than this package. Nothing was
-# changed: the data is untouched, the service stays stopped, and the operator
-# gets the way back.
+# The installed data was written by a newer build than this package. The data
+# is untouched and the service stays stopped, and the operator gets the way
+# back. Other things did change before this point, and the message says so: the
+# configuration was rewritten with offline defaults where it lacked them (and
+# set to root:tesatlas 0640), the data folder's own owner and mode were set, and
+# the files kept for rolling back to the older build were removed.
 fail_data_newer() {
     newer_detail=$(printf '%s\n' "$bootstrap_output" | grep -F 'unsupported hub schema version' | head -n 1)
     retain_forward_only_stopped || true
     {
         echo "TESATLAS_DATA_NEWER_THAN_BUILD: the Hub data in $data_dir is newer than this package can read."
         [ -z "$newer_detail" ] || echo "  $newer_detail"
-        echo "  The data was not changed and the service is left stopped."
+        echo "  The data itself was not changed, and the service is left stopped."
+        echo "  What did change: $config_file may have been rewritten with offline defaults (root:tesatlas, 0640),"
+        echo "  the owner and mode of $data_dir were set to tesatlas and 0700, and the files kept to roll back"
+        echo "  to the older build were removed."
         echo "  To go back to this build, restore a pre-upgrade backup into $data_dir with this build's"
         echo "  restore-data; otherwise install the newer package again. See docs/releases/upgrade.md (Downgrade)."
     } >&2

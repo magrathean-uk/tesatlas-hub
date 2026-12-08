@@ -420,7 +420,7 @@ expect_refusal() {
     fi
     grep -Fq -- "$refusal_pattern" "$test_root/refusal-output" \
         || fail "refusal ($refusal_label) does not name what it found: $refusal_pattern"
-    grep -Fq 'Nothing was changed. Run these as root, then upgrade again:' "$test_root/refusal-output" \
+    grep -Fq 'Nothing was changed. Run this one command as root, then upgrade again:' "$test_root/refusal-output" \
         || fail "refusal ($refusal_label) does not give the manual commands"
     assert_old_hub_intact "refusal ($refusal_label)"
 }
@@ -538,8 +538,29 @@ mkdir -p "$manual_bin"
 cp "$maintainer_bin/systemctl" "$manual_bin/systemctl"
 sed -n 's/^    \(.*\)$/\1/p' "$test_root/refusal-output" > "$test_root/manual-commands.sh"
 [ -s "$test_root/manual-commands.sh" ] || fail 'the refusal printed no commands'
-awk '!/^(install -d -m 0700 "|cp -p "|systemctl (stop|disable|reset-failed) "|systemctl daemon-reload$|rm -f "|rm -rf ")/ { bad = 1 } /[*?]/ { bad = 1 } END { exit bad }' \
+awk '!/^(sh -e -c .$|.$|install -d -m 0700 "|cp -p "|systemctl (stop|disable|reset-failed) "|systemctl daemon-reload$|rm -f "|rm -rf ")/ { bad = 1 } /[*?]/ { bad = 1 } END { exit bad }' \
     "$test_root/manual-commands.sh" || fail 'the printed commands are broader than the traces'
+# One command, safe to paste: a single `sh -e -c '...'` whose shell is its own.
+[ "$(sed -n 1p "$test_root/manual-commands.sh")" = "sh -e -c '" ] \
+    || fail 'the printed commands are not one sh -e -c command'
+[ "$(tail -n 1 "$test_root/manual-commands.sh")" = "'" ] || fail 'the printed command does not end its quote'
+[ "$(grep -c "'" "$test_root/manual-commands.sh")" = 2 ] || fail 'the printed command contains another quote'
+if grep -Eq '(^|[^a-z-])exit( |$)' "$test_root/manual-commands.sh"; then
+    fail 'the printed commands contain an exit that could close the operator session'
+fi
+# Pasted into a shell that stays open, a failed copy stops the command before
+# anything is removed or stopped, and the outer shell goes on.
+failing_cp_bin="$test_root/failing-cp-bin"
+mkdir -p "$failing_cp_bin"
+printf '#!/bin/sh\nexit 1\n' > "$failing_cp_bin/cp"
+chmod 0755 "$failing_cp_bin/cp"
+: > "$systemctl_log"
+PATH="$failing_cp_bin:$manual_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
+    sh -c '. "$1" > /dev/null 2>&1; echo outer-shell-alive' sh "$test_root/manual-commands.sh" \
+    > "$test_root/failed-copy-output" 2>&1
+grep -Fxq outer-shell-alive "$test_root/failed-copy-output" || fail 'a failed copy closed the outer shell'
+assert_sidecars_present 'a failed copy in the printed command'
+[ ! -s "$systemctl_log" ] || fail 'a failed copy did not stop the printed command before it touched services'
 : > "$systemctl_log"
 PATH="$manual_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" sh "$test_root/manual-commands.sh" \
     > "$test_root/manual-output" 2>&1 || fail 'the printed commands failed'
@@ -811,6 +832,17 @@ grep -Fq 'docs/releases/upgrade.md' "$test_root/data-newer-output" \
     || fail 'older build over newer data does not name the downgrade procedure'
 if grep -Fq 'schema migration failed' "$test_root/data-newer-output"; then
     fail 'older build over newer data is reported as a failed migration'
+fi
+# The message says exactly what changed (configuration, folder owner and mode,
+# rollback files), never that nothing did.
+grep -Fq 'The data itself was not changed' "$test_root/data-newer-output" \
+    || fail 'older build over newer data does not say the data itself is untouched'
+grep -Fq 'What did change:' "$test_root/data-newer-output" \
+    || fail 'older build over newer data does not say what did change'
+grep -Fq 'may have been rewritten with offline defaults' "$test_root/data-newer-output" \
+    || fail 'older build over newer data does not name the configuration rewrite'
+if grep -Fiq 'nothing was changed' "$test_root/data-newer-output"; then
+    fail 'older build over newer data claims that nothing was changed'
 fi
 if grep -Fqx 'start tesatlas-hub.service' "$systemctl_log"; then
     fail 'older build over newer data started the service'

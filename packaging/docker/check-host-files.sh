@@ -16,6 +16,7 @@ set -eu
 
 profile=core
 apply=0
+tab=$(printf '\t')
 for argument in "$@"; do
     case "$argument" in
         core | history) profile=$argument ;;
@@ -46,18 +47,46 @@ else
     compose="docker compose --profile history"
     config=${TESATLAS_HUB_HISTORY_CONFIG:-./secrets/history-config.toml}
     secret=${TESATLAS_RECORDER_PASSWORD_FILE:-./secrets/recorder-password}
+    # A path is one field of a colon-separated line, and a line is one entry.
+    for operator_path in "$config" "$secret"; do
+        if [ "$(printf '%s' "$operator_path" | wc -l)" -ne 0 ]; then
+            echo "check-host-files.sh: a path may not contain a newline" >&2
+            exit 2
+        fi
+        case "$operator_path" in
+            *:* | *"$tab"*)
+                echo "check-host-files.sh: a path may not contain a colon or tab: $operator_path" >&2
+                exit 2 ;;
+        esac
+    done
+    # A path that starts with a dash is never read as an option.
+    case "$config" in -*) config=./$config ;; esac
+    case "$secret" in -*) secret=./$secret ;; esac
     entries="cfg:$config:/etc/tesatlas-hub/config.toml
 key:$secret:/run/secrets/recorder-password"
 fi
 
+# Quote a path for printing as a shell word, only when it needs it.
+shell_quote() {
+    case "$1" in
+        '' | *[!A-Za-z0-9_./-]*)
+            printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
 missing=0
-for entry in $entries; do
+# Entries are read a line at a time, never split on spaces, so a path with
+# spaces stays one path.
+while IFS= read -r entry; do
     host_path=$(printf '%s' "$entry" | cut -d: -f2)
     # A file inside a directory this account can no longer enter (already handed
     # to the container user) is judged by the container's own view below.
     [ -x "$(dirname "$host_path")" ] || continue
     [ -e "$host_path" ] || { echo "missing: $host_path" >&2; missing=1; }
-done
+done <<EOF
+$entries
+EOF
 [ "$missing" -eq 0 ] || exit 1
 
 probe=$(mktemp -d)
@@ -78,7 +107,7 @@ check() {
     seen=$($compose run --rm --no-deps -T --entrypoint /bin/sh "$service" -c \
         'for path; do /usr/bin/stat -c "%n %u %a" "$path" 2>/dev/null || echo "$path ? 000"; done' \
         sh $container_paths)
-    for entry in $entries; do
+    while IFS= read -r entry; do
         kind=$(printf '%s' "$entry" | cut -d: -f1)
         host_path=$(printf '%s' "$entry" | cut -d: -f2)
         container_path=$(printf '%s' "$entry" | cut -d: -f3)
@@ -96,28 +125,40 @@ check() {
         else
             echo "BAD   $host_path (container sees uid $owner mode $mode; '?' means missing or unreadable)"
             case "$kind" in
-                cfg) fix="chown $host_owner $host_path && chmod 0644 $host_path" ;;
-                key) fix="chown $host_owner $host_path && chmod 0600 $host_path" ;;
-                dir) fix="chown $host_owner $host_path && chmod 0700 $host_path" ;;
+                cfg) fix_mode=0644 ;;
+                key) fix_mode=0600 ;;
+                dir) fix_mode=0700 ;;
             esac
-            problems="$problems
-$fix"
+            # One record per path: the mode, a tab, the path.
+            problems="$problems$fix_mode$tab$host_path
+"
         fi
-    done
+    done <<EOF
+$entries
+EOF
+}
+
+# Run as root, through sudo unless already root. The path is an argument, never
+# part of a command string.
+as_root() {
+    if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi
 }
 
 check
 [ -n "$problems" ] || exit 0
 if [ "$apply" -eq 0 ]; then
     echo "fix with (or rerun with --apply):" >&2
-    printf '%s\n' "$problems" | while IFS= read -r command; do
-        [ -n "$command" ] && echo "  sudo sh -c '$command'" >&2
+    printf '%s' "$problems" | while IFS="$tab" read -r fix_mode fix_path; do
+        [ -n "$fix_path" ] || continue
+        quoted=$(shell_quote "$fix_path")
+        echo "  sudo chown $host_owner $quoted && sudo chmod $fix_mode $quoted" >&2
     done
     exit 1
 fi
-printf '%s\n' "$problems" | while IFS= read -r command; do
-    [ -n "$command" ] || continue
-    if [ "$(id -u)" -eq 0 ]; then sh -c "$command"; else sudo sh -c "$command"; fi
+printf '%s' "$problems" | while IFS="$tab" read -r fix_mode fix_path; do
+    [ -n "$fix_path" ] || continue
+    as_root chown "$host_owner" "$fix_path"
+    as_root chmod "$fix_mode" "$fix_path"
 done
 check
 [ -z "$problems" ]

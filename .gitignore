@@ -21,6 +21,7 @@ __pycache__/
 *.pfx
 /credentials/
 /secrets/
+/linux-history-out/
 
 # Track committed golden pack fixtures used by M06/lineage tests.
 !fixtures/delta-v2/**/*.zst

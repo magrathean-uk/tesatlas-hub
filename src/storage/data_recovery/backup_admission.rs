@@ -34,7 +34,7 @@ use std::{
         fd::{AsFd, BorrowedFd, OwnedFd},
         unix::fs::MetadataExt,
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use rustix::{
@@ -255,7 +255,7 @@ pub(crate) fn admit_destination(
             DataRecoveryError::InvalidBackup(_) => invalid(format!(
                 "destination_not_owned: the backup destination {} {message}. Fix: {}",
                 canonical.display(),
-                ownership_fix(&canonical)
+                ownership_fix(&canonical, &[])
             )),
             other => other,
         })?;
@@ -267,8 +267,143 @@ pub(crate) fn admit_destination(
     })
 }
 
-/// The exact repair for a destination folder the Hub's user cannot use.
-pub(crate) fn ownership_fix(path: &Path) -> String {
+/// Whether a folder the Hub refused may be repaired by giving it to the Hub's
+/// user, or is shared with other accounts or with the system and must be
+/// left alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FolderRepair {
+    /// The folder lies inside the Hub's own data folder: giving it to the
+    /// Hub's user and making it private is the repair.
+    Own,
+    /// Any other folder (a system folder, a login account's home, anything
+    /// inside `/root`, an operator-named destination such as `/var/backups`,
+    /// a sticky world-writable folder): changing its owner or mode would
+    /// break the host or hand it over, so the operator makes a dedicated
+    /// folder instead.
+    Shared,
+}
+
+/// Folders every account on a host shares or the system owns, exactly. A
+/// folder below one of these (such as `/var/lib/tesatlas-hub`) is not shared.
+const SHARED_SYSTEM_FOLDERS: [&str; 41] = [
+    "/",
+    "/Applications",
+    "/Library",
+    "/System",
+    "/Users",
+    "/Volumes",
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/home",
+    "/lib",
+    "/lib64",
+    "/media",
+    "/mnt",
+    "/opt",
+    "/private",
+    "/private/etc",
+    "/private/tmp",
+    "/private/var",
+    "/proc",
+    "/root",
+    "/run",
+    "/sbin",
+    "/srv",
+    "/sys",
+    "/tmp",
+    "/usr",
+    "/usr/bin",
+    "/usr/lib",
+    "/usr/local",
+    "/usr/sbin",
+    "/usr/share",
+    "/var",
+    "/var/cache",
+    "/var/lib",
+    "/var/log",
+    "/var/mail",
+    "/var/run",
+    "/var/spool",
+    "/var/tmp",
+];
+
+/// Home folders of the login accounts in a `passwd` listing: root and the
+/// accounts from uid 1000 (not `nobody`), never the service accounts.
+fn login_homes(passwd: &str) -> Vec<PathBuf> {
+    passwd
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(':').collect();
+            let uid: u32 = fields.get(2)?.parse().ok()?;
+            let home = fields.get(5).filter(|home| home.starts_with('/'))?;
+            (uid == 0 || (1000..65534).contains(&uid)).then(|| PathBuf::from(home))
+        })
+        .collect()
+}
+
+/// Classify `path` by its name alone (no metadata): see [`FolderRepair`].
+fn shared_by_name(path: &Path, logins: &[PathBuf]) -> bool {
+    let path: PathBuf = path.components().collect();
+    SHARED_SYSTEM_FOLDERS.iter().any(|shared| path == Path::new(shared))
+        || path.starts_with("/root")
+        || logins.contains(&path)
+        || path
+            .parent()
+            .is_some_and(|parent| parent == Path::new("/home") || parent == Path::new("/Users"))
+}
+
+/// Decide whether `path` may be repaired by `chown` and `chmod`. It may only
+/// when its resolved path lies inside one of `hub_owned` (the Hub's data
+/// folders, resolved too) and is not itself a shared system path, a login
+/// account's home, `/root` or anything under it, or a sticky world-writable
+/// folder. Everything else is [`FolderRepair::Shared`].
+pub(crate) fn folder_repair(path: &Path, hub_owned: &[&Path]) -> FolderRepair {
+    let canonical = path.canonicalize().ok();
+    let names: Vec<&Path> = std::iter::once(path).chain(canonical.as_deref()).collect();
+    let logins = fs::read_to_string("/etc/passwd")
+        .map(|passwd| login_homes(&passwd))
+        .unwrap_or_default();
+    let sticky_shared = fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_dir() && metadata.mode() & 0o1002 == 0o1002);
+    if sticky_shared || names.iter().any(|name| shared_by_name(name, &logins)) {
+        return FolderRepair::Shared;
+    }
+    // A folder that cannot be resolved is judged by its name, and a name with
+    // `..` in it is never trusted to stay inside the data folder.
+    let resolved = canonical.unwrap_or_else(|| path.components().collect());
+    let inside = !resolved.components().any(|part| part == Component::ParentDir)
+        && hub_owned.iter().any(|own| {
+            let own = own.canonicalize().unwrap_or_else(|_| own.components().collect());
+            resolved.starts_with(own)
+        });
+    if inside { FolderRepair::Own } else { FolderRepair::Shared }
+}
+
+/// The dedicated folder to suggest for backups and restored data.
+pub(crate) const DEDICATED_BACKUP_FOLDER: &str = "/srv/tesatlas-hub-backups";
+
+/// What to do about a folder that is not the Hub's own: leave it, make a folder that is the
+/// Hub's alone (exact command) and use that.
+pub(crate) fn dedicated_folder_fix(suggested: &str) -> String {
+    if cfg!(target_os = "linux") {
+        format!(
+            "this folder is not inside the Hub's own data folder, so do not change its owner or mode; as root, install -d -o tesatlas -g tesatlas -m 0700 {suggested} and use that folder (or one inside it) instead; run the Hub command as that user with runuser -u tesatlas -- /usr/bin/tesatlas-hub ..., not as root"
+        )
+    } else {
+        let _ = suggested;
+        "this folder is not inside the Hub's own data folder, so do not change its owner or mode; make a dedicated one with mkdir -m 0700 ~/tesatlas-hub-backups as the user that runs the Hub and use that folder (or one inside it) instead".to_owned()
+    }
+}
+
+/// The exact repair for a destination folder the Hub's user cannot use:
+/// `chown` and `chmod` only for a folder inside the Hub's own data folders
+/// (`hub_owned`), otherwise a dedicated folder.
+pub(crate) fn ownership_fix(path: &Path, hub_owned: &[&Path]) -> String {
+    if folder_repair(path, hub_owned) == FolderRepair::Shared {
+        return dedicated_folder_fix(DEDICATED_BACKUP_FOLDER);
+    }
     let shown = path.display();
     if cfg!(target_os = "linux") {
         format!(
@@ -633,5 +768,115 @@ pub(crate) mod test_seam {
 
     pub(super) fn forced() -> Option<VolumeTrust> {
         FORCED.with(Cell::get)
+    }
+}
+
+#[cfg(test)]
+mod repair_tests {
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+    use super::{FolderRepair, dedicated_folder_fix, folder_repair, login_homes, ownership_fix};
+
+    fn assert_no_root_repair(advice: &str, shown: &str) {
+        assert!(!advice.contains("chown"), "{shown}: {advice}");
+        assert!(!advice.contains("chmod"), "{shown}: {advice}");
+    }
+
+    fn assert_dedicated(advice: &str, shown: &str) {
+        assert_no_root_repair(advice, shown);
+        assert!(
+            advice.contains("install -d -o tesatlas -g tesatlas -m 0700 /srv/tesatlas-hub-backups"),
+            "{shown}: {advice}"
+        );
+    }
+
+    /// System folders and the home folders of login accounts are never
+    /// repaired in place; the advice is a dedicated folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn shared_system_folders_get_a_dedicated_folder_not_a_chown() {
+        for shared in [
+            "/", "/tmp", "/var/tmp", "/root", "/home", "/etc", "/usr", "/var", "/srv", "/opt",
+            "/var/lib", "/root/backups", "/root/.local/state/tesatlas-hub", "/home/alice",
+            "/tmp/", "/tmp/.", "/var/backups", "/etc/tesatlas", "/usr/local/bin", "/boot/efi",
+            "/var/lib/postgresql", "/var/lib/tesatlas-hub/../../../etc",
+        ] {
+            let path = Path::new(shared);
+            assert_eq!(folder_repair(path, &[]), FolderRepair::Shared, "{shared}");
+            assert_dedicated(&ownership_fix(path, &[]), shared);
+        }
+    }
+
+    /// The dedicated-folder advice is the exact command, and never mentions
+    /// a root repair of the shared folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_dedicated_folder_advice_is_the_exact_install_line() {
+        let advice = dedicated_folder_fix("/var/lib/tesatlas-hub");
+        assert!(advice.contains("install -d -o tesatlas -g tesatlas -m 0700 /var/lib/tesatlas-hub"), "{advice}");
+        assert_no_root_repair(&advice, "home");
+    }
+
+    /// A sticky world-writable folder anywhere is shared; so is a login
+    /// account's home named by `passwd`, wherever it is.
+    #[test]
+    fn sticky_world_writable_and_login_home_folders_are_shared() {
+        let temporary = tempfile::tempdir().expect("tempdir");
+        let sticky = temporary.path().join("sticky");
+        fs::create_dir(&sticky).expect("sticky");
+        fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("mode");
+        assert_eq!(folder_repair(&sticky, &[]), FolderRepair::Shared);
+        // An ordinary operator-named folder outside the data folder is not
+        // repaired in place either.
+        let plain = temporary.path().join("plain");
+        fs::create_dir(&plain).expect("plain");
+        fs::set_permissions(&plain, fs::Permissions::from_mode(0o755)).expect("mode");
+        assert_eq!(folder_repair(&plain, &[]), FolderRepair::Shared);
+        assert_eq!(folder_repair(&plain, &[temporary.path()]), FolderRepair::Own);
+
+        let passwd = "root:x:0:0:root:/root:/bin/bash\n\
+                      tesatlas:x:998:998::/var/lib/tesatlas-hub:/usr/sbin/nologin\n\
+                      alice:x:1000:1000:Alice:/srv/alice:/bin/bash\n\
+                      nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n\
+                      broken line\n";
+        let homes = login_homes(passwd);
+        assert_eq!(
+            homes,
+            [Path::new("/root"), Path::new("/srv/alice")].map(Path::to_path_buf),
+            "service accounts are not login homes"
+        );
+        assert!(super::shared_by_name(Path::new("/srv/alice"), &homes));
+        assert!(!super::shared_by_name(Path::new("/srv/alice/backups"), &homes));
+        assert!(!super::shared_by_name(Path::new("/var/lib/tesatlas-hub"), &homes));
+    }
+
+    /// Only a folder inside the Hub's data folder keeps the chown; an
+    /// operator-named destination gets the dedicated folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_folders_inside_the_data_folder_keep_the_chown() {
+        let temporary = tempfile::tempdir().expect("tempdir");
+        let data = temporary.path().join("data");
+        let inside = data.join("backups");
+        fs::create_dir_all(&inside).expect("inside");
+        let advice = ownership_fix(&inside, &[&data]);
+        assert!(advice.contains("chown tesatlas:tesatlas"), "{advice}");
+        assert!(advice.contains("chmod 0700"), "{advice}");
+        assert!(advice.contains(&inside.display().to_string()), "{advice}");
+        assert_dedicated(&ownership_fix(temporary.path(), &[&data]), "above the data folder");
+        // A link inside the data folder to somewhere else is not inside it.
+        let link = data.join("out");
+        std::os::unix::fs::symlink("/var/backups", &link).expect("link");
+        assert_dedicated(&ownership_fix(&link, &[&data]), "link");
+
+        let own = Path::new("/var/lib/tesatlas-hub/.local/state/tesatlas-hub");
+        assert_eq!(folder_repair(own, &[Path::new("/var/lib/tesatlas-hub")]), FolderRepair::Own);
+        assert_eq!(folder_repair(Path::new("/var/lib/tesatlas-hub"), &[]), FolderRepair::Shared);
+        // A system folder or login home stays shared even when it is the data folder.
+        assert_eq!(folder_repair(Path::new("/tmp"), &[Path::new("/tmp")]), FolderRepair::Shared);
+        for shared in ["/home/alice", "/root/.local/state/tesatlas-hub"] {
+            let shared = Path::new(shared);
+            assert_eq!(folder_repair(shared, &[shared]), FolderRepair::Shared, "{shared:?}");
+        }
     }
 }
