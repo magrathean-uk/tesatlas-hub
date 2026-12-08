@@ -499,9 +499,11 @@ fn source_db_refresh_basis_tables_sql() -> String {
 
 /// Every row digest of one table, read as ID pages of at most `page_rows`
 /// rows. `fetch(after)` returns the next page of rows with an ID above
-/// `after`; a short page ends the table. IDs must be positive and strictly
-/// increasing across pages, so a page that does not advance is refused instead
-/// of repeating forever.
+/// `after`, the first from below every possible ID (`i64::MIN`); a short page
+/// ends the table. IDs must be positive and strictly increasing across pages:
+/// a page that does not advance is refused instead of repeating forever, and
+/// so is a row with an ID of zero or less (the sequence starts at 1), which the
+/// basis could not otherwise tell from one that is absent.
 async fn collect_row_digest_pages<F, Fut>(
     table: &'static str,
     page_rows: usize,
@@ -512,14 +514,14 @@ where
     Fut: std::future::Future<Output = Result<Vec<SourceDbRowDigest>, SourceDbReaderError>>,
 {
     let mut digests: Vec<SourceDbRowDigest> = Vec::new();
-    let mut after = 0_i64;
+    let mut after = i64::MIN;
     loop {
         let page = fetch(after).await?;
         if page.len() > page_rows {
             return Err(SourceDbReaderError::NonProgressingPage { table });
         }
         for row in &page {
-            if row.id <= after {
+            if row.id <= 0 || row.id <= after {
                 return Err(SourceDbReaderError::NonProgressingPage { table });
             }
             after = row.id;
@@ -1136,21 +1138,54 @@ async fn row_digests_are_read_in_pages_beyond_one_pages_rows() {
 
     // An exact multiple of the page ends on one empty page, not a loop.
     let exact = collect_row_digest_pages("drives", 2, |after| {
-        let page: Vec<SourceDbRowDigest> = if after < 4 {
-            (after + 1..=after + 2)
-                .map(|id| SourceDbRowDigest {
-                    id,
-                    digest: crate::protocol::Sha256Digest::from_bytes([1; 32]),
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let page = rows_above(&[1, 2, 3, 4], after, 2);
         async move { Ok(page) }
     })
     .await
     .unwrap();
     assert_eq!(exact.len(), 4);
+}
+
+/// What the SQL does: the rows of `ids` above `after`, in order, at most `limit`.
+#[cfg(test)]
+fn rows_above(ids: &[i64], after: i64, limit: usize) -> Vec<SourceDbRowDigest> {
+    ids.iter()
+        .filter(|id| **id > after)
+        .take(limit)
+        .map(|id| SourceDbRowDigest {
+            id: *id,
+            digest: crate::protocol::Sha256Digest::from_bytes([1; 32]),
+        })
+        .collect()
+}
+
+/// R4-6: the first page starts below every ID, so a row with an ID of zero or
+/// less comes back and is refused, not left out of the basis unseen.
+#[cfg(test)]
+#[tokio::test]
+async fn a_row_with_a_non_positive_id_is_refused_not_skipped() {
+    let first_after = std::cell::Cell::new(None);
+    let refused = collect_row_digest_pages("drives", 2, |after| {
+        first_after.set(first_after.get().or(Some(after)));
+        let page = rows_above(&[0, 1, 2], after, 2);
+        async move { Ok(page) }
+    })
+    .await;
+    assert_eq!(first_after.get(), Some(i64::MIN));
+    assert!(matches!(refused, Err(SourceDbReaderError::NonProgressingPage { table: "drives" })));
+    let negative = collect_row_digest_pages("drives", 2, |after| {
+        let page = rows_above(&[-5, 1], after, 2);
+        async move { Ok(page) }
+    })
+    .await;
+    assert!(matches!(negative, Err(SourceDbReaderError::NonProgressingPage { table: "drives" })));
+    let fine = collect_row_digest_pages("drives", 2, |after| {
+        let page = rows_above(&[1, 2, 3], after, 2);
+        async move { Ok(page) }
+    })
+    .await
+    .unwrap();
+    assert_eq!(fine.iter().map(|row| row.id).collect::<Vec<_>>(), [1, 2, 3]);
 }
 
 #[cfg(test)]
