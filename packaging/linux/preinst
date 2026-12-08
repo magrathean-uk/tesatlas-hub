@@ -42,7 +42,7 @@ note_path() {
     if [ -e "$1" ] || [ -L "$1" ]; then
         note_trace "$2: $1"
         if [ "${3:-}" = keep ]; then
-            keep_commands="$keep_commands    cp -p \"$1\" \"$retired_keep_dir/\"$newline"
+            keep_commands="$keep_commands    cp -p \"$1\" \"$retired_keep_dir/\" || exit 1$newline"
         fi
         if [ -d "$1" ] && [ ! -L "$1" ]; then
             remove_commands="$remove_commands    rm -rf \"$1\"$newline"
@@ -135,7 +135,8 @@ refuse_retired_sidecars() {
             echo "    systemctl daemon-reload"
         fi
         printf '%s' "$reload_commands"
-        echo "The copies in $retired_keep_dir keep the old settings; the Hub does not read them."
+        echo "A failed copy stops the commands before anything is removed. The copies in $retired_keep_dir"
+        echo "keep the old settings; the Hub does not read them."
         echo "An error that a unit does not exist can be ignored."
     } >&2
     exit 1
