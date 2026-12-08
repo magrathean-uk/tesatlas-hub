@@ -28,7 +28,10 @@ from source on 7 December 2026 at the commit named in each receipt:
 | --- | --- | --- |
 | Linux amd64 | Engine 26.1.4, no user-namespace remap, Compose v2.27.1, Buildx 0.13.1 | core Hub `healthy`, restart count 0; history-only Hub imports and serves one car; restart and `down`/`up` keep data |
 | Linux amd64 | Engine 29.1.3 with `userns-remap`, client and Compose as above | same |
+| Linux ARM64, native (Debian 13 guest on Apple silicon, rootful) | Engine 26.1.5 (Debian `docker.io`), Compose v2.27.1, Buildx 0.13.1 (Debian `docker-buildx`) | image builds in about four minutes on 4 vCPU; core Hub `healthy`, restart count 0; history-only Hub imports one car over a plain and over a verified-TLS (`sslmode=verify-full`, private CA) connection and serves it to another machine; restart, `down`/`up` and a guest reboot keep data. See [ARM64](#arm64) |
 | Linux ARM64, emulated (qemu-user on an amd64 host) | Engine 26.1.4, Compose v2.27.1, Buildx 0.13.1 | image builds; core Hub `healthy`, restart count 0; history-only Hub imports and serves one car. Not native hardware, see [ARM64](#arm64) |
+
+Not run: rootless Docker, Docker Desktop, macvlan on a real LAN, a phone.
 
 The reproducible archive wrapper below stays Linux ARM64 only; it validates the
 ARM64 base-image digests. The Compose route is not limited by it.
@@ -38,6 +41,22 @@ ARM64 base-image digests. The Compose route is not limited by it.
 - Docker Engine 26 or later and Compose **v2.27.1** (`docker compose version`).
   Do not mix this with Compose v5, which needs Buildx 0.17 or later; the Buildx
   pinned for the archive wrapper is 0.13.1. Docker Desktop is not tested.
+- On Debian 13 (amd64 or arm64) the engine and Buildx come from the distribution
+  and Compose from its release page. Debian's own `docker-compose` package is
+  2.26.1: both Compose files render with it, but the runs above used 2.27.1.
+
+  ```sh
+  sudo apt-get install -y docker.io docker-buildx openssl git
+  sudo usermod -aG docker "$USER"   # then log in again
+  arch=$(uname -m)                  # aarch64 or x86_64
+  base=https://github.com/docker/compose/releases/download/v2.27.1
+  curl -fsSLO "$base/docker-compose-linux-$arch"
+  curl -fsSL "$base/docker-compose-linux-$arch.sha256" | sha256sum -c -
+  sudo install -D -m 0755 "docker-compose-linux-$arch" \
+    /usr/local/lib/docker/cli-plugins/docker-compose
+  docker compose version && docker buildx version
+  ```
+
 - `/etc/machine-id` on the Docker host (every systemd distribution has it).
   The Hub derives its host identity from it and the image carries none, so
   Compose mounts the host's file read-only. Without one run
@@ -203,6 +222,14 @@ already exist). Consequences:
   bridge address. **Phones on your network cannot pair with this default.** They
   need the Hub to own the address they dial; see [Phones on your
   network](#phones-on-your-network).
+- The core Hub publishes `127.0.0.1:8443` as well, so starting both on one host
+  fails with `port is already allocated`. Set `TESATLAS_HUB_HISTORY_PUBLISH_PORT`
+  (for example `9443`) before the history profile starts.
+- A script on another machine can read the API through
+  `TESATLAS_HUB_HISTORY_PUBLISH_IP` set to the Docker host's private address: it
+  connects there and accepts the certificate only if its SHA-256 equals
+  `tlsPin` (a Mac read a Debian guest at `192.168.64.2:9443` this way). A browser
+  or phone cannot, for the reason above.
 - Docker 28 or later drops traffic that another machine routes straight to a
   container's bridge address, so on those versions the default exposes nothing
   beyond the host. Docker 26 and 27 do not: a machine on your network that
@@ -237,7 +264,8 @@ docker compose build hub
 Initialise the store and run the first import. The `migrate` command takes the
 store lock, so the history Hub must not be running; the `--source` URL carries no
 password, and `recorder-db` is the recorder's database host name on its network.
-Add `?sslmode=verify-full` for verified TLS to a recorder that offers it:
+For a recorder that offers TLS add `?sslmode=verify-full` and trust its CA first
+([Verified TLS to the recorder](#verified-tls-to-the-recorder)):
 
 ```sh
 docker compose --profile history run --rm --no-deps hub-history \
@@ -269,8 +297,9 @@ private_key_path = "<privateKeyPath>"
 public_url = "https://10.213.77.2:8443/"
 ```
 
-Keep the rest of the file (`[collector.legacy_auth]`, `[import_source]`,
-`[geocoder]`, `[terrain]`). The file is owned by the container user, so edit it
+Replace the file's existing `bind = "127.0.0.1:8443"` line with the first line
+above and append the `[tls]` table at the end; keep the rest of the file
+(`[collector.legacy_auth]`, `[import_source]`, `[geocoder]`, `[terrain]`). The file is owned by the container user, so edit it
 with `sudo`; run `check-host-files.sh history --apply` again afterwards, then:
 
 ```sh
@@ -294,6 +323,48 @@ pairing link). `GET /readyz` answers without credentials; everything under
 `/v1/` needs the bearer a pairing claim returns. See the [API guide](api.md) for
 `/v1/vehicles`, `/v1/vehicles/{id}/drives` and `/v1/vehicles/{id}/charges`.
 
+### Verified TLS to the recorder
+
+The Hub checks the recorder's certificate and its name against the container's
+trust store, which holds public CAs only and sits on a read-only root
+filesystem. For a recorder with a private CA, mount the CA certificate (PEM) and
+point `SSL_CERT_FILE` at it. Keep the overlay under `secrets/`, which Git ignores, so the clean-tree
+check in [Build and start](#build-and-start) still passes. The server
+certificate must name the host in the URL (`recorder-db` here) as a DNS or IP
+subject alternative name.
+
+```sh
+cp /path/to/recorder-ca.crt secrets/recorder-ca.pem && chmod 644 secrets/recorder-ca.pem
+cat > secrets/recorder-ca.compose.yaml <<'EOF'
+services:
+  hub-history:
+    environment:
+      SSL_CERT_FILE: /etc/tesatlas-hub/recorder-ca.pem
+    volumes:
+      - ./secrets/recorder-ca.pem:/etc/tesatlas-hub/recorder-ca.pem:ro
+EOF
+export COMPOSE_FILE=compose.yaml:secrets/recorder-ca.compose.yaml  # keep it for later commands
+docker compose --profile history run --rm --no-deps hub-history \
+  --config /etc/tesatlas-hub/config.toml source-check \
+  --source 'postgresql://<reader>@recorder-db:5432/<database>?sslmode=verify-full' \
+  --car-id <car id> --postgres-password-file /run/secrets/recorder-password \
+  --accept-schema-evidence
+```
+
+Do this before the first `migrate` and give `migrate` the same
+`?sslmode=verify-full` URL; it stores the source, so the start-up and 30-minute
+refreshes use the same verified connection. If the Hub is already running,
+`docker compose --profile history up -d hub-history` recreates it with the
+mount, and `exec hub-history tesatlas-hub ... source-check` replaces `run` (which
+fails with `Address already in use` while the Hub holds its fixed address).
+
+A refused connection never falls back to clear text, and the two commands name
+it differently: `source-check` prints `"reasonCode":"source_unavailable"` with
+`"status":"unavailable"` and guidance to check TLS trust, `migrate` prints
+`history source default: error performing TLS handshake`. Both are what you get
+for an unknown CA, a different CA, a certificate that lacks the host name, and
+a plain URL against a server that has turned TLS on, so check those four first.
+
 ### Phones on your network
 
 The iPhone app connects only to the address in the pairing link and checks the
@@ -310,17 +381,21 @@ Publishing a port is not enough. Options, with their costs:
 
 ## ARM64
 
-The Compose route builds and runs for `linux/arm64` under qemu-user emulation:
-`docker buildx build --platform linux/arm64 --load -t tesatlas-hub:arm64 .` with the
-build arguments from [Build and start](#build-and-start) (about an hour for the
-Rust build on a loaded 32-vCPU amd64 host with the host's qemu binfmt handlers),
-then `docker tag tesatlas-hub:arm64 tesatlas-hub:local` and the same Compose
-steps. On 7 December 2026 that gave a `healthy`, restart count 0 core Hub and a
-history-only Hub that imported and served one car. Emulation shows the image and
-Compose model are architecture-neutral; it is **not** acceptance on native ARM64
-hardware, which this project still has not run. Treat ARM64 as supported by
-design and unproven on a real device, and use the archive wrapper below when you
-need ARM64 evidence.
+The Compose route builds and runs natively on `linux/arm64`. On 8 December 2026,
+in a Debian 13 arm64 guest (Apple silicon, 4 vCPU, 6 GiB) with the Docker
+versions in [What is proven](#what-is-proven), `docker compose build hub` took
+about four minutes (the Rust build 3 min 14 s) and every step above ran
+unchanged: core Hub, history-only Hub from a recorder, verified TLS to it,
+restart, `down`/`up` and a guest reboot. Image and containers report
+`arm64`, UID `10001:10001`, a read-only root filesystem and restart count 0.
+
+On an amd64 host the same image builds under qemu-user emulation with
+`docker buildx build --platform linux/arm64 --load -t tesatlas-hub:arm64 .`
+and the build arguments from [Build and start](#build-and-start) (about an hour
+on a loaded 32-vCPU host with the host's qemu binfmt handlers); then
+`docker tag tesatlas-hub:arm64 tesatlas-hub:local` and the same Compose steps.
+Rootless Docker and a bare-metal ARM64 board are not covered. Use the archive
+wrapper below when you need reproducible ARM64 evidence.
 
 ## Create a reproducibility-candidate local image archive
 
