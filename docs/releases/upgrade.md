@@ -100,17 +100,21 @@ them yourself once nothing needs them.
 
 Calendar versions make no downgrade promise. Once a newer build has migrated
 the data, an older package cannot read it. Installing one anyway is refused and
-changes nothing. This build and later ones say so in these words (an older build
-printed only `unsupported hub schema version N`, and the same advice applies):
+leaves the data untouched. This build and later ones say so in these words, and
+name the few other things that did change (an older build printed only
+`unsupported hub schema version N`, and the same advice applies):
 
 ```text
 TESATLAS_DATA_NEWER_THAN_BUILD: the Hub data in /var/lib/tesatlas-hub is newer than this package can read.
   tesatlas-hub: unsupported hub schema version 85: the data is newer than this build ...
-  The data was not changed and the service is left stopped.
+  The data itself was not changed, and the service is left stopped.
+  What did change: /etc/tesatlas-hub/config.toml may have been rewritten with offline defaults (root:tesatlas, 0640),
+  the owner and mode of /var/lib/tesatlas-hub were set to tesatlas and 0700, and the files kept to roll back
+  to the older build were removed.
 ```
 
 The package is left unconfigured, the data is untouched, and the service stays
-stopped. If you start it anyway it does not restart forever: after five
+stopped (the three changes above are to settings and rollback files only). If you start it anyway it does not restart forever: after five
 starts in five minutes the unit ends `failed` and the journal shows the same
 refusal. Either install the newer package again, or
 go back to the older build with the backup you made before upgrading. The

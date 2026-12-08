@@ -42,7 +42,7 @@ note_path() {
     if [ -e "$1" ] || [ -L "$1" ]; then
         note_trace "$2: $1"
         if [ "${3:-}" = keep ]; then
-            keep_commands="$keep_commands    cp -p \"$1\" \"$retired_keep_dir/\" || exit 1$newline"
+            keep_commands="$keep_commands    cp -p \"$1\" \"$retired_keep_dir/\"$newline"
         fi
         if [ -d "$1" ] && [ ! -L "$1" ]; then
             remove_commands="$remove_commands    rm -rf \"$1\"$newline"
@@ -69,8 +69,8 @@ note_admin_links() {
 note_systemd_unit() {
     unit_properties=$(systemctl show -p LoadState -p ActiveState -p UnitFileState "$1" 2>/dev/null) || {
         note_trace "$1: systemd could not report its state"
-        stop_commands="$stop_commands    systemctl stop \"$1\"$newline"
-        reload_commands="$reload_commands    systemctl reset-failed \"$1\"$newline"
+        stop_commands="$stop_commands    systemctl stop \"$1\" || true$newline"
+        reload_commands="$reload_commands    systemctl reset-failed \"$1\" || true$newline"
         return 0
     }
     unit_load=
@@ -100,9 +100,9 @@ note_systemd_unit() {
         *) note_trace "$1: $unit_enablement"; unit_traced=1 ;;
     esac
     [ "$unit_traced" = 1 ] || return 0
-    stop_commands="$stop_commands    systemctl stop \"$1\"$newline"
-    stop_commands="$stop_commands    systemctl disable \"$1\"$newline"
-    reload_commands="$reload_commands    systemctl reset-failed \"$1\"$newline"
+    stop_commands="$stop_commands    systemctl stop \"$1\" || true$newline"
+    stop_commands="$stop_commands    systemctl disable \"$1\" || true$newline"
+    reload_commands="$reload_commands    systemctl reset-failed \"$1\" || true$newline"
 }
 
 look_for_retired_sidecars() {
@@ -126,7 +126,8 @@ refuse_retired_sidecars() {
         echo "Fleet Telemetry service. This package no longer carries them and does not migrate them."
         echo "Found:"
         printf '%s' "$found_traces"
-        echo "Nothing was changed. Run these as root, then upgrade again:"
+        echo "Nothing was changed. Run this one command as root, then upgrade again:"
+        echo "    sh -e -c '"
         echo "    install -d -m 0700 \"$retired_keep_dir\""
         printf '%s' "$keep_commands"
         printf '%s' "$stop_commands"
@@ -135,9 +136,10 @@ refuse_retired_sidecars() {
             echo "    systemctl daemon-reload"
         fi
         printf '%s' "$reload_commands"
-        echo "A failed copy stops the commands before anything is removed. The copies in $retired_keep_dir"
-        echo "keep the old settings; the Hub does not read them."
-        echo "An error that a unit does not exist can be ignored."
+        echo "    '"
+        echo "It runs in a shell of its own, so a failed copy stops it before anything is removed and"
+        echo "never closes your session. The copies in $retired_keep_dir keep the old settings; the"
+        echo "Hub does not read them. A unit that does not exist is skipped."
     } >&2
     exit 1
 }
