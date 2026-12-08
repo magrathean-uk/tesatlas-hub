@@ -387,7 +387,7 @@ where
         };
         let position_checkpoint = if physical_imports_dir.is_some() && source.verifies_history_role() {
             match crate::source_db_reader::read_source_db_position_checkpoint(
-                &lease, source, password, selected_car_id_i16, read_limits,
+                &lease, source, password, selected_car_id_i16, read_limits, &schema.fingerprint,
             )
             .await
             {

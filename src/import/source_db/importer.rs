@@ -616,6 +616,15 @@ pub async fn refresh_selected_history(
         stop,
     };
     budget.check()?;
+    let unchanged = tokio::select! {
+        biased;
+        _ = budget.stop.cancelled() => return Err(SourceDbImportError::HistoryRefreshInterrupted),
+        _ = tokio::time::sleep_until(budget.deadline.into()) => return Err(SourceDbImportError::HistoryRefreshTimedOut),
+        unchanged = refresh_if_source_unchanged(store, source, password, request, vehicle_id, limits) => unchanged?,
+    };
+    if let Some(report) = unchanged {
+        return Ok(report);
+    }
     let policy = CaptureCutoverPolicy::HistoryRefresh { vehicle_id, budget: &budget };
     tokio::select! {
         biased;
@@ -627,6 +636,9 @@ pub async fn refresh_selected_history(
         ) => captured.map(|captured| captured.report),
     }
 }
+
+// The refresh fast path for an unchanged source (H6).
+include!("importer/refresh_unchanged.rs");
 
 /// Selected-car schema-2.2 import with optional machine-readable progress.
 pub async fn import_selected_from_postgres_with_schema_22_and_progress(

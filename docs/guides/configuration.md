@@ -132,6 +132,17 @@ statements rather than a longer one. Raise it only for a slow source; a
 statement over the limit leaves the import without a checkpoint and the
 automatic refresh then reports `no_stored_checkpoint`.
 
+The same limit covers the rest of the checkpoint: charge samples in the same
+ID ranges and one digest for each smaller table the history uses, with the
+source schema and the Hub version. Each automatic refresh reads this
+checkpoint first and compares it with the one stored with the published
+history. When they match, the refresh ends `current` having read only the
+checkpoint rows, however long the history is. Any difference, an edited old
+row included, sends the refresh down the full path, which is limited to
+250,000 source rows and otherwise reports `history_too_large`. A history
+imported by an earlier Hub version has no stored checkpoint of this kind; run
+its history import once more to record one.
+
 The current-state key must match an existing `source_db` import identity. On a
 mismatch, the worker stops with the stored keys in its guidance and `doctor`
 reports the same failure. Hub continues serving. An explicit second historical

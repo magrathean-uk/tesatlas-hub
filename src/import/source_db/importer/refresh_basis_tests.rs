@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// H6: an unchanged source refreshes from its checkpoint alone. Every change
+// the checkpoint can see (an edited old position, an edited charge sample, a
+// changed charging process, an appended drive and charge) takes the full path
+// once, commits a new basis, and the next refresh is checkpoint-only again.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn history_refresh_reads_only_the_checkpoint_while_the_source_is_unchanged() {
+    let source = ReadOnlySource::parse(
+        &std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL"),
+    )
+    .expect("credential-free fixture source")
+    .require_history_role();
+    assert_eq!(source.user(), Some("fixture_reader"));
+    assert_eq!(source.database_name(), "source_fixture");
+    let password = SourceDbPassword::from_bytes(b"fixture-password").expect("synthetic password");
+    let root = crate::private_tempdir().expect("fixture data root");
+    let store = HubStore::initialize(root.path().join("hub")).expect("fresh store");
+    let cursor_key = CursorKey::from_bytes([134; 32]);
+    let request = SourceDbImportRequest {
+        new_import_source: false,
+        source_key: "refresh-basis".into(),
+        scope: SourceDbImportScope::Selected(101),
+        imported_at_ms: 1_800_000_000_000,
+    };
+    let limits = SourceDbReadLimits {
+        maximum_rows: 64,
+        maximum_stage_bytes: 16 * 1024 * 1024,
+        minimum_free_bytes: 0,
+        ..SourceDbReadLimits::default()
+    };
+    let first = import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &store, &source, &password, &cursor_key, &request, limits, Default::default(),
+    )
+    .await
+    .expect("first selected history");
+    let vehicle = first.import.vehicle_id;
+    let source_id = first.import.source_id;
+    let physical = first.physical_v3.expect("first physical history").admission;
+    let binding = ProjectionBinding {
+        installation_id: physical.installation_id,
+        account_id: physical.account_id,
+        vehicle_id: vehicle,
+        generation: physical.manifest.generation,
+        selected_car_id: physical.selected_car_id,
+    };
+    let published = |store: &HubStore| {
+        (
+            store.v2_head(vehicle).expect("legacy lookup").expect("legacy head"),
+            store
+                .pending_physical_v3_control_admission_for_vehicle(vehicle)
+                .expect("physical lookup")
+                .expect("served physical head")
+                .snapshot_id,
+            store
+                .source_db_import_projection_state_page(vehicle, source_id, 101, None, 64)
+                .expect("published state")
+                .rows,
+            store
+                .history_position_checkpoint(&binding)
+                .expect("checkpoint lookup")
+                .expect("committed checkpoint"),
+        )
+    };
+    let refresh = || {
+        refresh_selected_history(
+            &store, &source, &password, &cursor_key, &request, vehicle, limits,
+            tokio_util::sync::CancellationToken::new(),
+        )
+    };
+    let assert_checkpoint_only = |report: SourceDbImportReport, label: &str| {
+        assert!(report.skipped, "{label}: nothing published");
+        assert_eq!(report.projected_rows, 0, "{label}: nothing projected");
+        assert_eq!(report.projection, ProjectionReport::default(), "{label}: no capture");
+    };
+    let mut current = published(&store);
+    assert!(current.3.has_refresh_basis(), "a history import commits its refresh basis");
+    assert_checkpoint_only(refresh().await.expect("unchanged refresh"), "unchanged");
+    assert_eq!(published(&store), current);
+
+    let socket = Path::new(
+        &std::env::var("TESATLAS_HUB_W07_TEST_SOCKET").expect("fixture owner socket"),
+    )
+    .to_path_buf();
+    let (owner, connection) = tokio_postgres::Config::new()
+        .host_path(socket)
+        .port(source.port())
+        .dbname("source_fixture")
+        .user("fixture_owner")
+        .connect(tokio_postgres::NoTls)
+        .await
+        .expect("disposable fixture owner");
+    let owner_connection = tokio::spawn(connection);
+    for (label, change) in [
+        // Same IDs and counts: a count or newest-ID check would miss these.
+        ("edited old position", "UPDATE public.positions SET latitude = latitude + 0.000001 WHERE id = 1301"),
+        ("edited charge sample", "UPDATE public.charges SET battery_level = 43 WHERE id = 1401"),
+        ("changed charging process", "UPDATE public.charging_processes SET charge_energy_added = 6.5 WHERE id = 1201"),
+        (
+            "appended drive and charge",
+            "INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+             VALUES (1304, 101, 1102, '2026-12-01 12:22:00', -38.026, -15.004, 128.0);
+             UPDATE public.drives SET end_date = '2026-12-01 12:22:00', end_position_id = 1304,
+                 end_km = 128.0, distance = 8.0, duration_min = 12
+             WHERE id = 1102 AND car_id = 101 AND end_date IS NULL;
+             INSERT INTO public.charging_processes
+                 (id, car_id, position_id, start_date, end_date, charge_energy_added, duration_min)
+             VALUES (1202, 101, 1304, '2026-12-01 12:24:00', '2026-12-01 13:24:00', 4.5, 60);
+             INSERT INTO public.charges
+                 (id, charging_process_id, date, battery_level, charge_energy_added, charger_power, ideal_battery_range_km)
+             VALUES (1403, 1202, '2026-12-01 12:24:00', 47, 0.0, 5, 188.0),
+                    (1404, 1202, '2026-12-01 13:24:00', 55, 4.5, 0, 220.0);",
+        ),
+    ] {
+        owner
+            .batch_execute(&format!("BEGIN; {change}; COMMIT;"))
+            .await
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        let report = refresh().await.unwrap_or_else(|error| panic!("{label}: {error}"));
+        assert!(!report.skipped, "{label}: the full path publishes the change");
+        let after = published(&store);
+        assert_ne!(after.0, current.0, "{label}: a new legacy head");
+        assert_ne!(after.3, current.3, "{label}: a new committed basis");
+        assert!(after.3.has_refresh_basis(), "{label}: the new checkpoint keeps a basis");
+        current = after;
+        assert_checkpoint_only(refresh().await.expect("refresh after the change"), label);
+        assert_eq!(published(&store), current, "{label}: the checkpoint-only refresh changed nothing");
+    }
+    let selected = |entity| {
+        current
+            .2
+            .iter()
+            .filter(|row| row.entity == entity)
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(selected(SourceDbProjectionStateEntity::Drive), [1101, 1102]);
+    assert_eq!(selected(SourceDbProjectionStateEntity::Charge), [1201, 1202]);
+    drop(owner);
+    owner_connection.await.expect("fixture task").expect("fixture owner closed");
+}
