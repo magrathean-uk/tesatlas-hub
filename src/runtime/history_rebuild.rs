@@ -56,8 +56,23 @@ pub struct RebuildPolicy {
 pub enum RebuildResult {
     Succeeded,
     Failed,
-    /// The service stopped mid-run; the next start runs it again at once.
+    /// The service stopped mid-run, or a first unclean end was found at
+    /// start; the next start runs it again at once. A second unclean end in a
+    /// row is recorded as `Failed` with `rebuild_crashed` and waits.
     Interrupted,
+}
+
+/// Why no rebuild is scheduled although the published view is behind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RebuildWaiting {
+    /// The JSON view is ahead of the App's packs, and no App device is paired
+    /// to need them.
+    NoPairedApp,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +105,12 @@ pub struct HistoryRebuildState {
     pub next_attempt_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<RebuildFinished>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<RebuildWaiting>,
+    /// Consecutive starts that found a rebuild still `running` (the process
+    /// ended without a stop); any recorded finish resets it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unclean_ends: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -111,6 +132,7 @@ pub struct HistoryRebuildStatus {
     pub started_ms: Option<i64>,
     pub updated_ms: Option<i64>,
     pub next_attempt_ms: Option<i64>,
+    pub waiting_for: Option<RebuildWaiting>,
     pub last_result: Option<RebuildResult>,
     pub last_finished_ms: Option<i64>,
     pub last_reason: Option<HistoryRefreshReason>,
@@ -131,6 +153,7 @@ impl HistoryRebuildState {
             started_ms: None,
             updated_ms: None,
             next_attempt_ms: self.next_attempt_ms,
+            waiting_for: self.waiting,
             last_result: None,
             last_finished_ms: None,
             last_reason: None,
@@ -147,10 +170,13 @@ impl HistoryRebuildState {
             status.started_ms = Some(running.started_ms);
             status.updated_ms = Some(running.updated_ms);
             status.next_attempt_ms = None;
+            status.waiting_for = None;
             last(&mut status);
             return Some(status);
         }
-        self.next_attempt_ms?;
+        if self.next_attempt_ms.is_none() && self.waiting.is_none() {
+            return None;
+        }
         last(&mut status);
         Some(status)
     }
@@ -312,29 +338,80 @@ impl HistoryRebuilder {
     }
 
     /// A rebuild this Hub left running when it stopped did not finish: record
-    /// it so `status` stops showing it and the next attempt is not held off.
+    /// it so `status` stops showing it. A clean stop is recorded by the run
+    /// itself, so a record still `running` here is an unclean end (a kill, an
+    /// out-of-memory exit, a power loss). The first resumes at once; from the
+    /// second in a row the normal interval applies and the reason is
+    /// `rebuild_crashed`, so a rebuild that kills its process cannot restart
+    /// itself in a loop.
     pub fn recover_after_restart(&self) {
         let now = (self.clock)();
+        let interval_ms = i64::try_from(self.policy.interval.as_millis()).unwrap_or(i64::MAX);
+        let mut unclean = None;
         let result = self.store.update_history_rebuild_state(|state| {
-            if state.running.take().is_some() {
-                state.last = Some(RebuildFinished {
-                    finished_ms: now,
-                    result: RebuildResult::Interrupted,
-                    reason: None,
-                });
+            if state.running.take().is_none() {
+                return;
             }
+            state.unclean_ends = state.unclean_ends.saturating_add(1);
+            unclean = Some(state.unclean_ends);
+            state.last = Some(if state.unclean_ends >= 2 {
+                state.next_attempt_ms = Some(now.saturating_add(interval_ms));
+                RebuildFinished {
+                    finished_ms: now,
+                    result: RebuildResult::Failed,
+                    reason: Some(HistoryRefreshReason::RebuildCrashed),
+                }
+            } else {
+                RebuildFinished { finished_ms: now, result: RebuildResult::Interrupted, reason: None }
+            });
         });
-        if result.is_err() {
-            tracing::warn!("could not read the history rebuild record");
+        match (result, unclean) {
+            (Err(_), _) => tracing::warn!("could not read the history rebuild record"),
+            (Ok(()), Some(count)) if count < 2 => {
+                tracing::warn!(unclean_ends = count, "a history rebuild ended without a stop; it resumes at once");
+            }
+            (Ok(()), Some(count)) => tracing::warn!(
+                unclean_ends = count,
+                reason = HistoryRefreshReason::RebuildCrashed.as_str(),
+                "history rebuilds ended without a stop in a row; the next waits for the interval"
+            ),
+            (Ok(()), None) => {}
         }
     }
 
     /// The history is current again: no rebuild is waiting.
     pub fn note_current(&self) {
-        if self.store.history_rebuild_state().is_ok_and(|state| state.next_attempt_ms.is_some())
-            && self.store.update_history_rebuild_state(|state| state.next_attempt_ms = None).is_err()
+        if self
+            .store
+            .history_rebuild_state()
+            .is_ok_and(|state| state.next_attempt_ms.is_some() || state.waiting.is_some())
+            && self
+                .store
+                .update_history_rebuild_state(|state| {
+                    state.next_attempt_ms = None;
+                    state.waiting = None;
+                })
+                .is_err()
         {
             tracing::warn!("could not clear the history rebuild schedule");
+        }
+    }
+
+    /// The published view is behind but no rebuild is wanted yet: `status`
+    /// says why.
+    pub fn note_waiting(&self, waiting: RebuildWaiting) {
+        if self.store.history_rebuild_state().is_ok_and(|state| state.waiting == Some(waiting)) {
+            return;
+        }
+        if self
+            .store
+            .update_history_rebuild_state(|state| {
+                state.waiting = Some(waiting);
+                state.next_attempt_ms = None;
+            })
+            .is_err()
+        {
+            tracing::warn!("could not record why the history rebuild waits");
         }
     }
 
@@ -358,17 +435,51 @@ impl HistoryRebuilder {
             return RebuildOutcome::Disabled;
         }
         let now = (self.clock)();
-        let state = self.store.history_rebuild_state().unwrap_or_else(|_| {
-            tracing::warn!("could not read the history rebuild record; treating it as empty");
-            HistoryRebuildState::default()
-        });
+        let interval_ms = i64::try_from(self.policy.interval.as_millis()).unwrap_or(i64::MAX);
+        let state = match self.store.history_rebuild_state() {
+            Ok(state) => state,
+            Err(error) => {
+                // A record this version cannot parse (a newer Hub wrote it) is
+                // "ran now", not "never ran": defer by one interval. The
+                // replacement keeps only that fact. Any other read error
+                // writes nothing and waits the same way.
+                let next_attempt_ms = now.saturating_add(interval_ms);
+                tracing::warn!(
+                    %error,
+                    next_attempt_ms,
+                    "could not read the history rebuild record; deferring by one interval"
+                );
+                if matches!(error, crate::db::StoreError::ImportGenerationConflict)
+                    && self
+                        .store
+                        .update_history_rebuild_state(|state| {
+                            *state = HistoryRebuildState {
+                                next_attempt_ms: Some(next_attempt_ms),
+                                last: Some(RebuildFinished {
+                                    finished_ms: now,
+                                    result: RebuildResult::Failed,
+                                    reason: None,
+                                }),
+                                ..HistoryRebuildState::default()
+                            };
+                        })
+                        .is_err()
+                {
+                    tracing::warn!("could not replace the unreadable history rebuild record");
+                }
+                return RebuildOutcome::Deferred { next_attempt_ms };
+            }
+        };
         if let RebuildDecision::Defer { next_attempt_ms } =
             decide(self.policy.interval, now, state.last.as_ref())
         {
-            if state.next_attempt_ms != Some(next_attempt_ms)
+            if (state.next_attempt_ms != Some(next_attempt_ms) || state.waiting.is_some())
                 && self
                     .store
-                    .update_history_rebuild_state(|state| state.next_attempt_ms = Some(next_attempt_ms))
+                    .update_history_rebuild_state(|state| {
+                        state.next_attempt_ms = Some(next_attempt_ms);
+                        state.waiting = None;
+                    })
                     .is_err()
             {
                 tracing::warn!("could not record the next history rebuild time");
@@ -384,6 +495,7 @@ impl HistoryRebuilder {
             .update_history_rebuild_state(|state| {
                 state.running = Some(sink.snapshot(now));
                 state.next_attempt_ms = None;
+                state.waiting = None;
             })
             .is_err()
         {
@@ -410,7 +522,6 @@ impl HistoryRebuilder {
             }
         };
         let finished_ms = (self.clock)();
-        let interval_ms = i64::try_from(self.policy.interval.as_millis()).unwrap_or(i64::MAX);
         let (result, reason, next) = match &run {
             RebuildRun::Succeeded => (RebuildResult::Succeeded, None, None),
             RebuildRun::Failed(failure) => (
@@ -426,6 +537,9 @@ impl HistoryRebuilder {
                 state.running = None;
                 state.last = Some(RebuildFinished { finished_ms, result, reason });
                 state.next_attempt_ms = next;
+                // It ended by its own account (success, failure or a stop):
+                // not an unclean end.
+                state.unclean_ends = 0;
             })
             .is_err()
         {
@@ -593,7 +707,8 @@ pub enum LowPriorityRun<T> {
 
 /// Run `work` on its own thread and small runtime, at low priority, and wait
 /// for it. The serving runtime keeps its threads; the work cannot take more
-/// than two workers. `stop` returns at once and aborts the work.
+/// than two workers. `stop` aborts the work; the result comes back once the
+/// runtime has shut down (at most the 5 s grace after a stop).
 pub async fn run_at_low_priority<T, Work, Fut>(
     stop: CancellationToken,
     work: Work,
@@ -630,8 +745,12 @@ where
                 joined = &mut task => joined.map_or(LowPriorityRun::Lost, LowPriorityRun::Done),
             }
         });
-        let _ = done.send(run);
+        // The result goes out only after the runtime has shut down: blocking
+        // work (SQLite finalisation in `spawn_blocking`) may still complete
+        // inside the grace, and a publication that finished must not be
+        // recorded as interrupted while that work still writes.
         runtime.shutdown_timeout(Duration::from_secs(5));
+        let _ = done.send(run);
     });
     if spawned.is_err() {
         return LowPriorityRun::Lost;
@@ -973,6 +1092,150 @@ mod tests {
         assert_eq!(state.status(START + 6_000), None, "nothing is scheduled and nothing runs");
     }
 
+    fn mark_running(store: &HubStore) {
+        store
+            .update_history_rebuild_state(|state| {
+                state.running = Some(RebuildProgress {
+                    started_ms: START,
+                    updated_ms: START,
+                    phase: Some(SourceDbMigrationPhase::Positions),
+                    completed_rows: 1,
+                    total_rows: 9,
+                });
+            })
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rebuilds_that_end_without_a_stop_in_a_row_wait_for_the_interval() {
+        let (rebuilder, clock, store, _data) = rebuilder(true);
+        let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+        let interval = Duration::from_secs(30 * 60);
+
+        // The first unclean end (a record found running) resumes at once.
+        mark_running(&store);
+        rebuilder.recover_after_restart();
+        let state = store.history_rebuild_state().unwrap();
+        assert_eq!(state.unclean_ends, 1);
+        assert_eq!(state.last.as_ref().map(|last| last.result), Some(RebuildResult::Interrupted));
+        assert_eq!(decide(interval, START, state.last.as_ref()), RebuildDecision::Run);
+
+        // The second in a row is a crash: the interval applies and the reason is named.
+        clock.store(START + 60_000, Ordering::SeqCst);
+        mark_running(&store);
+        rebuilder.recover_after_restart();
+        let state = store.history_rebuild_state().unwrap();
+        assert_eq!((state.running.as_ref(), state.unclean_ends), (None, 2));
+        let last = state.last.as_ref().expect("a recorded result");
+        assert_eq!(
+            (last.result, last.reason),
+            (RebuildResult::Failed, Some(HistoryRefreshReason::RebuildCrashed))
+        );
+        assert_eq!(state.next_attempt_ms, Some(START + 60_000 + INTERVAL_MS));
+        let status = serde_json::to_value(state.status(START + 61_000).unwrap()).unwrap();
+        assert_eq!((status["state"].as_str(), status["lastReason"].as_str()), (Some("deferred"), Some("rebuild_crashed")));
+        let held = rebuilder
+            .consider(HistoryRefreshReason::HistoryTooLarge, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(
+            matches!(held, RebuildOutcome::Deferred { next_attempt_ms } if next_attempt_ms == START + 60_000 + INTERVAL_MS),
+            "{held:?}"
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 0, "a crash loop does not restart the job at once");
+
+        // After the interval it runs, and a run that ends by its own account resets the count.
+        clock.store(START + 60_000 + INTERVAL_MS, Ordering::SeqCst);
+        let again = rebuilder
+            .consider(HistoryRefreshReason::HistoryTooLarge, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(again, RebuildOutcome::Succeeded), "{again:?}");
+        assert_eq!(store.history_rebuild_state().unwrap().unclean_ends, 0);
+        mark_running(&store);
+        rebuilder.recover_after_restart();
+        let state = store.history_rebuild_state().unwrap();
+        assert_eq!(state.unclean_ends, 1);
+        assert_eq!(state.last.as_ref().map(|last| last.result), Some(RebuildResult::Interrupted), "a first end again");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_clean_stop_does_not_count_as_an_unclean_end() {
+        let (rebuilder, _clock, store, _data) = rebuilder(true);
+        mark_running(&store);
+        rebuilder.recover_after_restart();
+        let stop = CancellationToken::new();
+        stop.cancel();
+        for _ in 0..3 {
+            let outcome = rebuilder
+                .consider(HistoryRefreshReason::HistoryTooLarge, &stop, |_, _| std::future::ready(RebuildRun::Interrupted))
+                .await;
+            assert!(matches!(outcome, RebuildOutcome::Interrupted), "{outcome:?}");
+            rebuilder.recover_after_restart();
+        }
+        let state = store.history_rebuild_state().unwrap();
+        assert_eq!(state.unclean_ends, 0, "clean stops reset the count and never reach the crash path");
+        assert_eq!(state.last.as_ref().map(|last| last.result), Some(RebuildResult::Interrupted));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_rebuild_record_defers_by_one_interval_instead_of_running() {
+        let (rebuilder, clock, store, _data) = rebuilder(true);
+        store
+            .open()
+            .unwrap()
+            .execute(
+                "INSERT INTO hub_metadata(key, value) VALUES('history_rebuild_state', '{\"from\":\"a newer hub\"}')",
+                [],
+            )
+            .unwrap();
+        assert!(store.history_rebuild_state().is_err(), "this version cannot read it");
+        let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+        let held = rebuilder
+            .consider(HistoryRefreshReason::HistoryTooLarge, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(
+            matches!(held, RebuildOutcome::Deferred { next_attempt_ms } if next_attempt_ms == START + INTERVAL_MS),
+            "{held:?}"
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        // The record reads again, as "ran now", and the schedule is the normal one.
+        let state = store.history_rebuild_state().expect("replaced");
+        assert_eq!(state.next_attempt_ms, Some(START + INTERVAL_MS));
+        clock.store(START + INTERVAL_MS, Ordering::SeqCst);
+        let later = rebuilder
+            .consider(HistoryRefreshReason::HistoryTooLarge, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(later, RebuildOutcome::Succeeded), "{later:?}");
+    }
+
+    #[test]
+    fn status_says_why_a_rebuild_is_waiting_and_a_current_history_clears_it() {
+        let (rebuilder, _clock, store, _data) = rebuilder(true);
+        assert_eq!(store.history_rebuild_state().unwrap().status(START), None);
+        rebuilder.note_waiting(RebuildWaiting::NoPairedApp);
+        let status = serde_json::to_value(store.history_rebuild_state().unwrap().status(START).unwrap()).unwrap();
+        assert_eq!(status["state"], "deferred");
+        assert_eq!(status["waitingFor"], "no_paired_app");
+        assert_eq!(status["nextAttemptMs"], serde_json::Value::Null);
+        rebuilder.note_current();
+        assert_eq!(store.history_rebuild_state().unwrap().status(START), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rebuild_that_starts_ends_the_wait() {
+        let (rebuilder, _clock, store, _data) = rebuilder(true);
+        rebuilder.note_waiting(RebuildWaiting::NoPairedApp);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let outcome = rebuilder
+            .consider(
+                HistoryRefreshReason::SyncPacksBehind,
+                &CancellationToken::new(),
+                counted(&runs, || RebuildRun::Succeeded),
+            )
+            .await;
+        assert!(matches!(outcome, RebuildOutcome::Succeeded), "{outcome:?}");
+        assert_eq!(store.history_rebuild_state().unwrap().waiting, None);
+    }
+
     #[test]
     fn the_free_space_need_follows_the_published_footprint() {
         assert_eq!(required_free_bytes(RebuildSizing::Footprint(0), 512), 512);
@@ -1050,6 +1313,28 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         stop.cancel();
         assert_eq!(waiting.await.unwrap(), LowPriorityRun::Stopped);
+    }
+
+    #[tokio::test]
+    async fn a_stop_reports_only_after_blocking_work_has_finished_inside_the_grace() {
+        let finished = Arc::new(AtomicBool::new(false));
+        let stop = CancellationToken::new();
+        let flag = Arc::clone(&finished);
+        let waiting = tokio::spawn(run_at_low_priority(stop.clone(), move |_, _| async move {
+            // SQLite finalisation, as it runs in `spawn_blocking`.
+            tokio::task::spawn_blocking(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                flag.store(true, Ordering::SeqCst);
+            });
+            std::future::pending::<()>().await;
+        }));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        stop.cancel();
+        assert_eq!(waiting.await.unwrap(), LowPriorityRun::Stopped);
+        assert!(
+            finished.load(Ordering::SeqCst),
+            "the result came back while blocking work was still writing"
+        );
     }
 
     #[tokio::test]

@@ -121,6 +121,9 @@ pub enum HistoryRefreshReason {
     /// refresh); only a full rebuild brings the packs up to it. Never a
     /// refresh result: the history is current.
     SyncPacksBehind,
+    /// Two background rebuilds in a row ended without a stop (the process was
+    /// killed or ran out of memory): the next waits for the interval.
+    RebuildCrashed,
     /// Any other import failure; the log line names the error.
     ImportFailed,
 }
@@ -142,6 +145,7 @@ impl HistoryRefreshReason {
             Self::SourceRefused => "source_refused",
             Self::InsufficientFreeSpace => "insufficient_free_space",
             Self::SyncPacksBehind => "sync_packs_behind",
+            Self::RebuildCrashed => "rebuild_crashed",
             Self::ImportFailed => "import_failed",
         }
     }

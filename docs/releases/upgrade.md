@@ -70,6 +70,14 @@ build, and the service restarts if it was running. When the new package has the 
 version string as the one installed (a rebuilt local package), add
 `--reinstall` to the `apt install` line.
 
+### Before going back to a build without the background rebuild
+
+A build from before the background full rebuild refuses to start when
+`config.toml` sets `full_rebuild`, `full_rebuild_interval_minutes` or
+`full_rebuild_parallel_copy_lanes` in `[import_source]`. Remove those keys
+(see [Background full rebuild](../guides/configuration.md#background-full-rebuild))
+before installing the earlier build.
+
 ### Installations with the retired command proxy or Fleet Telemetry services
 
 No prebuilt package ever shipped these two services; only a local source build

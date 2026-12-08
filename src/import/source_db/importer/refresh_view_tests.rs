@@ -386,3 +386,53 @@ async fn interrupted_incremental_view_refresh_keeps_the_last_view() {
     assert_eq!(report.projected_rows, 4, "{report:?}");
     fixture.assert_equals_fresh_import("after the interruption").await;
 }
+
+/// A drive the view removes leaves no journal row: the App layer stays at the
+/// last full import, so the next full import publishes the removal with the
+/// rest and leaves no pending mutation behind.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn incremental_view_drive_removal_is_not_journalled_and_a_full_import_leaves_none_pending() {
+    let fixture = view_fixture("view-drive-journal").await;
+    let journal = |store: &HubStore, vehicle: Uuid| -> (i64, i64) {
+        let connection = store.open().expect("catalogue");
+        connection
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(published = 0), 0) FROM sync_mutations WHERE vehicle_id = ?1",
+                rusqlite::params![vehicle.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("journal counts")
+    };
+    let (rows_before, pending_before) = journal(&fixture.store, fixture.vehicle);
+    assert_eq!(pending_before, 0, "a fresh import leaves nothing pending");
+    fixture
+        .change(
+            "delete a drive",
+            "DELETE FROM public.charges WHERE charging_process_id = 1201;
+             DELETE FROM public.charging_processes WHERE id = 1201;
+             UPDATE public.drives SET start_position_id = NULL, end_position_id = NULL WHERE id = 1101;
+             DELETE FROM public.positions WHERE drive_id = 1101;
+             DELETE FROM public.drives WHERE id = 1101",
+        )
+        .await;
+    let (_, stats) = fixture.incremental("delete a drive").await;
+    assert_eq!(stats.writes.drives_removed, 1, "{stats:?}");
+    assert!(!view_ids(&view_read_model(&fixture.store, fixture.vehicle), "drives").contains(&1101));
+    assert_eq!(journal(&fixture.store, fixture.vehicle), (rows_before, 0), "the view journalled nothing");
+    assert!(!fixture.store.has_unpublished_sync_mutations(fixture.vehicle).unwrap());
+
+    let model = view_read_model(&fixture.store, fixture.vehicle);
+    import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+        view_import_limits(), Default::default(),
+    )
+    .await
+    .expect("full import after the view's drive removal");
+    assert_eq!(view_read_model(&fixture.store, fixture.vehicle), model, "the full import agrees");
+    assert!(
+        !fixture.store.has_unpublished_sync_mutations(fixture.vehicle).unwrap(),
+        "no pending mutation after the full import"
+    );
+    fixture.assert_checkpoint_only("after the full import").await;
+}
