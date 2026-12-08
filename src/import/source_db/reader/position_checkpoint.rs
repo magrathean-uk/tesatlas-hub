@@ -26,7 +26,23 @@ pub(crate) struct SourceDbPositionCheckpoint {
 // A refresh compares the whole basis, so a Hub upgrade or a source schema
 // migration forces one full pass even when no row changed.
 const REFRESH_BASIS_VERSION: u16 = 1;
-const REFRESH_BASIS_PROJECTOR: &str = concat!(env!("CARGO_PKG_VERSION"), "/refresh-basis-1");
+
+/// The projector revision a basis records: the package version, the exact
+/// source commit the build embeds, and the basis layout. The version alone
+/// rarely changes between releases, so a build that fixes or changes the
+/// projection under the same version string would otherwise keep reporting
+/// the old projection as current. Every distributable build embeds its exact
+/// commit (the build refuses a malformed one, and `corresponding_source_url`
+/// needs it), so every release differs from the one before and an upgrade
+/// forces one full pass. An unbound developer build has no commit and is not
+/// distributable, so it never upgrades another installation.
+fn projector_revision() -> String {
+    projector_revision_for(env!("CARGO_PKG_VERSION"), crate::source_commit())
+}
+
+fn projector_revision_for(version: &str, commit: Option<&str>) -> String {
+    format!("{version}/{}/refresh-basis-1", commit.unwrap_or("unbound"))
+}
 
 /// The rest of the source a history projection depends on: the charge
 /// samples of the car in the same 256-ID ranges as positions, one digest per
@@ -496,7 +512,7 @@ async fn read_refresh_basis(
     let drives = sessions.pop().expect("drive digests");
     Ok(SourceDbRefreshBasis {
         version: REFRESH_BASIS_VERSION,
-        projector: REFRESH_BASIS_PROJECTOR.to_owned(),
+        projector: projector_revision(),
         schema: schema_fingerprint.to_owned(),
         charge_ranges,
         tables,
@@ -836,7 +852,7 @@ fn refresh_basis_checkpoint(ranges: usize, charge_ranges: usize) -> SourceDbPosi
         ranges: (0..ranges).map(|index| range(index, 1)).collect(),
         basis: Some(SourceDbRefreshBasis {
             version: REFRESH_BASIS_VERSION,
-            projector: REFRESH_BASIS_PROJECTOR.to_owned(),
+            projector: projector_revision(),
             schema: "schema-fingerprint".to_owned(),
             charge_ranges: (0..charge_ranges).map(|index| range(index, 2)).collect(),
             tables: REFRESH_BASIS_TABLES
@@ -953,6 +969,41 @@ fn refresh_changes_need_the_same_basis_revision_on_both_sides() {
     let mut other_version = stored.clone();
     other_version.version += 1;
     assert_eq!(other_version.refresh_changes(&stored), None);
+}
+
+/// The revision a basis records changes with the build's source commit, not
+/// only with the version string, so an upgrade to a build with the same
+/// version forces the full pass; a refresh then cannot report `Current`.
+#[cfg(test)]
+#[test]
+fn the_projector_revision_follows_the_source_commit_not_only_the_version() {
+    let first = "a".repeat(40);
+    let second = "b".repeat(40);
+    let one = projector_revision_for("2026.36.2", Some(&first));
+    let other = projector_revision_for("2026.36.2", Some(&second));
+    let unbound = projector_revision_for("2026.36.2", None);
+    assert_ne!(one, other, "a new commit under the same version differs");
+    assert_ne!(one, unbound);
+    assert_ne!(other, unbound);
+    assert_eq!(one, projector_revision_for("2026.36.2", Some(&first)));
+    assert_ne!(one, projector_revision_for("2026.36.3", Some(&first)), "a new version differs");
+    assert!(one.contains(&first), "{one}");
+    // The running build records its own revision.
+    assert_eq!(
+        projector_revision(),
+        projector_revision_for(env!("CARGO_PKG_VERSION"), crate::source_commit())
+    );
+    assert_eq!(refresh_basis_checkpoint(5, 1).basis.unwrap().projector, projector_revision());
+
+    // A stored basis from a build of another commit cannot be compared: the
+    // refresh reports no change set and the caller runs the full pass.
+    let stored = refresh_basis_checkpoint(5, 1);
+    let mut earlier_build = stored.clone();
+    earlier_build.basis.as_mut().unwrap().projector = one;
+    let mut later_build = stored.clone();
+    later_build.basis.as_mut().unwrap().projector = other;
+    assert_eq!(later_build.refresh_changes(&earlier_build), None);
+    assert!(later_build.refresh_changes(&later_build).unwrap().is_empty());
 }
 
 #[cfg(test)]
