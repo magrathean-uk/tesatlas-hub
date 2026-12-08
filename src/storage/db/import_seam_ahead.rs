@@ -733,7 +733,8 @@ fn durable_prior_imported_drive_ids_in_transaction(
 }
 
 /// The source ids of one entity the prior import listed, from its durable
-/// state.
+/// state, with those an incremental history view refresh wrote since (H6 P2):
+/// both are imported rows, never the Hub's own.
 fn durable_prior_imported_ids_in_connection(
     connection: &Connection,
     vehicle_key: &str,
@@ -755,8 +756,11 @@ fn durable_prior_imported_ids_in_connection(
             |row| row.get(0),
         )
         .map_err(StoreError::LineageCatalog)?;
-    rows.collect::<Result<HashSet<i64>, _>>()
-        .map_err(StoreError::LineageCatalog)
+    let mut ids = rows
+        .collect::<Result<HashSet<i64>, _>>()
+        .map_err(StoreError::LineageCatalog)?;
+    ids.extend(history_refresh_view_imported_ids_in(connection, vehicle_key, entity)?);
+    Ok(ids)
 }
 
 /// Plans the import seam for one vehicle's drives, positions, charges and

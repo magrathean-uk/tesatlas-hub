@@ -88,6 +88,7 @@ include!("reader/current_position.rs");
 include!("reader/binary_rows.rs");
 include!("reader/v2_rows.rs");
 include!("reader/decoding.rs");
+include!("reader/view_subset.rs");
 
 #[cfg(test)]
 #[path = "reader/tests.rs"]

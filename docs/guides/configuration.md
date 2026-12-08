@@ -139,10 +139,20 @@ checkpoint first and compares it with the one stored with the published
 history. When they match, the refresh ends `current` having read only the
 checkpoint rows, however long the history is; the comparison may take up to
 15 minutes, after which the refresh reports `refresh_timed_out` and retries. Any difference, an edited
-old row included, sends the refresh down the full path, which is limited to
-250,000 source rows and otherwise reports `history_too_large`. A history
-imported by an earlier Hub version has no stored checkpoint of this kind; run
-its history import once more to record one.
+old row included, is applied in one of two ways. A history of at most 250,000
+source rows takes the full path, which republishes everything, the Hub App's
+sync included. A longer history re-reads only the drives and charging
+processes the change touches (every session in a changed 256-ID range, those
+that start, end or charge at a position in one, and those showing a changed
+address) from the same source snapshot, and writes them with the car to the
+read model behind the JSON API in one step, so a new drive or charge appears
+there once; the Hub App receives it with the next full history import. A
+change to a geofence, to more than 64 ranges or more than 1,024 sessions, or
+a vehicle whose read model holds the Hub's own collection or a drive repair,
+takes the full path, which reports `history_too_large` above 250,000 source
+rows. A history imported by an earlier Hub version has no stored checkpoint of
+this kind, or one in an older format; run its history import once more to
+record one.
 
 The current-state key must match an existing `source_db` import identity. On a
 mismatch, the worker stops with the stored keys in its guidance and `doctor`

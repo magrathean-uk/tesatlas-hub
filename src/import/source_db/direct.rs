@@ -2666,6 +2666,9 @@ impl From<tokio_postgres::Error> for SourceDbDirectError {
     }
 }
 
+// The incremental history view's subset projector (H6 P2).
+include!("direct/view_subset.rs");
+
 #[cfg(test)]
 #[path = "direct/tests.rs"]
 mod tests;
