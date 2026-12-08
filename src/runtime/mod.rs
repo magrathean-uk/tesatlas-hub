@@ -8,6 +8,8 @@ pub mod config;
 pub mod diagnostics;
 pub mod fleet_figures;
 #[cfg(unix)]
+pub mod history_rebuild;
+#[cfg(unix)]
 pub mod history_refresh;
 pub mod lifecycle;
 pub mod operator;

@@ -244,6 +244,15 @@ impl SourceDbPositionCheckpoint {
             })
     }
 
+    /// Source rows the checkpoint covers: the car's positions and charge
+    /// samples, from the row counts of their ranges.
+    pub(crate) fn source_rows(&self) -> u64 {
+        let rows = |ranges: &[SourceDbPositionRange]| -> u64 {
+            ranges.iter().map(|range| u64::from(range.count)).sum()
+        };
+        rows(&self.ranges) + self.basis.as_ref().map_or(0, |basis| rows(&basis.charge_ranges))
+    }
+
     /// Rows the checkpoint read from the source: one per range and table.
     pub(crate) fn basis_rows(&self) -> usize {
         self.ranges.len()

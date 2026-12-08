@@ -1937,6 +1937,18 @@ pub struct ImportSourceConfig {
     pub parallel_copy_lanes: usize,
     #[serde(default)]
     pub performance_profile: PerformanceProfileConfig,
+    /// A history-only Hub rebuilds a changed history in the background when
+    /// the bounded refresh cannot catch it up. On by default.
+    #[serde(default = "default_import_source_full_rebuild")]
+    pub full_rebuild: bool,
+    /// Minutes between the end of one background rebuild and the start of the
+    /// next, from 30 to 10,080 (seven days).
+    #[serde(default = "default_import_source_full_rebuild_interval_minutes")]
+    pub full_rebuild_interval_minutes: u64,
+    /// COPY lanes a background rebuild may use, at most the effective import
+    /// lanes.
+    #[serde(default = "default_import_source_full_rebuild_parallel_copy_lanes")]
+    pub full_rebuild_parallel_copy_lanes: usize,
 }
 
 impl fmt::Debug for ImportSourceConfig {
@@ -1965,6 +1977,12 @@ impl fmt::Debug for ImportSourceConfig {
             .field("minimum_free_bytes", &self.minimum_free_bytes)
             .field("parallel_copy_lanes", &self.parallel_copy_lanes)
             .field("performance_profile", &self.performance_profile)
+            .field("full_rebuild", &self.full_rebuild)
+            .field("full_rebuild_interval_minutes", &self.full_rebuild_interval_minutes)
+            .field(
+                "full_rebuild_parallel_copy_lanes",
+                &self.full_rebuild_parallel_copy_lanes,
+            )
             .finish()
     }
 }
@@ -2052,6 +2070,18 @@ const fn default_import_source_parallel_copy_lanes() -> usize {
     4
 }
 
+const fn default_import_source_full_rebuild() -> bool {
+    true
+}
+
+const fn default_import_source_full_rebuild_interval_minutes() -> u64 {
+    crate::runtime::history_rebuild::DEFAULT_REBUILD_INTERVAL_MINUTES
+}
+
+const fn default_import_source_full_rebuild_parallel_copy_lanes() -> usize {
+    2
+}
+
 impl Default for ImportSourceConfig {
     fn default() -> Self {
         Self {
@@ -2069,6 +2099,9 @@ impl Default for ImportSourceConfig {
             minimum_free_bytes: default_import_source_minimum_free_bytes(),
             parallel_copy_lanes: default_import_source_parallel_copy_lanes(),
             performance_profile: PerformanceProfileConfig::default(),
+            full_rebuild: default_import_source_full_rebuild(),
+            full_rebuild_interval_minutes: default_import_source_full_rebuild_interval_minutes(),
+            full_rebuild_parallel_copy_lanes: default_import_source_full_rebuild_parallel_copy_lanes(),
         }
     }
 }
@@ -2130,6 +2163,32 @@ impl ImportSourceConfig {
             effective.parallel_copy_lanes = effective.parallel_copy_lanes.min(maximum);
         }
         Ok(effective)
+    }
+
+    /// The background rebuild's schedule and lane cap, validated.
+    pub fn full_rebuild_policy(
+        &self,
+    ) -> Result<crate::runtime::history_rebuild::RebuildPolicy, ConfigError> {
+        use crate::runtime::history_rebuild::{
+            MAXIMUM_REBUILD_INTERVAL_MINUTES, MINIMUM_REBUILD_INTERVAL_MINUTES,
+        };
+        if !(MINIMUM_REBUILD_INTERVAL_MINUTES..=MAXIMUM_REBUILD_INTERVAL_MINUTES)
+            .contains(&self.full_rebuild_interval_minutes)
+        {
+            return Err(ConfigError::Invalid(
+                "full_rebuild_interval_minutes must be from 30 to 10080",
+            ));
+        }
+        if !(1..=8).contains(&self.full_rebuild_parallel_copy_lanes) {
+            return Err(ConfigError::Invalid(
+                "full_rebuild_parallel_copy_lanes must be from 1 to 8",
+            ));
+        }
+        Ok(crate::runtime::history_rebuild::RebuildPolicy {
+            enabled: self.full_rebuild,
+            interval: Duration::from_secs(self.full_rebuild_interval_minutes * 60),
+            parallel_copy_lanes: self.full_rebuild_parallel_copy_lanes,
+        })
     }
 
     pub fn import_config(&self) -> Result<SourceDbImportConfig, ConfigError> {
@@ -2516,6 +2575,7 @@ impl HubConfig {
         if let Some(current) = &self.import_source.current {
             current.validate()?;
         }
+        self.import_source.full_rebuild_policy()?;
         Ok(())
     }
 

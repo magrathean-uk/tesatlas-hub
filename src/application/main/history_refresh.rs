@@ -10,8 +10,12 @@ fn start_history_service_refresh(
     use std::sync::Arc;
     use tesatlas_hub::{
         legacy_owner_credentials::load_existing_cursor_key,
-        runtime::history_refresh::{
-            ATTENTION_RETRY, HistoryRefresh, HistoryRefreshOutcome, HistoryRefreshReason,
+        runtime::{
+            history_rebuild::{HistoryRebuilder, RebuildOutcome},
+            history_refresh::{
+                ATTENTION_RETRY, HistoryRefresh, HistoryRefreshOutcome, HistoryRefreshReason,
+                HistoryRefreshTurn,
+            },
         },
         source_db_import::refresh_selected_history,
     };
@@ -25,6 +29,17 @@ fn start_history_service_refresh(
         }
     };
     let limits = config.import_source.read_limits().ok()?;
+    let policy = config.import_source.full_rebuild_policy().ok()?;
+    let mut rebuild_limits = limits;
+    rebuild_limits.parallel_copy_lanes = derive_effective_import_profile(
+        limits.parallel_copy_lanes,
+        &config.import_source.performance_profile,
+        &config.data_dir,
+    )
+    .map_or(limits.parallel_copy_lanes, |profile| profile.parallel_copy_lanes)
+    .min(policy.parallel_copy_lanes);
+    let rebuilder = HistoryRebuilder::new(store.clone(), policy, || current_epoch_ms().unwrap_or(0));
+    rebuilder.recover_after_restart();
     let data_dir = config.data_dir.clone();
     let store = store.clone();
     let admission = Arc::clone(admission);
@@ -33,6 +48,7 @@ fn start_history_service_refresh(
         let store = store.clone();
         let admission = Arc::clone(&admission);
         let saved = Arc::clone(&saved);
+        let rebuilder = rebuilder.clone();
         async move {
             let result = async {
                 let attention = |reason| (HistoryRefreshOutcome::NeedsAttention, reason, None);
@@ -72,10 +88,14 @@ fn start_history_service_refresh(
             }
             .await;
             if stop.is_cancelled() && result.is_err() {
-                return HistoryRefreshOutcome::NeedsAttention;
+                return HistoryRefreshTurn::from(HistoryRefreshOutcome::NeedsAttention);
             }
+            let mut retry_after = None;
             let (outcome, reason) = match result {
-                Ok(outcome) => (outcome, None),
+                Ok(outcome) => {
+                    rebuilder.note_current();
+                    (outcome, None)
+                }
                 Err((outcome, reason, error)) => {
                     let error = error.as_deref().unwrap_or("none");
                     if outcome == HistoryRefreshOutcome::NeedsAttention {
@@ -88,7 +108,50 @@ fn start_history_service_refresh(
                     } else {
                         tracing::info!(%error, "history refresh could not reach the source");
                     }
-                    (outcome, Some(reason))
+                    if outcome == HistoryRefreshOutcome::NeedsAttention && reason.routes_to_full_rebuild() {
+                        // The history is behind its source from here until the
+                        // rebuild publishes: say so while it runs.
+                        if current_epoch_ms().ok().is_none_or(|now| {
+                            store.record_history_refresh_result(outcome, Some(reason), now).is_err()
+                        }) {
+                            tracing::warn!("could not record the history refresh result");
+                        }
+                        let rebuilt = rebuilder
+                            .consider(reason, &stop, |progress, token| {
+                                rebuild_selected_history(
+                                    data_dir.clone(),
+                                    store.clone(),
+                                    Arc::clone(&saved),
+                                    rebuild_limits,
+                                    progress,
+                                    token,
+                                )
+                            })
+                            .await;
+                        match rebuilt {
+                            RebuildOutcome::Succeeded => (HistoryRefreshOutcome::Current, None),
+                            RebuildOutcome::Failed(failure) => (failure.outcome, Some(failure.reason)),
+                            RebuildOutcome::Interrupted => {
+                                return HistoryRefreshTurn::from(HistoryRefreshOutcome::NeedsAttention);
+                            }
+                            RebuildOutcome::Deferred { next_attempt_ms } => {
+                                let now = current_epoch_ms().unwrap_or(0);
+                                let wait_ms = u64::try_from(next_attempt_ms.saturating_sub(now)).unwrap_or(0);
+                                retry_after = Some(std::time::Duration::from_millis(wait_ms));
+                                tracing::info!(
+                                    next_attempt_ms,
+                                    wait_s = wait_ms / 1_000,
+                                    "history rebuild deferred to its next scheduled time"
+                                );
+                                (outcome, Some(reason))
+                            }
+                            RebuildOutcome::NotRouted | RebuildOutcome::Disabled | RebuildOutcome::Busy => {
+                                (outcome, Some(reason))
+                            }
+                        }
+                    } else {
+                        (outcome, Some(reason))
+                    }
                 }
             };
             if current_epoch_ms().ok().is_none_or(|now| {
@@ -96,10 +159,157 @@ fn start_history_service_refresh(
             }) {
                 tracing::warn!("could not record the history refresh result");
             }
+            if outcome == HistoryRefreshOutcome::Current {
+                rebuilder.note_current();
+            }
             tracing::info!(?outcome, "history refresh finished");
-            outcome
+            HistoryRefreshTurn { outcome, retry_after }
         }
     }))
+}
+
+/// One background full rebuild through the existing history-only pipeline
+/// (what `migrate --history-only` runs). It checks the room first, then runs
+/// on its own low-priority thread and runtime; the published history is not
+/// touched until the pipeline's own atomic publication.
+#[cfg(unix)]
+async fn rebuild_selected_history(
+    data_dir: PathBuf,
+    store: HubStore,
+    saved: std::sync::Arc<tesatlas_hub::runtime::history_refresh::HistoryRefreshSource>,
+    limits: tesatlas_hub::source_db_reader::SourceDbReadLimits,
+    progress: tesatlas_hub::runtime::history_rebuild::RebuildProgressSink,
+    stop: tokio_util::sync::CancellationToken,
+) -> tesatlas_hub::runtime::history_rebuild::RebuildRun {
+    use tesatlas_hub::runtime::{
+        history_rebuild::{
+            LowPriorityRun, RebuildFailure, RebuildRun, RebuildSizing, check_free_space,
+            footprint_bytes, required_free_bytes, run_at_low_priority,
+        },
+        history_refresh::{HistoryRefreshOutcome, HistoryRefreshReason},
+    };
+    let failure = |outcome, reason, error: String| {
+        RebuildRun::Failed(RebuildFailure { outcome, reason, error })
+    };
+    let attention = |reason, error: String| failure(HistoryRefreshOutcome::NeedsAttention, reason, error);
+
+    let preflight = {
+        let data_dir = data_dir.clone();
+        let store = store.clone();
+        let vehicle_id = saved.vehicle_id;
+        let minimum = limits.minimum_free_bytes;
+        tokio::task::spawn_blocking(move || {
+            let sizing = match store.history_rebuild_source_rows(vehicle_id) {
+                Ok(Some(rows)) => RebuildSizing::SourceRows(rows),
+                _ => RebuildSizing::Footprint(footprint_bytes(&data_dir)),
+            };
+            let required = required_free_bytes(sizing, minimum);
+            check_free_space(&data_dir, required).map(|available| (sizing, required, available))
+        })
+        .await
+    };
+    match preflight {
+        Ok(Ok((sizing, required, available))) => tracing::info!(
+            ?sizing,
+            required_free_bytes = required,
+            available_free_bytes = available,
+            "history rebuild free-space preflight passed"
+        ),
+        Ok(Err(short)) => {
+            return attention(
+                HistoryRefreshReason::InsufficientFreeSpace,
+                format!(
+                    "the rebuild needs {} bytes free on the data volume and {} are available",
+                    short.required, short.available
+                ),
+            );
+        }
+        Err(_) => return attention(HistoryRefreshReason::ImportFailed, "free-space preflight stopped".to_owned()),
+    }
+
+    let prepared = (|| -> Result<_, (HistoryRefreshReason, String)> {
+        let source = saved
+            .source()
+            .map_err(|_| (HistoryRefreshReason::SavedSourceInvalid, "saved source invalid".to_owned()))?;
+        let password = read_migration_postgres_password(&saved.password_file)
+            .map_err(|_| (HistoryRefreshReason::PasswordUnreadable, "password unreadable".to_owned()))?;
+        let cursor_key = tesatlas_hub::legacy_owner_credentials::load_existing_cursor_key(&data_dir)
+            .map_err(|_| (HistoryRefreshReason::CursorKeyUnavailable, "cursor key unavailable".to_owned()))?;
+        store
+            .check_import_source_key(&saved.source_key, false)
+            .map_err(|error| (HistoryRefreshReason::ImportFailed, error.to_string()))?;
+        let imported_at_ms = current_epoch_ms()
+            .map_err(|_| (HistoryRefreshReason::ClockUnavailable, "clock unavailable".to_owned()))?;
+        Ok((source, password, cursor_key, imported_at_ms))
+    })();
+    let (source, password, cursor_key, imported_at_ms) = match prepared {
+        Ok(prepared) => prepared,
+        Err((reason, error)) => return attention(reason, error),
+    };
+    let request = SourceDbImportRequest {
+        new_import_source: false,
+        source_key: saved.source_key.clone(),
+        scope: SourceDbImportScope::Selected(saved.car_id),
+        imported_at_ms,
+    };
+    let reporter = SourceDbMigrationProgressReporter::new(move |event: SourceDbMigrationProgressEvent| {
+        progress.update(event.phase, event.completed_rows, event.total_rows);
+    });
+    let run = run_at_low_priority(stop, move |_stop, priority| async move {
+        tracing::info!(
+            cpu_lowered = priority.cpu_lowered,
+            io_lowered = priority.io_lowered,
+            parallel_copy_lanes = limits.parallel_copy_lanes,
+            "history rebuild running the full import pipeline"
+        );
+        tesatlas_hub::source_db_import::import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+            &store, &source, &password, &cursor_key, &request, limits, reporter,
+        )
+        .await
+    })
+    .await;
+    match run {
+        LowPriorityRun::Done(Ok(selected)) => {
+            tracing::info!(
+                projected_rows = selected.import.projected_rows,
+                cutover_unsettled = selected.import.cutover_unsettled,
+                "history rebuild published a new history"
+            );
+            RebuildRun::Succeeded
+        }
+        LowPriorityRun::Done(Err(error)) => {
+            let (outcome, reason) = history_refresh_refusal(&error);
+            failure(outcome, reason, error.to_string())
+        }
+        LowPriorityRun::Stopped => RebuildRun::Interrupted,
+        LowPriorityRun::Lost => attention(HistoryRefreshReason::ImportFailed, "rebuild thread stopped".to_owned()),
+    }
+}
+
+/// The import's own free-space refusals, on whichever layer raised them.
+#[cfg(unix)]
+fn import_short_of_room(error: &tesatlas_hub::source_db_import::SourceDbImportError) -> bool {
+    use tesatlas_hub::{
+        hub_pack::ProjectionPackError,
+        source_db_direct::SourceDbDirectError,
+        source_db_import::SourceDbImportError,
+        source_db_reader::SourceDbReaderError,
+        source_db_stage::SourceDbStageError,
+    };
+    matches!(
+        error,
+        SourceDbImportError::Pack(ProjectionPackError::InsufficientFreeSpace { .. })
+            | SourceDbImportError::Stage(SourceDbStageError::InsufficientFreeSpace { .. })
+            | SourceDbImportError::Reader(SourceDbReaderError::Stage(
+                SourceDbStageError::InsufficientFreeSpace { .. }
+            ))
+            | SourceDbImportError::Direct(SourceDbDirectError::Pack(
+                ProjectionPackError::InsufficientFreeSpace { .. }
+            ))
+            | SourceDbImportError::Direct(SourceDbDirectError::Reader(SourceDbReaderError::Stage(
+                SourceDbStageError::InsufficientFreeSpace { .. }
+            )))
+    )
 }
 
 #[cfg(unix)]
@@ -115,6 +325,11 @@ fn history_refresh_refusal(
         source_db_import::SourceDbImportError,
     };
     let attention = |reason| (HistoryRefreshOutcome::NeedsAttention, reason);
+    // The import checks the room its pack and stage writers need before it
+    // writes; a short volume is named, whichever path ran.
+    if import_short_of_room(error) {
+        return attention(HistoryRefreshReason::InsufficientFreeSpace);
+    }
     let reader = match error {
         SourceDbImportError::Reader(reader)
         | SourceDbImportError::Direct(SourceDbDirectError::Reader(reader)) => reader,
@@ -200,6 +415,36 @@ mod history_refresh_source_error_tests {
                 HistoryRefreshOutcome::NeedsAttention
             );
         }
+    }
+
+    #[test]
+    fn a_volume_short_of_room_is_named_on_every_layer_that_checks_it() {
+        use tesatlas_hub::{
+            hub_pack::ProjectionPackError,
+            runtime::history_refresh::HistoryRefreshReason,
+            source_db_direct::SourceDbDirectError,
+            source_db_stage::SourceDbStageError,
+        };
+        let pack = || ProjectionPackError::InsufficientFreeSpace { required: 2, available: 1 };
+        let stage = || SourceDbStageError::InsufficientFreeSpace { required: 2, available: 1 };
+        for error in [
+            SourceDbImportError::Pack(pack()),
+            SourceDbImportError::Stage(stage()),
+            SourceDbImportError::Direct(SourceDbDirectError::Pack(pack())),
+            SourceDbImportError::Reader(SourceDbReaderError::Stage(stage())),
+            SourceDbImportError::Direct(SourceDbDirectError::Reader(SourceDbReaderError::Stage(stage()))),
+        ] {
+            assert_eq!(
+                history_refresh_refusal(&error),
+                (HistoryRefreshOutcome::NeedsAttention, HistoryRefreshReason::InsufficientFreeSpace),
+                "{error}"
+            );
+        }
+        // Other pack and stage failures keep the general reason.
+        assert_eq!(
+            history_refresh_refusal(&SourceDbImportError::Pack(ProjectionPackError::CapacityOverflow)).1,
+            HistoryRefreshReason::ImportFailed
+        );
     }
 
     #[test]
