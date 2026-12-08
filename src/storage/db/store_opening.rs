@@ -18,7 +18,11 @@ fn unsupported_schema_message(version: i32) -> String {
              earlier release that supports schema {MIN_STORE_VERSION}"
         )
     } else {
-        format!("unsupported hub schema version {version}")
+        format!(
+            "unsupported hub schema version {version}: the data is newer than this build, \
+             which supports schemas {MIN_STORE_VERSION} to {SCHEMA_VERSION}; start the newer \
+             build that wrote it, or restore a pre-upgrade backup (docs/releases/upgrade.md)"
+        )
     }
 }
 

@@ -89,6 +89,7 @@ impl fmt::Display for OperatorRefusal {
 impl std::error::Error for OperatorRefusal {}
 
 pub const SERVICE_NOT_RUNNING: &str = "service_not_running";
+pub const HOME_MISSING: &str = "home_missing";
 pub const PROVIDER_PARKED: &str = "provider_parked";
 pub const SOURCE_CREDENTIAL_DISABLED: &str = "source_credential_disabled";
 pub const SETUP_INPUT_INVALID: &str = "setup_input_invalid";
@@ -162,6 +163,19 @@ fn io_refusal() -> OperatorRefusal {
     OperatorRefusal::window(Refusal::Io)
 }
 
+/// The Hub user's home folder is where the host claim lives. A missing one
+/// (the Debian package makes `/var/lib/tesatlas-hub`) is named, not reported
+/// as a storage failure.
+fn home_missing(home: &Path) -> OperatorRefusal {
+    OperatorRefusal::new(
+        HOME_MISSING,
+        format!(
+            "the Hub home folder {} does not exist; create it owned by this user (the Debian package makes /var/lib/tesatlas-hub) and run the command again",
+            home.display()
+        ),
+    )
+}
+
 /// Creates `dir` (and its missing parents) private to this user.
 fn private_dir(dir: &Path) -> Result<(), OperatorRefusal> {
     use std::os::unix::fs::DirBuilderExt;
@@ -227,7 +241,13 @@ pub fn admit_import_observed(
 ) -> Result<ImportAdmission, OperatorRefusal> {
     let claim_path = HostClaim::default_path(home);
     if let Some(parent) = claim_path.parent() {
-        private_dir(parent)?;
+        private_dir(parent).map_err(|refusal| {
+            if home.is_dir() {
+                refusal
+            } else {
+                home_missing(home)
+            }
+        })?;
     }
     let claim = stable_shared_lock(&claim_path)?
         .ok_or_else(|| OperatorRefusal::window(Refusal::WindowActive))?;

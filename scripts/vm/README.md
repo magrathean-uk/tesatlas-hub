@@ -1,0 +1,47 @@
+# Debian 13 guests for package journeys
+
+`vm.sh` boots a throwaway official Debian 13 (trixie) cloud image under QEMU and
+drives it over SSH. `scripts/test-linux-history.sh` uses it to install the Hub's
+`.deb` in a clean guest and walk the history-only route. Nothing here is
+specific to one machine: it needs a Linux host with the packages below.
+
+```sh
+scripts/vm/vm.sh up amd64          # download and verify the image, boot, wait for SSH and cloud-init
+scripts/vm/vm.sh ssh amd64 'sudo systemctl status tesatlas-hub'
+scripts/vm/vm.sh scp amd64 ./pkg.deb :/tmp/     # a leading ":" is the guest
+scripts/vm/vm.sh reboot amd64      # a real guest reboot: same QEMU process, new boot_id
+scripts/vm/vm.sh down amd64        # stop QEMU and delete the overlay, key and run folder
+```
+
+## Host prerequisites
+
+```sh
+apt install qemu-system-x86 qemu-system-arm qemu-efi-aarch64 qemu-utils cloud-image-utils openssh-client curl docker.io openssl python3
+```
+
+(`qemu-system-arm` and `qemu-efi-aarch64` only for ARM64 guests; Docker only for
+the recorder fixture.) The guest is accelerated with KVM when `/dev/kvm`
+exists; otherwise it runs under QEMU's software emulation (TCG), which is exact
+but slow: a boot takes about two minutes, and an ARM64 guest on an amd64 host
+a little longer.
+
+## How it works
+
+- Image: `debian-13-generic-<arch>.qcow2` from `cloud.debian.org/images/cloud/trixie/latest`,
+  checked against the published `SHA512SUMS` at download and cached in
+  `$VM_HOME/cache` (default `~/.cache/tesatlas-vm`); the cached copy is re-checked on every
+  `up`. `VM_REFRESH=1` downloads the current "latest".
+- Per run: a qcow2 overlay on the cached image, a cloud-init NoCloud seed (user
+  `debian` with passwordless `sudo`, key-only SSH) and a fresh ed25519 key that lives
+  only in `$VM_HOME/run/<arch>/`. `down` deletes all of it; the image cache stays.
+- Network: QEMU user networking, outbound only. The guest reaches the host at
+  `10.0.2.2` (that is how the journey test reaches the recorder container) and
+  gets its own address `10.0.2.15`. SSH comes in through `127.0.0.1:2201` (amd64) or
+  `:2202` (arm64) on the host (`VM_SSH_PORT` changes it).
+- Env: `VM_HOME`, `VM_CPUS` (4), `VM_MEM` MiB (4096), `VM_DISK` (64G; the Hub's first import needs about 29 GiB free), `BOOT_TIMEOUT` seconds (1200),
+  `CLOUD_URL`, `VM_REFRESH`.
+
+`journey-probe.py` is a standard-library helper that the journey test copies into
+the guest: it claims a pairing link the way the phone app does (HTTPS, only the
+pinned certificate) and lists drive and charge IDs, and it summarises a Hub
+database so a backup and its restore can be compared.

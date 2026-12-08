@@ -55,6 +55,17 @@ the maximum, rotating its bearer returns the current bearer unchanged with
 with `POST /v1/device/revoke`; clients call it only when discovery advertises
 `auth.revoke`, which the Hub does whenever paired-device authentication is on.
 
+## History refresh of a history-only Hub
+
+A history-only Hub refreshes its history copy from the source database when
+the service starts and every 30 minutes after that. The interval is fixed: it
+is not a configuration key. If the source cannot be reached the previous history
+stays served, `status` reports the outcome under `historyFreshness`, and the Hub
+tries again after one minute. Restarting the service refreshes at once. A source
+larger than 250,000 rows for the selected car, or an older backfill, can end a
+refresh as `needs_attention`; run `migrate` again by hand
+(see [Install on Debian](install-debian.md#how-it-stays-current)).
+
 ## Private LAN listener for a history-only Hub
 
 A history-only Hub (`[import_source] mode = "history-only"`) listens on loopback
@@ -766,9 +777,9 @@ Cached tiles remain local until removed under the operator's retention policy.
 Stop the service before changing credentials or paths, then run:
 
 ```sh
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml doctor
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml preflight
 ```
 

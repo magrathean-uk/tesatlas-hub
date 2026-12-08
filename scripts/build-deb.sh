@@ -207,7 +207,36 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/tesatlas-hub-deb.XXXXXX")
 trap 'find "$stage" -depth -delete' EXIT HUP INT TERM
 package_root="$stage/debian/tesatlas-hub"
 
+# Ship the binary stripped: the release build keeps its symbols, which is most
+# of its size. Stripping is deterministic, so a reproducible build stays so.
+# A foreign architecture needs its cross strip (binutils-aarch64-linux-gnu and
+# binutils-x86-64-linux-gnu); STRIP overrides the choice.
+strip_tool=${STRIP-}
+if [ -z "$strip_tool" ]; then
+    host_architecture=$(dpkg --print-architecture 2>/dev/null || true)
+    if [ "$architecture" = "$host_architecture" ]; then
+        strip_tool='strip'
+    else
+        case "$architecture" in
+            amd64) strip_tool=x86_64-linux-gnu-strip ;;
+            arm64) strip_tool=aarch64-linux-gnu-strip ;;
+        esac
+    fi
+fi
+command -v "$strip_tool" >/dev/null 2>&1 || {
+    echo "$strip_tool is required to strip the $architecture binary; install binutils (or the cross binutils for that architecture)" >&2
+    exit 69
+}
 install -D -m 0755 "$binary" "$package_root/usr/bin/tesatlas-hub"
+"$strip_tool" --strip-unneeded "$package_root/usr/bin/tesatlas-hub"
+require_hub_version "$package_root/usr/bin/tesatlas-hub" "$version" || {
+    echo "stripped binary version does not match package version" >&2
+    exit 65
+}
+require_hub_source_commit "$package_root/usr/bin/tesatlas-hub" "$source_commit" || {
+    echo "stripped binary source identity does not match package source commit" >&2
+    exit 65
+}
 mkdir -p "$stage/debian"
 printf '%s\n' \
     'Source: tesatlas-hub' \
@@ -257,9 +286,11 @@ fi
 escaped_runtime_dependency_suffix=$(printf '%s' "$runtime_dependency_suffix" | sed 's/[&|\\]/\\&/g')
 
 install -D -m 0644 "$root/packaging/linux/tesatlas-hub.service" \
-    "$package_root/lib/systemd/system/tesatlas-hub.service"
+    "$package_root/usr/lib/systemd/system/tesatlas-hub.service"
 install -D -m 0644 "$root/packaging/linux/config.toml" \
     "$package_root/etc/tesatlas-hub/config.toml"
+install -D -m 0644 "$root/packaging/linux/config.history-only.example.toml" \
+    "$package_root/usr/share/doc/tesatlas-hub/config.history-only.example.toml"
 install -D -m 0644 "$root/LICENSE" "$package_root/usr/share/doc/tesatlas-hub/copyright"
 install -D -m 0644 "$root/NOTICE" "$package_root/usr/share/doc/tesatlas-hub/NOTICE"
 install -D -m 0644 "$root/docs/legal/third-party-notices.md" \

@@ -14,7 +14,7 @@ package adds the binary to `PATH`. Use the installed platform form:
 
 | Platform | Data/config commands | Service commands |
 |---|---|---|
-| Debian package | `sudo -u tesatlas -- /usr/bin/tesatlas-hub` | `sudo /usr/bin/tesatlas-hub` |
+| Debian package | `runuser -u tesatlas -- /usr/bin/tesatlas-hub` | `sudo /usr/bin/tesatlas-hub` |
 | macOS app | `"/Applications/Tesatlas Hub.app/Contents/Resources/tesatlas-hub"` as the signed-in user; use `~/Applications` if installed there | Start, Stop and Restart in the app |
 | Source checkout | `./target/release/tesatlas-hub` | Depends on the operator's supervisor |
 
@@ -105,11 +105,11 @@ and `control paired-devices` lists each device with its granted vehicle ids.
 
 ```sh
 # One car only; repeat --vehicle for more. Unknown or retired ids are refused.
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml control pair \
   --vehicle 11111111-1111-4111-8111-111111111111
 # Every vehicle that is active when the invitation is claimed (the default).
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
+runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml control pair --all-vehicles
 ```
 

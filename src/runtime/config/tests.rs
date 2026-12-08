@@ -2098,6 +2098,19 @@ fn source_credential_disabled_config_rejects_credential_shaped_keys() {
     }
 }
 
+/// The history-only example the Debian package ships must load and validate as
+/// it stands, so the guide's copy step cannot hand an operator a refused file.
+#[test]
+fn packaged_history_only_example_config_loads() {
+    let example = include_str!("../../../packaging/linux/config.history-only.example.toml");
+    let (config, _digest) = HubConfig::from_exact_bytes(example.as_bytes()).expect("example loads");
+    assert!(config.is_history_only());
+    assert!(!config.collector.legacy_auth.enabled);
+    assert!(config.bind.ip().is_loopback());
+    assert_eq!(config.data_dir, std::path::PathBuf::from("/var/lib/tesatlas-hub"));
+    assert!(!config.geocoder.enabled && !config.terrain.enabled);
+}
+
 /// History-only listener table (Linux-first gap 1): loopback by default, one
 /// exact RFC1918 IPv4 with TLS and a matching canonical URL, nothing else.
 #[test]

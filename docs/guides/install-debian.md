@@ -8,6 +8,17 @@ before installing. For an existing deployment, follow
 [Upgrade and rollback](../releases/upgrade.md). The historical `2026.36.1`
 limits remain in its [release note](../releases/release-notes-2026.36.1.md).
 
+This guide takes a recorder-backed (history-only) Hub from an empty Debian 13
+machine to a service that serves one car's history: install, configure, check
+the recorder, import, start, check health, and optionally serve a phone on your
+private network. A history-only Hub reads your recorder's PostgreSQL database
+read-only and signs in to no vehicle account; your recorder keeps collecting.
+Collection with account tokens is a separate route, described
+[below](#collection-mode-account-tokens).
+
+Run the commands as `root` (for example after `su -`): a minimal Debian has no
+`sudo`. The service-user commands use `runuser`, which is part of Debian.
+
 For the verified local development route, see
 [Mac to Debian ARM64 builds](build-from-source.md#mac-to-debian-arm64-development-build).
 That route produces an unbound executable for an isolated service test; it does
@@ -21,20 +32,22 @@ dpkg --print-architecture
 
 ## Install
 
+Install with `apt`, not `dpkg -i`: `apt` resolves the package's dependencies.
+Run it in the folder that holds the `.deb`:
+
+<!-- journey: install -->
 ```sh
-sudo dpkg -i "tesatlas-hub_2026.36.2_$(dpkg --print-architecture).deb"
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
-  --config /etc/tesatlas-hub/config.toml bootstrap
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
-  --config /etc/tesatlas-hub/config.toml doctor
+apt install ./tesatlas-hub_*_"$(dpkg --print-architecture)".deb
 ```
 
 The package creates:
 
 - service account `tesatlas`;
-- configuration `/etc/tesatlas-hub/config.toml`;
+- configuration `/etc/tesatlas-hub/config.toml` (loopback only, nothing collected);
 - data directory `/var/lib/tesatlas-hub`;
-- hardened `tesatlas-hub.service`.
+- hardened `tesatlas-hub.service`, installed disabled and stopped;
+- an example history-only configuration,
+  `/usr/share/doc/tesatlas-hub/config.history-only.example.toml`.
 
 Upgrading from an older package that shipped the command-proxy and Fleet
 Telemetry units stops and disables them, and removes their
@@ -42,91 +55,245 @@ Telemetry units stops and disables them, and removes their
 conffiles (a copy you edited is kept as `.dpkg-bak`). Hub data under
 `/var/lib/tesatlas-hub` is not touched.
 
-## Configure credentials
+## Prepare the recorder's reader role
 
-For legacy tokens, create owner-readable token files outside source control:
+Do this once, on the recorder's database server, as its database owner. The Hub
+needs a role that can only `SELECT` from the twelve history tables it imports.
+The example database is called `recorder`; use the name of yours in the
+`CONNECT` line. The same script is [`fixtures/history-recorder/reader-role.sql`](../../fixtures/history-recorder/reader-role.sql).
 
-```sh
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
-  --config /etc/tesatlas-hub/config.toml setup \
-  --access-token-file /etc/tesatlas-hub/private/access-token \
-  --refresh-token-file /etc/tesatlas-hub/private/refresh-token \
-  --all-vehicles
+<!-- journey: reader-role -->
+```sql
+CREATE ROLE tesatlas_reader LOGIN;
+GRANT CONNECT ON DATABASE recorder TO tesatlas_reader;
+GRANT USAGE ON SCHEMA public TO tesatlas_reader;
+GRANT SELECT ON
+    public.schema_migrations, public.settings, public.car_settings, public.cars,
+    public.addresses, public.geofences, public.states, public.drives, public.positions,
+    public.charging_processes, public.charges, public.updates
+TO tesatlas_reader;
 ```
 
-The [Fleet setup](fleet-setup.md) guide applies to installations with separately
-verified compatible Fleet companions; those companions are absent from the
-core-only package built by the command above.
+Then set its password at a hidden prompt (`\password tesatlas_reader` in `psql`).
+The role must have no other privileges, including none inherited through
+`PUBLIC`, and no access to the recorder's credential tables. The Hub refuses a
+role that can write. To find the numeric car IDs, run
+`SELECT id, name FROM public.cars ORDER BY id;`. The database must be reachable
+from this machine on your private network (the Mac guide shows the Docker
+Compose port mapping under [Prepare the PostgreSQL
+reader](getting-started.md#prepare-the-postgresql-reader)); never forward it
+from the internet.
 
-## Start and inspect
+## Choose the settings
 
+Set these once in the root shell you use for the rest of this guide. Replace the
+example values: the recorder's private address and port, its database, the car
+to import, and an address of this machine on your network (only the phone step
+needs the last one). `hub` runs the Hub as the service user:
+
+<!-- journey: vars -->
 ```sh
-sudo systemctl enable --now tesatlas-hub.service
-sudo systemctl status tesatlas-hub.service --no-pager
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
-  --config /etc/tesatlas-hub/config.toml status
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
-  --config /etc/tesatlas-hub/config.toml doctor
+SOURCE_HOST=192.168.1.10
+SOURCE_PORT=5432
+SOURCE_DB=recorder
+CAR_ID=101
+LAN_IP=192.168.1.20
+SOURCE_URL="postgresql://tesatlas_reader@$SOURCE_HOST:$SOURCE_PORT/$SOURCE_DB"
+hub() { runuser -u tesatlas -- /usr/bin/tesatlas-hub --config /etc/tesatlas-hub/config.toml "$@"; }
 ```
+
+The URL carries no password. Hub never sends the password anywhere but the
+database, and never retries a failed certificate or TLS handshake without TLS.
+
+## Configure history-only mode
+
+Copy the packaged example over the configuration. It sets
+`[import_source] mode = "history-only"`, switches the collector's account
+sign-in off (`[collector.legacy_auth] enabled = false`) and binds loopback only.
+A history-only Hub refuses to start with any account sign-in enabled:
+
+<!-- journey: history-config -->
+```sh
+cp /usr/share/doc/tesatlas-hub/config.history-only.example.toml /etc/tesatlas-hub/config.toml
+chown root:tesatlas /etc/tesatlas-hub/config.toml
+chmod 0640 /etc/tesatlas-hub/config.toml
+```
+
+The packaged default stays safe: it binds loopback and collects nothing. The
+source URL and selected car are not configuration keys here; you give them to
+`migrate` below and the Hub saves them with its data.
+
+## Store the reader password
+
+The password file must belong to the service user and be readable by nobody
+else (mode 0600); the Hub refuses a file that is root-owned, shared or
+world-readable. Type the password at the hidden prompt:
+
+<!-- journey: password-file -->
+```sh
+umask 077
+[ -n "${SOURCE_PASSWORD:-}" ] || read -r -s -p 'PostgreSQL reader password: ' SOURCE_PASSWORD; echo
+printf '%s\n' "$SOURCE_PASSWORD" > /etc/tesatlas-hub/source-password
+chown tesatlas:tesatlas /etc/tesatlas-hub/source-password
+unset SOURCE_PASSWORD
+```
+
+## Choose how the Hub reaches the database
+
+- **Private network, TLS off.** If the database server offers no TLS, the Hub
+  connects in clear only when every address the name resolves to is loopback or
+  a private network address (10/8, 172.16/12, 192.168/16). Public addresses need
+  verified TLS. Nothing more to do; use `SOURCE_URL` as set above.
+- **Verified TLS.** Add `?sslmode=verify-full` to the URL. The Hub checks the
+  server's certificate and its name against the system trust store, so a
+  private certificate authority (CA) must be installed there first. Copy the CA
+  certificate (a `.crt` file; here `recorder-ca.crt`) to this machine and run:
+
+<!-- journey: trust-ca -->
+```sh
+install -m 0644 recorder-ca.crt /usr/local/share/ca-certificates/recorder-ca.crt
+update-ca-certificates
+SOURCE_URL="$SOURCE_URL?sslmode=verify-full"
+```
+
+  Without the CA, `source-check` fails with a certificate error and the Hub does
+  not fall back to a clear connection. The server certificate must name the
+  address or host in the URL (an IP address needs an IP subject alternative name).
+
+## Check the source
+
+`source-check` reads the recorder's schema and the selected car without
+writing anything:
+
+<!-- journey: source-check -->
+```sh
+hub source-check --source "$SOURCE_URL" --car-id "$CAR_ID" \
+  --postgres-password-file /etc/tesatlas-hub/source-password --accept-schema-evidence
+```
+
+It reports whether the schema is a recognised one and lists the cars it found.
+`--accept-schema-evidence` acknowledges that the schema cannot prove which
+release of the recorder is running; see the
+[supported schemas](../releases/source-schema-compatibility.md).
+
+## Import the first history
+
+The service must be stopped (it is, until you enable it). `migrate` copies the
+selected car's history, and only that car's, into the Hub:
+
+<!-- journey: import -->
+```sh
+hub migrate --source "$SOURCE_URL" --car-id "$CAR_ID" \
+  --postgres-password-file /etc/tesatlas-hub/source-password \
+  --online-snapshot --history-only --accept-schema-evidence
+```
+
+The import reserves free space on the data volume before it publishes: a two-car
+fixture of a few rows needed 30,786,191,360 bytes (about 29 GiB) free, however small the
+history. Check `df -h /var/lib/tesatlas-hub` first; with less free space the import
+stops with `projection full snapshot needs ... free bytes` and publishes nothing.
+
+A first import of a few years of history takes minutes; the output ends with
+`"status":"imported"`. If it fails, nothing is published and the command's
+error names the cause.
+
+## Start and check
+
+<!-- journey: start -->
+```sh
+systemctl enable --now tesatlas-hub.service
+systemctl status tesatlas-hub.service --no-pager
+```
+
+Health, readiness and status (the packaged listener is plain HTTP on loopback;
+install `curl` with `apt install curl` if it is missing):
+
+<!-- journey: health -->
+```sh
+curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8080/readyz
+hub status
+```
+
+`/healthz` answers while the process is up. `/readyz` answers `ready` once the
+Hub can serve, which includes a Hub that has imported nothing yet, so check
+`hub status` too: its `vehicles` lists the imported car and `historyFreshness`
+reports the last refresh (`outcome` `current` means the Hub matches the source).
+Do not send pairing or bearer credentials over this plain loopback listener.
+
+### How it stays current
+
+The Hub refreshes from the source when the service starts and every 30 minutes
+(this interval is fixed). If the source is unreachable it keeps serving the
+previous history, reports the outcome in `historyFreshness` and tries again after
+one minute. After the source returns, or if the Hub was stopped while the
+recorder moved on, restarting the service catches up at once:
+`systemctl restart tesatlas-hub.service`. A refresh that adds to a very large
+history can need a manual import: stop the service, run the `migrate` command
+above again, then start it.
 
 Service controls are also available through:
 
 ```sh
-sudo /usr/bin/tesatlas-hub service status
-sudo /usr/bin/tesatlas-hub service start
-sudo /usr/bin/tesatlas-hub service stop
-sudo /usr/bin/tesatlas-hub service restart
+/usr/bin/tesatlas-hub service status
+/usr/bin/tesatlas-hub service start
+/usr/bin/tesatlas-hub service stop
+/usr/bin/tesatlas-hub service restart
 ```
 
 On Linux, these controls report systemd's `ActiveState`; `running` means the unit
-is active, not that its HTTPS listener is ready. Check the configured `/readyz`
-endpoint separately using the intended certificate trust and hostname. A readiness
-check should confirm its `ready` response and match
-`x-teslatlas-native-config-sha256` to the loaded config bytes and
-`x-teslatlas-native-process-id` to the selected unit's `MainPID`. Do not send pairing
-or bearer credentials over the packaged default's plain loopback HTTP listener.
+is active, not that its listener is ready. Check `/readyz` separately using the
+intended certificate trust and hostname. A readiness check should confirm its
+`ready` response and match `x-teslatlas-native-config-sha256` to the loaded config
+bytes and `x-teslatlas-native-process-id` to the selected unit's `MainPID`.
 
 ## Pair a phone over your network
 
-A history-only Hub reads its history from your recorder and serves it on
-loopback until you choose one private address for it (see
+Optional. A history-only Hub serves loopback until you choose one private
+address for it (see
 [Private LAN listener](configuration.md#private-lan-listener-for-a-history-only-hub)).
-Pick the address this machine has on your network, such as `192.168.1.20`,
-and make the identity as the service user. The configuration folder belongs to
+`LAN_IP` is the address this machine has on your network, such as `192.168.1.20`.
+Make the identity as the service user. The configuration folder belongs to
 root, so use `--identity-only`:
 
+<!-- journey: lan-identity -->
 ```sh
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
-  --config /etc/tesatlas-hub/config.toml \
-  lan-tls --listen-ip 192.168.1.20 --identity-only
+LAN_IDENTITY=$(hub lan-tls --listen-ip "$LAN_IP" --identity-only)
+echo "$LAN_IDENTITY"
 ```
 
 It prints `bind`, `publicUrl`, `certificatePath`, `privateKeyPath` and
-`tlsPin`. Put them in `/etc/tesatlas-hub/config.toml` with
-`sudoedit /etc/tesatlas-hub/config.toml`:
+`tlsPin`. Put them in the configuration (or edit
+`/etc/tesatlas-hub/config.toml` by hand with the printed values):
 
-```toml
-bind = "192.168.1.20:8443"
+<!-- journey: lan-config -->
+```sh
+LAN_CERT=$(printf '%s' "$LAN_IDENTITY" | sed -n 's/.*"certificatePath": *"\([^"]*\)".*/\1/p')
+LAN_KEY=$(printf '%s' "$LAN_IDENTITY" | sed -n 's/.*"privateKeyPath": *"\([^"]*\)".*/\1/p')
+sed -i "s|^bind = .*|bind = \"$LAN_IP:8443\"|" /etc/tesatlas-hub/config.toml
+cat >> /etc/tesatlas-hub/config.toml <<EOF
 
 [tls]
-certificate_path = "<certificatePath>"
-private_key_path = "<privateKeyPath>"
-public_url = "https://192.168.1.20:8443/"
+certificate_path = "$LAN_CERT"
+private_key_path = "$LAN_KEY"
+public_url = "https://$LAN_IP:8443/"
+EOF
 ```
 
 Restart the Hub and check that it listens on that address alone:
 
+<!-- journey: lan-restart -->
 ```sh
-sudo systemctl restart tesatlas-hub.service
-sudo ss -ltn 'sport = :8443'
+systemctl restart tesatlas-hub.service
+ss -ltn 'sport = :8443'
 ```
 
 Create a single-use pairing link while the Hub runs and open it in the
 Tesatlas app on the phone:
 
+<!-- journey: lan-pair -->
 ```sh
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
-  --config /etc/tesatlas-hub/config.toml control pair --label "My iPhone"
+hub control pair --label "My iPhone"
 ```
 
 The link expires after 15 minutes (`--expires-in-seconds` changes this). It
@@ -134,10 +301,8 @@ carries the address and the certificate pin; the phone connects only to a Hub
 showing that certificate. List and revoke paired phones with:
 
 ```sh
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
-  --config /etc/tesatlas-hub/config.toml control paired-devices
-sudo -u tesatlas -- /usr/bin/tesatlas-hub \
-  --config /etc/tesatlas-hub/config.toml control revoke-device <device id>
+hub control paired-devices
+hub control revoke-device <device id>
 ```
 
 If the address changes, or before the certificate expires (397 days), run the
@@ -145,19 +310,41 @@ same `lan-tls` command with the new address and `--renew`, update `bind` and
 `[tls]`, restart, then pair each phone again. Allow TCP 8443 from your network
 only in any host firewall; never forward it from the internet.
 
+## Collection mode (account tokens)
+
+The packaged configuration, left as it is, is the collection-capable shape. For
+legacy tokens, bootstrap the data directory and create owner-readable token
+files outside source control:
+
+```sh
+hub bootstrap
+hub doctor
+hub setup \
+  --access-token-file /etc/tesatlas-hub/private/access-token \
+  --refresh-token-file /etc/tesatlas-hub/private/refresh-token \
+  --all-vehicles
+```
+
+The [Fleet setup](fleet-setup.md) guide applies to installations with separately
+verified compatible Fleet companions; those companions are absent from the
+core-only package built by the command above. A history-only configuration
+refuses `bootstrap`, `setup` and `pair` (use `control pair` while it runs).
+
 ## Paths and sandboxing
 
 Keep `data_dir = "/var/lib/tesatlas-hub"` for the packaged unit. TLS keys and
 certificates belong below `/etc/tesatlas-hub`, or in the data folder's `tls/`
 when `lan-tls` makes them, owned by `tesatlas`; `ProtectHome=true` prevents the
-service from reading `/home`, `/root`, or `/run/user`.
+service from reading `/home`, `/root`, or `/run/user`. The unit's start limit is
+five starts in five minutes: a Hub that cannot start (for example an older
+package over newer data) ends `failed` instead of restarting forever.
 
 To add another writable data path, create it as the service user and add an
 administrator-owned systemd override:
 
 ```sh
-sudo install -d -o tesatlas -g tesatlas -m 0700 /srv/tesatlas-hub
-sudo systemctl edit tesatlas-hub.service
+install -d -o tesatlas -g tesatlas -m 0700 /srv/tesatlas-hub
+systemctl edit tesatlas-hub.service
 ```
 
 Add:
@@ -167,15 +354,38 @@ Add:
 ReadWritePaths=/srv/tesatlas-hub
 ```
 
-Then run `sudo systemctl daemon-reload`. Do not remove the existing writable
+Then run `systemctl daemon-reload`. Do not remove the existing writable
 path while data remains there.
 
 ## Logs and removal
 
 ```sh
-sudo journalctl -u tesatlas-hub -n 200 --no-pager
-sudo dpkg -r tesatlas-hub
+journalctl -u tesatlas-hub -n 200 --no-pager
 ```
 
-Package removal stops and disables the service but preserves the service user,
-configuration, and data. Back up and verify recovery before permanent deletion.
+Removing the package never deletes your history or the service account:
+
+| Command | Removes | Keeps |
+|---|---|---|
+| `apt remove tesatlas-hub` | binary, unit | configuration, data, service user |
+| `apt purge tesatlas-hub` | binary, unit, `/etc/tesatlas-hub` | **data in `/var/lib/tesatlas-hub`, service user and group** |
+
+To remove everything, after back-ups you still need are verified
+([Backup and recovery](../operations/backup-and-recovery.md)), purge the package
+and delete the data and the account yourself:
+
+<!-- journey: remove-all -->
+```sh
+rm -f /etc/tesatlas-hub/source-password
+apt purge -y tesatlas-hub
+rm -rf /var/lib/tesatlas-hub
+deluser --system tesatlas
+if getent group tesatlas >/dev/null; then delgroup --system tesatlas; fi
+rm -f /usr/local/share/ca-certificates/recorder-ca.crt
+update-ca-certificates
+```
+
+The password file goes first because it is not part of the package: `dpkg` would
+otherwise warn that `/etc/tesatlas-hub` is not empty and leave it behind. The `if` line
+removes the group only when `deluser` left it. The last two lines remove a CA you added
+for verified TLS; skip them if you did not.

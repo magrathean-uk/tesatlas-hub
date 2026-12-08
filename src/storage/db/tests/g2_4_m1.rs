@@ -684,6 +684,19 @@ fn m1_t8_older_schema_ceiling_refuses_baseline_store() {
     );
 }
 
+/// An older build over newer data says so and names the way back, instead of a
+/// bare version number (the Debian rollback route reads this message).
+#[test]
+fn newer_data_refusal_names_the_backup_route() {
+    let newer = SCHEMA_VERSION + 1;
+    let message = StoreError::UnsupportedSchema(newer).to_string();
+    assert!(message.starts_with(&format!("unsupported hub schema version {newer}")), "{message}");
+    assert!(message.contains("newer than this build"), "{message}");
+    assert!(message.contains("restore a pre-upgrade backup"), "{message}");
+    let older = StoreError::UnsupportedSchema(MIN_STORE_VERSION - 1).to_string();
+    assert!(older.contains("below minimum"), "{older}");
+}
+
 // G2-4 M1-T9
 #[test]
 #[ignore = "Legacy direct imports remain supported until their bridge is retired"]

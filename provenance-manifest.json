@@ -311,7 +311,13 @@
         "tests/fixtures/recovery-flags-1.bin",
         "tests/fixtures/recovery-flags-2.bin",
         "tests/fixtures/recovery-flags-4.bin",
-        "tests/fixtures/recovery-flags-7.bin"
+        "tests/fixtures/recovery-flags-7.bin",
+        "fixtures/history-recorder/schema.sql",
+        "fixtures/history-recorder/two-car.sql",
+        "fixtures/history-recorder/two-car-advance.sql",
+        "fixtures/history-recorder/two-car-advance-2.sql",
+        "fixtures/history-recorder/scale.sql",
+        "fixtures/history-recorder/reader-role.sql"
       ],
       "globs": [
         "fixtures/delta-v2/v1/packs/sha256/*.sqlite.zst",
@@ -522,6 +528,7 @@
       "class": "MAGRATHEAN-ORIGINAL",
       "rationale": "Repository-maintained launchd, systemd, Debian, and macOS package configuration and lifecycle scripts.",
       "paths": [
+        "packaging/linux/config.history-only.example.toml",
         "packaging/linux/config.toml",
         "packaging/linux/control.in",
         "packaging/linux/postinst",
@@ -550,7 +557,13 @@
       "class": "MAGRATHEAN-ORIGINAL",
       "rationale": "Repository-maintained build, audit, evidence, release, and hermetic test tooling.",
       "paths": [
-        "scripts/make-source-token-vector.swift"
+        "scripts/make-source-token-vector.swift",
+        "fixtures/history-recorder/README.md",
+        "fixtures/history-recorder/up.sh",
+        "fixtures/history-recorder/generate-schema.py",
+        "scripts/vm/README.md",
+        "scripts/vm/vm.sh",
+        "scripts/vm/journey-probe.py"
       ],
       "globs": [
         "scripts/*.py",

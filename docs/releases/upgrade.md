@@ -21,18 +21,98 @@ Verify the selected car and completed drive and charge dates again.
 Keep the displaced data and the
 encrypted generation until recovery is verified.
 
-## Earlier developer and Debian builds
+## Debian package: upgrade, and going back
 
-Build your own replacement app or Debian package using [Build from source](../guides/build-from-source.md).
-No prebuilt GitHub releases are provided. Retain your previous local artifact
-and its source commit for recovery.
+Build your own replacement Debian package using [Build from source](../guides/build-from-source.md).
+No prebuilt GitHub releases are provided. Retain your previous local package and
+its source commit for recovery.
 
 The current `2026.36.2` Debian core package contains core/Legacy collection
 only. It omits Fleet companions. Do not replace an existing Fleet deployment
 with a core-only package without separately verified compatible companions.
-The retained `2026.36.1-1` ARM64 package is a real predecessor for the current
-candidate; keep its exact package, source commit and matching data backup if
-you need that recovery route.
+
+The commands below run as `root` in the shell you used for the
+[install guide](../guides/install-debian.md#choose-the-settings) (its `hub` function is
+defined there; a minimal Debian has no `sudo`).
+
+### Upgrade
+
+Back up first, with the Hub stopped. The recovery password is at least 12
+characters; type it when asked, or set `BACKUP_PASSWORD` beforehand:
+
+<!-- journey: backup -->
+```sh
+systemctl stop tesatlas-hub.service
+install -d -o tesatlas -g tesatlas -m 0700 /srv/tesatlas-hub-backups
+[ -n "${BACKUP_PASSWORD:-}" ] || read -r -s -p 'Recovery password: ' BACKUP_PASSWORD; echo
+printf '%s\n' "$BACKUP_PASSWORD" | hub backup --destination /srv/tesatlas-hub-backups
+BACKUP_FILE=$(ls -t /srv/tesatlas-hub-backups/*.tlbk | head -n 1)
+printf '%s\n' "$BACKUP_PASSWORD" | hub verify-backup --source "$BACKUP_FILE"
+```
+
+Keep `$BACKUP_FILE`, the password and the old package. A backup holds the history
+and the catalogue, not the configuration, the TLS identity, the saved source
+password file or paired phones (see [Backup and recovery](../operations/backup-and-recovery.md)).
+Then install the new package over the old one and check it:
+
+<!-- journey: upgrade -->
+```sh
+apt install ./tesatlas-hub_*_"$(dpkg --print-architecture)".deb
+systemctl start tesatlas-hub.service
+hub status
+```
+
+The package keeps your configuration, the data is migrated forward by the new
+build, and the service restarts if it was running. When the new package has the same
+version string as the one installed (a rebuilt local package), add
+`--reinstall` to the `apt install` line.
+
+### Installing an older package over newer data
+
+Calendar versions make no downgrade promise. Once a newer build has migrated
+the data, an older package cannot read it. Installing one anyway is refused and
+changes nothing. This build and later ones say so in these words (an older build
+printed only `unsupported hub schema version N`, and the same advice applies):
+
+```text
+TESATLAS_DATA_NEWER_THAN_BUILD: the Hub data in /var/lib/tesatlas-hub is newer than this package can read.
+  tesatlas-hub: unsupported hub schema version 85: the data is newer than this build ...
+  The data was not changed and the service is left stopped.
+```
+
+The package is left unconfigured, the data is untouched, and the service stays
+stopped. If you start it anyway it does not restart forever: after five
+starts in five minutes the unit ends `failed` and the journal shows the same
+refusal. Either install the newer package again, or
+go back to the older build with the backup you made before upgrading. The
+older build restores that backup itself. `restore-data` first opens the configured
+data folder, which an older build cannot read, so the newer data is moved aside
+before the restore. The empty folder created for the command holds only lock
+files, and is replaced by the restored data:
+
+<!-- journey: downgrade -->
+```sh
+systemctl stop tesatlas-hub.service
+mv /var/lib/tesatlas-hub /var/lib/tesatlas-hub.newer
+install -d -o tesatlas -g tesatlas -m 0700 /var/lib/tesatlas-hub /srv/tesatlas-hub-restore
+printf '%s\n' "$BACKUP_PASSWORD" | hub restore-data --source "$BACKUP_FILE" \
+  --destination /srv/tesatlas-hub-restore/data
+rm -rf /var/lib/tesatlas-hub
+mv /srv/tesatlas-hub-restore/data /var/lib/tesatlas-hub
+rmdir /srv/tesatlas-hub-restore
+dpkg --configure tesatlas-hub
+systemctl reset-failed tesatlas-hub.service
+systemctl start tesatlas-hub.service
+hub status
+```
+
+Check the car, the latest drive and the latest charge. Keep
+`/var/lib/tesatlas-hub.newer` until you are sure; installing the newer package
+again over the restored data migrates it forward once more. `restore-data` needs
+the Hub's home folder, `/var/lib/tesatlas-hub`, to exist and be owned by
+`tesatlas`; without it the command stops with `home_missing` and names the
+folder. The restored data has no pairing, so every phone pairs again, and its
+saved source needs the password file at the same path.
 
 On macOS, replace Tesatlas Hub.app in `/Applications` or `~/Applications` and
 open it. The app rewrites an older per-user agent after preflight, including an
@@ -49,7 +129,7 @@ Local apps are ad-hoc signed and unnotarised.
    wait for `window status` to report `closed`, and export recovery credentials
    using [Backup and recovery](../operations/backup-and-recovery.md). Export is
    forwarded to the service and refuses to run while it is stopped.
-3. Stop Hub through the Mac app or `sudo systemctl stop tesatlas-hub.service`
+3. Stop Hub through the Mac app or `systemctl stop tesatlas-hub.service`
    on Debian, then create, verify and retain an offline data backup. The
    backup takes the exclusive Hub instance lock. Keep the data backup,
    credential export and recovery key private and separately recoverable.

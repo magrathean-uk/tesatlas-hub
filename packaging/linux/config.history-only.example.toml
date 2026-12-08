@@ -1,0 +1,36 @@
+# Tesatlas Hub on Debian: history-only configuration (example).
+#
+# A history-only Hub copies one car's history from a recorder's PostgreSQL
+# database and serves it. It signs in to no vehicle account. The packaged
+# default /etc/tesatlas-hub/config.toml is the safe collection-capable shape;
+# to use this example, copy it over that file:
+#
+#   cp /usr/share/doc/tesatlas-hub/config.history-only.example.toml /etc/tesatlas-hub/config.toml
+#   chown root:tesatlas /etc/tesatlas-hub/config.toml && chmod 0640 /etc/tesatlas-hub/config.toml
+#
+# The database URL, the car and the password file are given to `migrate`
+# once (see the Debian guide, "Import your history"); the Hub saves them
+# below /var/lib/tesatlas-hub and refreshes from them every 30 minutes.
+#
+# The packaged systemd unit permits writes only below /var/lib/tesatlas-hub.
+# Keep data_dir at this value.
+data_dir = "/var/lib/tesatlas-hub"
+
+# Loopback only. To serve a phone on your private network, follow the guide's
+# "Pair a phone over your network": it adds one private IPv4 address here and a
+# [tls] table. A history-only Hub refuses 0.0.0.0, public addresses and IPv6.
+bind = "127.0.0.1:8080"
+
+# Keep precise coordinates local.
+[geocoder]
+enabled = false
+
+[terrain]
+enabled = false
+
+# No vehicle account sign-in: a history-only Hub refuses to start with one.
+[collector.legacy_auth]
+enabled = false
+
+[import_source]
+mode = "history-only"

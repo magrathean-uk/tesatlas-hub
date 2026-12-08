@@ -1,7 +1,9 @@
 # Get started with Tesatlas Hub on Mac
 
 Your existing recorder keeps collecting. Tesatlas Hub stores a read-only
-history copy for one selected car on your Mac.
+history copy for one selected car on your Mac. On a Debian 13 machine, follow
+[Install on Debian](install-debian.md) instead: it covers the same recorder
+reader, import and refresh as a service.
 
 ## Before you download
 

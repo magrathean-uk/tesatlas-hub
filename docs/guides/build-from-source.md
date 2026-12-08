@@ -217,6 +217,25 @@ scripts/build-deb.sh \
   --output "$HUB_BUILD/tesatlas-hub_${HUB_VERSION}_${HUB_ARCH}.deb"
 ```
 
+The builder ships the binary stripped (`strip --strip-unneeded` on the packaged
+copy, after the version and source-identity checks, and again after stripping);
+stripping is deterministic, so a reproducible build stays reproducible. It needs
+`binutils` for the package's own architecture. To build the `arm64` package on an
+`amd64` host (or the reverse), add the foreign architecture first so that
+`dpkg-shlibdeps` can read the foreign binary, and install the cross `strip`. The
+builder also runs the foreign binary to check its version, so the host needs
+`qemu-user-static` and `binfmt-support`:
+
+```sh
+dpkg --add-architecture arm64
+apt update
+apt install libc6:arm64 libgcc-s1:arm64 binutils-aarch64-linux-gnu qemu-user-static binfmt-support
+```
+
+Use `binutils-x86-64-linux-gnu` for the reverse direction, or set `STRIP` to
+another strip tool. The package's own journey test is
+[`scripts/test-linux-history.sh`](../../scripts/vm/README.md).
+
 `cargo fetch --locked` supplies all locked dependency metadata for the offline
 legal gate, including target-specific dependencies. Keep the fixed source-path
 remap and the source commit timestamp for reproducibility. This package is
