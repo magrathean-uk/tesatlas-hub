@@ -755,3 +755,74 @@ fn t28_fix_repair_work_waits_until_the_api_is_ready() {
     schedule.mark_ready();
     assert_eq!(schedule.run_now(vehicle).unwrap(), VehicleStep::Ran(PassOutcome::NoChange));
 }
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// R3-4: a backup that waits for the rebuild that only brings the App's packs
+/// up to the JSON view cancels it, and takes the turn once it has ended.
+#[test]
+fn a_waiting_backup_cancels_a_sync_packs_rebuild() {
+    let maintenance = MaintenanceExclusion::default();
+    let turn = maintenance.try_take().expect("turn");
+    let token = tokio_util::sync::CancellationToken::new();
+    let mark = maintenance.mark_rebuild(token.clone(), true);
+    assert!(!token.is_cancelled());
+    assert!(!maintenance.backup_waiting_for_rebuild());
+    let waiter = {
+        let maintenance = maintenance.clone();
+        std::thread::spawn(move || drop(maintenance.take_for_backup()))
+    };
+    wait_until("the rebuild to be cancelled", || token.is_cancelled());
+    assert!(maintenance.backup_waiting_for_rebuild());
+    assert!(!waiter.is_finished(), "the backup still waits for the turn");
+    drop(mark);
+    drop(turn);
+    waiter.join().expect("the backup took the turn");
+    assert!(!maintenance.backup_waiting_for_rebuild());
+}
+
+/// R3-4: a rebuild a refusal started is not cancelled; the backup waits and
+/// says so.
+#[test]
+fn a_waiting_backup_does_not_cancel_a_refusal_rebuild() {
+    let maintenance = MaintenanceExclusion::default();
+    let turn = maintenance.try_take().expect("turn");
+    let token = tokio_util::sync::CancellationToken::new();
+    let mark = maintenance.mark_rebuild(token.clone(), false);
+    let waiter = {
+        let maintenance = maintenance.clone();
+        std::thread::spawn(move || drop(maintenance.take_for_backup()))
+    };
+    wait_until("the backup to wait", || maintenance.backup_waiting_for_rebuild());
+    assert!(!token.is_cancelled(), "a refusal-triggered rebuild keeps running");
+    drop(mark);
+    drop(turn);
+    waiter.join().expect("the backup took the turn");
+}
+
+/// R3-4: a backup already waiting when the rebuild registers (the refresh turn
+/// had not reached it yet) cancels it before it starts.
+#[test]
+fn a_backup_waiting_before_the_rebuild_starts_cancels_it_at_once() {
+    let maintenance = MaintenanceExclusion::default();
+    let turn = maintenance.try_take().expect("refresh turn");
+    let waiter = {
+        let maintenance = maintenance.clone();
+        std::thread::spawn(move || drop(maintenance.take_for_backup()))
+    };
+    wait_until("the backup to wait", || maintenance.backups_waiting() == 1);
+    let token = tokio_util::sync::CancellationToken::new();
+    let mark = maintenance.mark_rebuild(token.clone(), true);
+    assert!(token.is_cancelled());
+    drop(mark);
+    drop(turn);
+    waiter.join().expect("the backup took the turn");
+}

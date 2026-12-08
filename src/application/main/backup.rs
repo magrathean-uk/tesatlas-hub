@@ -57,8 +57,12 @@ impl tesatlas_hub::runtime::backup_schedule::BackupRunner for TurnBackupRunner {
         &self,
         job: &tesatlas_hub::runtime::backup_schedule::BackupJob,
     ) -> Result<serde_json::Value, OperatorRefusal> {
-        let _turn = self.maintenance.take();
+        let _turn = self.maintenance.take_for_backup();
         tesatlas_hub::runtime::backup_schedule::BackupRunner::run(&self.runner, job)
+    }
+
+    fn waiting_for(&self) -> Option<&'static str> {
+        self.maintenance.backup_waiting_for_rebuild().then_some("rebuild")
     }
 }
 

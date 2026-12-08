@@ -181,6 +181,11 @@ pub struct BackupJob {
 /// What a run does. The service's is [`StoreBackupRunner`]; tests supply others.
 pub trait BackupRunner: Send + Sync {
     fn run(&self, job: &BackupJob) -> Result<Value, OperatorRefusal>;
+
+    /// What a run that has not started is waiting for, for `backup-status`.
+    fn waiting_for(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// The refusal for a failed run. `blocked` is the message that names the
@@ -617,6 +622,7 @@ impl BackupScheduler {
             "intervalHours": settings.interval_ms / MS_PER_HOUR,
             "keep": settings.keep.map(NonZeroUsize::get),
             "running": shared.running.load(Ordering::SeqCst),
+            "waitingFor": shared.runner.waiting_for(),
             "paused": (shared.paused)(),
             "lastAttemptMs": state.last_attempt_ms,
             "lastSuccessMs": state.last_success_ms,

@@ -90,7 +90,9 @@ The Hub refuses to load or start a history-only configuration that:
   including carrier-grade NAT (100.64.0.0/10), link-local and public addresses;
 - binds a private address without `[tls]`, or with an `http://` URL;
 - has a `public_url` other than `https://<bind address>:<bind port>/`
-  (`https://<bind address>/` on port 443);
+  (`https://<bind address>/` on port 443); this includes a loopback bind with
+  `[tls]`, where `public_url` must be `https://` at exactly the loopback
+  address and port, not a hostname;
 - has a certificate that does not name the bind address (checked at start).
 
 `lan-tls --listen-ip <address>` makes the identity: a self-signed P-256
@@ -272,7 +274,11 @@ full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the 
   retried on the usual one-minute offline retry, but still not before the
   interval.
 - **Backups and repairs wait.** The rebuild holds the maintenance turn, so a
-  scheduled backup or broken-drive repair waits for it to finish.
+  scheduled backup or broken-drive repair waits for it to finish. The one that
+  only brings the App's packs up to the JSON view gives way instead: a backup
+  that is waiting cancels it, and it runs again at once, as interrupted, after
+  the backup. A rebuild a refusal started is not cancelled: the backup logs that
+  it is waiting, and `backup-status` shows `waitingFor: "rebuild"`.
 - **Status.** `status` adds `historyFreshness.rebuild` while a rebuild runs
   (`state` `rebuilding`, its `phase`, `completedRows`, `totalRows`, `startedMs`,
   `updatedMs`) and while one is scheduled or waiting (`state` `deferred`,

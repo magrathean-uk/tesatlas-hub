@@ -13,8 +13,8 @@ fn start_history_service_refresh(
         runtime::{
             history_rebuild::{HistoryRebuilder, RebuildOutcome, RebuildWaiting},
             history_refresh::{
-                ATTENTION_RETRY, HistoryRefresh, HistoryRefreshOutcome, HistoryRefreshReason,
-                HistoryRefreshTurn,
+                ATTENTION_RETRY, EARLIEST_REBUILD_RETRY, HistoryRefresh, HistoryRefreshOutcome,
+                HistoryRefreshReason, HistoryRefreshTurn,
             },
         },
         source_db_import::refresh_selected_history,
@@ -43,7 +43,9 @@ fn start_history_service_refresh(
     let data_dir = config.data_dir.clone();
     let store = store.clone();
     let admission = Arc::clone(admission);
+    let exclusion = maintenance.clone();
     Some(HistoryRefresh::start(maintenance.clone(), move |stop| {
+        let maintenance = exclusion.clone();
         let data_dir = data_dir.clone();
         let store = store.clone();
         let admission = Arc::clone(&admission);
@@ -90,17 +92,28 @@ fn start_history_service_refresh(
             if stop.is_cancelled() && result.is_err() {
                 return HistoryRefreshTurn::from(HistoryRefreshOutcome::NeedsAttention);
             }
-            let rebuild = |reason| {
-                rebuilder.consider(reason, &stop, |progress, token| {
-                    rebuild_selected_history(
-                        data_dir.clone(),
-                        store.clone(),
-                        Arc::clone(&saved),
-                        rebuild_limits,
-                        progress,
-                        token,
-                    )
-                })
+            // A rebuild runs under this turn; one that only brings the App's
+            // packs up to the JSON view (`yields`) gives way to a waiting
+            // backup, one a refusal started does not.
+            let rebuild = |reason: HistoryRefreshReason, yields: bool| {
+                let (stop, maintenance, rebuilder) = (&stop, &maintenance, &rebuilder);
+                let (data_dir, store, saved) = (&data_dir, &store, &saved);
+                async move {
+                    let token = stop.child_token();
+                    let _mark = maintenance.mark_rebuild(token.clone(), yields);
+                    rebuilder
+                        .consider(reason, &token, |progress, token| {
+                            rebuild_selected_history(
+                                data_dir.clone(),
+                                store.clone(),
+                                Arc::clone(saved),
+                                rebuild_limits,
+                                progress,
+                                token,
+                            )
+                        })
+                        .await
+                }
             };
             let mut retry_after = None;
             let (outcome, reason) = match result {
@@ -117,9 +130,16 @@ fn start_history_service_refresh(
                             .unwrap_or(true);
                         if app_paired {
                             if let RebuildOutcome::Interrupted =
-                                rebuild(HistoryRefreshReason::SyncPacksBehind).await
+                                rebuild(HistoryRefreshReason::SyncPacksBehind, true).await
                             {
-                                return HistoryRefreshTurn::from(HistoryRefreshOutcome::NeedsAttention);
+                                // Stopped, or yielded to a backup: it was
+                                // recorded as interrupted and runs again at
+                                // once, in the turn after the backup's.
+                                let retry_after = (!stop.is_cancelled()).then_some(EARLIEST_REBUILD_RETRY);
+                                return HistoryRefreshTurn {
+                                    outcome: HistoryRefreshOutcome::NeedsAttention,
+                                    retry_after,
+                                };
                             }
                         } else {
                             rebuilder.note_waiting(RebuildWaiting::NoPairedApp);
@@ -152,7 +172,7 @@ fn start_history_service_refresh(
                         }) {
                             tracing::warn!("could not record the history refresh result");
                         }
-                        match rebuild(reason).await {
+                        match rebuild(reason, false).await {
                             RebuildOutcome::Succeeded => (HistoryRefreshOutcome::Current, None),
                             RebuildOutcome::Failed(failure) => (failure.outcome, Some(failure.reason)),
                             RebuildOutcome::Interrupted => {
