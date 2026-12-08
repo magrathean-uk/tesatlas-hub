@@ -164,6 +164,12 @@ served, and `/readyz` stays ready, until the rebuild succeeds and publishes the
 new one atomically with its checkpoint and basis. An unchanged source never
 rebuilds.
 
+The incremental refresh of a long history updates the JSON read model only; the
+App's sync packs stay at the last full import. While the read model is ahead of
+them (`sync_packs_behind` in the log), the same rate-limited rebuild runs, and
+its publication brings the packs up and ends the lag. The refresh itself stays
+`current`: a deferred or failed rebuild shows only in `historyFreshness.rebuild`.
+
 ```toml
 [import_source]
 full_rebuild = true                   # default; false leaves the manual import

@@ -202,9 +202,14 @@ async fn incremental_view_refresh_reads_and_writes_only_an_appended_drive_and_ch
     assert!(view_ids(&before, "drives").len() > 1000, "the scale history is imported");
     assert!(!view_ids(&before, "drives").contains(&1102) && !view_ids(&before, "charges").contains(&1202));
     fixture.assert_checkpoint_only("unchanged").await;
+    assert!(!fixture.store.history_refresh_view_is_ahead(fixture.vehicle).unwrap(), "a fresh import is not behind");
 
     fixture.change("append", VIEW_APPEND_DRIVE_AND_CHARGE).await;
     let (report, stats) = fixture.incremental("append").await;
+    assert!(
+        fixture.store.history_refresh_view_is_ahead(fixture.vehicle).unwrap(),
+        "the view is ahead of the App's packs: a rebuild is due"
+    );
     // Positions 1301..1304 share one 256-ID range of drives 1101 and 1102,
     // and samples 1401..1404 one range of processes 1201 and 1202: a changed
     // range re-projects every session it holds.
@@ -329,6 +334,10 @@ async fn incremental_view_refreshes_equal_a_fresh_full_import() {
     let committed = fixture.store.history_refresh_checkpoint(fixture.vehicle).unwrap().expect("committed").1;
     let basis = fixture.store.history_refresh_basis(fixture.vehicle).unwrap().expect("basis").1;
     assert_eq!(basis, committed, "the committed checkpoint is the basis again");
+    assert!(
+        !fixture.store.history_refresh_view_is_ahead(fixture.vehicle).unwrap(),
+        "a full import brings the packs up: no rebuild is due"
+    );
     fixture.assert_checkpoint_only("after the full import").await;
     // The drive the view added is an imported row for the seam: deleting it
     // in the source removes it on the next full import.

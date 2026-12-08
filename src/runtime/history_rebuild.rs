@@ -765,6 +765,7 @@ mod tests {
             HistoryRefreshReason::TooManyChanges,
             HistoryRefreshReason::NoStoredCheckpoint,
             HistoryRefreshReason::RefreshTimedOut,
+            HistoryRefreshReason::SyncPacksBehind,
         ] {
             assert!(reason.routes_to_full_rebuild(), "{reason:?}");
         }

@@ -90,10 +90,33 @@ fn start_history_service_refresh(
             if stop.is_cancelled() && result.is_err() {
                 return HistoryRefreshTurn::from(HistoryRefreshOutcome::NeedsAttention);
             }
+            let rebuild = |reason| {
+                rebuilder.consider(reason, &stop, |progress, token| {
+                    rebuild_selected_history(
+                        data_dir.clone(),
+                        store.clone(),
+                        Arc::clone(&saved),
+                        rebuild_limits,
+                        progress,
+                        token,
+                    )
+                })
+            };
             let mut retry_after = None;
             let (outcome, reason) = match result {
                 Ok(outcome) => {
-                    rebuilder.note_current();
+                    // The incremental path keeps the JSON read model current but
+                    // not the App's sync packs, which stay at the last full
+                    // import: bring them up with the same rate-limited rebuild.
+                    if store.history_refresh_view_is_ahead(saved.vehicle_id).unwrap_or(false) {
+                        if let RebuildOutcome::Interrupted =
+                            rebuild(HistoryRefreshReason::SyncPacksBehind).await
+                        {
+                            return HistoryRefreshTurn::from(HistoryRefreshOutcome::NeedsAttention);
+                        }
+                    } else {
+                        rebuilder.note_current();
+                    }
                     (outcome, None)
                 }
                 Err((outcome, reason, error)) => {
@@ -116,19 +139,7 @@ fn start_history_service_refresh(
                         }) {
                             tracing::warn!("could not record the history refresh result");
                         }
-                        let rebuilt = rebuilder
-                            .consider(reason, &stop, |progress, token| {
-                                rebuild_selected_history(
-                                    data_dir.clone(),
-                                    store.clone(),
-                                    Arc::clone(&saved),
-                                    rebuild_limits,
-                                    progress,
-                                    token,
-                                )
-                            })
-                            .await;
-                        match rebuilt {
+                        match rebuild(reason).await {
                             RebuildOutcome::Succeeded => (HistoryRefreshOutcome::Current, None),
                             RebuildOutcome::Failed(failure) => (failure.outcome, Some(failure.reason)),
                             RebuildOutcome::Interrupted => {
@@ -158,9 +169,6 @@ fn start_history_service_refresh(
                 store.record_history_refresh_result(outcome, reason, now).is_err()
             }) {
                 tracing::warn!("could not record the history refresh result");
-            }
-            if outcome == HistoryRefreshOutcome::Current {
-                rebuilder.note_current();
             }
             tracing::info!(?outcome, "history refresh finished");
             HistoryRefreshTurn { outcome, retry_after }

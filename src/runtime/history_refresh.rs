@@ -117,6 +117,10 @@ pub enum HistoryRefreshReason {
     SourceRefused,
     /// The data volume lacks the room a background rebuild needs.
     InsufficientFreeSpace,
+    /// The JSON read model is ahead of the App's sync packs (an incremental
+    /// refresh); only a full rebuild brings the packs up to it. Never a
+    /// refresh result: the history is current.
+    SyncPacksBehind,
     /// Any other import failure; the log line names the error.
     ImportFailed,
 }
@@ -137,6 +141,7 @@ impl HistoryRefreshReason {
             Self::RefreshTimedOut => "refresh_timed_out",
             Self::SourceRefused => "source_refused",
             Self::InsufficientFreeSpace => "insufficient_free_space",
+            Self::SyncPacksBehind => "sync_packs_behind",
             Self::ImportFailed => "import_failed",
         }
     }
@@ -151,6 +156,7 @@ impl HistoryRefreshReason {
                 | Self::TooManyChanges
                 | Self::NoStoredCheckpoint
                 | Self::RefreshTimedOut
+                | Self::SyncPacksBehind
         )
     }
 }

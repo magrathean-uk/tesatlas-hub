@@ -23,8 +23,20 @@ impl HubStore {
     /// checkpoint counts them; none when the history has no usable checkpoint.
     pub fn history_rebuild_source_rows(&self, vehicle_id: Uuid) -> Result<Option<u64>, StoreError> {
         Ok(self
-            .history_refresh_checkpoint(vehicle_id)?
+            .history_refresh_basis(vehicle_id)?
             .map(|(_, checkpoint)| checkpoint.source_rows()))
+    }
+
+    /// The incremental refresh has brought the JSON read model ahead of the
+    /// last full import (the App's sync packs are bound to that import) and
+    /// no full import has reconciled it since.
+    pub fn history_refresh_view_is_ahead(&self, vehicle_id: Uuid) -> Result<bool, StoreError> {
+        let connection = self.open_read_only_connection()?;
+        let Some((binding, _)) = history_refresh_checkpoint_in(&connection, vehicle_id)? else {
+            return Ok(false);
+        };
+        Ok(history_refresh_view_in(&connection, &vehicle_id.to_string())?
+            .is_some_and(|view| !view.superseded && view.binding == binding))
     }
 
     /// Change the rebuild record in one transaction. An unreadable stored row
