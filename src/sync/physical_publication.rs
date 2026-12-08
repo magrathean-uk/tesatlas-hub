@@ -188,10 +188,13 @@ pub(crate) fn capture_handback_log<T>(run: impl FnOnce() -> T) -> (T, String) {
 
 /// Times a phase from its creation to its drop (PG-1), so every way out of
 /// the phase, a `?` and an early return included, logs it once.
+/// A phase that outlasts the finalising interval also logs that it is still
+/// running, so a long hand-back is distinguishable from a hang (G3).
 pub(crate) struct HandbackPhase {
     vehicle_id: Option<Uuid>,
     phase: &'static str,
     started: std::time::Instant,
+    _heartbeat: crate::source_db_progress::PhaseHeartbeat,
 }
 
 impl HandbackPhase {
@@ -200,6 +203,7 @@ impl HandbackPhase {
             vehicle_id: Some(vehicle_id),
             phase,
             started: std::time::Instant::now(),
+            _heartbeat: crate::source_db_progress::PhaseHeartbeat::start(Some(vehicle_id), phase),
         }
     }
 
@@ -209,6 +213,7 @@ impl HandbackPhase {
             vehicle_id: None,
             phase,
             started: std::time::Instant::now(),
+            _heartbeat: crate::source_db_progress::PhaseHeartbeat::start(None, phase),
         }
     }
 }

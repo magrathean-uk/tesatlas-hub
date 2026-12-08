@@ -2,9 +2,141 @@
 
 //! Machine-readable source database migration progress.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use serde::Serialize;
+use uuid::Uuid;
+
+/// How often long finalising work says it is still running (G3: a large
+/// history spent more than an hour in finalising without a log line).
+pub(crate) const FINALISING_PROGRESS_INTERVAL: Duration = Duration::from_secs(60);
+const HEARTBEAT_TICK: Duration = Duration::from_secs(5);
+
+/// Rate-limited "done of total" log line for one long finalising loop.
+pub(crate) struct ProgressTicker {
+    phase: &'static str,
+    total: u64,
+    started: Instant,
+    last_logged: Instant,
+    interval: Duration,
+}
+
+impl ProgressTicker {
+    pub(crate) fn new(phase: &'static str, total: u64) -> Self {
+        Self::with_interval(phase, total, FINALISING_PROGRESS_INTERVAL)
+    }
+
+    fn with_interval(phase: &'static str, total: u64, interval: Duration) -> Self {
+        let now = Instant::now();
+        Self { phase, total, started: now, last_logged: now, interval }
+    }
+
+    /// Logs at most once per interval; true when this call logged.
+    pub(crate) fn advance(&mut self, done: u64) -> bool {
+        if self.last_logged.elapsed() < self.interval {
+            return false;
+        }
+        self.last_logged = Instant::now();
+        tracing::info!(
+            phase = self.phase,
+            done,
+            total = self.total,
+            elapsed_s = self.started.elapsed().as_secs(),
+            "import finalising progress"
+        );
+        true
+    }
+}
+
+struct ActivePhase {
+    id: u64,
+    vehicle_id: Option<Uuid>,
+    phase: &'static str,
+    started: Instant,
+    last_logged: Instant,
+}
+
+struct Heartbeats {
+    next_id: u64,
+    watcher: bool,
+    phases: Vec<ActivePhase>,
+}
+
+static HEARTBEATS: Mutex<Heartbeats> =
+    Mutex::new(Heartbeats { next_id: 0, watcher: false, phases: Vec::new() });
+
+/// The active phases due for a "still running" line at `now`.
+fn due_heartbeats(
+    phases: &mut [ActivePhase],
+    now: Instant,
+    interval: Duration,
+) -> Vec<(Option<Uuid>, &'static str, Duration)> {
+    phases
+        .iter_mut()
+        .filter(|phase| now.saturating_duration_since(phase.last_logged) >= interval)
+        .map(|phase| {
+            phase.last_logged = now;
+            (phase.vehicle_id, phase.phase, now.saturating_duration_since(phase.started))
+        })
+        .collect()
+}
+
+/// While it lives, one watcher thread logs that this finalising phase is
+/// still running once per [`FINALISING_PROGRESS_INTERVAL`]. Short phases
+/// log nothing. The watcher exits when no phase is active.
+pub(crate) struct PhaseHeartbeat {
+    id: u64,
+}
+
+impl PhaseHeartbeat {
+    pub(crate) fn start(vehicle_id: Option<Uuid>, phase: &'static str) -> Self {
+        let mut state = HEARTBEATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = state.next_id;
+        state.next_id = state.next_id.wrapping_add(1);
+        let now = Instant::now();
+        state.phases.push(ActivePhase { id, vehicle_id, phase, started: now, last_logged: now });
+        if !state.watcher {
+            state.watcher = std::thread::Builder::new()
+                .name("finalising-heartbeat".to_owned())
+                .spawn(watch_heartbeats)
+                .is_ok();
+        }
+        Self { id }
+    }
+}
+
+impl Drop for PhaseHeartbeat {
+    fn drop(&mut self) {
+        let mut state = HEARTBEATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.phases.retain(|phase| phase.id != self.id);
+    }
+}
+
+fn watch_heartbeats() {
+    loop {
+        std::thread::sleep(HEARTBEAT_TICK);
+        let due = {
+            let mut state = HEARTBEATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.phases.is_empty() {
+                state.watcher = false;
+                return;
+            }
+            due_heartbeats(&mut state.phases, Instant::now(), FINALISING_PROGRESS_INTERVAL)
+        };
+        for (vehicle_id, phase, elapsed) in due {
+            let elapsed_s = elapsed.as_secs();
+            match vehicle_id {
+                Some(vehicle_id) => tracing::info!(
+                    %vehicle_id, phase, elapsed_s, "import finalising phase still running"
+                ),
+                None => tracing::info!(phase, elapsed_s, "import finalising phase still running"),
+            }
+        }
+    }
+}
 
 /// Non-secret phase label attached to machine-readable migration progress.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -190,6 +322,35 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+
+    #[test]
+    fn long_finalising_phases_log_once_per_interval_with_progress() {
+        let started = Instant::now();
+        let interval = Duration::from_secs(60);
+        let mut phases = vec![ActivePhase {
+            id: 1,
+            vehicle_id: None,
+            phase: "digest",
+            started,
+            last_logged: started,
+        }];
+        assert!(due_heartbeats(&mut phases, started + Duration::from_secs(59), interval).is_empty());
+        let due = due_heartbeats(&mut phases, started + interval, interval);
+        assert_eq!(due, [(None, "digest", interval)]);
+        assert!(due_heartbeats(&mut phases, started + Duration::from_secs(119), interval).is_empty());
+        assert_eq!(due_heartbeats(&mut phases, started + 2 * interval, interval).len(), 1);
+
+        let mut ticker = ProgressTicker::with_interval("digest", 10, Duration::ZERO);
+        assert!(ticker.advance(3));
+        let mut quiet = ProgressTicker::new("digest", 10);
+        assert!(!quiet.advance(3), "a short loop logs nothing");
+
+        let heartbeat = PhaseHeartbeat::start(None, "fixture");
+        let id = heartbeat.id;
+        assert!(HEARTBEATS.lock().unwrap().phases.iter().any(|phase| phase.id == id));
+        drop(heartbeat);
+        assert!(!HEARTBEATS.lock().unwrap().phases.iter().any(|phase| phase.id == id));
+    }
 
     #[test]
     fn event_has_stable_ndjson_shape() {

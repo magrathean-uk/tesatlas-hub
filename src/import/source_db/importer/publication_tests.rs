@@ -502,7 +502,7 @@ async fn history_two_car_late_close_preserves_both_heads_when_commit_aborts() {
         assert!(matches!(
             refresh_selected_history(&store, &source, &password, &cursor_key, &request,
                 expected, bounds, stop.child_token()).await,
-            Err(SourceDbImportError::Direct(SourceDbDirectError::HistoryCheckpointRequired)),
+            Err(SourceDbImportError::Direct(SourceDbDirectError::HistoryCheckpointRequired(_))),
         ));
         assert_eq!(visible(&store), old);
     }

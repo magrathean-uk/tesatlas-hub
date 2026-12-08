@@ -584,6 +584,8 @@ impl SourceDbStage {
         digest.update(self.format.as_str().as_bytes());
         digest.update(stats.row_count.to_be_bytes());
         digest.update(stats.payload_bytes.to_be_bytes());
+        let mut progress = crate::source_db_progress::ProgressTicker::new("digest", stats.row_count);
+        let mut digested = 0_u64;
         for table in SourceDbStageTable::PHYSICAL_V3_ALL {
             let table_name = table.as_str().as_bytes();
             digest.update(
@@ -618,6 +620,10 @@ impl SourceDbStage {
                         .to_be_bytes(),
                 );
                 digest.update(json.as_bytes());
+                digested += 1;
+                if digested.is_multiple_of(4096) {
+                    progress.advance(digested);
+                }
             }
         }
         Ok(Sha256Digest::from_bytes(digest.finalize().into()))

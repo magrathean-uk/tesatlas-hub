@@ -47,7 +47,8 @@ use crate::{
     },
     source_db_connection::ReadOnlySource,
     source_db_direct::{
-        DirectSnapshotCapture, DirectStageCapture, DirectUpdatesSourceV2_2, SourceDbDirectError,
+        DirectSnapshotCapture, DirectStageCapture, DirectUpdatesSourceV2_2, HistoryRefreshLimit,
+        SourceDbDirectError,
         capture_direct_snapshot_for_legacy_bridge,
         capture_direct_successor_diff_with_projection_state,
         write_direct_full_snapshot_with_projection_state,
@@ -235,8 +236,11 @@ struct HistoryRefreshBudget {
 
 impl HistoryRefreshBudget {
     fn check(&self) -> Result<(), SourceDbImportError> {
-        if self.stop.is_cancelled() || std::time::Instant::now() >= self.deadline {
+        if self.stop.is_cancelled() {
             return Err(SourceDbImportError::HistoryRefreshInterrupted);
+        }
+        if std::time::Instant::now() >= self.deadline {
+            return Err(SourceDbImportError::HistoryRefreshTimedOut);
         }
         Ok(())
     }
@@ -601,7 +605,7 @@ pub async fn refresh_selected_history(
     use std::time::Duration;
 
     if !source.verifies_history_role() || request.new_import_source {
-        return Err(SourceDbDirectError::HistoryCheckpointRequired.into());
+        return Err(SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::DifferentHistory).into());
     }
     limits.connect_timeout = limits.connect_timeout.min(Duration::from_secs(8));
     limits.copy_statement_timeout = limits.copy_statement_timeout.min(Duration::from_secs(60));
@@ -616,7 +620,7 @@ pub async fn refresh_selected_history(
     tokio::select! {
         biased;
         _ = budget.stop.cancelled() => Err(SourceDbImportError::HistoryRefreshInterrupted),
-        _ = tokio::time::sleep_until(budget.deadline.into()) => Err(SourceDbImportError::HistoryRefreshInterrupted),
+        _ = tokio::time::sleep_until(budget.deadline.into()) => Err(SourceDbImportError::HistoryRefreshTimedOut),
         captured = import_from_postgres_with_updates_capture_policy(
             store, source, password, cursor_key, request, limits, true,
             SourceDbMigrationProgressReporter::default(), policy,
@@ -901,7 +905,7 @@ async fn import_pass(
     let refresh_budget = if let CaptureCutoverPolicy::HistoryRefresh { vehicle_id, budget } = cutover_policy {
         budget.check()?;
         if store.history_vehicle_for_source(&source_descriptor, &source_vehicle_key)? != Some(vehicle_id) {
-            return Err(SourceDbDirectError::HistoryCheckpointRequired.into());
+            return Err(SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::DifferentHistory).into());
         }
         Some(budget)
     } else {
@@ -962,7 +966,7 @@ async fn import_pass(
     let window_rebind = window_lineage.is_some();
     let successor = prior_v2_head.is_some() && !legacy_bridge && !window_rebind;
     if refresh_budget.is_some() && (!successor || store.history_position_checkpoint(&binding)?.is_none()) {
-        return Err(SourceDbDirectError::HistoryCheckpointRequired.into());
+        return Err(SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::NoStoredCheckpoint).into());
     }
     // Only a successor plans the import seam ahead of its packs; a base or
     // the legacy bridge may not publish over the Hub's own collection. A
@@ -1024,6 +1028,10 @@ async fn import_pass(
             return Err(error.into());
         }
     };
+    let _finalising = crate::source_db_progress::PhaseHeartbeat::start(
+        Some(vehicle.vehicle_id),
+        "finalizing",
+    );
     if let Err(error) = admit_session_source_ids(&first_capture.open_session) {
         store.abort_import_generation(run_id)?;
         return Err(error);
@@ -1375,7 +1383,7 @@ async fn import_pass(
         )?;
         if let DirectSuccessorRoute::NewBase(planned) = route {
             if refresh_budget.is_some() {
-                return Err(SourceDbDirectError::HistoryCheckpointRequired.into());
+                return Err(SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::TooManyChanges).into());
             }
             let mut event = crate::runtime::development_event_log::Event::new(
                 crate::runtime::development_event_log::Kind::CapacityFallback,
@@ -2712,8 +2720,10 @@ fn transport_row_count(chunks: &[BuiltProjectionPack]) -> Result<u64, Projection
 
 #[derive(Debug, Error)]
 pub enum SourceDbImportError {
-    #[error("bounded history refresh was cancelled or reached its time limit")]
+    #[error("bounded history refresh was cancelled")]
     HistoryRefreshInterrupted,
+    #[error("bounded history refresh reached its time limit; the published history is unchanged")]
+    HistoryRefreshTimedOut,
     #[error(
         "physical V3 publication failed after legacy import; retry the selected-car import: {0}"
     )]
@@ -2842,6 +2852,7 @@ mod n1_src_import_source_db_importer_rs_display_tests {
         fn check_source_db_import_error(error: SourceDbImportError) {
             match &error {
                 SourceDbImportError::HistoryRefreshInterrupted => (),
+                SourceDbImportError::HistoryRefreshTimedOut => (),
                 SourceDbImportError::PhysicalPublication(..) => (),
                 SourceDbImportError::PhysicalHeadWithheld { .. } => (),
                 SourceDbImportError::InvalidSelectedCarId => (),
@@ -2881,6 +2892,7 @@ mod n1_src_import_source_db_importer_rs_display_tests {
             assert_name_free(&error);
         }
         check_source_db_import_error(SourceDbImportError::HistoryRefreshInterrupted);
+        check_source_db_import_error(SourceDbImportError::HistoryRefreshTimedOut);
         check_source_db_import_error(SourceDbImportError::PhysicalPublication(example()));
         check_source_db_import_error(SourceDbImportError::PhysicalHeadWithheld {
             vehicle_id: example(),

@@ -182,6 +182,14 @@ car_id = 42
 password_file = "/private/source-postgres-password"
 ```
 
+`checkpoint_statement_timeout_seconds` under `[import_source]` (default `30`,
+from `1` to `3600`) limits each statement of the position checkpoint that a
+history import reads to detect changed positions. The checkpoint is read in
+windows of at most 262,144 position IDs, so a larger history needs more
+statements rather than a longer one. Raise it only for a slow source; a
+statement over the limit leaves the import without a checkpoint and the
+automatic refresh then reports `no_stored_checkpoint`.
+
 The current-state key must match an existing `source_db` import identity. On a
 mismatch, the worker stops with the stored keys in its guidance and `doctor`
 reports the same failure. Hub continues serving. An explicit second historical

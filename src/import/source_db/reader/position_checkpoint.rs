@@ -8,6 +8,9 @@ const POSITION_CHECKPOINT_WIDTH: i32 = 256;
 const MAX_POSITION_CHECKPOINT_RANGES: usize = 131_072;
 const MAX_POSITION_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CHANGED_POSITION_RANGES: usize = 64;
+// One checkpoint statement digests at most this many ranges (262,144 primary
+// keys), so its cost no longer grows with the selected car's whole history.
+const POSITION_CHECKPOINT_WINDOW_RANGES: i32 = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SourceDbPositionCheckpoint {
@@ -142,10 +145,30 @@ fn source_db_position_checkpoint_sql() -> String {
                 ), 'UTF8')) AS digest
            FROM public.positions AS position
           WHERE position.car_id = $1
+            AND position.id BETWEEN $2 AND $3
           GROUP BY 1
           ORDER BY 1
-          LIMIT $2"
+          LIMIT $4"
     )
+}
+
+// The primary-key index finds the next selected-car position, so a gap in the
+// shared ID sequence costs one short statement instead of empty windows.
+const POSITION_CHECKPOINT_NEXT_ID_SQL: &str = "SELECT min(position.id) AS next_id
+       FROM public.positions AS position
+      WHERE position.car_id = $1 AND position.id >= $2";
+
+/// The inclusive ID window of the checkpoint statement that starts at the
+/// next selected-car position. Windows are aligned to whole ranges, so one
+/// range never spans two statements and the digests equal a single pass.
+fn position_checkpoint_window(next_id: i32, window_ranges: i32) -> (i32, i32) {
+    let first = next_id - next_id.rem_euclid(POSITION_CHECKPOINT_WIDTH);
+    let last = first.saturating_add(POSITION_CHECKPOINT_WIDTH * window_ranges - 1);
+    (first, last)
+}
+
+fn position_checkpoint_statement_timeout_sql(timeout: Duration) -> String {
+    format!("SET LOCAL statement_timeout = '{}ms'", timeout.as_millis().max(1))
 }
 
 pub(crate) async fn read_source_db_position_checkpoint(
@@ -158,7 +181,11 @@ pub(crate) async fn read_source_db_position_checkpoint(
     // A capped optional probe must not abort the owner's exported transaction.
     let lane = open_snapshot_capture_lane(source, password, lease.snapshot_id(), limits).await?;
     let result = async {
-        lane.client().batch_execute("SET LOCAL statement_timeout = '30s'").await?;
+        lane.client()
+            .batch_execute(&position_checkpoint_statement_timeout_sql(
+                limits.checkpoint_statement_timeout,
+            ))
+            .await?;
         read_position_ranges(lane.client(), selected_car_id, limits).await
     }
     .await;
@@ -174,44 +201,109 @@ async fn read_position_ranges(
     selected_car_id: i16,
     limits: SourceDbReadLimits,
 ) -> Result<SourceDbPositionCheckpoint, SourceDbReaderError> {
-    const TABLE: &str = "position_checkpoint";
-    let max_ranges = MAX_POSITION_CHECKPOINT_RANGES.min(limits.maximum_rows);
-    let lookahead = i64::try_from(max_ranges + 1).expect("bounded range inventory");
-    let rows = query_bounded(
-        client,
-        &source_db_position_checkpoint_sql(),
-        &[&selected_car_id, &lookahead],
-        TABLE,
-        SourceReadBudget::new(max_ranges, MAX_POSITION_CHECKPOINT_BYTES)
-            .with_reply_deadline(source_reply_deadline(limits).min(Duration::from_secs(30))),
-    )
-    .await?;
+    read_position_ranges_in_windows(client, selected_car_id, limits, POSITION_CHECKPOINT_WINDOW_RANGES)
+        .await
+}
 
-    let mut ranges = Vec::with_capacity(rows.len());
+async fn read_position_ranges_in_windows(
+    client: &Client,
+    selected_car_id: i16,
+    limits: SourceDbReadLimits,
+    window: i32,
+) -> Result<SourceDbPositionCheckpoint, SourceDbReaderError> {
+    const TABLE: &str = "position_checkpoint";
+    debug_assert!((1..=i32::MAX / POSITION_CHECKPOINT_WIDTH).contains(&window));
+    let max_ranges = MAX_POSITION_CHECKPOINT_RANGES.min(limits.maximum_rows);
+    let window_ranges = usize::try_from(window).expect("positive window");
+    let lookahead = i64::from(window) + 1;
+    // Each statement ends within the configured per-statement limit on the
+    // source; the reply deadline outlasts it so the server reports first.
+    let reply_deadline = limits
+        .checkpoint_statement_timeout
+        .saturating_add(SOURCE_REPLY_GRACE)
+        .min(source_reply_deadline(limits));
+    let window_sql = source_db_position_checkpoint_sql();
+    let started = std::time::Instant::now();
+    let mut statements = 0_u64;
+    let mut ranges = Vec::new();
     let mut previous = None;
-    for row in rows {
-        let first_id = required_i32(&row, TABLE, "first_id")?;
-        let minimum_id = required_i32(&row, TABLE, "minimum_id")?;
-        let count = required_i32(&row, TABLE, "row_count")?;
-        let digest: &[u8] = row.try_get("digest")?;
-        if minimum_id <= 0
-            || first_id < 0
-            || first_id % POSITION_CHECKPOINT_WIDTH != 0
-            || previous.is_some_and(|previous| first_id <= previous)
-            || !(1..=POSITION_CHECKPOINT_WIDTH).contains(&count)
-            || digest.len() != 32
-        {
+    let mut from_id = 1_i32;
+    loop {
+        let next = query_bounded(
+            client,
+            POSITION_CHECKPOINT_NEXT_ID_SQL,
+            &[&selected_car_id, &from_id],
+            TABLE,
+            SourceReadBudget::new(1, MIN_SOURCE_PAGE_BYTES).with_reply_deadline(reply_deadline),
+        )
+        .await?;
+        statements += 1;
+        let next_id: Option<i32> = match next.as_slice() {
+            [row] => row.try_get("next_id")?,
+            _ => return Err(SourceDbReaderError::NonProgressingPage { table: TABLE }),
+        };
+        let Some(next_id) = next_id else {
+            break;
+        };
+        if next_id < from_id {
             return Err(SourceDbReaderError::NonProgressingPage { table: TABLE });
         }
-        previous = Some(first_id);
-        ranges.push(SourceDbPositionRange {
-            first_id,
-            count: u16::try_from(count).expect("validated range width"),
-            digest: crate::protocol::Sha256Digest::from_bytes(
-                digest.try_into().expect("validated SHA-256 length"),
-            ),
-        });
+        let (window_first, window_last) = position_checkpoint_window(next_id, window);
+        let rows = query_bounded(
+            client,
+            &window_sql,
+            &[&selected_car_id, &window_first, &window_last, &lookahead],
+            TABLE,
+            SourceReadBudget::new(window_ranges, MAX_POSITION_CHECKPOINT_BYTES)
+                .with_reply_deadline(reply_deadline),
+        )
+        .await?;
+        statements += 1;
+        if rows.is_empty() {
+            return Err(SourceDbReaderError::NonProgressingPage { table: TABLE });
+        }
+        for row in rows {
+            let first_id = required_i32(&row, TABLE, "first_id")?;
+            let minimum_id = required_i32(&row, TABLE, "minimum_id")?;
+            let count = required_i32(&row, TABLE, "row_count")?;
+            let digest: &[u8] = row.try_get("digest")?;
+            if minimum_id <= 0
+                || first_id < 0
+                || first_id % POSITION_CHECKPOINT_WIDTH != 0
+                || !(window_first..=window_last).contains(&first_id)
+                || previous.is_some_and(|previous| first_id <= previous)
+                || !(1..=POSITION_CHECKPOINT_WIDTH).contains(&count)
+                || digest.len() != 32
+            {
+                return Err(SourceDbReaderError::NonProgressingPage { table: TABLE });
+            }
+            if ranges.len() == max_ranges {
+                return Err(SourceDbReaderError::SourceReadBudgetExceeded {
+                    table: TABLE,
+                    limit: SourceBudgetLimit::Rows,
+                    maximum: max_ranges,
+                });
+            }
+            previous = Some(first_id);
+            ranges.push(SourceDbPositionRange {
+                first_id,
+                count: u16::try_from(count).expect("validated range width"),
+                digest: crate::protocol::Sha256Digest::from_bytes(
+                    digest.try_into().expect("validated SHA-256 length"),
+                ),
+            });
+        }
+        let Some(after) = window_last.checked_add(1) else {
+            break;
+        };
+        from_id = after;
     }
+    tracing::info!(
+        ranges = ranges.len(),
+        statements,
+        duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "read the source position checkpoint"
+    );
     Ok(SourceDbPositionCheckpoint {
         version: POSITION_CHECKPOINT_VERSION,
         ranges,
@@ -326,4 +418,98 @@ fn compatibility_position_from_stage_preserves_numeric_and_time_decoding() {
         compatibility_position_from_stage(non_numeric),
         Err(SourceDbReaderError::DecimalOutOfRange { column: "latitude", .. }),
     ));
+}
+
+#[cfg(test)]
+#[test]
+fn position_checkpoint_statements_cover_aligned_bounded_windows() {
+    let sql = source_db_position_checkpoint_sql();
+    assert!(sql.contains("position.id BETWEEN $2 AND $3"), "{sql}");
+    assert!(sql.contains("LIMIT $4"), "{sql}");
+    let window = POSITION_CHECKPOINT_WINDOW_RANGES;
+    let ids = POSITION_CHECKPOINT_WIDTH * window;
+    assert_eq!(position_checkpoint_window(1, window), (0, ids - 1));
+    assert_eq!(position_checkpoint_window(511, window), (256, 256 + ids - 1));
+    assert_eq!(position_checkpoint_window(121_200_120, window).0, 121_199_872);
+    let (first, last) = position_checkpoint_window(i32::MAX, window);
+    assert_eq!(first % POSITION_CHECKPOINT_WIDTH, 0);
+    assert_eq!(last, i32::MAX);
+    // One statement digests at most 262,144 primary keys of the car.
+    assert!(ids <= 262_144);
+    assert_eq!(
+        position_checkpoint_statement_timeout_sql(Duration::from_millis(150)),
+        "SET LOCAL statement_timeout = '150ms'"
+    );
+    assert_eq!(
+        position_checkpoint_statement_timeout_sql(SourceDbReadLimits::default().checkpoint_statement_timeout),
+        "SET LOCAL statement_timeout = '30000ms'"
+    );
+}
+
+/// G4 repro. Point TESATLAS_HUB_W07_TEST_SOURCE at the disposable two-car
+/// fixture with the scale history (`run-w05-fixture.sh` probe
+/// `w07-range-probe` shape) and set TESATLAS_HUB_CHECKPOINT_TEST_LIMIT_MS to
+/// a limit that one whole-car statement exceeds on that host.
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn position_checkpoint_windows_finish_under_a_limit_one_whole_car_statement_exceeds() {
+    let url = std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL");
+    let limit_ms: u64 = std::env::var("TESATLAS_HUB_CHECKPOINT_TEST_LIMIT_MS")
+        .map_or(150, |value| value.parse().expect("limit in milliseconds"));
+    let mut config: tokio_postgres::Config = url.parse().expect("credential-free fixture URL");
+    assert_eq!(config.get_user(), Some("fixture_reader"));
+    config.password("fixture-password");
+    let (client, connection) = config.connect(tokio_postgres::NoTls).await.expect("fixture reader");
+    let connection = tokio::spawn(connection);
+    let limits = SourceDbReadLimits {
+        checkpoint_statement_timeout: Duration::from_millis(limit_ms),
+        ..SourceDbReadLimits::default()
+    };
+    let begin = |limit: Option<Duration>| {
+        let mut sql = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;".to_owned();
+        if let Some(limit) = limit {
+            sql.push_str(&position_checkpoint_statement_timeout_sql(limit));
+        }
+        sql
+    };
+
+    // Control: the earlier single statement over the whole car is cancelled.
+    client.batch_execute(&begin(Some(limits.checkpoint_statement_timeout))).await.unwrap();
+    let whole_car = read_position_ranges_in_windows(
+        &client, 101, limits, i32::MAX / POSITION_CHECKPOINT_WIDTH,
+    )
+    .await;
+    match whole_car {
+        Err(SourceDbReaderError::Postgres(error)) => assert_eq!(
+            error.code(),
+            Some(&tokio_postgres::error::SqlState::QUERY_CANCELED),
+            "{error}"
+        ),
+        other => panic!("the whole-car statement finished within {limit_ms} ms: {:?}", other.map(|c| c.ranges.len())),
+    }
+    client.batch_execute("ROLLBACK").await.unwrap();
+
+    // Windowed: every statement ends inside the same limit.
+    client.batch_execute(&begin(Some(limits.checkpoint_statement_timeout))).await.unwrap();
+    let windowed = read_position_ranges_in_windows(&client, 101, limits, 4)
+        .await
+        .expect("windowed checkpoint under the statement limit");
+    client.batch_execute("ROLLBACK").await.unwrap();
+
+    // Parity: the same ranges and digests as one unlimited pass.
+    client.batch_execute(&begin(None)).await.unwrap();
+    let single = read_position_ranges_in_windows(
+        &client, 101, limits, i32::MAX / POSITION_CHECKPOINT_WIDTH,
+    )
+    .await
+    .expect("unlimited single pass");
+    let production = read_position_ranges(&client, 101, limits).await.expect("production windows");
+    client.batch_execute("ROLLBACK").await.unwrap();
+    assert!(windowed.ranges.len() > 64, "the scale history spans many ranges");
+    assert_eq!(windowed, single);
+    assert_eq!(production, single);
+    assert_eq!(windowed.bounded_change_count(&single), Some(0));
+    drop(client);
+    let _ = connection.await;
 }

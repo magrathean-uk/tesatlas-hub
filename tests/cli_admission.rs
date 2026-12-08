@@ -1605,12 +1605,29 @@ fn w04_history_only_profile_refuses_collection_and_issuer_commands_before_input(
         &["setup-fleet", "begin"][..],
         &["window", "open", "--grant", &missing_grant][..],
         &["window", "host-id"][..],
-        &["bootstrap"][..],
     ] {
         let output = hub.run(arguments, TOKENS);
         assert_refused(&output, "history_only_hub", arguments);
         assert!(stdout(&output).is_empty());
     }
     assert!(!hub.data().exists(), "preflight and refusals did not create a catalogue");
+
+    // Bootstrap prepares the catalogue and cursor key a history-only Hub
+    // needs, and no provider keyring or collection permission.
+    let bootstrap = hub.run(&["bootstrap"], b"");
+    assert_eq!(bootstrap.status.code(), Some(0), "{}", stderr(&bootstrap));
+    let result: serde_json::Value =
+        serde_json::from_str(&stdout(&bootstrap)).expect("bootstrap JSON");
+    assert_eq!(result["status"], "bootstrapped");
+    assert_eq!(result["profile"], "history_only");
+    assert!(hub.data().join("secrets/hub-cursor.key").is_file());
+    assert!(!hub.data().join("secrets/credential-keys").exists());
+    assert!(!hub.data().join("window").exists());
+    let ready = hub.run(&["preflight"], b"");
+    assert_eq!(ready.status.code(), Some(0), "{}", stderr(&ready));
+    let result: serde_json::Value = serde_json::from_str(&stdout(&ready)).expect("preflight JSON");
+    assert_eq!(result["state"], "history_only");
+    let again = hub.run(&["bootstrap"], b"");
+    assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
     assert_eq!(hub.endpoint.connections(), 0);
 }
