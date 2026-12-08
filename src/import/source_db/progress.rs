@@ -139,7 +139,7 @@ fn watch_heartbeats() {
 }
 
 /// Non-secret phase label attached to machine-readable migration progress.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceDbMigrationPhase {
     Counting,

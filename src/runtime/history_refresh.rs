@@ -115,6 +115,12 @@ pub enum HistoryRefreshReason {
     RefreshTimedOut,
     /// The source answered with an SQL error (permissions, statement timeout).
     SourceRefused,
+    /// The data volume lacks the room a background rebuild needs.
+    InsufficientFreeSpace,
+    /// The JSON read model is ahead of the App's sync packs (an incremental
+    /// refresh); only a full rebuild brings the packs up to it. Never a
+    /// refresh result: the history is current.
+    SyncPacksBehind,
     /// Any other import failure; the log line names the error.
     ImportFailed,
 }
@@ -134,8 +140,24 @@ impl HistoryRefreshReason {
             Self::TooManyChanges => "too_many_changes",
             Self::RefreshTimedOut => "refresh_timed_out",
             Self::SourceRefused => "source_refused",
+            Self::InsufficientFreeSpace => "insufficient_free_space",
+            Self::SyncPacksBehind => "sync_packs_behind",
             Self::ImportFailed => "import_failed",
         }
+    }
+
+    /// The refusals the design routes to the fallback full rebuild: the
+    /// bounded refresh cannot catch the history up (or has no basis to
+    /// compare), but the full pipeline can, at any size.
+    pub fn routes_to_full_rebuild(self) -> bool {
+        matches!(
+            self,
+            Self::HistoryTooLarge
+                | Self::TooManyChanges
+                | Self::NoStoredCheckpoint
+                | Self::RefreshTimedOut
+                | Self::SyncPacksBehind
+        )
     }
 }
 
@@ -162,7 +184,28 @@ pub struct HistoryFreshness {
     pub last_success_ms: Option<i64>,
     pub latest_drive_end_ms: Option<i64>,
     pub latest_charge_end_ms: Option<i64>,
+    /// The background full rebuild: present while one runs or is scheduled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rebuild: Option<super::history_rebuild::HistoryRebuildStatus>,
 }
+
+/// What one attempt ended with, and when it wants its next try if that is
+/// sooner than the outcome's normal interval (a deferred rebuild falling due).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryRefreshTurn {
+    pub outcome: HistoryRefreshOutcome,
+    pub retry_after: Option<Duration>,
+}
+
+impl From<HistoryRefreshOutcome> for HistoryRefreshTurn {
+    fn from(outcome: HistoryRefreshOutcome) -> Self {
+        Self { outcome, retry_after: None }
+    }
+}
+
+/// The soonest a deferred rebuild brings an attempt forward: one cycle's cost
+/// at most once a minute.
+pub const EARLIEST_REBUILD_RETRY: Duration = Duration::from_secs(60);
 
 pub struct HistoryRefresh {
     wake: mpsc::Sender<()>,
@@ -171,10 +214,11 @@ pub struct HistoryRefresh {
 }
 
 impl HistoryRefresh {
-    pub fn start<Run, Attempt>(maintenance: MaintenanceExclusion, run: Run) -> Self
+    pub fn start<Run, Attempt, Ended>(maintenance: MaintenanceExclusion, run: Run) -> Self
     where
         Run: FnMut(CancellationToken) -> Attempt + Send + 'static,
-        Attempt: Future<Output = HistoryRefreshOutcome> + Send + 'static,
+        Attempt: Future<Output = Ended> + Send + 'static,
+        Ended: Into<HistoryRefreshTurn> + 'static,
     {
         let (wake, requests) = mpsc::channel(1);
         let stop = CancellationToken::new();
@@ -216,14 +260,15 @@ impl Drop for HistoryRefresh {
     }
 }
 
-async fn refresh_loop<Run, Attempt>(
+async fn refresh_loop<Run, Attempt, Ended>(
     maintenance: MaintenanceExclusion,
     mut wake: mpsc::Receiver<()>,
     stop: CancellationToken,
     mut run: Run,
 ) where
     Run: FnMut(CancellationToken) -> Attempt,
-    Attempt: Future<Output = HistoryRefreshOutcome>,
+    Attempt: Future<Output = Ended>,
+    Ended: Into<HistoryRefreshTurn>,
 {
     let mut is_retry = false;
     let mut mac_wake = MacWake::new();
@@ -233,7 +278,8 @@ async fn refresh_loop<Run, Attempt>(
             () = stop.cancelled() => return,
             turn = maintenance.take_async() => turn,
         };
-        let outcome = run(stop.child_token()).await;
+        let ended: HistoryRefreshTurn = run(stop.child_token()).await.into();
+        let outcome = ended.outcome;
         drop(turn);
         // The attempt just ran on the available source and accounts for any
         // wake events received while waiting for maintenance or while busy.
@@ -246,7 +292,10 @@ async fn refresh_loop<Run, Attempt>(
             } else if outcome == HistoryRefreshOutcome::Current {
                 tokio::time::sleep(FRESHNESS_INTERVAL).await;
             } else if outcome == HistoryRefreshOutcome::NeedsAttention {
-                tokio::time::sleep(ATTENTION_RETRY).await;
+                let wait = ended
+                    .retry_after
+                    .map_or(ATTENTION_RETRY, |sooner| sooner.clamp(EARLIEST_REBUILD_RETRY, ATTENTION_RETRY));
+                tokio::time::sleep(wait).await;
             } else {
                 std::future::pending::<()>().await;
             }
@@ -381,6 +430,36 @@ mod refusal_tests {
             assert_eq!(attempts.recv().await, Some(()), "retried after the interval");
         }
         assert!(ATTENTION_RETRY >= Duration::from_secs(5 * 60));
+        runner.request_stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_due_rebuild_brings_the_next_attempt_forward_within_bounds() {
+        let (seen, mut attempts) = mpsc::unbounded_channel();
+        let waits = std::sync::Arc::new(std::sync::Mutex::new(vec![
+            Some(Duration::from_secs(5 * 60)),
+            Some(Duration::from_secs(1)),
+            Some(Duration::from_secs(3 * 3600)),
+        ]));
+        let runner = HistoryRefresh::start(MaintenanceExclusion::default(), move |_| {
+            seen.send(()).unwrap();
+            let retry_after = waits.lock().unwrap().pop().flatten();
+            std::future::ready(HistoryRefreshTurn {
+                outcome: HistoryRefreshOutcome::NeedsAttention,
+                retry_after,
+            })
+        });
+        // Waits are taken from the back: 3 h (capped at the normal 30 min),
+        // 1 s (raised to the 1 minute floor), then 5 min.
+        for expected in [ATTENTION_RETRY, EARLIEST_REBUILD_RETRY, Duration::from_secs(5 * 60)] {
+            assert_eq!(attempts.recv().await, Some(()));
+            tokio::task::yield_now().await;
+            tokio::time::advance(expected - Duration::from_secs(1)).await;
+            tokio::task::yield_now().await;
+            assert!(attempts.try_recv().is_err(), "not before {expected:?}");
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        assert_eq!(attempts.recv().await, Some(()));
         runner.request_stop();
     }
 

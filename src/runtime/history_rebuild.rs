@@ -1,0 +1,1072 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The fallback full rebuild of a history-only Hub's published view (H6, P4).
+//!
+//! The bounded refresh catches a small change up and recognises an unchanged
+//! source from its checkpoint alone. When it refuses (history too large, too
+//! many changes, no stored basis, its time limit), the owner's only recourse
+//! used to be a manual history import. This module schedules that same full
+//! pipeline in the background instead: at most once per configured interval,
+//! at low CPU and I/O priority, the published view served throughout and
+//! replaced atomically only when the rebuild succeeds. A failure keeps the
+//! view, names its reason, and waits for the next interval.
+//!
+//! One rebuild runs at a time because it runs inside the refresh loop's own
+//! turn: refusals that arrive while it runs, or inside the interval, coalesce
+//! into the single scheduled attempt.
+
+use std::{
+    future::Future,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
+
+use super::history_refresh::{HistoryRefreshOutcome, HistoryRefreshReason};
+use crate::{db::HubStore, source_db_progress::SourceDbMigrationPhase};
+
+pub const DEFAULT_REBUILD_INTERVAL_MINUTES: u64 = 6 * 60;
+pub const MINIMUM_REBUILD_INTERVAL_MINUTES: u64 = 30;
+pub const MAXIMUM_REBUILD_INTERVAL_MINUTES: u64 = 7 * 24 * 60;
+/// How often a running rebuild writes its progress where `status` reads it
+/// and logs one line.
+pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(15);
+/// Progress older than this is not shown as running: the Hub that wrote it
+/// stopped without finishing.
+const PROGRESS_STALE_MS: i64 = 5 * 60 * 1_000;
+
+/// When and how hard a background rebuild may run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RebuildPolicy {
+    pub enabled: bool,
+    /// From the end of one rebuild to the start of the next.
+    pub interval: Duration,
+    /// COPY lanes the rebuild may use.
+    pub parallel_copy_lanes: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RebuildResult {
+    Succeeded,
+    Failed,
+    /// The service stopped mid-run; the next start runs it again at once.
+    Interrupted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RebuildProgress {
+    pub started_ms: i64,
+    pub updated_ms: i64,
+    pub phase: Option<SourceDbMigrationPhase>,
+    pub completed_rows: u64,
+    pub total_rows: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RebuildFinished {
+    pub finished_ms: i64,
+    pub result: RebuildResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<HistoryRefreshReason>,
+}
+
+/// What the store keeps of the background rebuild. Progress and pacing only,
+/// never history.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryRebuildState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<RebuildProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_attempt_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<RebuildFinished>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryRebuildPhase {
+    Rebuilding,
+    Deferred,
+}
+
+/// `status` reports this inside `historyFreshness` while a rebuild runs or is
+/// scheduled. Counts and names only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryRebuildStatus {
+    pub state: HistoryRebuildPhase,
+    pub phase: Option<SourceDbMigrationPhase>,
+    pub completed_rows: Option<u64>,
+    pub total_rows: Option<u64>,
+    pub started_ms: Option<i64>,
+    pub updated_ms: Option<i64>,
+    pub next_attempt_ms: Option<i64>,
+    pub last_result: Option<RebuildResult>,
+    pub last_finished_ms: Option<i64>,
+    pub last_reason: Option<HistoryRefreshReason>,
+}
+
+impl HistoryRebuildState {
+    pub fn status(&self, now_ms: i64) -> Option<HistoryRebuildStatus> {
+        let last = |status: &mut HistoryRebuildStatus| {
+            status.last_result = self.last.as_ref().map(|last| last.result);
+            status.last_finished_ms = self.last.as_ref().map(|last| last.finished_ms);
+            status.last_reason = self.last.as_ref().and_then(|last| last.reason);
+        };
+        let mut status = HistoryRebuildStatus {
+            state: HistoryRebuildPhase::Deferred,
+            phase: None,
+            completed_rows: None,
+            total_rows: None,
+            started_ms: None,
+            updated_ms: None,
+            next_attempt_ms: self.next_attempt_ms,
+            last_result: None,
+            last_finished_ms: None,
+            last_reason: None,
+        };
+        if let Some(running) = self
+            .running
+            .as_ref()
+            .filter(|running| now_ms.saturating_sub(running.updated_ms) <= PROGRESS_STALE_MS)
+        {
+            status.state = HistoryRebuildPhase::Rebuilding;
+            status.phase = running.phase;
+            status.completed_rows = Some(running.completed_rows);
+            status.total_rows = Some(running.total_rows);
+            status.started_ms = Some(running.started_ms);
+            status.updated_ms = Some(running.updated_ms);
+            status.next_attempt_ms = None;
+            last(&mut status);
+            return Some(status);
+        }
+        self.next_attempt_ms?;
+        last(&mut status);
+        Some(status)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebuildDecision {
+    Run,
+    Defer { next_attempt_ms: i64 },
+}
+
+/// Run unless the last rebuild ended less than one interval ago. An
+/// interrupted rebuild, or none yet, runs at once. A clock set back cannot
+/// hold a rebuild off for longer than one interval.
+pub fn decide(interval: Duration, now_ms: i64, last: Option<&RebuildFinished>) -> RebuildDecision {
+    let Some(last) = last.filter(|last| last.result != RebuildResult::Interrupted) else {
+        return RebuildDecision::Run;
+    };
+    let interval_ms = i64::try_from(interval.as_millis()).unwrap_or(i64::MAX);
+    let due = last
+        .finished_ms
+        .saturating_add(interval_ms)
+        .min(now_ms.saturating_add(interval_ms));
+    if now_ms >= due {
+        RebuildDecision::Run
+    } else {
+        RebuildDecision::Defer { next_attempt_ms: due }
+    }
+}
+
+/// How a rebuild that ran ended.
+#[derive(Debug)]
+pub enum RebuildRun {
+    Succeeded,
+    Failed(RebuildFailure),
+    Interrupted,
+}
+
+/// A named failure. `error` is for the log only.
+#[derive(Debug)]
+pub struct RebuildFailure {
+    pub outcome: HistoryRefreshOutcome,
+    pub reason: HistoryRefreshReason,
+    pub error: String,
+}
+
+#[derive(Debug)]
+pub enum RebuildOutcome {
+    /// The refusal is not one the fallback handles.
+    NotRouted,
+    /// The owner turned the background rebuild off.
+    Disabled,
+    /// A rebuild is already running; this refusal coalesced into it.
+    Busy,
+    /// Not before `next_attempt_ms` (Unix milliseconds).
+    Deferred { next_attempt_ms: i64 },
+    Succeeded,
+    Failed(RebuildFailure),
+    Interrupted,
+}
+
+#[derive(Clone)]
+struct SinkState {
+    started_ms: i64,
+    phase: Option<SourceDbMigrationPhase>,
+    completed_rows: u64,
+    total_rows: u64,
+}
+
+/// What the pipeline reports while it runs. Cheap: a lock and a copy.
+#[derive(Clone)]
+pub struct RebuildProgressSink(Arc<Mutex<SinkState>>);
+
+impl RebuildProgressSink {
+    fn new(started_ms: i64) -> Self {
+        Self(Arc::new(Mutex::new(SinkState {
+            started_ms,
+            phase: None,
+            completed_rows: 0,
+            total_rows: 0,
+        })))
+    }
+
+    pub fn update(&self, phase: SourceDbMigrationPhase, completed_rows: u64, total_rows: u64) {
+        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.phase != Some(phase) {
+            tracing::info!(
+                phase = phase_name(phase),
+                completed_rows,
+                total_rows,
+                "history rebuild phase"
+            );
+        }
+        state.phase = Some(phase);
+        state.completed_rows = completed_rows;
+        state.total_rows = total_rows;
+    }
+
+    fn snapshot(&self, now_ms: i64) -> RebuildProgress {
+        let state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        RebuildProgress {
+            started_ms: state.started_ms,
+            updated_ms: now_ms,
+            phase: state.phase,
+            completed_rows: state.completed_rows,
+            total_rows: state.total_rows,
+        }
+    }
+}
+
+fn phase_name(phase: SourceDbMigrationPhase) -> &'static str {
+    match phase {
+        SourceDbMigrationPhase::Counting => "counting",
+        SourceDbMigrationPhase::Metadata => "metadata",
+        SourceDbMigrationPhase::RelatedPositions => "related_positions",
+        SourceDbMigrationPhase::Positions => "positions",
+        SourceDbMigrationPhase::Charges => "charges",
+        SourceDbMigrationPhase::Finalizing => "finalising",
+        SourceDbMigrationPhase::Complete => "complete",
+    }
+}
+
+struct BusyGuard(Arc<AtomicBool>);
+
+impl BusyGuard {
+    fn take(flag: &Arc<AtomicBool>) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(Arc::clone(flag)))
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Schedules and records the background rebuilds of one Hub.
+#[derive(Clone)]
+pub struct HistoryRebuilder {
+    store: HubStore,
+    policy: RebuildPolicy,
+    busy: Arc<AtomicBool>,
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+impl HistoryRebuilder {
+    pub fn new(
+        store: HubStore,
+        policy: RebuildPolicy,
+        clock: impl Fn() -> i64 + Send + Sync + 'static,
+    ) -> Self {
+        Self { store, policy, busy: Arc::default(), clock: Arc::new(clock) }
+    }
+
+    pub fn policy(&self) -> RebuildPolicy {
+        self.policy
+    }
+
+    /// A rebuild this Hub left running when it stopped did not finish: record
+    /// it so `status` stops showing it and the next attempt is not held off.
+    pub fn recover_after_restart(&self) {
+        let now = (self.clock)();
+        let result = self.store.update_history_rebuild_state(|state| {
+            if state.running.take().is_some() {
+                state.last = Some(RebuildFinished {
+                    finished_ms: now,
+                    result: RebuildResult::Interrupted,
+                    reason: None,
+                });
+            }
+        });
+        if result.is_err() {
+            tracing::warn!("could not read the history rebuild record");
+        }
+    }
+
+    /// The history is current again: no rebuild is waiting.
+    pub fn note_current(&self) {
+        if self.store.history_rebuild_state().is_ok_and(|state| state.next_attempt_ms.is_some())
+            && self.store.update_history_rebuild_state(|state| state.next_attempt_ms = None).is_err()
+        {
+            tracing::warn!("could not clear the history rebuild schedule");
+        }
+    }
+
+    /// A refresh ended with `refusal`. Rebuild now, or say when. `rebuild` gets
+    /// the progress sink and a token that stops it; it must keep the published
+    /// view untouched until it succeeds.
+    pub async fn consider<Rebuild, Work>(
+        &self,
+        refusal: HistoryRefreshReason,
+        stop: &CancellationToken,
+        rebuild: Rebuild,
+    ) -> RebuildOutcome
+    where
+        Rebuild: FnOnce(RebuildProgressSink, CancellationToken) -> Work,
+        Work: Future<Output = RebuildRun> + Send,
+    {
+        if !refusal.routes_to_full_rebuild() {
+            return RebuildOutcome::NotRouted;
+        }
+        if !self.policy.enabled {
+            return RebuildOutcome::Disabled;
+        }
+        let now = (self.clock)();
+        let state = self.store.history_rebuild_state().unwrap_or_else(|_| {
+            tracing::warn!("could not read the history rebuild record; treating it as empty");
+            HistoryRebuildState::default()
+        });
+        if let RebuildDecision::Defer { next_attempt_ms } =
+            decide(self.policy.interval, now, state.last.as_ref())
+        {
+            if state.next_attempt_ms != Some(next_attempt_ms)
+                && self
+                    .store
+                    .update_history_rebuild_state(|state| state.next_attempt_ms = Some(next_attempt_ms))
+                    .is_err()
+            {
+                tracing::warn!("could not record the next history rebuild time");
+            }
+            return RebuildOutcome::Deferred { next_attempt_ms };
+        }
+        let Some(_busy) = BusyGuard::take(&self.busy) else {
+            return RebuildOutcome::Busy;
+        };
+        let sink = RebuildProgressSink::new(now);
+        if self
+            .store
+            .update_history_rebuild_state(|state| {
+                state.running = Some(sink.snapshot(now));
+                state.next_attempt_ms = None;
+            })
+            .is_err()
+        {
+            tracing::warn!("could not record the history rebuild start");
+        }
+        tracing::info!(
+            refusal = refusal.as_str(),
+            interval_minutes = self.policy.interval.as_secs() / 60,
+            "history rebuild started; the published history stays served until it succeeds"
+        );
+        let started = std::time::Instant::now();
+        let run = {
+            let work = rebuild(sink.clone(), stop.child_token());
+            tokio::pin!(work);
+            let mut ticker = tokio::time::interval_at(
+                tokio::time::Instant::now() + PROGRESS_INTERVAL,
+                PROGRESS_INTERVAL,
+            );
+            loop {
+                tokio::select! {
+                    run = &mut work => break run,
+                    _ = ticker.tick() => self.persist_progress(&sink, started),
+                }
+            }
+        };
+        let finished_ms = (self.clock)();
+        let interval_ms = i64::try_from(self.policy.interval.as_millis()).unwrap_or(i64::MAX);
+        let (result, reason, next) = match &run {
+            RebuildRun::Succeeded => (RebuildResult::Succeeded, None, None),
+            RebuildRun::Failed(failure) => (
+                RebuildResult::Failed,
+                Some(failure.reason),
+                Some(finished_ms.saturating_add(interval_ms)),
+            ),
+            RebuildRun::Interrupted => (RebuildResult::Interrupted, None, None),
+        };
+        if self
+            .store
+            .update_history_rebuild_state(|state| {
+                state.running = None;
+                state.last = Some(RebuildFinished { finished_ms, result, reason });
+                state.next_attempt_ms = next;
+            })
+            .is_err()
+        {
+            tracing::warn!("could not record the history rebuild result");
+        }
+        let elapsed_s = started.elapsed().as_secs();
+        match run {
+            RebuildRun::Succeeded => {
+                tracing::info!(elapsed_s, "history rebuild finished; the new history is published");
+                RebuildOutcome::Succeeded
+            }
+            RebuildRun::Failed(failure) => {
+                tracing::warn!(
+                    reason = failure.reason.as_str(),
+                    error = %failure.error,
+                    elapsed_s,
+                    next_attempt_ms = next,
+                    "history rebuild failed; the previous history stays published"
+                );
+                RebuildOutcome::Failed(failure)
+            }
+            RebuildRun::Interrupted => {
+                tracing::info!(elapsed_s, "history rebuild interrupted; the previous history stays published and it resumes at the next start");
+                RebuildOutcome::Interrupted
+            }
+        }
+    }
+
+    fn persist_progress(&self, sink: &RebuildProgressSink, started: std::time::Instant) {
+        let now = (self.clock)();
+        let progress = sink.snapshot(now);
+        tracing::info!(
+            phase = progress.phase.map_or("starting", phase_name),
+            completed_rows = progress.completed_rows,
+            total_rows = progress.total_rows,
+            elapsed_s = started.elapsed().as_secs(),
+            "history rebuild progress"
+        );
+        // Best effort: a busy catalogue must not slow the rebuild.
+        let _ = self.store.update_history_rebuild_state(|state| {
+            if state.running.is_some() {
+                state.running = Some(progress);
+            }
+        });
+    }
+}
+
+/// What the free-space preflight sizes a rebuild from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RebuildSizing {
+    /// The source rows the published history was built from (its stored
+    /// checkpoint counts them).
+    SourceRows(u64),
+    /// The data directory's current bytes, when no checkpoint counts rows.
+    Footprint(u64),
+}
+
+/// Peak bytes a rebuild holds on the data volume per source row: the staged
+/// source, the projection state, the new packs and the catalogue rows beside
+/// the published history. Measured 9.36 GB at its peak for 3,913,566 rows
+/// (2.4 KiB each, 8 and 9 December 2026, scenario B); the import's own
+/// reserve at 12.2 million positions is about 29 GiB, the same figure.
+pub const REBUILD_BYTES_PER_SOURCE_ROW: u64 = 2_560;
+
+/// The same peak as a multiple of the published data directory, measured on
+/// the same run (0.45 GB published, 9.36 GB peak), rounded up.
+pub const REBUILD_FOOTPRINT_MULTIPLE: u64 = 24;
+
+/// Free bytes a rebuild must find on the data volume before it starts, with
+/// the import's own floor. The pipeline checks its own reserve again; this
+/// refuses a Hub that would run out of room part-way, before it reads a row.
+pub fn required_free_bytes(sizing: RebuildSizing, minimum_free_bytes: u64) -> u64 {
+    let peak = match sizing {
+        RebuildSizing::SourceRows(rows) => rows.saturating_mul(REBUILD_BYTES_PER_SOURCE_ROW),
+        RebuildSizing::Footprint(bytes) => bytes.saturating_mul(REBUILD_FOOTPRINT_MULTIPLE),
+    };
+    peak.saturating_add(minimum_free_bytes)
+}
+
+/// Bytes of the regular files under `directory`; unreadable entries count as
+/// nothing. Symbolic links are not followed.
+pub fn footprint_bytes(directory: &Path) -> u64 {
+    let mut total = 0_u64;
+    let mut pending = vec![directory.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&next) else { continue };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() {
+                total = total.saturating_add(entry.metadata().map_or(0, |meta| meta.len()));
+            }
+        }
+    }
+    total
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpaceShort {
+    pub required: u64,
+    pub available: u64,
+}
+
+/// Free bytes on the volume holding `path`.
+pub fn available_bytes(path: &Path) -> Option<u64> {
+    let stats = rustix::fs::statvfs(path).ok()?;
+    stats.f_bavail.checked_mul(stats.f_frsize)
+}
+
+/// The free-space preflight: `Ok(available)` when the volume has `required` free.
+/// A volume whose free space cannot be read is not refused.
+pub fn check_free_space(path: &Path, required: u64) -> Result<u64, SpaceShort> {
+    match available_bytes(path) {
+        Some(available) if available < required => Err(SpaceShort { required, available }),
+        Some(available) => Ok(available),
+        None => Ok(u64::MAX),
+    }
+}
+
+/// What lowering the rebuild's priority managed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PriorityReport {
+    /// Nice value 19 on the thread (Linux).
+    pub cpu_lowered: bool,
+    /// I/O class best-effort, lowest level, on the thread (Linux `ionice`).
+    pub io_lowered: bool,
+}
+
+/// Lower the calling thread's CPU and I/O priority. On Linux, nice and I/O
+/// priority belong to the thread and a new thread starts with its creator's,
+/// so everything the rebuild then runs on its own runtime inherits both.
+/// Other platforms have no per-thread equivalent and are left alone.
+#[cfg(target_os = "linux")]
+pub fn lower_current_thread_priority() -> PriorityReport {
+    let cpu_lowered = rustix::process::setpriority_process(None, 19).is_ok();
+    let io_lowered = std::fs::read_link("/proc/thread-self")
+        .ok()
+        .and_then(|link| link.file_name().map(|name| name.to_string_lossy().into_owned()))
+        .is_some_and(|thread| {
+            std::process::Command::new("ionice")
+                .args(["-c", "2", "-n", "7", "-p", &thread])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        });
+    PriorityReport { cpu_lowered, io_lowered }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn lower_current_thread_priority() -> PriorityReport {
+    PriorityReport::default()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum LowPriorityRun<T> {
+    Done(T),
+    /// The stop token ended it before it finished.
+    Stopped,
+    /// The thread or its runtime could not run the work.
+    Lost,
+}
+
+/// Run `work` on its own thread and small runtime, at low priority, and wait
+/// for it. The serving runtime keeps its threads; the work cannot take more
+/// than two workers. `stop` returns at once and aborts the work.
+pub async fn run_at_low_priority<T, Work, Fut>(
+    stop: CancellationToken,
+    work: Work,
+) -> LowPriorityRun<T>
+where
+    T: Send + 'static,
+    Work: FnOnce(CancellationToken, PriorityReport) -> Fut + Send + 'static,
+    Fut: Future<Output = T> + Send + 'static,
+{
+    let (done, finished) = tokio::sync::oneshot::channel();
+    let spawned = std::thread::Builder::new().name("history-rebuild".to_owned()).spawn(move || {
+        let priority = lower_current_thread_priority();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("history-rebuild-worker")
+            .enable_all()
+            .build();
+        let Ok(runtime) = runtime else {
+            let _ = done.send(LowPriorityRun::Lost);
+            return;
+        };
+        // The work runs on a worker, not on this thread: it may compute for
+        // a long time without an await, and this thread must still see the
+        // stop at once. A stopped task is aborted at its next await; one that
+        // is mid-computation is left to the runtime's short shutdown grace.
+        let mut task = runtime.spawn(work(stop.clone(), priority));
+        let run = runtime.block_on(async {
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => {
+                    task.abort();
+                    LowPriorityRun::Stopped
+                }
+                joined = &mut task => joined.map_or(LowPriorityRun::Lost, LowPriorityRun::Done),
+            }
+        });
+        let _ = done.send(run);
+        runtime.shutdown_timeout(Duration::from_secs(5));
+    });
+    if spawned.is_err() {
+        return LowPriorityRun::Lost;
+    }
+    finished.await.unwrap_or(LowPriorityRun::Lost)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::sync::atomic::{AtomicI64, AtomicUsize};
+
+    use super::*;
+
+    const START: i64 = 1_000_000;
+    const INTERVAL_MS: i64 = 30 * 60 * 1_000;
+
+    fn rebuilder(
+        enabled: bool,
+    ) -> (HistoryRebuilder, Arc<AtomicI64>, HubStore, tempfile::TempDir) {
+        let data = crate::private_tempdir().expect("Hub data directory");
+        let store = HubStore::initialize(data.path()).expect("Hub store");
+        let clock = Arc::new(AtomicI64::new(START));
+        let policy = RebuildPolicy {
+            enabled,
+            interval: Duration::from_secs(30 * 60),
+            parallel_copy_lanes: 2,
+        };
+        let read = Arc::clone(&clock);
+        let rebuilder = HistoryRebuilder::new(store.clone(), policy, move || read.load(Ordering::SeqCst));
+        (rebuilder, clock, store, data)
+    }
+
+    fn counted(
+        runs: &Arc<AtomicUsize>,
+        run: fn() -> RebuildRun,
+    ) -> impl FnOnce(RebuildProgressSink, CancellationToken) -> std::future::Ready<RebuildRun> {
+        let runs = Arc::clone(runs);
+        move |_, _| {
+            runs.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(run())
+        }
+    }
+
+    fn failed(reason: HistoryRefreshReason) -> RebuildRun {
+        RebuildRun::Failed(RebuildFailure {
+            outcome: HistoryRefreshOutcome::NeedsAttention,
+            reason,
+            error: "fixture".to_owned(),
+        })
+    }
+
+    #[test]
+    fn the_schedule_runs_unless_the_last_rebuild_ended_inside_the_interval() {
+        let interval = Duration::from_secs(30 * 60);
+        let done = |finished_ms, result| RebuildFinished { finished_ms, result, reason: None };
+        assert_eq!(decide(interval, START, None), RebuildDecision::Run);
+        let last = done(START, RebuildResult::Succeeded);
+        assert_eq!(
+            decide(interval, START + INTERVAL_MS - 1, Some(&last)),
+            RebuildDecision::Defer { next_attempt_ms: START + INTERVAL_MS }
+        );
+        assert_eq!(decide(interval, START + INTERVAL_MS, Some(&last)), RebuildDecision::Run);
+        // A failure waits as long as a success.
+        let failure = done(START, RebuildResult::Failed);
+        assert!(matches!(decide(interval, START + 1, Some(&failure)), RebuildDecision::Defer { .. }));
+        // An interrupted rebuild resumes at once.
+        let stopped = done(START, RebuildResult::Interrupted);
+        assert_eq!(decide(interval, START, Some(&stopped)), RebuildDecision::Run);
+        // A clock set back cannot hold it off for more than one interval.
+        let future = done(START + 10 * INTERVAL_MS, RebuildResult::Succeeded);
+        assert_eq!(
+            decide(interval, START, Some(&future)),
+            RebuildDecision::Defer { next_attempt_ms: START + INTERVAL_MS }
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rebuild_runs_at_most_once_per_interval() {
+        let (rebuilder, clock, store, _data) = rebuilder(true);
+        let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+        let refusal = HistoryRefreshReason::HistoryTooLarge;
+
+        let first = rebuilder
+            .consider(refusal, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(first, RebuildOutcome::Succeeded), "{first:?}");
+        for later in [0, 60_000, INTERVAL_MS - 1] {
+            clock.store(START + later, Ordering::SeqCst);
+            let outcome = rebuilder
+                .consider(refusal, &stop, counted(&runs, || RebuildRun::Succeeded))
+                .await;
+            assert!(
+                matches!(outcome, RebuildOutcome::Deferred { next_attempt_ms } if next_attempt_ms == START + INTERVAL_MS),
+                "{outcome:?}"
+            );
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "deferred refusals ran nothing");
+        let state = store.history_rebuild_state().unwrap();
+        assert_eq!(state.next_attempt_ms, Some(START + INTERVAL_MS));
+        let status = state.status(START + 60_000).expect("a scheduled rebuild shows");
+        assert_eq!(status.state, HistoryRebuildPhase::Deferred);
+        assert_eq!(status.next_attempt_ms, Some(START + INTERVAL_MS));
+        assert_eq!(status.last_result, Some(RebuildResult::Succeeded));
+
+        clock.store(START + INTERVAL_MS, Ordering::SeqCst);
+        let second = rebuilder
+            .consider(refusal, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(second, RebuildOutcome::Succeeded), "{second:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        assert_eq!(store.history_rebuild_state().unwrap().next_attempt_ms, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_routed_refusals_rebuild_and_the_owner_can_turn_it_off() {
+        let (rebuilder, _clock, _store, _data) = rebuilder(true);
+        let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+        for reason in [
+            HistoryRefreshReason::AccessRefused,
+            HistoryRefreshReason::DifferentHistory,
+            HistoryRefreshReason::SourceRefused,
+            HistoryRefreshReason::ImportFailed,
+            HistoryRefreshReason::CheckpointUnavailable,
+        ] {
+            let outcome = rebuilder.consider(reason, &stop, counted(&runs, || RebuildRun::Succeeded)).await;
+            assert!(matches!(outcome, RebuildOutcome::NotRouted), "{reason:?}");
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        for reason in [
+            HistoryRefreshReason::HistoryTooLarge,
+            HistoryRefreshReason::TooManyChanges,
+            HistoryRefreshReason::NoStoredCheckpoint,
+            HistoryRefreshReason::RefreshTimedOut,
+            HistoryRefreshReason::SyncPacksBehind,
+        ] {
+            assert!(reason.routes_to_full_rebuild(), "{reason:?}");
+        }
+        let (off, _clock, store, _data) = self::rebuilder(false);
+        let outcome = off
+            .consider(
+                HistoryRefreshReason::HistoryTooLarge,
+                &stop,
+                counted(&runs, || RebuildRun::Succeeded),
+            )
+            .await;
+        assert!(matches!(outcome, RebuildOutcome::Disabled), "{outcome:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+        assert_eq!(store.history_rebuild_state().unwrap(), HistoryRebuildState::default());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refusals_while_a_rebuild_runs_coalesce_into_it() {
+        let (rebuilder, _clock, _store, _data) = rebuilder(true);
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let first = tokio::spawn({
+            let (rebuilder, started, release) = (rebuilder.clone(), Arc::clone(&started), Arc::clone(&release));
+            async move {
+                rebuilder
+                    .consider(
+                        HistoryRefreshReason::HistoryTooLarge,
+                        &CancellationToken::new(),
+                        move |_, _| async move {
+                            started.notify_one();
+                            release.notified().await;
+                            RebuildRun::Succeeded
+                        },
+                    )
+                    .await
+            }
+        });
+        started.notified().await;
+        let extra = Arc::new(AtomicUsize::new(0));
+        for reason in [
+            HistoryRefreshReason::TooManyChanges,
+            HistoryRefreshReason::HistoryTooLarge,
+            HistoryRefreshReason::NoStoredCheckpoint,
+        ] {
+            let outcome = rebuilder
+                .consider(reason, &CancellationToken::new(), counted(&extra, || RebuildRun::Succeeded))
+                .await;
+            assert!(matches!(outcome, RebuildOutcome::Busy), "{outcome:?}");
+        }
+        release.notify_one();
+        assert!(matches!(first.await.unwrap(), RebuildOutcome::Succeeded));
+        assert_eq!(extra.load(Ordering::SeqCst), 0, "no second rebuild started");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_interrupts_the_rebuild_and_the_next_start_resumes_it_at_once() {
+        let (rebuilder, _clock, store, _data) = rebuilder(true);
+        let stop = CancellationToken::new();
+        let running = tokio::spawn({
+            let (rebuilder, stop) = (rebuilder.clone(), stop.clone());
+            async move {
+                rebuilder
+                    .consider(HistoryRefreshReason::HistoryTooLarge, &stop, |_, token| async move {
+                        token.cancelled().await;
+                        RebuildRun::Interrupted
+                    })
+                    .await
+            }
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(store.history_rebuild_state().unwrap().running.is_some());
+        stop.cancel();
+        assert!(matches!(running.await.unwrap(), RebuildOutcome::Interrupted));
+        let state = store.history_rebuild_state().unwrap();
+        assert_eq!(state.running, None);
+        assert_eq!(state.next_attempt_ms, None);
+        assert_eq!(state.last.as_ref().map(|last| last.result), Some(RebuildResult::Interrupted));
+
+        // The same instant: an interrupted rebuild is not held off.
+        let runs = Arc::new(AtomicUsize::new(0));
+        let resumed = rebuilder
+            .consider(
+                HistoryRefreshReason::HistoryTooLarge,
+                &CancellationToken::new(),
+                counted(&runs, || RebuildRun::Succeeded),
+            )
+            .await;
+        assert!(matches!(resumed, RebuildOutcome::Succeeded), "{resumed:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_rebuild_keeps_the_view_names_its_reason_and_waits() {
+        let (rebuilder, clock, store, _data) = rebuilder(true);
+        store.record_history_refresh_result(HistoryRefreshOutcome::Current, None, 1_000).unwrap();
+        store
+            .record_history_refresh_result(
+                HistoryRefreshOutcome::NeedsAttention,
+                Some(HistoryRefreshReason::HistoryTooLarge),
+                2_000,
+            )
+            .unwrap();
+        let view_before = store.history_refresh_state().unwrap();
+        let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+
+        let outcome = rebuilder
+            .consider(
+                HistoryRefreshReason::HistoryTooLarge,
+                &stop,
+                counted(&runs, || failed(HistoryRefreshReason::InsufficientFreeSpace)),
+            )
+            .await;
+        assert!(
+            matches!(&outcome, RebuildOutcome::Failed(f) if f.reason == HistoryRefreshReason::InsufficientFreeSpace),
+            "{outcome:?}"
+        );
+        assert_eq!(store.history_refresh_state().unwrap(), view_before, "the rebuild never touches the refresh record");
+        let state = store.history_rebuild_state().unwrap();
+        assert_eq!(state.running, None);
+        assert_eq!(state.next_attempt_ms, Some(START + INTERVAL_MS));
+        let last = state.last.as_ref().expect("a recorded result");
+        assert_eq!(
+            (last.result, last.reason),
+            (RebuildResult::Failed, Some(HistoryRefreshReason::InsufficientFreeSpace))
+        );
+        assert_eq!(
+            serde_json::to_value(state.status(START).unwrap()).unwrap()["lastReason"],
+            "insufficient_free_space"
+        );
+
+        // It waits for the next interval, then tries again.
+        clock.store(START + INTERVAL_MS - 1, Ordering::SeqCst);
+        let waiting = rebuilder
+            .consider(HistoryRefreshReason::HistoryTooLarge, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(waiting, RebuildOutcome::Deferred { .. }), "{waiting:?}");
+        clock.store(START + INTERVAL_MS, Ordering::SeqCst);
+        let again = rebuilder
+            .consider(HistoryRefreshReason::HistoryTooLarge, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(again, RebuildOutcome::Succeeded), "{again:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn progress_is_written_while_it_runs_and_status_reports_rebuilding() {
+        let (rebuilder, clock, store, _data) = rebuilder(true);
+        let running = tokio::spawn({
+            let rebuilder = rebuilder.clone();
+            async move {
+                rebuilder
+                    .consider(
+                        HistoryRefreshReason::HistoryTooLarge,
+                        &CancellationToken::new(),
+                        |progress, _| async move {
+                            progress.update(SourceDbMigrationPhase::Positions, 40, 100);
+                            tokio::time::sleep(Duration::from_secs(40)).await;
+                            RebuildRun::Succeeded
+                        },
+                    )
+                    .await
+            }
+        });
+        clock.store(START + 16_000, Ordering::SeqCst);
+        tokio::time::sleep(PROGRESS_INTERVAL + Duration::from_secs(1)).await;
+        let state = store.history_rebuild_state().unwrap();
+        let progress = state.running.as_ref().expect("running");
+        assert_eq!(
+            (progress.phase, progress.completed_rows, progress.total_rows, progress.updated_ms),
+            (Some(SourceDbMigrationPhase::Positions), 40, 100, START + 16_000)
+        );
+        let status = serde_json::to_value(state.status(START + 16_000).unwrap()).unwrap();
+        assert_eq!(status["state"], "rebuilding");
+        assert_eq!(status["phase"], "positions");
+        assert_eq!((status["completedRows"].as_u64(), status["totalRows"].as_u64()), (Some(40), Some(100)));
+        assert!(matches!(running.await.unwrap(), RebuildOutcome::Succeeded));
+        assert_eq!(store.history_rebuild_state().unwrap().running, None);
+    }
+
+    #[test]
+    fn stale_progress_is_not_shown_as_running_and_a_restart_records_the_interruption() {
+        let (rebuilder, clock, store, _data) = rebuilder(true);
+        store
+            .update_history_rebuild_state(|state| {
+                state.running = Some(RebuildProgress {
+                    started_ms: START,
+                    updated_ms: START,
+                    phase: Some(SourceDbMigrationPhase::Finalizing),
+                    completed_rows: 5,
+                    total_rows: 9,
+                });
+            })
+            .unwrap();
+        let state = store.history_rebuild_state().unwrap();
+        assert_eq!(state.status(START + 1_000).unwrap().state, HistoryRebuildPhase::Rebuilding);
+        assert_eq!(state.status(START + PROGRESS_STALE_MS + 1), None, "a stopped Hub's progress goes quiet");
+        clock.store(START + 5_000, Ordering::SeqCst);
+        rebuilder.recover_after_restart();
+        let state = store.history_rebuild_state().unwrap();
+        assert_eq!(state.running, None);
+        assert_eq!(
+            state.last,
+            Some(RebuildFinished { finished_ms: START + 5_000, result: RebuildResult::Interrupted, reason: None })
+        );
+        assert_eq!(state.status(START + 6_000), None, "nothing is scheduled and nothing runs");
+    }
+
+    #[test]
+    fn the_free_space_need_follows_the_published_footprint() {
+        assert_eq!(required_free_bytes(RebuildSizing::Footprint(0), 512), 512);
+        assert_eq!(
+            required_free_bytes(RebuildSizing::Footprint(10), 5),
+            10 * REBUILD_FOOTPRINT_MULTIPLE + 5
+        );
+        // 3,913,566 rows measured 9.36 GB at the peak; the estimate covers it.
+        let estimate = required_free_bytes(RebuildSizing::SourceRows(3_913_566), 0);
+        assert!((9_360_000_000..11_000_000_000).contains(&estimate), "{estimate}");
+        // 12.2 million positions need about the import's own 29 GiB reserve.
+        let huge = required_free_bytes(RebuildSizing::SourceRows(12_244_803), 512 << 20);
+        assert!((29 << 30..34 << 30).contains(&huge), "{huge}");
+        assert_eq!(required_free_bytes(RebuildSizing::SourceRows(u64::MAX), 5), u64::MAX);
+        let directory = crate::private_tempdir().unwrap();
+        std::fs::create_dir(directory.path().join("packs")).unwrap();
+        std::fs::write(directory.path().join("hub.sqlite"), [0_u8; 1_000]).unwrap();
+        std::fs::write(directory.path().join("packs/one"), [0_u8; 234]).unwrap();
+        assert_eq!(footprint_bytes(directory.path()), 1_234);
+        assert!(check_free_space(directory.path(), 1).is_ok());
+        let short = check_free_space(directory.path(), u64::MAX).expect_err("no volume holds that");
+        assert_eq!(short.required, u64::MAX);
+        assert!(short.available < u64::MAX);
+    }
+
+    #[test]
+    fn the_rebuild_settings_are_validated() {
+        let mut config = crate::config::ImportSourceConfig::default();
+        let policy = config.full_rebuild_policy().expect("defaults");
+        assert_eq!(
+            (policy.enabled, policy.interval, policy.parallel_copy_lanes),
+            (true, Duration::from_secs(6 * 3600), 2)
+        );
+        for (minutes, valid) in [(29, false), (30, true), (10_080, true), (10_081, false), (0, false)] {
+            config.full_rebuild_interval_minutes = minutes;
+            assert_eq!(config.full_rebuild_policy().is_ok(), valid, "{minutes} minutes");
+        }
+        config.full_rebuild_interval_minutes = 30;
+        for (lanes, valid) in [(0, false), (1, true), (8, true), (9, false)] {
+            config.full_rebuild_parallel_copy_lanes = lanes;
+            assert_eq!(config.full_rebuild_policy().is_ok(), valid, "{lanes} lanes");
+        }
+        let parsed: crate::config::ImportSourceConfig = toml::from_str(
+            "full_rebuild = false\nfull_rebuild_interval_minutes = 45\nfull_rebuild_parallel_copy_lanes = 1\n",
+        )
+        .expect("keys parse");
+        let policy = parsed.full_rebuild_policy().unwrap();
+        assert_eq!((policy.enabled, policy.interval.as_secs() / 60, policy.parallel_copy_lanes), (false, 45, 1));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn thread_nice() -> i32 {
+        let stat = std::fs::read_to_string("/proc/thread-self/stat").expect("thread stat");
+        // Fields after the command name: state is field 3, nice field 19.
+        let after = stat.rsplit_once(')').expect("command name").1;
+        after.split_whitespace().nth(16).expect("nice field").parse().expect("nice number")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn rebuild_work_runs_at_low_priority_and_a_stop_ends_it() {
+        let run = run_at_low_priority(CancellationToken::new(), |_, report| async move {
+            let worker = tokio::spawn(async { thread_nice() }).await.expect("worker");
+            (report, thread_nice(), worker)
+        })
+        .await;
+        let LowPriorityRun::Done((report, own, worker)) = run else { panic!("it ran") };
+        assert!(report.cpu_lowered);
+        assert_eq!((own, worker), (19, 19), "its workers inherit the lowered priority");
+        // The serving thread is untouched.
+        assert_eq!(thread_nice(), 0);
+
+        let stop = CancellationToken::new();
+        let waiting = tokio::spawn(run_at_low_priority(stop.clone(), |_, _| std::future::pending::<()>()));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        stop.cancel();
+        assert_eq!(waiting.await.unwrap(), LowPriorityRun::Stopped);
+    }
+
+    #[tokio::test]
+    async fn a_stop_returns_while_the_work_computes_without_awaiting() {
+        let stop = CancellationToken::new();
+        let started = std::time::Instant::now();
+        let waiting = tokio::spawn(run_at_low_priority(stop.clone(), |_, _| async {
+            // A long synchronous stretch, as a page of projection is.
+            std::thread::sleep(Duration::from_secs(20));
+        }));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        stop.cancel();
+        assert_eq!(waiting.await.unwrap(), LowPriorityRun::Stopped);
+        assert!(
+            started.elapsed() < Duration::from_secs(12),
+            "the stop waited for the computation: {:?}",
+            started.elapsed()
+        );
+    }
+}

@@ -654,6 +654,7 @@ impl HubStore {
             last_success_ms,
             latest_drive_end_ms: completed.and_then(|dates| dates.drive_end_ms),
             latest_charge_end_ms: completed.and_then(|dates| dates.charge_end_ms),
+            rebuild: None,
         })
     }
 

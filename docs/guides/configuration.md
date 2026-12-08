@@ -212,6 +212,65 @@ rows. A history imported by an earlier Hub version has no stored checkpoint of
 this kind, or one in an older format; run its history import once more to
 record one.
 
+### Background full rebuild
+
+A history-only Hub that the bounded refresh cannot catch up (`history_too_large`,
+`too_many_changes`, `no_stored_checkpoint` or `refresh_timed_out`) rebuilds its
+history in the background through the same pipeline as `migrate --history-only`,
+so new drives and charges appear without an operator. The previous history stays
+served, and `/readyz` stays ready, until the rebuild succeeds and publishes the
+new one atomically with its checkpoint and basis. An unchanged source never
+rebuilds.
+
+The incremental refresh of a long history updates the JSON read model only; the
+App's sync packs stay at the last full import. While the read model is ahead of
+them (`sync_packs_behind` in the log), the same rate-limited rebuild runs, and
+its publication brings the packs up and ends the lag. The refresh itself stays
+`current`: a deferred or failed rebuild shows only in `historyFreshness.rebuild`.
+
+```toml
+[import_source]
+full_rebuild = true                   # default; false leaves the manual import
+full_rebuild_interval_minutes = 360   # default 360, from 30 to 10080
+full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the import lanes
+```
+
+- **Pacing.** At most one rebuild runs at a time, and the next starts no sooner
+  than `full_rebuild_interval_minutes` after the last one ended, whether it
+  succeeded or failed. A refusal inside the interval waits for it; refusals that
+  arrive while a rebuild runs join it. A rebuild a restart interrupted runs again
+  at the next start, without waiting. The full pipeline took 81 minutes at
+  12.2 million positions on a 2-vCPU server; the history is current again only
+  when it finishes.
+- **Priority (Linux).** The rebuild runs on its own thread with a two-worker
+  runtime at nice 19 and I/O priority best-effort level 7 (`ionice -c 2 -n 7`; the
+  I/O class applies only when the disk scheduler honours it and `ionice` is
+  installed, and the log line "history rebuild running the full import pipeline"
+  says which of the two took effect). Memory stays bounded by the import's own
+  staging and page limits. Other platforms run it at normal priority.
+- **Room.** Before it reads a row the rebuild needs about 2.5 KiB per source row
+  (counted from the stored checkpoint; 24 times the data directory when there is
+  none) plus `minimum_free_bytes` free on the data volume. That is about 10 GB at
+  3.9 million rows and 30 GiB at 12.2 million positions, measured on the
+  synthetic scenario-B history and in line with the import's own reserve, which
+  is then checked again. Short of either, it records `insufficient_free_space`
+  and waits for the next interval.
+- **Failure.** A failed rebuild keeps the previous history, logs the named reason
+  (`insufficient_free_space`, `source_refused`, `import_failed`, and the earlier
+  reasons) and waits for the next interval; a source that cannot be reached is
+  retried on the usual one-minute offline retry, but still not before the
+  interval.
+- **Backups and repairs wait.** The rebuild holds the maintenance turn, so a
+  scheduled backup or broken-drive repair waits for it to finish.
+- **Status.** `status` adds `historyFreshness.rebuild` while a rebuild runs
+  (`state` `rebuilding`, its `phase`, `completedRows`, `totalRows`, `startedMs`,
+  `updatedMs`) and while one is scheduled (`state` `deferred`,
+  `nextAttemptMs`), with `lastResult`, `lastFinishedMs` and `lastReason` of the
+  previous one. `outcome` and `reason` keep describing the refresh. Progress
+  older than five minutes is not shown, so a stopped Hub does not show a rebuild.
+  The log carries one "history rebuild progress" line every 15 seconds and the
+  import's once-a-minute finalising lines.
+
 The current-state key must match an existing `source_db` import identity. On a
 mismatch, the worker stops with the stored keys in its guidance and `doctor`
 reports the same failure. Hub continues serving. An explicit second historical
