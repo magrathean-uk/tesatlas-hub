@@ -15,7 +15,10 @@
 #   TLS-off import of car 101 only, verify-full import, service enable, /readyz, drives and charges
 #   through the paired API, a fixture advance appearing once after a refresh, stop and catch-up,
 #   kill -9 restart, a true reboot, encrypted backup, verify and restore to scratch (equal IDs,
-#   counts and schema hash), remove and purge hygiene and, with PREVIOUS_DEB, upgrade from the
+#   counts and schema hash), a clean-host restore (a second fresh guest, host B, installs the package
+#   and restores host A's backup with only the steps of docs/operations/backup-and-recovery.md; its
+#   drive and charge IDs, counts and schema hash equal host A's, its refresh is current and a new
+#   pairing reads the same IDs), remove and purge hygiene and, with PREVIOUS_DEB, upgrade from the
 #   previous build, the downgrade refusal and the documented downgrade.
 #
 # Needs on this host: docker, qemu (plus qemu-efi-aarch64 for arm64), cloud-image-utils, openssl, ssh,
@@ -27,6 +30,7 @@
 #      FIXTURE_PORT   host port of the recorder container (default 55432)
 #      REUSE_VM=1     use the guest that is already up; KEEP_VM=1 leaves guest and recorder up
 #      STOP_AFTER=N   stop after step N (development)
+#      VM_SSH_PORT_B  SSH port of host B (default: host A's port + 10; its VM_HOME is host A's plus "-restore")
 #      VM_*, BOOT_TIMEOUT   passed to scripts/vm/vm.sh
 set -uo pipefail
 
@@ -41,6 +45,7 @@ probe=$root/scripts/vm/journey-probe.py
 fixture=$root/fixtures/history-recorder/up.sh
 install_guide=$root/docs/guides/install-debian.md
 upgrade_guide=$root/docs/releases/upgrade.md
+recovery_guide=$root/docs/operations/backup-and-recovery.md
 previous_deb=${PREVIOUS_DEB:-}
 [ -z "$previous_deb" ] || previous_deb=$(readlink -f "$previous_deb")
 OUT=${OUT:-$PWD/linux-history-out/$arch}
@@ -63,6 +68,7 @@ yes_no() { # name condition detail (the condition is evaluated)
 }
 cleanup() {
     if [ "${KEEP_VM:-0}" != 1 ]; then
+        if [ "$b_up" = 1 ]; then VM_HOME=$b_home VM_SSH_PORT=$b_port "$vm" down "$arch" >/dev/null 2>&1 || true; fi
         "$vm" down "$arch" >/dev/null 2>&1 || true
         if [ "$fixture_up" = 1 ]; then "$fixture" down --name "$fixture_name" --state "$fixture_state" >/dev/null 2>&1 || true; fi
     fi
@@ -79,8 +85,18 @@ step() {
     echo; echo "=== STEP $step_no: $* ($(date -u +%T))"
 }
 
-g()  { "$vm" ssh "$arch" "$@"; }            # a command in the guest, as the sudo-capable user
-gr() { "$vm" ssh "$arch" sudo bash -s; }    # a root script from stdin
+# Host A is the guest of the whole journey; host B, a second guest, exists only for the clean-host restore.
+a_home=${VM_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/tesatlas-vm}
+b_home=$a_home-restore
+case $arch in amd64) a_port_default=2201 ;; *) a_port_default=2202 ;; esac
+b_port=${VM_SSH_PORT_B:-$(( ${VM_SSH_PORT:-$a_port_default} + 10 ))}
+on_b=0
+b_up=0
+vmx() { # vm.sh for the guest in use
+    if [ "$on_b" = 1 ]; then VM_HOME=$b_home VM_SSH_PORT=$b_port "$vm" "$@"; else "$vm" "$@"; fi
+}
+g()  { vmx ssh "$arch" "$@"; }            # a command in the guest, as the sudo-capable user
+gr() { vmx ssh "$arch" sudo bash -s; }    # a root script from stdin
 
 # block FILE NAME: the fenced block that follows "<!-- journey: NAME -->".
 block() {
@@ -159,6 +175,32 @@ want_snapshot() { # EXPECTED_JSON SECONDS NAME: poll the paired API until it equ
 }
 journal_has() { # PATTERN SINCE_BOOT_OR_ALL: pattern in the unit's journal
     g "sudo journalctl -u tesatlas-hub --no-pager -o cat | grep -q -E '$1'"
+}
+
+# db_compare LIVE RESTORED [TABLE,TABLE...]: print how two journey-probe "db" summaries differ (the
+# tables listed may differ in row count); the last line is EQUAL or DIFFERENT.
+db_compare() {
+python3 - "$1" "$2" "${3:-}" <<'PY'
+import json, sys
+live, restored = (json.load(open(path)) for path in sys.argv[1:3])
+# The backup drops pairing state and signing keys on purpose, and restore-data reissues the sync
+# cursors, which clears the delta-pack chain and the prepared maps (src/storage/data_recovery/
+# cursor_reissue/physical.rs); every other table must match.
+extra = set(filter(None, sys.argv[3].split(",")))
+skipped = [name for name in live["counts"] if name in extra or any(word in name for word in (
+    "pairing", "device", "invitation", "cursor", "key", "bearer", "physical_v3_delta_", "prepared_map_"))]
+differing = {name: [live["counts"][name], restored["counts"].get(name)] for name in live["counts"]
+             if name not in skipped and live["counts"][name] != restored["counts"].get(name)}
+print("user_version", live["user_version"], restored["user_version"])
+print("schema_sha256", live["schema_sha256"] == restored["schema_sha256"], live["schema_sha256"][:16])
+print("integrity", live["integrity"], restored["integrity"])
+print("tables", live["tables"], restored["tables"], "skipped", sorted(skipped))
+print("ids_equal", live["ids"] == restored["ids"], json.dumps(live["ids"]))
+print("count_differences", json.dumps(differing, sort_keys=True))
+ok = (live["user_version"] == restored["user_version"] and live["schema_sha256"] == restored["schema_sha256"]
+      and live["ids"] == restored["ids"] and live["ids"] and not differing)
+print("EQUAL" if ok else "DIFFERENT")
+PY
 }
 
 fixture_expected='{"vehicles": [{"charges": [1201], "drives": [1101], "name": "Fixture 101"}]}'
@@ -339,30 +381,137 @@ EOF
 yes_no "restore-data into a new directory succeeds" 'grep -q "data_restored" "$OUT/restore.log"' "data_restored"
 yes_no "a wrong backup password is refused" '! grep -q WRONG-PASSWORD-ACCEPTED "$OUT/restore.log"' "refused"
 g 'sudo cat /root/pkg/db-live.json' > "$OUT/db-live.json"; g 'sudo cat /root/pkg/db-restored.json' > "$OUT/db-restored.json"
-python3 - "$OUT/db-live.json" "$OUT/db-restored.json" > "$OUT/db-compare.txt" <<'PY'
-import json, sys
-live, restored = (json.load(open(path)) for path in sys.argv[1:3])
-# The backup drops pairing state and signing keys on purpose, and restore-data reissues the sync
-# cursors, which clears the delta-pack chain and the prepared maps (src/storage/data_recovery/
-# cursor_reissue/physical.rs); every other table must match.
-skipped = [name for name in live["counts"] if any(word in name for word in (
-    "pairing", "device", "invitation", "cursor", "key", "bearer", "physical_v3_delta_", "prepared_map_"))]
-differing = {name: [live["counts"][name], restored["counts"].get(name)] for name in live["counts"]
-             if name not in skipped and live["counts"][name] != restored["counts"].get(name)}
-print("user_version", live["user_version"], restored["user_version"])
-print("schema_sha256", live["schema_sha256"] == restored["schema_sha256"], live["schema_sha256"][:16])
-print("integrity", live["integrity"], restored["integrity"])
-print("tables", live["tables"], restored["tables"], "skipped", sorted(skipped))
-print("ids_equal", live["ids"] == restored["ids"], json.dumps(live["ids"]))
-print("count_differences", json.dumps(differing, sort_keys=True))
-ok = (live["user_version"] == restored["user_version"] and live["schema_sha256"] == restored["schema_sha256"]
-      and live["ids"] == restored["ids"] and live["ids"] and not differing)
-print("EQUAL" if ok else "DIFFERENT")
-PY
+db_compare "$OUT/db-live.json" "$OUT/db-restored.json" > "$OUT/db-compare.txt"
 cat "$OUT/db-compare.txt"
 yes_no "the restored copy has equal drive and charge IDs, counts and schema hash" 'grep -qx EQUAL "$OUT/db-compare.txt"' "$(grep -E '^(ids_equal|schema_sha256|count_differences)' "$OUT/db-compare.txt" | tr '\n' ' ')"
 g 'sudo systemctl start tesatlas-hub.service'
 wait_ready "https://$guest_ip:8443/readyz" 300
+
+# ---------------------------------------------------------------------------------------------
+step "host B: a second fresh guest restores host A's backup with only the documented steps"
+# Host A's backup file is the one the guide's backup block made above; db-live.json is host A's data
+# as it stood for that backup. The documented clean-host restore is docs/operations/backup-and-recovery.md.
+overrides_a=$overrides; verified_tls_a=$verified_tls
+g 'sudo systemctl stop tesatlas-hub.service'
+a_backup=$(g 'sudo sh -c "ls -t /srv/tesatlas-hub-backups/*.tlbk | head -n 1"' | tr -d '\r\n')
+a_backup_name=$(basename "$a_backup")
+g "sudo cp '$a_backup' /tmp/$a_backup_name && sudo chmod 0644 /tmp/$a_backup_name"
+vmx scp "$arch" ":/tmp/$a_backup_name" "$OUT/$a_backup_name"
+mkdir -p "$b_home"; ln -sfn "$a_home/cache" "$b_home/cache"
+VM_HOME=$b_home VM_SSH_PORT=$b_port "$vm" down "$arch" >/dev/null 2>&1 || true
+if VM_HOME=$b_home VM_SSH_PORT=$b_port "$vm" up "$arch"; then b_up=1; else ck FAIL "host B boots" "vm.sh up failed"; finish; fi
+on_b=1
+ck PASS "host B boots" "$(g 'uname -srm; . /etc/os-release; echo "$PRETTY_NAME"' | tr '\n' ' ')"
+yes_no "host B is a fresh guest: no tesatlas account, no Hub files" '! g "getent passwd tesatlas >/dev/null || test -e /var/lib/tesatlas-hub || test -e /etc/tesatlas-hub" >/dev/null 2>&1' "nothing installed"
+guest_ip_b=$(g 'ip -4 -o route get 10.0.2.2 | sed -n "s/.* src \([0-9.]*\).*/\1/p"')
+overrides="SOURCE_HOST=10.0.2.2
+SOURCE_PORT=$FIXTURE_PORT
+LAN_IP=$guest_ip_b
+SOURCE_PASSWORD='$reader_password'
+BACKUP_PASSWORD='$backup_password'"
+verified_tls=1   # host A's saved source says sslmode=verify-full
+g 'sudo rm -rf /root/pkg; sudo mkdir -p /root/pkg; sudo chmod 0700 /root/pkg'
+vmx scp "$arch" "$deb" "$probe" "$OUT/$a_backup_name" "$fixture_state/ca.crt" :/tmp/
+g "sudo mv /tmp/$base /tmp/journey-probe.py /tmp/$a_backup_name /root/pkg/ && sudo mv /tmp/ca.crt /root/pkg/recorder-ca.crt"
+run_blocks b-install "$install_guide" install; b_install_rc=$?
+yes_no "host B: apt install of the .deb succeeds" '[ "$b_install_rc" = 0 ]' "rc $b_install_rc"
+run_blocks b-config "$install_guide" history-config; b_config_rc=$?
+yes_no "host B: the guide's history-only configuration step succeeds" '[ "$b_config_rc" = 0 ]' "rc $b_config_rc"
+
+# Refusals that name the problem and its repair, before the real restore.
+run_script b-refusals <<'EOF' 2>&1
+set +e
+pw() { printf '%s\n' "$BACKUP_PASSWORD"; }
+install -d -o tesatlas -g tesatlas -m 0700 /srv/tesatlas-hub-backups
+install -o tesatlas -g tesatlas -m 0600 teslatlas-hub-backup-*.tlbk /srv/tesatlas-hub-backups/
+BACKUP_FILE=$(ls -t /srv/tesatlas-hub-backups/*.tlbk | head -n 1)
+echo '--- home owned by root'
+chown root:root /var/lib/tesatlas-hub
+pw | hub restore-data --source "$BACKUP_FILE" --destination /srv/none/data; echo "rc=$?"
+chown tesatlas:tesatlas /var/lib/tesatlas-hub
+echo '--- destination parent missing'
+pw | hub restore-data --source "$BACKUP_FILE" --destination /srv/does-not-exist/data; echo "rc=$?"
+echo '--- destination is the live data folder'
+pw | hub restore-data --source "$BACKUP_FILE" --destination /var/lib/tesatlas-hub; echo "rc=$?"
+echo '--- destination parent owned by root'
+install -d -o root -g root -m 0755 /srv/rootowned
+pw | hub restore-data --source "$BACKUP_FILE" --destination /srv/rootowned/data; echo "rc=$?"
+rmdir /srv/rootowned
+echo '--- nothing was restored'
+ls -A /var/lib/tesatlas-hub | grep -v -E '^\.|^window$|^operator$' || echo "no data in the live folder"
+EOF
+yes_no "restore-data names a home folder owned by another account, with the chown" 'grep -q "home_not_owned" "$OUT/b-refusals.log" && grep -q "chown -R tesatlas:tesatlas" "$OUT/b-refusals.log" && ! grep -q "window_io" "$OUT/b-refusals.log"' "$(grep -m1 home_not_owned "$OUT/b-refusals.log" | cut -c1-200)"
+yes_no "restore-data names a missing destination parent, with the install -d" 'grep -q "destination_parent_missing" "$OUT/b-refusals.log" && grep -q "install -d -o tesatlas" "$OUT/b-refusals.log"' "$(grep -m1 destination_parent_missing "$OUT/b-refusals.log" | cut -c1-200)"
+yes_no "restore-data names an existing destination and the way round it" 'grep -q "destination_exists" "$OUT/b-refusals.log"' "$(grep -m1 destination_exists "$OUT/b-refusals.log" | cut -c1-200)"
+yes_no "restore-data names a destination parent owned by root, with the chown" 'grep -q "destination_not_owned" "$OUT/b-refusals.log"' "$(grep -m1 destination_not_owned "$OUT/b-refusals.log" | cut -c1-200)"
+yes_no "no refusal left data behind" 'grep -q "no data in the live folder" "$OUT/b-refusals.log"' "live folder empty"
+
+# The documented restore.
+run_blocks b-restore "$recovery_guide" clean-restore-stage clean-restore; b_restore_rc=$?
+yes_no "the guide's clean-host restore block succeeds" '[ "$b_restore_rc" = 0 ]' "rc $b_restore_rc"
+yes_no "restore-data reports data_restored" 'grep -q "\"status\":\"data_restored\"" "$OUT/b-restore.log"' "data_restored"
+a_generation=$(grep -o '"generation":"[^"]*"' "$OUT/backup.log" | head -n 1)
+a_installation=$(grep -o '"installationId":"[^"]*"' "$OUT/backup.log" | head -n 1)
+yes_no "restore on host B reports host A's backup generation and installation ID" '[ -n "$a_generation" ] && grep -q "$a_generation" "$OUT/b-restore.log" && grep -q "$a_installation" "$OUT/b-restore.log"' "$a_generation $a_installation"
+yes_no "restore-data names the saved source and the password-file path the guide uses" 'grep -q "\"savedHistorySource\":{\"sourceUrl\":\"postgresql://tesatlas_reader@10.0.2.2:$FIXTURE_PORT/recorder?sslmode=verify-full\",\"passwordFile\":\"/etc/tesatlas-hub/source-password\"}" "$OUT/b-restore.log"' "$(grep -o '"savedHistorySource":{[^}]*}' "$OUT/b-restore.log" | head -n 1)"
+yes_no "restore-data says what the operator must provide" 'grep -q "\"hostInputsNotice\":\"The restored data holds the history" "$OUT/b-restore.log"' "hostInputsNotice"
+yes_no "the saved source holds no password" '! grep -q -F "$reader_password" "$OUT/b-restore.log"' "reader password absent from the report"
+g 'sudo python3 /root/pkg/journey-probe.py db /var/lib/tesatlas-hub' > "$OUT/db-b-restored.json"
+db_compare "$OUT/db-live.json" "$OUT/db-b-restored.json" > "$OUT/db-b-restored-compare.txt"
+cat "$OUT/db-b-restored-compare.txt"
+yes_no "host B's restored data has host A's drive and charge IDs, counts and schema hash" 'grep -qx EQUAL "$OUT/db-b-restored-compare.txt"' "$(grep -E '^(ids_equal|schema_sha256|count_differences)' "$OUT/db-b-restored-compare.txt" | tr '\n' ' ')"
+
+# Without the operator's reader password the restored Hub serves its history and says why it cannot refresh.
+wait_status() { # PYTHON_EXPRESSION SECONDS
+    local waited=0
+    until status_has "$1"; do
+        [ "$waited" -lt "$2" ] || return 1
+        sleep 5; waited=$((waited + 5))
+    done
+}
+g 'sudo systemctl start tesatlas-hub.service'
+wait_ready http://127.0.0.1:8080/readyz 300
+yes_no "host B without the reader password: history served, refresh says password_unreadable" 'wait_status "d[\"historyFreshness\"][\"reason\"] == \"password_unreadable\" and [v[\"displayName\"] for v in d[\"vehicles\"]] == [\"Fixture 101\"]" 120' "historyFreshness.reason"
+g 'sudo systemctl stop tesatlas-hub.service'
+
+# The operator steps, as the guide gives them.
+run_blocks b-password "$install_guide" password-file; b_password_rc=$?
+run_blocks b-trust "$install_guide" trust-ca; b_trust_rc=$?
+run_blocks b-check "$install_guide" source-check; b_check_rc=$?
+yes_no "host B: reader password, recorder CA and source-check succeed with the restored settings" '[ "$b_password_rc$b_trust_rc$b_check_rc" = 000 ]' "rc $b_password_rc $b_trust_rc $b_check_rc"
+run_blocks b-start "$install_guide" start; b_start_rc=$?
+yes_no "host B: systemctl enable --now succeeds" '[ "$b_start_rc" = 0 ]' "rc $b_start_rc"
+yes_no "host B: /readyz answers ready" 'wait_ready http://127.0.0.1:8080/readyz 300' "plain loopback"
+run_blocks b-health "$install_guide" health; b_health_rc=$?
+yes_no "host B: the guide's health commands pass" '[ "$b_health_rc" = 0 ] && grep -q "\"status\": *\"ready\"" "$OUT/b-health.log"' "rc $b_health_rc"
+yes_no "host B: the refresh reaches the recorder and is current" 'wait_status "d[\"historyFreshness\"][\"outcome\"] == \"current\" and d[\"historyFreshness\"][\"reason\"] is None" 180 && journal_has "history refresh finished.*outcome=Current"' "journal and status"
+yes_no "host B: the saved source refreshed over verified TLS from the restored settings" 'journal_has "history refresh finished.*outcome=Current"' "journal"
+
+# The refresh moved nothing but its own bookkeeping.
+g 'sudo systemctl stop tesatlas-hub.service'
+g 'sudo python3 /root/pkg/journey-probe.py db /var/lib/tesatlas-hub' > "$OUT/db-b-refreshed.json"
+db_compare "$OUT/db-live.json" "$OUT/db-b-refreshed.json" drive_repair_index_heads > "$OUT/db-b-refreshed-compare.txt"
+cat "$OUT/db-b-refreshed-compare.txt"
+yes_no "host B after its refresh still has host A's drive and charge IDs, counts and schema hash" 'grep -qx EQUAL "$OUT/db-b-refreshed-compare.txt"' "$(grep -E '^(ids_equal|schema_sha256|count_differences)' "$OUT/db-b-refreshed-compare.txt" | tr '\n' ' ') (drive_repair_index_heads, the refresh's own row, is not compared)"
+g 'sudo systemctl start tesatlas-hub.service'
+wait_ready http://127.0.0.1:8080/readyz 300
+
+# Phones pair again with a new identity.
+run_blocks b-lan "$install_guide" lan-identity lan-config lan-restart; b_lan_rc=$?
+yes_no "host B: the guide's LAN steps succeed" '[ "$b_lan_rc" = 0 ]' "rc $b_lan_rc"
+yes_no "host B: /readyz answers over TLS on its address" 'wait_ready "https://$guest_ip_b:8443/readyz" 300' "https://$guest_ip_b:8443/readyz"
+run_blocks b-pair "$install_guide" lan-pair; b_pair_rc=$?
+pairing_uri_b=$(grep -o 'teslatlas-hub://[^ ]*' "$OUT/b-pair.log" | head -n 1)
+yes_no "host B: control pair prints a pairing link" '[ "$b_pair_rc" = 0 ] && [ -n "$pairing_uri_b" ]' "rc $b_pair_rc"
+gr <<EOF
+python3 /root/pkg/journey-probe.py pair '$pairing_uri_b' $guest_ip_b 8443 /root/pkg/api-state.json
+EOF
+want_snapshot "$expected_2" 120 "host B API after pairing again: drives 1101 to 1103, charges 1201 to 1203, car 202 absent (host A's IDs)"
+
+# Back to host A.
+on_b=0
+VM_HOME=$b_home VM_SSH_PORT=$b_port "$vm" down "$arch" >/dev/null 2>&1 || true; b_up=0
+overrides=$overrides_a; verified_tls=$verified_tls_a
 
 # ---------------------------------------------------------------------------------------------
 step "remove and purge leave no noise, and the documented commands remove the rest"
