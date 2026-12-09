@@ -309,8 +309,10 @@ async fn refresh_loop<Run, Attempt, Ended>(
             () = stop.cancelled() => return,
             turn = maintenance.take_async() => turn,
         };
+        let report = super::telemetry::Job::start("history-refresh", FRESHNESS_INTERVAL.as_secs() / 60);
         let ended: HistoryRefreshTurn = run(stop.child_token()).await.into();
         let outcome = ended.outcome;
+        report.finish(matches!(outcome, HistoryRefreshOutcome::Current));
         drop(turn);
         // The attempt just ran on the available source and accounts for any
         // wake events received while waiting for maintenance or while busy.

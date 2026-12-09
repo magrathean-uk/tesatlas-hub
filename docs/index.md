@@ -38,6 +38,7 @@ The Mac app builder uses the maintained workspace.
 - [HTTP and sync API](guides/api.md)
 - [Security model](architecture/security-model.md)
 - [Data and retention](operations/data-and-retention.md)
+- [Error reporting (opt-in)](operations/error-reporting.md)
 - [Independence and interoperability](architecture/independence-and-interoperability.md)
 
 ## Verify or reproduce a release

@@ -2237,6 +2237,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             unreachable!("serve preflight returns before opening writable Hub state")
         }
         Command::Serve => {
+            tesatlas_hub::runtime::telemetry::spawn_heartbeat();
             #[cfg(unix)]
             {
                 let mut phases =

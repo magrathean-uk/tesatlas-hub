@@ -22,6 +22,11 @@ name = "tesatlas-hub"
 path = "src/application/main.rs"
 
 [[example]]
+name = "sentry_test_event"
+path = "examples/sentry_test_event.rs"
+required-features = ["sentry"]
+
+[[example]]
 name = "interop_fixture"
 path = "examples/interop_fixture.rs"
 required-features = ["interop-fixture"]
@@ -29,6 +34,10 @@ required-features = ["interop-fixture"]
 [features]
 default = []
 interop-fixture = []
+# Opt-in error reporting and Cron Monitor check-ins. Off by default: a stock
+# build or package contains no reporting client. At run time it also needs
+# TESATLAS_HUB_SENTRY_DSN. See docs/operations/error-reporting.md.
+sentry = ["dep:sentry"]
 credential-relocation-fixture = []
 # Test doubles for the fresh-install journey (M02-T21, DEC-116): a file-backed
 # window anchor, a fixed time offset, an accepting owner confirmation and
@@ -91,6 +100,7 @@ uuid = { version = "1", features = ["serde", "v4", "v5"] }
 zip = { version = "9.4.2", default-features = false, features = ["deflate"] }
 zstd = { version = "0.14", features = ["zstdmt"] }
 zeroize = { version = "1", features = ["derive"] }
+sentry = { version = "0.49", optional = true, default-features = false, features = ["backtrace", "contexts", "panic", "tracing", "reqwest", "rustls"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The service reads the unattended backup password from the owner's login keychain
