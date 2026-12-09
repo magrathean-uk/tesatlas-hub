@@ -52,6 +52,9 @@ const SENSITIVE_KEYS: &[&str] = &[
 ];
 
 const REDACTED: &str = "[redacted]";
+/// Fixed host name on every event and transaction, so the machine name never leaves.
+#[cfg(feature = "sentry")]
+const SERVER_NAME: &str = "hub";
 
 fn is_sensitive_key(key: &str) -> bool {
     let key = key.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_').to_ascii_lowercase();
@@ -68,6 +71,14 @@ fn looks_like_secret(word: &str) -> bool {
 }
 
 fn looks_like_address(word: &str) -> bool {
+    // "[v6]:port" with optional surrounding punctuation.
+    let bracketed = word.trim_start_matches(['(', '"', '\'']);
+    if let Some(inner) = bracketed.strip_prefix('[')
+        && let Some((address, _)) = inner.split_once(']')
+        && address.parse::<std::net::IpAddr>().is_ok()
+    {
+        return true;
+    }
     let word = word.trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';' | '"' | '\''));
     if word.parse::<std::net::IpAddr>().is_ok() || word.parse::<std::net::SocketAddr>().is_ok() {
         return true;
@@ -92,8 +103,9 @@ fn looks_like_decimal_degrees(part: &str) -> bool {
         && fraction.chars().all(|c| c.is_ascii_digit())
 }
 
-/// Removes bearer headers, secrets, IP addresses, coordinates and values of
-/// sensitive `key=value` / `key: value` pairs from free text.
+/// Removes bearer headers, secrets, IP addresses, coordinates, URL userinfo,
+/// hosts, query values and values of sensitive `key=value` / `key: value`
+/// pairs (also in JSON and Rust `Debug` output) from free text.
 pub fn scrub_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     // Words still to redact after a bearer or authorization header word.
@@ -107,49 +119,121 @@ pub fn scrub_text(text: &str) -> String {
             out.push_str(REDACTED);
             continue;
         }
-        let lower = word.to_ascii_lowercase();
-        match lower.trim_matches(|c: char| !c.is_ascii_alphabetic()) {
-            // "Authorization: Bearer <token>": the scheme and the credential both go.
-            "authorization" => {
-                out.push_str(word);
-                redact_next = 2;
-                continue;
+        for (position, segment) in word.split(',').enumerate() {
+            if position > 0 {
+                out.push(',');
             }
-            "bearer" => {
-                out.push_str(word);
-                redact_next = 1;
-                continue;
+            out.push_str(&scrub_segment(segment, &mut redact_next));
+        }
+    }
+    out
+}
+
+fn alpha_lower(text: &str) -> String {
+    text.trim_matches(|c: char| !c.is_ascii_alphabetic()).to_ascii_lowercase()
+}
+
+fn scrub_segment(segment: &str, redact_next: &mut u8) -> String {
+    match alpha_lower(segment).as_str() {
+        // "Authorization: Bearer <token>": the scheme and the credential both go.
+        "authorization" if !segment.contains(['=', ':']) || segment.ends_with([':', '=']) => {
+            *redact_next = 2;
+            return segment.to_owned();
+        }
+        "bearer" if !segment.contains('=') => {
+            *redact_next = 1;
+            return segment.to_owned();
+        }
+        _ => {}
+    }
+    if let Some(index) = segment.find("://") {
+        return scrub_url(segment, index);
+    }
+    if looks_like_secret(segment) || looks_like_address(segment) || looks_like_coordinate(segment) {
+        return REDACTED.to_owned();
+    }
+    let Some(split) = segment.find(['=', ':']) else {
+        return segment.to_owned();
+    };
+    let (key, rest) = segment.split_at(split);
+    let (separator, value) = rest.split_at(1);
+    if is_sensitive_key(key) {
+        if alpha_lower(key) == "authorization" {
+            match alpha_lower(value).as_str() {
+                "" => *redact_next = 2,
+                "bearer" | "basic" | "token" => *redact_next = 1,
+                _ => {}
             }
-            _ => {}
+        } else if value.trim_matches(|c: char| !c.is_ascii_alphanumeric()).is_empty() {
+            // "password: hunter2": the value is the next word.
+            *redact_next = 1;
         }
-        if let Some((key, _value)) = word.split_once(['=', ':'])
-            && is_sensitive_key(key)
-        {
-            out.push_str(key);
-            out.push('=');
-            out.push_str(REDACTED);
-            continue;
-        }
-        // A lone sensitive key followed by its value ("latitude 51.5").
-        if is_sensitive_key(word) && word.ends_with(':') {
-            out.push_str(word);
-            redact_next = 1;
-            continue;
-        }
-        if looks_like_secret(word) || looks_like_address(word) || looks_like_coordinate(word) {
-            out.push_str(REDACTED);
-        } else {
-            out.push_str(word);
-        }
+        return format!("{key}={REDACTED}");
+    }
+    if value.is_empty() {
+        return segment.to_owned();
+    }
+    format!("{key}{separator}{}", scrub_segment(value, redact_next))
+}
+
+/// `scheme://userinfo@host:port/path?query#fragment`: userinfo, host (with
+/// port), query values and fragment are removed; long secret-like path
+/// segments too.
+fn scrub_url(segment: &str, marker: usize) -> String {
+    let start = segment[..marker]
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+        .map_or(0, |index| index + 1);
+    let (prefix, rest) = segment.split_at(start);
+    let scheme_end = marker - start;
+    let (scheme, after) = (&rest[..scheme_end], &rest[scheme_end + 3..]);
+    let tail_start = after.find(['/', '?', '#']).unwrap_or(after.len());
+    let (authority, tail) = after.split_at(tail_start);
+    let mut out = format!("{prefix}{scheme}://");
+    if authority.contains('@') {
+        out.push_str(REDACTED);
+        out.push('@');
+    }
+    out.push_str(REDACTED);
+    let (before_fragment, fragment) = match tail.split_once('#') {
+        Some((head, _)) => (head, true),
+        None => (tail, false),
+    };
+    let (path, query) = match before_fragment.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (before_fragment, None),
+    };
+    let path = path
+        .split('/')
+        .map(|part| if looks_like_secret(part) { REDACTED } else { part })
+        .collect::<Vec<_>>()
+        .join("/");
+    out.push_str(&path);
+    if let Some(query) = query {
+        out.push('?');
+        let pairs = query
+            .split('&')
+            .map(|pair| match pair.split_once('=') {
+                Some((key, _)) => format!("{key}={REDACTED}"),
+                None if pair.is_empty() => String::new(),
+                None => REDACTED.to_owned(),
+            })
+            .collect::<Vec<_>>();
+        out.push_str(&pairs.join("&"));
+    }
+    if fragment {
+        out.push('#');
+        out.push_str(REDACTED);
     }
     out
 }
 
 #[cfg(feature = "sentry")]
 mod client {
-    use super::{DSN_ENV, ENVIRONMENT_ENV, REDACTED, is_sensitive_key, scrub_text};
-    use sentry::protocol::{Breadcrumb, Event, Value};
-    use std::{borrow::Cow, collections::BTreeMap};
+    use super::{DSN_ENV, ENVIRONMENT_ENV, REDACTED, SERVER_NAME, is_sensitive_key, scrub_text};
+    use sentry::protocol::{Breadcrumb, Context, Envelope, EnvelopeItem, Event, Transaction, Value};
+    use sentry::transports::DefaultTransportFactory;
+    use sentry::{Transport, TransportFactory, TransportOptions};
+    use std::{borrow::Cow, collections::BTreeMap, sync::Arc, time::Duration};
 
     fn scrub_map(map: &mut BTreeMap<String, Value>) {
         for (key, value) in map.iter_mut() {
@@ -181,7 +265,7 @@ mod client {
     pub(super) fn scrub_event(mut event: Event<'static>) -> Option<Event<'static>> {
         event.user = None;
         event.request = None;
-        event.server_name = None;
+        event.server_name = Some(Cow::Borrowed(SERVER_NAME));
         event.modules.clear();
         if let Some(message) = event.message.as_mut() {
             *message = scrub_text(message);
@@ -226,6 +310,65 @@ mod client {
         Some(event)
     }
 
+    /// Transactions are sent straight to the transport and never pass
+    /// `before_send`, so they are cleaned here instead.
+    pub(super) fn scrub_transaction(transaction: &mut Transaction<'static>) {
+        transaction.user = None;
+        transaction.request = None;
+        transaction.server_name = Some(Cow::Borrowed(SERVER_NAME));
+        if let Some(name) = transaction.name.as_mut() {
+            *name = scrub_text(name);
+        }
+        scrub_map(&mut transaction.extra);
+        transaction.tags.retain(|key, _| !is_sensitive_key(key));
+        transaction.tags.values_mut().for_each(|value| *value = scrub_text(value));
+        transaction
+            .contexts
+            .retain(|_, context| matches!(context, Context::Os(_) | Context::Runtime(_) | Context::Trace(_)));
+        for span in transaction.spans.iter_mut() {
+            if let Some(description) = span.description.as_mut() {
+                *description = scrub_text(description);
+            }
+            scrub_map(&mut span.data);
+            span.tags.retain(|key, _| !is_sensitive_key(key));
+            span.tags.values_mut().for_each(|value| *value = scrub_text(value));
+        }
+    }
+
+    struct ScrubbingTransport(Arc<dyn Transport>);
+
+    impl Transport for ScrubbingTransport {
+        fn send_envelope(&self, envelope: Envelope) {
+            let mut cleaned = Envelope::new();
+            for item in envelope.into_items() {
+                match item {
+                    EnvelopeItem::Transaction(mut transaction) => {
+                        scrub_transaction(&mut transaction);
+                        cleaned.add_item(EnvelopeItem::Transaction(transaction));
+                    }
+                    other => cleaned.add_item(other),
+                }
+            }
+            self.0.send_envelope(cleaned);
+        }
+
+        fn flush(&self, timeout: Duration) -> bool {
+            self.0.flush(timeout)
+        }
+
+        fn shutdown(&self, timeout: Duration) -> bool {
+            self.0.shutdown(timeout)
+        }
+    }
+
+    struct ScrubbingTransportFactory;
+
+    impl TransportFactory for ScrubbingTransportFactory {
+        fn create_transport_with_options(&self, options: TransportOptions) -> Arc<dyn Transport> {
+            Arc::new(ScrubbingTransport(DefaultTransportFactory.create_transport_with_options(options)))
+        }
+    }
+
     pub(super) fn scrub_breadcrumb(mut crumb: Breadcrumb) -> Option<Breadcrumb> {
         if let Some(message) = crumb.message.as_mut() {
             *message = scrub_text(message);
@@ -254,7 +397,8 @@ mod client {
         options.environment = Some(Cow::Owned(environment));
         options.send_default_pii = false;
         options.attach_stacktrace = true;
-        options.server_name = None;
+        options.server_name = Some(Cow::Borrowed(SERVER_NAME));
+        options.transport = Some(Arc::new(ScrubbingTransportFactory));
         Some(sentry::init(options))
     }
 }
@@ -422,8 +566,52 @@ mod tests {
     }
 
     #[test]
+    fn every_known_leak_form_is_removed() {
+        let cases: &[(&str, &[&str])] = &[
+            ("password: hunter2", &["hunter2"]),
+            ("Credentials { token: \"abc123\", password: \"hunter2\" }", &["abc123", "hunter2"]),
+            ("{\"refresh_token\": \"short\"}", &["short"]),
+            ("{\"refresh_token\":\"short\",\"b\":1}", &["short"]),
+            ("http://192.168.1.20:4000/api?token=abc123", &["192.168", "abc123", "4000"]),
+            ("postgres://teslamate:hunter2@192.168.1.20:5432/teslamate", &["hunter2", "192.168", "5432"]),
+            ("Authorization=Bearer abc123", &["abc123"]),
+            ("Authorization: Bearer abc123", &["abc123"]),
+            ("addr=10.0.0.1:443", &["10.0.0.1"]),
+            ("failed (https://hub.example.net/x?a=1&b=2#frag)", &["hub.example", "a=1", "b=2", "frag"]),
+            ("connect to [::1]:8080 refused", &["::1"]),
+        ];
+        for (input, gone) in cases {
+            let out = scrub_text(input);
+            for value in *gone {
+                assert!(!out.contains(value), "{value:?} survived in {out:?} (from {input:?})");
+            }
+        }
+        assert!(scrub_text("password: hunter2 and more").contains("and more"));
+    }
+
+    #[test]
     fn plain_text_passes_through() {
         assert_eq!(scrub_text("history refresh needs attention"), "history refresh needs attention");
+    }
+
+    #[cfg(feature = "sentry")]
+    #[test]
+    fn transactions_lose_host_and_span_secrets() {
+        use sentry::protocol::{Span, Transaction, Value};
+        let mut span = Span {
+            description: Some("GET http://192.168.1.20:4000/api?token=abc123".into()),
+            ..Span::default()
+        };
+        span.data.insert("addr".into(), Value::String("10.0.0.1:443".into()));
+        span.data.insert("password".into(), Value::String("hunter2".into()));
+        let mut transaction = Transaction { server_name: Some("my-laptop".into()), ..Transaction::default() };
+        transaction.spans.push(span);
+        client::scrub_transaction(&mut transaction);
+        let json = serde_json::to_string(&transaction).unwrap();
+        for leaked in ["my-laptop", "192.168", "abc123", "10.0.0.1", "hunter2"] {
+            assert!(!json.contains(leaked), "{leaked} survived in {json}");
+        }
+        assert_eq!(transaction.server_name.as_deref(), Some("hub"));
     }
 
     #[test]

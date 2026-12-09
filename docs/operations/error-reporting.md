@@ -20,6 +20,6 @@ The TypeScript SDK and the Home Assistant integration contain no reporting code 
 
 ## What is removed first
 
-Before anything leaves the process the Hub strips IP addresses, tokens and bearer headers, request and form data, user and host names, stack variables and source context, and anything that looks like a coordinate, position or address. It sets no user and attaches no session replay or profiling.
+Before anything leaves the process the Hub strips IP addresses, tokens and bearer headers, request and form data, user names, stack variables and source context, and anything that looks like a coordinate, position or address. In text, URLs lose their user info, host and query values, and the values of `password: x`, `token=x` and JSON or Debug-style pairs are removed. Every event and trace carries the fixed host name `hub`, never the machine name. Trace spans pass through the same cleaning as events (it runs in the transport, because traces do not go through the event filter). It sets no user and attaches no session replay or profiling.
 
 Keep the DSN in a secret store and pass it through the service environment (for systemd, an `EnvironmentFile=`); never put it in the config file or the repository.
