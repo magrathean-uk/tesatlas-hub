@@ -3,8 +3,9 @@
 //! The live wait route (hub-sync-v1@1.7.0): wake latency, the timeout, who may
 //! wait, the one-waiter-per-device and global bounds, what frees a slot, and
 //! discovery. Real SQLite stores and the real paired router; synthetic data.
-//! The idle-cost measurement is ignored; run it on Linux in a release build:
-//! `cargo test --release --lib live_wait_idle_cost -- --ignored --nocapture`.
+//! The idle-cost measurement is ignored; run it on Linux, optimised (the
+//! release profile refuses the test-only features):
+//! `CARGO_PROFILE_DEV_OPT_LEVEL=3 CARGO_PROFILE_TEST_OPT_LEVEL=3 cargo test --lib live_wait_idle_cost -- --ignored --nocapture`.
 
 use super::pack_delivery::{Phone, authorised_get, bulk_head, pair_phone};
 use super::*;
@@ -532,7 +533,7 @@ async fn discovery_names_the_wait_only_to_a_client_that_selected_1_7_0() {
 /// 64 idle waiters on one vehicle for twenty seconds: the CPU the process
 /// spends, from /proc (Linux).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "measurement; run on Linux in release with --nocapture"]
+#[ignore = "measurement; run on Linux, optimised, with --nocapture"]
 async fn live_wait_idle_cost() {
     fn cpu_ticks() -> u64 {
         let stat = std::fs::read_to_string("/proc/self/stat").expect("/proc/self/stat");
@@ -544,8 +545,14 @@ async fn live_wait_idle_cost() {
     let phones: Vec<Phone> = (0..MAX_WAITERS).map(|n| pair_phone(&f.store, &format!("phone {n}"))).collect();
     let query = format!("after_live_sequence={current}&timeout_s=25");
     let waits: Vec<_> = phones.iter().map(|phone| start_wait(&f.app, f.vehicle_id, &query, phone)).collect();
-    settle().await;
+    for _ in 0..200 {
+        if f.live.waiting() == MAX_WAITERS {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(f.live.waiting(), MAX_WAITERS);
+    sampled(&f.live, f.vehicle_id).await;
     let (ticks_before, wall) = (cpu_ticks(), StdInstant::now());
     tokio::time::sleep(Duration::from_secs(20)).await;
     let (ticks, seconds) = (cpu_ticks() - ticks_before, wall.elapsed().as_secs_f64());
