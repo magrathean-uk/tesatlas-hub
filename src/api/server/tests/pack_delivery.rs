@@ -868,13 +868,16 @@ async fn serve_on_loopback(app: Router) -> std::net::SocketAddr {
 async fn curl_urls(bearer: String, urls: Vec<String>) -> (u64, f64) {
     tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
-        let output = std::process::Command::new("curl")
-            .args(["-s", "-o", "/dev/null", "-H"])
+        // `-o` binds to one URL, so every URL names its own sink.
+        let mut command = std::process::Command::new("curl");
+        command
+            .args(["-s", "-H"])
             .arg(format!("Authorization: Bearer {bearer}"))
-            .args(["-w", "%{size_download} %{http_code}\n"])
-            .args(&urls)
-            .output()
-            .expect("curl runs");
+            .args(["-w", "%{size_download} %{http_code}\n"]);
+        for url in &urls {
+            command.args(["-o", "/dev/null"]).arg(url);
+        }
+        let output = command.output().expect("curl runs");
         let seconds = started.elapsed().as_secs_f64();
         let mut bytes = 0_u64;
         for line in String::from_utf8_lossy(&output.stdout).lines() {
