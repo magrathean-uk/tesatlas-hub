@@ -104,6 +104,19 @@ pub(crate) fn publisher() -> Arc<dyn LivePublisher> {
     process()
 }
 
+/// Wakes the wait route of `vehicle_id` after every change the history refresh
+/// applies (the feed is bumped once the turn, including the live overlay's
+/// catch-up, has ended). The task ends with the feed.
+pub(crate) fn forward_change_feed(feed: crate::runtime::history_refresh::HistoryChangeFeed, vehicle_id: Uuid) {
+    let mut receiver = feed.subscribe(vehicle_id);
+    let publisher = publisher();
+    tokio::spawn(async move {
+        while receiver.changed().await.is_ok() {
+            publisher.publish(vehicle_id, LiveChange::ViewRefreshed);
+        }
+    });
+}
+
 /// The process-wide registry; a production router always uses it.
 pub(crate) fn process() -> Arc<LiveWait> {
     static PROCESS: std::sync::OnceLock<Arc<LiveWait>> = std::sync::OnceLock::new();

@@ -257,6 +257,12 @@ pub(crate) fn process_slot() -> Arc<LiveOverlaySlot> {
 }
 
 /// Serves `overlay` from the routes of this process.
+/// Feeds the wait route from the refresh's change feed (see the wait route's
+/// module documentation). Call inside the runtime that serves the routes.
+pub fn forward_history_changes(feed: crate::runtime::history_refresh::HistoryChangeFeed, vehicle_id: Uuid) {
+    crate::api::server::live_wait::forward_change_feed(feed, vehicle_id);
+}
+
 pub fn install(overlay: LiveOverlay) {
     process_slot().set(Some(overlay));
 }
