@@ -14,6 +14,7 @@ pub mod history_refresh;
 pub mod lifecycle;
 pub mod operator;
 pub mod shutdown;
+pub mod telemetry;
 
 pub mod development_event_log;
 

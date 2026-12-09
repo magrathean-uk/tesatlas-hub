@@ -56,6 +56,9 @@ async fn run_cli(cli: Cli) -> ExitCode {
         eprintln!("tesatlas-hub: development journal unavailable");
         return ExitCode::FAILURE;
     }
+    // Opt-in error reporting: a no-op unless built with the `sentry` feature
+    // and TESATLAS_HUB_SENTRY_DSN is set.
+    let _telemetry = tesatlas_hub::runtime::telemetry::init();
     let logging = tracing_subscriber::fmt()
         .with_env_filter(if dev::enabled() {
             EnvFilter::new("off")
@@ -77,8 +80,8 @@ async fn run_cli(cli: Cli) -> ExitCode {
         | Command::Control { command: ControlCommand::SignOut, .. }
         | Command::Control { command: ControlCommand::RotateCredentialKey, .. }
         | Command::Control { command: ControlCommand::SetGeofence { .. }, .. }) {
-        logging.with_writer(std::io::stderr).init();
-    } else { logging.init(); }
+        tesatlas_hub::runtime::telemetry::install_logging(logging.with_writer(std::io::stderr).finish());
+    } else { tesatlas_hub::runtime::telemetry::install_logging(logging.finish()); }
     #[cfg(target_os = "macos")]
     if matches!(&cli.command, Command::Serve) {
         tesatlas_hub::macos_launch_agent::compact_inherited_logs();

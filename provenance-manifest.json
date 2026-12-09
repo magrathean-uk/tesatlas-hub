@@ -89,6 +89,7 @@
         "docs/operations/collection-windows.md",
         "docs/operations/data-and-retention.md",
         "docs/operations/data-protection-for-deployers.md",
+        "docs/operations/error-reporting.md",
         "docs/operations/runbook.md",
         "docs/releases/changelog.md",
         "docs/releases/compliance.md",
@@ -544,6 +545,7 @@
       "rationale": "Repository-maintained synthetic Hub fixture, launcher, smoke check and focused tests.",
       "paths": [
         "examples/interop_fixture.rs",
+        "examples/sentry_test_event.rs",
         "tests/interop/scenario.json",
         "tests/interop/seed.rs",
         "tools/interop/README.md",
