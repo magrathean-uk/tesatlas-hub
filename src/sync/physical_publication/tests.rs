@@ -1286,3 +1286,71 @@ fn sealed_digest_covers_every_physical_table_and_is_order_independent() {
         );
     }
 }
+
+fn month_stage(root: &std::path::Path, name: &str, months: u32) -> SourceDbStage {
+    use crate::source_db_stage::SourceDbStageTable;
+    let mut stage =
+        SourceDbStage::create_physical_v3(root.join(name), stage_limits()).expect("physical stage");
+    seed_roots(&mut stage);
+    for id in 1..=months {
+        let update = crate::source_db_projection::SourceDbUpdatePhysicalV2_2 {
+            id: i32::try_from(id).expect("id"),
+            car_id: 1,
+            // One update per calendar month, 31 days apart from 2026-01-01.
+            start_date_pg_us: (9_496 + i64::from(id) * 31) * 86_400_000_000,
+            end_date_pg_us: None,
+            version: Some(format!("2026.{id}")),
+        };
+        stage
+            .insert(SourceDbStageTable::Updates, i64::from(id), &update)
+            .expect("update");
+    }
+    stage.seal().expect("seal physical stage");
+    stage
+}
+
+#[tokio::test]
+async fn stable_layout_rotation_reuses_the_packs_of_unchanged_months() {
+    let shared_after_rotation = |layout: PhysicalPackLayout| async move {
+        let temporary = crate::private_tempdir().expect("private store root");
+        let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
+        let binding = registered_admission_binding(&store);
+        let key = CursorKey::from_bytes([0x41; 32]);
+        TEST_PACK_LAYOUT.with(|cell| cell.set(Some(layout)));
+        let first = publish_sealed_physical_v3_stage_at(
+            &store,
+            &key,
+            binding.clone(),
+            month_stage(temporary.path(), "first", 6),
+            1_000,
+        )
+        .await
+        .expect("first head");
+        assert_eq!(first.kind, PhysicalV3PublicationKind::FirstHead);
+        let second = publish_sealed_physical_v3_stage_at(
+            &store,
+            &key,
+            binding.clone(),
+            month_stage(temporary.path(), "second", 7),
+            2_000,
+        )
+        .await
+        .expect("second head");
+        TEST_PACK_LAYOUT.with(|cell| cell.set(None));
+        assert_eq!(second.kind, PhysicalV3PublicationKind::Rotation);
+        assert_eq!(second.admission.head_sequence, 2);
+        let old: std::collections::HashSet<_> =
+            first.admission.manifest.chunks.iter().map(|c| c.sha256).collect();
+        let shared = second
+            .admission
+            .manifest
+            .chunks
+            .iter()
+            .filter(|chunk| old.contains(&chunk.sha256))
+            .count();
+        (shared, second.admission.manifest.chunks.len())
+    };
+    assert_eq!(shared_after_rotation(PhysicalPackLayout::HeadBound).await.0, 0);
+    // Six unchanged months keep their pack; only the new month adds one.
+    assert_eq!(shared_after_rotation(PhysicalPackLayout::Stable).await, (6, 7));
+}
