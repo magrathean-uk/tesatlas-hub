@@ -109,6 +109,7 @@ async fn a_wait_wakes_under_a_second_after_a_publication() {
     let (response, answered) = waiting.await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    println!("publication wake: {:?} after the publication", answered.duration_since(published));
     assert!(answered.duration_since(published) < Duration::from_secs(1), "woke {:?} after the publication", answered.duration_since(published));
     assert!(started.elapsed() < Duration::from_secs(5), "the wait did not run to its timeout");
     let body = json_of(response).await;
@@ -387,7 +388,8 @@ async fn a_client_that_disconnects_frees_its_slot() {
 async fn waiters_use_no_pack_slot_and_no_in_flight_slot() {
     let f = fixture();
     let current = f.live.state(f.vehicle_id).live_sequence;
-    let query = format!("after_live_sequence={current}&timeout_s=20");
+    // The longest wait, so a host loaded by a whole suite does not run it out.
+    let query = format!("after_live_sequence={current}&timeout_s=25");
     // More waiters than the 32 in-flight requests the other routes share.
     let phones: Vec<Phone> = (0..40).map(|n| pair_phone(&f.store, &format!("phone {n}"))).collect();
     let waits: Vec<_> = phones.iter().map(|phone| start_wait(&f.app, f.vehicle_id, &query, phone)).collect();
