@@ -5,6 +5,105 @@
 
 use super::*;
 
+/// How long after its last change a pack file must have been quiet before a
+/// digest check of it is remembered. A file touched inside the same coarse
+/// timestamp as the check could change again without moving its identity
+/// (the "racily clean" case), so such a check is never trusted twice.
+const VERIFIED_PACK_SETTLE_SECONDS: i64 = 3;
+/// The most digest checks remembered. A Hub serves a few thousand packs; the
+/// map is dropped whole past this, and each pack is then re-checked once.
+const MAX_REMEMBERED_PACK_CHECKS: usize = 16_384;
+
+/// Which file a digest check was made against: the device and inode, the size
+/// and both change times. A pack replaced, rewritten or truncated in place
+/// moves at least one of them (the inode change time cannot be set by a
+/// process), so a remembered check is only reused for the exact file it saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PackFileIdentity {
+    device: u64,
+    inode: u64,
+    bytes: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl PackFileIdentity {
+    pub(super) fn of(metadata: &std::fs::Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            bytes: metadata.len(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+
+    fn is_settled(self, settle_seconds: i64) -> bool {
+        let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+            return false;
+        };
+        let now = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
+        now.saturating_sub(self.modified.0.max(self.changed.0)) >= settle_seconds
+    }
+}
+
+/// The digest checks this Hub has already made on its pack files. A pack is
+/// named by its SHA-256 and written once, so the check made when a file is
+/// first served holds for as long as the same file is on disk; the next
+/// request reads and hashes it again only if the file has moved.
+pub(super) struct PackServeCache {
+    verified: Mutex<HashMap<Sha256Digest, PackFileIdentity>>,
+    settle_seconds: i64,
+    /// The served physical heads, loaded once per catalogue state.
+    pub(super) heads: crate::db::ServedHeadCache,
+    /// Packs read and hashed, for tests that prove a check is not repeated.
+    #[cfg(test)]
+    pub(super) hashed: std::sync::atomic::AtomicUsize,
+}
+
+impl Default for PackServeCache {
+    fn default() -> Self {
+        Self::with_settle_seconds(VERIFIED_PACK_SETTLE_SECONDS)
+    }
+}
+
+impl PackServeCache {
+    pub(super) fn with_settle_seconds(settle_seconds: i64) -> Self {
+        Self {
+            verified: Mutex::new(HashMap::new()),
+            settle_seconds,
+            heads: crate::db::ServedHeadCache::default(),
+            #[cfg(test)]
+            hashed: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Count one pack read and hashed (tests only).
+    pub(super) fn note_hashed(&self) {
+        #[cfg(test)]
+        self.hashed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(super) fn is_verified(&self, digest: Sha256Digest, identity: PackFileIdentity) -> bool {
+        self.verified
+            .lock()
+            .is_ok_and(|verified| verified.get(&digest) == Some(&identity))
+    }
+
+    /// Remember a successful digest check of the file `identity` describes.
+    pub(super) fn remember(&self, digest: Sha256Digest, identity: PackFileIdentity) {
+        if !identity.is_settled(self.settle_seconds) {
+            return;
+        }
+        if let Ok(mut verified) = self.verified.lock() {
+            if verified.len() >= MAX_REMEMBERED_PACK_CHECKS {
+                verified.clear();
+            }
+            verified.insert(digest, identity);
+        }
+    }
+}
+
 /// The `Range` a pack request may be served: none when an `If-Range` names
 /// another representation than this digest's strong ETag (a date included),
 /// so the answer is the full 200 body (RFC 9110, section 13.1.5).
@@ -26,6 +125,7 @@ pub(super) async fn stream_pack(
     device_slot: PackDeviceSlot,
     verify_digest: bool,
     media_type: &'static str,
+    cache: &PackServeCache,
 ) -> Response {
     let opened = if verify_digest {
         open_admitted_physical_pack(&stored.path)
@@ -54,27 +154,47 @@ pub(super) async fn stream_pack(
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
-    // Every pack, a legacy catalogued one included, is read whole through the
-    // descriptor it is served from and checked against its digest before any
-    // byte is sent, so a same-size damaged file is refused for a range too.
-    let max_bytes = if verify_digest {
-        MAX_ADMITTED_PHYSICAL_PACK_BYTES
+    // Every pack, a legacy catalogued one included, is checked against its
+    // digest through the descriptor it is served from before any byte is
+    // sent, so a same-size damaged file is refused for a range too. The check
+    // is made once per file: a file whose identity is the one already checked
+    // (see `PackFileIdentity`) streams from its descriptor without being read
+    // and hashed again.
+    let identity = PackFileIdentity::of(&metadata);
+    let already_verified = cache.is_verified(stored.digest, identity);
+    let verified_bytes = if already_verified {
+        None
     } else {
-        MAX_CATALOGUED_PACK_BYTES
-    };
-    let verified_bytes = match read_verified_physical_pack(
-        &mut file,
-        stored.compressed_bytes,
-        stored.digest,
-        max_bytes,
-    )
-    .await
-    {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            tracing::error!(%error, digest = %stored.digest, "cannot verify pack bytes against their digest");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        cache.note_hashed();
+        let max_bytes = if verify_digest {
+            MAX_ADMITTED_PHYSICAL_PACK_BYTES
+        } else {
+            MAX_CATALOGUED_PACK_BYTES
+        };
+        let bytes = match read_verified_physical_pack(
+            &mut file,
+            stored.compressed_bytes,
+            stored.digest,
+            max_bytes,
+        )
+        .await
+        {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                tracing::error!(%error, digest = %stored.digest, "cannot verify pack bytes against their digest");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        };
+        // Remembered only when the file is the one that was stat-ed before
+        // the read, so a write during the read is not blessed.
+        if file
+            .metadata()
+            .await
+            .is_ok_and(|after| PackFileIdentity::of(&after) == identity)
+        {
+            cache.remember(stored.digest, identity);
         }
+        Some(bytes)
     };
     let range = match parse_single_range(range_header, metadata.len()) {
         Ok(range) => range,
@@ -109,14 +229,32 @@ pub(super) async fn stream_pack(
         };
         response = response.header(header::CONTENT_RANGE, content_range);
     }
-    let start = usize::try_from(range.start).expect("pack start fits usize");
-    let end = usize::try_from(range.end + 1).expect("pack end fits usize");
-    let body = verified_pack_body(
-        verified_bytes.slice(start..end),
-        permit,
-        device_slot,
-        PACK_STREAM_IDLE_TIMEOUT,
-    );
+    let body = match verified_bytes {
+        Some(verified_bytes) => {
+            let start = usize::try_from(range.start).expect("pack start fits usize");
+            let end = usize::try_from(range.end + 1).expect("pack end fits usize");
+            verified_pack_body(
+                verified_bytes.slice(start..end),
+                permit,
+                device_slot,
+                PACK_STREAM_IDLE_TIMEOUT,
+            )
+        }
+        None => {
+            if tokio::io::AsyncSeekExt::seek(&mut file, std::io::SeekFrom::Start(range.start))
+                .await
+                .is_err()
+            {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            pack_stream_body(
+                tokio::io::AsyncReadExt::take(file, range.len()),
+                permit,
+                device_slot,
+                PACK_STREAM_IDLE_TIMEOUT,
+            )
+        }
+    };
     response
         .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())

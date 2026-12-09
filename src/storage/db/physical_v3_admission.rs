@@ -1612,10 +1612,26 @@ impl HubStore {
     ///
     /// The owning vehicle is resolved inside the query: in a device scope a
     /// head that no granted vehicle owns is `Ok(None)`, as for an unknown pack.
+    /// Routes use the cached form below; this uncached one is the test baseline.
+    #[cfg(test)]
     pub(crate) fn pending_physical_v3_pack_for_digest(
         &self,
         digest: Sha256Digest,
         scope: VehicleScope,
+    ) -> Result<Option<StoredPack>, StoreError> {
+        self.pending_physical_v3_pack_for_digest_with(digest, scope, None)
+    }
+
+    /// [`Self::pending_physical_v3_pack_for_digest`] reading the vehicle's
+    /// served head through `heads` when one is given: the head is loaded and
+    /// verified once and reused until the catalogue changes, instead of on
+    /// every pack request. The grant filter and the head's membership of the
+    /// digest are still decided on every call.
+    pub(crate) fn pending_physical_v3_pack_for_digest_with(
+        &self,
+        digest: Sha256Digest,
+        scope: VehicleScope,
+        heads: Option<&ServedHeadCache>,
     ) -> Result<Option<StoredPack>, StoreError> {
         let connection = self.open_read_only_connection()?;
         let vehicle_id = connection
@@ -1645,19 +1661,18 @@ impl HubStore {
         let vehicle_id = vehicle_id
             .parse::<Uuid>()
             .map_err(|_| StoreError::PhysicalV3AdmissionConflict)?;
-        let admission = self
-            .unserved_physical_v3_control_admission_for_vehicle(vehicle_id)?
-            .ok_or(StoreError::PhysicalV3AdmissionConflict)?;
-        if !physical_v3_admission_is_public(&admission)
-            || !self.physical_v3_admission_served(vehicle_id, admission.snapshot_id)?
-        {
-            return Ok(None);
-        }
-        let pack = admission
-            .manifest
-            .chunks
-            .iter()
-            .find(|pack| pack.sha256 == digest)
+        let state = match heads {
+            Some(heads) => heads.served_head(self, vehicle_id)?,
+            None => self.load_served_physical_v3_head(vehicle_id)?,
+        };
+        let head = match state {
+            ServedHeadState::Served(head) => head,
+            ServedHeadState::Withheld => return Ok(None),
+            // The digest named this head a moment ago and it is gone.
+            ServedHeadState::Absent => return Err(StoreError::PhysicalV3AdmissionConflict),
+        };
+        let pack = head
+            .chunk(digest)
             .ok_or(StoreError::PhysicalV3AdmissionConflict)?;
         Ok(Some(StoredPack {
             digest,
@@ -1667,6 +1682,26 @@ impl HubStore {
                 .join("sha256")
                 .join(format!("{digest}.sqlite.zst")),
         }))
+    }
+
+    /// The vehicle's physical head, read and verified from the catalogue.
+    fn load_served_physical_v3_head(
+        &self,
+        vehicle_id: Uuid,
+    ) -> Result<ServedHeadState, StoreError> {
+        let Some(admission) =
+            self.unserved_physical_v3_control_admission_for_vehicle(vehicle_id)?
+        else {
+            return Ok(ServedHeadState::Absent);
+        };
+        if !physical_v3_admission_is_public(&admission)
+            || !self.physical_v3_admission_served(vehicle_id, admission.snapshot_id)?
+        {
+            return Ok(ServedHeadState::Withheld);
+        }
+        Ok(ServedHeadState::Served(std::sync::Arc::new(
+            ServedPhysicalHead::from_admission(&admission),
+        )))
     }
 
     pub(crate) fn retained_physical_v3_admission_for_receipt_at(
@@ -2699,4 +2734,137 @@ fn validate_pending_physical_v3_manifest(manifest: &SyncManifest) -> Result<(), 
     manifest
         .validate_with_limits(ProtocolLimits::hub_sync_v1_1_3_schema_2_2())
         .map_err(StoreError::Manifest)
+}
+
+
+/// What the catalogue holds for a vehicle's physical head.
+#[derive(Debug, Clone)]
+pub(crate) enum ServedHeadState {
+    /// The vehicle has no physical head.
+    Absent,
+    /// It has one that is not public or may not be served now.
+    Withheld,
+    Served(std::sync::Arc<ServedPhysicalHead>),
+}
+
+/// One chunk of a served physical head.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ServedHeadChunk {
+    pub(crate) ordinal: u32,
+    pub(crate) digest: Sha256Digest,
+    pub(crate) compressed_bytes: u64,
+}
+
+/// A vehicle's physical head as the pack routes need it: which packs belong to
+/// it and how large they are, in chunk order.
+#[derive(Debug)]
+pub(crate) struct ServedPhysicalHead {
+    pub(crate) snapshot_id: Uuid,
+    pub(crate) chunks: Vec<ServedHeadChunk>,
+    by_digest: HashMap<Sha256Digest, usize>,
+}
+
+impl ServedPhysicalHead {
+    fn from_admission(admission: &PendingPhysicalV3Admission) -> Self {
+        let mut chunks = admission
+            .manifest
+            .chunks
+            .iter()
+            .map(|pack| ServedHeadChunk {
+                ordinal: pack.ordinal,
+                digest: pack.sha256,
+                compressed_bytes: pack.compressed_bytes,
+            })
+            .collect::<Vec<_>>();
+        chunks.sort_by_key(|chunk| chunk.ordinal);
+        let by_digest = chunks
+            .iter()
+            .enumerate()
+            .map(|(position, chunk)| (chunk.digest, position))
+            .collect();
+        Self {
+            snapshot_id: admission.snapshot_id,
+            chunks,
+            by_digest,
+        }
+    }
+
+    pub(crate) fn chunk(&self, digest: Sha256Digest) -> Option<&ServedHeadChunk> {
+        self.by_digest.get(&digest).map(|position| &self.chunks[*position])
+    }
+}
+
+/// How long a loaded head is reused at most, whatever the catalogue does. The
+/// catalogue's own changes are seen at once (see [`ServedHeadCache`]); this
+/// bounds what is not in it, such as the import coverage store beside it.
+const SERVED_HEAD_MAX_AGE: Duration = Duration::from_secs(2);
+
+/// The served physical heads this process has loaded, reused while the
+/// catalogue is unchanged.
+///
+/// Loading a head parses and verifies its whole manifest and stats every pack
+/// file, which costs tens of milliseconds for a long history and was paid by
+/// every pack request. A held read connection reports SQLite's
+/// `data_version`, which moves whenever any other connection commits to the
+/// catalogue, so a rotation, a retirement, a grant change or a generation move
+/// is seen by the next request, exactly as when each request loaded its own.
+#[derive(Default)]
+pub(crate) struct ServedHeadCache {
+    state: std::sync::Mutex<ServedHeadCacheState>,
+}
+
+#[derive(Default)]
+struct ServedHeadCacheState {
+    watcher: Option<Connection>,
+    heads: HashMap<Uuid, CachedServedHead>,
+}
+
+struct CachedServedHead {
+    data_version: i64,
+    loaded_at: Instant,
+    head: ServedHeadState,
+}
+
+impl ServedHeadCache {
+    /// The vehicle's served head, loaded at most once per catalogue state. A
+    /// load that fails is not remembered.
+    pub(crate) fn served_head(
+        &self,
+        store: &HubStore,
+        vehicle_id: Uuid,
+    ) -> Result<ServedHeadState, StoreError> {
+        // Held across the load, so concurrent requests for one head wait for one
+        // load instead of making their own.
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| StoreError::PhysicalV3AdmissionConflict)?;
+        if state.watcher.is_none() {
+            state.watcher = Some(store.open_read_only_connection()?);
+        }
+        // Read before the load: a commit that lands during it is then seen as a
+        // change by the next call.
+        let data_version: i64 = state
+            .watcher
+            .as_ref()
+            .expect("watcher was just opened")
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+            .map_err(StoreError::Query)?;
+        if let Some(cached) = state.heads.get(&vehicle_id)
+            && cached.data_version == data_version
+            && cached.loaded_at.elapsed() < SERVED_HEAD_MAX_AGE
+        {
+            return Ok(cached.head.clone());
+        }
+        let head = store.load_served_physical_v3_head(vehicle_id)?;
+        state.heads.insert(
+            vehicle_id,
+            CachedServedHead {
+                data_version,
+                loaded_at: Instant::now(),
+                head: head.clone(),
+            },
+        );
+        Ok(head)
+    }
 }
