@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// The drive-route backfill: drives the read model holds without a stored route
+// (everything a full import published, and any drive whose route the
+// incremental view discarded) get theirs read from the source, newest first,
+// a bounded amount per refresh. The source is read on one exported snapshot
+// and never written; a failure here never fails the refresh that ran it.
+
+/// How long, and how many positions, one refresh spends on the backfill. A
+/// history of twelve million positions is filled over many refreshes, newest
+/// drives first.
+const ROUTE_BACKFILL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(45);
+const ROUTE_BACKFILL_POSITIONS: usize = 1_500_000;
+/// The most positions one batch of drives may hold; a larger batch is read
+/// again one drive at a time.
+const ROUTE_BACKFILL_BATCH_POSITIONS: usize = 300_000;
+const ROUTE_BACKFILL_SINGLE_DRIVE_POSITIONS: usize = 500_000;
+
+/// Routes written by this pass.
+async fn backfill_drive_routes(
+    store: &HubStore,
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    request: &SourceDbImportRequest,
+    vehicle_id: Uuid,
+    limits: SourceDbReadLimits,
+    stop: &tokio_util::sync::CancellationToken,
+) -> u64 {
+    let Ok(selected_car_id) = selected_car_id(request) else {
+        return 0;
+    };
+    match store.history_view_refresh_refusal(vehicle_id) {
+        Ok(None) => (),
+        _ => return 0,
+    }
+    match store.drive_ids_missing_route(vehicle_id, 1) {
+        Ok(missing) if !missing.is_empty() => (),
+        _ => return 0,
+    }
+    let started = std::time::Instant::now();
+    let pass = async {
+        let (lease, selected_car_id_i16, _schema) =
+            crate::source_db_reader::open_exported_snapshot_lease(source, password, selected_car_id, limits).await?;
+        let lane = crate::source_db_reader::open_snapshot_capture_lane(source, password, lease.snapshot_id(), limits).await;
+        let lane = match lane {
+            Ok(lane) => lane,
+            Err(error) => {
+                let _ = lease.finish().await;
+                return Err(error.into());
+            }
+        };
+        let mut written = 0_u64;
+        let mut read = 0_usize;
+        let outcome: Result<(), SourceDbImportError> = async {
+            while !stop.is_cancelled() && started.elapsed() < ROUTE_BACKFILL_DEADLINE && read < ROUTE_BACKFILL_POSITIONS {
+                let mut missing = store.drive_ids_missing_route(vehicle_id, crate::db::DRIVE_ROUTE_BACKFILL_DRIVES)?;
+                if missing.is_empty() {
+                    break;
+                }
+                missing.sort_unstable();
+                let batch = crate::source_db_direct::read_direct_drive_routes(
+                    lane.client(), selected_car_id, selected_car_id_i16, &missing, limits, ROUTE_BACKFILL_BATCH_POSITIONS,
+                )
+                .await?;
+                let routes = match batch {
+                    Some(routes) => routes,
+                    None => {
+                        let newest = missing[missing.len() - 1];
+                        match crate::source_db_direct::read_direct_drive_routes(
+                            lane.client(), selected_car_id, selected_car_id_i16, &[newest], limits,
+                            ROUTE_BACKFILL_SINGLE_DRIVE_POSITIONS,
+                        )
+                        .await?
+                        {
+                            Some(routes) => routes,
+                            None => {
+                                tracing::warn!("a drive's route is too large for the backfill; it stays without one");
+                                break;
+                            }
+                        }
+                    }
+                };
+                read += routes.iter().map(|(_, route)| route.len()).sum::<usize>().max(1);
+                let gate = store.acquire_publication_gate().await?;
+                let stored = store.commit_drive_routes(&gate, vehicle_id, &routes)?;
+                written += stored;
+                if stored == 0 {
+                    // Nothing took (the read model changed under the pass, or a
+                    // repair layer now shapes it): the next refresh decides.
+                    break;
+                }
+            }
+            Ok(())
+        }
+        .await;
+        let _ = lane.finish().await;
+        let _ = lease.finish().await;
+        outcome.map(|()| written)
+    };
+    match pass.await {
+        Ok(written) => {
+            if written > 0 {
+                tracing::info!(
+                    routes = written,
+                    duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    "history refresh stored drive routes in the read model"
+                );
+            }
+            written
+        }
+        Err(error) => {
+            tracing::warn!(%error, "history refresh could not store drive routes; the next refresh tries again");
+            0
+        }
+    }
+}

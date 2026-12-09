@@ -234,6 +234,24 @@ pub(crate) fn related_positions_binary_copy_sql(
     format!("COPY ({query}) TO STDOUT WITH (FORMAT BINARY)")
 }
 
+/// Binary `COPY` of every position of the given drives of the selected car,
+/// in position ID order (the incremental view's drive routes). The drive IDs
+/// are typed integers, never text.
+pub(crate) fn drive_positions_binary_copy_sql(selected_car_id: i16, drive_ids: &[i32]) -> String {
+    debug_assert!(!drive_ids.is_empty());
+    let ids = drive_ids.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
+    let positions = render_streaming_projection_query(SourceTable::Positions, selected_car_id);
+    const ORDERING: &str = "ORDER BY \"source\".\"id\" ASC";
+    let (before_ordering, after_ordering) = positions
+        .split_once(ORDERING)
+        .expect("reviewed positions projection must retain its fixed ordering");
+    let query = format!(
+        "{before_ordering}  AND \"source\".\"drive_id\" = ANY(ARRAY[{ids}]::int4[])\n\
+         {ORDERING}{after_ordering}"
+    );
+    format!("COPY ({query}) TO STDOUT WITH (FORMAT BINARY)")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenPositionBranch {
     Standalone,

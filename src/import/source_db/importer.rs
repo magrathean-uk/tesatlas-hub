@@ -626,15 +626,17 @@ pub async fn refresh_selected_history_scoped(
         unchanged = refresh_if_source_unchanged(store, source, password, request, vehicle_id, limits, scope, notes) => unchanged?,
     };
     if let Some(report) = unchanged {
+        backfill_drive_routes(store, source, password, request, vehicle_id, limits, &stop).await;
         return Ok(report);
     }
+    let route_stop = stop.clone();
     let budget = HistoryRefreshBudget {
         deadline: std::time::Instant::now() + Duration::from_secs(180),
         stop,
     };
     budget.check()?;
     let policy = CaptureCutoverPolicy::HistoryRefresh { vehicle_id, budget: &budget };
-    tokio::select! {
+    let report = tokio::select! {
         biased;
         _ = budget.stop.cancelled() => Err(SourceDbImportError::HistoryRefreshInterrupted),
         _ = tokio::time::sleep_until(budget.deadline.into()) => Err(SourceDbImportError::HistoryRefreshTimedOut),
@@ -643,7 +645,11 @@ pub async fn refresh_selected_history_scoped(
             SourceDbMigrationProgressReporter::default(), policy,
         ) => captured.map(|captured| captured.report),
     }
-    .map_err(|error| if notes.basis_changed { name_basis_changed(error) } else { error })
+    .map_err(|error| if notes.basis_changed { name_basis_changed(error) } else { error })?;
+    // The full import publishes the sessions and the App's packs, not the
+    // read model's drive routes: read those for the drives that have none.
+    backfill_drive_routes(store, source, password, request, vehicle_id, limits, &route_stop).await;
+    Ok(report)
 }
 
 /// The checkpoint comparison found no comparable basis (the stored one has
@@ -666,6 +672,8 @@ fn name_basis_changed(error: SourceDbImportError) -> SourceDbImportError {
 
 // The refresh fast path for an unchanged source (H6).
 include!("importer/refresh_unchanged.rs");
+// The drive-route backfill that follows a refresh.
+include!("importer/route_backfill.rs");
 
 /// Selected-car schema-2.2 import with optional machine-readable progress.
 pub async fn import_selected_from_postgres_with_schema_22_and_progress(
