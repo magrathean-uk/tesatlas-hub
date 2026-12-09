@@ -60,6 +60,9 @@ mod hub_sync;
 #[path = "tests/pack_offers.rs"]
 mod pack_offers;
 
+#[path = "tests/pack_delivery.rs"]
+mod pack_delivery;
+
 #[path = "tests/receiver.rs"]
 mod receiver;
 
