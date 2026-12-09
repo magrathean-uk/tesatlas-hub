@@ -75,6 +75,11 @@ or deployment instructions.
   examples, cases, and content hash. Distribute the complete directory because
   its OpenAPI references adjacent schema files. Offline checks run with
   `./conformance/run --profile hub-http-v1@1.2.0`.
+- `profiles/hub-sync-v1/1.8.0/` — candidate stable chunks: the packs of a
+  physical bootstrap manifest are keyed by content and UTC calendar month and
+  name no head, so a head rotation reuses every pack of an unchanged month. It
+  adds no route; a client selects it with the `x-teslatlas-sync-profile`
+  header and every other client keeps the head-bound manifest.
 - `profiles/hub-sync-v1/1.6.0/` — candidate pack bundle: one route,
   `GET /v1/vehicles/{vehicle_id}/sync/bundle`, that streams the packs of a
   bootstrap manifest as length-prefixed frames, resumable with `from_chunk`, and

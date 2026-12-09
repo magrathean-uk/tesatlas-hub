@@ -4,28 +4,58 @@
 enum ProjectionPackPurposeV2_2 {
     DraftLocal,
     HubSyncV1_1_3Physical,
+    /// A head-independent, calendar-month-keyed chunk (`chunk_scope` `stable_v1`).
+    /// Its bytes carry no snapshot id, ordinal or sequence, so the same rows
+    /// always give the same pack digest whichever head publishes them.
+    HubSyncStableChunk,
 }
+
+/// Metadata keys that name one head. A stable chunk has none of them.
+const HEAD_IDENTITY_METADATA_KEYS: [&str; 4] =
+    ["snapshot_id", "ordinal", "base_sequence", "head_sequence"];
+
+/// The `chunk_scope` value of a stable chunk.
+const STABLE_CHUNK_SCOPE: &str = "stable_v1";
+/// The `publication_scope` value of a stable chunk.
+const STABLE_CHUNK_PUBLICATION_SCOPE: &str = "hub_sync_v1_8_physical_stable";
 
 impl ProjectionPackPurposeV2_2 {
     const fn publication_scope(self) -> &'static str {
         match self {
             Self::DraftLocal => "local_validation_only",
             Self::HubSyncV1_1_3Physical => "hub_sync_v1_1_3_physical",
+            Self::HubSyncStableChunk => STABLE_CHUNK_PUBLICATION_SCOPE,
         }
     }
 
     const fn ledger_state(self) -> &'static str {
         match self {
             Self::DraftLocal => "draft_blocked",
-            Self::HubSyncV1_1_3Physical => "sealed_physical_source",
+            Self::HubSyncV1_1_3Physical | Self::HubSyncStableChunk => "sealed_physical_source",
         }
     }
 
     const fn reconciliation(self) -> &'static str {
         match self {
             Self::DraftLocal => "not_run",
-            Self::HubSyncV1_1_3Physical => "source_exact",
+            Self::HubSyncV1_1_3Physical | Self::HubSyncStableChunk => "source_exact",
         }
+    }
+
+    const fn is_stable_chunk(self) -> bool {
+        matches!(self, Self::HubSyncStableChunk)
+    }
+}
+
+/// Adapts an identity-bearing metadata list to `purpose`: a stable chunk
+/// drops every head identity key and states its scope instead.
+fn adapt_metadata_to_purpose_v2_2(
+    values: &mut Vec<(&'static str, String)>,
+    purpose: ProjectionPackPurposeV2_2,
+) {
+    if purpose.is_stable_chunk() {
+        values.retain(|(key, _)| !HEAD_IDENTITY_METADATA_KEYS.contains(key));
+        values.push(("chunk_scope", STABLE_CHUNK_SCOPE.to_owned()));
     }
 }
 
@@ -36,7 +66,7 @@ fn insert_metadata_v2_2(
     purpose: ProjectionPackPurposeV2_2,
     source_set: &ReviewedSourceSet,
 ) -> Result<(), ProjectionPackError> {
-    let values = [
+    let mut values = vec![
         ("protocol", "teslatlas-sync".to_owned()),
         ("pack_format", "hub_projection_sqlite".to_owned()),
         ("schema_major", HUB_PROJECTION_SCHEMA_V3.major.to_string()),
@@ -134,6 +164,7 @@ fn insert_metadata_v2_2(
         ("head_sequence", request.sequence.to_inclusive.to_string()),
         ("row_count", row_count.to_string()),
     ];
+    adapt_metadata_to_purpose_v2_2(&mut values, purpose);
     let mut statement = transaction
         .prepare_cached("INSERT INTO hub_pack_metadata (key, value) VALUES (?1, ?2)")
         .map_err(ProjectionPackError::Prepare)?;

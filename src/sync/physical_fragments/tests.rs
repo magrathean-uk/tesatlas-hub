@@ -27,7 +27,7 @@ pub(crate) fn stage_limits() -> SourceDbStageLimits {
     }
 }
 
-fn binding() -> ProjectionBinding {
+pub(crate) fn binding() -> ProjectionBinding {
     ProjectionBinding {
         installation_id: Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap(),
         account_id: Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap(),
@@ -37,11 +37,11 @@ fn binding() -> ProjectionBinding {
     }
 }
 
-fn snapshot_id() -> Uuid {
+pub(crate) fn snapshot_id() -> Uuid {
     Uuid::parse_str("44444444-4444-4444-8444-444444444444").unwrap()
 }
 
-fn sequence() -> SequenceRange {
+pub(crate) fn sequence() -> SequenceRange {
     SequenceRange {
         from_exclusive: 7,
         to_inclusive: 7,
@@ -85,7 +85,7 @@ fn seed_states(
     }
 }
 
-fn physical_drive() -> SourceDbDrivePhysicalV2_2 {
+pub(crate) fn physical_drive() -> SourceDbDrivePhysicalV2_2 {
     SourceDbDrivePhysicalV2_2 {
         id: 30,
         car_id: 1,
@@ -115,7 +115,7 @@ fn physical_drive() -> SourceDbDrivePhysicalV2_2 {
     }
 }
 
-fn physical_position() -> SourceDbPositionPhysicalV2_2 {
+pub(crate) fn physical_position() -> SourceDbPositionPhysicalV2_2 {
     SourceDbPositionPhysicalV2_2 {
         id: 40,
         car_id: 1,
@@ -165,7 +165,7 @@ fn seed_drive_and_position(stage: &mut SourceDbStage) {
         .expect("physical position");
 }
 
-fn physical_charging_process(
+pub(crate) fn physical_charging_process(
     id: i32,
     cost_e2: ProjectionFixedNumericV2_2,
 ) -> SourceDbChargingProcessPhysicalV2_2 {
@@ -206,7 +206,7 @@ fn seed_charging_processes(stage: &mut SourceDbStage) {
     }
 }
 
-fn physical_charge(id: i32, charging_process_id: i32) -> SourceDbChargePhysicalV2_2 {
+pub(crate) fn physical_charge(id: i32, charging_process_id: i32) -> SourceDbChargePhysicalV2_2 {
     SourceDbChargePhysicalV2_2 {
         id,
         charging_process_id,
@@ -233,7 +233,7 @@ fn physical_charge(id: i32, charging_process_id: i32) -> SourceDbChargePhysicalV
     }
 }
 
-fn physical_address(id: i32) -> SourceDbAddressPhysicalV2_2 {
+pub(crate) fn physical_address(id: i32) -> SourceDbAddressPhysicalV2_2 {
     SourceDbAddressPhysicalV2_2 {
         id,
         display_name: Some(String::new()),
@@ -256,7 +256,7 @@ fn physical_address(id: i32) -> SourceDbAddressPhysicalV2_2 {
     }
 }
 
-fn physical_geofence(id: i32) -> SourceDbGeofencePhysicalV2_2 {
+pub(crate) fn physical_geofence(id: i32) -> SourceDbGeofencePhysicalV2_2 {
     SourceDbGeofencePhysicalV2_2 {
         id,
         name: format!("geofence-{id}"),
@@ -320,7 +320,7 @@ fn chunk_limits() -> SourceDbPhysicalFragmentLimits {
     }
 }
 
-fn decode_pack(chunk: &BuiltProjectionPack, destination: &std::path::Path) {
+pub(crate) fn decode_pack(chunk: &BuiltProjectionPack, destination: &std::path::Path) {
     let input = File::open(&chunk.path).expect("compressed pack");
     let mut decoder = zstd::stream::read::Decoder::new(BufReader::new(input)).expect("decoder");
     let mut output = File::create(destination).expect("decoded pack");

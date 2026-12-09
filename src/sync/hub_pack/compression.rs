@@ -159,7 +159,7 @@ fn compression_worker_count_for(available: usize) -> u32 {
     available.clamp(1, MAX_COMPRESSION_WORKERS) as u32
 }
 
-fn compress_file_with_workers(
+pub(crate) fn compress_file_with_workers(
     source_path: &Path,
     destination_path: &Path,
     workers: u32,

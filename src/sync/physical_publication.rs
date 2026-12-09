@@ -16,6 +16,7 @@ use crate::{
     hub_pack::{ProjectionBinding, ProjectionPackError, ProjectionPackWriter},
     physical_fragments::{
         SourceDbPhysicalFragmentError, SourceDbPhysicalFragmentLimits,
+        write_staged_physical_stable_snapshot_v3_with_limits,
         write_staged_physical_updates_snapshot_v3_with_limits,
     },
     protocol::{CursorKey, ProtocolLimits, SequenceRange, Sha256Digest},
@@ -23,6 +24,48 @@ use crate::{
 };
 
 const MAX_IJSON_INTEGER: u64 = 9_007_199_254_740_991;
+
+/// How the Hub cuts a physical head into packs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhysicalPackLayout {
+    /// Each pack names its head (snapshot id, ordinal, sequence), so no pack
+    /// survives a head rotation. What every released App reads.
+    HeadBound,
+    /// Month-keyed chunks whose bytes name no head (hub-sync-v1@1.8.0): a
+    /// rotation reuses every pack of every month that did not change.
+    Stable,
+}
+
+static PACK_LAYOUT_STABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+thread_local! {
+    /// Overrides the process layout on this thread only (tests run in parallel).
+    static TEST_PACK_LAYOUT: std::cell::Cell<Option<PhysicalPackLayout>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Choose the layout every later publication builds. The default is
+/// [`PhysicalPackLayout::HeadBound`]; only the runtime switches it, once the
+/// served manifest can be negotiated per client.
+pub fn set_physical_pack_layout(layout: PhysicalPackLayout) {
+    PACK_LAYOUT_STABLE.store(
+        layout == PhysicalPackLayout::Stable,
+        std::sync::atomic::Ordering::Release,
+    );
+}
+
+pub fn physical_pack_layout() -> PhysicalPackLayout {
+    #[cfg(test)]
+    if let Some(layout) = TEST_PACK_LAYOUT.with(std::cell::Cell::get) {
+        return layout;
+    }
+    if PACK_LAYOUT_STABLE.load(std::sync::atomic::Ordering::Acquire) {
+        PhysicalPackLayout::Stable
+    } else {
+        PhysicalPackLayout::HeadBound
+    }
+}
 
 /// One phase's time within a [`HandbackRun`]: repeated work of the run (a
 /// repair recovery walks the kept vehicles again) adds to the same entry.
@@ -893,18 +936,30 @@ fn build_full_candidate(
     )?;
     #[cfg(test)]
     crate::hub_pack::record_verification("stage-emit", stage.path().display(), true);
-    let candidate = write_staged_physical_updates_snapshot_v3_with_limits(
-        stage,
-        &writer,
-        binding,
-        snapshot_id,
-        SequenceRange {
-            from_exclusive: head_sequence,
-            to_inclusive: head_sequence,
-        },
-        cursor_key,
-        fragment_limits,
-    )?;
+    let sequence = SequenceRange {
+        from_exclusive: head_sequence,
+        to_inclusive: head_sequence,
+    };
+    let candidate = match physical_pack_layout() {
+        PhysicalPackLayout::HeadBound => write_staged_physical_updates_snapshot_v3_with_limits(
+            stage,
+            &writer,
+            binding,
+            snapshot_id,
+            sequence,
+            cursor_key,
+            fragment_limits,
+        )?,
+        PhysicalPackLayout::Stable => write_staged_physical_stable_snapshot_v3_with_limits(
+            stage,
+            &writer,
+            binding,
+            snapshot_id,
+            sequence,
+            cursor_key,
+            fragment_limits,
+        )?,
+    };
     Ok(candidate)
 }
 
