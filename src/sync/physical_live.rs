@@ -31,7 +31,7 @@ mod step;
 mod store;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[allow(unused_imports)]
 pub(crate) use convert::SYNTH_POSITION_ID_BASE;

@@ -452,6 +452,8 @@ pub struct AppState {
     pack_cache: Arc<PackServeCache>,
     /// The live wait route's sequences and waiters (hub-sync-v1@1.7.0).
     live_wait: Arc<live_wait::LiveWait>,
+    /// The live overlay of this process (hub-sync-v1@1.5.0), when one is installed.
+    live_overlay: Arc<crate::runtime::live_overlay::LiveOverlaySlot>,
     fleet_telemetry: Option<Arc<FleetTelemetryIngress>>,
 }
 
@@ -657,6 +659,7 @@ impl AppState {
             pack_streams_by_device: Arc::new(Mutex::new(HashMap::new())),
             pack_cache: Arc::new(PackServeCache::default()),
             live_wait: live_wait::process(),
+            live_overlay: crate::runtime::live_overlay::process_slot(),
             fleet_telemetry: fleet_telemetry.map(Arc::new),
         }
     }
@@ -1962,6 +1965,7 @@ async fn manifest(
         hub_sync_v1::BootstrapSelection::Selected14 => {
             return hub_sync_v1::bootstrap_manifest(&state, scope, vehicle_id, true).await;
         }
+        hub_sync_v1::BootstrapSelection::Selected15 => return hub_sync_v1::bootstrap_manifest_live(&state, scope, vehicle_id),
         hub_sync_v1::BootstrapSelection::Unsupported => {
             return hub_sync_v1::unavailable_bootstrap_manifest();
         }
@@ -2355,6 +2359,15 @@ async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Re
                                 }
                             }
                         }
+                        // A pack of the live overlay's journal (read-only, no lease).
+                        match hub_sync_v1::live_overlay_pack(&state, scope, digest) {
+                            Ok(Some(pack)) => {
+                                delta_pack = true;
+                                break 'current (pack, true);
+                            }
+                            Ok(None) => {}
+                            Err(response) => return response,
+                        }
                         // Issues #98/#109: a digest offered to this device
                         // stays fetchable for its lease after a rotation.
                         match hub_sync_v1::offered_pack(&state, scope, digest, now_ms) {
@@ -2367,7 +2380,7 @@ async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Re
                                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
                             }
                             Ok(None) if state.cursor_key.is_none() => {
-                                return prepared_pack_without_cursor_key(&state.store, digest, scope);
+                                return hub_sync_v1::prepared_pack_without_cursor_key(&state.store, digest, scope);
                             }
                             Ok(None) => return StatusCode::NOT_FOUND.into_response(),
                             Err(response) => return response,
@@ -2456,25 +2469,6 @@ async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Re
         &state.pack_cache,
     )
     .await
-}
-
-/// A Hub with no cursor key cannot verify a prepared pack's receipt, so the 503
-/// is for a digest the device may be served that has a catalogued month. Any
-/// other digest, an ungranted one included, is the empty 404 of an unknown
-/// digest: the grant decides before the missing key can tell them apart.
-fn prepared_pack_without_cursor_key(
-    store: &HubStore,
-    digest: Sha256Digest,
-    scope: VehicleScope,
-) -> Response {
-    match crate::sync::prepared_map::current_pack_candidate_exists(store, digest, scope) {
-        Ok(false) => StatusCode::NOT_FOUND.into_response(),
-        Ok(true) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        Err(error) => {
-            tracing::error!(%error, %digest, "cannot check prepared pack catalogue without a cursor key");
-            StatusCode::SERVICE_UNAVAILABLE.into_response()
-        }
-    }
 }
 
 fn authorize_device(

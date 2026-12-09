@@ -352,12 +352,39 @@ fn lines_hash(connection: &Connection, sql: &str, columns: usize) -> (u64, Strin
     (n, hex::encode(hash.finalize()))
 }
 
-fn unpack(step: &PreparedLiveStep, dir: &Path) -> Vec<PathBuf> {
+/// One pack of a step as the App reads it: the file and what the receipt says of it.
+pub(crate) struct PackFile {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub uncompressed_bytes: u64,
+    pub ordinal: u32,
+}
+
+/// What the App already holds when it verifies a live step.
+pub(crate) struct AppExpectation<'a> {
+    pub key: &'a CursorKey,
+    pub target_raw_sha256: &'a str,
+    pub selected_car_id: i64,
+}
+
+fn pack_files(step: &PreparedLiveStep) -> Vec<PackFile> {
     step.packs
+        .iter()
+        .map(|pack| PackFile {
+            path: pack.path.clone(),
+            sha256: pack.sha256.to_string(),
+            uncompressed_bytes: pack.uncompressed_bytes,
+            ordinal: pack.ordinal,
+        })
+        .collect()
+}
+
+fn unpack(packs: &[PackFile], dir: &Path) -> Vec<PathBuf> {
+    packs
         .iter()
         .map(|pack| {
             let compressed = std::fs::read(&pack.path).unwrap();
-            assert_eq!(Sha256::digest(&compressed).as_slice(), pack.sha256.as_bytes().as_slice());
+            assert_eq!(hex::encode(Sha256::digest(&compressed)), pack.sha256);
             let decoded = zstd::stream::decode_all(&compressed[..]).unwrap();
             assert_eq!(decoded.len() as u64, pack.uncompressed_bytes);
             let path = dir.join(format!("part-{}.sqlite", pack.ordinal));
@@ -370,9 +397,24 @@ fn unpack(step: &PreparedLiveStep, dir: &Path) -> Vec<PathBuf> {
 /// The App's staging and verification of a changed set, plus the live rules.
 /// Returns the stage connection so a caller can read the rows.
 fn verify_like_app(step: &PreparedLiveStep, fx: &Fx) -> Result<(tempfile::TempDir, Vec<PathBuf>), String> {
+    let expect = AppExpectation {
+        key: &fx.key,
+        target_raw_sha256: &fx.head.target_raw_sha256,
+        selected_car_id: fx.binding.selected_car_id,
+    };
+    verify_receipt_like_app(&step.receipt_json, &pack_files(step), &expect)
+}
+
+/// The App's staging and verification of a receipt and its packs; also run by
+/// the end-to-end live wire test on what the Hub serves.
+pub(crate) fn verify_receipt_like_app(
+    receipt_json: &[u8],
+    packs: &[PackFile],
+    expect: &AppExpectation<'_>,
+) -> Result<(tempfile::TempDir, Vec<PathBuf>), String> {
     let work = tempfile::tempdir().unwrap();
-    let receipt: Json = serde_json::from_slice(&step.receipt_json).map_err(|e| e.to_string())?;
-    if !ManifestSigning::from_cursor_key(&fx.key).verifies_control_document(&step.receipt_json) {
+    let receipt: Json = serde_json::from_slice(receipt_json).map_err(|e| e.to_string())?;
+    if !ManifestSigning::from_cursor_key(expect.key).verifies_control_document(receipt_json) {
         return Err("receipt signature".into());
     }
     // 1.5 receipt rules.
@@ -383,10 +425,10 @@ fn verify_like_app(step: &PreparedLiveStep, fx: &Fx) -> Result<(tempfile::TempDi
     if to != from + 1 || receipt["live_sequence"].as_u64() != Some(to) {
         return Err("live sequence members".into());
     }
-    if receipt["target_raw_sha256"] != json!(fx.head.target_raw_sha256) {
+    if receipt["target_raw_sha256"] != json!(expect.target_raw_sha256) {
         return Err("target_raw_sha256 is not the head's commitment".into());
     }
-    let paths = unpack(step, work.path());
+    let paths = unpack(packs, work.path());
     if paths.len() != receipt["chunks"].as_array().unwrap().len() {
         return Err("delta pack count mismatch".into());
     }
@@ -482,7 +524,7 @@ fn verify_like_app(step: &PreparedLiveStep, fx: &Fx) -> Result<(tempfile::TempDi
         return Err("delta signed witness hash or count mismatch".into());
     }
     verify_closure(&stage)?;
-    verify_scope_and_values(&stage, fx.binding.selected_car_id)?;
+    verify_scope_and_values(&stage, expect.selected_car_id)?;
     // 1.5 live pack rules.
     if count(&stage, "tombstones") != 0 {
         return Err("live changed set deletes rows".into());

@@ -2746,6 +2746,7 @@ include!("refresh_basis_tests.rs");
 include!("refresh_view_tests.rs");
 include!("refresh_tail_tests.rs");
 include!("refresh_route_tests.rs");
+include!("live_wire_tests.rs");
 
 fn broken_drive_stage(source: &SourceDbHistory, directory: &Path) -> SourceDbStage {
     let mut stage = SourceDbStage::create(directory, SourceDbStageLimits {
