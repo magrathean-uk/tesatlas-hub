@@ -40,6 +40,7 @@
 //! (a change seen twice only wakes a waiter twice).
 
 use super::*;
+use rusqlite::OptionalExtension;
 use std::sync::{Mutex, PoisonError};
 use tokio::sync::{oneshot, watch};
 
@@ -110,12 +111,31 @@ struct Channel {
     sampler_running: bool,
     /// What the interim sampler last saw. `None` until its first sample.
     sampled: Option<Sampled>,
+    /// Whether the head in the state came from a publisher or a sample, so a
+    /// first sample never overwrites one a publisher already set.
+    head_known: bool,
 }
 
+/// What one interim sample read. The heads are compared whole (a rotation to
+/// another snapshot is a change), but only the sequence is reported.
 #[derive(Clone, PartialEq)]
 struct Sampled {
-    head_sequence: Option<u64>,
+    /// The physical head: sequence and snapshot.
+    physical_head: Option<(i64, String)>,
+    /// The V2 lineage head the Hub's own collector publishes: sequence and digest.
+    v2_head: Option<(i64, String)>,
     view: Option<crate::source_db_reader::SourceDbPositionCheckpoint>,
+}
+
+impl Sampled {
+    /// The head sequence a wait reports: the physical head's, else the lineage's.
+    fn head_sequence(&self) -> u64 {
+        self.physical_head
+            .as_ref()
+            .or(self.v2_head.as_ref())
+            .and_then(|(sequence, _)| u64::try_from(*sequence).ok())
+            .unwrap_or(0)
+    }
 }
 
 struct Waiter {
@@ -172,6 +192,7 @@ impl LiveWait {
             users: 0,
             sampler_running: false,
             sampled: None,
+            head_known: false,
         })
     }
 
@@ -179,6 +200,16 @@ impl LiveWait {
     pub(crate) fn state(&self, vehicle_id: Uuid) -> LiveState {
         let mut inner = self.lock();
         *self.channel(&mut inner, vehicle_id).sender.borrow()
+    }
+
+    /// Whether the vehicle's first sample has been taken.
+    fn baseline_ready(&self, vehicle_id: Uuid) -> bool {
+        self.lock().channels.get(&vehicle_id).is_some_and(|channel| channel.sampled.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sampled(&self, vehicle_id: Uuid) -> bool {
+        self.baseline_ready(vehicle_id)
     }
 
     #[cfg(test)]
@@ -241,17 +272,20 @@ impl LiveWait {
             let channel = self.channel(&mut inner, vehicle_id);
             match channel.sampled.replace(sampled.clone()) {
                 None => {
-                    // The baseline: the head is adopted without a change.
-                    let head = sampled.head_sequence.unwrap_or(0);
-                    channel.sender.send_if_modified(|state| {
-                        let moved = state.head_sequence != head;
-                        state.head_sequence = head;
-                        moved
-                    });
+                    // The baseline: the head is adopted without a change, and
+                    // only when no publisher has set one.
+                    if !channel.head_known {
+                        channel.head_known = true;
+                        let head = sampled.head_sequence();
+                        channel.sender.send_if_modified(|state| {
+                            state.head_sequence = head;
+                            false
+                        });
+                    }
                 }
                 Some(previous) => {
-                    if previous.head_sequence != sampled.head_sequence {
-                        changes.push(LiveChange::Head { head_sequence: sampled.head_sequence.unwrap_or(0) });
+                    if previous.physical_head != sampled.physical_head || previous.v2_head != sampled.v2_head {
+                        changes.push(LiveChange::Head { head_sequence: sampled.head_sequence() });
                     }
                     if previous.view != sampled.view {
                         changes.push(LiveChange::ViewRefreshed);
@@ -287,7 +321,11 @@ impl LiveWait {
 impl LivePublisher for LiveWait {
     fn publish(&self, vehicle_id: Uuid, change: LiveChange) {
         let mut inner = self.lock();
-        self.channel(&mut inner, vehicle_id).sender.send_if_modified(|state| match change {
+        let channel = self.channel(&mut inner, vehicle_id);
+        if matches!(change, LiveChange::Head { .. }) {
+            channel.head_known = true;
+        }
+        channel.sender.send_if_modified(|state| match change {
             LiveChange::ViewRefreshed => {
                 state.live_sequence += 1;
                 true
@@ -311,14 +349,30 @@ impl LivePublisher for LiveWait {
     }
 }
 
-/// What the interim sampler reads: the head's sequence and the history refresh
-/// basis, both single read-only catalogue reads. `None` when the catalogue
-/// could not be read (the next sample tries again).
+/// What the interim sampler reads: the physical head's row, the lineage head
+/// and the history refresh basis, each a single read-only catalogue read by key.
+/// `None` when the catalogue could not be read (the next sample tries again).
 fn read_sample(store: &HubStore, vehicle_id: Uuid) -> Option<Sampled> {
-    let head_sequence = match store.v2_head(vehicle_id) {
-        Ok(head) => head.and_then(|(_, sequence, _)| u64::try_from(sequence).ok()),
+    let physical_head = match store.open().and_then(|connection| {
+        connection
+            .query_row(
+                "SELECT head_sequence, snapshot_id FROM pending_physical_v3_admissions WHERE vehicle_id = ?1",
+                [vehicle_id.to_string()],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(crate::db::StoreError::Query)
+    }) {
+        Ok(head) => head,
         Err(error) => {
-            tracing::debug!(%error, %vehicle_id, "live wait cannot read the head sequence");
+            tracing::debug!(%error, %vehicle_id, "live wait cannot read the physical head");
+            return None;
+        }
+    };
+    let v2_head = match store.v2_head(vehicle_id) {
+        Ok(head) => head.map(|(_, sequence, digest)| (sequence, digest.to_string())),
+        Err(error) => {
+            tracing::debug!(%error, %vehicle_id, "live wait cannot read the lineage head");
             return None;
         }
     };
@@ -329,7 +383,7 @@ fn read_sample(store: &HubStore, vehicle_id: Uuid) -> Option<Sampled> {
             return None;
         }
     };
-    Some(Sampled { head_sequence, view })
+    Some(Sampled { physical_head, v2_head, view })
 }
 
 struct Registration {
@@ -426,6 +480,10 @@ impl WaitAuthorization {
     }
 }
 
+fn news(state: LiveState) -> Response {
+    ([(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))], Json(state)).into_response()
+}
+
 fn answer(status: StatusCode) -> Response {
     (status, [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))]).into_response()
 }
@@ -454,6 +512,9 @@ pub(super) async fn wait(
         // A HEAD checks the route and the grant and does not wait.
         return answer(StatusCode::NO_CONTENT);
     }
+    // The wait's own clock starts here, so a first read never stretches it.
+    let deadline = tokio::time::sleep(query.timeout);
+    tokio::pin!(deadline);
     let live = Arc::clone(&state.live_wait);
     let Ok(Registration { first_user, guard, mut replaced }) = live.register(device.device_id, vehicle_id) else {
         return (
@@ -462,12 +523,24 @@ pub(super) async fn wait(
         )
             .into_response();
     };
+    let mut receiver = live.subscribe(vehicle_id);
+    // A caller that is already behind is answered before anything is read.
+    {
+        let current = *receiver.borrow();
+        if current.live_sequence != query.after_live_sequence
+            || query.after_head_sequence.is_some_and(|head| head != current.head_sequence)
+        {
+            return news(current);
+        }
+    }
     if first_user {
-        // The baseline (or what changed while nobody waited) is read before the
-        // wait starts, then the sampler keeps watching while anyone waits.
         // The sampler starts first, so a client that leaves during the first
         // read cannot strand the "running" flag.
         live.spawn_sampler(Arc::clone(&state.store), vehicle_id);
+    }
+    if first_user || !live.baseline_ready(vehicle_id) {
+        // The baseline (or what changed while nobody waited) is read before the
+        // wait starts; the sampler keeps watching while anyone waits.
         live.sample_and_apply(&state.store, vehicle_id).await;
     }
     let authorization = state.require_device_auth.then(|| WaitAuthorization {
@@ -481,11 +554,8 @@ pub(super) async fn wait(
     });
     let authorization = authorization.map(Arc::new);
 
-    let mut receiver = live.subscribe(vehicle_id);
     let started_head = receiver.borrow().head_sequence;
     let head_baseline = query.after_head_sequence.unwrap_or(started_head);
-    let deadline = tokio::time::sleep(query.timeout);
-    tokio::pin!(deadline);
     let mut recheck = tokio::time::interval(AUTH_RECHECK);
     recheck.tick().await; // the first tick is immediate
     let response = loop {
@@ -494,11 +564,7 @@ pub(super) async fn wait(
         // Hub restarted since the caller last waited, which the caller also
         // answers with a catch-up.
         if current.live_sequence != query.after_live_sequence || current.head_sequence != head_baseline {
-            break (
-                [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-                Json(current),
-            )
-                .into_response();
+            break news(current);
         }
         tokio::select! {
             changed = receiver.changed() => {

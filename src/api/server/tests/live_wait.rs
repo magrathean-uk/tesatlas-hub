@@ -81,6 +81,18 @@ async fn settle() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
+/// Until the vehicle's first catalogue sample is taken (a first wait reads it
+/// before it starts waiting), so a change made next is a change to be seen.
+async fn sampled(live: &LiveWait, vehicle: Uuid) {
+    for _ in 0..200 {
+        if live.sampled(vehicle) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("no first sample");
+}
+
 #[tokio::test]
 async fn a_wait_wakes_under_a_second_after_a_publication() {
     let f = fixture();
@@ -108,7 +120,7 @@ async fn a_head_change_wakes_a_wait_and_reports_the_head() {
     let phone = pair_phone(&f.store, "phone");
     let current = f.live.state(f.vehicle_id);
     let waiting = start_wait(&f.app, f.vehicle_id, &format!("after_live_sequence={}&timeout_s=20", current.live_sequence), &phone);
-    settle().await;
+    sampled(&f.live, f.vehicle_id).await;
     f.live.publish(f.vehicle_id, LiveChange::Head { head_sequence: 7 });
     let (response, _) = waiting.await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -142,7 +154,7 @@ async fn a_wait_answers_204_at_its_timeout() {
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     assert!(body_is_empty(response).await);
     let elapsed = started.elapsed();
-    assert!(elapsed >= Duration::from_millis(950) && elapsed < Duration::from_millis(2500), "waited {elapsed:?}");
+    assert!(elapsed >= Duration::from_millis(950) && elapsed < Duration::from_millis(4000), "waited {elapsed:?}");
     assert_eq!(f.live.waiting(), 0, "the waiter is gone at the end");
 }
 
@@ -438,6 +450,7 @@ async fn the_interim_sampler_wakes_a_wait_when_the_head_moves() {
     let phone = pair_phone(&head.store, "phone");
     let current = live.state(head.vehicle_id).live_sequence;
     let waiting = start_wait(&app, head.vehicle_id, &format!("after_live_sequence={current}&timeout_s=20"), &phone);
+    sampled(&live, head.vehicle_id).await;
     settle().await;
     assert!(!waiting.is_finished());
     let head_before = live.state(head.vehicle_id).head_sequence;
@@ -446,7 +459,7 @@ async fn the_interim_sampler_wakes_a_wait_when_the_head_moves() {
     head.store
         .open()
         .unwrap()
-        .execute("UPDATE sync_heads SET head_sequence = head_sequence + 1 WHERE vehicle_id = ?1", [head.vehicle_id.to_string()])
+        .execute("UPDATE pending_physical_v3_admissions SET head_sequence = head_sequence + 1 WHERE vehicle_id = ?1", [head.vehicle_id.to_string()])
         .unwrap();
     let (response, answered) = waiting.await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);

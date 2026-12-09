@@ -75,6 +75,11 @@ or deployment instructions.
   examples, cases, and content hash. Distribute the complete directory because
   its OpenAPI references adjacent schema files. Offline checks run with
   `./conformance/run --profile hub-http-v1@1.2.0`.
+- `profiles/hub-sync-v1/1.7.0/` — candidate live wait: one route,
+  `GET /v1/vehicles/{vehicle_id}/sync/wait`, a long poll (at most 25 s) that
+  answers when the vehicle's live sequence or head moves, and the
+  `sync.live_wait` discovery token for a client that selects the profile. It
+  includes 1.6.0 and changes no manifest, pack or bundle.
 - `profiles/hub-sync-v1/1.6.0/` — candidate pack bundle: one route,
   `GET /v1/vehicles/{vehicle_id}/sync/bundle`, that streams the packs of a
   bootstrap manifest as length-prefixed frames, resumable with `from_chunk`, and

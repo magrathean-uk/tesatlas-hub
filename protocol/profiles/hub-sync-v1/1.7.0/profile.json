@@ -1,0 +1,53 @@
+{
+  "base": "Every rule, route, schema, signed document and status set of hub-sync-v1@1.6.0 applies unchanged, and through it those of 1.4.0. This profile adds one read route and one discovery token; it changes no manifest, changes-since, signing-key, pack or bundle document.",
+  "capability": {
+    "advertisement": "Discovery's capabilities member names sync.live_wait after sync.pack_bundle, only to a request that carries exactly one x-teslatlas-sync-profile header whose value is exactly hub-sync-v1@1.7.0, and only on a Hub that advertises sync.packs. Selecting 1.7.0 also names sync.pack_bundle, because 1.7.0 includes 1.6.0; a request that selects 1.6.0 receives sync.pack_bundle only, and every other discovery request receives the hub-http-v1@1.3.0 document unchanged, because both tokens contain characters outside the 1.3.0 capability grammar ^[a-z0-9.]{1,64}$.",
+    "request_header": "x-teslatlas-sync-profile",
+    "request_value": "hub-sync-v1@1.7.0",
+    "token": "sync.live_wait"
+  },
+  "cases": "cases.json",
+  "contract_version": "1.7.0",
+  "license": "Apache-2.0",
+  "live_wait": {
+    "answers": {
+      "200": "application/json, Cache-Control no-store: {\"live_sequence\": M, \"head_sequence\": H}, both unsigned decimal integers, the vehicle's live sequence and head sequence at the moment of the answer.",
+      "204": "Empty, Cache-Control no-store: timeout_s passed with nothing new. The client waits again with the same values.",
+      "400": "Empty: a malformed, repeated, missing-required or unknown query parameter, or a timeout_s outside 1 to 25.",
+      "401": "The usual empty bearer refusal, at the start and at any point while a wait is open.",
+      "404": "The vehicle is unknown, retired or not granted to the device: the answer of the manifest route, at the start and at any point while a wait is open.",
+      "409": "Empty: another wait of the same device replaced this one.",
+      "503": "With Retry-After: 5 when the Hub already holds 64 waiters of other devices; a catalogue that cannot be read is the usual 503 of the other routes, without it."
+    },
+    "auth": "Bearer, as every hub-sync-v1 route, and the vehicle grant, checked before the query is read. Both are read again every 2 seconds while a wait is open, so a revoked device or a removed grant ends its wait.",
+    "bounds": {
+      "global_waiters": 64,
+      "in_flight_cap": "A wait is outside the Hub's in-flight request cap and its 15 second handler timeout, which would end it; it is bounded by this table instead.",
+      "pack_slots": "A wait takes no pack-stream slot and does not count against the 2 per device or 8 global limits of pack streams.",
+      "per_device": "One. A second wait of the same device (any vehicle) replaces the first, which ends with 409; the replacement is never refused for the global bound.",
+      "timeout_s": "1 to 25 inclusive, default 25: short enough for NAT and URLSession idle limits."
+    },
+    "client": "On 200 the client calls changes-since and applies what it returns, then waits again with the live_sequence of the 200 (and head_sequence as after_head_sequence). On 204 it waits again at once. On any error it backs off (1, 2, 5, 15, 60 seconds). A client that does not see sync.live_wait never calls the route.",
+    "head": "head_sequence is the sequence of the vehicle's physical head. A wait is also answered when the head is not the one the wait started against, or not after_head_sequence when the client gave it.",
+    "head_request": "HEAD checks the route, the bearer and the grant and answers 204 at once, without waiting.",
+    "live_sequence": "A per-vehicle unsigned integer that only the Hub advances, by one for each applied change to what a client reads (an incremental view refresh, a live journal step, a new head). It starts, after each Hub restart, at the restart time in milliseconds since the epoch, so a value a client holds from before a restart is below the new one.",
+    "method": "GET",
+    "path": "/v1/vehicles/{vehicle_id}/sync/wait",
+    "query": {
+      "after_head_sequence": "Optional, decimal digits: the head_sequence the client holds. When given, any other head is news.",
+      "after_live_sequence": "Required, decimal digits: the live_sequence the client last saw. 0 means 'never'.",
+      "rule": "Each parameter at most once; no other parameter. Anything else is an empty 400.",
+      "timeout_s": "Optional, decimal digits, 1 to 25, default 25."
+    },
+    "rule": "The wait is answered with 200 at once when the vehicle's live_sequence is not after_live_sequence (a larger value means news; a smaller one means the Hub restarted since the client last saw it, and the client catches up in the same way), or when the head is not the expected one. Otherwise it is answered with 200 as soon as either changes, and with 204 at timeout_s."
+  },
+  "previous_profile": "hub-sync-v1@1.6.0",
+  "profile_id": "hub-sync-v1@1.7.0",
+  "schema_dialect": "https://json-schema.org/draft/2020-12/schema",
+  "status": "candidate: served by the Hub; the phone client that consumes it is pending",
+  "unchanged": [
+    "hub-sync-v1@1.3.0, 1.4.0, 1.5.0 and 1.6.0 manifests, requests and responses, and the bundle route",
+    "GET /v1/packs/sha256/{object_name} and every pack's bytes",
+    "hub-http-v1@1.3.0 discovery for any request that does not select this profile"
+  ]
+}
