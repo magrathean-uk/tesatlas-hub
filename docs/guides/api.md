@@ -254,7 +254,7 @@ Authorization: Bearer ...
 - `204`, empty, when `timeout_s` passes with nothing new: wait again.
 - `401` and `404` are the bearer and vehicle-grant refusals of the other
   routes (an ungranted vehicle is the answer for an unknown one). Both are
-  checked again every 2 seconds while a wait is open, so a revoked device or a
+  checked again every 5 seconds while a wait is open, so a revoked device or a
   removed grant ends its wait with the same answer.
 - `409`, empty: another wait of the same device replaced this one. `503` with
   `Retry-After: 5`: the Hub already holds 64 waiters of other devices.

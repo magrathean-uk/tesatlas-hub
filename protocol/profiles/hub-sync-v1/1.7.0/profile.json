@@ -19,7 +19,7 @@
       "409": "Empty: another wait of the same device replaced this one.",
       "503": "With Retry-After: 5 when the Hub already holds 64 waiters of other devices; a catalogue that cannot be read is the usual 503 of the other routes, without it."
     },
-    "auth": "Bearer, as every hub-sync-v1 route, and the vehicle grant, checked before the query is read. Both are read again every 2 seconds while a wait is open, so a revoked device or a removed grant ends its wait.",
+    "auth": "Bearer, as every hub-sync-v1 route, and the vehicle grant, checked before the query is read. Both are read again every 5 seconds while a wait is open, so a revoked device or a removed grant ends its wait.",
     "bounds": {
       "global_waiters": 64,
       "in_flight_cap": "A wait is outside the Hub's in-flight request cap and its 15 second handler timeout, which would end it; it is bounded by this table instead.",

@@ -18,8 +18,8 @@
 //! [`MAX_WAITERS`] waiters in all (a further device gets `503` with
 //! `Retry-After: 5`). A waiter holds no slot of any kind once its client
 //! disconnects: the handler future is dropped and its guard frees the entry.
-//! The bearer and the vehicle grant are read again every [`AUTH_RECHECK`] while
-//! a wait is open, so a revoked device or a removed grant ends its wait.
+//! The bearer and the vehicle grant are read again every [`AUTH_RECHECK`] (5 s)
+//! while a wait is open, so a revoked device or a removed grant ends its wait.
 //!
 //! # The publishing seam
 //!
@@ -33,10 +33,12 @@
 //!   is ahead of the current one).
 //!
 //! Until the refresh calls the publisher itself, an interim sampler feeds the
-//! same trait: while a vehicle has at least one waiter, one task reads its head
-//! sequence and its history refresh basis every [`SAMPLE_INTERVAL`] and publishes
-//! what changed. It stops when the last waiter leaves, so an idle Hub does no
-//! sampling at all. A publisher call makes the sampler redundant but not wrong
+//! same trait: while a vehicle has at least one waiter, one task looks at the
+//! catalogue every [`SAMPLE_INTERVAL`] on one held connection, reads nothing unless
+//! SQLite's `data_version` says another connection committed, and then reads
+//! the vehicle's physical head, lineage head and history refresh basis and
+//! publishes what changed. It stops when the last waiter leaves, so an idle Hub
+//! does no sampling at all. A publisher call makes the sampler redundant but not wrong
 //! (a change seen twice only wakes a waiter twice).
 
 use super::*;
@@ -52,8 +54,12 @@ const LIVE_WAIT_PROFILE_ID: &str = "hub-sync-v1@1.7.0";
 pub(super) const MAX_WAITERS: usize = 64;
 const DEFAULT_TIMEOUT_S: u64 = 25;
 const MAX_TIMEOUT_S: u64 = 25;
-/// How often the bearer and the grant are read while a wait is open.
-const AUTH_RECHECK: Duration = Duration::from_secs(2);
+/// How often the bearer and the grant are read while a wait is open. Each
+/// waiter's phase is spread over a further [`RECHECK_SPREAD_MS`], and the reads
+/// take one turn at a time: 64 waiters reading the catalogue at once cost far
+/// more CPU than the same reads in turn.
+const AUTH_RECHECK: Duration = Duration::from_secs(5);
+const RECHECK_SPREAD_MS: u64 = 2_500;
 /// The interim sampler's period; a wake after a change is at most this late.
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
 const BUSY_RETRY_AFTER_S: &str = "5";
@@ -114,6 +120,16 @@ struct Channel {
     /// Whether the head in the state came from a publisher or a sample, so a
     /// first sample never overwrites one a publisher already set.
     head_known: bool,
+    /// The interim sampler's held connection and last reading.
+    reader: Arc<Mutex<SamplerReader>>,
+}
+
+/// The interim sampler's held read connection and what it last read.
+#[derive(Default)]
+struct SamplerReader {
+    connection: Option<rusqlite::Connection>,
+    data_version: Option<i64>,
+    last: Option<Sampled>,
 }
 
 /// What one interim sample read. The heads are compared whole (a rotation to
@@ -153,6 +169,8 @@ struct Inner {
 /// Per-vehicle live sequences, their waiters and the bounds on both.
 pub(crate) struct LiveWait {
     inner: Mutex<Inner>,
+    /// One recheck of a bearer and a grant at a time.
+    rechecks: tokio::sync::Semaphore,
     max_waiters: usize,
     /// Where every vehicle's sequence starts: the creation time in milliseconds,
     /// so a sequence a client held before a restart is never ahead of the new
@@ -164,6 +182,7 @@ impl LiveWait {
     pub(crate) fn new() -> Self {
         Self {
             inner: Mutex::new(Inner::default()),
+            rechecks: tokio::sync::Semaphore::new(1),
             max_waiters: MAX_WAITERS,
             base_sequence: current_epoch_ms()
                 .ok()
@@ -193,6 +212,7 @@ impl LiveWait {
             sampler_running: false,
             sampled: None,
             head_known: false,
+            reader: Arc::new(Mutex::new(SamplerReader::default())),
         })
     }
 
@@ -253,6 +273,11 @@ impl LiveWait {
         })
     }
 
+    fn channel_reader(&self, vehicle_id: Uuid) -> Arc<Mutex<SamplerReader>> {
+        let mut inner = self.lock();
+        Arc::clone(&self.channel(&mut inner, vehicle_id).reader)
+    }
+
     fn subscribe(&self, vehicle_id: Uuid) -> watch::Receiver<LiveState> {
         let mut inner = self.lock();
         self.channel(&mut inner, vehicle_id).sender.subscribe()
@@ -262,7 +287,8 @@ impl LiveWait {
     /// sample only sets the baseline).
     async fn sample_and_apply(self: &Arc<Self>, store: &Arc<HubStore>, vehicle_id: Uuid) {
         let store = Arc::clone(store);
-        let Ok(sampled) = tokio::task::spawn_blocking(move || read_sample(&store, vehicle_id)).await else {
+        let reader = Arc::clone(&self.channel_reader(vehicle_id));
+        let Ok(sampled) = tokio::task::spawn_blocking(move || read_sample(&store, vehicle_id, &reader)).await else {
             return;
         };
         let Some(sampled) = sampled else { return };
@@ -309,6 +335,10 @@ impl LiveWait {
                     let channel = live.channel(&mut inner, vehicle_id);
                     if channel.users == 0 {
                         channel.sampler_running = false;
+                        // An idle vehicle holds no connection.
+                        let mut reader = channel.reader.lock().unwrap_or_else(PoisonError::into_inner);
+                        reader.connection = None;
+                        reader.data_version = None;
                         return;
                     }
                 }
@@ -349,41 +379,53 @@ impl LivePublisher for LiveWait {
     }
 }
 
-/// What the interim sampler reads: the physical head's row, the lineage head
-/// and the history refresh basis, each a single read-only catalogue read by key.
-/// `None` when the catalogue could not be read (the next sample tries again).
-fn read_sample(store: &HubStore, vehicle_id: Uuid) -> Option<Sampled> {
-    let physical_head = match store.open().and_then(|connection| {
-        connection
-            .query_row(
-                "SELECT head_sequence, snapshot_id FROM pending_physical_v3_admissions WHERE vehicle_id = ?1",
-                [vehicle_id.to_string()],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()
-            .map_err(crate::db::StoreError::Query)
-    }) {
-        Ok(head) => head,
-        Err(error) => {
-            tracing::debug!(%error, %vehicle_id, "live wait cannot read the physical head");
-            return None;
+/// What the interim sampler reads, on the held connection: nothing at all when
+/// `PRAGMA data_version` is the one of the last read (no other connection has
+/// committed), else the physical head's row, the lineage head's row and the
+/// history refresh basis. `None` when the catalogue could not be read (the next
+/// sample tries again).
+fn read_sample(store: &HubStore, vehicle_id: Uuid, reader: &Mutex<SamplerReader>) -> Option<Sampled> {
+    let mut reader = reader.lock().unwrap_or_else(PoisonError::into_inner);
+    let reader = &mut *reader;
+    let result = (|| -> Result<Sampled, crate::db::StoreError> {
+        if reader.connection.is_none() {
+            reader.connection = Some(store.open()?);
         }
-    };
-    let v2_head = match store.v2_head(vehicle_id) {
-        Ok(head) => head.map(|(_, sequence, digest)| (sequence, digest.to_string())),
-        Err(error) => {
-            tracing::debug!(%error, %vehicle_id, "live wait cannot read the lineage head");
-            return None;
+        let connection = reader.connection.as_ref().expect("connection was just opened");
+        let data_version: i64 = connection
+            .query_row("PRAGMA data_version", [], |row| row.get(0))
+            .map_err(crate::db::StoreError::Query)?;
+        if let (Some(last), Some(version)) = (reader.last.as_ref(), reader.data_version)
+            && version == data_version
+        {
+            return Ok(last.clone());
         }
-    };
-    let view = match store.history_refresh_basis(vehicle_id) {
-        Ok(basis) => basis.map(|(_, checkpoint)| checkpoint),
+        let key = vehicle_id.to_string();
+        let head = |sql: &str| {
+            connection
+                .query_row(sql, [key.as_str()], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+                .optional()
+                .map_err(crate::db::StoreError::Query)
+        };
+        let physical_head =
+            head("SELECT head_sequence, snapshot_id FROM pending_physical_v3_admissions WHERE vehicle_id = ?1")?;
+        let v2_head = head("SELECT head_sequence, head_digest FROM sync_heads WHERE vehicle_id = ?1")?;
+        let view = store.history_refresh_basis(vehicle_id)?.map(|(_, checkpoint)| checkpoint);
+        let sampled = Sampled { physical_head, v2_head, view };
+        reader.data_version = Some(data_version);
+        reader.last = Some(sampled.clone());
+        Ok(sampled)
+    })();
+    match result {
+        Ok(sampled) => Some(sampled),
         Err(error) => {
-            tracing::debug!(%error, %vehicle_id, "live wait cannot read the history refresh basis");
-            return None;
+            // A connection that failed is not trusted again.
+            reader.connection = None;
+            reader.data_version = None;
+            tracing::debug!(%error, %vehicle_id, "live wait cannot sample the catalogue");
+            None
         }
-    };
-    Some(Sampled { physical_head, v2_head, view })
+    }
 }
 
 struct Registration {
@@ -587,8 +629,9 @@ pub(super) async fn wait(
 
     let started_head = receiver.borrow().head_sequence;
     let head_baseline = query.after_head_sequence.unwrap_or(started_head);
-    let mut recheck = tokio::time::interval(AUTH_RECHECK);
-    recheck.tick().await; // the first tick is immediate
+    let spread = Duration::from_millis(u64::try_from(device.device_id.as_u128() % u128::from(RECHECK_SPREAD_MS)).unwrap_or(0));
+    let mut recheck = tokio::time::interval_at(tokio::time::Instant::now() + AUTH_RECHECK + spread, AUTH_RECHECK);
+    recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let response = loop {
         let current = *receiver.borrow_and_update();
         // A sequence other than the caller's is news; one above ours means the
@@ -608,6 +651,7 @@ pub(super) async fn wait(
             _ = recheck.tick() => {
                 if let Some(access) = authorization.as_ref() {
                     let access = Arc::clone(access);
+                    let Ok(_turn) = live.rechecks.acquire().await else { break answer(StatusCode::SERVICE_UNAVAILABLE) };
                     match tokio::task::spawn_blocking(move || access.check()).await {
                         Ok(Recheck::Allowed) => {}
                         Ok(Recheck::Unauthorized) | Err(_) => break unauthorized(),

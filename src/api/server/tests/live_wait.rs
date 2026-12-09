@@ -283,7 +283,7 @@ async fn a_revoked_device_or_a_removed_grant_ends_an_open_wait() {
     f.store.revoke_device(revoked.device_id).expect("revoke");
     let (response, ended) = waiting.await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert!(ended.duration_since(revoked_at) < Duration::from_secs(4), "ended {:?} after the revocation", ended.duration_since(revoked_at));
+    assert!(ended.duration_since(revoked_at) < Duration::from_secs(9), "ended {:?} after the revocation", ended.duration_since(revoked_at));
 
     let degranted = pair_phone(&f.store, "degranted");
     let waiting = start_wait(&f.app, f.vehicle_id, &query, &degranted);
@@ -543,23 +543,43 @@ async fn live_wait_idle_cost() {
         let fields: Vec<&str> = stat.rsplit_once(')').expect("comm").1.split_whitespace().collect();
         fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
     }
+    /// CPU ticks per thread name, to see which pool spends them.
+    fn thread_ticks() -> std::collections::BTreeMap<String, u64> {
+        let mut by_name = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir("/proc/self/task").expect("tasks").flatten() {
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+            let (head, tail) = stat.split_once('(').map(|(_, rest)| rest).and_then(|rest| rest.rsplit_once(')')).expect("stat");
+            let fields: Vec<&str> = tail.split_whitespace().collect();
+            *by_name.entry(head.to_owned()).or_insert(0) += fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap();
+        }
+        by_name
+    }
     let f = fixture();
     let current = f.live.state(f.vehicle_id).live_sequence;
-    let phones: Vec<Phone> = (0..MAX_WAITERS).map(|n| pair_phone(&f.store, &format!("phone {n}"))).collect();
+    let waiters = std::env::var("LIVE_WAIT_WAITERS").ok().and_then(|value| value.parse().ok()).unwrap_or(MAX_WAITERS);
+    let phones: Vec<Phone> = (0..waiters).map(|n| pair_phone(&f.store, &format!("phone {n}"))).collect();
     let query = format!("after_live_sequence={current}&timeout_s=25");
     let waits: Vec<_> = phones.iter().map(|phone| start_wait(&f.app, f.vehicle_id, &query, phone)).collect();
     for _ in 0..200 {
-        if f.live.waiting() == MAX_WAITERS {
+        if f.live.waiting() == waiters {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(f.live.waiting(), MAX_WAITERS);
+    assert_eq!(f.live.waiting(), waiters);
     sampled(&f.live, f.vehicle_id).await;
-    let (ticks_before, wall) = (cpu_ticks(), StdInstant::now());
+    let (ticks_before, threads_before, wall) = (cpu_ticks(), thread_ticks(), StdInstant::now());
     tokio::time::sleep(Duration::from_secs(20)).await;
     let (ticks, seconds) = (cpu_ticks() - ticks_before, wall.elapsed().as_secs_f64());
-    println!("{MAX_WAITERS} idle waiters: {ticks} ticks (1/100 s) of CPU in {seconds:.1} s = {:.3} % of one core", ticks as f64 / seconds);
+    // Ticks are 1/100 s, so ticks / seconds is the percentage of one core.
+    println!("{waiters} idle waiters: {ticks} ticks (1/100 s) of CPU in {seconds:.1} s = {:.2} % of one core", ticks as f64 / seconds);
+    for (name, after) in thread_ticks() {
+        let spent = after.saturating_sub(threads_before.get(&name).copied().unwrap_or(0));
+        if spent > 0 {
+            println!("  {name}: {spent} ticks");
+        }
+    }
+    println!("  still waiting: {}", f.live.waiting());
     f.live.publish(f.vehicle_id, LiveChange::ViewRefreshed);
     for waiting in waits {
         assert_eq!(waiting.await.unwrap().0.status(), StatusCode::OK);
