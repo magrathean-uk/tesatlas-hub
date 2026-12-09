@@ -304,8 +304,7 @@ impl HistoryChangeFeed {
     pub fn publish(&self, vehicle_id: Uuid) -> u64 {
         let sender = self.sender(vehicle_id);
         sender.send_modify(|sequence| *sequence = sequence.wrapping_add(1));
-        let sequence = *sender.borrow();
-        sequence
+        *sender.borrow()
     }
 }
 
@@ -537,10 +536,10 @@ async fn refresh_loop<P, Run, Attempt, Ended>(
         };
         // The baseline is read before a full checkpoint: whatever the
         // recorder does while it runs shows up in the next probe.
-        if mode == RefreshMode::Sweep {
-            if let Some(probing) = probing.as_mut() {
-                let _ = probing.probe.probe().await;
-            }
+        if mode == RefreshMode::Sweep
+            && let Some(probing) = probing.as_mut()
+        {
+            let _ = probing.probe.probe().await;
         }
         let report = (mode == RefreshMode::Sweep)
             .then(|| super::telemetry::Job::start("history-refresh", sweep_interval.as_secs() / 60));
@@ -552,11 +551,11 @@ async fn refresh_loop<P, Run, Attempt, Ended>(
         if mode == RefreshMode::Sweep {
             last_sweep = tokio::time::Instant::now();
         }
-        if ended.changed {
-            if let Some(probing) = &probing {
-                let sequence = changes.publish(probing.vehicle_id);
-                tracing::debug!(sequence, "history change feed advanced");
-            }
+        if ended.changed
+            && let Some(probing) = &probing
+        {
+            let sequence = changes.publish(probing.vehicle_id);
+            tracing::debug!(sequence, "history change feed advanced");
         }
         drop(turn);
         // The attempt just ran on the available source and accounts for any

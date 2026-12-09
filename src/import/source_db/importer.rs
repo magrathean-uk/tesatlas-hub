@@ -591,8 +591,6 @@ pub async fn import_selected_from_postgres_with_schema_22(
 
 /// Catch up an existing read-only history binding. Without an admitted
 /// predecessor this returns an error and leaves full imports to the operator.
-/// `scope` is how much of the source the checkpoint digests (see
-/// [`HistoryRefreshScope`]); `refresh_selected_history` is the full one.
 #[allow(clippy::too_many_arguments)]
 pub async fn refresh_selected_history_scoped(
     store: &HubStore,

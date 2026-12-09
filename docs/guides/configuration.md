@@ -84,13 +84,17 @@ integrity_sweep_minutes = 360
   more access than the read-only role already has, and the recorder is never
   written to, listened to or configured. A drive or charge that has ended is
   read into the Hub's history within about one interval plus a second or two.
-  Positions of a drive that is still open are not published.
+  Positions of a drive that is still open are not published. The recorder
+  reports its table counters up to about ten seconds late, so an edit of an
+  existing sample is picked up a little later than an appended drive: the newest
+  samples are read again at once, and an edit of an older sample
+  waits for the next full comparison.
 - `integrity_sweep_minutes` (5 to 10080, default 360): how often the Hub
   compares every stored position and charge sample with the recorder, the full
   checkpoint that used to run every 30 minutes. It finds an edit the counters
   cannot name, and it also runs at once after any edit of a position or charge
-  sample, after a statistics reset (a recorder restart) and when the recorder
-  comes back after an outage. `30` restores the earlier cycle.
+  sample that nothing recent explains, after a statistics reset (a recorder
+  restart) and when the recorder comes back after an outage. `30` restores the earlier cycle.
 
 While the recorder is unreachable the Hub keeps serving its last history and
 probes again every interval; the first answer starts a full comparison, so
