@@ -432,25 +432,40 @@ pub fn enabled() -> bool {
 }
 
 /// Installs the log subscriber, adding the reporting layer only when enabled.
-pub fn install_logging<S>(subscriber: S)
+/// The root is a `Registry`: the reporting layers use per-layer level filters,
+/// which a plain `fmt::Subscriber` does not support (it panics at start).
+pub fn install_logging<L>(filter: tracing_subscriber::EnvFilter, output: L)
 where
-    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a> + Send + Sync + 'static,
+    L: tracing_subscriber::Layer<
+            tracing_subscriber::layer::Layered<tracing_subscriber::EnvFilter, tracing_subscriber::Registry>,
+        > + Send
+        + Sync
+        + 'static,
 {
-    use tracing_subscriber::util::SubscriberInitExt as _;
+    use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
+    let base = tracing_subscriber::registry().with(filter).with(output);
     #[cfg(feature = "sentry")]
     {
-        use sentry::integrations::tracing::{BreadcrumbLayer, ErrorLayer, SpanLayer};
-        use tracing_subscriber::{Layer as _, filter::LevelFilter, layer::SubscriberExt as _};
         if enabled() {
-            subscriber
-                .with(ErrorLayer::new().with_filter(LevelFilter::ERROR))
-                .with(BreadcrumbLayer::new().with_filter(LevelFilter::INFO))
-                .with(SpanLayer::new().with_filter(LevelFilter::INFO))
-                .init();
+            with_reporting(base).init();
             return;
         }
     }
-    subscriber.init();
+    base.init();
+}
+
+/// Errors become events, warnings and info breadcrumbs, info spans are traced.
+#[cfg(feature = "sentry")]
+fn with_reporting<S>(subscriber: S) -> impl tracing::Subscriber + Send + Sync + 'static
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a> + Send + Sync + 'static,
+{
+    use sentry::integrations::tracing::{BreadcrumbLayer, ErrorLayer, SpanLayer};
+    use tracing_subscriber::{Layer as _, filter::LevelFilter, layer::SubscriberExt as _};
+    subscriber
+        .with(ErrorLayer::new().with_filter(LevelFilter::ERROR))
+        .with(BreadcrumbLayer::new().with_filter(LevelFilter::INFO))
+        .with(SpanLayer::new().with_filter(LevelFilter::INFO))
 }
 
 /// One scheduled run reported to a Sentry Cron Monitor.
@@ -625,5 +640,23 @@ mod tests {
         #[cfg(not(feature = "sentry"))]
         assert!(!enabled());
         Job::start("test", 1).finish(true);
+    }
+
+    /// The reporting layers must compose with the subscriber the Hub installs
+    /// without panicking (9 December 2026: on a plain `fmt::Subscriber` the
+    /// per-layer filters panicked at start with "does not currently support filters").
+    #[cfg(feature = "sentry")]
+    #[test]
+    fn reporting_layers_compose_with_the_installed_subscriber() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let base = tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new("info"))
+            .with(tracing_subscriber::fmt::layer().with_writer(std::io::sink));
+        tracing::subscriber::with_default(with_reporting(base), || {
+            tracing::info_span!("refresh").in_scope(|| {
+                tracing::info!("breadcrumb");
+                tracing::error!("event");
+            });
+        });
     }
 }

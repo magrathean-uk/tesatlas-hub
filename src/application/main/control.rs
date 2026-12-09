@@ -59,12 +59,12 @@ async fn run_cli(cli: Cli) -> ExitCode {
     // Opt-in error reporting: a no-op unless built with the `sentry` feature
     // and TESATLAS_HUB_SENTRY_DSN is set.
     let _telemetry = tesatlas_hub::runtime::telemetry::init();
-    let logging = tracing_subscriber::fmt()
-        .with_env_filter(if dev::enabled() {
-            EnvFilter::new("off")
-        } else {
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
-        })
+    let filter = if dev::enabled() {
+        EnvFilter::new("off")
+    } else {
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
+    };
+    let logging = tracing_subscriber::fmt::layer()
         .with_ansi(std::io::stderr().is_terminal())
         .with_target(false);
     // `preflight` answers with one JSON document on stdout, which the app and
@@ -80,8 +80,8 @@ async fn run_cli(cli: Cli) -> ExitCode {
         | Command::Control { command: ControlCommand::SignOut, .. }
         | Command::Control { command: ControlCommand::RotateCredentialKey, .. }
         | Command::Control { command: ControlCommand::SetGeofence { .. }, .. }) {
-        tesatlas_hub::runtime::telemetry::install_logging(logging.with_writer(std::io::stderr).finish());
-    } else { tesatlas_hub::runtime::telemetry::install_logging(logging.finish()); }
+        tesatlas_hub::runtime::telemetry::install_logging(filter, logging.with_writer(std::io::stderr));
+    } else { tesatlas_hub::runtime::telemetry::install_logging(filter, logging); }
     #[cfg(target_os = "macos")]
     if matches!(&cli.command, Command::Serve) {
         tesatlas_hub::macos_launch_agent::compact_inherited_logs();
