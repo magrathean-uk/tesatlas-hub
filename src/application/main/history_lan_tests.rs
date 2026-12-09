@@ -245,7 +245,7 @@ async fn pairing_link_carries_the_ip_endpoint_and_leaf_pin() {
         config.tls.as_ref(),
         "Linux test phone",
         900,
-        true,
+        crate::PairingFormat::Json,
         tesatlas_hub::db::PairingScope::AllVehicles,
         &mut output,
     )

@@ -58,7 +58,7 @@ the persisted Tesla account credentials. It stays stopped across logins until
 | `restore-data` | Restore data into a new directory without credentials. |
 | `export-recovery-credentials` | Export keys into a separately encrypted recovery file. |
 | `restore-recovery-credentials` | Restore that key export into a matching data restore. |
-| `pair` | Create a short-lived, single-use device pairing invitation (stop the Hub first; use `control pair` while it runs). `--vehicle UUID` (repeatable) grants only those vehicles, `--all-vehicles` or no flag grants every vehicle active when the invitation is claimed. |
+| `pair` | Create a short-lived, single-use device pairing invitation (stop the Hub first; use `control pair` while it runs). On a terminal it prints a QR of the link above the link itself. `--vehicle UUID` (repeatable) grants only those vehicles, `--all-vehicles` or no flag grants every vehicle active when the invitation is claimed. `--no-qr` prints the link only; `--qr` prints the QR even when output is piped. |
 
 ## Migration and interoperability
 
@@ -112,6 +112,18 @@ runuser -u tesatlas -- /usr/bin/tesatlas-hub \
 runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml control pair --all-vehicles
 ```
+
+On an interactive terminal `pair` and `control pair` print a QR of the link, then
+the link. Point the iPhone Camera at the QR, or open Pairing in the Tesatlas App
+and scan it there; pasting the link into the App still works. The QR needs a
+terminal at least 70 columns wide (more for a long endpoint name); on a narrower
+one use `--no-qr` and paste the link. Piped or redirected output, and `--json`,
+stay exactly as before unless you add `--qr`. `--qr` conflicts with `--no-qr`
+and with `--json`. Like the link, the QR is a secret: it grants one pairing
+until it is used or expires, so do not screenshot, record or share the terminal
+while it is showing. The Mac Hub app shows the same QR beside the link in
+Service details and removes it when the invitation is claimed, expires, or the
+panel is closed.
 
 Use `control pair --vehicle` to scope an invitation. The pairing command
 refuses the control-level `--vehicle-id` flag. The terminal output names the scope (names

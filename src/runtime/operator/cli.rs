@@ -6,7 +6,18 @@
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+/// How the `pair` and `control pair` text output treats the terminal QR of the link.
+#[derive(Args, Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PairingQrFlags {
+    /// Print the QR even when stdout is not a terminal.
+    #[arg(long, conflicts_with_all = ["no_qr", "json"])]
+    pub qr: bool,
+    /// Print the link only, without the QR.
+    #[arg(long, conflicts_with = "json")]
+    pub no_qr: bool,
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -143,7 +154,7 @@ pub enum ControlCommand {
     /// List paired devices and the vehicles each may read, without exposing bearer material.
     #[command(name = "paired-devices")]
     PairedDevices,
-    /// Print one short-lived, single-use device pairing link while the Hub is running.
+    /// Print one short-lived, single-use device pairing link (and, on a terminal, its QR) while the Hub is running.
     Pair {
         /// Human label shown only to the Hub owner, such as "Bolyki iPhone".
         #[arg(long, default_value = "Tesatlas iPhone")]
@@ -154,6 +165,8 @@ pub enum ControlCommand {
         /// Print the secret-bearing machine-readable payload for explicit debugging.
         #[arg(long, hide = true)]
         json: bool,
+        #[command(flatten)]
+        qr: PairingQrFlags,
         /// Grant the device only this vehicle (Hub vehicle UUID); repeat for several.
         #[arg(long = "vehicle", value_name = "UUID", conflicts_with = "all_vehicles")]
         vehicles: Vec<uuid::Uuid>,
@@ -587,7 +600,7 @@ pub enum Command {
         #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=300))]
         wait_seconds: u64,
     },
-    /// Print one short-lived, single-use device pairing link to paste in the App.
+    /// Print one short-lived, single-use device pairing link to paste in the App (on a terminal, with a QR to scan).
     #[command(alias = "create-pairing")]
     Pair {
         /// Human label shown only to the Hub owner, such as "Bolyki iPhone".
@@ -599,6 +612,8 @@ pub enum Command {
         /// Print the secret-bearing machine-readable payload for explicit debugging.
         #[arg(long, hide = true)]
         json: bool,
+        #[command(flatten)]
+        qr: PairingQrFlags,
         /// Grant the device only this vehicle (Hub vehicle UUID); repeat for several.
         #[arg(long = "vehicle", value_name = "UUID", conflicts_with = "all_vehicles")]
         vehicles: Vec<uuid::Uuid>,

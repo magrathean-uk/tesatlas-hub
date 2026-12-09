@@ -513,6 +513,7 @@ async fn run_control(
             label,
             expires_in_seconds,
             json,
+            qr,
             vehicles,
             all_vehicles,
         } => {
@@ -520,12 +521,13 @@ async fn run_control(
             // transactions and no instance lock, so pairing works while the
             // Hub serves. The invitation is single-use and carries no scope.
             let mut stdout = std::io::stdout().lock();
+            let show_qr = pairing_qr_wanted(*qr, *json, std::io::IsTerminal::is_terminal(&stdout));
             pair_with_configured_tls(
                 &store,
                 config.tls.as_ref(),
                 label,
                 *expires_in_seconds,
-                *json,
+                PairingFormat::new(*json, show_qr),
                 pairing_scope_from_flags(vehicles.clone(), *all_vehicles),
                 &mut stdout,
             )

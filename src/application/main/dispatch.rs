@@ -2662,16 +2662,18 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             label,
             expires_in_seconds,
             json,
+            qr,
             vehicles,
             all_vehicles,
         } => {
             let mut stdout = std::io::stdout().lock();
+            let show_qr = pairing_qr_wanted(qr, json, std::io::IsTerminal::is_terminal(&stdout));
             pair_with_configured_tls(
                 &store,
                 config.tls.as_ref(),
                 &label,
                 expires_in_seconds,
-                json,
+                PairingFormat::new(json, show_qr),
                 pairing_scope_from_flags(vehicles, all_vehicles),
                 &mut stdout,
             )

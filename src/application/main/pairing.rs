@@ -56,6 +56,9 @@ struct PairingCommandInput<'a> {
     label: &'a str,
     expires_in_seconds: u64,
     json: bool,
+    /// Whether the text presentation shows a terminal QR of the link; the
+    /// caller resolves the flags and the terminal with [`pairing_qr_wanted`].
+    qr: bool,
     public_url: &'a str,
     certificate_path: &'a Path,
     private_key_path: &'a Path,
@@ -72,7 +75,7 @@ async fn pair_with_configured_tls<W: Write>(
     tls: Option<&tesatlas_hub::config::TlsListenerConfig>,
     label: &str,
     expires_in_seconds: u64,
-    json: bool,
+    format: PairingFormat,
     scope: tesatlas_hub::db::PairingScope,
     writer: &mut W,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -83,7 +86,8 @@ async fn pair_with_configured_tls<W: Write>(
         PairingCommandInput {
             label,
             expires_in_seconds,
-            json,
+            json: matches!(format, PairingFormat::Json),
+            qr: matches!(format, PairingFormat::Text { qr: true }),
             public_url: &tls.public_url,
             certificate_path: &tls.certificate_path,
             private_key_path: &tls.private_key_path,
@@ -240,7 +244,7 @@ async fn execute_pairing_at<W: Write>(
     )
     .map_err(|_| PairingCommandError::Presentation)?;
     let presentation = build_pairing_presentation(
-        input.json,
+        PairingFormat::new(input.json, input.qr),
         input.public_url,
         &tls_pin,
         &pairing_uri,
@@ -257,8 +261,90 @@ async fn execute_pairing_at<W: Write>(
     )
 }
 
-fn build_pairing_presentation(
+/// What `pair` and `control pair` print: the machine-readable JSON, or the text
+/// presentation with or without the terminal QR.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PairingFormat {
+    Json,
+    Text { qr: bool },
+}
+
+impl PairingFormat {
+    fn new(json: bool, qr: bool) -> Self {
+        if json { Self::Json } else { Self::Text { qr } }
+    }
+}
+
+/// Whether the text presentation shows the QR: never with `--json`, never with
+/// `--no-qr`, and otherwise when `--qr` asks for it or stdout is a terminal, so
+/// scripts and pipes see the same text as before.
+fn pairing_qr_wanted(
+    flags: tesatlas_hub::runtime::operator::cli::PairingQrFlags,
     json: bool,
+    interactive: bool,
+) -> bool {
+    !json && !flags.no_qr && (flags.qr || interactive)
+}
+
+/// Modules of blank border on every side of the QR (the specification's quiet zone).
+const PAIRING_QR_QUIET_ZONE: usize = 4;
+
+/// The widest QR, border included, that is drawn; wider would wrap on a normal
+/// terminal and stop scanning.
+const PAIRING_QR_MAX_COLUMNS: usize = 100;
+
+/// Dark modules (row-major, `width` x `width`) as half-block text: two module
+/// rows per text line, drawn black on white so a dark or light terminal theme
+/// makes no difference, with the quiet zone included.
+fn pairing_qr_art(modules: &[bool], width: usize) -> Option<zeroize::Zeroizing<String>> {
+    let side = width.checked_add(PAIRING_QR_QUIET_ZONE * 2)?;
+    if modules.len() != width.checked_mul(width)? || side > PAIRING_QR_MAX_COLUMNS {
+        return None;
+    }
+    let dark = |x: usize, y: usize| {
+        let quiet = PAIRING_QR_QUIET_ZONE;
+        x >= quiet
+            && y >= quiet
+            && x < quiet + width
+            && y < quiet + width
+            && modules[(y - quiet) * width + (x - quiet)]
+    };
+    let mut art = zeroize::Zeroizing::new(String::new());
+    art.try_reserve_exact(side.div_ceil(2) * (side * 3 + 16)).ok()?;
+    for row in (0..side).step_by(2) {
+        art.push_str("\x1b[30;47m");
+        for x in 0..side {
+            art.push(match (dark(x, row), dark(x, row + 1)) {
+                (true, true) => '█',
+                (true, false) => '▀',
+                (false, true) => '▄',
+                (false, false) => ' ',
+            });
+        }
+        art.push_str("\x1b[0m\n");
+    }
+    Some(art)
+}
+
+/// The terminal QR of `pairing_uri`, or `None` when the link cannot be encoded
+/// or would be wider than a terminal. Error correction L keeps the code small
+/// enough to scan from a terminal; a screen adds no print damage.
+fn pairing_qr_text(pairing_uri: &str) -> Option<zeroize::Zeroizing<String>> {
+    let code = qrcode::QrCode::with_error_correction_level(
+        pairing_uri.as_bytes(),
+        qrcode::EcLevel::L,
+    )
+    .ok()?;
+    let modules: Vec<bool> = code
+        .to_colors()
+        .into_iter()
+        .map(|color| color == qrcode::Color::Dark)
+        .collect();
+    pairing_qr_art(&modules, code.width())
+}
+
+fn build_pairing_presentation(
+    format: PairingFormat,
     public_url: &str,
     tls_pin: &str,
     pairing_uri: &str,
@@ -267,7 +353,8 @@ fn build_pairing_presentation(
     grants_text: &str,
 ) -> Result<zeroize::Zeroizing<Vec<u8>>, PairingCommandError> {
     let mut output = zeroize::Zeroizing::new(Vec::new());
-    if json {
+    let qr = matches!(format, PairingFormat::Text { qr: true });
+    if format == PairingFormat::Json {
         let maximum_json_bytes = public_url
             .len()
             .saturating_add(tls_pin.len())
@@ -293,17 +380,32 @@ fn build_pairing_presentation(
         if pairing_uri.len() > MAX_PAIRING_LINK_BYTES {
             return Err(PairingCommandError::Presentation);
         }
+        let art = if qr { pairing_qr_text(pairing_uri) } else { None };
         output
             .try_reserve_exact(
                 pairing_uri
                     .len()
                     .saturating_add(grants_text.len())
-                    .saturating_add(128),
+                    .saturating_add(art.as_ref().map_or(0, |art| art.len()))
+                    .saturating_add(256),
             )
             .map_err(|_| PairingCommandError::Presentation)?;
+        match (&art, qr) {
+            (Some(art), _) => write!(
+                output,
+                "Scan this with the Tesatlas App or the iPhone Camera:\n{}Or paste this link in Tesatlas:\n",
+                art.as_str(),
+            ),
+            (None, true) => write!(
+                output,
+                "The link is too long for a terminal QR.\nPaste this link in Tesatlas:\n",
+            ),
+            (None, false) => writeln!(output, "Paste this link in Tesatlas:"),
+        }
+        .map_err(|_| PairingCommandError::Presentation)?;
         write!(
             output,
-            "Paste this link in Tesatlas:\n{pairing_uri}\n{grants_text}\nExpires in {expires_in_seconds} seconds.\n",
+            "{pairing_uri}\n{grants_text}\nExpires in {expires_in_seconds} seconds.\n",
         )
         .map_err(|_| PairingCommandError::Presentation)?;
     }
