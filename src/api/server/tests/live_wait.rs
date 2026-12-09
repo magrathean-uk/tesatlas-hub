@@ -565,3 +565,33 @@ async fn live_wait_idle_cost() {
         assert_eq!(waiting.await.unwrap().0.status(), StatusCode::OK);
     }
 }
+
+/// What each catalogue call of a wait costs, one thread, 200 calls each.
+#[test]
+#[ignore = "measurement; run on Linux, optimised, with --nocapture"]
+fn live_wait_call_costs() {
+    let f = fixture();
+    let phone = pair_phone(&f.store, "phone");
+    let time = |name: &str, call: &dyn Fn()| {
+        let started = StdInstant::now();
+        for _ in 0..200 {
+            call();
+        }
+        println!("{name}: {:?} per call", started.elapsed() / 200);
+    };
+    time("authenticate_device", &|| {
+        f.store.authenticate_device(&phone.bearer).unwrap().unwrap();
+    });
+    time("vehicle_accessible", &|| {
+        assert!(f.store.vehicle_accessible(VehicleScope::Device(phone.device_id), f.vehicle_id, VehicleVisibility::Active).unwrap());
+    });
+    time("open (writable)", &|| {
+        drop(f.store.open().unwrap());
+    });
+    time("v2_head", &|| {
+        f.store.v2_head(f.vehicle_id).unwrap();
+    });
+    time("history_refresh_basis", &|| {
+        f.store.history_refresh_basis(f.vehicle_id).unwrap();
+    });
+}
