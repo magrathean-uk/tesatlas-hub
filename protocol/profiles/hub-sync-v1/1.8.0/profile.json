@@ -1,0 +1,69 @@
+{
+  "base": "Every rule, route, schema, signed document and status set of hub-sync-v1@1.4.0 applies unchanged, and so does every pack rule of hub-sync-v1@1.3.0 except the pack identity and layout rules below. This profile changes how a Hub cuts and names the packs of a schema 2.2 physical bootstrap manifest. It adds no route, request, response or signing document.",
+  "contract_version": "1.8.0",
+  "profile_id": "hub-sync-v1@1.8.0",
+  "previous_profile": "hub-sync-v1@1.4.0",
+  "license": "Apache-2.0",
+  "schema_dialect": "https://json-schema.org/draft/2020-12/schema",
+  "status": "candidate: the Hub can build and verify these chunks; it serves them only to a client that selects this profile, and the phone client that reads them is pending",
+  "cases": "cases.json",
+  "problem": "A head-bound pack names its snapshot id, ordinal and head sequence inside its bytes, so no pack of one head is the pack of the next: every head rotation costs every phone the whole history again. A stable chunk names no head, so the pack of a month that did not change is the same object, with the same digest, in the next head.",
+  "stable_chunk": {
+    "scope": "A stable chunk is a SQLite pack of the schema 2.2 physical layout of hub-sync-v1@1.3.0 (same tables, same columns, same row encodings, same size caps per pack) whose hub_pack_metadata table differs in exactly these ways.",
+    "metadata": {
+      "removed_keys": [
+        "snapshot_id",
+        "ordinal",
+        "base_sequence",
+        "head_sequence"
+      ],
+      "added_keys": {
+        "chunk_scope": "stable_v1"
+      },
+      "changed_values": {
+        "publication_scope": "hub_sync_v1_8_physical_stable"
+      },
+      "kept_keys": "Every other key and value of the 1.3.0 physical pack, in particular pack_id, vehicle_id, installation_id, account_id, generation, selected_car_id and row_count.",
+      "rule": "A stable chunk must not contain any removed key. A pack that carries chunk_scope also carries publication_scope hub_sync_v1_8_physical_stable, and the reverse."
+    },
+    "pack_id": {
+      "derivation": "UUID version 5 (RFC 4122, SHA-1) with the vehicle_id as namespace and the UTF-8 name 'teslatlas-hub/schema-2.2/stable-chunk/{month}/{table_group}/{part}'.",
+      "month": "The UTC calendar month as YYYY-MM (the year zero-padded to four digits). A stage with no month rows at all has one chunk named 'roots' for both month and table group.",
+      "table_group": "One of drives, charging, positions, states, updates.",
+      "part": "Decimal, from 0, the position of the chunk among the chunks of that month and table group.",
+      "independence": "The pack_id depends on the vehicle, the month, the table group and the part only: never on a head, a sequence, a snapshot or the pack's content."
+    },
+    "layout": {
+      "month_of_a_row": {
+        "drives": "start_date",
+        "charging_processes": "start_date (its charges follow it)",
+        "positions": "date",
+        "states": "start_date",
+        "updates": "start_date"
+      },
+      "month_rule": "The UTC month of the row's PostgreSQL timestamp (microseconds from 2000-01-01T00:00:00Z). Total over every 64-bit value.",
+      "groups": "drives carry the address and geofence rows they own; charging carries each process with all its charges. Positions, states and updates carry rows of their own table only. Every chunk repeats the three root rows (global settings, car, car settings), as in 1.3.0.",
+      "cutting": "Within one month and table group, rows are taken in ascending primary key order and a new part starts when the next row or group would exceed the pack's row or byte cap. Appending rows therefore changes only the last part of a group and the groups of the months the new rows fall in.",
+      "ownership": "An address or geofence row is owned by the first referrer in manifest order, and a chunk holds only rows it owns. Manifest order is (month, table group, part), table groups ordered as listed in table_group."
+    },
+    "determinism": "The same rows give the same SQLite bytes, and the same pack digest, under any head, any snapshot id and any compression worker count of the zstd frame writer (level and format unchanged).",
+    "manifest": {
+      "binding": "The signed manifest alone binds a stable chunk to a head: its chunk entry carries the manifest's snapshot_id, the chunk's ordinal in manifest order, the head sequence range, the pack_id and the pack digest. A client verifies the pack's pack_id, vehicle_id, row_count and identity keys against the entry, and must not look for snapshot_id, ordinal, base_sequence or head_sequence inside the pack.",
+      "order": "Chunks are listed in (month, table group, part) order and numbered from 0 without gaps.",
+      "reuse": "A client that holds a verified pack whose digest equals a chunk entry's digest, in the same vehicle, needs not fetch it again, whichever head it came from."
+    },
+    "negotiation": {
+      "request_header": "x-teslatlas-sync-profile",
+      "request_value": "hub-sync-v1@1.8.0",
+      "rule": "A Hub that builds stable chunks serves the stable manifest of the current head only to a manifest request that carries exactly this header value. Every other request receives the head-bound 1.3.0 manifest of the same head, so a client that does not know this profile keeps working unchanged. Both manifests describe the same rows."
+    },
+    "limits": {
+      "max_chunks": "1771, the 1.3.0 bound. A stable layout adds at most one part per month and table group over the head-bound layout."
+    }
+  },
+  "unchanged": [
+    "hub-sync-v1@1.3.0, 1.4.0, 1.5.0 and 1.6.0 manifests, requests, responses and packs",
+    "GET /v1/packs/sha256/{object_name} and the pack bundle route",
+    "hub-http-v1@1.3.0 discovery for any request that does not select this profile"
+  ]
+}

@@ -467,3 +467,43 @@ fn stable_heads_admit_and_rotate_through_the_catalogue_sharing_packs() {
         .expect("current head survives restart and re-verification");
     assert_eq!(again, current);
 }
+
+#[test]
+fn published_vectors_match_the_profile_cases() {
+    // The literals below are the values of protocol/profiles/hub-sync-v1/1.8.0/cases.json,
+    // recomputed there by an independent implementation.
+    for (pg_us, label) in [
+        (0, "2000-01"),
+        (-1, "1999-12"),
+        (825_638_399_999_999, "2026-02"),
+        (825_638_400_000_000, "2026-03"),
+        (888_753_600_000_000, "2028-02"),
+        (852_076_799_999_999, "2026-12"),
+        (852_076_800_000_000, "2027-01"),
+    ] {
+        assert_eq!(Month::of_pg_us(pg_us).label(), label, "{pg_us}");
+    }
+    let vehicle = Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap();
+    for (label, stream, part, expected) in [
+        ("2026-03", Stream::Positions, 0, "0dbfe357-6e9e-5579-b770-d56f9df4d9c1"),
+        ("2026-03", Stream::Positions, 1, "eaeec198-5cdd-59d0-b4a5-b5e6dca1a313"),
+        ("2026-03", Stream::Drives, 0, "0dfbf94f-69f2-564f-8896-93329cb887fc"),
+        ("2026-04", Stream::Charging, 0, "148c15b1-24a6-5fd2-8364-f3db89310a50"),
+        ("2026-12", Stream::Updates, 2, "4502a2cd-c60c-5a8b-ab6d-708a87e81660"),
+    ] {
+        let month = Month {
+            year: label[..4].parse().unwrap(),
+            month: label[5..].parse().unwrap(),
+        };
+        assert_eq!(
+            stable_pack_id(vehicle, month, stream, part).to_string(),
+            expected,
+            "{label}/{}/{part}",
+            stream.label()
+        );
+    }
+    assert_eq!(
+        stable_pack_id(vehicle, ROOTS_MONTH, Stream::Roots, 0).to_string(),
+        "cf9dd154-2e30-5b49-b4ab-c767eb508c19"
+    );
+}
