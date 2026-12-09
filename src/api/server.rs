@@ -450,8 +450,7 @@ pub struct AppState {
     /// The digest checks already made on pack files, shared by the per-pack
     /// route and the bundle route.
     pack_cache: Arc<PackServeCache>,
-    /// The sequences and waiters of the live wait route (hub-sync-v1@1.7.0):
-    /// the process-wide registry, outside every slot and cap above.
+    /// The live wait route's sequences and waiters (hub-sync-v1@1.7.0).
     live_wait: Arc<live_wait::LiveWait>,
     fleet_telemetry: Option<Arc<FleetTelemetryIngress>>,
 }
@@ -660,13 +659,6 @@ impl AppState {
             live_wait: live_wait::process(),
             fleet_telemetry: fleet_telemetry.map(Arc::new),
         }
-    }
-
-    /// A registry of its own, so a test's waiters and sequences are its own.
-    #[cfg(test)]
-    fn with_live_wait(mut self, live_wait: Arc<live_wait::LiveWait>) -> Self {
-        self.live_wait = live_wait;
-        self
     }
 
     /// The loaded collector mode readiness is evaluated under.
@@ -1005,9 +997,8 @@ fn router_for_state(state: AppState, cors: CorsPolicy) -> Router {
             cors.clone(),
             browser_cors::apply,
         ));
-    // The wait route is a request meant to last up to 25 s, so it sits outside
-    // the in-flight cap and the 15 s handler timeout of every other route. Its
-    // own bounds (one waiter per device, 64 in all) live in live_wait.
+    // A wait lasts up to 25 s: outside the in-flight cap and the 15 s handler
+    // timeout of the other routes; its own bounds are in live_wait.
     let live_wait_routes = Router::new()
         .route(
             "/v1/vehicles/{vehicle_id}/sync/wait",
@@ -1036,7 +1027,7 @@ fn router_for_state(state: AppState, cors: CorsPolicy) -> Router {
         HTTP_HANDLER_TIMEOUT,
         cors.clone(),
     )
-    .merge(apply_live_wait_limits(live_wait_router, cors))
+    .merge(live_wait::apply_limits(live_wait_router, cors))
 }
 
 /// Private loopback-only Fleet receiver router. It deliberately contains no
@@ -1083,26 +1074,6 @@ fn apply_http_resource_limits(router: Router, maximum: usize, timeout: Duration)
     } else {
         router
     }
-}
-
-/// The wait route's own handler bound: the longest wait plus a margin. It has
-/// no in-flight cap; the waiter table bounds it.
-const LIVE_WAIT_HANDLER_TIMEOUT: Duration = Duration::from_secs(30);
-
-fn apply_live_wait_limits(router: Router, cors: CorsPolicy) -> Router {
-    let router = router.layer(TimeoutLayer::with_status_code(
-        StatusCode::SERVICE_UNAVAILABLE,
-        LIVE_WAIT_HANDLER_TIMEOUT,
-    ));
-    let router = if crate::runtime::development_event_log::enabled() {
-        router.layer(axum::middleware::from_fn(development_http_event))
-    } else {
-        router
-    };
-    router.layer(axum::middleware::from_fn_with_state(
-        cors,
-        browser_cors::decorate_resource_limit_response,
-    ))
 }
 
 fn apply_http_resource_limits_with_cors(

@@ -414,6 +414,37 @@ impl Drop for WaiterGuard {
     }
 }
 
+/// The wait route's own handler bound: the longest wait plus a margin. It has
+/// no in-flight cap; the waiter table bounds it.
+const HANDLER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The resource limits of the wait route: only the handler bound above, and
+/// the decoration every limited route's refusals get.
+pub(super) fn apply_limits(router: Router, cors: CorsPolicy) -> Router {
+    let router = router.layer(TimeoutLayer::with_status_code(
+        StatusCode::SERVICE_UNAVAILABLE,
+        HANDLER_TIMEOUT,
+    ));
+    let router = if crate::runtime::development_event_log::enabled() {
+        router.layer(axum::middleware::from_fn(development_http_event))
+    } else {
+        router
+    };
+    router.layer(axum::middleware::from_fn_with_state(
+        cors,
+        browser_cors::decorate_resource_limit_response,
+    ))
+}
+
+#[cfg(test)]
+impl AppState {
+    /// A registry of its own, so a test's waiters and sequences are its own.
+    pub(super) fn with_live_wait(mut self, live_wait: Arc<LiveWait>) -> Self {
+        self.live_wait = live_wait;
+        self
+    }
+}
+
 struct WaitQuery {
     after_live_sequence: u64,
     after_head_sequence: Option<u64>,
