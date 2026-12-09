@@ -995,6 +995,8 @@ async fn import_pass(
         generation: registered_source.generation,
         selected_car_id,
     };
+    // A full sync history is folded into a fresh base first (lineage_fold.rs).
+    fold_full_lineage_for_import(store, &publication_gate, cursor_key, vehicle.vehicle_id)?;
     // Direct full-snapshot packs are a bounded capture transport even after
     // an immutable V2 base exists. Their identity must remain fresh so an
     // unneeded capture can never share a catalogued base object's path.
@@ -1820,6 +1822,7 @@ include!("importer/seam_ahead.rs");
 
 // The window rebind and its seam in one transaction (M03-T24).
 include!("importer/window_rebind.rs");
+include!("importer/lineage_fold.rs");
 
 #[cfg(test)]
 fn publish_staged_history(
