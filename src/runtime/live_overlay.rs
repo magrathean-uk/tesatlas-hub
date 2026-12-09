@@ -1,0 +1,598 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The live overlay's service: it binds the overlay store to the vehicle's
+//! served head, feeds it the sessions the incremental history refresh wrote,
+//! publishes them as small signed changed sets, and answers the
+//! `changes-since` questions of hub-sync-v1@1.5.0.
+//!
+//! One writer (the refresh turn, serialised) and one reader connection (the
+//! routes) share the store's SQLite file, so a request never waits for a head
+//! seed or a step build. The overlay's packs live in a directory of their own,
+//! outside the catalogue's reclaim: they are named by the journal and removed
+//! when a fold retires it.
+//!
+//! Nothing here reads the recorder except through [`RouteSource`], which reads
+//! the positions of the drives being published.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    future::Future,
+    hash::{Hash, Hasher},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, SystemTime},
+};
+
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::{
+    db::{HubStore, PendingPhysicalV3Admission, StoreError, StoredPack, SyncMutation},
+    hub_pack::{ProjectionBinding, ProjectionPosition},
+    manifest_signing::ManifestSigning,
+    protocol::{CursorKey, Sha256Digest},
+    runtime::history_rebuild::{FoldCause, OverlayState},
+    sync::physical_live::{
+        ApplyOutcome, FoldBound, HeadSeed, JournalEntry, LiveHeadIdentity, LiveHeadState, LiveStepLimits, LiveStore,
+        LiveStoreError, PrepareOutcome, RotationReason, StepContext,
+    },
+};
+
+/// A pack file no journal names is kept this long, so a device that was
+/// handed its receipt just before a fold can still finish its download.
+const PACK_GRACE: Duration = Duration::from_secs(3_600);
+
+#[derive(Debug, Error)]
+pub enum OverlayError {
+    #[error("the live overlay store failed: {0}")]
+    Store(String),
+    #[error("the catalogue failed: {0}")]
+    Hub(String),
+    #[error("the positions of the new drives could not be read: {0}")]
+    Routes(String),
+    #[error("the live overlay could not sign or encode: {0}")]
+    Encode(String),
+    #[error("the live overlay worker stopped")]
+    Worker,
+}
+
+impl From<LiveStoreError> for OverlayError {
+    fn from(error: LiveStoreError) -> Self {
+        Self::Store(error.to_string())
+    }
+}
+
+impl From<StoreError> for OverlayError {
+    fn from(error: StoreError) -> Self {
+        Self::Hub(error.to_string())
+    }
+}
+
+/// Where the positions of closed drives come from: the recorder, in
+/// production. One call per catch-up, for the drives the overlay does not
+/// hold yet.
+pub trait RouteSource: Send + Sync {
+    fn routes(
+        &self,
+        drive_ids: Vec<i64>,
+    ) -> impl Future<Output = Result<BTreeMap<i64, Vec<ProjectionPosition>>, String>> + Send;
+}
+
+/// The recorder as the source of positions: one short read-only session per
+/// catch-up that has new drives.
+pub struct RecorderRoutes {
+    source: crate::source_db_connection::ReadOnlySource,
+    password: crate::credentials::SourceDbPassword,
+    car_id: i64,
+    limits: crate::source_db_reader::SourceDbReadLimits,
+}
+
+/// Positions one catch-up reads for new drives; above it the drives are left
+/// to the next full rebuild rather than held in memory.
+const MAX_ROUTE_POSITIONS: usize = 1_500_000;
+
+impl RecorderRoutes {
+    pub fn new(
+        source: crate::source_db_connection::ReadOnlySource,
+        password: crate::credentials::SourceDbPassword,
+        car_id: i64,
+        mut limits: crate::source_db_reader::SourceDbReadLimits,
+    ) -> Self {
+        limits.connect_timeout = limits.connect_timeout.min(Duration::from_secs(8));
+        limits.copy_statement_timeout = limits.copy_statement_timeout.min(Duration::from_secs(60));
+        Self { source, password, car_id, limits }
+    }
+}
+
+impl RouteSource for RecorderRoutes {
+    fn routes(
+        &self,
+        drive_ids: Vec<i64>,
+    ) -> impl Future<Output = Result<BTreeMap<i64, Vec<ProjectionPosition>>, String>> + Send {
+        async move {
+            crate::source_db_reader::read_live_drive_routes(
+                &self.source,
+                &self.password,
+                self.car_id,
+                &drive_ids,
+                self.limits,
+                MAX_ROUTE_POSITIONS,
+            )
+            .await
+            .map_err(|error| error.to_string())
+        }
+    }
+}
+
+/// What a catch-up did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatchUp {
+    /// No served physical head, or no overlay head to bind to: the packs
+    /// move only with a full rebuild.
+    Unavailable,
+    /// The overlay carries what is outstanding. `steps` live steps were
+    /// published by this call; `live_sequence` is where the head stands.
+    Serving { steps: u32, live_sequence: u64 },
+    /// What is outstanding is not something a step can carry: fold into a new
+    /// head.
+    Fold(FoldCause),
+}
+
+impl CatchUp {
+    /// The scheduler's view of this result.
+    pub fn overlay_state(self) -> OverlayState {
+        match self {
+            Self::Unavailable => OverlayState::Unavailable,
+            Self::Serving { .. } => OverlayState::Serving,
+            Self::Fold(cause) => OverlayState::FoldRequired(cause),
+        }
+    }
+}
+
+/// The answer to a 1.5 `changes-since` request, resolved against the store
+/// (the order of `live_rules.base_resolution`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LiveAnswer {
+    /// The base is a head or live position this Hub never signed: 422.
+    Unrecorded,
+    /// The base is a head that is not the one to serve: signed 409.
+    RebaseHeadChanged,
+    /// The journal no longer holds the step after the base: signed 409.
+    RebaseRetention,
+    /// Live service is paused for a rotation, or the base is ahead of the
+    /// store: a transient failure.
+    Paused,
+    /// The base is current: a signed no-op at this live sequence.
+    NoOp { live_sequence: u64 },
+    /// The next step.
+    Step(Box<JournalEntry>),
+}
+
+/// The base a request names, and the head the Hub serves now.
+pub(crate) struct BaseQuery<'a> {
+    pub vehicle_id: Uuid,
+    pub base_receipt_id: &'a str,
+    pub base_manifest_id: &'a str,
+    pub base_manifest_sha256: &'a str,
+    pub base_sequence: u64,
+    pub base_live_sequence: u64,
+    pub current: &'a LiveHeadIdentity,
+}
+
+#[derive(Clone)]
+pub struct LiveOverlay {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    writer: Mutex<LiveStore>,
+    reader: Mutex<LiveStore>,
+    packs_dir: PathBuf,
+    bound: FoldBound,
+    limits: LiveStepLimits,
+    minimum_free_bytes: u64,
+    /// The last JSON each session was sent with, so an unchanged session is
+    /// not converted again on every turn. Lost at restart: one re-send.
+    sent: Mutex<HashMap<(Uuid, &'static str, i64), u64>>,
+    /// One catch-up at a time.
+    serial: tokio::sync::Mutex<()>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn json_hash(json: &str) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    json.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The identity a live checkpoint holds for a head: the exact bytes of its
+/// 1.5 manifest, and the head's own content commitment (the digest over its
+/// ordered chunk digests, constant for the head).
+pub(crate) fn head_identity(
+    signing: &ManifestSigning,
+    admission: &PendingPhysicalV3Admission,
+) -> Result<LiveHeadIdentity, OverlayError> {
+    let manifest = signing
+        .signed_physical_manifest_document_live(admission)
+        .map_err(|error| OverlayError::Encode(error.to_string()))?;
+    Ok(LiveHeadIdentity {
+        manifest_id: admission.snapshot_id.to_string(),
+        receipt_id: admission.receipt_id.clone(),
+        manifest_sha256: Sha256Digest::of_bytes(&manifest).to_string(),
+        sequence: admission.head_sequence,
+        target_raw_sha256: admission.ordered_chunks_sha256.to_string(),
+    })
+}
+
+fn binding_of(admission: &PendingPhysicalV3Admission) -> ProjectionBinding {
+    ProjectionBinding {
+        installation_id: admission.installation_id,
+        account_id: admission.account_id,
+        vehicle_id: admission.vehicle_id,
+        generation: admission.manifest.generation,
+        selected_car_id: admission.selected_car_id,
+    }
+}
+
+/// What a catch-up decided in its first, blocking phase.
+enum Plan {
+    Done(CatchUp),
+    Work(Work),
+}
+
+struct Work {
+    identity: LiveHeadIdentity,
+    binding: ProjectionBinding,
+    car_id: i64,
+    drives: Vec<(i64, String)>,
+    /// The drives the overlay does not hold yet: their positions come from
+    /// the recorder.
+    new_drives: Vec<i64>,
+    charges: Vec<(i64, String)>,
+    samples: Vec<(i64, i64, String)>,
+}
+
+impl LiveOverlay {
+    /// Opens (creating) the overlay's store and pack directory under `dir`.
+    pub fn open(dir: &Path) -> Result<Self, OverlayError> {
+        Self::open_inner(dir, FoldBound::default(), LiveStepLimits::default(), 64 * 1024 * 1024)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_with(
+        dir: &Path,
+        bound: FoldBound,
+        limits: LiveStepLimits,
+        minimum_free_bytes: u64,
+    ) -> Result<Self, OverlayError> {
+        Self::open_inner(dir, bound, limits, minimum_free_bytes)
+    }
+
+    fn open_inner(
+        dir: &Path,
+        bound: FoldBound,
+        limits: LiveStepLimits,
+        minimum_free_bytes: u64,
+    ) -> Result<Self, OverlayError> {
+        std::fs::create_dir_all(dir).map_err(LiveStoreError::from)?;
+        let packs_dir = dir.join("packs");
+        std::fs::create_dir_all(&packs_dir).map_err(LiveStoreError::from)?;
+        let path = dir.join("live.sqlite");
+        let overlay = Self {
+            inner: Arc::new(Inner {
+                writer: Mutex::new(LiveStore::open(&path)?),
+                reader: Mutex::new(LiveStore::open(&path)?),
+                packs_dir,
+                bound,
+                limits,
+                minimum_free_bytes,
+                sent: Mutex::new(HashMap::new()),
+                serial: tokio::sync::Mutex::new(()),
+            }),
+        };
+        overlay.remove_stale_packs();
+        Ok(overlay)
+    }
+
+    /// Brings the overlay up to the read model: binds it to the served head,
+    /// publishes the sessions the history view lists above the head as live
+    /// steps, and says whether the overlay carries the change.
+    pub async fn catch_up<R: RouteSource>(
+        &self,
+        hub: &HubStore,
+        cursor_key: &CursorKey,
+        vehicle_id: Uuid,
+        routes: &R,
+        now_ms: i64,
+    ) -> Result<CatchUp, OverlayError> {
+        let _serial = self.inner.serial.lock().await;
+        let plan = {
+            let (this, hub, key) = (self.clone(), hub.clone(), cursor_key.clone());
+            tokio::task::spawn_blocking(move || this.plan(&hub, &key, vehicle_id, now_ms))
+                .await
+                .map_err(|_| OverlayError::Worker)??
+        };
+        let work = match plan {
+            Plan::Done(done) => return Ok(done),
+            Plan::Work(work) => work,
+        };
+        let fetched = if work.new_drives.is_empty() {
+            BTreeMap::new()
+        } else {
+            routes.routes(work.new_drives.clone()).await.map_err(OverlayError::Routes)?
+        };
+        let (this, key) = (self.clone(), cursor_key.clone());
+        tokio::task::spawn_blocking(move || this.publish(&key, vehicle_id, work, fetched, now_ms))
+            .await
+            .map_err(|_| OverlayError::Worker)?
+    }
+
+    /// Phase one (blocking): the head, the fold checks, the new sessions.
+    fn plan(&self, hub: &HubStore, cursor_key: &CursorKey, vehicle_id: Uuid, now_ms: i64) -> Result<Plan, OverlayError> {
+        let Some(admission) = hub.pending_physical_v3_control_admission_for_vehicle(vehicle_id)? else {
+            return Ok(Plan::Done(CatchUp::Unavailable));
+        };
+        if !crate::db::physical_v3_admission_is_public(&admission) {
+            return Ok(Plan::Done(CatchUp::Unavailable));
+        }
+        let signing = ManifestSigning::from_cursor_key(cursor_key);
+        let identity = head_identity(&signing, &admission)?;
+        let binding = binding_of(&admission);
+        let mut store = lock(&self.inner.writer);
+        match store.head(vehicle_id)? {
+            Some(head) if head.identity == identity => {}
+            existing => {
+                let seed = HeadSeed::from_head_packs(&admission.manifest, &binding, hub.packs_dir())?;
+                if existing.is_some() {
+                    store.rotate_head(vehicle_id, &identity, &seed, 0, now_ms)?;
+                    lock(&self.inner.sent).retain(|(vehicle, _, _), _| *vehicle != vehicle_id);
+                    drop(store);
+                    self.remove_stale_packs();
+                    store = lock(&self.inner.writer);
+                } else {
+                    store.activate_head(vehicle_id, &identity, &seed, 0)?;
+                }
+            }
+        }
+        match store.overlay_state(vehicle_id, &self.inner.bound)? {
+            OverlayState::FoldRequired(cause) => return Ok(Plan::Done(CatchUp::Fold(cause))),
+            OverlayState::Unavailable => return Ok(Plan::Done(CatchUp::Unavailable)),
+            OverlayState::Serving => {}
+        }
+        let nothing = |car_id: i64| Work {
+            identity: identity.clone(),
+            binding: binding.clone(),
+            car_id,
+            drives: Vec::new(),
+            new_drives: Vec::new(),
+            charges: Vec::new(),
+            samples: Vec::new(),
+        };
+        let Some(sessions) = hub.live_overlay_sessions(vehicle_id)? else {
+            // Nothing is ahead of the head; an interrupted earlier turn may
+            // still have rows waiting for their step.
+            return Ok(Plan::Work(nothing(binding.selected_car_id)));
+        };
+        // A session at or below the head's own highest ID belongs to the head:
+        // the view re-read it, so it was edited, and a step cannot carry that.
+        let head_drive = store.head_max_id(vehicle_id, "drives")?;
+        let head_charge = store.head_max_id(vehicle_id, "charging_processes")?;
+        if sessions.drive_ids.iter().any(|id| *id <= head_drive) || sessions.charge_ids.iter().any(|id| *id <= head_charge) {
+            store.request_rotation(vehicle_id, RotationReason::HeadRootEdit)?;
+            return Ok(Plan::Done(CatchUp::Fold(FoldCause::UnpublishableChange)));
+        }
+        let (drives, charges, samples) = {
+            let sent = lock(&self.inner.sent);
+            let unchanged =
+                |table: &'static str, id: i64, json: &str| sent.get(&(vehicle_id, table, id)) == Some(&json_hash(json));
+            let drives: Vec<(i64, String)> =
+                sessions.drives.iter().filter(|(id, json)| !unchanged("drives", *id, json)).cloned().collect();
+            let charges: Vec<(i64, String)> = sessions
+                .charges
+                .iter()
+                .filter(|(id, json)| !unchanged("charging_processes", *id, json))
+                .cloned()
+                .collect();
+            let charge_ids: BTreeSet<i64> = charges.iter().map(|(id, _)| *id).collect();
+            let samples: Vec<(i64, i64, String)> =
+                sessions.charge_samples.iter().filter(|(charge, _, _)| charge_ids.contains(charge)).cloned().collect();
+            (drives, charges, samples)
+        };
+        let mut new_drives = Vec::new();
+        for (id, _) in &drives {
+            if !store.has_live_row(vehicle_id, "drives", *id)? {
+                new_drives.push(*id);
+            }
+        }
+        Ok(Plan::Work(Work { identity, binding, car_id: sessions.car_id, drives, new_drives, charges, samples }))
+    }
+
+    /// Phase two (blocking): convert, store, and publish every step that is
+    /// pending.
+    fn publish(
+        &self,
+        cursor_key: &CursorKey,
+        vehicle_id: Uuid,
+        work: Work,
+        routes: BTreeMap<i64, Vec<ProjectionPosition>>,
+        now_ms: i64,
+    ) -> Result<CatchUp, OverlayError> {
+        let mut store = lock(&self.inner.writer);
+        let head = store.head(vehicle_id)?.ok_or(LiveStoreError::NoHead)?;
+        if head.identity != work.identity {
+            // The head moved between the phases; the next turn starts over.
+            return Ok(CatchUp::Unavailable);
+        }
+        let closed_charges: BTreeSet<i64> = work
+            .charges
+            .iter()
+            .filter(|(_, json)| {
+                serde_json::from_str::<crate::hub_pack::ProjectionCharge>(json)
+                    .is_ok_and(|charge| charge.end_date_ms.is_some())
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let mut mutations = Vec::new();
+        let mut revision = head.applied_revision;
+        let mut push = |entity: &str, entity_id: i64, payload: String| {
+            revision += 1;
+            mutations.push(SyncMutation {
+                vehicle_id,
+                revision,
+                entity: entity.to_owned(),
+                entity_id,
+                car_id: work.car_id,
+                operation: "upsert".to_owned(),
+                payload_json: payload,
+            });
+        };
+        for position in routes.values().flatten() {
+            push("position", position.id, serde_json::to_string(position).map_err(LiveStoreError::Json)?);
+        }
+        for (id, json) in &work.drives {
+            push("drive", *id, json.clone());
+        }
+        for (id, json) in &work.charges {
+            push("charge", *id, json.clone());
+        }
+        for (charge, id, json) in &work.samples {
+            // A sample of a charge that is not closed has no root to join.
+            if closed_charges.contains(charge) {
+                push("charge_sample", *id, json.clone());
+            }
+        }
+        if !mutations.is_empty() {
+            match store.apply_mutations(vehicle_id, &mutations)? {
+                ApplyOutcome::Applied { .. } => {}
+                ApplyOutcome::NeedsRotation(_) => return Ok(CatchUp::Fold(FoldCause::UnpublishableChange)),
+            }
+        }
+        let mut steps = 0_u32;
+        loop {
+            let outcome = {
+                let context = StepContext {
+                    binding: &work.binding,
+                    cursor_key,
+                    packs_dir: &self.inner.packs_dir,
+                    minimum_free_bytes: self.inner.minimum_free_bytes,
+                    limits: self.inner.limits,
+                };
+                store.prepare_step(vehicle_id, &context)?
+            };
+            match outcome {
+                PrepareOutcome::Nothing => break,
+                PrepareOutcome::NeedsRotation(_) => return Ok(CatchUp::Fold(FoldCause::UnpublishableChange)),
+                PrepareOutcome::Step(mut step) => {
+                    store.commit_step(&mut step, now_ms)?;
+                    steps += 1;
+                }
+            }
+        }
+        // Only now is the content stored and published: remember what was sent.
+        let mut sent = lock(&self.inner.sent);
+        for (id, json) in &work.drives {
+            sent.insert((vehicle_id, "drives", *id), json_hash(json));
+        }
+        for (id, json) in &work.charges {
+            sent.insert((vehicle_id, "charging_processes", *id), json_hash(json));
+        }
+        drop(sent);
+        let live_sequence = store.head(vehicle_id)?.map_or(0, |head| head.live_position);
+        Ok(CatchUp::Serving { steps, live_sequence })
+    }
+
+    // -- The reader side, for the routes. ------------------------------------
+
+    /// Resolves a 1.5 base against the store, in the order of the profile's
+    /// `live_rules.base_resolution`. Blocking (one short read).
+    pub(crate) fn resolve(&self, query: &BaseQuery<'_>) -> Result<LiveAnswer, OverlayError> {
+        let store = lock(&self.inner.reader);
+        let active = store.head(query.vehicle_id)?;
+        let current = query.current;
+        let named = |identity: &LiveHeadIdentity| {
+            identity.manifest_id == query.base_manifest_id
+                && identity.manifest_sha256 == query.base_manifest_sha256
+                && identity.sequence == query.base_sequence
+        };
+        // The head the store holds for the head to serve: its position and
+        // high-water mark. A head the store has not caught up to is at 0.
+        let serving = active.as_ref().filter(|head| head.identity.receipt_id == current.receipt_id);
+        let (position, high_water) = serving.map_or((0, 0), |head| (head.live_position, head.high_water));
+        if query.base_receipt_id == current.receipt_id {
+            if !named(current) {
+                return Ok(LiveAnswer::Unrecorded);
+            }
+        } else if let Some(head) = active.as_ref().filter(|head| head.identity.receipt_id == query.base_receipt_id) {
+            // The store's own head, not yet rotated away from.
+            return Ok(if named(&head.identity) { LiveAnswer::RebaseHeadChanged } else { LiveAnswer::Unrecorded });
+        } else {
+            return Ok(match store.ledger_entry(query.vehicle_id, query.base_receipt_id)? {
+                Some((identity, _, _)) if named(&identity) => LiveAnswer::RebaseHeadChanged,
+                _ => LiveAnswer::Unrecorded,
+            });
+        }
+        if serving.is_some() && store.rotation_requested(query.vehicle_id)?.is_some() {
+            return Ok(LiveAnswer::Paused);
+        }
+        if query.base_live_sequence > high_water {
+            return Ok(LiveAnswer::Unrecorded);
+        }
+        if query.base_live_sequence > position {
+            drop(store);
+            self.request_rotation(query.vehicle_id, RotationReason::LiveRegression)?;
+            return Ok(LiveAnswer::Paused);
+        }
+        if query.base_live_sequence == position {
+            return Ok(LiveAnswer::NoOp { live_sequence: position });
+        }
+        Ok(match store.journal_entry(query.vehicle_id, &current.receipt_id, query.base_live_sequence + 1)? {
+            Some(entry) => LiveAnswer::Step(Box::new(entry)),
+            None => LiveAnswer::RebaseRetention,
+        })
+    }
+
+    fn request_rotation(&self, vehicle_id: Uuid, reason: RotationReason) -> Result<(), OverlayError> {
+        Ok(lock(&self.inner.writer).request_rotation(vehicle_id, reason)?)
+    }
+
+    /// The head the store holds, by the reader session.
+    pub(crate) fn head(&self, vehicle_id: Uuid) -> Result<Option<LiveHeadState>, OverlayError> {
+        Ok(lock(&self.inner.reader).head(vehicle_id)?)
+    }
+
+    /// Where a journal pack named by its digest lives, and the vehicle whose
+    /// grant decides who may read it.
+    pub(crate) fn pack(&self, digest: Sha256Digest) -> Result<Option<(Uuid, StoredPack)>, OverlayError> {
+        let name = digest.to_string();
+        let Some((vehicle_id, compressed_bytes)) = lock(&self.inner.reader).journal_pack(&name)? else {
+            return Ok(None);
+        };
+        let path = self.inner.packs_dir.join("sha256").join(format!("{name}.sqlite.zst"));
+        Ok(Some((vehicle_id, StoredPack { digest, compressed_bytes, path })))
+    }
+
+    /// Removes pack files no journal names and that are older than the grace.
+    fn remove_stale_packs(&self) {
+        let Ok(named) = lock(&self.inner.writer).journal_pack_digests() else { return };
+        let Ok(entries) = std::fs::read_dir(self.inner.packs_dir.join("sha256")) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(digest) = name.strip_suffix(".sqlite.zst") else { continue };
+            if named.contains(digest) {
+                continue;
+            }
+            let old = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+                .is_some_and(|age| age > PACK_GRACE);
+            if old {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}

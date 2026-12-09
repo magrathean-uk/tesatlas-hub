@@ -117,6 +117,40 @@ impl ManifestSigning {
             "chunks": chunks,
         }))
     }
+
+    /// The hub-sync-v1@1.5.0 bootstrap manifest of a head: the 1.4 document
+    /// plus the signed `live_sequence`, which is 0 for the life of the head.
+    /// Its exact bytes are what a 1.5 checkpoint stores as `manifest_sha256`.
+    pub(crate) fn signed_physical_manifest_document_live(
+        &self,
+        admission: &crate::db::PendingPhysicalV3Admission,
+    ) -> Result<Vec<u8>, serde_json::Error> {
+        let chunks: Vec<_> = admission
+            .manifest
+            .chunks
+            .iter()
+            .map(|pack| {
+                serde_json::json!({
+                    "chunk_index": pack.ordinal,
+                    "pack": {
+                        "object_name": format!("{}.sqlite.zst", pack.sha256),
+                        "sha256": pack.sha256.to_string(),
+                        "compressed_bytes": pack.compressed_bytes,
+                    }
+                })
+            })
+            .collect();
+        self.signed_control_document(&serde_json::json!({
+            "manifest_id": admission.snapshot_id.to_string(),
+            "receipt_id": admission.receipt_id,
+            "vehicle_id": admission.vehicle_id,
+            "kind": "snapshot",
+            "schema_version": "2.2",
+            "sequence": admission.head_sequence,
+            "chunks": chunks,
+            "live_sequence": 0,
+        }))
+    }
 }
 
 impl std::fmt::Debug for ManifestSigning {

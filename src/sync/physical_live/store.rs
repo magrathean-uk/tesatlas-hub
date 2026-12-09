@@ -234,6 +234,9 @@ pub(crate) enum RotationReason {
     MissingSeed,
     /// One root alone exceeds the 1.4 changed-set limits.
     RootTooLarge,
+    /// A client holds a live position above the one the store holds (a lost
+    /// journal tail): the head is rotated before live service resumes.
+    LiveRegression,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,6 +317,7 @@ impl RotationReason {
             Self::OrphanChild => "orphan_child",
             Self::MissingSeed => "missing_seed",
             Self::RootTooLarge => "root_too_large",
+            Self::LiveRegression => "live_regression",
         }
     }
 }
@@ -473,6 +477,69 @@ impl LiveStore {
                 Ok(ApplyOutcome::Applied { upserted, applied_revision: last_revision })
             }
         }
+    }
+
+    /// The highest id the overlay knows for a table: the head's own maximum
+    /// or a live row of the table, whichever is higher. A row above it is
+    /// new; a row at or below it is either a head row (an edit of history) or
+    /// one the overlay already holds.
+    pub(crate) fn known_max_id(&self, vehicle_id: Uuid, table: &'static str) -> Result<i64, LiveStoreError> {
+        let head_max: BTreeMap<String, i64> =
+            serde_json::from_str(&head_max_ids(&self.connection, vehicle_id)?).map_err(LiveStoreError::Json)?;
+        let live: Option<i64> = self.connection.query_row(
+            "SELECT MAX(row_id) FROM live_rows WHERE vehicle_id = ?1 AND table_name = ?2 AND origin = 1",
+            params![vehicle_id.to_string(), table],
+            |row| row.get(0),
+        )?;
+        Ok(head_max.get(table).copied().unwrap_or(0).max(live.unwrap_or(0)))
+    }
+
+    /// The highest id the active head itself holds for a table.
+    pub(crate) fn head_max_id(&self, vehicle_id: Uuid, table: &'static str) -> Result<i64, LiveStoreError> {
+        let head_max: BTreeMap<String, i64> =
+            serde_json::from_str(&head_max_ids(&self.connection, vehicle_id)?).map_err(LiveStoreError::Json)?;
+        Ok(head_max.get(table).copied().unwrap_or(0))
+    }
+
+    /// Whether the overlay holds a live row.
+    pub(crate) fn has_live_row(&self, vehicle_id: Uuid, table: &'static str, id: i64) -> Result<bool, LiveStoreError> {
+        Ok(stored_row(&self.connection, vehicle_id, table, id)?.is_some_and(|stored| stored.origin == 1))
+    }
+
+    /// The vehicle and size of the journal pack a digest names, if the active
+    /// head's journal holds it.
+    pub(crate) fn journal_pack(&self, digest: &str) -> Result<Option<(Uuid, u64)>, LiveStoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT vehicle_id, packs_json FROM live_journal WHERE packs_json LIKE ?1
+              AND receipt_id = (SELECT receipt_id FROM live_heads WHERE live_heads.vehicle_id = live_journal.vehicle_id)",
+        )?;
+        let mut rows = statement.query(params![format!("%{digest}%")])?;
+        while let Some(row) = rows.next()? {
+            let vehicle: String = row.get(0)?;
+            let packs: Vec<(u32, String, u64, u64)> =
+                serde_json::from_str(&row.get::<_, String>(1)?).map_err(LiveStoreError::Json)?;
+            if let Some((_, _, bytes, _)) = packs.iter().find(|pack| pack.1 == digest) {
+                let vehicle = Uuid::parse_str(&vehicle).map_err(|_| LiveStoreError::Value("a stored vehicle id is invalid"))?;
+                return Ok(Some((vehicle, *bytes)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Every pack digest the journal of any vehicle's active head still names.
+    pub(crate) fn journal_pack_digests(&self) -> Result<BTreeSet<String>, LiveStoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT packs_json FROM live_journal
+              WHERE receipt_id = (SELECT receipt_id FROM live_heads WHERE live_heads.vehicle_id = live_journal.vehicle_id)",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut out = BTreeSet::new();
+        while let Some(row) = rows.next()? {
+            let packs: Vec<(u32, String, u64, u64)> =
+                serde_json::from_str(&row.get::<_, String>(0)?).map_err(LiveStoreError::Json)?;
+            out.extend(packs.into_iter().map(|pack| pack.1));
+        }
+        Ok(out)
     }
 
     /// Records that the head must be folded: the answer survives a restart
