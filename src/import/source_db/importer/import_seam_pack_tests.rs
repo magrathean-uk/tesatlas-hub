@@ -1015,6 +1015,11 @@ mod seam_physical_route;
 #[path = "design_later_60_tests.rs"]
 mod design_later_60;
 
+// A full sync history folded before an import; a child module so it shares
+// this fixture.
+#[path = "lineage_fold_tests.rs"]
+mod lineage_fold;
+
 /// One pack's `hub_pack_metadata` as a map.
 fn pack_metadata(store: &HubStore, digest: Sha256Digest) -> BTreeMap<String, String> {
     let path = ProjectionPackWriter::new(store.packs_dir()).content_path(digest);
