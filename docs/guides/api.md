@@ -51,6 +51,7 @@ and 1.1.0 profiles have been retired and are no longer part of the protocol pack
 | `GET` | `/v1/vehicles/{vehicle_id}/sync/manifest` | Get a signed sync manifest. |
 | `GET` | `/v1/vehicles/{vehicle_id}/sync/noop` | Schema 2.2 no-op synchronization response. |
 | `GET` | `/v1/vehicles/{vehicle_id}/sync/prepared-artefacts/{artifact_id}` | Get an available, signed prepared-map receipt for the current physical head. |
+| `GET` | `/v1/vehicles/{vehicle_id}/sync/bundle` | Stream every pack of a bootstrap manifest as one framed response (`sync.pack_bundle`, `hub-sync-v1@1.6.0`; see Pack bundle). |
 | `GET` | `/v1/packs/sha256/{object_name}` | Stream one manifest-authorized immutable pack. |
 | `POST` | `/v1/internal/fleet-telemetry` | Private supervised Fleet Telemetry ingestion. |
 
@@ -143,6 +144,88 @@ route. A published receipt or focused host check is not evidence that the
 physical phone selected the prepared path; that acceptance belongs in the
 workspace master plan.
 
+## Pack bundle
+
+`hub-sync-v1@1.6.0` adds one route that moves a whole bootstrap snapshot in a
+single streamed response. It exists because a first sync of a long history is
+about a thousand packs of roughly 150 kB: fetched one request each, the cost of
+a request (a round trip, the Hub's per-request work, the per-device stream
+limit) bounds the rate, not the link. The bundle carries the same packs, byte
+for byte, behind one authorisation, one catalogue pass and one stream slot. It
+is additive: the per-pack route and every manifest are unchanged, and a client
+that does not know the bundle keeps working.
+
+```text
+GET /v1/vehicles/{vehicle_id}/sync/bundle?manifest_id=M&from_chunk=N
+Authorization: Bearer ...
+```
+
+- `manifest_id` (required) is the `manifest_id` of the signed bootstrap manifest
+  the client holds, a physical (schema 2.2) head. `from_chunk` (optional,
+  default 0) is the first `chunk_index` to send, in decimal digits. Each is given
+  at most once and no other parameter is accepted. Anything else in the query is
+  an empty 400, as is a `from_chunk` above the manifest's chunk count.
+- The Hub serves the bundle only for the vehicle's current head. A manifest that
+  is unknown, that has been superseded, that belongs to another vehicle, or whose
+  vehicle is not granted to the device is the same empty 404. A client that gets
+  a 404 for a manifest it fetched earlier asks for the manifest again and starts
+  over, or falls back to the per-pack route, which still honours the pack leases
+  the manifest recorded.
+- `401` is the usual empty bearer refusal. `503` with `Retry-After: 1` means the
+  device or the Hub has no free pack-stream slot; an unreadable catalogue is a
+  `503` without it.
+- Capability: `sync.pack_bundle` in discovery (see Discovery). A client that
+  does not see it uses the per-pack route.
+
+A `200` has `Content-Type: application/vnd.teslatlas.sync-pack-bundle;version=1`,
+`Cache-Control: no-store`, `Accept-Ranges: none` and an exact `Content-Length`.
+`Range` is ignored; resume with `from_chunk`. The body is the frames of chunks
+`from_chunk` to the last, in ascending `chunk_index`, with nothing before,
+between or after them:
+
+| Offset | Size | Field | Meaning |
+|---|---|---|---|
+| 0 | 4 | `chunk_index` | Unsigned, big endian: the chunk's `chunk_index` in the manifest. |
+| 4 | 8 | `length` | Unsigned, big endian: the pack's `compressed_bytes`. At most 16 MiB. |
+| 12 | 32 | `sha256` | The pack's SHA-256, raw bytes (not hex): the digest the manifest names for that chunk. |
+| 44 | `length` | `bytes` | The pack, identical to the body of `GET /v1/packs/sha256/{sha256 as hex}.sqlite.zst`. |
+
+A frame is `44 + length` bytes and `Content-Length` is their sum, so a bundle
+from `from_chunk` = N is the tail of the bundle from 0 starting at frame N. A
+client:
+
+1. checks each frame's `chunk_index` is the one it expects (N, N+1, ...), its
+   `sha256` is the manifest's digest for that index and its `length` is the
+   manifest's `compressed_bytes`, before it reads the pack bytes;
+2. hashes the bytes and compares them with the manifest's digest, exactly as it
+   does for a pack fetched on its own: the manifest signature, not the framing,
+   is the trust anchor, and the frame's `sha256` is only a cross-check;
+3. treats a body that ends short of `Content-Length`, or an aborted response, as
+   a failed bundle: it keeps the frames it verified and requests again with
+   `from_chunk` set to the index after the last one it kept.
+
+The Hub checks every pack against its digest before it sends the frame, so a
+damaged file ends the response (the connection is aborted, not closed cleanly)
+after the frames before it, and the same refusal follows on a resume at that
+chunk. It rechecks the bearer and the device's grant of the vehicle on a short
+interval while the body is delivered, so a revocation or a removed grant ends
+the response too. A bundle also ends, as an aborted response, after 30 minutes;
+the client resumes with `from_chunk`.
+
+A bundle takes one pack-stream slot for its whole life, counted in the same
+per-device limit (two) and global limit (eight) as single-pack streams. A
+`HEAD` returns the headers, `Content-Length` included, and takes no slot.
+
+### Per-pack cost
+
+The per-pack route does its authentication, vehicle scope and catalogue lookup
+on every request. The Hub now remembers, per pack file, that the file has been
+checked against its digest, and streams it from the file on later requests
+instead of reading and hashing it again. A remembered check holds only for the
+exact file it was made on (device, inode, size and both change times) and only
+once the file has been unchanged for three seconds; a pack rewritten in place is
+read and checked again. The answers and bytes of the route do not change.
+
 ## Discovery and drive queries
 
 `GET /.well-known/teslatlas-hub` is not secret-bearing and is never cached
@@ -162,6 +245,13 @@ the Hub runs.
 | `query.vehicles`, `query.current` | Always. |
 | `query.drives`, `query.charges`, `query.charge.samples`, `query.positions`, `sync.packs` | The Hub holds its protected cursor-signing key. All five or none. |
 | `auth.revoke` | Paired-device authentication is on, as on the TLS-facing router: only then is `POST /v1/device/revoke` served (a trusted local router answers it `404`). |
+
+`sync.pack_bundle` is advertised only to a discovery request that carries
+exactly one `x-teslatlas-sync-profile: hub-sync-v1@1.6.0` header, and only when
+`sync.packs` is: its spelling is outside the `hub-http-v1@1.3.0` token grammar,
+so every other client reads the 1.3.0 document byte for byte as before. It
+follows the 1.3.0 tokens in the list. A client that does not send the header
+may still call the route; the token only tells a client that it exists.
 
 Tokens appear in the order of the `capabilities` list in the profile's
 `profile.json`; the contract treats the list as a set. A TLS-facing Hub, which

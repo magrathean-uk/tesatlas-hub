@@ -1,0 +1,69 @@
+{
+  "cases": [
+    {
+      "body_hex": "000000000000000000000014f46875624a72bf312d92f3d963a010f736766779ab6333f75c8360cfcad992d266697273742073796e746865746963207061636b000000010000000000000026a868d890390e40baa8d8448e2d71aee83d369bd0752b1e76c8c60679e7ff86a47365636f6e642073796e746865746963207061636b2c2061206c6974746c65206c6f6e676572000000020000000000000005b1e99324505bd32da0e1f85dcf5e19a09db0481e8a15f62c41eb320304a8e9277468697264",
+      "content_length": 195,
+      "description": "Three packs; the body from_chunk=0 is the concatenation of the frames in order.",
+      "frames_hex": [
+        "000000000000000000000014f46875624a72bf312d92f3d963a010f736766779ab6333f75c8360cfcad992d266697273742073796e746865746963207061636b",
+        "000000010000000000000026a868d890390e40baa8d8448e2d71aee83d369bd0752b1e76c8c60679e7ff86a47365636f6e642073796e746865746963207061636b2c2061206c6974746c65206c6f6e676572",
+        "000000020000000000000005b1e99324505bd32da0e1f85dcf5e19a09db0481e8a15f62c41eb320304a8e9277468697264"
+      ],
+      "id": "bundle16-frame-layout",
+      "pack_sha256": [
+        "f46875624a72bf312d92f3d963a010f736766779ab6333f75c8360cfcad992d2",
+        "a868d890390e40baa8d8448e2d71aee83d369bd0752b1e76c8c60679e7ff86a4",
+        "b1e99324505bd32da0e1f85dcf5e19a09db0481e8a15f62c41eb320304a8e927"
+      ],
+      "packs_hex": [
+        "66697273742073796e746865746963207061636b",
+        "7365636f6e642073796e746865746963207061636b2c2061206c6974746c65206c6f6e676572",
+        "7468697264"
+      ]
+    },
+    {
+      "body_hex": "000000020000000000000005b1e99324505bd32da0e1f85dcf5e19a09db0481e8a15f62c41eb320304a8e9277468697264",
+      "content_length": 49,
+      "description": "from_chunk=2 is the tail of the whole body starting at frame 2.",
+      "from_chunk": 2,
+      "id": "bundle16-resume"
+    },
+    {
+      "content_length": 0,
+      "description": "from_chunk equal to the chunk count is an empty 200.",
+      "from_chunk": 3,
+      "id": "bundle16-complete",
+      "status": 200
+    },
+    {
+      "description": "from_chunk above the chunk count is an empty 400.",
+      "from_chunk": 4,
+      "id": "bundle16-beyond",
+      "status": 400
+    },
+    {
+      "description": "A manifest that is not the vehicle's current head is an empty 404.",
+      "id": "bundle16-superseded-manifest",
+      "status": 404
+    },
+    {
+      "description": "A missing or repeated manifest_id, a non-numeric or repeated from_chunk, or an unknown parameter is an empty 400.",
+      "id": "bundle16-query-strictness",
+      "status": 400
+    },
+    {
+      "description": "Discovery names sync.pack_bundle after sync.packs only for exactly one x-teslatlas-sync-profile: hub-sync-v1@1.6.0 header.",
+      "expect_token": "sync.pack_bundle",
+      "id": "bundle16-discovery-selected",
+      "request_headers": {
+        "x-teslatlas-sync-profile": "hub-sync-v1@1.6.0"
+      }
+    },
+    {
+      "description": "Without the header, or with any other value or more than one value, discovery is the hub-http-v1@1.3.0 document.",
+      "expect_token": null,
+      "id": "bundle16-discovery-unselected",
+      "request_headers": {}
+    }
+  ]
+}

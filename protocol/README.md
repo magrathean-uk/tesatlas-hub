@@ -75,6 +75,11 @@ or deployment instructions.
   examples, cases, and content hash. Distribute the complete directory because
   its OpenAPI references adjacent schema files. Offline checks run with
   `./conformance/run --profile hub-http-v1@1.2.0`.
+- `profiles/hub-sync-v1/1.6.0/` — candidate pack bundle: one route,
+  `GET /v1/vehicles/{vehicle_id}/sync/bundle`, that streams the packs of a
+  bootstrap manifest as length-prefixed frames, resumable with `from_chunk`, and
+  the `sync.pack_bundle` discovery token for a client that selects the profile.
+  It changes no manifest or pack and is independent of the 1.3 to 1.5 selectors.
 - `profiles/hub-sync-v1/1.5.0/` — candidate live overlay on a PhysicalV3 head:
   `base_live_sequence`, one-step live changed sets, a live no-op, a signed
   rebase for any superseded or expired head, and an in-place upgrade of a 1.4

@@ -1,0 +1,82 @@
+{
+  "base": "Every rule, route, schema, signed document and status set of hub-sync-v1@1.4.0 applies unchanged. This profile adds one read route; it changes no manifest, changes-since, signing-key or pack document, and it is independent of the bootstrap selector, so it applies to a manifest served under 1.3, 1.4 or 1.5.",
+  "bundle": {
+    "auth": "Bearer, as every hub-sync-v1 route. The vehicle is checked as for the manifest route: an unknown, ungranted or retired vehicle is the empty 404 of the manifest route's unknown vehicle (the nil UUID is the JSON vehicle_not_found of that route).",
+    "content_length": "Exact: the sum of 44 + length over the frames sent. A HEAD returns it with no body and takes no stream slot.",
+    "content_type": "application/vnd.teslatlas.sync-pack-bundle;version=1",
+    "delivery_checks": "The Hub verifies each pack against its digest before sending its frame. A pack that fails, a file that is missing or changed in size, a revoked bearer, a grant removed from the device, or a bundle older than 1800 seconds ends the response as an aborted response (a body shorter than Content-Length), never as a clean end.",
+    "frame": {
+      "byte_order": "big endian",
+      "fields": [
+        {
+          "meaning": "The chunk's chunk_index in the bootstrap manifest.",
+          "name": "chunk_index",
+          "offset": 0,
+          "size": 4,
+          "type": "u32"
+        },
+        {
+          "meaning": "The pack's compressed_bytes in the manifest; at most max_pack_compressed_bytes of hub-sync-v1@1.4.0 (16777216).",
+          "name": "length",
+          "offset": 4,
+          "size": 8,
+          "type": "u64"
+        },
+        {
+          "meaning": "The pack's SHA-256 as raw bytes: the digest the manifest names for that chunk.",
+          "name": "sha256",
+          "offset": 12,
+          "size": 32,
+          "type": "bytes"
+        },
+        {
+          "meaning": "The pack, identical to the body of GET /v1/packs/sha256/{sha256 as lowercase hex}.sqlite.zst.",
+          "name": "bytes",
+          "offset": 44,
+          "size": "length",
+          "type": "bytes"
+        }
+      ],
+      "header_bytes": 44,
+      "padding": "none; frames follow one another with nothing before, between or after"
+    },
+    "method": "GET",
+    "ordering": "Ascending chunk_index from from_chunk to the last chunk of the manifest.",
+    "path": "/v1/vehicles/{vehicle_id}/sync/bundle",
+    "query": {
+      "from_chunk": "Optional, decimal digits, default 0: the first chunk_index to send. A value equal to the chunk count is an empty 200 (Content-Length 0); a larger value is an empty 400.",
+      "manifest_id": "Required UUID: the manifest_id of a signed physical (schema 2.2) bootstrap manifest the client holds.",
+      "rule": "Each parameter at most once; no other parameter. Anything else is an empty 400."
+    },
+    "range": "Range is ignored and Accept-Ranges is none; resume with from_chunk.",
+    "resume": "After an aborted response the client keeps the frames it verified and requests again with from_chunk set to the index after the last verified frame.",
+    "served_manifests": "Only the vehicle's current head. A manifest that is unknown, superseded, of another vehicle or of an ungranted vehicle is the same empty 404; the client fetches the manifest again or uses the per-pack route.",
+    "statuses": {
+      "200": "bundle",
+      "400": "empty",
+      "401": "empty",
+      "404": "empty",
+      "503": "empty, with Retry-After: 1 when no pack-stream slot is free"
+    },
+    "stream_slots": "One pack-stream slot per bundle, held until the response ends, counted in the same per-device (2) and global (8) limits as single-pack streams.",
+    "trust": "The signed manifest is the trust anchor. A client checks each frame's chunk_index, length and sha256 against the manifest before reading the bytes, and hashes the bytes as it does for a pack fetched on its own; the frame's sha256 is a cross-check, not an authority."
+  },
+  "capability": {
+    "advertisement": "Discovery's capabilities member names sync.pack_bundle after sync.packs, only to a request that carries exactly one x-teslatlas-sync-profile header whose value is exactly hub-sync-v1@1.6.0, and only on a Hub that advertises sync.packs. Every other discovery request receives the hub-http-v1@1.3.0 document unchanged, because the token's underscore is outside the 1.3.0 capability grammar ^[a-z0-9.]{1,64}$.",
+    "request_header": "x-teslatlas-sync-profile",
+    "request_value": "hub-sync-v1@1.6.0",
+    "token": "sync.pack_bundle"
+  },
+  "cases": "cases.json",
+  "contract_version": "1.6.0",
+  "license": "Apache-2.0",
+  "previous_profile": "hub-sync-v1@1.4.0",
+  "profile_id": "hub-sync-v1@1.6.0",
+  "schema_dialect": "https://json-schema.org/draft/2020-12/schema",
+  "status": "candidate: served by the Hub; the phone client that consumes it is pending",
+  "unchanged": [
+    "hub-sync-v1@1.3.0, 1.4.0 and 1.5.0 manifests, requests and responses",
+    "GET /v1/packs/sha256/{object_name} and every pack's bytes",
+    "hub-http-v1@1.3.0 discovery for any request that does not select this profile"
+  ]
+}
