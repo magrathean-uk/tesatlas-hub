@@ -18,6 +18,7 @@ use super::{
 };
 use crate::{
     db::SyncMutation,
+    runtime::history_rebuild::{FoldCause, OverlayState},
     hub_pack::{
         PHYSICAL_TABLES_2_2, PackCheck, ProjectionBinding, ProjectionCar, ProjectionCarSettings,
         ProjectionCharge, ProjectionChargeSample, ProjectionDrive, ProjectionPosition, ProjectionState,
@@ -56,7 +57,8 @@ CREATE TABLE IF NOT EXISTS live_heads (
     applied_revision INTEGER NOT NULL,
     max_ids_json TEXT NOT NULL,
     next_address_id INTEGER NOT NULL,
-    next_synth_position_id INTEGER NOT NULL
+    next_synth_position_id INTEGER NOT NULL,
+    rotation_reason TEXT
 ) STRICT;
 CREATE TABLE IF NOT EXISTS live_head_ledger (
     vehicle_id TEXT NOT NULL,
@@ -303,6 +305,19 @@ pub(super) struct StoredRow {
     pub ever_published: i64,
 }
 
+impl RotationReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Tombstone => "tombstone",
+            Self::UnsupportedEntity => "unsupported_entity",
+            Self::HeadRootEdit => "head_root_edit",
+            Self::OrphanChild => "orphan_child",
+            Self::MissingSeed => "missing_seed",
+            Self::RootTooLarge => "root_too_large",
+        }
+    }
+}
+
 impl LiveStore {
     pub(crate) fn open(path: &Path) -> Result<Self, LiveStoreError> {
         let connection = Connection::open(path)?;
@@ -445,7 +460,12 @@ impl LiveStore {
         let max_ids: BTreeMap<String, i64> = serde_json::from_str(&head_max_ids(&tx, vehicle_id)?).map_err(LiveStoreError::Json)?;
         let mut work = ApplyWork::load(&tx, vehicle_id, max_ids)?;
         match work.run(&tx, vehicle_id, &fresh)? {
-            Some(reason) => Ok(ApplyOutcome::NeedsRotation(reason)),
+            Some(reason) => {
+                drop(work);
+                drop(tx); // nothing of the batch is kept
+                self.request_rotation(vehicle_id, reason)?;
+                Ok(ApplyOutcome::NeedsRotation(reason))
+            }
             None => {
                 work.persist(&tx, vehicle_id, last_revision)?;
                 let upserted = work.upserted;
@@ -453,6 +473,44 @@ impl LiveStore {
                 Ok(ApplyOutcome::Applied { upserted, applied_revision: last_revision })
             }
         }
+    }
+
+    /// Records that the head must be folded: the answer survives a restart
+    /// and clears only when the head rotates.
+    pub(crate) fn request_rotation(&self, vehicle_id: Uuid, reason: RotationReason) -> Result<(), LiveStoreError> {
+        self.connection.execute(
+            "UPDATE live_heads SET rotation_reason = COALESCE(rotation_reason, ?2) WHERE vehicle_id = ?1",
+            params![vehicle_id.to_string(), reason.as_str()],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn rotation_requested(&self, vehicle_id: Uuid) -> Result<Option<String>, LiveStoreError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT rotation_reason FROM live_heads WHERE vehicle_id = ?1",
+                params![vehicle_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// What the rebuild scheduler needs to know: no head, appends the overlay
+    /// serves, or a fold (a change a step cannot carry, or a journal past its
+    /// bound).
+    pub(crate) fn overlay_state(&self, vehicle_id: Uuid, bound: &FoldBound) -> Result<OverlayState, LiveStoreError> {
+        if head_of(&self.connection, vehicle_id)?.is_none() {
+            return Ok(OverlayState::Unavailable);
+        }
+        if self.rotation_requested(vehicle_id)?.is_some() {
+            return Ok(OverlayState::FoldRequired(FoldCause::UnpublishableChange));
+        }
+        if self.fold_due(vehicle_id, bound)?.is_some() {
+            return Ok(OverlayState::FoldRequired(FoldCause::JournalBound));
+        }
+        Ok(OverlayState::Serving)
     }
 
     pub(crate) fn pending_summary(&self, vehicle_id: Uuid) -> Result<PendingSummary, LiveStoreError> {
@@ -490,8 +548,7 @@ impl LiveStore {
         receipt_id: &str,
         live_sequence: u64,
     ) -> Result<Option<JournalEntry>, LiveStoreError> {
-        Ok(self
-            .connection
+        self.connection
             .query_row(
                 "SELECT live_sequence, from_revision, to_revision, receipt_json, packs_json,
                         packs_bytes, published_at_ms
@@ -500,7 +557,7 @@ impl LiveStore {
                 journal_from_row,
             )
             .optional()?
-            .transpose()?)
+            .transpose()
     }
 
     /// The journal of the active head: steps, compressed bytes.

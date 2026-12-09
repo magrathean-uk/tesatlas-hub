@@ -185,8 +185,17 @@ impl LiveStore {
     }
 
     /// Builds the next live step from the pending rows, or says why it
-    /// cannot. Reads only; the only writes are the content-addressed packs.
+    /// cannot. Writes only the content-addressed packs, and the rotation
+    /// request when the answer is `NeedsRotation`.
     pub(crate) fn prepare_step(&self, vehicle_id: Uuid, context: &StepContext<'_>) -> Result<PrepareOutcome, LiveStoreError> {
+        let outcome = self.prepare_step_inner(vehicle_id, context)?;
+        if let PrepareOutcome::NeedsRotation(reason) = &outcome {
+            self.request_rotation(vehicle_id, *reason)?;
+        }
+        Ok(outcome)
+    }
+
+    fn prepare_step_inner(&self, vehicle_id: Uuid, context: &StepContext<'_>) -> Result<PrepareOutcome, LiveStoreError> {
         let head = head_of(&self.connection, vehicle_id)?.ok_or(LiveStoreError::NoHead)?;
         let pending = self.pending_rows(vehicle_id)?;
         if pending.is_empty() {

@@ -931,6 +931,38 @@ fn one_root_larger_than_a_step_asks_for_a_rotation() {
 }
 
 #[test]
+fn the_overlay_state_tells_the_scheduler_when_to_fold() {
+    use crate::runtime::history_rebuild::{FoldCause, OverlayState};
+    let mut fx = Fx::new();
+    let bound = FoldBound { max_steps: 2, ..FoldBound::default() };
+    assert_eq!(fx.store.overlay_state(Uuid::from_u128(99), &bound).unwrap(), OverlayState::Unavailable);
+    assert_eq!(fx.store.overlay_state(fx.vehicle, &bound).unwrap(), OverlayState::Serving);
+    for i in 0..2 {
+        let (_, m) = fx.drive(5, T0 + i * 3_600_000, ("Home, 1 High Street", "Work, Station Road"), true);
+        fx.apply(&m);
+        assert_eq!(fx.store.overlay_state(fx.vehicle, &bound).unwrap(), OverlayState::Serving, "appends are served");
+        let mut step = fx.step();
+        fx.store.commit_step(&mut step, i).unwrap();
+    }
+    assert_eq!(fx.store.overlay_state(fx.vehicle, &bound).unwrap(), OverlayState::FoldRequired(FoldCause::JournalBound));
+    // A change a step cannot carry is remembered across a restart.
+    let mut fresh = Fx::new();
+    let mut tomb = fresh.mutation("drive", 2_500, json!({}));
+    tomb.operation = "tombstone".into();
+    assert_eq!(fresh.apply(&[tomb]), ApplyOutcome::NeedsRotation(RotationReason::Tombstone));
+    fresh.store = LiveStore::open(&fresh.dir.path().join("live.sqlite")).unwrap();
+    assert_eq!(fresh.store.rotation_requested(fresh.vehicle).unwrap().as_deref(), Some("tombstone"));
+    assert_eq!(
+        fresh.store.overlay_state(fresh.vehicle, &FoldBound::default()).unwrap(),
+        OverlayState::FoldRequired(FoldCause::UnpublishableChange)
+    );
+    // Rotating to a new head clears it.
+    let seed = HeadSeed::from_rows(fresh.store.rows(fresh.vehicle, false).unwrap(), fresh.seed.max_ids.clone());
+    fresh.store.rotate_head(fresh.vehicle, &head_identity(2), &seed, 0, 1).unwrap();
+    assert_eq!(fresh.store.overlay_state(fresh.vehicle, &FoldBound::default()).unwrap(), OverlayState::Serving);
+}
+
+#[test]
 fn an_open_charge_is_not_published_until_it_closes() {
     let mut fx = Fx::new();
     let (id, m) = fx.charge(0, T0, "Home, 1 High Street", false);
@@ -944,7 +976,7 @@ fn an_open_charge_is_not_published_until_it_closes() {
         json!({"id": id, "car_id": 1, "start_date_ms": T0, "end_date_ms": T0 + 3_600_000, "start_latitude": 52.0, "start_longitude": 0.1,
                "address": "Home, 1 High Street", "start_battery_level": 40, "end_battery_level": 80}),
     );
-    fx.apply(&[closed.clone()]);
+    fx.apply(std::slice::from_ref(&closed));
     let mut step = fx.step();
     verify_like_app(&step, &fx).unwrap();
     fx.store.commit_step(&mut step, 1).unwrap();
