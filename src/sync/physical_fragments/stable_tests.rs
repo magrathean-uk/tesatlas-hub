@@ -10,6 +10,7 @@ use tempfile::tempdir;
 
 use super::*;
 use crate::{
+    hub_pack::{ProjectionFixedNumericV2_2, ProjectionStateStatusV2_2},
     source_db_stage::SourceDbStageLimits,
     storage::db::HubStore,
     sync::physical_fragments::tests::{
@@ -305,7 +306,7 @@ fn the_same_rows_give_identical_pack_digests_under_any_head() {
         .expect("keys")
         .collect::<Result<_, _>>()
         .expect("collected keys");
-    for key in HEAD_IDENTITY_METADATA_KEYS {
+    for key in ["snapshot_id", "ordinal", "base_sequence", "head_sequence"] {
         assert!(!keys.contains(key), "{key} must not be in a stable chunk");
     }
     assert!(keys.contains("chunk_scope"));

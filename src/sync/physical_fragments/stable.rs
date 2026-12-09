@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 use super::*;
 
 #[cfg(test)]
+#[path = "stable_tests.rs"]
 mod stable_tests;
 
 /// A UTC calendar month, ordered chronologically.
