@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Stable-chunk proofs: identical rows give identical packs, and one new day
+//! of rows changes only its own month's packs.
+
+use std::{collections::HashSet, fs::File, io::BufReader};
+
+use rusqlite::Connection;
+use tempfile::tempdir;
+
+use super::*;
+use crate::{
+    source_db_stage::SourceDbStageLimits,
+    storage::db::HubStore,
+    sync::physical_fragments::tests::{
+        binding, decode_pack, physical_address, physical_charge, physical_charging_process,
+        physical_drive, physical_geofence, physical_position, seed_roots,
+    },
+};
+
+/// Days from 1970-01-01 to a proleptic Gregorian date.
+fn unix_days(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+fn pg_us(year: i64, month: i64, day: i64, second: i64) -> i64 {
+    (unix_days(year, month, day) - PG_EPOCH_UNIX_DAYS) * MICROS_PER_DAY + second * 1_000_000
+}
+
+#[test]
+fn months_follow_the_utc_calendar() {
+    assert_eq!(Month::of_pg_us(0).label(), "2000-01");
+    assert_eq!(Month::of_pg_us(-1).label(), "1999-12");
+    assert_eq!(Month::of_pg_us(pg_us(2026, 2, 28, 86_399)).label(), "2026-02");
+    assert_eq!(Month::of_pg_us(pg_us(2026, 3, 1, 0)).label(), "2026-03");
+    assert_eq!(Month::of_pg_us(pg_us(2028, 2, 29, 0)).label(), "2028-02");
+    assert_eq!(Month::of_pg_us(pg_us(2026, 12, 31, 86_399)).label(), "2026-12");
+    assert!(Month::of_pg_us(pg_us(2026, 12, 31, 0)) < Month::of_pg_us(pg_us(2027, 1, 1, 0)));
+    // Sentinels group deterministically instead of panicking.
+    assert_eq!(Month::of_pg_us(i64::MAX), Month::of_pg_us(i64::MAX));
+    assert!(Month::of_pg_us(i64::MIN) < Month::of_pg_us(0));
+    // Every day of 2024 maps to its own month.
+    let mut counts = BTreeMap::new();
+    for ordinal in 0..366 {
+        let month = Month::of_pg_us((unix_days(2024, 1, 1) + ordinal - PG_EPOCH_UNIX_DAYS) * MICROS_PER_DAY);
+        *counts.entry(month).or_insert(0) += 1;
+    }
+    assert_eq!(counts.len(), 12);
+    assert_eq!(counts[&Month { year: 2024, month: 2 }], 29);
+}
+
+/// A deterministic synthetic history: `months` calendar months from
+/// `first_year`-01, each with drives, positions, charging processes with
+/// charges, states and one update; ids grow with time.
+struct History {
+    months: i64,
+    positions_per_month: i64,
+    drives_per_month: i64,
+    /// Rows of one more day appended in the last month.
+    extra_day: bool,
+}
+
+const FIRST_YEAR: i64 = 2025;
+const STATES_PER_MONTH: i64 = 8;
+const CHARGES_PER_PROCESS: i64 = 9;
+const PROCESSES_PER_MONTH: i64 = 4;
+
+fn month_of_index(index: i64) -> (i64, i64) {
+    (FIRST_YEAR + index / 12, index % 12 + 1)
+}
+
+fn insert_history(stage: &mut SourceDbStage, history: &History) {
+    seed_roots(stage);
+    for id in 1..=5 {
+        stage
+            .insert(SourceDbStageTable::Addresses, id.into(), &physical_address(id))
+            .expect("address");
+    }
+    for id in 1..=2 {
+        stage
+            .insert(SourceDbStageTable::Geofences, id.into(), &physical_geofence(id))
+            .expect("geofence");
+    }
+    let mut positions = Vec::new();
+    let mut drives = Vec::new();
+    let mut processes = Vec::new();
+    let mut charges = Vec::new();
+    let mut states = Vec::new();
+    for index in 0..history.months {
+        let (year, month) = month_of_index(index);
+        let last = index == history.months - 1;
+        let extra = i64::from(last && history.extra_day);
+        for n in 0..history.drives_per_month {
+            let id = i32::try_from(index * history.drives_per_month + n + 1).expect("id");
+            let mut drive = physical_drive();
+            drive.id = id;
+            drive.start_date_pg_us = pg_us(year, month, 1 + n % 20, 100 + n);
+            drive.end_date_pg_us = Some(drive.start_date_pg_us + 600_000_000);
+            drive.start_address_id = Some(1 + id % 5);
+            drive.end_address_id = Some(1 + (id + 1) % 5);
+            drive.start_geofence_id = Some(1 + id % 2);
+            drives.push((i64::from(id), drive));
+        }
+        for n in 0..history.positions_per_month {
+            let id = i32::try_from(index * history.positions_per_month + n + 1).expect("id");
+            let mut position = physical_position();
+            position.id = id;
+            position.drive_id = Some(
+                i32::try_from(index * history.drives_per_month + n % history.drives_per_month + 1)
+                    .expect("drive id"),
+            );
+            position.date_pg_us = pg_us(year, month, 1 + n % 25, n);
+            position.battery_level = Some(i16::try_from(n % 100).expect("level"));
+            positions.push((i64::from(id), position));
+        }
+        for n in 0..PROCESSES_PER_MONTH {
+            let id = i32::try_from(index * PROCESSES_PER_MONTH + n + 1).expect("id");
+            let mut process =
+                physical_charging_process(id, ProjectionFixedNumericV2_2::Finite(1_000 + i64::from(id)));
+            process.start_date_pg_us = pg_us(year, month, 2 + n, 7);
+            process.address_id = Some(1 + id % 5);
+            process.geofence_id = Some(1 + id % 2);
+            processes.push((i64::from(id), process));
+            for c in 0..CHARGES_PER_PROCESS {
+                let charge_id = i32::try_from(
+                    (index * PROCESSES_PER_MONTH + n) * CHARGES_PER_PROCESS + c + 1,
+                )
+                .expect("charge id");
+                charges.push((i64::from(charge_id), physical_charge(charge_id, id)));
+            }
+        }
+        for n in 0..STATES_PER_MONTH {
+            let id = i32::try_from(index * STATES_PER_MONTH + n + 1).expect("id");
+            states.push((
+                i64::from(id),
+                SourceDbStatePhysicalV2_2 {
+                    id,
+                    car_id: 1,
+                    state: ProjectionStateStatusV2_2::Online,
+                    start_date_pg_us: pg_us(year, month, 1 + n, 5),
+                    end_date_pg_us: None,
+                },
+            ));
+        }
+        if extra == 1 {
+            // One more day: 90 positions, 2 drives, a charge session, a state.
+            let day = 28;
+            let base_position = history.months * history.positions_per_month;
+            for n in 0..90 {
+                let id = i32::try_from(base_position + n + 1).expect("id");
+                let mut position = physical_position();
+                position.id = id;
+                position.drive_id = Some(i32::try_from(history.months * history.drives_per_month + 1).expect("id"));
+                position.date_pg_us = pg_us(year, month, day, n);
+                positions.push((i64::from(id), position));
+            }
+            for n in 0..2 {
+                let id = i32::try_from(history.months * history.drives_per_month + n + 1).expect("id");
+                let mut drive = physical_drive();
+                drive.id = id;
+                drive.start_date_pg_us = pg_us(year, month, day, 100 + n);
+                drive.end_date_pg_us = Some(drive.start_date_pg_us + 600_000_000);
+                drive.start_address_id = Some(1 + id % 5);
+                drives.push((i64::from(id), drive));
+            }
+            let id = i32::try_from(history.months * PROCESSES_PER_MONTH + 1).expect("id");
+            let mut process = physical_charging_process(id, ProjectionFixedNumericV2_2::Finite(5));
+            process.start_date_pg_us = pg_us(year, month, day, 9);
+            process.address_id = Some(1 + id % 5);
+            process.geofence_id = Some(1 + id % 2);
+            processes.push((i64::from(id), process));
+            for c in 0..CHARGES_PER_PROCESS {
+                let charge_id = i32::try_from(
+                    history.months * PROCESSES_PER_MONTH * CHARGES_PER_PROCESS + c + 1,
+                )
+                .expect("charge id");
+                charges.push((i64::from(charge_id), physical_charge(charge_id, id)));
+            }
+            let id = i32::try_from(history.months * STATES_PER_MONTH + 1).expect("id");
+            states.push((
+                i64::from(id),
+                SourceDbStatePhysicalV2_2 {
+                    id,
+                    car_id: 1,
+                    state: ProjectionStateStatusV2_2::Asleep,
+                    start_date_pg_us: pg_us(year, month, day, 5),
+                    end_date_pg_us: None,
+                },
+            ));
+        }
+    }
+    for page in positions.chunks(2_000) {
+        stage
+            .insert_page_parallel(SourceDbStageTable::Positions, page.iter().cloned())
+            .expect("positions");
+    }
+    stage
+        .insert_page_parallel(SourceDbStageTable::Drives, drives)
+        .expect("drives");
+    stage
+        .insert_page_parallel(SourceDbStageTable::ChargingProcesses, processes)
+        .expect("processes");
+    stage
+        .insert_page_parallel(SourceDbStageTable::Charges, charges)
+        .expect("charges");
+    stage
+        .insert_page_parallel(SourceDbStageTable::States, states)
+        .expect("states");
+    super::super::tests::seed_updates(stage, &[1]);
+}
+
+fn sealed_history(dir: &std::path::Path, name: &str, history: &History) -> SourceDbStage {
+    std::fs::create_dir_all(dir).expect("stage root");
+    let mut stage = SourceDbStage::create_physical_v3(
+        dir.join(name),
+        SourceDbStageLimits {
+            max_rows: 400_000,
+            max_stage_bytes: 512 * 1024 * 1024,
+            minimum_free_bytes: 0,
+        },
+    )
+    .expect("physical stage");
+    insert_history(&mut stage, history);
+    stage.seal().expect("sealed stage");
+    stage
+}
+
+fn limits() -> SourceDbPhysicalFragmentLimits {
+    SourceDbPhysicalFragmentLimits {
+        max_rows_per_chunk: 1_000,
+        max_projected_json_bytes: 8 * 1024 * 1024,
+    }
+}
+
+fn build(
+    stage: &SourceDbStage,
+    store: &HubStore,
+    snapshot_id: Uuid,
+    head_sequence: u64,
+) -> StagedPhysicalProjectionV3 {
+    write_staged_physical_stable_snapshot_v3_with_limits(
+        stage,
+        &ProjectionPackWriter::new(store.packs_dir()),
+        binding(),
+        snapshot_id,
+        SequenceRange {
+            from_exclusive: head_sequence,
+            to_inclusive: head_sequence,
+        },
+        &CursorKey::from_bytes([31; 32]),
+        limits(),
+    )
+    .expect("stable candidate")
+}
+
+fn digests(candidate: &StagedPhysicalProjectionV3) -> Vec<(Uuid, String, u64)> {
+    candidate
+        .chunks
+        .iter()
+        .map(|chunk| {
+            (
+                chunk.metadata.pack_id,
+                chunk.metadata.sha256.to_string(),
+                chunk.metadata.compressed_bytes,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_same_rows_give_identical_pack_digests_under_any_head() {
+    let temporary = tempdir().expect("temp dir");
+    let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
+    let history = History {
+        months: 4,
+        positions_per_month: 2_500,
+        drives_per_month: 6,
+        extra_day: false,
+    };
+    let stage = sealed_history(temporary.path(), "stage", &history);
+    let mut first = build(&stage, &store, Uuid::from_u128(0xa1), 1);
+    let second = build(&stage, &store, Uuid::from_u128(0xb2), 9);
+    assert_eq!(digests(&first), digests(&second));
+    assert_ne!(first.manifest.snapshot_id, second.manifest.snapshot_id);
+    assert_ne!(first.manifest.head_sequence, second.manifest.head_sequence);
+    // The second build created nothing: it reused every pack of the first.
+    assert!(second
+        .chunks
+        .iter()
+        .all(|chunk| !chunk.may_remove_unpublished_file()));
+    // Packs the Hub's own purpose check accepts, with no head named inside.
+    first.verify_handback_packs().expect("stable packs verify");
+    let decoded = temporary.path().join("first.sqlite");
+    decode_pack(&first.chunks[0], &decoded);
+    let connection = Connection::open(decoded).expect("decoded pack");
+    let keys: HashSet<String> = connection
+        .prepare("SELECT key FROM hub_pack_metadata")
+        .expect("prepare")
+        .query_map([], |row| row.get::<_, String>(0))
+        .expect("keys")
+        .collect::<Result<_, _>>()
+        .expect("collected keys");
+    for key in HEAD_IDENTITY_METADATA_KEYS {
+        assert!(!keys.contains(key), "{key} must not be in a stable chunk");
+    }
+    assert!(keys.contains("chunk_scope"));
+    // Manifest order is month, table group, part.
+    let ordinals: Vec<u32> = first.manifest.chunks.iter().map(|chunk| chunk.ordinal).collect();
+    assert_eq!(ordinals, (0..u32::try_from(ordinals.len()).unwrap()).collect::<Vec<_>>());
+    drop(File::open(&first.chunks[0].path).map(BufReader::new));
+}
+
+#[test]
+fn one_new_day_changes_only_the_packs_of_its_month() {
+    let temporary = tempdir().expect("temp dir");
+    let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
+    let before = History {
+        months: 24,
+        positions_per_month: 2_500,
+        drives_per_month: 20,
+        extra_day: false,
+    };
+    let after = History {
+        extra_day: true,
+        ..before
+    };
+    let stage_before = sealed_history(temporary.path(), "before", &before);
+    let head_one = build(&stage_before, &store, Uuid::from_u128(0xc1), 1);
+    let stage_after = sealed_history(temporary.path(), "after", &after);
+    let head_two = build(&stage_after, &store, Uuid::from_u128(0xc2), 2);
+
+    let old: HashSet<String> = digests(&head_one).into_iter().map(|(_, sha, _)| sha).collect();
+    let new = digests(&head_two);
+    let total_bytes: u64 = new.iter().map(|(_, _, bytes)| bytes).sum();
+    let reused_bytes: u64 = new
+        .iter()
+        .filter(|(_, sha, _)| old.contains(sha))
+        .map(|(_, _, bytes)| bytes)
+        .sum();
+    let changed: Vec<Uuid> = new
+        .iter()
+        .filter(|(_, sha, _)| !old.contains(sha))
+        .map(|(id, _, _)| *id)
+        .collect();
+    let reused_percent = reused_bytes as f64 * 100.0 / total_bytes as f64;
+    eprintln!(
+        "stable chunks: {} packs, {} bytes; head two reuses {} of {} packs, {reused_bytes} of {total_bytes} bytes ({reused_percent:.2} %)",
+        head_one.chunks.len(),
+        total_bytes,
+        new.len() - changed.len(),
+        new.len(),
+    );
+    assert!(reused_percent >= 95.0, "reused {reused_percent:.2} %");
+
+    // Everything that changed, or is new, belongs to the last month.
+    let last = Month::of_pg_us(pg_us(FIRST_YEAR + 23 / 12, 12, 1, 0));
+    let last_month_ids: HashSet<Uuid> = [Stream::Drives, Stream::Charging, Stream::Positions, Stream::States]
+        .into_iter()
+        .flat_map(|stream| {
+            (0..8).map(move |part| stable_pack_id(binding().vehicle_id, last, stream, part))
+        })
+        .collect();
+    assert!(!changed.is_empty());
+    for id in &changed {
+        assert!(last_month_ids.contains(id), "pack {id} is outside the last month");
+    }
+    // The packs of the other 23 months are byte-identical across the heads.
+    let other_months: usize = new.len() - changed.len();
+    assert!(other_months >= 23 * 4, "only {other_months} packs reused");
+}

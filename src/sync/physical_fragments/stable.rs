@@ -27,6 +27,9 @@ use std::collections::BTreeMap;
 
 use super::*;
 
+#[cfg(test)]
+mod stable_tests;
+
 /// A UTC calendar month, ordered chronologically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Month {
