@@ -265,8 +265,15 @@ async fn incremental_view_refresh_reprojects_only_the_drive_of_an_edited_old_pos
     assert!((1..=4).contains(&stats.affected_drives), "{stats:?}");
     assert_eq!(stats.affected_charging_processes, 0, "{stats:?}");
     assert_eq!(stats.reads.charge_samples, 0, "{stats:?}");
-    // The drive's end coordinates are part of its row; nothing else changed.
-    assert_eq!(stats.writes, crate::db::HistoryViewWrites { drives_written: 1, ..Default::default() }, "{stats:?}");
+    // The drive's end coordinates are part of its row; nothing else changed
+    // but the routes of the three drives the edited range names, which the
+    // view had none of yet (the positions of each are read, once).
+    assert_eq!(
+        stats.writes,
+        crate::db::HistoryViewWrites { drives_written: 1, routes_written: 3, ..Default::default() },
+        "{stats:?}"
+    );
+    assert!(stats.reads.route_positions <= 4 * 120, "{stats:?}");
     fixture.assert_equals_fresh_import("edit").await;
     fixture.assert_checkpoint_only("after the edit").await;
 }

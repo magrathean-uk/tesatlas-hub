@@ -99,6 +99,12 @@ async fn a_drive_added_by_the_tail_path_has_its_route_in_the_same_commit() {
     assert!(!report.skipped);
     assert_eq!(stats.reads.route_positions, 3_000, "{stats:?}");
     assert_eq!(stats.writes.routes_written, 1, "{stats:?}");
+    let page_started = std::time::Instant::now();
+    let first_page = fixture
+        .store
+        .public_drive_positions_page(fixture.vehicle, 5_001, 0, i64::MAX, None, 2_049)
+        .expect("first page");
+    println!("ROUTE PAGE: {} positions of a 3,000-position drive in {:?}", first_page.len(), page_started.elapsed());
     let served = fixture.served_route(5_001);
     let expected: Vec<i64> = (0..3_000).map(|n| 200_010_000 + n).collect();
     assert_eq!(served.iter().map(|row| row.position.id).collect::<Vec<_>>(), expected);

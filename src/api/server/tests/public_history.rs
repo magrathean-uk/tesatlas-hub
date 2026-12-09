@@ -2550,12 +2550,12 @@ async fn a_stored_drive_route_answers_the_positions_route_as_collected_positions
     let app = history.app();
     let vehicle = vehicle_a();
     let base = format!("/v1/vehicles/{vehicle}/drives/10/positions");
-    let queries = ["limit=2", "limit=5", "", "from_ms=1100&to_ms=1400&limit=2", "limit=2049"];
+    let queries = ["limit=2", "limit=5", "", "from_ms=1100&to_ms=1400&limit=2", "limit=2048"];
     let mut collected = Vec::new();
     for query in queries {
         collected.push(walk(&app, &base, query).await);
     }
-    let too_big = call(&app, &with_query(&base, "limit=2050")).await;
+    let too_big = call(&app, &with_query(&base, "limit=2049")).await;
     let too_big_status = too_big.status();
     assert_eq!(too_big_status, StatusCode::BAD_REQUEST);
 
@@ -2580,7 +2580,7 @@ async fn a_stored_drive_route_answers_the_positions_route_as_collected_positions
     for (query, expected) in queries.iter().zip(&collected) {
         assert_eq!(&walk(&app, &base, query).await, expected, "query {query:?}");
     }
-    assert_eq!(call(&app, &with_query(&base, "limit=2050")).await.status(), too_big_status);
+    assert_eq!(call(&app, &with_query(&base, "limit=2049")).await.status(), too_big_status);
     // An unknown or unfinished drive is still a drive that is not found.
     expect_error(call(&app, &format!("/v1/vehicles/{vehicle}/drives/15/positions")).await, StatusCode::NOT_FOUND, "drive_not_found").await;
 }
