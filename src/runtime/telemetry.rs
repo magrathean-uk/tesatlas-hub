@@ -182,7 +182,9 @@ fn scrub_segment(segment: &str, redact_next: &mut u8) -> String {
 fn scrub_url(segment: &str, marker: usize) -> String {
     let start = segment[..marker]
         .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
-        .map_or(0, |index| index + 1);
+        .map_or(0, |index| {
+            index + segment[index..].chars().next().map_or(1, char::len_utf8)
+        });
     let (prefix, rest) = segment.split_at(start);
     let scheme_end = marker - start;
     let (scheme, after) = (&rest[..scheme_end], &rest[scheme_end + 3..]);
@@ -579,6 +581,9 @@ mod tests {
             ("addr=10.0.0.1:443", &["10.0.0.1"]),
             ("failed (https://hub.example.net/x?a=1&b=2#frag)", &["hub.example", "a=1", "b=2", "frag"]),
             ("connect to [::1]:8080 refused", &["::1"]),
+            ("\u{201c}http://192.168.1.20/x\u{201d}", &["192.168"]),
+            ("\u{e9}://x", &[]),
+            ("\u{2192}https://10.0.0.1/a", &["10.0.0.1"]),
         ];
         for (input, gone) in cases {
             let out = scrub_text(input);
