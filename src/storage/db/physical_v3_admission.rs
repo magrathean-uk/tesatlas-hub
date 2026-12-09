@@ -1612,6 +1612,8 @@ impl HubStore {
     ///
     /// The owning vehicle is resolved inside the query: in a device scope a
     /// head that no granted vehicle owns is `Ok(None)`, as for an unknown pack.
+    /// Routes use the cached form below; this uncached one is the test baseline.
+    #[cfg(test)]
     pub(crate) fn pending_physical_v3_pack_for_digest(
         &self,
         digest: Sha256Digest,
