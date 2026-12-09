@@ -40,6 +40,9 @@ pub(crate) use row::{LiveRow, LiveValue, table_schema};
 #[allow(unused_imports)]
 pub(crate) use step::{LiveStepLimits, PrepareOutcome, PreparedLiveStep, StepContext};
 #[allow(unused_imports)]
+#[cfg(test)]
+pub(crate) use store::head_table_rows;
+#[allow(unused_imports)]
 pub(crate) use store::{
     ApplyOutcome, FoldBound, FoldReason, HeadSeed, JournalEntry, LiveHeadIdentity, LiveHeadState,
     LiveStore, LiveStoreError, PendingSummary, RotationReason,

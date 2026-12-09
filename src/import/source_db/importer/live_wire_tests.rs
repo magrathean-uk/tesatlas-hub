@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// H3b: the whole live path against the disposable two-car PostgreSQL fixture
+// The whole live path against the disposable two-car PostgreSQL fixture
 // with the scale history: a drive appended in the recorder reaches a waiting
 // App as one small signed changed set, with no rebuild and an unchanged head.
 //
@@ -308,4 +308,241 @@ async fn a_closed_drive_reaches_a_waiting_app_as_one_small_changed_set_with_a_2_
     let interval = std::time::Duration::from_secs(2);
     let mut times = live_wire_run("live-wire-2", interval, 8).await;
     report_wire("2 s", &mut times, interval);
+}
+
+
+// Review fix: a drive or charge already published live follows the
+// recorder's later edits of its positions and samples (an elevation back-fill
+// after the close), and a live session deleted in the recorder reaches the App
+// as a fold into a head without it.
+
+/// One refresh of `scope`, then one overlay catch-up, as a refresh turn runs them.
+async fn live_turn(
+    fixture: &ViewFixture,
+    overlay: &crate::runtime::live_overlay::LiveOverlay,
+    routes: &crate::runtime::live_overlay::RecorderRoutes,
+    scope: HistoryRefreshScope,
+) -> crate::runtime::live_overlay::CatchUp {
+    fixture.scoped_first(scope).await;
+    let now_ms = i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()).unwrap();
+    overlay
+        .catch_up(&fixture.store, &fixture.cursor_key, fixture.vehicle, routes, now_ms)
+        .await
+        .expect("catch-up")
+}
+
+/// The overlay's head and its identity, bound by a first catch-up.
+async fn bind_live_head(
+    fixture: &ViewFixture,
+    overlay: &crate::runtime::live_overlay::LiveOverlay,
+    routes: &crate::runtime::live_overlay::RecorderRoutes,
+) -> crate::sync::physical_live::LiveHeadIdentity {
+    use crate::{runtime::live_overlay::{CatchUp, head_identity}, sync::manifest_signing::ManifestSigning};
+    let admission = fixture
+        .store
+        .pending_physical_v3_control_admission_for_vehicle(fixture.vehicle)
+        .expect("admission")
+        .expect("a published head");
+    let head = head_identity(&ManifestSigning::from_cursor_key(&fixture.cursor_key), &admission).expect("head identity");
+    let first = live_turn(fixture, overlay, routes, HistoryRefreshScope::Tail).await;
+    assert!(matches!(first, CatchUp::Serving { steps: 0, .. }), "a fresh head has nothing above it: {first:?}");
+    head
+}
+
+/// (id, row digest) of the rows of `table` whose `parent` column is `parent_id`.
+fn live_children(
+    rows: &[crate::sync::physical_live::LiveRow],
+    table: &str,
+    parent: &str,
+    parent_id: i64,
+) -> std::collections::BTreeMap<i64, [u8; 32]> {
+    rows.iter()
+        .filter(|row| row.table == table && row.int(parent) == Some(parent_id))
+        .map(|row| (row.id, row.digest()))
+        .collect()
+}
+
+/// The rows of `table` under `parent_id` in the head a fresh full import of
+/// the recorder publishes.
+async fn fresh_publication_children(fixture: &ViewFixture, table: &'static str, parent: &str, parent_id: i64) -> std::collections::BTreeMap<i64, [u8; 32]> {
+    let (_root, fresh, fresh_vehicle) =
+        import_view_store(&fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request).await;
+    let admission = fresh
+        .pending_physical_v3_control_admission_for_vehicle(fresh_vehicle)
+        .expect("admission")
+        .expect("the fresh import published a head");
+    let binding = crate::hub_pack::ProjectionBinding {
+        installation_id: admission.installation_id,
+        account_id: admission.account_id,
+        vehicle_id: admission.vehicle_id,
+        generation: admission.manifest.generation,
+        selected_car_id: admission.selected_car_id,
+    };
+    let rows = crate::sync::physical_live::head_table_rows(&admission.manifest, &binding, fresh.packs_dir(), table)
+        .expect("fresh head rows");
+    live_children(&rows, table, parent, parent_id)
+}
+
+/// The reviewer's check: after the first step, the recorder back-fills the
+/// elevation of the drive's positions and a `Recent` refresh runs. The App
+/// gets the edited positions as a step (it used to get a no-op), then an
+/// edited sample of the live charge, and its rows equal what a full rebuild
+/// publishes, row for row.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn a_live_drive_and_charge_follow_later_recorder_edits_and_equal_a_full_publication() {
+    use crate::runtime::live_overlay::{CatchUp, LiveOverlay, RecorderRoutes};
+    let fixture = view_fixture("live-edits").await;
+    let overlay_dir = tempfile::tempdir().expect("overlay dir");
+    let overlay = LiveOverlay::open(overlay_dir.path()).expect("overlay");
+    let routes = RecorderRoutes::new(fixture.source.clone(), fixture.password.clone(), 101, view_refresh_limits());
+    let head = bind_live_head(&fixture, &overlay, &routes).await;
+    let (drive, process, first) = (3_000_000_i64, 3_100_000_i64, 300_000_000_i64);
+
+    // The drive closes and is published live.
+    fixture.change("append", &live_trial_sql(0, 3_000)).await;
+    let carried = live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail).await;
+    assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "{carried:?}");
+    let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, 0);
+    assert!(steps >= 1);
+    // The next turn compares the drive's stored route with what was sent:
+    // equal content, nothing to publish.
+    let carried = live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail).await;
+    assert!(matches!(carried, CatchUp::Serving { steps: 0, .. }), "the stored route equals the recorder's: {carried:?}");
+    let before = live_children(&overlay.live_rows(fixture.vehicle), "positions", "drive_id", drive);
+    assert_eq!(before.len(), 3_000);
+
+    // The recorder back-fills the elevation of the closed drive's positions.
+    fixture
+        .change("elevation", &format!("UPDATE public.positions SET elevation = 120 WHERE drive_id = {drive} AND id % 2 = 0"))
+        .await;
+    let carried = live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Recent).await;
+    assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "the back-fill is published: {carried:?}");
+    let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, app_live);
+    assert!(steps >= 1, "the waiting App gets the back-filled positions as a step, not a no-op");
+    let after = live_children(&overlay.live_rows(fixture.vehicle), "positions", "drive_id", drive);
+    let changed = after.iter().filter(|(id, digest)| before.get(id) != Some(digest)).count();
+    assert_eq!((after.len(), changed), (3_000, 1_500), "every back-filled position and no other changed");
+
+    // A sample of the live charge is edited; the charge's own row is not.
+    fixture
+        .change("sample edit", &format!("UPDATE public.charges SET battery_level = 41, ideal_battery_range_km = 151.0 WHERE id = {first}"))
+        .await;
+    let carried = live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Full).await;
+    assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "the edited sample is published: {carried:?}");
+    let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, app_live);
+    assert!(steps >= 1);
+    fixture.assert_equals_fresh_import("after the live edits").await;
+
+    // Row for row, the overlay's rows of the drive and charge are what a full
+    // rebuild of the same recorder publishes.
+    let rows = overlay.live_rows(fixture.vehicle);
+    assert_eq!(
+        live_children(&rows, "positions", "drive_id", drive),
+        fresh_publication_children(&fixture, "positions", "drive_id", drive).await,
+        "positions of the live drive equal a full publication"
+    );
+    assert_eq!(
+        live_children(&rows, "charges", "charging_process_id", process),
+        fresh_publication_children(&fixture, "charges", "charging_process_id", process).await,
+        "samples of the live charge equal a full publication"
+    );
+    // Nothing is left to publish, and the head did not move.
+    let carried = live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail).await;
+    assert!(matches!(carried, CatchUp::Serving { steps: 0, live_sequence } if live_sequence == app_live), "{carried:?}");
+}
+
+/// A live drive and charge deleted in the recorder: the overlay asks for a
+/// fold and pauses live service; the fold publishes a head without them, which
+/// the App rebases to (a delete of rows it holds), and the other live drive is
+/// in it.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn a_live_drive_deleted_in_the_recorder_reaches_the_app_as_a_fold_without_it() {
+    use crate::{
+        runtime::live_overlay::{BaseQuery, CatchUp, LiveAnswer, LiveOverlay, RecorderRoutes, head_identity},
+        runtime::history_rebuild::FoldCause,
+        sync::manifest_signing::ManifestSigning,
+    };
+    let fixture = view_fixture("live-delete").await;
+    let overlay_dir = tempfile::tempdir().expect("overlay dir");
+    let overlay = LiveOverlay::open(overlay_dir.path()).expect("overlay");
+    let routes = RecorderRoutes::new(fixture.source.clone(), fixture.password.clone(), 101, view_refresh_limits());
+    let head = bind_live_head(&fixture, &overlay, &routes).await;
+    let mut app_live = 0;
+    for trial in 0..2 {
+        fixture.change("append", &live_trial_sql(trial, 500)).await;
+        let carried = live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail).await;
+        assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "{carried:?}");
+        app_live = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, app_live).0;
+    }
+    let (deleted, kept, deleted_process, kept_process) = (3_000_000_i64, 3_000_001_i64, 3_100_000_i64, 3_100_001_i64);
+
+    fixture
+        .change(
+            "delete a live drive and charge",
+            &format!(
+                "DELETE FROM public.charges WHERE charging_process_id = {deleted_process};
+                 DELETE FROM public.charging_processes WHERE id = {deleted_process};
+                 UPDATE public.drives SET start_position_id = NULL, end_position_id = NULL WHERE id = {deleted};
+                 DELETE FROM public.positions WHERE drive_id = {deleted};
+                 DELETE FROM public.drives WHERE id = {deleted}"
+            ),
+        )
+        .await;
+    let carried = live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Full).await;
+    let model = fixture.assert_equals_fresh_import("after the delete").await;
+    assert!(!view_ids(&model, "drives").contains(&deleted) && view_ids(&model, "drives").contains(&kept));
+    assert_eq!(carried, CatchUp::Fold(FoldCause::UnpublishableChange), "a deleted live session folds");
+    let query = |current: &crate::sync::physical_live::LiveHeadIdentity, base_live_sequence| {
+        overlay
+            .resolve(&BaseQuery {
+                vehicle_id: fixture.vehicle,
+                base_receipt_id: &head.receipt_id,
+                base_manifest_id: &head.manifest_id,
+                base_manifest_sha256: &head.manifest_sha256,
+                base_sequence: head.sequence,
+                base_live_sequence,
+                current,
+            })
+            .expect("resolve")
+    };
+    assert_eq!(query(&head, app_live), LiveAnswer::Paused, "live service waits for the fold");
+
+    // The fold: a full import publishes a new head; the overlay binds to it.
+    import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request, view_import_limits(),
+        Default::default(),
+    )
+    .await
+    .expect("fold import");
+    let admission = fixture
+        .store
+        .pending_physical_v3_control_admission_for_vehicle(fixture.vehicle)
+        .expect("admission")
+        .expect("the folded head");
+    let folded = head_identity(&ManifestSigning::from_cursor_key(&fixture.cursor_key), &admission).expect("identity");
+    assert_ne!(folded.receipt_id, head.receipt_id, "the fold published a new head");
+    let carried = live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail).await;
+    assert!(matches!(carried, CatchUp::Serving { steps: 0, live_sequence: 0 }), "the overlay binds the folded head: {carried:?}");
+    // The App, still on the old head, is sent to the new one.
+    assert_eq!(query(&folded, app_live), LiveAnswer::RebaseHeadChanged);
+    // The new head holds the kept drive and charge and not the deleted ones.
+    let binding = crate::hub_pack::ProjectionBinding {
+        installation_id: admission.installation_id,
+        account_id: admission.account_id,
+        vehicle_id: admission.vehicle_id,
+        generation: admission.manifest.generation,
+        selected_car_id: admission.selected_car_id,
+    };
+    let ids = |table: &'static str| -> std::collections::BTreeSet<i64> {
+        crate::sync::physical_live::head_table_rows(&admission.manifest, &binding, fixture.store.packs_dir(), table)
+            .expect("head rows")
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
+    };
+    let (drives, processes) = (ids("drives"), ids("charging_processes"));
+    assert!(drives.contains(&kept) && !drives.contains(&deleted), "drives of the folded head");
+    assert!(processes.contains(&kept_process) && !processes.contains(&deleted_process), "charges of the folded head");
 }

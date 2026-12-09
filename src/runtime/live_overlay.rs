@@ -201,6 +201,27 @@ fn json_hash(json: &str) -> u64 {
     hasher.finish()
 }
 
+/// A charge as sent: its own JSON and the JSON of every sample, so a sample
+/// edited without a change to the charge is sent again too.
+fn charge_hash(json: &str, samples: &[(i64, &str)]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    json.hash(&mut hasher);
+    samples.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn upsert(vehicle_id: Uuid, revision: i64, car_id: i64, entity: &str, entity_id: i64, payload: String) -> SyncMutation {
+    SyncMutation {
+        vehicle_id,
+        revision,
+        entity: entity.to_owned(),
+        entity_id,
+        car_id,
+        operation: "upsert".to_owned(),
+        payload_json: payload,
+    }
+}
+
 /// The identity a live checkpoint holds for a head: the exact bytes of its
 /// 1.5 manifest, and the head's own content commitment (the digest over its
 /// ordered chunk digests, constant for the head).
@@ -283,6 +304,13 @@ struct Work {
     new_drives: Vec<i64>,
     charges: Vec<(i64, String)>,
     samples: Vec<(i64, i64, String)>,
+    /// (drive ID, drive JSON) of drives the overlay already holds whose
+    /// stored route changed since it was last sent: their positions are fed
+    /// again from the read model's route, so later recorder edits (an
+    /// elevation back-fill after the close, a terrain-style edit) follow.
+    refeed: Vec<(i64, String)>,
+    /// What was sent for each charge: its JSON and its samples together.
+    charge_stamps: Vec<(i64, u64)>,
 }
 
 impl LiveOverlay {
@@ -344,8 +372,8 @@ impl LiveOverlay {
         } else {
             routes.routes(work.new_drives.clone()).await.map_err(OverlayError::Routes)?
         };
-        let (this, key) = (self.clone(), cursor_key.clone());
-        tokio::task::spawn_blocking(move || this.publish(&key, vehicle_id, work, fetched, now_ms))
+        let (this, hub, key) = (self.clone(), hub.clone(), cursor_key.clone());
+        tokio::task::spawn_blocking(move || this.publish(&hub, &key, vehicle_id, work, fetched, now_ms))
             .await
             .map_err(|_| OverlayError::Worker)?
     }
@@ -390,6 +418,8 @@ impl LiveOverlay {
             new_drives: Vec::new(),
             charges: Vec::new(),
             samples: Vec::new(),
+            refeed: Vec::new(),
+            charge_stamps: Vec::new(),
         };
         let Some(sessions) = hub.live_overlay_sessions(vehicle_id)? else {
             // Nothing is ahead of the head; an interrupted earlier turn may
@@ -404,36 +434,91 @@ impl LiveOverlay {
             store.request_rotation(vehicle_id, RotationReason::HeadRootEdit)?;
             return Ok(Plan::Done(CatchUp::Fold(FoldCause::UnpublishableChange)));
         }
-        let (drives, charges, samples) = {
+        // A live session the read model no longer holds was deleted in the
+        // recorder. A step never deletes: the head is folded, and the new head
+        // reaches the App without it.
+        let live_drives = store.live_ids(vehicle_id, "drives")?;
+        let live_charges = store.live_ids(vehicle_id, "charging_processes")?;
+        let listed_drives: BTreeSet<i64> = sessions.drives.iter().map(|(id, _)| *id).collect();
+        let listed_charges: BTreeSet<i64> = sessions.charges.iter().map(|(id, _)| *id).collect();
+        if live_drives.iter().any(|id| *id > head_drive && !listed_drives.contains(id))
+            || live_charges.iter().any(|id| *id > head_charge && !listed_charges.contains(id))
+        {
+            store.request_rotation(vehicle_id, RotationReason::Tombstone)?;
+            return Ok(Plan::Done(CatchUp::Fold(FoldCause::UnpublishableChange)));
+        }
+        let mut samples_of: BTreeMap<i64, Vec<(i64, &str)>> = BTreeMap::new();
+        for (charge, id, json) in &sessions.charge_samples {
+            samples_of.entry(*charge).or_default().push((*id, json.as_str()));
+        }
+        let charge_stamps: Vec<(i64, u64)> = sessions
+            .charges
+            .iter()
+            .map(|(id, json)| (*id, charge_hash(json, samples_of.get(id).map_or(&[][..], Vec::as_slice))))
+            .collect();
+        let (drives, charges, samples, refeed) = {
             let sent = lock(&self.inner.sent);
-            let unchanged =
-                |table: &'static str, id: i64, json: &str| sent.get(&(vehicle_id, table, id)) == Some(&json_hash(json));
-            let drives: Vec<(i64, String)> =
-                sessions.drives.iter().filter(|(id, json)| !unchanged("drives", *id, json)).cloned().collect();
+            let unchanged = |table: &'static str, id: i64, hash: u64| sent.get(&(vehicle_id, table, id)) == Some(&hash);
+            let drives: Vec<(i64, String)> = sessions
+                .drives
+                .iter()
+                .filter(|(id, json)| !unchanged("drives", *id, json_hash(json)))
+                .cloned()
+                .collect();
             let charges: Vec<(i64, String)> = sessions
                 .charges
                 .iter()
-                .filter(|(id, json)| !unchanged("charging_processes", *id, json))
-                .cloned()
+                .zip(&charge_stamps)
+                .filter(|(_, (id, stamp))| !unchanged("charging_processes", *id, *stamp))
+                .map(|(charge, _)| charge.clone())
                 .collect();
             let charge_ids: BTreeSet<i64> = charges.iter().map(|(id, _)| *id).collect();
             let samples: Vec<(i64, i64, String)> =
                 sessions.charge_samples.iter().filter(|(charge, _, _)| charge_ids.contains(charge)).cloned().collect();
-            (drives, charges, samples)
+            // A drive the overlay holds whose stored route is not the one its
+            // positions were last fed from. After a restart every live drive
+            // is compared once; an unchanged position is not stored again.
+            let routes: HashMap<i64, u64> = sessions.drive_routes.iter().copied().collect();
+            let refeed: Vec<(i64, String)> = sessions
+                .drives
+                .iter()
+                .filter(|(id, _)| live_drives.contains(id))
+                .filter(|(id, _)| routes.get(id).is_some_and(|stamp| !unchanged("routes", *id, *stamp)))
+                .cloned()
+                .collect();
+            (drives, charges, samples, refeed)
         };
-        let mut new_drives = Vec::new();
-        for (id, _) in &drives {
-            if !store.has_live_row(vehicle_id, "drives", *id)? {
-                new_drives.push(*id);
+        // A sample the overlay holds that the read model no longer lists was
+        // deleted: fold, as for a deleted session.
+        for (charge, _) in &charges {
+            if !live_charges.contains(charge) {
+                continue;
+            }
+            let listed: BTreeSet<i64> = samples_of.get(charge).into_iter().flatten().map(|(id, _)| *id).collect();
+            if store.child_ids(vehicle_id, "charges", *charge)?.iter().any(|id| !listed.contains(id)) {
+                store.request_rotation(vehicle_id, RotationReason::Tombstone)?;
+                return Ok(Plan::Done(CatchUp::Fold(FoldCause::UnpublishableChange)));
             }
         }
-        Ok(Plan::Work(Box::new(Work { identity, binding, car_id: sessions.car_id, drives, new_drives, charges, samples })))
+        let new_drives: Vec<i64> = drives.iter().map(|(id, _)| *id).filter(|id| !live_drives.contains(id)).collect();
+        Ok(Plan::Work(Box::new(Work {
+            identity,
+            binding,
+            car_id: sessions.car_id,
+            drives,
+            new_drives,
+            charges,
+            samples,
+            refeed,
+            charge_stamps,
+        })))
     }
 
     /// Phase two (blocking): convert, store, and publish every step that is
     /// pending.
     fn publish(
         &self,
+        hub: &HubStore,
         cursor_key: &CursorKey,
         vehicle_id: Uuid,
         work: Work,
@@ -457,36 +542,51 @@ impl LiveOverlay {
             .collect();
         let mut mutations = Vec::new();
         let mut revision = head.applied_revision;
-        let mut push = |entity: &str, entity_id: i64, payload: String| {
+        let mut push = |mutations: &mut Vec<SyncMutation>, entity: &str, entity_id: i64, payload: String| {
             revision += 1;
-            mutations.push(SyncMutation {
-                vehicle_id,
-                revision,
-                entity: entity.to_owned(),
-                entity_id,
-                car_id: work.car_id,
-                operation: "upsert".to_owned(),
-                payload_json: payload,
-            });
+            mutations.push(upsert(vehicle_id, revision, work.car_id, entity, entity_id, payload));
         };
         for position in routes.values().flatten() {
-            push("position", position.id, serde_json::to_string(position).map_err(LiveStoreError::Json)?);
+            push(&mut mutations, "position", position.id, serde_json::to_string(position).map_err(LiveStoreError::Json)?);
         }
         for (id, json) in &work.drives {
-            push("drive", *id, json.clone());
+            push(&mut mutations, "drive", *id, json.clone());
         }
         for (id, json) in &work.charges {
-            push("charge", *id, json.clone());
+            push(&mut mutations, "charge", *id, json.clone());
         }
         for (charge, id, json) in &work.samples {
             // A sample of a charge that is not closed has no root to join.
             if closed_charges.contains(charge) {
-                push("charge_sample", *id, json.clone());
+                push(&mut mutations, "charge_sample", *id, json.clone());
             }
         }
         if !mutations.is_empty() {
             match store.apply_mutations(vehicle_id, &mutations)? {
                 ApplyOutcome::Applied { .. } => {}
+                ApplyOutcome::NeedsRotation(_) => return Ok(CatchUp::Fold(FoldCause::UnpublishableChange)),
+            }
+        }
+        // Drives already live whose stored route changed: their positions
+        // again, from the read model, one drive per batch (a restart compares
+        // every live drive once; only changed rows are stored), then the
+        // drive, so what it derives from its positions follows.
+        let mut refed = Vec::new();
+        for (drive_id, json) in &work.refeed {
+            let Some((stamp, positions)) = hub.live_overlay_drive_route(vehicle_id, *drive_id)? else { continue };
+            let route_ids: BTreeSet<i64> = positions.iter().map(|position| position.id).collect();
+            if store.child_ids(vehicle_id, "positions", *drive_id)?.iter().any(|id| !route_ids.contains(id)) {
+                // A position of a published drive was deleted: a step cannot delete.
+                store.request_rotation(vehicle_id, RotationReason::Tombstone)?;
+                return Ok(CatchUp::Fold(FoldCause::UnpublishableChange));
+            }
+            let mut batch = Vec::with_capacity(positions.len() + 1);
+            for position in &positions {
+                push(&mut batch, "position", position.id, serde_json::to_string(position).map_err(LiveStoreError::Json)?);
+            }
+            push(&mut batch, "drive", *drive_id, json.clone());
+            match store.apply_mutations(vehicle_id, &batch)? {
+                ApplyOutcome::Applied { .. } => refed.push((*drive_id, stamp)),
                 ApplyOutcome::NeedsRotation(_) => return Ok(CatchUp::Fold(FoldCause::UnpublishableChange)),
             }
         }
@@ -516,8 +616,14 @@ impl LiveOverlay {
         for (id, json) in &work.drives {
             sent.insert((vehicle_id, "drives", *id), json_hash(json));
         }
-        for (id, json) in &work.charges {
-            sent.insert((vehicle_id, "charging_processes", *id), json_hash(json));
+        let sent_charges: BTreeSet<i64> = work.charges.iter().map(|(id, _)| *id).collect();
+        for (id, stamp) in &work.charge_stamps {
+            if sent_charges.contains(id) {
+                sent.insert((vehicle_id, "charging_processes", *id), *stamp);
+            }
+        }
+        for (id, stamp) in refed {
+            sent.insert((vehicle_id, "routes", id), stamp);
         }
         drop(sent);
         let live_sequence = store.head(vehicle_id)?.map_or(0, |head| head.live_position);
@@ -600,6 +706,13 @@ impl LiveOverlay {
         };
         let path = self.inner.packs_dir.join("sha256").join(format!("{name}.sqlite.zst"));
         Ok(Some((vehicle_id, StoredPack { digest, compressed_bytes, path })))
+    }
+
+    /// The live rows the overlay holds for a vehicle (tests compare them with
+    /// a full publication).
+    #[cfg(test)]
+    pub(crate) fn live_rows(&self, vehicle_id: Uuid) -> Vec<crate::sync::physical_live::LiveRow> {
+        lock(&self.inner.reader).rows(vehicle_id, true).expect("live rows")
     }
 
     /// Removes pack files no journal names and that are older than the grace.
