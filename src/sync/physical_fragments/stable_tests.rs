@@ -37,10 +37,16 @@ fn pg_us(year: i64, month: i64, day: i64, second: i64) -> i64 {
 fn months_follow_the_utc_calendar() {
     assert_eq!(Month::of_pg_us(0).label(), "2000-01");
     assert_eq!(Month::of_pg_us(-1).label(), "1999-12");
-    assert_eq!(Month::of_pg_us(pg_us(2026, 2, 28, 86_399)).label(), "2026-02");
+    assert_eq!(
+        Month::of_pg_us(pg_us(2026, 2, 28, 86_399)).label(),
+        "2026-02"
+    );
     assert_eq!(Month::of_pg_us(pg_us(2026, 3, 1, 0)).label(), "2026-03");
     assert_eq!(Month::of_pg_us(pg_us(2028, 2, 29, 0)).label(), "2028-02");
-    assert_eq!(Month::of_pg_us(pg_us(2026, 12, 31, 86_399)).label(), "2026-12");
+    assert_eq!(
+        Month::of_pg_us(pg_us(2026, 12, 31, 86_399)).label(),
+        "2026-12"
+    );
     assert!(Month::of_pg_us(pg_us(2026, 12, 31, 0)) < Month::of_pg_us(pg_us(2027, 1, 1, 0)));
     // Sentinels group deterministically instead of panicking.
     assert_eq!(Month::of_pg_us(i64::MAX), Month::of_pg_us(i64::MAX));
@@ -48,11 +54,19 @@ fn months_follow_the_utc_calendar() {
     // Every day of 2024 maps to its own month.
     let mut counts = BTreeMap::new();
     for ordinal in 0..366 {
-        let month = Month::of_pg_us((unix_days(2024, 1, 1) + ordinal - PG_EPOCH_UNIX_DAYS) * MICROS_PER_DAY);
+        let month = Month::of_pg_us(
+            (unix_days(2024, 1, 1) + ordinal - PG_EPOCH_UNIX_DAYS) * MICROS_PER_DAY,
+        );
         *counts.entry(month).or_insert(0) += 1;
     }
     assert_eq!(counts.len(), 12);
-    assert_eq!(counts[&Month { year: 2024, month: 2 }], 29);
+    assert_eq!(
+        counts[&Month {
+            year: 2024,
+            month: 2
+        }],
+        29
+    );
 }
 
 /// A deterministic synthetic history: `months` calendar months from
@@ -79,12 +93,20 @@ fn insert_history(stage: &mut SourceDbStage, history: &History) {
     seed_roots(stage);
     for id in 1..=5 {
         stage
-            .insert(SourceDbStageTable::Addresses, id.into(), &physical_address(id))
+            .insert(
+                SourceDbStageTable::Addresses,
+                id.into(),
+                &physical_address(id),
+            )
             .expect("address");
     }
     for id in 1..=2 {
         stage
-            .insert(SourceDbStageTable::Geofences, id.into(), &physical_geofence(id))
+            .insert(
+                SourceDbStageTable::Geofences,
+                id.into(),
+                &physical_geofence(id),
+            )
             .expect("geofence");
     }
     let mut positions = Vec::new();
@@ -121,17 +143,18 @@ fn insert_history(stage: &mut SourceDbStage, history: &History) {
         }
         for n in 0..PROCESSES_PER_MONTH {
             let id = i32::try_from(index * PROCESSES_PER_MONTH + n + 1).expect("id");
-            let mut process =
-                physical_charging_process(id, ProjectionFixedNumericV2_2::Finite(1_000 + i64::from(id)));
+            let mut process = physical_charging_process(
+                id,
+                ProjectionFixedNumericV2_2::Finite(1_000 + i64::from(id)),
+            );
             process.start_date_pg_us = pg_us(year, month, 2 + n, 7);
             process.address_id = Some(1 + id % 5);
             process.geofence_id = Some(1 + id % 2);
             processes.push((i64::from(id), process));
             for c in 0..CHARGES_PER_PROCESS {
-                let charge_id = i32::try_from(
-                    (index * PROCESSES_PER_MONTH + n) * CHARGES_PER_PROCESS + c + 1,
-                )
-                .expect("charge id");
+                let charge_id =
+                    i32::try_from((index * PROCESSES_PER_MONTH + n) * CHARGES_PER_PROCESS + c + 1)
+                        .expect("charge id");
                 charges.push((i64::from(charge_id), physical_charge(charge_id, id)));
             }
         }
@@ -156,12 +179,14 @@ fn insert_history(stage: &mut SourceDbStage, history: &History) {
                 let id = i32::try_from(base_position + n + 1).expect("id");
                 let mut position = physical_position();
                 position.id = id;
-                position.drive_id = Some(i32::try_from(history.months * history.drives_per_month + 1).expect("id"));
+                position.drive_id =
+                    Some(i32::try_from(history.months * history.drives_per_month + 1).expect("id"));
                 position.date_pg_us = pg_us(year, month, day, n);
                 positions.push((i64::from(id), position));
             }
             for n in 0..2 {
-                let id = i32::try_from(history.months * history.drives_per_month + n + 1).expect("id");
+                let id =
+                    i32::try_from(history.months * history.drives_per_month + n + 1).expect("id");
                 let mut drive = physical_drive();
                 drive.id = id;
                 drive.start_date_pg_us = pg_us(year, month, day, 100 + n);
@@ -300,10 +325,12 @@ fn the_same_rows_give_identical_pack_digests_under_any_head() {
     assert_ne!(first.manifest.snapshot_id, second.manifest.snapshot_id);
     assert_ne!(first.manifest.head_sequence, second.manifest.head_sequence);
     // The second build created nothing: it reused every pack of the first.
-    assert!(second
-        .chunks
-        .iter()
-        .all(|chunk| !chunk.may_remove_unpublished_file()));
+    assert!(
+        second
+            .chunks
+            .iter()
+            .all(|chunk| !chunk.may_remove_unpublished_file())
+    );
     // Packs the Hub's own purpose check accepts, with no head named inside.
     first.verify_handback_packs().expect("stable packs verify");
     let decoded = temporary.path().join("first.sqlite");
@@ -321,8 +348,16 @@ fn the_same_rows_give_identical_pack_digests_under_any_head() {
     }
     assert!(keys.contains("chunk_scope"));
     // Manifest order is month, table group, part.
-    let ordinals: Vec<u32> = first.manifest.chunks.iter().map(|chunk| chunk.ordinal).collect();
-    assert_eq!(ordinals, (0..u32::try_from(ordinals.len()).unwrap()).collect::<Vec<_>>());
+    let ordinals: Vec<u32> = first
+        .manifest
+        .chunks
+        .iter()
+        .map(|chunk| chunk.ordinal)
+        .collect();
+    assert_eq!(
+        ordinals,
+        (0..u32::try_from(ordinals.len()).unwrap()).collect::<Vec<_>>()
+    );
     drop(File::open(&first.chunks[0].path).map(BufReader::new));
 }
 
@@ -345,7 +380,10 @@ fn one_new_day_changes_only_the_packs_of_its_month() {
     let stage_after = sealed_history(temporary.path(), "after", &after);
     let head_two = build(&stage_after, &store, Uuid::from_u128(0xc2), 2);
 
-    let old: HashSet<String> = digests(&head_one).into_iter().map(|(_, sha, _)| sha).collect();
+    let old: HashSet<String> = digests(&head_one)
+        .into_iter()
+        .map(|(_, sha, _)| sha)
+        .collect();
     let new = digests(&head_two);
     let total_bytes: u64 = new.iter().map(|(_, _, bytes)| bytes).sum();
     let reused_bytes: u64 = new
@@ -370,15 +408,23 @@ fn one_new_day_changes_only_the_packs_of_its_month() {
 
     // Everything that changed, or is new, belongs to the last month.
     let last = Month::of_pg_us(pg_us(FIRST_YEAR + 23 / 12, 12, 1, 0));
-    let last_month_ids: HashSet<Uuid> = [Stream::Drives, Stream::Charging, Stream::Positions, Stream::States]
-        .into_iter()
-        .flat_map(|stream| {
-            (0..8).map(move |part| stable_pack_id(binding().vehicle_id, last, stream, part))
-        })
-        .collect();
+    let last_month_ids: HashSet<Uuid> = [
+        Stream::Drives,
+        Stream::Charging,
+        Stream::Positions,
+        Stream::States,
+    ]
+    .into_iter()
+    .flat_map(|stream| {
+        (0..8).map(move |part| stable_pack_id(binding().vehicle_id, last, stream, part))
+    })
+    .collect();
     assert!(!changed.is_empty());
     for id in &changed {
-        assert!(last_month_ids.contains(id), "pack {id} is outside the last month");
+        assert!(
+            last_month_ids.contains(id),
+            "pack {id} is outside the last month"
+        );
     }
     // The packs of the other 23 months are byte-identical across the heads.
     let other_months: usize = new.len() - changed.len();
@@ -419,7 +465,9 @@ fn stable_heads_admit_and_rotate_through_the_catalogue_sharing_packs() {
     let temporary = tempdir().expect("temp dir");
     let root = temporary.path().join("hub");
     let store = HubStore::initialize(&root).expect("store");
-    let gate = store.try_acquire_publication_gate().expect("publication gate");
+    let gate = store
+        .try_acquire_publication_gate()
+        .expect("publication gate");
     let binding = crate::sync::physical_fragments::tests::registered_admission_binding(&store);
     let before = History {
         months: 3,
@@ -432,14 +480,31 @@ fn stable_heads_admit_and_rotate_through_the_catalogue_sharing_packs() {
         ..before
     };
     let stage_one = sealed_history(temporary.path(), "one", &before);
-    let first = build_for(&stage_one, &store, binding.clone(), Uuid::from_u128(0xe1), 1);
+    let first = build_for(
+        &stage_one,
+        &store,
+        binding.clone(),
+        Uuid::from_u128(0xe1),
+        1,
+    );
     let stage_two = sealed_history(temporary.path(), "two", &after);
-    let second = build_for(&stage_two, &store, binding.clone(), Uuid::from_u128(0xe2), 2);
+    let second = build_for(
+        &stage_two,
+        &store,
+        binding.clone(),
+        Uuid::from_u128(0xe2),
+        2,
+    );
     let shared: HashSet<_> = first
         .chunks
         .iter()
         .map(|chunk| chunk.metadata.sha256)
-        .filter(|sha| second.chunks.iter().any(|chunk| chunk.metadata.sha256 == *sha))
+        .filter(|sha| {
+            second
+                .chunks
+                .iter()
+                .any(|chunk| chunk.metadata.sha256 == *sha)
+        })
         .collect();
     assert!(shared.len() >= 10, "heads share {} packs", shared.len());
 
@@ -485,11 +550,36 @@ fn published_vectors_match_the_profile_cases() {
     }
     let vehicle = Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap();
     for (label, stream, part, expected) in [
-        ("2026-03", Stream::Positions, 0, "0dbfe357-6e9e-5579-b770-d56f9df4d9c1"),
-        ("2026-03", Stream::Positions, 1, "eaeec198-5cdd-59d0-b4a5-b5e6dca1a313"),
-        ("2026-03", Stream::Drives, 0, "0dfbf94f-69f2-564f-8896-93329cb887fc"),
-        ("2026-04", Stream::Charging, 0, "148c15b1-24a6-5fd2-8364-f3db89310a50"),
-        ("2026-12", Stream::Updates, 2, "4502a2cd-c60c-5a8b-ab6d-708a87e81660"),
+        (
+            "2026-03",
+            Stream::Positions,
+            0,
+            "0dbfe357-6e9e-5579-b770-d56f9df4d9c1",
+        ),
+        (
+            "2026-03",
+            Stream::Positions,
+            1,
+            "eaeec198-5cdd-59d0-b4a5-b5e6dca1a313",
+        ),
+        (
+            "2026-03",
+            Stream::Drives,
+            0,
+            "0dfbf94f-69f2-564f-8896-93329cb887fc",
+        ),
+        (
+            "2026-04",
+            Stream::Charging,
+            0,
+            "148c15b1-24a6-5fd2-8364-f3db89310a50",
+        ),
+        (
+            "2026-12",
+            Stream::Updates,
+            2,
+            "4502a2cd-c60c-5a8b-ab6d-708a87e81660",
+        ),
     ] {
         let month = Month {
             year: label[..4].parse().unwrap(),

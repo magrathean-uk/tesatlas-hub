@@ -410,9 +410,16 @@ fn stream_stable_groups(
                 return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
             }
             let month = Month::of_pg_us(row.value.date_pg_us);
-            positions.push(flusher, roots, limits, month, row.value.into(), |snapshot, row| {
-                snapshot.positions.push(row);
-            })
+            positions.push(
+                flusher,
+                roots,
+                limits,
+                month,
+                row.value.into(),
+                |snapshot, row| {
+                    snapshot.positions.push(row);
+                },
+            )
         },
     )?;
     positions.finish(flusher)?;
@@ -424,9 +431,16 @@ fn stream_stable_groups(
             return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
         }
         let month = Month::of_pg_us(row.value.start_date_pg_us);
-        states.push(flusher, roots, limits, month, row.value.into(), |snapshot, row| {
-            snapshot.states.push(row);
-        })
+        states.push(
+            flusher,
+            roots,
+            limits,
+            month,
+            row.value.into(),
+            |snapshot, row| {
+                snapshot.states.push(row);
+            },
+        )
     })?;
     states.finish(flusher)?;
 
@@ -437,9 +451,16 @@ fn stream_stable_groups(
             return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
         }
         let month = Month::of_pg_us(row.value.start_date_pg_us);
-        updates.push(flusher, roots, limits, month, row.value.into(), |snapshot, row| {
-            snapshot.updates.push(row);
-        })
+        updates.push(
+            flusher,
+            roots,
+            limits,
+            month,
+            row.value.into(),
+            |snapshot, row| {
+                snapshot.updates.push(row);
+            },
+        )
     })?;
     updates.finish(flusher)?;
 
