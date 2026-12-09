@@ -291,7 +291,7 @@ impl LiveWait {
         Arc::clone(&self.channel(&mut inner, vehicle_id).reader)
     }
 
-    fn subscribe(&self, vehicle_id: Uuid) -> watch::Receiver<LiveState> {
+    pub(crate) fn subscribe(&self, vehicle_id: Uuid) -> watch::Receiver<LiveState> {
         let mut inner = self.lock();
         self.channel(&mut inner, vehicle_id).sender.subscribe()
     }
