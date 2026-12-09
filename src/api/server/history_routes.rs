@@ -363,7 +363,7 @@ pub(super) async fn drive_positions(
         Ok(query) => query,
         Err(response) => return response,
     };
-    let rows = match state.store.drive_positions_window_page(
+    let rows = match state.store.public_drive_positions_page(
         vehicle_id,
         drive_id,
         query.from_ms,

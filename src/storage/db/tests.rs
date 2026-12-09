@@ -34,6 +34,7 @@ include!("tests/seed_noop.rs");
 include!("tests/cost_fill.rs");
 include!("tests/efficiency.rs");
 include!("tests/public_history_queries.rs");
+include!("tests/drive_route_positions.rs");
 include!("tests/address_lookup_cache.rs");
 include!("tests/terrain_tile_digests.rs");
 include!("tests/lineage_digest_cache.rs");

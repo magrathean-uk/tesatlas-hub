@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Drive routes: the side table that serves a closed source drive's positions
+// (H2). Synthetic rows only; the PostgreSQL-backed refresh tests are in
+// `importer/refresh_route_tests.rs`.
+
+fn route_position(id: i64, drive: i64, date_ms: i64) -> crate::hub_pack::ProjectionPosition {
+    serde_json::from_str(&public_history_position_json(id, drive, date_ms)).expect("position")
+}
+
+fn route_store_with_drives(drives: &[i64]) -> (tempfile::TempDir, HubStore, Uuid) {
+    let (temporary, store, vehicle_id) = public_history_store();
+    let connection = store.open().unwrap();
+    for drive in drives {
+        connection
+            .execute(
+                "INSERT INTO materialised_drives(vehicle_id, drive_id, car_id, drive_json) VALUES (?1, ?2, 1, ?3)",
+                params![vehicle_id.to_string(), drive, public_history_drive_json(*drive, 1_000, Some(9_000))],
+            )
+            .unwrap();
+    }
+    (temporary, store, vehicle_id)
+}
+
+fn route_put(store: &HubStore, vehicle: Uuid, routes: &[DriveRoute], replace: bool) -> u64 {
+    let mut connection = store.open().unwrap();
+    let transaction = connection.transaction().unwrap();
+    let written = put_drive_routes_in(&transaction, &vehicle.to_string(), routes, replace).unwrap();
+    transaction.commit().unwrap();
+    written
+}
+
+/// A route pages exactly as the same positions held as collected rows do:
+/// order, windows, keyset, limits and the errors of a bad query.
+#[test]
+fn a_stored_route_pages_like_collected_positions() {
+    let (_temporary, store, vehicle) = route_store_with_drives(&[7, 8]);
+    // 5,000 positions; dates repeat (ties by id) and run out of ID order.
+    let dates: Vec<i64> = (0..5_000_i64).map(|n| 10_000 + (n * 7919) % 1_700 * 10).collect();
+    let route: Vec<_> = dates.iter().enumerate().map(|(n, date)| route_position(100 + n as i64, 7, *date)).collect();
+    assert_eq!(route_put(&store, vehicle, &[(7, route.clone())], true), 1);
+    // The same positions as the collector would hold them, under drive 8.
+    let connection = store.open().unwrap();
+    for (n, date) in dates.iter().enumerate() {
+        connection
+            .execute(
+                "INSERT INTO materialised_positions(vehicle_id, position_id, drive_id, car_id, position_json)
+                 VALUES (?1, ?2, 8, 1, ?3)",
+                params![vehicle.to_string(), 100 + n as i64, public_history_position_json(100 + n as i64, 8, *date)],
+            )
+            .unwrap();
+    }
+    drop(connection);
+    let key = |rows: Vec<PublicPositionRow>| rows.into_iter().map(|row| (row.position.id, row.position.date_ms)).collect::<Vec<_>>();
+    let windows: [(i64, i64, Option<(i64, i64)>, u32); 7] = [
+        (0, i64::MAX, None, 2_049),
+        (0, i64::MAX, None, 1),
+        (0, i64::MAX, Some((12_000, 1_234)), 500),
+        (11_000, 20_000, None, 2_049),
+        (11_000, 20_000, Some((15_000, 3_000)), 2_049),
+        (26_999, 27_000, None, 10),
+        (0, 10_000, None, 10),
+    ];
+    for (from, to, after, limit) in windows {
+        let served = key(store.public_drive_positions_page(vehicle, 7, from, to, after, limit).unwrap());
+        let collected = key(store.public_drive_positions_page(vehicle, 8, from, to, after, limit).unwrap());
+        assert_eq!(served, collected, "window {from}..{to} after {after:?} limit {limit}");
+    }
+    // A full walk by keyset visits every position once, in order.
+    let mut seen = Vec::new();
+    let mut after = None;
+    loop {
+        let page = store.public_drive_positions_page(vehicle, 7, 0, i64::MAX, after, 2_049).unwrap();
+        let Some(last) = page.last() else { break };
+        after = Some((last.position.date_ms, last.position.id));
+        seen.extend(page.into_iter().map(|row| row.position.id));
+    }
+    assert_eq!(seen.len(), 5_000);
+    assert_eq!(seen.iter().collect::<std::collections::BTreeSet<_>>().len(), 5_000);
+    // The same bad queries fail the same way on both sources.
+    let invalid = |drive: i64, from: i64, to: i64, cursor: Option<(i64, i64)>, limit: u32| {
+        match store.public_drive_positions_page(vehicle, drive, from, to, cursor, limit) {
+            Err(StoreError::InvalidPublicPageQuery(reason)) => reason,
+            other => panic!("expected an invalid query, got {other:?}"),
+        }
+    };
+    for drive in [7, 8] {
+        assert_eq!(invalid(drive, -1, 10, None, 1), "time range");
+        assert_eq!(invalid(drive, 5, 5, None, 1), "time range");
+        assert_eq!(invalid(drive, 0, 10, None, 0), "limit");
+        assert_eq!(invalid(drive, 0, 10, None, 2_050), "limit");
+        assert_eq!(invalid(drive, 5, 10, Some((4, 1)), 1), "cursor");
+        assert_eq!(invalid(drive, 0, 10, Some((5, 0)), 1), "cursor");
+    }
+    assert!(matches!(store.public_drive_positions_page(vehicle, 0, 0, 10, None, 1), Err(StoreError::InvalidDriveId)));
+    assert!(matches!(store.public_drive_positions_page(Uuid::nil(), 7, 0, 10, None, 1), Err(StoreError::NilVehicleId)));
+}
+
+#[test]
+fn a_route_is_stored_replaced_and_dropped_with_its_drive() {
+    let (_temporary, store, vehicle) = route_store_with_drives(&[7]);
+    let route = |lat: f64| {
+        (1..=3).map(|n| { let mut p = route_position(n, 7, 1_000 + n * 10); p.latitude = lat; p }).collect::<Vec<_>>()
+    };
+    let latitude = |store: &HubStore| store.public_drive_positions_page(vehicle, 7, 0, i64::MAX, None, 10).unwrap()[0].position.latitude;
+    assert_eq!(route_put(&store, vehicle, &[(7, route(1.0))], true), 1);
+    assert_eq!(store.drive_route_totals(vehicle).unwrap(), (1, 3));
+    // An identical route is not rewritten; a changed one is.
+    assert_eq!(route_put(&store, vehicle, &[(7, route(1.0))], true), 0);
+    assert_eq!(route_put(&store, vehicle, &[(7, route(2.0))], true), 1);
+    assert_eq!(latitude(&store), 2.0);
+    // The backfill never replaces a route that is already there.
+    assert_eq!(route_put(&store, vehicle, &[(7, route(3.0))], false), 0);
+    assert_eq!(latitude(&store), 2.0);
+    // A route needs a drive row: none is stored for an unknown drive.
+    assert_eq!(route_put(&store, vehicle, &[(99, vec![route_position(50, 99, 1_000)])], true), 0);
+    // A drive without positions has an empty route, which counts as stored.
+    let (_t2, other, other_vehicle) = route_store_with_drives(&[3]);
+    assert_eq!(route_put(&other, other_vehicle, &[(3, Vec::new())], true), 1);
+    assert!(other.public_drive_positions_page(other_vehicle, 3, 0, i64::MAX, None, 10).unwrap().is_empty());
+    // Dropped by id, and with the drive.
+    let removed = {
+        let mut connection = store.open().unwrap();
+        let transaction = connection.transaction().unwrap();
+        let removed = delete_drive_routes_in(&transaction, &vehicle.to_string(), &[7]).unwrap();
+        transaction.commit().unwrap();
+        removed
+    };
+    assert_eq!(removed, 1);
+    assert_eq!(route_put(&store, vehicle, &[(7, route(1.0))], true), 1);
+    store.open().unwrap()
+        .execute("DELETE FROM materialised_drives WHERE vehicle_id = ?1 AND drive_id = 7", params![vehicle.to_string()])
+        .unwrap();
+    assert_eq!(store.drive_route_totals(vehicle).unwrap(), (0, 0), "the drive-delete trigger removes the route");
+}
+
+#[test]
+fn a_route_must_belong_to_its_drive_and_to_the_source() {
+    let (_temporary, store, vehicle) = route_store_with_drives(&[7]);
+    let mut connection = store.open().unwrap();
+    let transaction = connection.transaction().unwrap();
+    let key = vehicle.to_string();
+    // A position of another drive, and one in the Hub's ID range, are refused.
+    assert!(put_drive_routes_in(&transaction, &key, &[(7, vec![route_position(1, 8, 1_000)])], true).is_err());
+    let hub_position = route_position(crate::db::hub_ids::HUB_ID_BASE + 1, 7, 1_000);
+    assert!(put_drive_routes_in(&transaction, &key, &[(7, vec![hub_position])], true).is_err());
+    assert!(put_drive_routes_in(&transaction, &key, &[(crate::db::hub_ids::HUB_ID_BASE + 5, Vec::new())], true).is_err());
+}
+
+#[test]
+fn a_damaged_route_is_an_error_never_a_wrong_page() {
+    let (_temporary, store, vehicle) = route_store_with_drives(&[7]);
+    route_put(&store, vehicle, &[(7, (1..=3).map(|n| route_position(n, 7, 1_000 + n)).collect())], true);
+    let page = |store: &HubStore| store.public_drive_positions_page(vehicle, 7, 0, i64::MAX, None, 10).map(|rows| rows.len());
+    assert_eq!(page(&store).unwrap(), 3);
+    let connection = store.open().unwrap();
+    // The recorded count no longer matches what the blob holds.
+    connection.execute("UPDATE drive_route_positions SET position_count = 4", []).unwrap();
+    assert!(matches!(page(&store), Err(StoreError::InvalidPublicProjectionIdentity(_))));
+    // Bytes that are not a zstd frame, and a size over the limit.
+    connection.execute("UPDATE drive_route_positions SET position_count = 3, positions = x'0102030405'", []).unwrap();
+    assert!(matches!(page(&store), Err(StoreError::InvalidPublicProjectionIdentity(_))));
+    connection.execute("UPDATE drive_route_positions SET json_bytes = 1073741824", []).unwrap();
+    assert!(matches!(page(&store), Err(StoreError::InvalidPublicProjectionIdentity(_))));
+}
+
+#[test]
+fn drives_missing_a_route_are_listed_newest_first() {
+    let (_temporary, store, vehicle) = route_store_with_drives(&[1, 2, 3, 4, 5]);
+    // Drive 4 has a route; drive 2 is one the Hub collected itself (positions
+    // in the collector's table); drive 6 is open and not a closed session.
+    route_put(&store, vehicle, &[(4, vec![route_position(40, 4, 1_000)])], true);
+    store.open().unwrap()
+        .execute(
+            "INSERT INTO materialised_positions(vehicle_id, position_id, drive_id, car_id, position_json)
+             VALUES (?1, 20, 2, 1, ?2)",
+            params![vehicle.to_string(), public_history_position_json(20, 2, 1_000)],
+        )
+        .unwrap();
+    store.open().unwrap()
+        .execute(
+            "INSERT INTO materialised_drives(vehicle_id, drive_id, car_id, drive_json) VALUES (?1, 6, 1, ?2)",
+            params![vehicle.to_string(), public_history_drive_json(6, 1_000, None)],
+        )
+        .unwrap();
+    assert_eq!(store.drive_ids_missing_route(vehicle, 10).unwrap(), [5, 3, 1]);
+    assert_eq!(store.drive_ids_missing_route(vehicle, 2).unwrap(), [5, 3]);
+    assert!(matches!(store.drive_ids_missing_route(Uuid::nil(), 2), Err(StoreError::NilVehicleId)));
+}
+
+#[test]
+fn the_route_table_is_created_once_and_survives_a_reopen() {
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let table = |store: &HubStore| -> i64 {
+        store.open().unwrap()
+            .query_row("SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('drive_route_positions', 'drive_route_positions_follow_drive')", [], |row| row.get(0))
+            .unwrap()
+    };
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    assert_eq!(table(&store), 2);
+    drop(store);
+    let reopened = HubStore::initialize(temporary.path()).expect("reopened store");
+    assert_eq!(table(&reopened), 2);
+}

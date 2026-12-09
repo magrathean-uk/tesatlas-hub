@@ -234,6 +234,20 @@ async fn refresh_from_checkpoint(
         }
         Some(changes) => {
             let Some(subset) = subset else {
+                // The full path that follows publishes the sessions, not
+                // their routes: drop the routes of the drives this change
+                // names, so none is served stale before the backfill reads it
+                // again. (A failure here only leaves the route as it was.)
+                if !changes.drives.is_empty() {
+                    match store.acquire_publication_gate().await {
+                        Ok(gate) => {
+                            if let Err(error) = store.discard_drive_routes(&gate, vehicle_id, &changes.drives) {
+                                tracing::warn!(%error, "history refresh could not drop changed drive routes");
+                            }
+                        }
+                        Err(error) => tracing::warn!(%error, "history refresh could not drop changed drive routes"),
+                    }
+                }
                 return Ok(None);
             };
             let gate = store.acquire_publication_gate().await?;
@@ -249,6 +263,8 @@ async fn refresh_from_checkpoint(
                     charge_ids: &subset.charge_ids,
                     charges: &subset.charges,
                     charge_samples: &subset.charge_samples,
+                    routes: &subset.routes,
+                    unrouted: &subset.unrouted,
                 },
             )?;
             let writes = match committed {
@@ -269,6 +285,7 @@ async fn refresh_from_checkpoint(
                 checkpoint_rows = stats.checkpoint_rows,
                 session_rows = stats.reads.session_rows,
                 related_positions = stats.reads.related_positions,
+                route_positions = stats.reads.route_positions,
                 charge_samples = stats.reads.charge_samples,
                 affected_drives = stats.affected_drives,
                 affected_charging_processes = stats.affected_charging_processes,
