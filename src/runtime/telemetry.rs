@@ -575,7 +575,7 @@ mod tests {
             ("{\"refresh_token\": \"short\"}", &["short"]),
             ("{\"refresh_token\":\"short\",\"b\":1}", &["short"]),
             ("http://192.168.1.20:4000/api?token=abc123", &["192.168", "abc123", "4000"]),
-            ("postgres://teslamate:hunter2@192.168.1.20:5432/teslamate", &["hunter2", "192.168", "5432"]),
+            ("postgres://recorder:hunter2@192.168.1.20:5432/recorder", &["hunter2", "192.168", "5432"]),
             ("Authorization=Bearer abc123", &["abc123"]),
             ("Authorization: Bearer abc123", &["abc123"]),
             ("addr=10.0.0.1:443", &["10.0.0.1"]),
