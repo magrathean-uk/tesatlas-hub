@@ -78,6 +78,9 @@ use pack_stream::{PackServeCache, pack_range_header, stream_pack};
 
 #[path = "server/pack_bundle.rs"]
 mod pack_bundle;
+
+#[path = "server/live_wait.rs"]
+pub(crate) mod live_wait;
 #[cfg(test)]
 use pack_stream::{open_admitted_physical_pack, read_verified_physical_pack};
 use vehicle_access::{VehicleAccessDenied, json_sync_route_vehicle, require_vehicle_access};
@@ -447,6 +450,8 @@ pub struct AppState {
     /// The digest checks already made on pack files, shared by the per-pack
     /// route and the bundle route.
     pack_cache: Arc<PackServeCache>,
+    /// The live wait route's sequences and waiters (hub-sync-v1@1.7.0).
+    live_wait: Arc<live_wait::LiveWait>,
     fleet_telemetry: Option<Arc<FleetTelemetryIngress>>,
 }
 
@@ -651,6 +656,7 @@ impl AppState {
             pack_stream_slots: Arc::new(tokio::sync::Semaphore::new(MAX_ACTIVE_PACK_STREAMS)),
             pack_streams_by_device: Arc::new(Mutex::new(HashMap::new())),
             pack_cache: Arc::new(PackServeCache::default()),
+            live_wait: live_wait::process(),
             fleet_telemetry: fleet_telemetry.map(Arc::new),
         }
     }
@@ -991,6 +997,23 @@ fn router_for_state(state: AppState, cors: CorsPolicy) -> Router {
             cors.clone(),
             browser_cors::apply,
         ));
+    // A wait lasts up to 25 s: outside the in-flight cap and the 15 s handler
+    // timeout of the other routes; its own bounds are in live_wait.
+    let live_wait_routes = Router::new()
+        .route(
+            "/v1/vehicles/{vehicle_id}/sync/wait",
+            get(live_wait::wait),
+        )
+        .layer(DefaultBodyLimit::max(4 * 1024))
+        .layer(axum::middleware::from_fn(crate::platform::name_migration::wire::accept_both_header_spellings))
+        .layer(axum::middleware::from_fn_with_state(
+            cors.clone(),
+            browser_cors::apply,
+        ));
+    let live_wait_router = trace_router(live_wait_routes)
+        .layer(PropagateRequestIdLayer::x_request_id())
+        .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
+        .with_state(state.clone());
     let telemetry = Router::new()
         .route("/v1/internal/fleet-telemetry", post(ingest_fleet_telemetry))
         .layer(DefaultBodyLimit::max(MAX_FLEET_TELEMETRY_INPUT_BYTES));
@@ -1002,8 +1025,9 @@ fn router_for_state(state: AppState, cors: CorsPolicy) -> Router {
         router,
         MAX_IN_FLIGHT_HTTP_REQUESTS,
         HTTP_HANDLER_TIMEOUT,
-        cors,
+        cors.clone(),
     )
+    .merge(live_wait::apply_limits(live_wait_router, cors))
 }
 
 /// Private loopback-only Fleet receiver router. It deliberately contains no
@@ -1573,8 +1597,14 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     // `sync.pack_bundle` is outside the hub-http-v1@1.3.0 token grammar, so
     // only a client that selected hub-sync-v1@1.6.0 is told of it; every other
     // client reads the 1.3.0 discovery document unchanged.
-    if state.cursor_key.is_some() && pack_bundle::selected_in(&headers) {
+    // hub-sync-v1@1.7.0 includes the bundle and adds `sync.live_wait`, with
+    // the same rule: a client that did not select it reads the 1.3.0 document.
+    let live_wait_selected = live_wait::selected_in(&headers);
+    if state.cursor_key.is_some() && (pack_bundle::selected_in(&headers) || live_wait_selected) {
         capabilities.push(pack_bundle::CAPABILITY);
+    }
+    if state.cursor_key.is_some() && live_wait_selected {
+        capabilities.push(live_wait::CAPABILITY);
     }
     (
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],

@@ -63,6 +63,9 @@ mod pack_offers;
 #[path = "tests/pack_delivery.rs"]
 mod pack_delivery;
 
+#[path = "tests/live_wait.rs"]
+mod live_wait_tests;
+
 #[path = "tests/receiver.rs"]
 mod receiver;
 
