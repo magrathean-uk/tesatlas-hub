@@ -134,6 +134,7 @@ fn local_tls_server_config(
         http: Default::default(),
         pairing: Default::default(),
         backup: Default::default(),
+        history: Default::default(),
     }
 }
 
@@ -149,6 +150,7 @@ fn local_plain_server_config(data_dir: std::path::PathBuf, bind: SocketAddr) -> 
         http: Default::default(),
         pairing: Default::default(),
         backup: Default::default(),
+        history: Default::default(),
     }
 }
 

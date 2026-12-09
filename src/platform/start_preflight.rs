@@ -327,6 +327,7 @@ mod tests {
             http: Default::default(),
             pairing: Default::default(),
             backup: Default::default(),
+        history: Default::default(),
         }
     }
 

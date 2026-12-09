@@ -534,22 +534,47 @@ where
     }
 }
 
+#[cfg(test)]
 async fn read_refresh_basis(
     client: &Client,
     selected_car_id: i16,
     limits: SourceDbReadLimits,
     schema_fingerprint: &str,
 ) -> Result<SourceDbRefreshBasis, SourceDbReaderError> {
+    read_refresh_basis_with(client, selected_car_id, limits, schema_fingerprint, None).await
+}
+
+/// `stored_charge_ranges`: the charge ranges of the basis being appended to,
+/// and how many of its last ranges to digest again. The older ones are kept
+/// as they are, so an append-only change costs the tail, not the history.
+/// Every other part of the basis is read afresh.
+async fn read_refresh_basis_with(
+    client: &Client,
+    selected_car_id: i16,
+    limits: SourceDbReadLimits,
+    schema_fingerprint: &str,
+    stored_charge_ranges: Option<(&[SourceDbPositionRange], i32)>,
+) -> Result<SourceDbRefreshBasis, SourceDbReaderError> {
     const TABLE: &str = "refresh_basis";
+    let (start_id, mut charge_ranges) = match stored_charge_ranges {
+        Some((stored, window_ranges)) if !stored.is_empty() => {
+            let start_id = tail_start_id(stored, window_ranges);
+            (start_id, splice_tail_ranges(stored, Vec::new(), start_id))
+        }
+        _ => (1, Vec::new()),
+    };
     let charges = RangeDigestQueries {
         table: "charge_checkpoint",
         next_id_sql: CHARGE_CHECKPOINT_NEXT_ID_SQL.to_owned(),
         window_sql: source_db_charge_checkpoint_sql(),
+        start_id,
     };
-    let charge_ranges = read_range_digests_in_windows(
-        client, selected_car_id, limits, POSITION_CHECKPOINT_WINDOW_RANGES, &charges,
-    )
-    .await?;
+    charge_ranges.extend(
+        read_range_digests_in_windows(
+            client, selected_car_id, limits, POSITION_CHECKPOINT_WINDOW_RANGES, &charges,
+        )
+        .await?,
+    );
     let reply_deadline = limits
         .checkpoint_statement_timeout
         .saturating_add(SOURCE_REPLY_GRACE)
@@ -700,6 +725,20 @@ async fn read_source_db_refresh_basis(
     limits: SourceDbReadLimits,
     schema_fingerprint: &str,
 ) -> Result<SourceDbRefreshBasis, SourceDbReaderError> {
+    read_source_db_refresh_basis_with(lease, source, password, selected_car_id, limits, schema_fingerprint, None)
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn read_source_db_refresh_basis_with(
+    lease: &ExportedSnapshotLease,
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    selected_car_id: i16,
+    limits: SourceDbReadLimits,
+    schema_fingerprint: &str,
+    stored_charge_ranges: Option<(&[SourceDbPositionRange], i32)>,
+) -> Result<SourceDbRefreshBasis, SourceDbReaderError> {
     let lane = open_snapshot_capture_lane(source, password, lease.snapshot_id(), limits).await?;
     let result = async {
         lane.client()
@@ -707,7 +746,8 @@ async fn read_source_db_refresh_basis(
                 limits.checkpoint_statement_timeout,
             ))
             .await?;
-        read_refresh_basis(lane.client(), selected_car_id, limits, schema_fingerprint).await
+        read_refresh_basis_with(lane.client(), selected_car_id, limits, schema_fingerprint, stored_charge_ranges)
+            .await
     }
     .await;
     let closed = lane.finish().await;
@@ -732,10 +772,23 @@ async fn read_position_ranges_in_windows(
     limits: SourceDbReadLimits,
     window: i32,
 ) -> Result<SourceDbPositionCheckpoint, SourceDbReaderError> {
+    read_position_ranges_from(client, selected_car_id, limits, window, 1).await
+}
+
+/// The position ranges whose IDs are at or above `start_id`: the whole
+/// checkpoint from 1, the tail of an append-only change from a later one.
+async fn read_position_ranges_from(
+    client: &Client,
+    selected_car_id: i16,
+    limits: SourceDbReadLimits,
+    window: i32,
+    start_id: i32,
+) -> Result<SourceDbPositionCheckpoint, SourceDbReaderError> {
     let queries = RangeDigestQueries {
         table: "position_checkpoint",
         next_id_sql: POSITION_CHECKPOINT_NEXT_ID_SQL.to_owned(),
         window_sql: source_db_position_checkpoint_sql(),
+        start_id,
     };
     let ranges = read_range_digests_in_windows(client, selected_car_id, limits, window, &queries).await?;
     Ok(SourceDbPositionCheckpoint {
@@ -751,6 +804,8 @@ struct RangeDigestQueries {
     table: &'static str,
     next_id_sql: String,
     window_sql: String,
+    /// The first ID read (aligned or not): 1 reads every range.
+    start_id: i32,
 }
 
 async fn read_range_digests_in_windows(
@@ -776,7 +831,7 @@ async fn read_range_digests_in_windows(
     let mut statements = 0_u64;
     let mut ranges = Vec::new();
     let mut previous = None;
-    let mut from_id = 1_i32;
+    let mut from_id = queries.start_id.max(1);
     loop {
         let next = query_bounded(
             client,

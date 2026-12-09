@@ -14,10 +14,10 @@ fn start_history_service_refresh(
             history_rebuild::{HistoryRebuilder, RebuildOutcome, RebuildWaiting},
             history_refresh::{
                 ATTENTION_RETRY, EARLIEST_REBUILD_RETRY, HistoryRefresh, HistoryRefreshOutcome,
-                HistoryRefreshReason, HistoryRefreshTurn,
+                HistoryRefreshReason, HistoryRefreshTurn, Probing, RefreshMode, TailWatcher,
             },
         },
-        source_db_import::refresh_selected_history,
+        source_db_import::{HistoryRefreshNotes, HistoryRefreshScope, refresh_selected_history_scoped},
     };
 
     let saved = match store.history_refresh_source() {
@@ -44,7 +44,21 @@ fn start_history_service_refresh(
     let store = store.clone();
     let admission = Arc::clone(admission);
     let exclusion = maintenance.clone();
-    Some(HistoryRefresh::start(maintenance.clone(), move |stop| {
+    let probe_watcher = saved.source().ok().and_then(|source| {
+        let password = read_migration_postgres_password(&saved.password_file).ok()?;
+        Some(TailWatcher::new(source, password, saved.car_id, limits))
+    });
+    let probing = probe_watcher.map(|probe| {
+        let store = store.clone();
+        Probing {
+            probe,
+            interval: config.history.probe_interval(),
+            sweep_interval: config.history.integrity_sweep_interval(),
+            vehicle_id: saved.vehicle_id,
+            verified: Box::new(move || record_refresh_result(&store, HistoryRefreshOutcome::Current, None)),
+        }
+    });
+    let attempt = move |stop: tokio_util::sync::CancellationToken, mode: RefreshMode| {
         let maintenance = exclusion.clone();
         let data_dir = data_dir.clone();
         let store = store.clone();
@@ -71,7 +85,13 @@ fn start_history_service_refresh(
                     imported_at_ms: current_epoch_ms()
                         .map_err(|_| attention(HistoryRefreshReason::ClockUnavailable))?,
                 };
-                refresh_selected_history(
+                let scope = match mode {
+                    RefreshMode::Sweep => HistoryRefreshScope::Full,
+                    RefreshMode::Tail => HistoryRefreshScope::Tail,
+                    RefreshMode::Recent => HistoryRefreshScope::Recent,
+                };
+                let mut notes = HistoryRefreshNotes::default();
+                refresh_selected_history_scoped(
                     &store,
                     &source,
                     &password,
@@ -79,10 +99,12 @@ fn start_history_service_refresh(
                     &request,
                     saved.vehicle_id,
                     limits,
+                    scope,
+                    &mut notes,
                     stop.clone(),
                 )
                 .await
-                .map(|_| HistoryRefreshOutcome::Current)
+                .map(|report| (HistoryRefreshOutcome::Current, !report.skipped, notes.unexplained_edit))
                 .map_err(|error| {
                     let (outcome, reason) = history_refresh_refusal(&error);
                     (outcome, reason, Some(error.to_string()))
@@ -116,8 +138,12 @@ fn start_history_service_refresh(
                 }
             };
             let mut retry_after = None;
+            let mut changed = false;
+            let mut unexplained_edit = false;
             let (outcome, reason) = match result {
-                Ok(outcome) => {
+                Ok((outcome, applied, unexplained)) => {
+                    changed = applied;
+                    unexplained_edit = unexplained;
                     // The incremental path keeps the JSON read model current but
                     // not the App's sync packs, which stay at the last full
                     // import: bring them up with the same rate-limited rebuild,
@@ -141,6 +167,8 @@ fn start_history_service_refresh(
                                 return HistoryRefreshTurn {
                                     outcome: HistoryRefreshOutcome::NeedsAttention,
                                     retry_after,
+                                    changed,
+                                    unexplained_edit: false,
                                 };
                             }
                         } else {
@@ -171,7 +199,10 @@ fn start_history_service_refresh(
                         // rebuild publishes: say so while it runs.
                         record_refresh_result(&store, outcome, Some(reason));
                         match rebuild(reason, false).await {
-                            RebuildOutcome::Succeeded => (HistoryRefreshOutcome::Current, None),
+                            RebuildOutcome::Succeeded => {
+                                changed = true;
+                                (HistoryRefreshOutcome::Current, None)
+                            }
                             RebuildOutcome::Failed(failure) => (failure.outcome, Some(failure.reason)),
                             RebuildOutcome::Interrupted => {
                                 return HistoryRefreshTurn::from(HistoryRefreshOutcome::NeedsAttention);
@@ -198,9 +229,17 @@ fn start_history_service_refresh(
             };
             record_refresh_result(&store, outcome, reason);
             tracing::info!(?outcome, "history refresh finished");
-            HistoryRefreshTurn { outcome, retry_after }
+            HistoryRefreshTurn { outcome, retry_after, changed, unexplained_edit }
         }
-    }))
+    };
+    Some(match probing {
+        Some(probing) => HistoryRefresh::start_probing(maintenance.clone(), probing, attempt),
+        // No readable password for the probe: the earlier fixed cycle, whose
+        // attempts report the same refusal until the file is readable.
+        None => {
+            HistoryRefresh::start(maintenance.clone(), move |stop| attempt(stop, RefreshMode::Sweep))
+        }
+    })
 }
 
 /// Records a refresh's result for the status and freshness readers; a

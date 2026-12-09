@@ -2744,6 +2744,7 @@ fn staged_v21_base_persists_inventory_for_a_changed_history_successor() {
 include!("publication_tests.rs");
 include!("refresh_basis_tests.rs");
 include!("refresh_view_tests.rs");
+include!("refresh_tail_tests.rs");
 
 fn broken_drive_stage(source: &SourceDbHistory, directory: &Path) -> SourceDbStage {
     let mut stage = SourceDbStage::create(directory, SourceDbStageLimits {

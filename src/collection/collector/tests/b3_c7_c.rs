@@ -45,6 +45,7 @@ fn config_with_public_geocoder(directory: &std::path::Path) -> HubConfig {
         http: Default::default(),
         pairing: Default::default(),
         backup: Default::default(),
+        history: Default::default(),
         collector: crate::config::CollectorConfig::default(),
         geocoder: crate::config::GeocoderConfig {
             enabled: true,
