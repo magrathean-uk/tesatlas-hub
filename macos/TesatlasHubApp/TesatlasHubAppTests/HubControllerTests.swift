@@ -5416,7 +5416,9 @@ final class HubControllerTests: XCTestCase {
         XCTAssertFalse(view.pairingPanel.isHidden)
         XCTAssertEqual(view.pairingLinkField.stringValue, Self.fixtureLink)
         XCTAssertTrue(view.pairingLinkField.isSelectable)
-        XCTAssertTrue(view.pairingExpiryLabel.stringValue.contains("Paste this link in Tesatlas"))
+        XCTAssertTrue(view.pairingExpiryLabel.stringValue.contains("Scan the code with the Tesatlas App or the iPhone Camera"))
+        XCTAssertNotNil(view.pairingQRView.image)
+        XCTAssertFalse(view.pairingQRView.isHidden)
         XCTAssertTrue(view.pairingExpiryLabel.stringValue.contains("T1800000000"))
 
         view.copyLinkButton.performClick(nil)
@@ -5426,6 +5428,7 @@ final class HubControllerTests: XCTestCase {
         view.pairingDoneButton.performClick(nil)
         XCTAssertTrue(view.pairingPanel.isHidden)
         XCTAssertEqual(view.pairingLinkField.stringValue, "")
+        XCTAssertNil(view.pairingQRView.image)
 
         backend.pairResult = .failure(HubActionError.commandFailed("Start Hub before pairing a phone."))
         view.pairButton.performClick(nil)
