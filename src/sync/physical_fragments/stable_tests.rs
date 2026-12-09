@@ -244,10 +244,20 @@ fn build(
     snapshot_id: Uuid,
     head_sequence: u64,
 ) -> StagedPhysicalProjectionV3 {
+    build_for(stage, store, binding(), snapshot_id, head_sequence)
+}
+
+fn build_for(
+    stage: &SourceDbStage,
+    store: &HubStore,
+    binding: ProjectionBinding,
+    snapshot_id: Uuid,
+    head_sequence: u64,
+) -> StagedPhysicalProjectionV3 {
     write_staged_physical_stable_snapshot_v3_with_limits(
         stage,
         &ProjectionPackWriter::new(store.packs_dir()),
-        binding(),
+        binding,
         snapshot_id,
         SequenceRange {
             from_exclusive: head_sequence,
@@ -373,4 +383,87 @@ fn one_new_day_changes_only_the_packs_of_its_month() {
     // The packs of the other 23 months are byte-identical across the heads.
     let other_months: usize = new.len() - changed.len();
     assert!(other_months >= 23 * 4, "only {other_months} packs reused");
+}
+
+#[test]
+fn pack_bytes_do_not_depend_on_the_compression_worker_count() {
+    let temporary = tempdir().expect("temp dir");
+    let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
+    let history = History {
+        months: 2,
+        positions_per_month: 2_500,
+        drives_per_month: 6,
+        extra_day: false,
+    };
+    let stage = sealed_history(temporary.path(), "stage", &history);
+    let candidate = build(&stage, &store, Uuid::from_u128(0xd1), 1);
+    let chunk = candidate
+        .chunks
+        .iter()
+        .max_by_key(|chunk| chunk.metadata.uncompressed_bytes)
+        .expect("a chunk");
+    let decoded = temporary.path().join("largest.sqlite");
+    decode_pack(chunk, &decoded);
+    for workers in [1, 2, 4] {
+        let out = temporary.path().join(format!("workers-{workers}.zst"));
+        File::create(&out).expect("destination");
+        let (digest, bytes) =
+            crate::hub_pack::compress_file_with_workers(&decoded, &out, workers).expect("compress");
+        assert_eq!(digest, chunk.metadata.sha256, "{workers} workers");
+        assert_eq!(bytes, chunk.metadata.compressed_bytes, "{workers} workers");
+    }
+}
+
+#[test]
+fn stable_heads_admit_and_rotate_through_the_catalogue_sharing_packs() {
+    let temporary = tempdir().expect("temp dir");
+    let root = temporary.path().join("hub");
+    let store = HubStore::initialize(&root).expect("store");
+    let gate = store.try_acquire_publication_gate().expect("publication gate");
+    let binding = crate::sync::physical_fragments::tests::registered_admission_binding(&store);
+    let before = History {
+        months: 3,
+        positions_per_month: 2_500,
+        drives_per_month: 6,
+        extra_day: false,
+    };
+    let after = History {
+        extra_day: true,
+        ..before
+    };
+    let stage_one = sealed_history(temporary.path(), "one", &before);
+    let first = build_for(&stage_one, &store, binding.clone(), Uuid::from_u128(0xe1), 1);
+    let stage_two = sealed_history(temporary.path(), "two", &after);
+    let second = build_for(&stage_two, &store, binding.clone(), Uuid::from_u128(0xe2), 2);
+    let shared: HashSet<_> = first
+        .chunks
+        .iter()
+        .map(|chunk| chunk.metadata.sha256)
+        .filter(|sha| second.chunks.iter().any(|chunk| chunk.metadata.sha256 == *sha))
+        .collect();
+    assert!(shared.len() >= 10, "heads share {} packs", shared.len());
+
+    let prior = store
+        .stage_pending_physical_v3_admission(&gate, first)
+        .expect("first stable head is admitted");
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis(),
+    )
+    .expect("milliseconds");
+    let current = store
+        .rotate_pending_physical_v3_admission_at(&gate, second, now_ms)
+        .expect("second stable head rotates in and shares packs with the first");
+    assert_eq!(current.head_sequence, 2);
+    assert_ne!(current.snapshot_id, prior.snapshot_id);
+    drop(gate);
+    drop(store);
+    let reopened = HubStore::initialize(&root).expect("reopened store");
+    let again = reopened
+        .pending_physical_v3_admission_for_vehicle(binding.vehicle_id)
+        .expect("lookup")
+        .expect("current head survives restart and re-verification");
+    assert_eq!(again, current);
 }
