@@ -157,8 +157,6 @@ pub(crate) enum LiveAnswer {
     Unrecorded,
     /// The base is a head that is not the one to serve: signed 409.
     RebaseHeadChanged,
-    /// The journal no longer holds the step after the base: signed 409.
-    RebaseRetention,
     /// Live service is paused for a rotation, or the base is ahead of the
     /// store: a transient failure.
     Paused,
@@ -235,6 +233,37 @@ fn binding_of(admission: &PendingPhysicalV3Admission) -> ProjectionBinding {
         generation: admission.manifest.generation,
         selected_car_id: admission.selected_car_id,
     }
+}
+
+/// The overlay the routes serve from: one per process, installed at start.
+/// Routes read it per request, so the order of starting the router and the
+/// history service does not matter.
+#[derive(Default)]
+pub(crate) struct LiveOverlaySlot(std::sync::RwLock<Option<LiveOverlay>>);
+
+impl LiveOverlaySlot {
+    pub(crate) fn get(&self) -> Option<LiveOverlay> {
+        self.0.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    fn set(&self, overlay: Option<LiveOverlay>) {
+        *self.0.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = overlay;
+    }
+}
+
+pub(crate) fn process_slot() -> Arc<LiveOverlaySlot> {
+    static SLOT: std::sync::OnceLock<Arc<LiveOverlaySlot>> = std::sync::OnceLock::new();
+    Arc::clone(SLOT.get_or_init(Arc::default))
+}
+
+/// Serves `overlay` from the routes of this process.
+pub fn install(overlay: LiveOverlay) {
+    process_slot().set(Some(overlay));
+}
+
+/// Stops serving the overlay from the routes of this process.
+pub fn uninstall() {
+    process_slot().set(None);
 }
 
 /// What a catch-up decided in its first, blocking phase.
@@ -548,14 +577,27 @@ impl LiveOverlay {
         if query.base_live_sequence == position {
             return Ok(LiveAnswer::NoOp { live_sequence: position });
         }
-        Ok(match store.journal_entry(query.vehicle_id, &current.receipt_id, query.base_live_sequence + 1)? {
-            Some(entry) => LiveAnswer::Step(Box::new(entry)),
-            None => LiveAnswer::RebaseRetention,
-        })
+        match store.journal_entry(query.vehicle_id, &current.receipt_id, query.base_live_sequence + 1)? {
+            Some(entry) => Ok(LiveAnswer::Step(Box::new(entry))),
+            None => {
+                // The step after a position the store holds is missing (a
+                // lost journal tail): a rebase needs a newer head, so the
+                // head is folded and the request waits.
+                drop(store);
+                self.request_rotation(query.vehicle_id, RotationReason::LiveRegression)?;
+                Ok(LiveAnswer::Paused)
+            }
+        }
     }
 
+    /// Asks for a fold. A turn that is publishing holds the writer for a
+    /// while; the request is then left to the next one, never waited for.
     fn request_rotation(&self, vehicle_id: Uuid, reason: RotationReason) -> Result<(), OverlayError> {
-        Ok(lock(&self.inner.writer).request_rotation(vehicle_id, reason)?)
+        match self.inner.writer.try_lock() {
+            Ok(store) => Ok(store.request_rotation(vehicle_id, reason)?),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner().request_rotation(vehicle_id, reason)?),
+            Err(std::sync::TryLockError::WouldBlock) => Ok(()),
+        }
     }
 
     /// The head the store holds, by the reader session.

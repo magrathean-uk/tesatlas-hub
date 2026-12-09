@@ -452,6 +452,8 @@ pub struct AppState {
     pack_cache: Arc<PackServeCache>,
     /// The live wait route's sequences and waiters (hub-sync-v1@1.7.0).
     live_wait: Arc<live_wait::LiveWait>,
+    /// The live overlay of this process (hub-sync-v1@1.5.0), when one is installed.
+    live_overlay: Arc<crate::runtime::live_overlay::LiveOverlaySlot>,
     fleet_telemetry: Option<Arc<FleetTelemetryIngress>>,
 }
 
@@ -657,6 +659,7 @@ impl AppState {
             pack_streams_by_device: Arc::new(Mutex::new(HashMap::new())),
             pack_cache: Arc::new(PackServeCache::default()),
             live_wait: live_wait::process(),
+            live_overlay: crate::runtime::live_overlay::process_slot(),
             fleet_telemetry: fleet_telemetry.map(Arc::new),
         }
     }
@@ -1962,6 +1965,9 @@ async fn manifest(
         hub_sync_v1::BootstrapSelection::Selected14 => {
             return hub_sync_v1::bootstrap_manifest(&state, scope, vehicle_id, true).await;
         }
+        hub_sync_v1::BootstrapSelection::Selected15 => {
+            return hub_sync_v1::bootstrap_manifest_live(&state, scope, vehicle_id);
+        }
         hub_sync_v1::BootstrapSelection::Unsupported => {
             return hub_sync_v1::unavailable_bootstrap_manifest();
         }
@@ -2352,6 +2358,24 @@ async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Re
                                 Err(error) => {
                                     tracing::error!(%error, %digest, "cannot load admitted prepared pack");
                                     prepared_failed = true;
+                                }
+                            }
+                        }
+                        // A pack of the live overlay's journal: read by any
+                        // device granted the vehicle it belongs to.
+                        if let Some(overlay) = state.live_overlay.get() {
+                            match overlay.pack(digest) {
+                                Ok(Some((vehicle_id, pack))) => {
+                                    if require_vehicle_access(&state, &device, vehicle_id, VehicleVisibility::Active).is_err() {
+                                        return StatusCode::NOT_FOUND.into_response();
+                                    }
+                                    delta_pack = true;
+                                    break 'current (pack, true);
+                                }
+                                Ok(None) => {}
+                                Err(error) => {
+                                    tracing::error!(%error, %digest, "cannot load a live overlay pack");
+                                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
                                 }
                             }
                         }
