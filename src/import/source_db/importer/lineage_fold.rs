@@ -67,7 +67,10 @@ fn fold_full_lineage_before_import(
     max_chunks: usize,
     limits: crate::db::V2LineageRebaseLimits,
 ) -> Result<LineageFoldBeforeImport, SourceDbImportError> {
-    if store.v2_head(vehicle_id)?.is_none() || !store.source_db_import_projection_state_exists(vehicle_id)? {
+    let Some((_, _, head)) = store.v2_head(vehicle_id)? else {
+        return Ok(LineageFoldBeforeImport::NotNeeded);
+    };
+    if !store.source_db_import_projection_state_exists(vehicle_id)? {
         return Ok(LineageFoldBeforeImport::NotNeeded);
     }
     let used = match store.v2_lineage_pack_count(vehicle_id) {
@@ -80,11 +83,18 @@ fn fold_full_lineage_before_import(
     if used < lineage_fold_trigger(max_chunks) {
         return Ok(LineageFoldBeforeImport::NotNeeded);
     }
+    // A head already found unfoldable is not built again at every import.
+    if store.v2_lineage_rebase_refused(vehicle_id, head)? {
+        return Ok(LineageFoldBeforeImport::Kept);
+    }
     tracing::info!(%vehicle_id, packs = used, limit = max_chunks, "the sync history is full; folding it into a fresh base before the import");
     let candidate = match store.build_v2_lineage_rebase(publication_gate, vehicle_id, cursor_key, limits, &|| false) {
         Ok(candidate) => candidate,
         Err(error) => {
             tracing::warn!(%vehicle_id, %error, "the full sync history could not be folded; the import decides without a fold");
+            if error.refuses_lineage_rebase() {
+                refuse_lineage_fold(store, vehicle_id, head, "import_fold_refused");
+            }
             return Ok(LineageFoldBeforeImport::Kept);
         }
     };
@@ -110,11 +120,29 @@ fn fold_full_lineage_before_import(
                 tracing::warn!(%vehicle_id, %error, "the fresh base was not served; the import decides without a fold");
             } else {
                 tracing::info!(%vehicle_id, before = used, after, "a fresh base would not shrink the sync history; it is kept");
+                refuse_lineage_fold(store, vehicle_id, head, "import_fold_not_smaller");
             }
             if let Err(error) = store.discard_v2_lineage_rebase(publication_gate, candidate) {
                 tracing::warn!(%vehicle_id, %error, "fresh base candidate packs left for startup repair");
             }
             Ok(LineageFoldBeforeImport::Kept)
         }
+    }
+}
+
+/// Records that the served head cannot be folded, through the issue #106
+/// request row (a request, then its refusal), so later imports skip the
+/// build until the head changes. Best effort: a failure is only logged.
+fn refuse_lineage_fold(store: &HubStore, vehicle_id: Uuid, head: Sha256Digest, reason: &str) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or(0);
+    let recorded = store
+        .request_v2_lineage_rebase(vehicle_id, head, reason, now_ms)
+        .and_then(|_| store.refuse_v2_lineage_rebase(vehicle_id, head, reason));
+    if let Err(error) = recorded {
+        tracing::warn!(%vehicle_id, %error, "the unfoldable sync history head was not recorded");
     }
 }

@@ -76,12 +76,25 @@ fn a_full_sync_history_is_folded_so_the_import_fits_and_keeps_the_hubs_rows() {
     assert_eq!(after.base, lineage.base, "the import added deltas to the fresh base");
     assert_eq!(published.sequence, after.head_sequence);
     let drives = store_drives(&fixture.store, vehicle_id);
-    assert!(drives.contains_key(&h1) && drives.contains_key(&h2), "the Hub's rows are kept");
+    assert!(drives.contains_key(&h1), "the Hub's window drive is kept");
     assert!(drives.contains_key(&12), "the import's new drive is stored");
     let client = client_of(&fixture.store, vehicle_id);
     client.assert_each_session_once("after the import on the fresh base");
-    assert!(client.drives.contains_key(&12), "a client receives the import's new drive");
-    assert!(client.drives.contains_key(&h1), "a client keeps the Hub's window drive");
+
+    // The fold changes nothing about what the import does: the same Hub
+    // collection and import on an unfolded lineage with room give the same
+    // stored drives and positions and the same client mirror.
+    let baseline = super::fixture();
+    let baseline_vehicle = baseline.binding.vehicle_id;
+    assert_eq!(collect(&baseline), (h1, h2));
+    import_successor(&baseline, &projected, T + 4 * HOUR, ProtocolLimits::default().max_chunks)
+        .expect("the import on a lineage with room");
+    assert_eq!(drives, store_drives(&baseline.store, baseline_vehicle));
+    assert_eq!(
+        store_hub_positions(&fixture.store, vehicle_id),
+        store_hub_positions(&baseline.store, baseline_vehicle)
+    );
+    assert_eq!(client, client_of(&baseline.store, baseline_vehicle));
 }
 
 /// A lineage with room is never folded, and neither is a full one whose
@@ -115,4 +128,10 @@ fn a_lineage_with_room_or_no_smaller_fold_is_kept() {
     assert_eq!(fold(1), LineageFoldBeforeImport::Kept);
     assert_eq!(fixture.store.lineage_manifest_for_vehicle(vehicle_id).expect("lineage"), folded);
     assert_eq!(pack_files(&fixture.store), files, "the unused candidate was removed");
+    let head = fixture.store.v2_head(vehicle_id).expect("head").expect("served head").2;
+    assert!(
+        fixture.store.v2_lineage_rebase_refused(vehicle_id, head).expect("request"),
+        "the unfoldable head is recorded, so later imports skip the build"
+    );
+    assert_eq!(fold(1), LineageFoldBeforeImport::Kept);
 }
