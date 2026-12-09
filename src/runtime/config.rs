@@ -60,6 +60,12 @@ fn fleet_telemetry_listener_collides(bind: SocketAddr) -> bool {
     }
 }
 
+mod history;
+pub use history::{
+    HistoryConfig, MAX_HISTORY_INTEGRITY_SWEEP_MINUTES, MAX_HISTORY_PROBE_INTERVAL_SECONDS,
+    MIN_HISTORY_INTEGRITY_SWEEP_MINUTES, MIN_HISTORY_PROBE_INTERVAL_SECONDS,
+};
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HubConfig {
@@ -81,6 +87,8 @@ pub struct HubConfig {
     pub pairing: PairingConfig,
     #[serde(default)]
     pub backup: BackupConfig,
+    #[serde(default)]
+    pub history: HistoryConfig,
 }
 
 /// Scheduled encrypted backups (M06-T03). The recovery password is never
@@ -2559,6 +2567,7 @@ impl HubConfig {
         self.http.validate()?;
         self.pairing.validate()?;
         self.backup.validate(&self.data_dir)?;
+        self.history.validate()?;
         if self.collector.request_timeout_seconds == 0 {
             return Err(ConfigError::InvalidOwnerApiTimeout);
         }

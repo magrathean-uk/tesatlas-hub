@@ -4,6 +4,70 @@
 /// re-projecting a bounded change into the read model.
 const HISTORY_REFRESH_CHECKPOINT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
+/// How much of the source a refresh digests to find what changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryRefreshScope {
+    /// The whole checkpoint: every position and charge sample range. It finds
+    /// any edit, anywhere, and is what the integrity sweep runs.
+    Full,
+    /// The tail probe saw an append (or a small-table change) and no edit of
+    /// a position or charge sample: the stored digests below the last stored
+    /// position and charge range are kept, so the cost does not grow with the
+    /// history. Anything it cannot apply incrementally goes to the full path.
+    Tail,
+    /// The probe saw an edit or deletion of a position or charge sample, which
+    /// a v4.5 recorder's elevation back-fill makes of most drives: the last few
+    /// ranges of both are digested again. An edit nothing there explains is an
+    /// older row; the refresh says so in its [`HistoryRefreshNotes`] and the
+    /// caller runs the full comparison.
+    Recent,
+}
+
+/// How many of the last position and charge ranges (256 IDs each) a scope
+/// digests again: just the last one for an append, a few more for an edit.
+const TAIL_WINDOW_RANGES: i32 = 1;
+const RECENT_WINDOW_RANGES: i32 = 64;
+
+impl HistoryRefreshScope {
+    fn window_ranges(self) -> i32 {
+        match self {
+            Self::Full | Self::Tail => TAIL_WINDOW_RANGES,
+            Self::Recent => RECENT_WINDOW_RANGES,
+        }
+    }
+}
+
+/// What a refresh noticed besides its result.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HistoryRefreshNotes {
+    /// The checkpoint comparison found no comparable basis (none stored, or
+    /// another basis or projector revision).
+    pub basis_changed: bool,
+    /// A `Recent` refresh found no changed position or charge range: whatever
+    /// the recorder's edit counters counted was older than its window (or was
+    /// already absorbed).
+    pub unexplained_edit: bool,
+}
+
+/// [`refresh_selected_history_scoped`] with the full checkpoint.
+#[allow(clippy::too_many_arguments)]
+pub async fn refresh_selected_history(
+    store: &HubStore,
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    cursor_key: &CursorKey,
+    request: &SourceDbImportRequest,
+    vehicle_id: Uuid,
+    limits: SourceDbReadLimits,
+    stop: tokio_util::sync::CancellationToken,
+) -> Result<SourceDbImportReport, SourceDbImportError> {
+    refresh_selected_history_scoped(
+        store, source, password, cursor_key, request, vehicle_id, limits, HistoryRefreshScope::Full,
+        &mut HistoryRefreshNotes::default(), stop,
+    )
+    .await
+}
+
 /// What an incremental view refresh did (H6 P2): rows read from the source
 /// by kind, the sessions it re-projected and the read-model rows it wrote.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -31,12 +95,13 @@ async fn refresh_if_source_unchanged(
     request: &SourceDbImportRequest,
     vehicle_id: Uuid,
     limits: SourceDbReadLimits,
-    basis_changed: &mut bool,
+    scope: HistoryRefreshScope,
+    notes: &mut HistoryRefreshNotes,
 ) -> Result<Option<SourceDbImportReport>, SourceDbImportError> {
     // A history the bounded full path can still read publishes every layer,
     // the App's packs included; only a larger one takes the incremental view.
     Ok(refresh_from_checkpoint(
-        store, source, password, request, vehicle_id, limits, limits.maximum_rows, basis_changed,
+        store, source, password, request, vehicle_id, limits, limits.maximum_rows, scope, notes,
     )
         .await?
         .map(|(report, _)| report))
@@ -56,12 +121,13 @@ async fn refresh_from_checkpoint(
     vehicle_id: Uuid,
     limits: SourceDbReadLimits,
     full_path_rows: usize,
-    basis_changed: &mut bool,
+    scope: HistoryRefreshScope,
+    notes: &mut HistoryRefreshNotes,
 ) -> Result<Option<(SourceDbImportReport, Option<HistoryViewRefreshStats>)>, SourceDbImportError> {
     let selected_car_id = selected_car_id(request)?;
     let Some((binding, stored)) = store.history_refresh_basis(vehicle_id)? else {
         tracing::info!("history refresh has no committed checkpoint to compare; reading the whole history");
-        *basis_changed = true;
+        notes.basis_changed = true;
         return Ok(None);
     };
     if !stored.has_refresh_basis()
@@ -69,7 +135,7 @@ async fn refresh_from_checkpoint(
         || binding.installation_id != store.installation_id()?
     {
         tracing::info!("history refresh has no comparable refresh basis; reading the whole history");
-        *basis_changed = true;
+        notes.basis_changed = true;
         return Ok(None);
     }
     let started = std::time::Instant::now();
@@ -80,11 +146,22 @@ async fn refresh_from_checkpoint(
     }
     let (lease, selected_car_id_i16, schema) =
         crate::source_db_reader::open_exported_snapshot_lease(source, password, selected_car_id, limits).await?;
-    let current = match crate::source_db_reader::read_source_db_position_checkpoint(
-        &lease, source, password, selected_car_id_i16, limits, &schema.fingerprint,
-    )
-    .await
-    {
+    let checkpoint = match scope {
+        HistoryRefreshScope::Full => {
+            crate::source_db_reader::read_source_db_position_checkpoint(
+                &lease, source, password, selected_car_id_i16, limits, &schema.fingerprint,
+            )
+            .await
+        }
+        HistoryRefreshScope::Tail | HistoryRefreshScope::Recent => {
+            crate::source_db_reader::read_source_db_tail_checkpoint(
+                &lease, source, password, selected_car_id_i16, limits, &schema.fingerprint, &stored,
+                scope.window_ranges(),
+            )
+            .await
+        }
+    };
+    let current = match checkpoint {
         Ok(current) => current,
         Err(error) => {
             let _ = lease.finish().await;
@@ -93,6 +170,11 @@ async fn refresh_from_checkpoint(
         }
     };
     let changes = current.refresh_changes(&stored);
+    if scope == HistoryRefreshScope::Recent
+        && changes.as_ref().is_some_and(|changes| changes.position_ranges == 0 && changes.charge_ranges == 0)
+    {
+        notes.unexplained_edit = true;
+    }
     // A bounded change is read from the very snapshot the checkpoint saw, so
     // the new basis describes exactly what the view now shows.
     let subset = match &changes {
@@ -205,7 +287,7 @@ async fn refresh_from_checkpoint(
         }
         None => {
             tracing::info!(duration_ms = duration_ms(), "history refresh basis revision differs; reading the whole history");
-            *basis_changed = true;
+            notes.basis_changed = true;
             Ok(None)
         }
     }

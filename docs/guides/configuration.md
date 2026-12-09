@@ -58,13 +58,43 @@ with `POST /v1/device/revoke`; clients call it only when discovery advertises
 ## History refresh of a history-only Hub
 
 A history-only Hub refreshes its history copy from the source database when
-the service starts and every 30 minutes after that. The interval is fixed: it
-is not a configuration key. If the source cannot be reached the previous history
+the service starts, notices a finished drive or charge within about 15 seconds
+and compares the whole copy with the source every 6 hours (both are set under
+`[history]`, below). If the source cannot be reached the previous history
 stays served, `status` reports the outcome under `historyFreshness`, and the Hub
-tries again after one minute. Restarting the service refreshes at once. A source
+tries again after one minute and then at every probe. Restarting the service
+refreshes at once. A source
 larger than 250,000 rows for the selected car, or an older backfill, can end a
 refresh as `needs_attention`; run `migrate` again by hand
 (see [Install on Debian](install-debian.md#how-it-stays-current)).
+
+`[history]` sets how a history-only Hub watches its recorder. Both keys are
+optional, and a change applies when the service restarts:
+
+```toml
+[history]
+probe_interval_seconds = 15
+integrity_sweep_minutes = 360
+```
+
+- `probe_interval_seconds` (5 to 60, default 15): how often the Hub asks the
+  recorder one cheap question over a single long-lived reader session. The
+  answer is the recorder's own table counters, the two highest position and
+  charge sample IDs and the newest drive and charge of the car; it needs no
+  more access than the read-only role already has, and the recorder is never
+  written to, listened to or configured. A drive or charge that has ended is
+  read into the Hub's history within about one interval plus a second or two.
+  Positions of a drive that is still open are not published.
+- `integrity_sweep_minutes` (5 to 10080, default 360): how often the Hub
+  compares every stored position and charge sample with the recorder, the full
+  checkpoint that used to run every 30 minutes. It finds an edit the counters
+  cannot name, and it also runs at once after any edit of a position or charge
+  sample, after a statistics reset (a recorder restart) and when the recorder
+  comes back after an outage. `30` restores the earlier cycle.
+
+While the recorder is unreachable the Hub keeps serving its last history and
+probes again every interval; the first answer starts a full comparison, so
+nothing that changed in the meantime is missed.
 
 ## Private LAN listener for a history-only Hub
 

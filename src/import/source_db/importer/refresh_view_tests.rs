@@ -136,7 +136,7 @@ impl ViewFixture {
     async fn checkpoint_first(&self) -> Option<(SourceDbImportReport, Option<HistoryViewRefreshStats>)> {
         refresh_from_checkpoint(
             &self.store, &self.source, &self.password, &self.request, self.vehicle, view_refresh_limits(), 0,
-            &mut false,
+            HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(),
         )
             .await
             .expect("checkpoint-first refresh")
@@ -367,7 +367,7 @@ async fn interrupted_incremental_view_refresh_keeps_the_last_view() {
     fixture.store.inject_stream_fault(crate::db::StreamFaultPoint::Commit);
     let failed = refresh_from_checkpoint(
         &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(), 0,
-        &mut false,
+        HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(),
     )
     .await;
     assert!(failed.is_err(), "the injected commit fault fails the refresh: {failed:?}");
