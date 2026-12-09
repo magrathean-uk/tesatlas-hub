@@ -490,6 +490,7 @@
         "macos/TesatlasHubApp/TesatlasHubApp/HubModalChrome.swift",
         "macos/TesatlasHubApp/TesatlasHubApp/HubNavigationBar.swift",
         "macos/TesatlasHubApp/TesatlasHubApp/HubOnboardingContainerView.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubPairingQRCode.swift",
         "macos/TesatlasHubApp/TesatlasHubApp/HubPresentationState.swift",
         "macos/TesatlasHubApp/TesatlasHubApp/HubPreviewCatalog.swift",
         "macos/TesatlasHubApp/TesatlasHubApp/HubRenameMigration.swift",

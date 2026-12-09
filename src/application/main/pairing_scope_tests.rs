@@ -88,6 +88,7 @@ impl Fixture {
                 label: "scope phone",
                 expires_in_seconds: 900,
                 json,
+                qr: false,
                 public_url: "https://hub.example/",
                 certificate_path: &self.certificate,
                 private_key_path: &self.private_key,
@@ -232,6 +233,7 @@ fn control_pair_needs_no_instance_lock_admission_and_pair_still_does() {
         label: "phone".to_owned(),
         expires_in_seconds: 900,
         json: false,
+        qr: Default::default(),
         vehicles,
         all_vehicles: false,
     };
@@ -244,6 +246,7 @@ fn control_pair_needs_no_instance_lock_admission_and_pair_still_does() {
             label: "phone".to_owned(),
             expires_in_seconds: 900,
             json: false,
+            qr: Default::default(),
             vehicles: vec![uuid(ALPHA)],
             all_vehicles: false,
         },
@@ -532,6 +535,7 @@ async fn an_unknown_or_retired_vehicle_is_rejected_before_anything_is_persisted(
                 label: "scope phone",
                 expires_in_seconds: 900,
                 json: true,
+                qr: false,
                 public_url: "https://hub.example/",
                 certificate_path: &fixture.certificate,
                 private_key_path: &fixture.private_key,
@@ -570,7 +574,7 @@ async fn control_pair_works_while_another_process_holds_the_instance_lock() {
         Some(&tls),
         "control phone",
         900,
-        true,
+        crate::PairingFormat::Json,
         PairingScope::Vehicles(vec![fixture.named]),
         &mut output,
     )
@@ -595,7 +599,7 @@ async fn control_pair_works_while_another_process_holds_the_instance_lock() {
         None,
         "no tls",
         900,
-        false,
+        crate::PairingFormat::Text { qr: false },
         PairingScope::AllVehicles,
         &mut Vec::new(),
     )
@@ -603,4 +607,231 @@ async fn control_pair_works_while_another_process_holds_the_instance_lock() {
     .expect_err("TLS is required");
     assert!(error.to_string().contains("requires configured TLS"));
     assert_eq!(fixture.count("pairing_challenges"), 0);
+}
+
+
+mod pairing_qr {
+    use tesatlas_hub::{db::HubStore, runtime::operator::cli::PairingQrFlags};
+
+    use super::{Cli, Command, ControlCommand, parse};
+    use crate::{
+        PairingFormat, build_pairing_presentation, pairing_qr_art, pairing_qr_wanted, pairing_uri,
+    };
+
+    const GRANTS: &str = "Grants: every vehicle that is active when this invitation is claimed.";
+
+    fn link_and_invitation() -> (zeroize::Zeroizing<String>, tesatlas_hub::db::PairingInvitation) {
+        let temporary = tempfile::tempdir().expect("temporary root");
+        let store = HubStore::initialize(temporary.path().join("hub")).expect("Hub store");
+        let invitation = store
+            .prepare_pairing("qr phone", 1_000, 901_000)
+            .expect("pairing prepares");
+        let uri = pairing_uri(
+            "https://hub.example:8443/",
+            &"ab".repeat(32),
+            invitation.pairing_id,
+            invitation.secret(),
+        )
+        .expect("pairing URI");
+        (uri, invitation)
+    }
+
+    fn present(uri: &str, invitation: &tesatlas_hub::db::PairingInvitation, json: bool, qr: bool) -> String {
+        let bytes = build_pairing_presentation(
+            PairingFormat::new(json, qr),
+            "https://hub.example:8443/",
+            &"ab".repeat(32),
+            uri,
+            invitation,
+            900,
+            GRANTS,
+        )
+        .expect("presentation");
+        String::from_utf8(bytes.to_vec()).expect("UTF-8")
+    }
+
+    /// The QR block of a text presentation, as dark modules read back from the
+    /// printed half-block characters (two module rows per text line).
+    fn modules_from_text(text: &str) -> (Vec<Vec<bool>>, usize) {
+        let block: Vec<&str> = text
+            .lines()
+            .skip(1)
+            .take_while(|line| !line.starts_with("Or paste"))
+            .collect();
+        let mut rows: Vec<Vec<bool>> = Vec::new();
+        for line in &block {
+            let body = line
+                .strip_prefix("\x1b[30;47m")
+                .and_then(|rest| rest.strip_suffix("\x1b[0m"))
+                .expect("black on white, reset at the end of each line");
+            let (mut top, mut bottom) = (Vec::new(), Vec::new());
+            for c in body.chars() {
+                let (t, b) = match c {
+                    '█' => (true, true),
+                    '▀' => (true, false),
+                    '▄' => (false, true),
+                    ' ' => (false, false),
+                    other => panic!("unexpected QR character {other:?}"),
+                };
+                top.push(t);
+                bottom.push(b);
+            }
+            rows.push(top);
+            rows.push(bottom);
+        }
+        let width = rows[0].len();
+        (rows, width)
+    }
+
+    fn decode(rows: &[Vec<bool>], width: usize) -> Vec<String> {
+        const SCALE: usize = 4;
+        let mut image = rqrr::PreparedImage::prepare_from_greyscale(
+            width * SCALE,
+            rows.len() * SCALE,
+            |x, y| if rows[y / SCALE][x / SCALE] { 0 } else { 255 },
+        );
+        image
+            .detect_grids()
+            .into_iter()
+            .map(|grid| grid.decode().expect("QR decodes").1)
+            .collect()
+    }
+
+    #[test]
+    fn the_printed_qr_decodes_to_the_exact_link_below_it() {
+        let (uri, invitation) = link_and_invitation();
+        let text = present(&uri, &invitation, false, true);
+        assert!(text.starts_with("Scan this with the Tesatlas App or the iPhone Camera:\n"));
+        assert!(text.contains(&format!("Or paste this link in Tesatlas:\n{}\n", uri.as_str())));
+        assert!(text.contains(GRANTS));
+        assert!(text.ends_with("Expires in 900 seconds.\n"));
+        let (rows, width) = modules_from_text(&text);
+        // Quiet zone: four blank modules on every side, so the code never touches
+        // the terminal edge or the text around it.
+        assert!(rows[..4].iter().all(|row| row.iter().all(|dark| !dark)));
+        assert!(rows[rows.len() - 4..].iter().all(|row| row.iter().all(|dark| !dark)));
+        assert!(rows.iter().all(|row| row[..4].iter().all(|dark| !dark) && row[width - 4..].iter().all(|dark| !dark)));
+        assert!(width <= 100, "fits a normal terminal: {width} columns");
+        assert_eq!(decode(&rows, width), vec![uri.to_string()]);
+    }
+
+    #[test]
+    fn the_printed_qr_is_the_crate_module_matrix() {
+        let (uri, _) = link_and_invitation();
+        let code = qrcode::QrCode::with_error_correction_level(uri.as_bytes(), qrcode::EcLevel::L)
+            .expect("QR");
+        let modules: Vec<bool> = code
+            .to_colors()
+            .into_iter()
+            .map(|color| color == qrcode::Color::Dark)
+            .collect();
+        let art = pairing_qr_art(&modules, code.width()).expect("art");
+        let text = format!("x\n{}Or paste\n", art.as_str());
+        let (rows, width) = modules_from_text(&text);
+        let inner: Vec<bool> = (4..4 + code.width())
+            .flat_map(|y| rows[y][4..4 + code.width()].to_vec())
+            .collect();
+        assert_eq!(inner, modules);
+        assert_eq!(width, code.width() + 8);
+    }
+
+    #[test]
+    fn without_a_qr_the_text_and_json_are_unchanged() {
+        let (uri, invitation) = link_and_invitation();
+        let plain = present(&uri, &invitation, false, false);
+        assert_eq!(
+            plain,
+            format!(
+                "Paste this link in Tesatlas:\n{}\n{GRANTS}\nExpires in 900 seconds.\n",
+                uri.as_str()
+            )
+        );
+        // JSON never carries a QR, whatever the flag resolved to.
+        let json = present(&uri, &invitation, true, false);
+        assert_eq!(json, present(&uri, &invitation, true, true));
+        assert!(json.ends_with("}\n") && !json.contains('█'));
+        serde_json::from_str::<serde_json::Value>(&json).expect("JSON");
+    }
+
+    #[test]
+    fn a_link_too_long_for_a_terminal_keeps_the_link_and_says_so() {
+        let (_, invitation) = link_and_invitation();
+        let long = format!("teslatlas-hub://pair?endpoint=https://hub.example/{}", "a".repeat(1_200));
+        let text = present(&long, &invitation, false, true);
+        assert!(text.starts_with("The link is too long for a terminal QR.\nPaste this link in Tesatlas:\n"));
+        assert!(text.contains(&long));
+        assert!(!text.chars().any(|c| matches!(c, '█' | '▀' | '▄' | '\x1b')));
+    }
+
+    #[test]
+    fn the_qr_shows_on_a_terminal_unless_declined_and_off_it_only_when_asked() {
+        let flags = |qr, no_qr| PairingQrFlags { qr, no_qr };
+        // (flags, json, interactive) -> shown
+        for (given, json, interactive, shown) in [
+            (flags(false, false), false, true, true),
+            (flags(false, false), false, false, false),
+            (flags(true, false), false, false, true),
+            (flags(false, true), false, true, false),
+            (flags(false, false), true, true, false),
+            (flags(true, false), true, false, false),
+        ] {
+            assert_eq!(
+                pairing_qr_wanted(given, json, interactive),
+                shown,
+                "{given:?} json={json} interactive={interactive}"
+            );
+        }
+    }
+
+    #[test]
+    fn both_pair_commands_parse_the_qr_flags() {
+        for prefix in [&["pair"][..], &["control", "pair"][..]] {
+            let flags = |extra: &[&str]| -> Result<PairingQrFlags, clap::Error> {
+                let mut arguments = prefix.to_vec();
+                arguments.extend_from_slice(extra);
+                parse(&arguments).map(|Cli { command, .. }| match command {
+                    Command::Pair { qr, .. }
+                    | Command::Control { command: ControlCommand::Pair { qr, .. }, .. } => qr,
+                    _ => panic!("not a pairing command"),
+                })
+            };
+            assert_eq!(flags(&[]).unwrap(), PairingQrFlags::default(), "{prefix:?}");
+            assert_eq!(flags(&["--qr"]).unwrap(), PairingQrFlags { qr: true, no_qr: false });
+            assert_eq!(flags(&["--no-qr"]).unwrap(), PairingQrFlags { qr: false, no_qr: true });
+            assert!(flags(&["--qr", "--no-qr"]).is_err(), "{prefix:?}");
+            assert!(flags(&["--qr", "--json"]).is_err(), "{prefix:?}");
+            assert!(flags(&["--no-qr", "--json"]).is_err(), "{prefix:?}");
+            assert!(flags(&["--json"]).is_ok(), "{prefix:?}: --json alone is unchanged");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pairing_run_with_the_qr_persists_one_invitation_and_prints_the_scannable_code() {
+        let fixture = super::fixture();
+        let mut output = zeroize::Zeroizing::new(Vec::new());
+        crate::execute_pairing_at(
+            &fixture.store,
+            crate::PairingCommandInput {
+                label: "qr run",
+                expires_in_seconds: 900,
+                json: false,
+                qr: true,
+                public_url: "https://hub.example/",
+                certificate_path: &fixture.certificate,
+                private_key_path: &fixture.private_key,
+                created_at_ms: 1_000,
+                scope: tesatlas_hub::db::PairingScope::AllVehicles,
+            },
+            &mut *output,
+        )
+        .await
+        .expect("pairing with a QR");
+        let text = std::str::from_utf8(&output).expect("UTF-8");
+        let (rows, width) = modules_from_text(text);
+        let decoded = decode(&rows, width);
+        assert_eq!(decoded.len(), 1);
+        assert!(decoded[0].starts_with("teslatlas-hub://pair?endpoint=https%3A%2F%2Fhub.example%2F&pairing_id="));
+        assert!(text.contains(&format!("Or paste this link in Tesatlas:\n{}\n", decoded[0])));
+        assert_eq!(fixture.count("pairing_challenges"), 1);
+    }
 }

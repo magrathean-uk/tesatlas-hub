@@ -13,6 +13,8 @@ final class DeviceListView: NSView {
     private let mutationAllowed: () -> Bool
     private let confirmationPresenter: ConfirmationPresenter
     private let date: (Date) -> String
+    private let now: () -> Date
+    private let claimPollInterval: TimeInterval
 
     let rowsStack = NSStackView()
     let messageLabel = NSTextField(wrappingLabelWithString: "")
@@ -21,6 +23,9 @@ final class DeviceListView: NSView {
     let pairButton = HubActionButton(title: HubL10n.text("hub.pairing.button", fallback: "Pair a phone…"), target: nil, action: nil)
     let pairingPanel = NSStackView()
     let pairingLinkField = NSTextField(labelWithString: "")
+    /// The invitation as a QR for the Tesatlas App or the iPhone Camera; empty whenever
+    /// the link is hidden.
+    let pairingQRView = NSImageView()
     let pairingExpiryLabel = NSTextField(wrappingLabelWithString: "")
     let copyLinkButton = HubActionButton(title: HubL10n.text("hub.pairing.copy", fallback: "Copy"), target: nil, action: nil)
     let pairingDoneButton = HubActionButton(title: HubL10n.text("hub.pairing.done", fallback: "Done"), target: nil, action: nil)
@@ -29,6 +34,11 @@ final class DeviceListView: NSView {
     private(set) var devices: [HubPairedDevice] = []
     private var mutationsEnabled = true
     private var revoking: Set<UUID> = []
+    private var devicesWhenPairingShown: Set<UUID> = []
+    private var pairingExpiresAt: Date?
+    private var pairingExpiryTimer: Timer?
+    private var pairingClaimTimer: Timer?
+    private var windowCloseObserver: NSObjectProtocol?
 
     init(backend: HubMaintenanceBackend,
          mutationAllowed: @escaping () -> Bool = { true },
@@ -36,11 +46,15 @@ final class DeviceListView: NSView {
              HubUIPresentation.response(to: alert, silentResponse: silentResponse)
          },
          date: @escaping (Date) -> String = HubCollectionStatus.defaultDateText,
+         now: @escaping () -> Date = Date.init,
+         claimPollInterval: TimeInterval = 4,
          pasteboard: NSPasteboard = .general) {
         self.backend = backend
         self.mutationAllowed = mutationAllowed
         self.confirmationPresenter = confirmationPresenter
         self.date = date
+        self.now = now
+        self.claimPollInterval = claimPollInterval
         self.pasteboard = pasteboard
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier("hub.devices")
@@ -159,22 +173,81 @@ final class DeviceListView: NSView {
 
     private func showPairingLink(_ invitation: HubPairingInvitation) {
         pairingLinkField.stringValue = invitation.link
-        pairingExpiryText = HubL10n.format("hub.pairing.expiry", fallback: "Paste this link in Tesatlas on the phone. It works once and expires %1$@.", arguments: [date(invitation.expiresAt)])
+        pairingQRView.image = HubPairingQRCode.image(for: invitation.link)
+        pairingQRView.isHidden = pairingQRView.image == nil
+        pairingExpiryText = HubL10n.format("hub.pairing.expiry", fallback: "Scan the code with the Tesatlas App or the iPhone Camera, or paste the link in Tesatlas. It works once and expires %1$@.", arguments: [date(invitation.expiresAt)])
         pairingExpiryLabel.stringValue = pairingExpiryText
         pairingPanel.isHidden = false
+        devicesWhenPairingShown = Set(devices.map(\.id))
+        pairingExpiresAt = invitation.expiresAt
+        armPairingTimers(expiresAt: invitation.expiresAt)
     }
 
+    /// Drops the link and its QR: on Done, when the invitation is claimed or expires, and
+    /// when the window or view that shows it goes away.
     private func hidePairingLink() {
+        pairingExpiryTimer?.invalidate()
+        pairingExpiryTimer = nil
+        pairingClaimTimer?.invalidate()
+        pairingClaimTimer = nil
+        pairingExpiresAt = nil
+        devicesWhenPairingShown = []
         pairingLinkField.stringValue = ""
+        pairingQRView.image = nil
+        pairingQRView.isHidden = true
         pairingExpiryText = ""
         pairingExpiryLabel.stringValue = ""
         pairingPanel.isHidden = true
+    }
+
+    private func armPairingTimers(expiresAt: Date) {
+        pairingExpiryTimer?.invalidate()
+        pairingExpiryTimer = Timer.scheduledTimer(withTimeInterval: max(0, expiresAt.timeIntervalSince(now())),
+                                                  repeats: false) { [weak self] _ in
+            self?.expirePairingLinkIfDue()
+        }
+        pairingClaimTimer?.invalidate()
+        pairingClaimTimer = Timer.scheduledTimer(withTimeInterval: claimPollInterval, repeats: true) { [weak self] _ in
+            self?.reload()
+        }
+    }
+
+    /// Hides the link and QR once the invitation's expiry has passed.
+    func expirePairingLinkIfDue() {
+        guard let expiresAt = pairingExpiresAt, now() >= expiresAt else { return }
+        hidePairingLink()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let observer = windowCloseObserver {
+            NotificationCenter.default.removeObserver(observer)
+            windowCloseObserver = nil
+        }
+        guard let window else {
+            hidePairingLink()
+            return
+        }
+        windowCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: window, queue: nil) { [weak self] _ in
+            self?.hidePairingLink()
+        }
+    }
+
+    deinit {
+        pairingExpiryTimer?.invalidate()
+        pairingClaimTimer?.invalidate()
+        if let windowCloseObserver { NotificationCenter.default.removeObserver(windowCloseObserver) }
     }
 
     // MARK: Showing
 
     private func show(devices: [HubPairedDevice]) {
         self.devices = devices
+        // A device that was not there when the invitation was shown claimed it.
+        if !pairingPanel.isHidden, !Set(devices.map(\.id)).subtracting(devicesWhenPairingShown).isEmpty {
+            hidePairingLink()
+        }
         rowsStack.arrangedSubviews.forEach {
             rowsStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
@@ -281,19 +354,29 @@ final class DeviceListView: NSView {
         pairingDoneButton.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingDone")
         pairingDoneButton.hubStyle = .flat
         pairingDoneButton.hubFont = HubTypography.action
+        pairingQRView.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingQR")
+        pairingQRView.imageScaling = .scaleNone
+        pairingQRView.setAccessibilityLabel(HubL10n.text("hub.pairing.qr.accessibility", fallback: "Pairing code for the Tesatlas App"))
+        pairingQRView.isHidden = true
+        pairingQRView.setContentHuggingPriority(.required, for: .horizontal)
+        pairingQRView.setContentCompressionResistancePriority(.required, for: .horizontal)
         let linkRow = NSStackView(views: [pairingLinkField, copyLinkButton, pairingDoneButton])
         linkRow.alignment = .centerY
         pairingExpiryLabel.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingExpiry")
         pairingExpiryLabel.font = HubTypography.caption
         pairingExpiryLabel.textColor = HubPalette.mutedForeground
-        pairingPanel.orientation = .vertical
-        pairingPanel.alignment = .leading
-        pairingPanel.spacing = 4
+        let pairingText = NSStackView(views: [linkRow, pairingExpiryLabel])
+        pairingText.orientation = .vertical
+        pairingText.alignment = .leading
+        pairingText.spacing = 4
+        pairingPanel.orientation = .horizontal
+        pairingPanel.alignment = .top
+        pairingPanel.spacing = 12
         pairingPanel.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingPanel")
-        pairingPanel.addArrangedSubview(linkRow)
-        pairingPanel.addArrangedSubview(pairingExpiryLabel)
+        pairingPanel.addArrangedSubview(pairingQRView)
+        pairingPanel.addArrangedSubview(pairingText)
         pairingPanel.isHidden = true
-        linkRow.widthAnchor.constraint(equalTo: pairingPanel.widthAnchor).isActive = true
+        linkRow.widthAnchor.constraint(equalTo: pairingText.widthAnchor).isActive = true
         let contents = NSStackView(views: [header, detail, pairingPanel, rowsStack, messageLabel])
         contents.orientation = .vertical
         contents.alignment = .leading

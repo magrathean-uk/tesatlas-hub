@@ -222,9 +222,14 @@ runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --label "Tesatlas iPhone" --expires-in-seconds 900
 ```
 
-The displayed QR contains secret-bearing claim material. Do not screenshot,
-log, email, or reuse it. Revoke a paired device from the local CLI if a client
-is lost.
+On an interactive terminal the command prints a QR of the pairing link above
+the link. Scan it with the iPhone Camera or from the pairing screen of the
+Tesatlas App, or paste the link into the App. `--no-qr` prints the link only;
+`--qr` prints the QR when output is not a terminal. `--json` output has no QR.
+
+The displayed QR and link contain secret-bearing claim material. Do not
+screenshot, log, email, or reuse them. Revoke a paired device from the local CLI
+if a client is lost.
 
 `pair` needs the Hub stopped; `control pair` creates the same invitation while
 it serves. Add `--vehicle UUID` (repeatable) to grant only those vehicles, or

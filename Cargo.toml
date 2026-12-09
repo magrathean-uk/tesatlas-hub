@@ -62,6 +62,8 @@ futures-util = "0.3"
 hex = "0.4"
 http = "1"
 hyper-util = { version = "=0.1.21", default-features = false, features = ["http1", "http2", "server-auto", "service", "tokio"] }
+# Terminal QR of the pairing link; no image or SVG output is needed.
+qrcode = { version = "0.15", default-features = false }
 rcgen = { version = "0.14.9", default-features = false, features = ["crypto", "pem", "ring"] }
 reqwest = { version = "0.13.4", default-features = false, features = ["http2", "json", "query", "rustls-no-provider", "stream"] }
 rust_decimal = { version = "1.42.1", features = ["db-tokio-postgres"] }
@@ -115,6 +117,8 @@ http-body-util = "0.1"
 # independently of any guard (B2 fix round, P3b fix 3, R-P3bF3-4). No new package.
 rusqlite = { version = "0.41.0", features = ["hooks"] }
 tempfile = "3"
+# Decodes the pairing QR back to its link in the pairing tests.
+rqrr = { version = "0.11", default-features = false }
 # The `log` bridge of `tracing-subscriber`, installed by the stream's logging test
 # so that library records reach the captured log as they do in the binary.
 tracing-log = "0.2"
