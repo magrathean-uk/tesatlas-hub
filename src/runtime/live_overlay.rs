@@ -33,7 +33,7 @@ use crate::{
     protocol::{CursorKey, Sha256Digest},
     runtime::history_rebuild::{FoldCause, OverlayState},
     sync::physical_live::{
-        ApplyOutcome, FoldBound, HeadSeed, JournalEntry, LiveHeadIdentity, LiveHeadState, LiveStepLimits, LiveStore,
+        ApplyOutcome, FoldBound, HeadSeed, JournalEntry, LiveHeadIdentity, LiveStepLimits, LiveStore,
         LiveStoreError, PrepareOutcome, RotationReason, StepContext,
     },
 };
@@ -105,22 +105,17 @@ impl RecorderRoutes {
 }
 
 impl RouteSource for RecorderRoutes {
-    fn routes(
-        &self,
-        drive_ids: Vec<i64>,
-    ) -> impl Future<Output = Result<BTreeMap<i64, Vec<ProjectionPosition>>, String>> + Send {
-        async move {
-            crate::source_db_reader::read_live_drive_routes(
-                &self.source,
-                &self.password,
-                self.car_id,
-                &drive_ids,
-                self.limits,
-                MAX_ROUTE_POSITIONS,
-            )
-            .await
-            .map_err(|error| error.to_string())
-        }
+    async fn routes(&self, drive_ids: Vec<i64>) -> Result<BTreeMap<i64, Vec<ProjectionPosition>>, String> {
+        crate::source_db_reader::read_live_drive_routes(
+            &self.source,
+            &self.password,
+            self.car_id,
+            &drive_ids,
+            self.limits,
+            MAX_ROUTE_POSITIONS,
+        )
+        .await
+        .map_err(|error| error.to_string())
     }
 }
 
@@ -275,7 +270,7 @@ pub fn uninstall() {
 /// What a catch-up decided in its first, blocking phase.
 enum Plan {
     Done(CatchUp),
-    Work(Work),
+    Work(Box<Work>),
 }
 
 struct Work {
@@ -294,16 +289,6 @@ impl LiveOverlay {
     /// Opens (creating) the overlay's store and pack directory under `dir`.
     pub fn open(dir: &Path) -> Result<Self, OverlayError> {
         Self::open_inner(dir, FoldBound::default(), LiveStepLimits::default(), 64 * 1024 * 1024)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn open_with(
-        dir: &Path,
-        bound: FoldBound,
-        limits: LiveStepLimits,
-        minimum_free_bytes: u64,
-    ) -> Result<Self, OverlayError> {
-        Self::open_inner(dir, bound, limits, minimum_free_bytes)
     }
 
     fn open_inner(
@@ -352,7 +337,7 @@ impl LiveOverlay {
         };
         let work = match plan {
             Plan::Done(done) => return Ok(done),
-            Plan::Work(work) => work,
+            Plan::Work(work) => *work,
         };
         let fetched = if work.new_drives.is_empty() {
             BTreeMap::new()
@@ -409,7 +394,7 @@ impl LiveOverlay {
         let Some(sessions) = hub.live_overlay_sessions(vehicle_id)? else {
             // Nothing is ahead of the head; an interrupted earlier turn may
             // still have rows waiting for their step.
-            return Ok(Plan::Work(nothing(binding.selected_car_id)));
+            return Ok(Plan::Work(Box::new(nothing(binding.selected_car_id))));
         };
         // A session at or below the head's own highest ID belongs to the head:
         // the view re-read it, so it was edited, and a step cannot carry that.
@@ -442,7 +427,7 @@ impl LiveOverlay {
                 new_drives.push(*id);
             }
         }
-        Ok(Plan::Work(Work { identity, binding, car_id: sessions.car_id, drives, new_drives, charges, samples }))
+        Ok(Plan::Work(Box::new(Work { identity, binding, car_id: sessions.car_id, drives, new_drives, charges, samples })))
     }
 
     /// Phase two (blocking): convert, store, and publish every step that is
@@ -604,11 +589,6 @@ impl LiveOverlay {
             Err(std::sync::TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner().request_rotation(vehicle_id, reason)?),
             Err(std::sync::TryLockError::WouldBlock) => Ok(()),
         }
-    }
-
-    /// The head the store holds, by the reader session.
-    pub(crate) fn head(&self, vehicle_id: Uuid) -> Result<Option<LiveHeadState>, OverlayError> {
-        Ok(lock(&self.inner.reader).head(vehicle_id)?)
     }
 
     /// Where a journal pack named by its digest lives, and the vehicle whose

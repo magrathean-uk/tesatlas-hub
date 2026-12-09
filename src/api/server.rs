@@ -1965,9 +1965,7 @@ async fn manifest(
         hub_sync_v1::BootstrapSelection::Selected14 => {
             return hub_sync_v1::bootstrap_manifest(&state, scope, vehicle_id, true).await;
         }
-        hub_sync_v1::BootstrapSelection::Selected15 => {
-            return hub_sync_v1::bootstrap_manifest_live(&state, scope, vehicle_id);
-        }
+        hub_sync_v1::BootstrapSelection::Selected15 => return hub_sync_v1::bootstrap_manifest_live(&state, scope, vehicle_id),
         hub_sync_v1::BootstrapSelection::Unsupported => {
             return hub_sync_v1::unavailable_bootstrap_manifest();
         }
@@ -2361,23 +2359,14 @@ async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Re
                                 }
                             }
                         }
-                        // A pack of the live overlay's journal: read by any
-                        // device granted the vehicle it belongs to.
-                        if let Some(overlay) = state.live_overlay.get() {
-                            match overlay.pack(digest) {
-                                Ok(Some((vehicle_id, pack))) => {
-                                    if require_vehicle_access(&state, &device, vehicle_id, VehicleVisibility::Active).is_err() {
-                                        return StatusCode::NOT_FOUND.into_response();
-                                    }
-                                    delta_pack = true;
-                                    break 'current (pack, true);
-                                }
-                                Ok(None) => {}
-                                Err(error) => {
-                                    tracing::error!(%error, %digest, "cannot load a live overlay pack");
-                                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
-                                }
+                        // A pack of the live overlay's journal (read-only, no lease).
+                        match hub_sync_v1::live_overlay_pack(&state, scope, digest) {
+                            Ok(Some(pack)) => {
+                                delta_pack = true;
+                                break 'current (pack, true);
                             }
+                            Ok(None) => {}
+                            Err(response) => return response,
                         }
                         // Issues #98/#109: a digest offered to this device
                         // stays fetchable for its lease after a rotation.
@@ -2391,7 +2380,7 @@ async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Re
                                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
                             }
                             Ok(None) if state.cursor_key.is_none() => {
-                                return prepared_pack_without_cursor_key(&state.store, digest, scope);
+                                return hub_sync_v1::prepared_pack_without_cursor_key(&state.store, digest, scope);
                             }
                             Ok(None) => return StatusCode::NOT_FOUND.into_response(),
                             Err(response) => return response,
@@ -2480,25 +2469,6 @@ async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Re
         &state.pack_cache,
     )
     .await
-}
-
-/// A Hub with no cursor key cannot verify a prepared pack's receipt, so the 503
-/// is for a digest the device may be served that has a catalogued month. Any
-/// other digest, an ungranted one included, is the empty 404 of an unknown
-/// digest: the grant decides before the missing key can tell them apart.
-fn prepared_pack_without_cursor_key(
-    store: &HubStore,
-    digest: Sha256Digest,
-    scope: VehicleScope,
-) -> Response {
-    match crate::sync::prepared_map::current_pack_candidate_exists(store, digest, scope) {
-        Ok(false) => StatusCode::NOT_FOUND.into_response(),
-        Ok(true) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        Err(error) => {
-            tracing::error!(%error, %digest, "cannot check prepared pack catalogue without a cursor key");
-            StatusCode::SERVICE_UNAVAILABLE.into_response()
-        }
-    }
 }
 
 fn authorize_device(

@@ -1467,6 +1467,48 @@ pub(super) fn offer_scope(
     }
 }
 
+/// A Hub with no cursor key cannot verify a prepared pack's receipt, so the 503
+/// is for a digest the device may be served that has a catalogued month. Any
+/// other digest, an ungranted one included, is the empty 404 of an unknown
+/// digest: the grant decides before the missing key can tell them apart.
+pub(super) fn prepared_pack_without_cursor_key(
+    store: &HubStore,
+    digest: Sha256Digest,
+    scope: VehicleScope,
+) -> Response {
+    match crate::sync::prepared_map::current_pack_candidate_exists(store, digest, scope) {
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Ok(true) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(error) => {
+            tracing::error!(%error, %digest, "cannot check prepared pack catalogue without a cursor key");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+/// A pack of the live overlay's journal, when the scope may read the vehicle
+/// it belongs to (an ungranted one is the empty 404 of an unknown digest).
+#[allow(clippy::result_large_err)] // an axum Response is the handler error by design
+pub(super) fn live_overlay_pack(
+    state: &AppState,
+    scope: VehicleScope,
+    digest: Sha256Digest,
+) -> Result<Option<StoredPack>, Response> {
+    let unavailable = |error: &dyn std::fmt::Display| {
+        tracing::error!(%error, %digest, "cannot load a live overlay pack");
+        StatusCode::SERVICE_UNAVAILABLE.into_response()
+    };
+    let Some(overlay) = state.live_overlay.get() else { return Ok(None) };
+    let Some((vehicle_id, pack)) = overlay.pack(digest).map_err(|error| unavailable(&error))? else {
+        return Ok(None);
+    };
+    match state.store.vehicle_accessible(scope, vehicle_id, VehicleVisibility::Active) {
+        Ok(true) => Ok(Some(pack)),
+        Ok(false) => Err(StatusCode::NOT_FOUND.into_response()),
+        Err(error) => Err(unavailable(&error)),
+    }
+}
+
 /// The object a live offer lease of this device names (issues #98/#109), and
 /// whether it is a changed-set pack. An unrestricted scope holds no leases.
 #[allow(clippy::result_large_err)] // an axum Response is the handler error by design

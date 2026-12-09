@@ -2282,3 +2282,218 @@ async fn changes_since_rebases_retained_checkpoint_and_rejects_unknown_receipt()
 
     assert_ne!(current.chain_digest, retired_delta.chain_digest);
 }
+
+/// The overlay slot is process-wide: tests that install one take turns.
+static LIVE_SLOT_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Takes the process-wide overlay slot back when a test ends, however it ends.
+struct UninstallLiveOverlay;
+
+impl Drop for UninstallLiveOverlay {
+    fn drop(&mut self) {
+        crate::runtime::live_overlay::uninstall();
+    }
+}
+
+#[tokio::test]
+async fn hub_sync_15_live_routes_follow_the_profile_rules_for_a_head_without_live_steps() {
+    let temp = crate::private_tempdir().expect("private test root");
+    let store = HubStore::initialize(temp.path().join("store")).expect("store");
+    let key = CursorKey::from_bytes([0x15; 32]);
+    let now = current_epoch_ms().expect("clock");
+    let gate = store.try_acquire_publication_gate().expect("gate");
+    let (binding, candidate) = crate::sync::physical_fragments::tests::
+        public_admission_candidate_fixture_for_source_and_sequence(
+            &temp.path().join("head"), &store, &key, 1, "profile15", 1);
+    let head = store.stage_pending_physical_v3_admission(&gate, candidate).expect("head");
+    drop(gate);
+    let invitation = store.create_pairing("profile15", now - 1, i64::MAX).expect("invite");
+    let access = store
+        .claim_pairing(invitation.pairing_id, invitation.secret(), "client", now)
+        .expect("paired access");
+    let bearer = access.access_token.as_bearer();
+    let app = paired_router(store.clone(), &key);
+    let get_manifest = || {
+        Request::builder()
+            .uri(format!("/v1/vehicles/{}/sync/manifest", binding.vehicle_id))
+            .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .header(SYNC_PROFILE_HEADER, hub_sync_v1::HUB_SYNC_PROFILE_15)
+            .header(SUPPORTED_SCHEMAS_HEADER, "2.1,2.2")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let signing = ManifestSigning::from_cursor_key(&key);
+    let live_manifest = signing.signed_physical_manifest_document_live(&head).expect("live manifest");
+    let live_sha = Sha256Digest::of_bytes(&live_manifest);
+    let post = |base_live_sequence: u64, base_receipt_id: &str| {
+        let payload = serde_json::json!({
+            "source": {"installation_id":binding.installation_id,"account_id":binding.account_id,
+                "vehicle_id":binding.vehicle_id,"generation":binding.generation,
+                "selected_car_id":binding.selected_car_id},
+            "base_receipt_id":base_receipt_id,"base_manifest_id":head.snapshot_id.to_string(),
+            "base_manifest_sha256":live_sha.to_string(),"base_manifest_schema":"2.2",
+            "from_sequence":head.head_sequence,"base_live_sequence":base_live_sequence,
+            "schema_version_range":{"minimum":"2.2","maximum":"2.2"},
+            "accepted_changed_set_formats":[hub_sync_v1::PHYSICAL_DELTA_FORMAT],
+        });
+        Request::builder()
+            .method("POST")
+            .uri(format!("/v1/vehicles/{}/sync/changes-since", binding.vehicle_id))
+            .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+            .unwrap()
+    };
+
+    // A Hub that does not serve the overlay does not know the profile or the member.
+    let _turn = LIVE_SLOT_TURN.lock().await;
+    let _slot = UninstallLiveOverlay;
+    crate::runtime::live_overlay::uninstall();
+    let selected = app.clone().oneshot(get_manifest()).await.unwrap();
+    assert_eq!(selected.status(), StatusCode::NOT_ACCEPTABLE);
+    assert!(selected.into_body().collect().await.unwrap().to_bytes().is_empty());
+    let unknown_member = app.clone().oneshot(post(0, &head.receipt_id)).await.unwrap();
+    assert_eq!(unknown_member.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // With the overlay: the 1.5 bootstrap is the 1.4 manifest plus the signed
+    // live sequence 0.
+    let overlay = crate::runtime::live_overlay::LiveOverlay::open(&temp.path().join("overlay")).expect("overlay");
+    crate::runtime::live_overlay::install(overlay);
+    let selected = app.clone().oneshot(get_manifest()).await.unwrap();
+    assert_eq!(selected.status(), StatusCode::OK);
+    let raw = selected.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(raw.as_ref(), live_manifest.as_slice());
+    let manifest: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(manifest["live_sequence"], 0);
+    assert_hub_sync_signature(&manifest, &key);
+    assert_ne!(
+        Sha256Digest::of_bytes(&raw),
+        Sha256Digest::of_bytes(&signing.signed_physical_manifest_document(&head).unwrap()),
+        "the 1.5 manifest has its own digest"
+    );
+
+    // The head at live position 0 is a signed no-op naming the live sequence.
+    let noop = app.clone().oneshot(post(0, &head.receipt_id)).await.unwrap();
+    assert_eq!(noop.status(), StatusCode::OK);
+    let noop = response_json(noop).await;
+    assert_eq!(noop["kind"], "no_op");
+    assert_eq!(noop["live_sequence"], 0);
+    assert_eq!(noop["base_manifest_schema"], "2.2");
+    assert_hub_sync_signature(&noop, &key);
+
+    // A live position this Hub never signed, and a head it never served.
+    let ahead = app.clone().oneshot(post(3, &head.receipt_id)).await.unwrap();
+    assert_eq!(ahead.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(response_json(ahead).await["code"], "unknown_base_receipt");
+    let unknown = app.clone().oneshot(post(0, "receipt-never-served")).await.unwrap();
+    assert_eq!(unknown.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(response_json(unknown).await["code"], "unknown_base_receipt");
+}
+
+struct NoRoutes;
+
+impl crate::runtime::live_overlay::RouteSource for NoRoutes {
+    async fn routes(
+        &self,
+        _: Vec<i64>,
+    ) -> Result<std::collections::BTreeMap<i64, Vec<crate::hub_pack::ProjectionPosition>>, String> {
+        Ok(std::collections::BTreeMap::new())
+    }
+}
+
+#[tokio::test]
+async fn hub_sync_15_live_rebase_names_the_head_that_replaced_the_base() {
+    let temp = crate::private_tempdir().expect("private test root");
+    let store = HubStore::initialize(temp.path().join("store")).expect("store");
+    let key = CursorKey::from_bytes([0x16; 32]);
+    let now = current_epoch_ms().expect("clock");
+    let gate = store.try_acquire_publication_gate().expect("gate");
+    let (binding, first_candidate) = crate::sync::physical_fragments::tests::
+        public_admission_candidate_fixture_for_source_and_sequence(
+            &temp.path().join("first"), &store, &key, 1, "profile14", 1);
+    let first = store.stage_pending_physical_v3_admission(&gate, first_candidate).expect("first head");
+    drop(gate);
+
+    // The overlay binds the first head and serves it.
+    let _turn = LIVE_SLOT_TURN.lock().await;
+    let _slot = UninstallLiveOverlay;
+    let overlay = crate::runtime::live_overlay::LiveOverlay::open(&temp.path().join("overlay")).expect("overlay");
+    crate::runtime::live_overlay::install(overlay.clone());
+    let caught_up = overlay
+        .catch_up(&store, &key, binding.vehicle_id, &NoRoutes, now)
+        .await
+        .expect("catch-up");
+    assert!(
+        matches!(caught_up, crate::runtime::live_overlay::CatchUp::Serving { steps: 0, live_sequence: 0 }),
+        "{caught_up:?}"
+    );
+
+    // A later head replaces it.
+    let gate = store.try_acquire_publication_gate().expect("gate");
+    let (_, second_candidate) = crate::sync::physical_fragments::tests::
+        public_admission_candidate_fixture_for_source_and_sequence(
+            &temp.path().join("second"), &store, &key, 2, "profile14", 2);
+    let second_preview = crate::db::physical_v3_admission_from_manifest(&second_candidate.manifest, binding.selected_car_id)
+        .expect("second identity");
+    let delta = crate::import::source_db::physical_delta_pack::prepare_changed_set(
+        &first, &second_preview, &binding, &key,
+        Sha256Digest::of_bytes(b"synthetic target raw"), store.packs_dir(), 0,
+    )
+    .expect("bounded changed set");
+    let second = store
+        .rotate_pending_physical_v3_admission_with_delta_at(&gate, second_candidate, Some(delta), now)
+        .expect("atomic rotation");
+    store
+        .activate_pending_physical_v3_rotation_at(&gate, binding.vehicle_id, &first.receipt_id, now)
+        .expect("public successor");
+    drop(gate);
+
+    let invitation = store.create_pairing("profile15-rebase", now - 1, i64::MAX).expect("invite");
+    let access = store
+        .claim_pairing(invitation.pairing_id, invitation.secret(), "client", now)
+        .expect("paired access");
+    let bearer = access.access_token.as_bearer();
+    let app = paired_router(store.clone(), &key);
+    let signing = ManifestSigning::from_cursor_key(&key);
+    let first_sha = Sha256Digest::of_bytes(&signing.signed_physical_manifest_document_live(&first).unwrap());
+    let second_sha = Sha256Digest::of_bytes(&signing.signed_physical_manifest_document_live(&second).unwrap());
+    let source = serde_json::json!({"installation_id":binding.installation_id,"account_id":binding.account_id,
+        "vehicle_id":binding.vehicle_id,"generation":binding.generation,"selected_car_id":binding.selected_car_id});
+    let request = serde_json::json!({
+        "source": source,
+        "base_receipt_id":first.receipt_id,"base_manifest_id":first.snapshot_id.to_string(),
+        "base_manifest_sha256":first_sha.to_string(),"base_manifest_schema":"2.2",
+        "from_sequence":first.head_sequence,"base_live_sequence":0,
+        "schema_version_range":{"minimum":"2.2","maximum":"2.2"},
+        "accepted_changed_set_formats":[hub_sync_v1::PHYSICAL_DELTA_FORMAT],
+    });
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/vehicles/{}/sync/changes-since", binding.vehicle_id))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&request).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let hint = response_json(response).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{hint}");
+    assert_eq!(hint["kind"], "rebase_required");
+    assert_eq!(hint["reason"], "head_changed");
+    assert_eq!(hint["requested_live_sequence"], 0);
+    assert_eq!(hint["requested_base"]["receipt_id"], first.receipt_id);
+    assert_eq!(hint["replacement"]["receipt_id"], second.receipt_id);
+    assert_eq!(hint["replacement"]["manifest_sha256"], second_sha.to_string());
+    assert_eq!(hint["replacement"]["schema_version"], "2.2");
+    assert!(!hint["replacement"]["chunks"].as_array().unwrap().is_empty());
+    assert_eq!(hint["retry_request"]["base_receipt_id"], second.receipt_id);
+    assert_eq!(hint["retry_request"]["base_manifest_sha256"], second_sha.to_string());
+    assert_eq!(hint["retry_request"]["base_live_sequence"], 0);
+    assert_eq!(hint["retry_request"]["source"], source);
+    assert_hub_sync_signature(&hint, &key);
+}
