@@ -47,8 +47,8 @@ pub(crate) struct DirectViewSubset {
     pub(crate) unrouted: Vec<i64>,
     /// Affected drives whose own positions the change added, edited or
     /// removed (not drives that only share a changed checkpoint range with
-    /// such rows), ascending. A drive with no stored route has nothing else to
-    /// compare its re-read route with.
+    /// such rows), ascending. Each counts as changed: a stored route cannot
+    /// clear it, as the backfill may have stored the edited bytes already.
     pub(crate) positions_changed: Vec<i64>,
     pub(crate) reads: DirectViewReads,
 }

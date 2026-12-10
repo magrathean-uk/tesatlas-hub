@@ -201,6 +201,70 @@ async fn an_interior_position_edit_of_a_head_drive_with_no_stored_route_folds() 
     assert_eq!(carried, CatchUp::Fold(FoldCause::UnpublishableChange), "the edited head route is a change");
 }
 
+/// Review round 3: the same edit, with the route backfill running between the
+/// edit and the next checkpoint comparison. The backfill reads the drive's
+/// route on a snapshot of its own and stores the edited bytes without moving
+/// the checkpoint, so the stored route already equals what the refresh reads
+/// again. The checkpoint still names the drive, and that alone makes it a
+/// change: the overlay folds, and the new head carries the edited position.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn an_interior_position_edit_of_a_head_drive_masked_by_the_route_backfill_folds() {
+    use crate::runtime::{
+        history_rebuild::FoldCause,
+        live_overlay::{CatchUp, LiveOverlay, RecorderRoutes},
+    };
+    let fixture = Box::pin(view_fixture("live-backfilled-edit")).await;
+    let overlay_dir = tempfile::tempdir().expect("overlay dir");
+    let overlay = LiveOverlay::open(overlay_dir.path()).expect("overlay");
+    let routes = RecorderRoutes::new(fixture.source.clone(), fixture.password.clone(), 101, view_refresh_limits());
+    Box::pin(bind_live_head(&fixture, &overlay, &routes)).await;
+    let (drive, position) = (1_010_500_i64, 1_010_500_i64 * 120 + 60);
+    let edited = |rows: &[crate::db::PublicPositionRow]| {
+        rows.iter().find(|row| row.position.id == position).map(|row| (row.position.latitude - -37.5).abs() < 1e-9)
+    };
+    assert_eq!(edited(&fixture.served_route(drive)), None, "the backfill has not reached the drive");
+
+    fixture.change("edit an interior position", &format!("UPDATE public.positions SET latitude = -37.5 WHERE id = {position}")).await;
+    // The backfill stores the edited route; the checkpoint has not moved.
+    Box::pin(fixture.backfill_all()).await;
+    assert_eq!(edited(&fixture.served_route(drive)), Some(true), "the stored route already holds the edit");
+    let Some((report, Some(stats))) = Box::pin(fixture.scoped_first(HistoryRefreshScope::Full)).await else {
+        panic!("the incremental path takes the edit");
+    };
+    assert!(!report.skipped);
+    assert!(stats.affected_drives >= 1, "{stats:?}");
+    let carried = overlay
+        .catch_up(&fixture.store, &fixture.cursor_key, fixture.vehicle, &routes, epoch_ms_now())
+        .await
+        .expect("catch-up");
+    assert_eq!(carried, CatchUp::Fold(FoldCause::UnpublishableChange), "the masked head route edit is a change");
+
+    // The fold publishes a head with the edited position and the overlay
+    // serves it.
+    Box::pin(full_import_now(&fixture)).await;
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
+    assert!(matches!(carried, CatchUp::Serving { steps: 0, live_sequence: 0 }), "{carried:?}");
+    let admission = fixture
+        .store
+        .pending_physical_v3_control_admission_for_vehicle(fixture.vehicle)
+        .expect("admission")
+        .expect("head");
+    let binding = crate::hub_pack::ProjectionBinding {
+        installation_id: admission.installation_id,
+        account_id: admission.account_id,
+        vehicle_id: admission.vehicle_id,
+        generation: admission.manifest.generation,
+        selected_car_id: admission.selected_car_id,
+    };
+    let latitude = crate::sync::physical_live::head_table_rows(&admission.manifest, &binding, fixture.store.packs_dir(), "positions")
+        .expect("head rows")
+        .into_iter()
+        .find(|row| row.id == position)
+        .and_then(|row| row.int("latitude_e6"));
+    assert_eq!(latitude, Some(-37_500_000), "the new head carries the edited position");
+}
+
 /// Review H-7: a drive's route is in the side table; with the service
 /// stopped, the recorder edits one of its positions and the supported full
 /// import runs. The import drops the routes of the drives it changed (and

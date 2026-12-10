@@ -373,24 +373,17 @@ impl HubStore {
         // positions. A first route of a drive (none stored yet) is not by
         // itself: the side table is a cache of what the read model already
         // showed. A dropped route is one the refresh could not re-read, so its
-        // positions may have changed. A drive with no stored route (the
-        // backfill has not reached it) has nothing to compare with: the source
-        // checkpoint decides, and its positions changed when rows of it did,
-        // not when rows were only appended next to them.
+        // positions may have changed. The source checkpoint decides for every
+        // drive it names, stored route or not: its positions changed when rows
+        // of it did, not when rows were only appended next to them. The stored
+        // route cannot clear it: the backfill reads routes on a snapshot of
+        // its own, between checkpoints, so it can already hold the edited
+        // bytes the checkpoint has just found (review round 3).
         for id in commit.positions_changed {
             if commit.drive_ids.binary_search(id).is_err() {
                 return Err(StoreError::InvalidImportGeneration);
             }
-            let stored: bool = transaction
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM drive_route_positions WHERE vehicle_id = ?1 AND drive_id = ?2)",
-                    params![vehicle_key.as_str(), id],
-                    |row| row.get(0),
-                )
-                .map_err(StoreError::Query)?;
-            if !stored {
-                changed.drives.push(*id);
-            }
+            changed.drives.push(*id);
         }
         for route in commit.routes {
             let stored: bool = transaction
