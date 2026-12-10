@@ -6,13 +6,16 @@
 //! unless the Hub is built with the `sentry` cargo feature (off by default)
 //! and, at run time, a DSN is configured in `TESATLAS_HUB_SENTRY_DSN`.
 //!
-//! Even then no free text from the program leaves the process. An event or a
-//! breadcrumb carries its level, its timestamp and the static identity of its
-//! call site (target, module and line) instead of its message; its fields keep
-//! only integers, floats and booleans named in [`SAFE_FIELDS`] and text that is
-//! exactly one of the diagnostic codes in [`KNOWN_CODES`]. Every other field,
-//! formatted messages, error text and exception values are dropped, not
-//! scrubbed. A span carries its static name and allow-listed numbers only.
+//! Even then the Hub sends error events and check-ins only, never traces or
+//! spans, and nothing the SDK assembled is passed on. Each event is rebuilt
+//! with a fixed shape from the Hub's own record of it, made from static
+//! tracing metadata: level, timestamp, release, environment, the fixed host
+//! name, the call site's module and line and its target, a panic's type, the
+//! stack frames (function, module, file name and line) and the fields named in
+//! [`SAFE_FIELDS`] under exactly those keys, holding a number, a boolean or one
+//! of the diagnostic codes in [`KNOWN_CODES`]. Messages, error text, span
+//! names, contexts (the operating system and runtime among them), tags, extra
+//! keys, users and anything else an SDK caller supplies never leave.
 
 use std::time::Duration;
 
@@ -24,13 +27,16 @@ pub const ENVIRONMENT_ENV: &str = "TESATLAS_HUB_SENTRY_ENVIRONMENT";
 /// How often the serving Hub checks in to its heartbeat monitor.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
+/// The Cron Monitors the Hub checks in to; a check-in for any other slug is dropped.
+pub const MONITOR_SLUGS: &[&str] = &["history-refresh", "hub-heartbeat", "hub-test-checkin"];
+
 /// The structured fields whose values may leave the process: diagnostic
 /// codes, states and reasons, timings, attempt counters and the Hub's own pack
 /// counts. A number or boolean in one of them is sent; text only when it is one
 /// of [`KNOWN_CODES`]. Every other field (recorder host, port and database,
 /// DNS names, paths, car selection, vehicle ids, row counts, error text and any
-/// owner value) is dropped. A field of an enclosing span arrives as
-/// `span_name:field` and is judged by its field name.
+/// owner value) is dropped. Only these exact keys pass: a prefixed or
+/// otherwise extended key is dropped too.
 pub const SAFE_FIELDS: &[&str] = &[
     // What went wrong and where the Hub is.
     "error",
@@ -96,8 +102,6 @@ pub const SAFE_FIELDS: &[&str] = &[
     "head_sequence",
     "compacted_delta_packs",
     "replaced_delta_packs",
-    // The line number the tracing integration sets on every span.
-    "code.line.number",
 ];
 
 /// The only text values that may leave the process, each a fixed diagnostic
@@ -126,73 +130,117 @@ pub const KNOWN_CODES: &[&str] = &[
     "ConnectionAborted", "NotConnected", "AddrInUse", "AddrNotAvailable", "Other",
 ];
 
-/// Fixed host name on every event and transaction, so the machine name never leaves.
+/// Fixed host name on every event, so the machine name never leaves.
 #[cfg(feature = "sentry")]
 const SERVER_NAME: &str = "hub";
 
-/// True when a structured field's value may leave the process (see
-/// [`SAFE_FIELDS`]); `span:field` is judged by `field`.
+/// The static key of an allow-listed field (see [`SAFE_FIELDS`]): exactly one
+/// of the listed names, never a prefixed or extended form of one.
+pub fn safe_field(key: &str) -> Option<&'static str> {
+    SAFE_FIELDS.iter().copied().find(|field| *field == key)
+}
+
+/// True when a structured field's value may leave the process.
 pub fn is_safe_field(key: &str) -> bool {
-    let field = key.rsplit_once(':').map_or(key, |(_, field)| field);
-    SAFE_FIELDS.contains(&field)
+    safe_field(key).is_some()
+}
+
+/// The static form of a fixed diagnostic code (see [`KNOWN_CODES`]).
+pub fn known_code(text: &str) -> Option<&'static str> {
+    KNOWN_CODES.iter().copied().find(|code| *code == text)
 }
 
 /// True when `text` is one of the fixed [`KNOWN_CODES`].
 pub fn is_known_code(text: &str) -> bool {
-    KNOWN_CODES.contains(&text)
-}
-
-/// True for the static identity of a call site (`tesatlas_hub::runtime:42`,
-/// `collector.decision`): a short run of identifier characters, colons, dots
-/// and dashes. No message, path or quoted value has that shape once it holds a
-/// space, a slash or a quote, so anything else is dropped.
-pub fn is_callsite_identity(text: &str) -> bool {
-    !text.is_empty()
-        && text.len() <= 160
-        && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'))
+    known_code(text).is_some()
 }
 
 #[cfg(feature = "sentry")]
 mod client {
-    use super::{DSN_ENV, ENVIRONMENT_ENV, SERVER_NAME, is_callsite_identity, is_known_code, is_safe_field};
-    use sentry::protocol::{Breadcrumb, Context, Envelope, EnvelopeItem, Event, Transaction, Value};
+    use super::{DSN_ENV, ENVIRONMENT_ENV, MONITOR_SLUGS, SERVER_NAME, known_code, safe_field};
+    use sentry::protocol::{
+        Breadcrumb, Envelope, EnvelopeItem, Event, Exception, Frame, Map, Mechanism, MonitorCheckIn, MonitorConfig,
+        MonitorSchedule, Stacktrace, Value,
+    };
     use sentry::transports::DefaultTransportFactory;
     use sentry::{Transport, TransportFactory, TransportOptions};
-    use std::{borrow::Cow, collections::BTreeMap, sync::Arc, time::Duration};
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::{borrow::Cow, time::Duration};
     use tracing::field::{Field, Visit};
 
-    /// An event or span field that may leave the process: an allow-listed
-    /// name with a number, a boolean or a known code.
-    fn keeps(key: &str, value: &Value) -> bool {
-        is_safe_field(key)
-            && match value {
-                Value::Bool(_) | Value::Number(_) => true,
-                Value::String(text) => is_known_code(text),
-                _ => false,
+    const RELEASE: &str = env!("CARGO_PKG_VERSION");
+
+    /// What the Hub itself reports: a call site's static identity and target
+    /// (none for a panic), allow-listed fields and the stack. Built only by
+    /// [`CallsiteLayer`] and the panic hook, never from an SDK event.
+    pub(super) struct Report {
+        level: sentry::Level,
+        site: Option<(String, &'static str)>,
+        fields: Map<String, Value>,
+        frames: Vec<Frame>,
+        panic: bool,
+    }
+
+    // The SDK calls `before_send`, `before_breadcrumb` and the transport
+    // synchronously on the thread that captured, so a record handed over in a
+    // thread-local slot is the provenance check: an event or breadcrumb with no
+    // record of the Hub's own behind it (a direct SDK call, an event processor,
+    // a later integration) is dropped, and what is sent is rebuilt from the
+    // record, not from what the SDK assembled.
+    thread_local! {
+        static PENDING_EVENT: RefCell<Option<Report>> = const { RefCell::new(None) };
+        static PENDING_BREADCRUMB: RefCell<Option<Breadcrumb>> = const { RefCell::new(None) };
+        static APPROVED_EVENT: RefCell<Option<Event<'static>>> = const { RefCell::new(None) };
+    }
+
+    /// Call-site identities and targets seen from static tracing metadata. A
+    /// breadcrumb on an outgoing event keeps its message and category only when
+    /// both are in here, whatever put it on the scope.
+    static SITES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+    fn register_site(identity: &str, target: &str) {
+        let mut sites = SITES.lock().unwrap_or_else(PoisonError::into_inner);
+        for site in [identity, target] {
+            if !sites.contains(site) {
+                sites.insert(site.to_owned());
             }
-    }
-
-    /// A span field that may leave the process: an allow-listed number.
-    fn keeps_number(key: &str, value: &Value) -> bool {
-        is_safe_field(key) && matches!(value, Value::Bool(_) | Value::Number(_))
-    }
-
-    fn keep_identity(text: &mut Option<String>) {
-        if text.as_deref().is_some_and(|text| !is_callsite_identity(text)) {
-            *text = None;
         }
     }
 
-    /// Records only what [`keeps`] lets through. `Debug` and `Display` values
-    /// of an allow-listed field are formatted and kept only when the result is
-    /// a known code; error values and every other field are never read.
+    fn is_site(text: &str) -> bool {
+        SITES.lock().unwrap_or_else(PoisonError::into_inner).contains(text)
+    }
+
+    /// An allow-listed field rebuilt under its static key: a number, a boolean
+    /// or a known code, nothing else.
+    fn fixed_field(key: &str, value: &Value) -> Option<(String, Value)> {
+        let key = safe_field(key)?;
+        let value = match value {
+            Value::Bool(flag) => Value::Bool(*flag),
+            Value::Number(number) => Value::Number(number.clone()),
+            Value::String(text) => Value::from(known_code(text)?),
+            _ => return None,
+        };
+        Some((key.to_owned(), value))
+    }
+
+    fn fixed_fields(fields: &Map<String, Value>) -> Map<String, Value> {
+        fields.iter().filter_map(|(key, value)| fixed_field(key, value)).collect()
+    }
+
+    /// Records only allow-listed fields under their static keys. `Debug` and
+    /// `Display` values of an allow-listed field are formatted and kept only
+    /// when the result is a known code; error values and every other field are
+    /// never read.
     #[derive(Default)]
-    pub(super) struct Fields(pub(super) BTreeMap<String, Value>);
+    pub(super) struct Fields(pub(super) Map<String, Value>);
 
     impl Fields {
         fn keep(&mut self, field: &Field, value: Value) {
-            if keeps(field.name(), &value) {
-                self.0.insert(field.name().to_owned(), value);
+            if let Some((key, value)) = fixed_field(field.name(), &value) {
+                self.0.insert(key, value);
             }
         }
     }
@@ -215,18 +263,18 @@ mod client {
         }
 
         fn record_str(&mut self, field: &Field, value: &str) {
-            if is_safe_field(field.name()) && is_known_code(value) {
-                self.0.insert(field.name().to_owned(), value.into());
+            if safe_field(field.name()).is_some() && known_code(value).is_some() {
+                self.keep(field, value.into());
             }
         }
 
         fn record_error(&mut self, _field: &Field, _value: &(dyn std::error::Error + 'static)) {}
 
         fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-            if is_safe_field(field.name()) {
+            if safe_field(field.name()).is_some() {
                 let text = format!("{value:?}");
-                if is_known_code(&text) {
-                    self.0.insert(field.name().to_owned(), text.into());
+                if known_code(&text).is_some() {
+                    self.keep(field, text.into());
                 }
             }
         }
@@ -251,163 +299,224 @@ mod client {
         }
     }
 
+    /// A stack frame rebuilt from function, module, file name (never its
+    /// directory) and line; addresses, paths, source lines and variables go.
+    fn fixed_frame(frame: &Frame) -> Frame {
+        Frame {
+            function: frame.function.clone(),
+            module: frame.module.clone(),
+            filename: frame
+                .filename
+                .as_deref()
+                .map(|path| path.rsplit(['/', '\\']).next().unwrap_or_default().to_owned()),
+            lineno: frame.lineno,
+            ..Frame::default()
+        }
+    }
+
+    fn current_frames() -> Vec<Frame> {
+        sentry::integrations::backtrace::current_stacktrace()
+            .map(|stack| stack.frames.iter().map(fixed_frame).collect())
+            .unwrap_or_default()
+    }
+
+    /// Hands `report` to `before_send` through the slot and captures an empty
+    /// event for it. Nested reports on the same thread are skipped.
+    fn capture(report: Report) {
+        let level = report.level;
+        let busy = PENDING_EVENT.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let busy = slot.is_some();
+            if !busy {
+                *slot = Some(report);
+            }
+            busy
+        });
+        if busy {
+            return;
+        }
+        sentry::capture_event(Event { level, ..Event::default() });
+        PENDING_EVENT.with(|slot| slot.borrow_mut().take());
+        APPROVED_EVENT.with(|slot| slot.borrow_mut().take());
+    }
+
+    fn add_breadcrumb(breadcrumb: Breadcrumb) {
+        PENDING_BREADCRUMB.with(|slot| *slot.borrow_mut() = Some(breadcrumb));
+        sentry::add_breadcrumb(Breadcrumb::default());
+        PENDING_BREADCRUMB.with(|slot| slot.borrow_mut().take());
+    }
+
     /// Turns errors into events and the other levels into breadcrumbs, built
     /// from the call site's static metadata and the fields [`Fields`] keeps.
-    /// The message, error values and enclosing spans' fields are never read.
+    /// The message, error values and enclosing spans are never read.
     pub(super) struct CallsiteLayer;
 
     impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CallsiteLayer {
         fn on_event(&self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
+            if PENDING_EVENT.with(|slot| slot.borrow().is_some()) {
+                return;
+            }
             let metadata = event.metadata();
             let mut fields = Fields::default();
             event.record(&mut fields);
             let level = sentry_level(*metadata.level());
             let identity = callsite_identity(metadata);
+            let target = metadata.target();
+            register_site(&identity, target);
             if *metadata.level() == tracing::Level::ERROR {
-                sentry::capture_event(Event {
-                    logger: Some(metadata.target().to_owned()),
-                    level,
-                    message: Some(identity),
-                    extra: fields.0,
-                    ..Default::default()
-                });
+                capture(Report { level, site: Some((identity, target)), fields: fields.0, frames: current_frames(), panic: false });
             } else {
-                sentry::add_breadcrumb(Breadcrumb {
+                add_breadcrumb(Breadcrumb {
                     ty: "log".into(),
-                    category: Some(metadata.target().to_owned()),
+                    category: Some(target.to_owned()),
                     level,
                     message: Some(identity),
                     data: fields.0,
-                    ..Default::default()
+                    ..Breadcrumb::default()
                 });
             }
         }
     }
 
-    /// Keeps the operating system, the runtime and the trace (its numbers
-    /// only); every other context (the tracing fields and location among
-    /// them) goes.
-    fn allow_contexts(contexts: &mut BTreeMap<String, Context>) {
-        contexts.retain(|_, context| match context {
-            Context::Os(_) | Context::Runtime(_) => true,
-            Context::Trace(trace) => {
-                keep_identity(&mut trace.op);
-                keep_identity(&mut trace.description);
-                trace.data.retain(|key, value| keeps_number(key, value));
-                true
-            }
-            _ => false,
-        });
+    /// Reports a panic by type and stack only: its payload and location text
+    /// are never read.
+    pub(super) fn report_panic() {
+        capture(Report { level: sentry::Level::Fatal, site: None, fields: Map::new(), frames: current_frames(), panic: true });
+        if let Some(client) = sentry::Hub::current().client() {
+            client.flush(None);
+        }
     }
 
-    fn allow_tags(tags: &mut BTreeMap<String, String>) {
-        tags.retain(|key, value| is_safe_field(key) && is_known_code(value));
+    /// Replaces the SDK's panic integration, which would send the payload.
+    pub(super) fn install_panic_hook() {
+        let next = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            report_panic();
+            next(info);
+        }));
     }
 
-    /// The last line of defence before an event leaves: whatever produced it
-    /// (the call-site layer, a panic, a later integration), no free text
-    /// survives. A message is kept only when it is a call-site identity;
-    /// exception values, log entries and culprits go.
-    pub(super) fn scrub_event(mut event: Event<'static>) -> Option<Event<'static>> {
-        event.user = None;
-        event.request = None;
-        event.server_name = Some(Cow::Borrowed(SERVER_NAME));
-        event.modules.clear();
-        event.logentry = None;
-        event.culprit = None;
-        keep_identity(&mut event.message);
-        keep_identity(&mut event.logger);
-        keep_identity(&mut event.transaction);
-        for exception in event.exception.values.iter_mut() {
-            exception.value = None;
-            if exception.ty != "panic" {
-                exception.ty = "error".into();
-            }
-            keep_identity(&mut exception.module);
-            if let Some(mechanism) = exception.mechanism.as_mut() {
-                mechanism.description = None;
-                mechanism.help_link = None;
-                mechanism.data.clear();
-            }
-            if let Some(stacktrace) = exception.stacktrace.as_mut() {
-                for frame in stacktrace.frames.iter_mut() {
-                    frame.vars.clear();
-                    frame.pre_context.clear();
-                    frame.context_line = None;
-                    frame.post_context.clear();
-                    frame.abs_path = None;
-                }
-            }
-        }
-        for thread in event.threads.values.iter_mut() {
-            thread.name = None;
-            thread.stacktrace.iter_mut().flat_map(|s| s.frames.iter_mut()).for_each(|frame| {
-                frame.vars.clear();
-                frame.abs_path = None;
-            });
-        }
-        event.extra.retain(|key, value| keeps(key, value));
-        allow_tags(&mut event.tags);
-        allow_contexts(&mut event.contexts);
-        event.breadcrumbs.values = std::mem::take(&mut event.breadcrumbs.values)
-            .into_iter()
-            .filter_map(scrub_breadcrumb)
-            .collect();
+    /// `before_breadcrumb`: whatever the SDK was handed, only the breadcrumb
+    /// [`CallsiteLayer`] built on this thread is kept.
+    pub(super) fn fixed_breadcrumb(_offered: Breadcrumb) -> Option<Breadcrumb> {
+        PENDING_BREADCRUMB.with(|slot| slot.borrow_mut().take())
+    }
+
+    /// A breadcrumb on an outgoing event, rebuilt: message and category only
+    /// when both are call-site identities seen from static metadata.
+    fn recheck_breadcrumb(breadcrumb: &Breadcrumb) -> Option<Breadcrumb> {
+        let message = breadcrumb.message.as_deref().filter(|text| is_site(text))?;
+        let category = breadcrumb.category.as_deref().filter(|text| is_site(text))?;
+        Some(Breadcrumb {
+            timestamp: breadcrumb.timestamp,
+            ty: "log".into(),
+            category: Some(category.to_owned()),
+            level: breadcrumb.level,
+            message: Some(message.to_owned()),
+            data: fixed_fields(&breadcrumb.data),
+        })
+    }
+
+    /// `before_send`: drops an event the Hub did not report itself and builds
+    /// the one it did from its record. Of the SDK's event only the id, the
+    /// timestamp and the (rebuilt) breadcrumbs are used.
+    pub(super) fn fixed_event(offered: Event<'static>, environment: &str) -> Option<Event<'static>> {
+        let report = PENDING_EVENT.with(|slot| slot.borrow_mut().take())?;
+        let (message, logger) = match report.site {
+            Some((identity, target)) => (Some(identity), Some(target.to_owned())),
+            None => (None, None),
+        };
+        let stacktrace = (!report.frames.is_empty()).then(|| Stacktrace { frames: report.frames, ..Stacktrace::default() });
+        let (exception, stacktrace) = if report.panic {
+            let panic = Exception {
+                ty: "panic".into(),
+                mechanism: Some(Mechanism { ty: "panic".into(), handled: Some(false), ..Mechanism::default() }),
+                stacktrace,
+                ..Exception::default()
+            };
+            (vec![panic], None)
+        } else {
+            (Vec::new(), stacktrace)
+        };
+        let event = Event {
+            event_id: offered.event_id,
+            level: report.level,
+            timestamp: offered.timestamp,
+            platform: Cow::Borrowed("native"),
+            server_name: Some(Cow::Borrowed(SERVER_NAME)),
+            release: Some(Cow::Borrowed(RELEASE)),
+            environment: Some(Cow::Owned(environment.to_owned())),
+            message,
+            logger,
+            exception: exception.into(),
+            stacktrace,
+            extra: report.fields,
+            breadcrumbs: offered.breadcrumbs.values.iter().filter_map(recheck_breadcrumb).collect::<Vec<_>>().into(),
+            ..Event::default()
+        };
+        APPROVED_EVENT.with(|slot| *slot.borrow_mut() = Some(event.clone()));
         Some(event)
     }
 
-    /// Transactions are sent straight to the transport and never pass
-    /// `before_send`, so they are cleaned here instead: names, operations and
-    /// descriptions only when they are static identities, numbers only.
-    pub(super) fn scrub_transaction(transaction: &mut Transaction<'static>) {
-        transaction.user = None;
-        transaction.request = None;
-        transaction.server_name = Some(Cow::Borrowed(SERVER_NAME));
-        if transaction.name.as_deref().is_some_and(|name| !is_callsite_identity(name)) {
-            transaction.name = Some("span".into());
-        }
-        transaction.extra.retain(|key, value| keeps_number(key, value));
-        allow_tags(&mut transaction.tags);
-        allow_contexts(&mut transaction.contexts);
-        for span in transaction.spans.iter_mut() {
-            keep_identity(&mut span.op);
-            keep_identity(&mut span.description);
-            span.data.retain(|key, value| keeps_number(key, value));
-            allow_tags(&mut span.tags);
-        }
+    /// A check-in rebuilt for a known monitor: id, status, duration and an
+    /// interval schedule.
+    fn fixed_check_in(check_in: &MonitorCheckIn) -> Option<MonitorCheckIn> {
+        let slug = MONITOR_SLUGS.iter().find(|slug| **slug == check_in.monitor_slug)?;
+        let monitor_config = check_in.monitor_config.as_ref().and_then(|config| match config.schedule {
+            MonitorSchedule::Interval { value, unit } => Some(MonitorConfig {
+                schedule: MonitorSchedule::Interval { value, unit },
+                checkin_margin: config.checkin_margin,
+                max_runtime: config.max_runtime,
+                timezone: None,
+                failure_issue_threshold: config.failure_issue_threshold,
+                recovery_threshold: config.recovery_threshold,
+            }),
+            _ => None,
+        });
+        Some(MonitorCheckIn {
+            check_in_id: check_in.check_in_id,
+            monitor_slug: (*slug).to_owned(),
+            status: check_in.status,
+            environment: None,
+            duration: check_in.duration,
+            monitor_config,
+        })
     }
 
-    /// Only events (scrubbed again: idempotent), transactions (scrubbed),
-    /// cron check-ins (a fixed slug and status) and client reports (counts of
-    /// dropped items) leave; sessions, attachments, logs and anything a later
-    /// SDK adds are dropped.
-    pub(super) fn clean_envelope(envelope: Envelope) -> Envelope {
-        let mut cleaned = Envelope::new();
+    /// The transport boundary: an event leaves only as the one `before_send`
+    /// built on this thread for the same id, a check-in only rebuilt for a
+    /// known monitor, client reports (counts of dropped items) as they are.
+    /// Transactions, spans, sessions, attachments, logs, envelope headers and
+    /// anything a later SDK adds are dropped.
+    pub(super) fn fixed_envelope(envelope: Envelope) -> Envelope {
+        let mut fixed = Envelope::new();
         for item in envelope.into_items() {
             match item {
                 EnvelopeItem::Event(event) => {
-                    if let Some(event) = scrub_event(*event) {
-                        cleaned.add_item(EnvelopeItem::Event(Box::new(event)));
+                    let approved = APPROVED_EVENT.with(|slot| slot.borrow_mut().take());
+                    if let Some(approved) = approved.filter(|approved| approved.event_id == event.event_id) {
+                        fixed.add_item(approved);
                     }
                 }
-                EnvelopeItem::Transaction(mut transaction) => {
-                    scrub_transaction(&mut transaction);
-                    cleaned.add_item(EnvelopeItem::Transaction(transaction));
+                EnvelopeItem::MonitorCheckIn(check_in) => {
+                    if let Some(check_in) = fixed_check_in(&check_in) {
+                        fixed.add_item(check_in);
+                    }
                 }
-                item @ (EnvelopeItem::MonitorCheckIn(_) | EnvelopeItem::ClientReport(_)) => cleaned.add_item(item),
+                item @ EnvelopeItem::ClientReport(_) => fixed.add_item(item),
                 _ => {}
             }
         }
-        cleaned
+        fixed
     }
 
-    pub(super) struct ScrubbingTransport(pub(super) Arc<dyn Transport>);
+    pub(super) struct FixedShapeTransport(pub(super) Arc<dyn Transport>);
 
-    impl Transport for ScrubbingTransport {
+    impl Transport for FixedShapeTransport {
         fn send_envelope(&self, envelope: Envelope) {
-            let cleaned = clean_envelope(envelope);
-            if cleaned.items().next().is_some() {
-                self.0.send_envelope(cleaned);
+            let fixed = fixed_envelope(envelope);
+            if fixed.items().next().is_some() {
+                self.0.send_envelope(fixed);
             }
         }
 
@@ -420,19 +529,12 @@ mod client {
         }
     }
 
-    struct ScrubbingTransportFactory;
+    struct FixedShapeTransportFactory;
 
-    impl TransportFactory for ScrubbingTransportFactory {
+    impl TransportFactory for FixedShapeTransportFactory {
         fn create_transport_with_options(&self, options: TransportOptions) -> Arc<dyn Transport> {
-            Arc::new(ScrubbingTransport(DefaultTransportFactory.create_transport_with_options(options)))
+            Arc::new(FixedShapeTransport(DefaultTransportFactory.create_transport_with_options(options)))
         }
-    }
-
-    pub(super) fn scrub_breadcrumb(mut crumb: Breadcrumb) -> Option<Breadcrumb> {
-        keep_identity(&mut crumb.message);
-        keep_identity(&mut crumb.category);
-        crumb.data.retain(|key, value| keeps(key, value));
-        Some(crumb)
     }
 
     pub(super) fn init() -> Option<sentry::ClientInitGuard> {
@@ -441,29 +543,34 @@ mod client {
             .ok()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| "self-hosted".to_owned());
-        Some(sentry::init(options(&dsn, environment)?))
+        let guard = sentry::init(options(&dsn, environment)?);
+        install_panic_hook();
+        Some(guard)
     }
 
-    /// The client options of an opted-in Hub: every outbound path (events,
-    /// breadcrumbs, transactions and the transport itself) goes through the
-    /// allow-list above.
+    /// The client options of an opted-in Hub: no tracing, no default
+    /// integrations (contexts, panic payloads, debug images), and every
+    /// outbound path (events, breadcrumbs and the transport itself) rebuilt
+    /// as above.
     pub(super) fn options(dsn: &str, environment: String) -> Option<sentry::ClientOptions> {
         let dsn = dsn.trim();
         if dsn.is_empty() {
             return None;
         }
+        let event_environment = environment.clone();
         let mut options = sentry::ClientOptions::new()
             .sample_rate(1.0)
-            .traces_sample_rate(1.0)
-            .before_send(scrub_event)
-            .before_breadcrumb(scrub_breadcrumb);
+            .traces_sample_rate(0.0)
+            .before_send(move |event| fixed_event(event, &event_environment))
+            .before_breadcrumb(fixed_breadcrumb);
         options.dsn = Some(dsn.parse().ok()?);
-        options.release = Some(Cow::Borrowed(env!("CARGO_PKG_VERSION")));
+        options.release = Some(Cow::Borrowed(RELEASE));
         options.environment = Some(Cow::Owned(environment));
         options.send_default_pii = false;
-        options.attach_stacktrace = true;
+        options.attach_stacktrace = false;
+        options.default_integrations = false;
         options.server_name = Some(Cow::Borrowed(SERVER_NAME));
-        options.transport = Some(Arc::new(ScrubbingTransportFactory));
+        options.transport = Some(Arc::new(FixedShapeTransportFactory));
         Some(options)
     }
 }
@@ -517,18 +624,15 @@ where
     base.init();
 }
 
-/// Errors become events, warnings and info breadcrumbs (both through
-/// [`client::CallsiteLayer`]), info spans are traced.
+/// Errors become events, warnings and info breadcrumbs, both through
+/// [`client::CallsiteLayer`]. Spans are not traced.
 #[cfg(feature = "sentry")]
 fn with_reporting<S>(subscriber: S) -> impl tracing::Subscriber + Send + Sync + 'static
 where
     S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a> + Send + Sync + 'static,
 {
-    use sentry::integrations::tracing::SpanLayer;
     use tracing_subscriber::{Layer as _, filter::LevelFilter, layer::SubscriberExt as _};
-    subscriber
-        .with(client::CallsiteLayer.with_filter(LevelFilter::INFO))
-        .with(SpanLayer::new().with_filter(LevelFilter::INFO))
+    subscriber.with(client::CallsiteLayer.with_filter(LevelFilter::INFO))
 }
 
 /// One scheduled run reported to a Sentry Cron Monitor.
@@ -624,65 +728,150 @@ mod tests {
 
     #[test]
     fn only_allow_listed_fields_are_safe() {
-        for field in ["error", "packs", "duration_ms", "reason", "refresh:phase"] {
+        for field in ["error", "packs", "duration_ms", "reason", "phase"] {
             assert!(is_safe_field(field), "{field}");
         }
-        for field in ["host", "port", "database", "selected_car_id", "total_rows", "vehicle_id", "path", "detail", "import:host"] {
+        for field in [
+            "host",
+            "port",
+            "database",
+            "selected_car_id",
+            "total_rows",
+            "vehicle_id",
+            "path",
+            "detail",
+            "import:host",
+            "refresh:phase",
+            "R3ExtraKeyCanary:packs",
+            "packs ",
+            "code.line.number",
+        ] {
             assert!(!is_safe_field(field), "{field}");
         }
+        assert_eq!(safe_field("packs"), Some("packs"));
     }
 
     #[test]
-    fn only_call_site_identities_and_known_codes_pass() {
-        for text in ["tesatlas_hub::runtime::telemetry:42", "collector.decision", "import"] {
-            assert!(is_callsite_identity(text), "{text}");
-        }
-        for text in [
-            "",
-            "could not remove /home/alice/Private Archive/x",
-            "Private r2SpacedStageCanary Archive",
-            "\"quoted\"",
-            "a/b",
-            "C:\\Users",
-        ] {
-            assert!(!is_callsite_identity(text), "{text}");
-        }
+    fn only_known_codes_pass() {
         assert!(is_known_code("too_many_changes") && is_known_code("NotFound"));
-        assert!(!is_known_code("too many changes") && !is_known_code("/home/alice"));
+        assert!(!is_known_code("too many changes") && !is_known_code("/home/alice") && !is_known_code(""));
     }
 
+    /// Whatever reaches the transport without the Hub's own record behind it
+    /// leaves nothing: a direct transaction with spans, an SDK event with
+    /// canaries in every field the reviewer named (11 December 2026), and a
+    /// check-in for an unknown monitor. A known monitor's check-in is rebuilt
+    /// without its free-text fields.
     #[cfg(feature = "sentry")]
     #[test]
-    fn transactions_lose_host_and_span_secrets() {
-        use sentry::protocol::{Span, Transaction, Value};
-        let mut span = Span {
-            description: Some("GET http://192.168.1.20:4000/api?token=abc123".into()),
-            ..Span::default()
+    fn the_transport_drops_what_the_hub_did_not_build() {
+        use sentry::protocol::{
+            Breadcrumb, Context, Envelope, Event, Exception, Frame, MonitorCheckIn, MonitorCheckInStatus, MonitorConfig,
+            MonitorIntervalUnit, MonitorSchedule, OsContext, RuntimeContext, Span, Stacktrace, TraceContext, Transaction,
+            Uuid, Value,
         };
-        span.data.insert("addr".into(), Value::String("10.0.0.1:443".into()));
-        span.data.insert("password".into(), Value::String("hunter2".into()));
-        let mut transaction = Transaction { server_name: Some("my-laptop".into()), ..Transaction::default() };
-        transaction.spans.push(span);
-        client::scrub_transaction(&mut transaction);
-        let json = serde_json::to_string(&transaction).unwrap();
-        for leaked in ["my-laptop", "192.168", "abc123", "10.0.0.1", "hunter2", "token"] {
-            assert!(!json.contains(leaked), "{leaked} survived in {json}");
-        }
-        assert_eq!(transaction.server_name.as_deref(), Some("hub"));
+        let mut transaction = Transaction { name: Some("TxNameCanary".into()), ..Transaction::default() };
+        transaction.spans.push(Span {
+            op: Some("SpanOpCanary".into()),
+            description: Some("SpanDescriptionCanary".into()),
+            ..Span::default()
+        });
+        let mut event = Event {
+            message: Some("SdkMessageCanary".into()),
+            logger: Some("SdkLoggerCanary".into()),
+            transaction: Some("SdkTransactionCanary".into()),
+            ..Event::default()
+        };
+        event.exception.values.push(Exception {
+            ty: "SdkExceptionTypeCanary".into(),
+            value: Some("SdkExceptionValueCanary".into()),
+            module: Some("SdkExceptionModuleCanary".into()),
+            stacktrace: Some(Stacktrace {
+                frames: vec![Frame { function: Some("SdkFrameCanary".into()), ..Frame::default() }],
+                ..Stacktrace::default()
+            }),
+            ..Exception::default()
+        });
+        event.extra.insert("R3ExtraKeyCanary:packs".into(), 7.into());
+        event.contexts.insert(
+            "trace".into(),
+            Context::Trace(Box::new(TraceContext {
+                op: Some("TraceOpCanary".into()),
+                description: Some("TraceDescriptionCanary".into()),
+                ..TraceContext::default()
+            })),
+        );
+        event.contexts.insert(
+            "os".into(),
+            Context::Os(Box::new(OsContext {
+                name: Some("OsNameCanary".into()),
+                other: [("OsExtraKeyCanary".to_owned(), Value::from("OsExtraValueCanary"))].into(),
+                ..OsContext::default()
+            })),
+        );
+        event.contexts.insert(
+            "runtime".into(),
+            Context::Runtime(Box::new(RuntimeContext {
+                name: Some("RuntimeNameCanary".into()),
+                other: [("RuntimeMapKeyCanary".to_owned(), Value::from(1))].into(),
+                ..RuntimeContext::default()
+            })),
+        );
+        event.breadcrumbs.values.push(Breadcrumb {
+            category: Some("CrumbCategoryCanary".into()),
+            message: Some("CrumbMessageCanary".into()),
+            ..Breadcrumb::default()
+        });
+        let config = MonitorConfig {
+            schedule: MonitorSchedule::Interval { value: 5, unit: MonitorIntervalUnit::Minute },
+            checkin_margin: Some(5),
+            max_runtime: Some(60),
+            timezone: Some("TimezoneCanary".into()),
+            failure_issue_threshold: Some(1),
+            recovery_threshold: Some(1),
+        };
+        let check_in = |slug: &str| MonitorCheckIn {
+            check_in_id: Uuid::new_v4(),
+            monitor_slug: slug.into(),
+            status: MonitorCheckInStatus::Ok,
+            environment: Some("CheckInEnvironmentCanary".into()),
+            duration: Some(1.5),
+            monitor_config: Some(config.clone()),
+        };
+        let mut envelope = Envelope::new();
+        envelope.add_item(transaction);
+        envelope.add_item(event);
+        envelope.add_item(check_in("SlugCanary"));
+        envelope.add_item(check_in("hub-heartbeat"));
+        let fixed = client::fixed_envelope(envelope);
+        let mut wire = Vec::new();
+        fixed.to_writer(&mut wire).unwrap();
+        let wire = String::from_utf8(wire).unwrap();
+        assert_eq!(fixed.items().count(), 1, "{wire}");
+        assert!(wire.contains("\"hub-heartbeat\""), "{wire}");
+        assert!(!wire.contains("Canary"), "a canary reached the wire: {wire}");
     }
 
-    /// The reviewer's loopback probes (H1, 10 December 2026): an opted-in Hub
-    /// with the installed subscriber and transport records INFO and WARN
-    /// breadcrumbs with recorder details, car selection, a row count and free
-    /// text in allow-listed fields, a span with recorder details, a spaced path
-    /// and an `error` field, then ERRORs whose messages and `error` fields hold
-    /// quoted and unquoted multi-word values and a private stage path with a
-    /// space in a directory name (the real stage error type). The envelopes the
-    /// transport puts on the wire to a loopback receiver must hold none of the
-    /// canaries.
+    /// The reviewer's loopback probes (H1, 10 and 11 December 2026): an
+    /// opted-in Hub with the installed subscriber and transport records INFO
+    /// and WARN breadcrumbs with recorder details, car selection, a row count
+    /// and free text in allow-listed fields, spans with recorder details, a
+    /// spaced path and an `error` field, then ERRORs whose messages and
+    /// `error` fields hold quoted and unquoted multi-word values and a private
+    /// stage path with a space in a directory name (the real stage error type).
+    /// Then runtime span names and operations through the SDK span fields, SDK
+    /// transactions and spans, direct SDK events and breadcrumbs, scope tags,
+    /// extras (a numeric value under a canary-prefixed allow-listed key), user,
+    /// OS and runtime contexts, an event processor that adds its own, and a
+    /// real panic with a canary payload. The envelopes the transport puts on
+    /// the wire to a loopback receiver must hold none of the canaries, no trace
+    /// or span and no context, while the Hub's own events still arrive.
     #[cfg(feature = "sentry")]
     #[test]
     fn the_outbound_envelope_holds_no_recorder_or_owner_value() {
+        use sentry::protocol::{
+            Breadcrumb, Context, Envelope, Event, Exception, OsContext, RuntimeContext, Span, Transaction, Value,
+        };
         use std::io::{BufRead as _, BufReader, Read as _, Write as _};
         use std::sync::{Arc, Mutex};
         use tracing_subscriber::layer::SubscriberExt as _;
@@ -705,6 +894,40 @@ mod tests {
             "SpanErrorCanary",
             "ReasonTextCanary",
             "Rust Tracing Fields",
+            // Round 3: runtime span identities, SDK events, contexts and extra keys.
+            "RuntimeSpanNameCanary",
+            "RuntimeSpanOpCanary",
+            "ChildSpanNameCanary",
+            "ChildSpanOpCanary",
+            "SdkTxNameCanary",
+            "SdkTxOpCanary",
+            "SdkChildOpCanary",
+            "SdkChildDescriptionCanary",
+            "ForcedTxCanary",
+            "ForcedSpanCanary",
+            "SdkMessageCanary",
+            "SdkLoggerCanary",
+            "SdkTransactionCanary",
+            "SdkExceptionCanary",
+            "SdkCaptureMessageCanary",
+            "SdkCrumbMessageCanary",
+            "SdkCrumbCategoryCanary",
+            "TagKeyCanary",
+            "TagValueCanary",
+            "R3ExtraKeyCanary",
+            "ExtraValueCanary",
+            "UserNameCanary",
+            "ScopeTransactionCanary",
+            "OsNameCanary",
+            "OsExtraKeyCanary",
+            "OsExtraValueCanary",
+            "RuntimeCtxKeyCanary",
+            "RuntimeNameCanary",
+            "RuntimeMapKeyCanary",
+            "ProcessorCrumbCanary",
+            "ProcessorContextCanary",
+            "ProcessorExtraCanary",
+            "PanicPayloadCanary",
         ];
         crate::crypto::install_default_provider();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -758,7 +981,41 @@ mod tests {
         let options = client::options(&format!("http://synthetic@127.0.0.1:{port}/1"), "test".into()).unwrap();
         let client = Arc::new(sentry::Client::from(options));
         let hub = Arc::new(sentry::Hub::new(Some(client.clone()), Arc::new(sentry::Scope::default())));
+        client::install_panic_hook();
         sentry::Hub::run(hub, || {
+            sentry::configure_scope(|scope| {
+                scope.set_tag("TagKeyCanary", "TagValueCanary");
+                scope.set_extra("R3ExtraKeyCanary:packs", 7.into());
+                scope.set_extra("packs", "ExtraValueCanary".into());
+                scope.set_user(Some(sentry::User { username: Some("UserNameCanary".into()), ..Default::default() }));
+                scope.set_transaction(Some("ScopeTransactionCanary"));
+                scope.set_context(
+                    "os",
+                    Context::Os(Box::new(OsContext {
+                        name: Some("OsNameCanary".into()),
+                        other: [("OsExtraKeyCanary".to_owned(), Value::from("OsExtraValueCanary"))].into(),
+                        ..OsContext::default()
+                    })),
+                );
+                scope.set_context(
+                    "RuntimeCtxKeyCanary",
+                    Context::Runtime(Box::new(RuntimeContext {
+                        name: Some("RuntimeNameCanary".into()),
+                        other: [("RuntimeMapKeyCanary".to_owned(), Value::from(1))].into(),
+                        ..RuntimeContext::default()
+                    })),
+                );
+                scope.add_event_processor(|mut event| {
+                    event.breadcrumbs.values.push(Breadcrumb {
+                        message: Some("ProcessorCrumbCanary".into()),
+                        category: Some("ProcessorCrumbCanary".into()),
+                        ..Breadcrumb::default()
+                    });
+                    event.contexts.insert("ProcessorContextCanary".into(), Context::Other(Default::default()));
+                    event.extra.insert("ProcessorExtraCanary:packs".into(), 9.into());
+                    Some(event)
+                });
+            });
             let subscriber = with_reporting(
                 tracing_subscriber::registry()
                     .with(tracing_subscriber::EnvFilter::new("info"))
@@ -810,6 +1067,47 @@ mod tests {
                                  after removing /home/canary-owner/My Hub/stage failed";
                     tracing::error!(%error, "could not open \"quoted MsgQuotedCanary name\" at /home/alice/Private MsgUnquotedCanary Archive");
                     });
+                // Runtime span names and operations through the SDK's span fields.
+                let runtime_name = format!("RuntimeSpanNameCanary-{port}");
+                tracing::info_span!("refresh", sentry.name = %runtime_name, sentry.op = %"RuntimeSpanOpCanary").in_scope(|| {
+                    tracing::info_span!("child", sentry.name = %"ChildSpanNameCanary", sentry.op = %"ChildSpanOpCanary")
+                        .in_scope(|| tracing::error!(packs = 4u64, "inside runtime spans"));
+                });
+                // SDK transactions: sampled out, and one forced to the transport.
+                let transaction = sentry::start_transaction(sentry::TransactionContext::new("SdkTxNameCanary", "SdkTxOpCanary"));
+                let child = transaction.start_child("SdkChildOpCanary", "SdkChildDescriptionCanary");
+                child.finish();
+                transaction.finish();
+                let mut forced = Transaction { name: Some("ForcedTxCanary".into()), ..Transaction::default() };
+                forced.spans.push(Span { op: Some("ForcedSpanCanary".into()), ..Span::default() });
+                let mut envelope = Envelope::new();
+                envelope.add_item(forced);
+                client.send_envelope(envelope);
+                // Direct SDK events and breadcrumbs, through capture and straight to the transport.
+                let mut event = Event {
+                    message: Some("SdkMessageCanary".into()),
+                    logger: Some("SdkLoggerCanary".into()),
+                    transaction: Some("SdkTransactionCanary".into()),
+                    ..Event::default()
+                };
+                event.exception.values.push(Exception {
+                    ty: "SdkExceptionCanary".into(),
+                    module: Some("SdkExceptionCanary".into()),
+                    ..Exception::default()
+                });
+                event.extra.insert("R3ExtraKeyCanary:packs".into(), 5.into());
+                sentry::capture_event(event.clone());
+                client.send_envelope(Envelope::from(event));
+                sentry::capture_message("SdkCaptureMessageCanary", sentry::Level::Error);
+                sentry::add_breadcrumb(Breadcrumb {
+                    message: Some("SdkCrumbMessageCanary".into()),
+                    category: Some("SdkCrumbCategoryCanary".into()),
+                    ..Breadcrumb::default()
+                });
+                // A real panic with a canary payload, caught.
+                let caught = std::panic::catch_unwind(|| panic!("PanicPayloadCanary at /home/alice/Private Archive"));
+                assert!(caught.is_err());
+                tracing::error!(duration_ms = 3u64, "the last Hub error");
             });
         });
         assert!(client.close(Some(std::time::Duration::from_secs(10))));
@@ -817,8 +1115,24 @@ mod tests {
         // Events and breadcrumbs name their call site instead of their message.
         assert!(payload.contains("\"tesatlas_hub::runtime::telemetry::tests:"), "no call-site identity: {payload}");
         assert!(payload.contains("{\"type\":\"event\""), "no event captured: {payload}");
+        assert!(payload.contains("\"type\":\"panic\""), "no panic captured: {payload}");
+        assert!(payload.contains("\"function\":\"tesatlas_hub::"), "no stack frames: {payload}");
+        assert!(payload.contains("\"server_name\":\"hub\""), "{payload}");
         assert!(!payload.contains("could not discard"), "an event message left: {payload}");
-        assert!(payload.contains("\"transaction\""), "no transaction captured: {payload}");
+        for absent in [
+            "{\"type\":\"transaction\"",
+            "\"spans\"",
+            "\"contexts\"",
+            "\"tags\"",
+            "\"user\"",
+            "\"sdk\"",
+            "\"abs_path\"",
+            "\"instruction_addr\"",
+            "/home/",
+            "/Users/",
+        ] {
+            assert!(!payload.contains(absent), "{absent} reached the envelope: {payload}");
+        }
         for canary in CANARIES {
             assert!(!payload.contains(canary), "{canary} reached the envelope: {payload}");
         }
@@ -835,7 +1149,7 @@ mod tests {
         Job::start("test", 1).finish(true);
     }
 
-    /// The reporting layers must compose with the subscriber the Hub installs
+    /// The reporting layer must compose with the subscriber the Hub installs
     /// without panicking (9 December 2026: on a plain `fmt::Subscriber` the
     /// per-layer filters panicked at start with "does not currently support filters").
     #[cfg(feature = "sentry")]

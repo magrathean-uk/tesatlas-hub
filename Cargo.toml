@@ -102,7 +102,7 @@ uuid = { version = "1", features = ["serde", "v4", "v5"] }
 zip = { version = "9.4.2", default-features = false, features = ["deflate"] }
 zstd = { version = "0.14", features = ["zstdmt"] }
 zeroize = { version = "1", features = ["derive"] }
-sentry = { version = "0.49", optional = true, default-features = false, features = ["backtrace", "contexts", "panic", "tracing", "reqwest", "rustls"] }
+sentry = { version = "0.49", optional = true, default-features = false, features = ["backtrace", "reqwest", "rustls"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The service reads the unattended backup password from the owner's login keychain

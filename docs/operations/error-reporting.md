@@ -13,13 +13,13 @@ Both steps are needed. Without the feature the variable is ignored; with the fea
 
 ## What is sent
 
-- Errors, panics and traces (all of them, no sampling).
+- Errors and panics (all of them, no sampling). No traces, spans or performance data.
 - Cron Monitor check-ins: `history-refresh` (each refresh run, expected every 30 minutes) and `hub-heartbeat` (every 5 minutes while the Hub is serving). A missed `hub-heartbeat` is the signal an uptime monitor can alert on.
 
 The TypeScript SDK and the Home Assistant integration contain no reporting code and send nothing.
 
 ## What is removed first
 
-No free text from the Hub leaves the process. An error event or a breadcrumb carries its level, its time and where in the code it was logged (module and line), never its message or error text. Of its fields only numbers and booleans with a known diagnostic name (codes, timings, attempt and pack counts) are sent, plus text that is exactly one of a fixed list of diagnostic codes; host names, ports, database names, paths, car selection, row counts and vehicle ids are dropped, not scrubbed. A trace span carries its name and allow-listed numbers only. A panic is reported by type and stack, without its message. Request data, user names, stack variables and source context are removed, and every event and trace carries the fixed host name `hub`, never the machine name. The same filter runs again in the transport, because traces do not go through the event filter. It sets no user and attaches no session replay or profiling.
+No free text from the Hub leaves the process. Every event is rebuilt with a fixed shape from the Hub's own record of it, not filtered from what the reporting library assembled, and anything without such a record (a direct library call, a trace) is dropped; no operating system, runtime or other context, tag or field outside the list below is sent. An error event or a breadcrumb carries its level, its time and where in the code it was logged (module and line), never its message or error text. Of its fields only numbers and booleans under exactly a known diagnostic name (codes, timings, attempt and pack counts) are sent, plus text that is exactly one of a fixed list of diagnostic codes; host names, ports, database names, paths, car selection, row counts and vehicle ids are dropped, not scrubbed. A panic is reported by type and stack (function, module, file name and line of each frame), without its message. Request data, user names, stack variables and source context are removed, and every event carries the fixed host name `hub`, never the machine name. The transport sends only the event that rebuild produced. It sets no user and attaches no session replay or profiling.
 
 Keep the DSN in a secret store and pass it through the service environment (for systemd, an `EnvironmentFile=`); never put it in the config file or the repository.
