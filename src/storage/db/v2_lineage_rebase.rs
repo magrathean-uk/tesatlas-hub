@@ -168,6 +168,20 @@ impl HubStore {
         Ok(true)
     }
 
+    /// Whether the vehicle's request names `head_digest` and was refused:
+    /// that head cannot take a fresh base, so the importer does not fold it
+    /// again until the head changes.
+    pub(crate) fn v2_lineage_rebase_refused(
+        &self,
+        vehicle_id: Uuid,
+        head_digest: Sha256Digest,
+    ) -> Result<bool, StoreError> {
+        let head_digest = head_digest.to_string();
+        Ok(v2_lineage_rebase_request_in(&self.open_read_only_connection()?, vehicle_id)?.is_some_and(
+            |request| request.state == V2LineageRebaseState::Refused && request.head_digest == head_digest,
+        ))
+    }
+
     /// The vehicle's stored request, when there is one that reads back.
     #[cfg(test)]
     pub(crate) fn v2_lineage_rebase_request(
