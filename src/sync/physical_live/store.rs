@@ -273,6 +273,10 @@ pub(crate) enum RotationReason {
     /// A client holds a live position above the one the store holds (a lost
     /// journal tail): the head is rotated before live service resumes.
     LiveRegression,
+    /// The head's steps were signed with another all-history commitment than
+    /// the one its publication recorded (an overlay bound by an earlier
+    /// build): a new head is published rather than changing it mid-head.
+    CommitmentRepair,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -354,6 +358,7 @@ impl RotationReason {
             Self::MissingSeed => "missing_seed",
             Self::RootTooLarge => "root_too_large",
             Self::LiveRegression => "live_regression",
+            Self::CommitmentRepair => "commitment_repair",
         }
     }
 }
@@ -617,6 +622,18 @@ impl LiveStore {
             out.extend(packs.into_iter().map(|pack| pack.1));
         }
         Ok(out)
+    }
+
+    /// Sets the commitment of the active head `identity` names, only while it
+    /// has never signed a step (position and high-water mark 0). `false` when
+    /// the head has signed one, or is another head.
+    pub(crate) fn rebind_unsigned_commitment(&self, vehicle_id: Uuid, identity: &LiveHeadIdentity) -> Result<bool, LiveStoreError> {
+        let changed = self.connection.execute(
+            "UPDATE live_heads SET target_raw_sha256 = ?3
+              WHERE vehicle_id = ?1 AND receipt_id = ?2 AND live_position = 0 AND high_water = 0",
+            params![vehicle_id.to_string(), identity.receipt_id, identity.target_raw_sha256],
+        )?;
+        Ok(changed == 1)
     }
 
     /// Records that the head must be folded: the answer survives a restart
@@ -1161,9 +1178,15 @@ impl ApplyWork {
                     }
                     if let Some(row) = exact.get(&("charging_processes", charge.id)) {
                         // The recorder's own process row, the position it
-                        // names (when that position is not the head's and
-                        // not a child of a drive the overlay does not hold),
-                        // and its address and geofence.
+                        // names, and its address and geofence. The position
+                        // is stored even at or below the head's highest ID: an
+                        // edited head position, or one the head never held
+                        // (committed out of order), must reach the App with
+                        // the charge. An unchanged head position is sent once
+                        // more with the charge, as the very row the App holds.
+                        // Only a child of a drive the overlay
+                        // does not hold is left out: an edit of it is an edit
+                        // of that drive.
                         if let Some(position) = row.int("position_id").and_then(|id| exact.get(&("positions", id))) {
                             let parent = position.int("drive_id");
                             let parent_live = match parent {
@@ -1173,7 +1196,7 @@ impl ApplyWork {
                                         || stored_row(tx, vehicle_id, "drives", drive_id)?.is_some_and(|stored| stored.origin == 1)
                                 }
                             };
-                            if position.id > self.head_max("positions") && parent_live {
+                            if parent_live {
                                 self.upsert(tx, &key, position, revision, parent)?;
                             }
                         }

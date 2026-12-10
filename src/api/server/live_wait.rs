@@ -254,6 +254,13 @@ impl LiveWait {
         self.lock().channels.get(&vehicle_id).is_some_and(|channel| channel.sampler_running)
     }
 
+    /// Holds the vehicle's sampler reader: a sample started meanwhile waits
+    /// until the guard is dropped.
+    #[cfg(test)]
+    pub(crate) fn hold_sampler(&self, vehicle_id: Uuid) -> Arc<Mutex<impl Sized>> {
+        self.channel_reader(vehicle_id)
+    }
+
     #[cfg(test)]
     pub(crate) fn sampled(&self, vehicle_id: Uuid) -> bool {
         self.baseline_ready(vehicle_id)
@@ -620,6 +627,17 @@ pub(super) async fn wait(
         // A HEAD checks the route and the grant and does not wait.
         return answer(StatusCode::NO_CONTENT);
     }
+    let authorization = state.require_device_auth.then(|| {
+        Arc::new(WaitAuthorization {
+            store: Arc::clone(&state.store),
+            bearer: zeroize::Zeroizing::new(
+                bearer_from_headers(&headers)
+                    .expect("authenticated bearer")
+                    .to_owned(),
+            ),
+            vehicle_id,
+        })
+    });
     // The wait's own clock starts here, so a first read never stretches it.
     let deadline = tokio::time::sleep(query.timeout);
     tokio::pin!(deadline);
@@ -650,25 +668,25 @@ pub(super) async fn wait(
         return answer(StatusCode::SERVICE_UNAVAILABLE);
     }
     let mut receiver = live.subscribe(vehicle_id);
-    // A caller that is already behind is answered before it waits.
+    // A caller that is already behind is answered before it waits. What it is
+    // told may have been published during the first sample (a cold vehicle,
+    // a sequence-0 caller): the bearer and the grant are read again after the
+    // state is taken, as for every answer that carries published data.
     {
         let current = *receiver.borrow();
         if current.live_sequence != query.after_live_sequence
             || query.after_head_sequence.is_some_and(|head| head != current.head_sequence)
         {
+            if let Some(access) = authorization.as_ref() {
+                match recheck_access(&live, access).await {
+                    Recheck::Allowed => {}
+                    Recheck::Unauthorized => return unauthorized(),
+                    Recheck::NotGranted => return vehicle_not_found(),
+                }
+            }
             return news(current);
         }
     }
-    let authorization = state.require_device_auth.then(|| WaitAuthorization {
-        store: Arc::clone(&state.store),
-        bearer: zeroize::Zeroizing::new(
-            bearer_from_headers(&headers)
-                .expect("authenticated bearer")
-                .to_owned(),
-        ),
-        vehicle_id,
-    });
-    let authorization = authorization.map(Arc::new);
 
     let started_head = receiver.borrow().head_sequence;
     let head_baseline = query.after_head_sequence.unwrap_or(started_head);
