@@ -273,6 +273,10 @@ pub(crate) enum RotationReason {
     /// A client holds a live position above the one the store holds (a lost
     /// journal tail): the head is rotated before live service resumes.
     LiveRegression,
+    /// The head's steps were signed with another all-history commitment than
+    /// the one its publication recorded (an overlay bound by an earlier
+    /// build): a new head is published rather than changing it mid-head.
+    CommitmentRepair,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -354,6 +358,7 @@ impl RotationReason {
             Self::MissingSeed => "missing_seed",
             Self::RootTooLarge => "root_too_large",
             Self::LiveRegression => "live_regression",
+            Self::CommitmentRepair => "commitment_repair",
         }
     }
 }
@@ -617,6 +622,18 @@ impl LiveStore {
             out.extend(packs.into_iter().map(|pack| pack.1));
         }
         Ok(out)
+    }
+
+    /// Sets the commitment of the active head `identity` names, only while it
+    /// has never signed a step (position and high-water mark 0). `false` when
+    /// the head has signed one, or is another head.
+    pub(crate) fn rebind_unsigned_commitment(&self, vehicle_id: Uuid, identity: &LiveHeadIdentity) -> Result<bool, LiveStoreError> {
+        let changed = self.connection.execute(
+            "UPDATE live_heads SET target_raw_sha256 = ?3
+              WHERE vehicle_id = ?1 AND receipt_id = ?2 AND live_position = 0 AND high_water = 0",
+            params![vehicle_id.to_string(), identity.receipt_id, identity.target_raw_sha256],
+        )?;
+        Ok(changed == 1)
     }
 
     /// Records that the head must be folded: the answer survives a restart

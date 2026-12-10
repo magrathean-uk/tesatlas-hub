@@ -136,33 +136,115 @@ impl HubStore {
 
 }
 
+/// The all-history commitment each physical head was published with, when a
+/// 1.4 changed set published it: the `target_raw_sha256` that receipt signed,
+/// which a client that reached the head through it holds. Written in the
+/// transaction that publishes the head, so it outlives the transition, which
+/// expires with its base (review H-8). Rows of heads that are neither pending
+/// nor retained are pruned when the vehicle's next head is published.
+const PHYSICAL_V3_HEAD_COMMITMENTS_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS physical_v3_head_commitments (
+    receipt_id TEXT PRIMARY KEY NOT NULL CHECK(length(receipt_id) = 68),
+    vehicle_id TEXT NOT NULL CHECK(length(vehicle_id) = 36),
+    target_raw_sha256 TEXT NOT NULL
+        CHECK(length(target_raw_sha256) = 64 AND target_raw_sha256 NOT GLOB '*[^0-9a-f]*')
+) STRICT, WITHOUT ROWID;";
+
+/// Heads published before the table existed: the commitment of every head
+/// whose transition is still stored.
+const PHYSICAL_V3_HEAD_COMMITMENTS_BACKFILL: &str = "
+INSERT OR IGNORE INTO physical_v3_head_commitments(receipt_id, vehicle_id, target_raw_sha256)
+SELECT target_receipt_id, vehicle_id, digest FROM (
+    SELECT target_receipt_id, vehicle_id,
+           json_extract(CAST(receipt_json AS TEXT), '$.target_raw_sha256') AS digest
+      FROM physical_v3_delta_transitions
+     WHERE json_valid(CAST(receipt_json AS TEXT))
+)
+WHERE typeof(digest) = 'text' AND length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'
+  AND length(target_receipt_id) = 68 AND length(vehicle_id) = 36;";
+
+fn physical_v3_head_commitments_present(connection: &Connection) -> Result<bool, StoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+             WHERE type = 'table' AND name = 'physical_v3_head_commitments')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(StoreError::Migrate)
+}
+
+fn physical_v3_head_commitments_table(connection: &Connection) -> Result<(), StoreError> {
+    if physical_v3_head_commitments_present(connection)? {
+        return Ok(());
+    }
+    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
+        .map_err(StoreError::Migrate)?;
+    admit_writable_catalogue(&transaction)?;
+    if schema_version(&transaction)? == SCHEMA_VERSION && !physical_v3_head_commitments_present(&transaction)? {
+        transaction
+            .execute_batch(PHYSICAL_V3_HEAD_COMMITMENTS_SCHEMA)
+            .map_err(StoreError::Migrate)?;
+        transaction
+            .execute_batch(PHYSICAL_V3_HEAD_COMMITMENTS_BACKFILL)
+            .map_err(StoreError::Migrate)?;
+    }
+    transaction.commit().map_err(StoreError::Migrate)
+}
+
+/// Records, in the transaction that publishes `target` through a 1.4 changed
+/// set, the commitment that changed set signed, and prunes the vehicle's rows
+/// of heads the catalogue no longer holds.
+fn record_physical_v3_head_commitment(
+    transaction: &Transaction<'_>,
+    target: &PendingPhysicalV3Admission,
+    receipt: &serde_json::Value,
+) -> Result<(), StoreError> {
+    let digest = receipt
+        .get("target_raw_sha256")
+        .and_then(serde_json::Value::as_str)
+        .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+    let vehicle_key = target.vehicle_id.to_string();
+    transaction
+        .execute(
+            "DELETE FROM physical_v3_head_commitments
+              WHERE vehicle_id = ?1
+                AND receipt_id NOT IN (SELECT receipt_id FROM pending_physical_v3_admissions)
+                AND receipt_id NOT IN (SELECT receipt_id FROM retained_physical_v3_admissions)",
+            params![vehicle_key],
+        )
+        .map_err(StoreError::PublishManifest)?;
+    // A receipt without a well-formed commitment gave no client one to hold.
+    let Some(digest) = digest else { return Ok(()) };
+    transaction
+        .execute(
+            "INSERT OR REPLACE INTO physical_v3_head_commitments(receipt_id, vehicle_id, target_raw_sha256)
+             VALUES (?1, ?2, ?3)",
+            params![target.receipt_id, vehicle_key, digest],
+        )
+        .map_err(StoreError::PublishManifest)?;
+    Ok(())
+}
+
 impl HubStore {
     /// The `target_raw_sha256` the 1.4 changed set that published
     /// `receipt_id` signed: the commitment a client that reached the head
-    /// through it holds. `None` when no stored changed set published the head.
+    /// through it holds. Recorded when the head was published, so it is still
+    /// known after the transition expires. `None` when no changed set
+    /// published the head.
     pub(crate) fn physical_v3_published_target_raw_sha256(
         &self,
         vehicle_id: Uuid,
         receipt_id: &str,
     ) -> Result<Option<String>, StoreError> {
-        let receipt: Option<Vec<u8>> = self
-            .open_read_only_connection()?
+        self.open_read_only_connection()?
             .query_row(
-                "SELECT receipt_json FROM physical_v3_delta_transitions
-                  WHERE target_receipt_id = ?1 AND vehicle_id = ?2",
+                "SELECT target_raw_sha256 FROM physical_v3_head_commitments
+                  WHERE receipt_id = ?1 AND vehicle_id = ?2",
                 rusqlite::params![receipt_id, vehicle_id.to_string()],
                 |row| row.get(0),
             )
             .optional()
-            .map_err(StoreError::Query)?;
-        let Some(receipt) = receipt else { return Ok(None) };
-        let receipt: serde_json::Value =
-            serde_json::from_slice(&receipt).map_err(|_| StoreError::PhysicalV3AdmissionInvalid)?;
-        match receipt.get("target_raw_sha256").and_then(serde_json::Value::as_str) {
-            Some(digest) if digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
-                Ok(Some(digest.to_owned()))
-            }
-            _ => Err(StoreError::PhysicalV3AdmissionInvalid),
-        }
+            .map_err(StoreError::Query)
     }
 }

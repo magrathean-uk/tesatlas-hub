@@ -241,7 +241,16 @@ pub(crate) fn head_identity(
     admission: &PendingPhysicalV3Admission,
     hub: &HubStore,
 ) -> Result<LiveHeadIdentity, OverlayError> {
-    let target_raw_sha256 = match hub.physical_v3_published_target_raw_sha256(admission.vehicle_id, &admission.receipt_id)? {
+    let published = hub.physical_v3_published_target_raw_sha256(admission.vehicle_id, &admission.receipt_id)?;
+    identity_with(signing, admission, published)
+}
+
+fn identity_with(
+    signing: &ManifestSigning,
+    admission: &PendingPhysicalV3Admission,
+    published: Option<String>,
+) -> Result<LiveHeadIdentity, OverlayError> {
+    let target_raw_sha256 = match published {
         Some(commitment) => commitment,
         None => admission.ordered_chunks_sha256.to_string(),
     };
@@ -473,13 +482,26 @@ impl LiveOverlay {
             return Ok(Plan::Done(CatchUp::Unavailable));
         }
         let signing = ManifestSigning::from_cursor_key(cursor_key);
-        let mut identity = head_identity(&signing, &admission, hub)?;
+        let published = hub.physical_v3_published_target_raw_sha256(vehicle_id, &admission.receipt_id)?;
+        let mut identity = identity_with(&signing, &admission, published.clone())?;
         let binding = binding_of(&admission);
         let mut store = lock(&self.inner.writer);
         match store.head(vehicle_id)? {
-            // The same head: the commitment it was bound with stays, as every
-            // step of the head already carries it (the transition that held it
-            // may since have expired with its base).
+            // The same head bound with another commitment than the one its
+            // publication recorded (bound before the commitment was recorded
+            // durably): with nothing signed yet it is corrected in place; once
+            // a step carries the wrong value the head is folded into a new
+            // one, as a head's commitment never changes between its steps.
+            Some(head)
+                if same_head(&head.identity, &identity)
+                    && published.as_ref().is_some_and(|commitment| *commitment != head.identity.target_raw_sha256) =>
+            {
+                if !store.rebind_unsigned_commitment(vehicle_id, &identity)? {
+                    store.request_rotation(vehicle_id, RotationReason::CommitmentRepair)?;
+                    identity = head.identity;
+                }
+            }
+            // The same head: the commitment it was bound with stays.
             Some(head) if same_head(&head.identity, &identity) => identity = head.identity,
             existing => {
                 let seed = HeadSeed::from_head_packs(&admission.manifest, &binding, hub.packs_dir())?;
