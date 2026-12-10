@@ -1178,9 +1178,15 @@ impl ApplyWork {
                     }
                     if let Some(row) = exact.get(&("charging_processes", charge.id)) {
                         // The recorder's own process row, the position it
-                        // names (when that position is not the head's and
-                        // not a child of a drive the overlay does not hold),
-                        // and its address and geofence.
+                        // names, and its address and geofence. The position
+                        // is stored even at or below the head's highest ID: an
+                        // edited head position, or one the head never held
+                        // (committed out of order), must reach the App with
+                        // the charge. An unchanged head position is sent once
+                        // more with the charge, as the very row the App holds.
+                        // Only a child of a drive the overlay
+                        // does not hold is left out: an edit of it is an edit
+                        // of that drive.
                         if let Some(position) = row.int("position_id").and_then(|id| exact.get(&("positions", id))) {
                             let parent = position.int("drive_id");
                             let parent_live = match parent {
@@ -1190,7 +1196,7 @@ impl ApplyWork {
                                         || stored_row(tx, vehicle_id, "drives", drive_id)?.is_some_and(|stored| stored.origin == 1)
                                 }
                             };
-                            if position.id > self.head_max("positions") && parent_live {
+                            if parent_live {
                                 self.upsert(tx, &key, position, revision, parent)?;
                             }
                         }

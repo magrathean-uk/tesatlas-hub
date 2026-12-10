@@ -1111,3 +1111,45 @@ fn exact_recorder_rows_replace_the_converted_charge_its_position_and_address() {
     let step = fx.step();
     verify_like_app(&step, &fx).unwrap();
 }
+
+/// Review H-3, second round: a new charge at a standalone position whose ID is
+/// at or below the head's highest position ID (a head position edited since,
+/// or one committed out of order that the head never held) stores and sends
+/// the recorder's row with the charge, so the App never keeps the old one or
+/// an unresolved reference.
+#[test]
+fn a_new_charge_at_a_position_below_the_head_maximum_sends_the_recorder_row() {
+    use crate::{
+        hub_pack::ProjectionFixedNumericV2_2,
+        source_db_reader::LiveSessionRows,
+        sync::physical_fragments::tests::{physical_charge, physical_charging_process, physical_position},
+    };
+    let mut fx = Fx::new();
+    let (charge_id, mutations) = fx.charge(2, T0, "Somewhere New", true);
+    let sample_ids: Vec<i64> =
+        mutations.iter().filter(|mutation| mutation.entity == "charge_sample").map(|mutation| mutation.entity_id).collect();
+    let parked = HEAD_ID_BOUND - 7;
+    assert!(parked <= fx.store.head_max_id(fx.vehicle, "positions").unwrap(), "a position ID the head range covers");
+    let mut process = physical_charging_process(i32::try_from(charge_id).unwrap(), ProjectionFixedNumericV2_2::Finite(420));
+    process.position_id = i32::try_from(parked).unwrap();
+    process.address_id = None;
+    let mut position = physical_position();
+    position.id = i32::try_from(parked).unwrap();
+    position.drive_id = None;
+    position.latitude_e6 = ProjectionFixedNumericV2_2::Finite(52_000_777);
+    let sessions = LiveSessionRows {
+        charging_processes: vec![process],
+        positions: vec![position],
+        charges: sample_ids.iter().map(|id| physical_charge(i32::try_from(*id).unwrap(), i32::try_from(charge_id).unwrap())).collect(),
+        ..LiveSessionRows::default()
+    };
+    let exact_rows = super::convert::exact_session_rows(&sessions).unwrap();
+    let exact = super::store::exact_rows_by_key(exact_rows.clone());
+    assert!(matches!(fx.store.apply_mutations_exact(fx.vehicle, &mutations, &exact).unwrap(), ApplyOutcome::Applied { .. }));
+    let rows = fx.store.rows(fx.vehicle, true).unwrap();
+    let expected = exact_rows.iter().find(|row| row.table == "positions" && row.id == parked).unwrap();
+    let stored = rows.iter().find(|row| row.table == "positions" && row.id == parked);
+    assert_eq!(stored.map(LiveRow::digest), Some(expected.digest()), "the charge's position is the recorder's row");
+    let step = fx.step();
+    verify_like_app(&step, &fx).unwrap();
+}

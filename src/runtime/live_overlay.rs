@@ -688,6 +688,27 @@ impl LiveOverlay {
             })
             .map(|(id, _)| *id)
             .collect();
+        // A sample the view listed that the recorder no longer holds was
+        // deleted after the view committed: it is never converted from the
+        // view and signed. One the overlay already published folds (a step
+        // cannot delete); one it never sent is left out, as a full
+        // publication of the recorder leaves it out.
+        let mut samples: Vec<&(i64, i64, String)> = Vec::with_capacity(work.samples.len());
+        for sample in &work.samples {
+            let (charge, id, _) = sample;
+            if !closed_charges.contains(charge) {
+                // A sample of a charge that is not closed has no root to join.
+                continue;
+            }
+            if !exact.contains_key(&("charges", *id)) {
+                if store.child_ids(vehicle_id, "charges", *charge)?.contains(id) {
+                    store.request_rotation(vehicle_id, RotationReason::Tombstone)?;
+                    return Ok(CatchUp::Fold(FoldCause::UnpublishableChange));
+                }
+                continue;
+            }
+            samples.push(sample);
+        }
         let mut mutations = Vec::new();
         let mut revision = head.applied_revision;
         let mut push = |mutations: &mut Vec<SyncMutation>, entity: &str, entity_id: i64, payload: String| {
@@ -700,11 +721,8 @@ impl LiveOverlay {
         for (id, json) in &charges {
             push(&mut mutations, "charge", *id, json.clone());
         }
-        for (charge, id, json) in &work.samples {
-            // A sample of a charge that is not closed has no root to join.
-            if closed_charges.contains(charge) {
-                push(&mut mutations, "charge_sample", *id, json.clone());
-            }
+        for (_, id, json) in samples {
+            push(&mut mutations, "charge_sample", *id, json.clone());
         }
         if !mutations.is_empty() {
             match store.apply_mutations_exact(vehicle_id, &mutations, &exact)? {
