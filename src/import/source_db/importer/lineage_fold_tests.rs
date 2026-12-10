@@ -136,56 +136,39 @@ fn a_lineage_with_room_or_no_smaller_fold_is_kept() {
     assert_eq!(fold(1), LineageFoldBeforeImport::Kept);
 }
 
-/// The full import's loop: a capacity refusal folds the lineage and runs the
-/// pass once more; a second refusal stands; a lineage that does not fold
-/// keeps the refusal without a second pass.
+/// The full import's loop: a capacity refusal folds the lineage and lets
+/// the pass run once more; a second refusal in the same import stands; a
+/// lineage that does not fold keeps the refusal without a second pass.
 #[test]
 fn a_full_imports_capacity_refusal_folds_once_and_runs_the_pass_again() {
     let fixture = fixture();
     let vehicle_id = fixture.binding.vehicle_id;
     collect(&fixture);
     let used = packs_in_use(&fixture);
-    // The loop takes the publication gate itself, as the importer does.
-    let Fixture { _temporary, store, cursor_key, gate, .. } = fixture;
-    drop(gate);
-    let packs_in_use = |store: &HubStore| {
-        let lineage = store.lineage_manifest_for_vehicle(vehicle_id).expect("lineage").expect("lineage");
-        lineage.base.packs.len() + lineage.deltas.len()
+    let step = |used, limit, folded: &mut bool| {
+        fold_once_after_capacity_refusal(
+            &fixture.store,
+            &fixture.gate,
+            &fixture.cursor_key,
+            vehicle_id,
+            used,
+            limit,
+            folded,
+        )
     };
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-    let passes = std::cell::Cell::new(0);
-    let refused_once = async |_| {
-        passes.set(passes.get() + 1);
-        if passes.get() == 1 {
-            Ok(ImportPass::CapacityRefused { vehicle_id, used, limit: used + 1 })
-        } else {
-            Err(SourceDbImportError::HistoryRefreshTimedOut)
-        }
-    };
-    let second = runtime.block_on(import_passes_with_capacity_fold(
-        &store,
-        &cursor_key,
-        SourceDbMigrationProgressReporter::default(),
-        refused_once,
-    ));
-    assert!(matches!(second, Err(SourceDbImportError::HistoryRefreshTimedOut)), "{second:?}");
-    assert_eq!(passes.get(), 2, "the pass ran again after the fold");
-    assert_eq!(packs_in_use(&store), 1, "the lineage was folded between the passes");
+    let mut folded = false;
+    step(used, used + 1, &mut folded).expect("the first refusal folds and the pass runs again");
+    assert!(folded);
+    assert_eq!(packs_in_use(&fixture), 1, "the lineage was folded between the passes");
+    let again = step(1, 2, &mut folded).expect_err("a second refusal in the same import stands");
+    assert!(matches!(again, SourceDbImportError::ImportBaseReplacementRefused { used: 1, limit: 2 }), "{again:?}");
 
-    // Refused again on the fresh base: the refusal stands, no third pass.
-    passes.set(0);
-    let always_refused = async |_| {
-        passes.set(passes.get() + 1);
-        Ok(ImportPass::CapacityRefused { vehicle_id, used: 1, limit: 1 })
-    };
-    let stands = runtime.block_on(import_passes_with_capacity_fold(
-        &store,
-        &cursor_key,
-        SourceDbMigrationProgressReporter::default(),
-        always_refused,
-    ));
-    assert!(matches!(stands, Err(SourceDbImportError::ImportBaseReplacementRefused { used: 1, limit: 1 })), "{stands:?}");
-    assert_eq!(passes.get(), 1, "a single-pack lineage does not fold, so the pass does not run again");
+    // A new import on the single-pack lineage: nothing to fold, so the
+    // refusal stands at once.
+    let mut folded = false;
+    let stands = step(1, 1, &mut folded).expect_err("a single pack does not fold");
+    assert!(matches!(stands, SourceDbImportError::ImportBaseReplacementRefused { used: 1, limit: 1 }), "{stands:?}");
+    assert!(!folded);
 }
 
 /// What [`route_capacity_refusal`] made of a refusal: the original refusal,

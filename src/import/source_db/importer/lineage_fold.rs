@@ -106,31 +106,29 @@ fn fold_lineage_after_capacity_refusal(
     )
 }
 
-/// Runs an import pass; a full import's capacity refusal on a foldable
-/// lineage ([`ImportPass::CapacityRefused`]) folds the lineage and runs the
-/// pass once more on the fresh base. A second refusal, or a fold that did
-/// not happen, stands as `ImportBaseReplacementRefused`.
-async fn import_passes_with_capacity_fold(
+/// After a full import pass was refused for capacity
+/// ([`ImportPass::CapacityRefused`], `used` of `limit` packs): `Ok` when
+/// the lineage was folded and the pass may run once more on the fresh base;
+/// the refusal when it was already folded for this import or does not fold.
+fn fold_once_after_capacity_refusal(
     store: &HubStore,
+    publication_gate: &PublicationGate,
     cursor_key: &CursorKey,
-    progress: SourceDbMigrationProgressReporter,
-    pass: impl AsyncFn(SourceDbMigrationProgressReporter) -> Result<ImportPass, SourceDbImportError>,
-) -> Result<CapturedSourceDbImport, SourceDbImportError> {
-    let mut folded = false;
-    loop {
-        let (vehicle_id, used, limit) = match pass(progress.clone()).await? {
-            ImportPass::Captured(captured) => return Ok(*captured),
-            ImportPass::CapacityRefused { vehicle_id, used, limit } => (vehicle_id, used, limit),
-        };
-        let refused = SourceDbImportError::ImportBaseReplacementRefused { used, limit };
-        if folded {
-            return Err(refused);
+    vehicle_id: Uuid,
+    used: usize,
+    limit: usize,
+    folded: &mut bool,
+) -> Result<(), SourceDbImportError> {
+    let refused = SourceDbImportError::ImportBaseReplacementRefused { used, limit };
+    if *folded {
+        return Err(refused);
+    }
+    match fold_lineage_after_capacity_refusal(store, publication_gate, cursor_key, vehicle_id)? {
+        LineageFoldBeforeImport::Folded { .. } => {
+            *folded = true;
+            Ok(())
         }
-        let publication_gate = store.acquire_publication_gate().await?;
-        match fold_lineage_after_capacity_refusal(store, &publication_gate, cursor_key, vehicle_id)? {
-            LineageFoldBeforeImport::Folded { .. } => folded = true,
-            LineageFoldBeforeImport::NotNeeded | LineageFoldBeforeImport::Kept => return Err(refused),
-        }
+        LineageFoldBeforeImport::NotNeeded | LineageFoldBeforeImport::Kept => Err(refused),
     }
 }
 

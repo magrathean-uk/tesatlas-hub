@@ -841,15 +841,22 @@ async fn import_from_postgres_with_updates_capture_policy(
     progress: SourceDbMigrationProgressReporter,
     cutover_policy: CaptureCutoverPolicy<'_>,
 ) -> Result<CapturedSourceDbImport, SourceDbImportError> {
-    let pass = async |progress| {
+    // A full import's capacity refusal folds the lineage once and runs the
+    // pass again on the fresh base (lineage_fold.rs).
+    let mut folded = false;
+    loop {
         let publication_gate = store.acquire_publication_gate().await?;
-        import_pass(
-            store, source, password, cursor_key, request, limits, prepare_schema_22, progress, cutover_policy,
+        let pass = import_pass(
+            store, source, password, cursor_key, request, limits, prepare_schema_22, progress.clone(), cutover_policy,
             publication_gate,
-        )
-        .await
-    };
-    import_passes_with_capacity_fold(store, cursor_key, progress, pass).await
+        );
+        let (vehicle_id, used, limit) = match pass.await? {
+            ImportPass::Captured(captured) => return Ok(*captured),
+            ImportPass::CapacityRefused { vehicle_id, used, limit } => (vehicle_id, used, limit),
+        };
+        let publication_gate = store.acquire_publication_gate().await?;
+        fold_once_after_capacity_refusal(store, &publication_gate, cursor_key, vehicle_id, used, limit, &mut folded)?;
+    }
 }
 
 /// How a direct import goes on from the vehicle's V2 head.
