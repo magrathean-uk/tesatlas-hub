@@ -415,6 +415,7 @@ pub const EARLIEST_REBUILD_RETRY: Duration = Duration::from_secs(60);
 
 pub struct HistoryRefresh {
     wake: mpsc::Sender<()>,
+    catch_up: mpsc::Sender<()>,
     stop: CancellationToken,
     task: JoinHandle<()>,
     changes: HistoryChangeFeed,
@@ -452,10 +453,18 @@ impl HistoryRefresh {
         Ended: Into<HistoryRefreshTurn> + 'static,
     {
         let (wake, requests) = mpsc::channel(1);
+        let (catch_up, catch_ups) = mpsc::channel(1);
         let stop = CancellationToken::new();
         let changes = HistoryChangeFeed::default();
-        let task = tokio::spawn(refresh_loop(maintenance, requests, stop.clone(), run, probing, changes.clone()));
-        Self { wake, stop, task, changes }
+        let task = tokio::spawn(refresh_loop(
+            maintenance,
+            Signals { wake: requests, catch_up: catch_ups },
+            stop.clone(),
+            run,
+            probing,
+            changes.clone(),
+        ));
+        Self { wake, catch_up, stop, task, changes }
     }
 
     /// The per-vehicle change feed (see [`HistoryChangeFeed`]): bumped after
@@ -467,6 +476,14 @@ impl HistoryRefresh {
     /// A wake signal can be duplicated by the OS while the Mac resumes.
     pub fn wake_handle(&self) -> mpsc::Sender<()> {
         self.wake.clone()
+    }
+
+    /// Asks for a turn that only has to bring what the read model already
+    /// holds to the App (a first pairing, a device that reads only the
+    /// physical head): with a probe it reads the recorder's tail, not the
+    /// whole history. A turn already running or queued covers it.
+    pub fn catch_up_handle(&self) -> mpsc::Sender<()> {
+        self.catch_up.clone()
     }
 
     pub fn request_stop(&self) {
@@ -508,9 +525,15 @@ fn worse(a: TailVerdict, b: TailVerdict) -> TailVerdict {
     }
 }
 
+/// What wakes the refresh loop besides its timers and probes.
+struct Signals {
+    wake: mpsc::Receiver<()>,
+    catch_up: mpsc::Receiver<()>,
+}
+
 async fn refresh_loop<P, Run, Attempt, Ended>(
     maintenance: MaintenanceExclusion,
-    mut wake: mpsc::Receiver<()>,
+    signals: Signals,
     stop: CancellationToken,
     mut run: Run,
     mut probing: Option<Probing<P>>,
@@ -521,6 +544,7 @@ async fn refresh_loop<P, Run, Attempt, Ended>(
     Attempt: Future<Output = Ended>,
     Ended: Into<HistoryRefreshTurn>,
 {
+    let Signals { mut wake, mut catch_up } = signals;
     let mut is_retry = false;
     let mut mac_wake = MacWake::new();
     let mut mode = RefreshMode::Sweep;
@@ -618,6 +642,17 @@ async fn refresh_loop<P, Run, Attempt, Ended>(
                     Some(()) if !is_retry => break,
                     Some(()) => {}
                 },
+                Some(()) = catch_up.recv(), if !is_retry => {
+                    // What a probe left pending still decides the turn.
+                    if probing.is_some() {
+                        mode = match pending {
+                            TailVerdict::Sweep => RefreshMode::Sweep,
+                            TailVerdict::Recent => RefreshMode::Recent,
+                            TailVerdict::Tail | TailVerdict::Unchanged => RefreshMode::Tail,
+                        };
+                    }
+                    break;
+                }
                 _ = ticks.tick(), if probing_phase => {
                     let Some(probing) = probing.as_mut() else { continue };
                     let step = probing.probe.probe().await;
@@ -1013,6 +1048,31 @@ mod probe_tests {
         assert!(h.attempts.try_recv().is_err(), "not before the sweep interval");
         advance(Duration::from_secs(4)).await;
         assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep), "the integrity sweep");
+        h.runner.request_stop();
+    }
+
+    /// Review H-9: a catch-up request (the first App pairing) runs a turn at
+    /// once, a tail one: the overlay then publishes what the read model holds
+    /// without waiting for the next recorder change or the sweep.
+    #[tokio::test(start_paused = true)]
+    async fn a_catch_up_request_runs_one_tail_turn_at_once() {
+        let mut h = harness(vec![(HistoryRefreshOutcome::Current, false, false)]);
+        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
+        settle().await;
+        advance(PROBE * 3).await;
+        assert!(h.attempts.try_recv().is_err(), "a quiet recorder runs nothing");
+        let catch_up = h.runner.catch_up_handle();
+        catch_up.try_send(()).unwrap();
+        settle().await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Tail), "the request runs a tail turn at once");
+        advance(PROBE * 3).await;
+        assert!(h.attempts.try_recv().is_err(), "and nothing after it");
+        // A probe that could not answer left a sweep pending: the request runs that.
+        h.script.push(ProbeStep::Unavailable);
+        advance(PROBE).await;
+        catch_up.try_send(()).unwrap();
+        settle().await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep));
         h.runner.request_stop();
     }
 

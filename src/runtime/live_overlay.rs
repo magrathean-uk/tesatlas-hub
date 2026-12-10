@@ -279,15 +279,63 @@ fn binding_of(admission: &PendingPhysicalV3Admission) -> ProjectionBinding {
 /// Routes read it per request, so the order of starting the router and the
 /// history service does not matter.
 #[derive(Default)]
-pub(crate) struct LiveOverlaySlot(std::sync::RwLock<Option<LiveOverlay>>);
+pub(crate) struct LiveOverlaySlot {
+    overlay: std::sync::RwLock<Option<LiveOverlay>>,
+    /// Wakes the history service for an overlay catch-up (see
+    /// [`install_catch_up_wake`]).
+    catch_up: Mutex<Option<tokio::sync::mpsc::Sender<()>>>,
+    /// Paired devices whose last `changes-since` could not negotiate the
+    /// overlay (a 1.3 or 1.4 request: 1.6 and 1.7 keep the 1.4 request). They
+    /// read only the physical head, so a change the overlay carries must
+    /// still reach a new head for them. Kept for the process: after a
+    /// restart a device is listed again by its next request.
+    head_readers: Mutex<BTreeSet<Uuid>>,
+}
 
 impl LiveOverlaySlot {
     pub(crate) fn get(&self) -> Option<LiveOverlay> {
-        self.0.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+        self.overlay.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
     fn set(&self, overlay: Option<LiveOverlay>) {
-        *self.0.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = overlay;
+        *self.overlay.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = overlay;
+    }
+
+    /// Asks the history service for a turn that brings the overlay and the
+    /// App's packs up to the read model. A turn already queued covers it.
+    pub(crate) fn wake_catch_up(&self) {
+        if let Some(sender) = lock(&self.catch_up).as_ref() {
+            let _ = sender.try_send(());
+        }
+    }
+
+    /// Records how a device asked for changes: `live` when its request
+    /// negotiated the overlay. A device newly seen reading only the head
+    /// wakes a catch-up, so a change the overlay already carries goes on to a
+    /// new head for it.
+    pub(crate) fn note_changes_reader(&self, device_id: Uuid, live: bool) {
+        let added = {
+            let mut readers = lock(&self.head_readers);
+            if live {
+                readers.remove(&device_id);
+                false
+            } else {
+                readers.insert(device_id)
+            }
+        };
+        if added {
+            self.wake_catch_up();
+        }
+    }
+
+    fn head_readers(&self) -> Vec<Uuid> {
+        lock(&self.head_readers).iter().copied().collect()
+    }
+
+    /// A slot of its own for a test, whose catch-up requests go to `sender`.
+    #[cfg(test)]
+    pub(crate) fn with_catch_up_wake(sender: tokio::sync::mpsc::Sender<()>) -> Self {
+        Self { catch_up: Mutex::new(Some(sender)), ..Self::default() }
     }
 }
 
@@ -305,6 +353,20 @@ pub fn forward_history_changes(feed: crate::runtime::history_refresh::HistoryCha
 
 pub fn install(overlay: LiveOverlay) {
     process_slot().set(Some(overlay));
+}
+
+/// Where the routes of this process send a catch-up request: the first App
+/// pairing (an overlay with nothing to serve skipped its earlier turns) and a
+/// device that reads only the physical head.
+pub fn install_catch_up_wake(sender: tokio::sync::mpsc::Sender<()>) {
+    *lock(&process_slot().catch_up) = Some(sender);
+}
+
+/// Devices of this process that read only the physical head (see
+/// [`LiveOverlaySlot::note_changes_reader`]); the history service checks
+/// which of them are still paired.
+pub fn head_only_readers() -> Vec<Uuid> {
+    process_slot().head_readers()
 }
 
 /// Stops serving the overlay from the routes of this process.
@@ -447,19 +509,34 @@ impl LiveOverlay {
             samples: Vec::new(),
             charge_stamps: Vec::new(),
         };
-        let Some(sessions) = hub.live_overlay_sessions(vehicle_id)? else {
+        let Some(mut sessions) = hub.live_overlay_sessions(vehicle_id)? else {
             // Nothing is ahead of the head; an interrupted earlier turn may
             // still have rows waiting for their step.
             return Ok(Plan::Work(Box::new(nothing(binding.selected_car_id))));
         };
-        // A session at or below the head's own highest ID belongs to the head:
-        // the view re-read it, so it was edited, and a step cannot carry that.
+        // A session at or below the head's own highest ID belongs to the head.
+        // One the view removed is a deletion, one whose rows it wrote an edit:
+        // a step can carry neither. One it only re-read (it shares a source
+        // checkpoint range with a new session) and wrote unchanged is neither.
         let head_drive = store.head_max_id(vehicle_id, "drives")?;
         let head_charge = store.head_max_id(vehicle_id, "charging_processes")?;
-        if sessions.drive_ids.iter().any(|id| *id <= head_drive) || sessions.charge_ids.iter().any(|id| *id <= head_charge) {
+        if sessions.removed_drive_ids.iter().any(|id| *id <= head_drive)
+            || sessions.removed_charge_ids.iter().any(|id| *id <= head_charge)
+        {
+            store.request_rotation(vehicle_id, RotationReason::Tombstone)?;
+            return Ok(Plan::Done(CatchUp::Fold(FoldCause::UnpublishableChange)));
+        }
+        if sessions.changed_drive_ids.iter().any(|id| *id <= head_drive)
+            || sessions.changed_charge_ids.iter().any(|id| *id <= head_charge)
+        {
             store.request_rotation(vehicle_id, RotationReason::HeadRootEdit)?;
             return Ok(Plan::Done(CatchUp::Fold(FoldCause::UnpublishableChange)));
         }
+        // What the head holds unchanged is not the overlay's to publish.
+        sessions.drives.retain(|(id, _)| *id > head_drive);
+        sessions.drive_routes.retain(|(id, _)| *id > head_drive);
+        sessions.charges.retain(|(id, _)| *id > head_charge);
+        sessions.charge_samples.retain(|(charge, _, _)| *charge > head_charge);
         // A live session the read model no longer holds was deleted in the
         // recorder. A step never deletes: the head is folded, and the new head
         // reaches the App without it.
@@ -765,5 +842,45 @@ impl LiveOverlay {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+
+    /// Review H-1: a device whose request cannot negotiate the overlay is
+    /// listed as a head reader (waking one catch-up, so what the overlay
+    /// already carries goes on to a new head), and leaves the list once it
+    /// asks the 1.5 way.
+    #[test]
+    fn a_head_only_reader_is_listed_once_and_wakes_one_catch_up() {
+        let (sender, mut woken) = tokio::sync::mpsc::channel(1);
+        let slot = LiveOverlaySlot::with_catch_up_wake(sender);
+        let (old_app, new_app) = (Uuid::from_u128(14), Uuid::from_u128(15));
+        slot.note_changes_reader(new_app, true);
+        assert!(woken.try_recv().is_err(), "an App that negotiates the overlay needs no head");
+        assert!(slot.head_readers().is_empty());
+        slot.note_changes_reader(old_app, false);
+        assert_eq!(woken.try_recv(), Ok(()), "a new head reader wakes a catch-up");
+        slot.note_changes_reader(old_app, false);
+        assert!(woken.try_recv().is_err(), "a known head reader wakes nothing");
+        assert_eq!(slot.head_readers(), vec![old_app]);
+        // The App was updated: it asks the 1.5 way and needs no head of its own.
+        slot.note_changes_reader(old_app, true);
+        assert!(slot.head_readers().is_empty());
+    }
+
+    /// Review H-9: a pairing wakes a catch-up; without a history service
+    /// installed it is a no-op.
+    #[test]
+    fn a_catch_up_request_reaches_the_installed_service_and_coalesces() {
+        LiveOverlaySlot::default().wake_catch_up();
+        let (sender, mut woken) = tokio::sync::mpsc::channel(1);
+        let slot = LiveOverlaySlot::with_catch_up_wake(sender);
+        slot.wake_catch_up();
+        slot.wake_catch_up();
+        assert_eq!(woken.try_recv(), Ok(()));
+        assert!(woken.try_recv().is_err(), "one queued request covers both");
     }
 }

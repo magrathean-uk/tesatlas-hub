@@ -285,14 +285,21 @@ pub enum FoldCause {
 pub enum PackCatchUp {
     /// The overlay serves the change; nothing is rebuilt.
     LiveOverlay,
+    /// The overlay serves the change to the Apps that negotiate it, but a
+    /// paired device reads only the physical head (a 1.3 or 1.4 request):
+    /// publish a new head for it with the rate-limited rebuild, as before the
+    /// overlay.
+    PublishHead,
     /// Fold the live rows into a new head (the full pipeline, once per interval).
     FoldIntoNewHead(FoldCause),
     /// No overlay: the full rebuild brings the packs up, as before.
     FullRebuild,
 }
 
-pub fn pack_catch_up(state: OverlayState) -> PackCatchUp {
+/// `head_readers`: a paired device reads only the physical head.
+pub fn pack_catch_up(state: OverlayState, head_readers: bool) -> PackCatchUp {
     match state {
+        OverlayState::Serving if head_readers => PackCatchUp::PublishHead,
         OverlayState::Serving => PackCatchUp::LiveOverlay,
         OverlayState::FoldRequired(cause) => PackCatchUp::FoldIntoNewHead(cause),
         OverlayState::Unavailable => PackCatchUp::FullRebuild,
@@ -474,11 +481,14 @@ impl HistoryRebuilder {
     /// The JSON read model is ahead of the App's packs. With the live overlay
     /// serving, appends reach the App as changed sets and no rebuild starts;
     /// only a fold (the journal past its bound, a change a step cannot
-    /// carry) or a Hub without the overlay goes through `consider`, so the
-    /// rate limit, the crash back-off and the stop token apply to it as ever.
+    /// carry), a paired device that reads only the physical head
+    /// (`head_readers`) or a Hub without the overlay goes through
+    /// `consider`, so the rate limit, the crash back-off and the stop token
+    /// apply to it as ever.
     pub async fn catch_up_sync_packs<Rebuild, Work>(
         &self,
         overlay: OverlayState,
+        head_readers: bool,
         stop: &CancellationToken,
         rebuild: Rebuild,
     ) -> PackCatchUpOutcome
@@ -486,12 +496,12 @@ impl HistoryRebuilder {
         Rebuild: FnOnce(RebuildProgressSink, CancellationToken) -> Work,
         Work: Future<Output = RebuildRun> + Send,
     {
-        match pack_catch_up(overlay) {
+        match pack_catch_up(overlay, head_readers) {
             PackCatchUp::LiveOverlay => {
                 self.note_current();
                 PackCatchUpOutcome::Overlay
             }
-            PackCatchUp::FoldIntoNewHead(_) | PackCatchUp::FullRebuild => PackCatchUpOutcome::Rebuild(
+            PackCatchUp::PublishHead | PackCatchUp::FoldIntoNewHead(_) | PackCatchUp::FullRebuild => PackCatchUpOutcome::Rebuild(
                 self.consider(HistoryRefreshReason::SyncPacksBehind, stop, rebuild).await,
             ),
         }
@@ -923,24 +933,25 @@ mod tests {
         rebuilder.note_waiting(RebuildWaiting::NoPairedApp);
         for _ in 0..5 {
             let outcome = rebuilder
-                .catch_up_sync_packs(OverlayState::Serving, &stop, counted(&runs, || RebuildRun::Succeeded))
+                .catch_up_sync_packs(OverlayState::Serving, false, &stop, counted(&runs, || RebuildRun::Succeeded))
                 .await;
             assert!(matches!(outcome, PackCatchUpOutcome::Overlay), "{outcome:?}");
         }
         assert_eq!(runs.load(Ordering::SeqCst), 0, "appends never start a rebuild");
         assert!(store.history_rebuild_state().unwrap().waiting.is_none());
-        assert_eq!(pack_catch_up(OverlayState::Serving), PackCatchUp::LiveOverlay);
+        assert_eq!(pack_catch_up(OverlayState::Serving, false), PackCatchUp::LiveOverlay);
 
         // The journal passed its bound: the fold runs the rebuild pipeline once...
         let bound = OverlayState::FoldRequired(FoldCause::JournalBound);
-        assert_eq!(pack_catch_up(bound), PackCatchUp::FoldIntoNewHead(FoldCause::JournalBound));
-        let outcome = rebuilder.catch_up_sync_packs(bound, &stop, counted(&runs, || RebuildRun::Succeeded)).await;
+        assert_eq!(pack_catch_up(bound, false), PackCatchUp::FoldIntoNewHead(FoldCause::JournalBound));
+        let outcome = rebuilder.catch_up_sync_packs(bound, false, &stop, counted(&runs, || RebuildRun::Succeeded)).await;
         assert!(matches!(outcome, PackCatchUpOutcome::Rebuild(RebuildOutcome::Succeeded)), "{outcome:?}");
         assert_eq!(runs.load(Ordering::SeqCst), 1);
         // ...and is held to the interval like any other rebuild.
         let again = rebuilder
             .catch_up_sync_packs(
                 OverlayState::FoldRequired(FoldCause::UnpublishableChange),
+                false,
                 &stop,
                 counted(&runs, || RebuildRun::Succeeded),
             )
@@ -952,11 +963,45 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 1);
         // Without the overlay the packs move only with a full rebuild, as before.
         clock.store(START + INTERVAL_MS, Ordering::SeqCst);
-        assert_eq!(pack_catch_up(OverlayState::Unavailable), PackCatchUp::FullRebuild);
+        assert_eq!(pack_catch_up(OverlayState::Unavailable, false), PackCatchUp::FullRebuild);
         let outcome = rebuilder
-            .catch_up_sync_packs(OverlayState::Unavailable, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .catch_up_sync_packs(OverlayState::Unavailable, false, &stop, counted(&runs, || RebuildRun::Succeeded))
             .await;
         assert!(matches!(outcome, PackCatchUpOutcome::Rebuild(RebuildOutcome::Succeeded)), "{outcome:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
+
+    /// Review H-1: a 1.4 or 1.6 App reads only the physical head. With the
+    /// overlay serving an append, a paired device of that kind still gets
+    /// the rate-limited head publication the Hub ran before the overlay.
+    #[tokio::test(start_paused = true)]
+    async fn appends_the_overlay_serves_still_publish_a_head_for_a_head_only_reader() {
+        let (rebuilder, clock, _store, _data) = rebuilder(true);
+        let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+        assert_eq!(pack_catch_up(OverlayState::Serving, true), PackCatchUp::PublishHead);
+        let outcome = rebuilder
+            .catch_up_sync_packs(OverlayState::Serving, true, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(outcome, PackCatchUpOutcome::Rebuild(RebuildOutcome::Succeeded)), "{outcome:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "the head reader gets a new head");
+        // Held to the interval like any other rebuild...
+        let again = rebuilder
+            .catch_up_sync_packs(OverlayState::Serving, true, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(again, PackCatchUpOutcome::Rebuild(RebuildOutcome::Deferred { .. })), "{again:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        // ...and runs again once it has passed.
+        clock.store(START + INTERVAL_MS, Ordering::SeqCst);
+        let later = rebuilder
+            .catch_up_sync_packs(OverlayState::Serving, true, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(later, PackCatchUpOutcome::Rebuild(RebuildOutcome::Succeeded)), "{later:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        // Without such a reader the overlay alone carries appends.
+        let overlay = rebuilder
+            .catch_up_sync_packs(OverlayState::Serving, false, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(overlay, PackCatchUpOutcome::Overlay), "{overlay:?}");
         assert_eq!(runs.load(Ordering::SeqCst), 2);
     }
 

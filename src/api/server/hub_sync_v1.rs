@@ -405,6 +405,7 @@ pub(super) async fn changes_since(
     {
         return match parse_live_changes_since_request(&raw) {
             Ok((request, base_live_sequence)) => {
+                state.live_overlay.note_changes_reader(device.device_id, true);
                 serve_live_changes_since(&state, scope, vehicle_id, request, base_live_sequence).await
             }
             Err(error) => request_error_response(error),
@@ -419,7 +420,10 @@ pub(super) async fn changes_since(
         .unwrap_or(false)
     {
         return match parse_physical_changes_since_request(&raw) {
-            Ok(request) => serve_physical_changes_since_14(&state, scope, vehicle_id, request),
+            Ok(request) => {
+                state.live_overlay.note_changes_reader(device.device_id, false);
+                serve_physical_changes_since_14(&state, scope, vehicle_id, request)
+            }
             Err(error) => request_error_response(error),
         };
     }
@@ -458,6 +462,8 @@ pub(super) async fn changes_since(
             );
         }
     };
+    // A 1.3 request: this device reads only what a full import publishes.
+    state.live_overlay.note_changes_reader(device.device_id, false);
 
     if request.base_manifest_schema == "2.1" {
         state

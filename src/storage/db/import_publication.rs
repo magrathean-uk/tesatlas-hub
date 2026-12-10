@@ -420,6 +420,9 @@ fn finish_history_import_revision_in(
     {
         return Err(StoreError::ImportGenerationConflict);
     }
+    // Before the new checkpoint replaces the prior basis: the stored source
+    // routes this revision may have changed are dropped.
+    invalidate_retained_drive_routes_in(connection, vehicle_id, recorded.position_checkpoint.as_ref())?;
     let checkpoint_key = history_position_checkpoint_key(vehicle_id);
     if let Some(checkpoint) = recorded.position_checkpoint {
         let value = serde_json::to_string(&CommittedHistoryPositionCheckpoint {
