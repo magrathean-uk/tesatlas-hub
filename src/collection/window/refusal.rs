@@ -95,6 +95,9 @@ pub enum Refusal {
     VoidTarget,
     #[error("the reservation's grant may have been published")]
     PossiblyPublished,
+    // Always-on collection.
+    #[error("collection windows are off: this Hub collects always on")]
+    AlwaysOn,
 }
 
 impl Refusal {
@@ -144,6 +147,7 @@ impl Refusal {
             Self::IssuerExists => "issuer_exists",
             Self::VoidTarget => "void_target",
             Self::PossiblyPublished => "possibly_published",
+            Self::AlwaysOn => "always_on",
         }
     }
 }

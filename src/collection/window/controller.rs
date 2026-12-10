@@ -22,8 +22,9 @@ use crate::db::{
 };
 
 use super::{
-    BOOT_TIME_TOLERANCE_SECONDS, CLOCK_FLOOR_EPOCH_SECONDS, DRIFT_TOLERANCE_SECONDS,
-    NTP_MAX_OFFSET_SECONDS, NTP_RECHECK_SECONDS, SUPERVISOR_POLL_SECONDS,
+    ALWAYS_ON_HORIZON_SECONDS, ALWAYS_ON_RENEW_SECONDS, BOOT_TIME_TOLERANCE_SECONDS,
+    CLOCK_FLOOR_EPOCH_SECONDS, DRIFT_TOLERANCE_SECONDS, NTP_MAX_OFFSET_SECONDS,
+    NTP_RECHECK_SECONDS, SUPERVISOR_POLL_SECONDS,
     anchor::AnchorStore,
     claim::{FileLock, HostClaim, LockMode},
     clock::{
@@ -166,6 +167,9 @@ pub struct WindowStatus {
     pub in_drive_grace: bool,
     /// The drive grace end while in grace.
     pub drive_grace_until: Option<i64>,
+    /// Always-on collection (`[collector] mode = "always_on"`): no window,
+    /// the phase reads Open for as long as the service runs.
+    pub always_on: bool,
 }
 
 /// Held for the whole of an import; it blocks `window open` (`import_running`).
@@ -190,6 +194,8 @@ struct Inner {
     /// When (monotonic) the last tick began: in a drive grace the next one
     /// is due a supervisor poll after it, not after the tick ended.
     tick_started_mono: Option<u64>,
+    /// Always-on collection: the wall deadline the gate was last opened to.
+    always_on_until: Option<i64>,
 }
 
 pub struct WindowController {
@@ -202,6 +208,10 @@ pub struct WindowController {
     gate: EgressGate,
     handback: Arc<dyn HandbackSource>,
     inner: Mutex<Inner>,
+    /// Always-on collection: no trust, anchor, time probe, grant or host
+    /// claim; the gate is held open and the supervisor keeps the collector
+    /// running (non-macOS builds only; the configuration refuses it on macOS).
+    always_on: bool,
 }
 
 /// One time probe, read against the offset limit.
@@ -307,7 +317,71 @@ impl WindowController {
     /// (design 2.9). It never fails: an unverifiable store is reported as
     /// `Faulted` and refuses every open.
     pub fn start(config: WindowConfig, deps: WindowDeps) -> (Self, ResumeOutcome) {
-        let controller = Self {
+        let controller = Self::build(config, deps, false);
+        let outcome = {
+            let mut inner = controller.lock();
+            controller.resume_locked(&mut inner)
+        };
+        // The ledger's handbacks reach the store before a window left open
+        // in it is sealed as a restore's (M03-T22); one that cannot keeps the
+        // store's heads refused and is retried by the supervisor. A window
+        // resumed Pending or Open defers both until it closes (DEC-140).
+        if outcome != ResumeOutcome::Faulted {
+            if controller.window_active() {
+                controller.defer_coverage_reconciliation();
+            } else if controller.reconcile_coverage() {
+                controller.seal_restored_coverage();
+            }
+        }
+        (controller, outcome)
+    }
+
+    /// Builds the controller for always-on collection. Nothing of the window
+    /// model is read or needed: no trust document, consumption anchor, time
+    /// probe, grant or host claim. The window directory's state is left as it
+    /// is and no window is resumed; the handbacks its ledger already holds
+    /// still reach the store, and a window a restored store left open is
+    /// sealed, exactly as at a start with no window open here. The gate opens
+    /// at once and stays open; the single-collector protections that do not
+    /// depend on a window (the process lifetime lock, the collector lease)
+    /// still apply. The anchor and probe in `deps` are never called.
+    pub fn start_always_on(config: WindowConfig, deps: WindowDeps) -> Self {
+        let controller = Self::build(config, deps, true);
+        if controller.reconcile_coverage() {
+            controller.seal_restored_coverage();
+        }
+        {
+            let mut inner = controller.lock();
+            controller.keep_always_on_gate_open(&mut inner);
+        }
+        controller
+    }
+
+    /// Whether this controller runs always-on collection.
+    pub fn is_always_on(&self) -> bool {
+        self.always_on
+    }
+
+    /// Opens the gate again when it is shut (a deadline was seen) or its
+    /// deadline is within the renewal margin.
+    fn keep_always_on_gate_open(&self, inner: &mut Inner) {
+        let wall = self.clock.wall();
+        let mono = self.clock.mono();
+        let due = !self.gate.is_open()
+            || inner
+                .always_on_until
+                .is_none_or(|until| until.saturating_sub(wall) <= ALWAYS_ON_RENEW_SECONDS);
+        if due {
+            let until = wall.saturating_add(ALWAYS_ON_HORIZON_SECONDS);
+            let horizon = ALWAYS_ON_HORIZON_SECONDS as u64;
+            self.gate.open_always_on(until, mono.saturating_add(horizon));
+            inner.always_on_until = Some(until);
+            tracing::info!(until, "always-on collection: the egress gate is open");
+        }
+    }
+
+    fn build(config: WindowConfig, deps: WindowDeps, always_on: bool) -> Self {
+        Self {
             host_id: config.host_id,
             claim_path: config.claim_path,
             store: WindowStore::new(&config.dir),
@@ -327,24 +401,10 @@ impl WindowController {
                 fault: false,
                 last_handback: None,
                 tick_started_mono: None,
+                always_on_until: None,
             }),
-        };
-        let outcome = {
-            let mut inner = controller.lock();
-            controller.resume_locked(&mut inner)
-        };
-        // The ledger's handbacks reach the store before a window left open
-        // in it is sealed as a restore's (M03-T22); one that cannot keeps the
-        // store's heads refused and is retried by the supervisor. A window
-        // resumed Pending or Open defers both until it closes (DEC-140).
-        if outcome != ResumeOutcome::Faulted {
-            if controller.window_active() {
-                controller.defer_coverage_reconciliation();
-            } else if controller.reconcile_coverage() {
-                controller.seal_restored_coverage();
-            }
+            always_on,
         }
-        (controller, outcome)
     }
 
     pub fn gate(&self) -> &EgressGate {
@@ -370,6 +430,27 @@ impl WindowController {
     // ---- status ----------------------------------------------------------
 
     pub fn status(&self) -> WindowStatus {
+        if self.always_on {
+            return WindowStatus {
+                trusted: false,
+                faulted: false,
+                phase: Phase::Open,
+                close_reason: None,
+                seq: None,
+                grant_digest: None,
+                starts_at: None,
+                deadline: None,
+                opened_at: None,
+                closing_at: None,
+                last_handback: None,
+                stalls: Vec::new(),
+                stall_from: None,
+                drive_grace_seconds: None,
+                in_drive_grace: false,
+                drive_grace_until: None,
+                always_on: true,
+            };
+        }
         let inner = self.lock();
         let state = &inner.state;
         WindowStatus {
@@ -389,6 +470,7 @@ impl WindowController {
             drive_grace_seconds: state.grant.as_ref().and_then(|grant| grant.body.drive_grace_seconds),
             in_drive_grace: state.phase == Phase::Open && state.drive_grace_until.is_some(),
             drive_grace_until: state.drive_grace_until,
+            always_on: false,
         }
     }
 
@@ -424,6 +506,9 @@ impl WindowController {
     /// directory, so rerunning it kills every earlier grant and no restore
     /// can revive one. Refused unless Closed and no import is running.
     pub fn trust(&self, document: &TrustDocument) -> Result<(), Refusal> {
+        if self.always_on {
+            return Err(Refusal::AlwaysOn);
+        }
         document.verifying_key()?;
         let mut inner = self.lock();
         if !inner.fault && inner.state.phase != Phase::Closed {
@@ -459,6 +544,7 @@ impl WindowController {
             fault: false,
             last_handback: None,
             tick_started_mono: None,
+            always_on_until: None,
         };
         self.gate.close();
         Ok(())
@@ -538,6 +624,9 @@ impl WindowController {
     /// stable code with no state change and no network access beyond the
     /// time probe.
     pub fn open(&self, grant_bytes: &[u8]) -> Result<WindowStatus, Refusal> {
+        if self.always_on {
+            return Err(Refusal::AlwaysOn);
+        }
         let mut inner = self.lock();
         if inner.fault {
             return Err(Refusal::StateUnverifiable);
@@ -889,6 +978,11 @@ impl WindowController {
     /// gate checks the deadline itself, so a missed tick cannot extend a window.
     pub fn tick(&self) -> Result<Phase, Refusal> {
         let mut inner = self.lock();
+        if self.always_on {
+            // No clock guard, time probe or deadline: the gate is kept open.
+            self.keep_always_on_gate_open(&mut inner);
+            return Ok(Phase::Open);
+        }
         if inner.fault {
             return Err(Refusal::StateUnverifiable);
         }
@@ -1162,6 +1256,12 @@ impl WindowController {
     /// Operator or service close (`operator_close`, `relogin_needed`,
     /// `owner_api_refused`). A no-op unless Pending or Open.
     pub fn close(&self, reason: CloseReason) {
+        if self.always_on {
+            // No window to close: the collector's own stop and the
+            // supervisor's restart rules decide what runs.
+            tracing::info!(reason = reason.code(), "always-on collection: no window to close");
+            return;
+        }
         let mut inner = self.lock();
         let wall = self.clock.wall();
         self.begin_close(&mut inner, reason, wall);
@@ -1169,6 +1269,13 @@ impl WindowController {
 
     /// Records an interval in which the collector was not running.
     pub fn record_gap(&self, start: i64, end: i64) -> Result<(), Refusal> {
+        if self.always_on {
+            // No window records it: the time without a collector is logged.
+            if end > start {
+                tracing::warn!(start, end, "always-on collection: the collector was not running");
+            }
+            return Ok(());
+        }
         let mut inner = self.lock();
         if matches!(inner.state.phase, Phase::Open | Phase::Closing) {
             self.record_gap_locked(&mut inner, start, end)?;
@@ -1848,6 +1955,11 @@ impl WindowController {
     /// import, so `window open` is refused `import_running` meanwhile; import
     /// during Pending, Open or Closing is refused `window_active`.
     pub fn import_guard(&self) -> Result<ImportGuard, Refusal> {
+        // Always-on collection is a window that never closes: no import,
+        // repair pass or recovery runs beside it under this lock.
+        if self.always_on {
+            return Err(Refusal::WindowActive);
+        }
         let inner = self.lock();
         if inner.fault {
             return Err(Refusal::StateUnverifiable);

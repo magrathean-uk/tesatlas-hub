@@ -151,7 +151,7 @@ The account and finish pages use Hub's stored refresh status, not elapsed time:
 | --- | --- |
 | `none_sent` | Taken over; first refresh at the next window. The source login is untouched. To go back now, sign out in Hub before starting the source application; its stored login has not been spent. |
 | `attempt_recorded` | Hub is refreshing the login now. Keep the source application stopped until the outcome is known. A refresh has been recorded but has no settled outcome; do not assume the source copy still works. Returning to it needs a new Tesla sign-in there. |
-| `completed` | Hub now holds the login; the source application's copy no longer works. To go back, sign out in Hub, start the source application and sign in again there. |
+| `completed` | Hub now holds the login; the source application's copy may stop working (in testing the source application kept refreshing its own copy). To go back, sign out in Hub, start the source application and sign in again there. |
 | `sign_in_required` | A refresh may have been sent. Sign in again in Hub; returning to the source application also needs a new sign-in. Sign out in Hub before going back. |
 
 Keep the source application stopped while Hub owns the login, including between

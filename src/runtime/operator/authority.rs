@@ -99,6 +99,37 @@ pub fn start_service_authority(
     Ok((Arc::new(controller), outcome))
 }
 
+/// The time probe of always-on collection: it is never asked (the controller
+/// runs no clock check without a window) and, if it were, it measures nothing
+/// and sends nothing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoTimeProbe;
+
+impl OffsetProbe for NoTimeProbe {
+    fn offset_seconds(&self) -> Result<f64, crate::collection::window::Refusal> {
+        Err(crate::collection::window::Refusal::ClockOffset)
+    }
+}
+
+/// Starts the service's always-on authority for `data_dir` (`[collector]
+/// mode = "always_on"`, non-macOS builds): no keychain anchor, issuer trust,
+/// owner dialog, network time probe or grant is used, and no window is
+/// resumed. The host id is read when the host has one; it only labels this
+/// controller.
+pub fn start_always_on_authority(data_dir: &Path, home: &Path) -> Arc<WindowController> {
+    let host_id = super::host::this_host_id().unwrap_or_else(|_| "always-on".to_owned());
+    let controller = WindowController::start_always_on(
+        service_window_config(data_dir, home, host_id),
+        service_window_deps(
+            Arc::new(crate::collection::window::MemoryAnchor::default()),
+            Arc::new(NoTimeProbe),
+            Arc::new(StoreHighWater::new(data_dir)),
+        ),
+    );
+    tracing::info!("always-on collection: no collection window is used on this Hub");
+    Arc::new(controller)
+}
+
 /// Per-table high-water marks read from the Hub database (read-only).
 #[derive(Debug, Clone)]
 pub struct StoreHighWater {
@@ -329,9 +360,19 @@ impl RecoveryGate {
     }
 }
 
+/// What keeps collection off while a credential recovery or purge runs: the
+/// import lock between windows, or the vault's custody in always-on
+/// collection. Dropping it lets collection go on.
+#[derive(Debug)]
+struct CollectionHold {
+    _import: Option<crate::collection::window::ImportGuard>,
+    _custody: Option<crate::collection::window::CustodyGuard>,
+}
+
 /// The redacted window status the operator commands print.
 pub fn status_json(status: &WindowStatus) -> Value {
     json!({
+        "collectionMode": if status.always_on { "always_on" } else { "windows" },
         "phase": status.phase,
         "trusted": status.trusted,
         "faulted": status.faulted,
@@ -371,6 +412,7 @@ fn window_status_json_reports_stall_candidates() {
         drive_grace_seconds: None,
         in_drive_grace: false,
         drive_grace_until: None,
+        always_on: false,
     };
     let clear = status_json(&status);
     assert_eq!(clear.get("stalls"), Some(&json!([])));
@@ -587,6 +629,33 @@ impl OperatorService {
         status
     }
 
+    /// Holds collection off for a credential recovery or purge. Between
+    /// windows that is the import lock, which keeps a window from opening; in
+    /// always-on collection there is no window, so the vault's custody is
+    /// taken instead: the supervisor stops the collector and starts none
+    /// until the returned hold is dropped.
+    fn hold_collection_off(&self) -> Result<CollectionHold, OperatorRefusal> {
+        if !self.controller.is_always_on() {
+            return self
+                .controller
+                .import_guard()
+                .map(|guard| CollectionHold { _import: Some(guard), _custody: None })
+                .map_err(OperatorRefusal::window);
+        }
+        use crate::collection::window::custody::{CUSTODY_WAIT, SIGN_IN_BUSY};
+        crate::collection::window::CredentialCustody::process_wide()
+            .acquire(CUSTODY_WAIT, &*self.kick)
+            .map(|guard| CollectionHold { _import: None, _custody: Some(guard) })
+            .map_err(|code| {
+                let message = if code == SIGN_IN_BUSY {
+                    "a sign-in or another credential operation is in progress"
+                } else {
+                    "the collector did not stop; try again"
+                };
+                OperatorRefusal::new(code, message)
+            })
+    }
+
     fn require_open_window(&self) -> Result<(), OperatorRefusal> {
         if self.controller.status().phase != Phase::Open {
             return Err(OperatorRefusal::new(
@@ -637,6 +706,17 @@ impl OperatorHandler for OperatorService {
                     ));
                 }
             }
+        }
+        // Always-on collection has no window to trust, open or close.
+        if self.controller.is_always_on()
+            && matches!(
+                request,
+                OperatorRequest::WindowTrust { .. }
+                    | OperatorRequest::WindowOpen { .. }
+                    | OperatorRequest::WindowClose
+            )
+        {
+            return Err(OperatorRefusal::window(crate::collection::window::Refusal::AlwaysOn));
         }
         match request {
             OperatorRequest::WindowStatus => Ok(self.status()),
@@ -718,10 +798,7 @@ impl OperatorHandler for OperatorService {
                 recovery_key_file,
             } => {
                 Self::recovery_paths(&[&destination, &recovery_key_file])?;
-                let _guard = self
-                    .controller
-                    .import_guard()
-                    .map_err(OperatorRefusal::window)?;
+                let _hold = self.hold_collection_off()?;
                 self.backend
                     .recovery_export(&destination, &recovery_key_file)
             }
@@ -730,10 +807,7 @@ impl OperatorHandler for OperatorService {
                 recovery_key_file,
             } => {
                 Self::recovery_paths(&[&source, &recovery_key_file])?;
-                let _guard = self
-                    .controller
-                    .import_guard()
-                    .map_err(OperatorRefusal::window)?;
+                let _hold = self.hold_collection_off()?;
                 let report = self.backend.recovery_restore(&source, &recovery_key_file)?;
                 // The vault the restore opened is closed again; the service
                 // may now start its API with the restored key.
@@ -748,10 +822,7 @@ impl OperatorHandler for OperatorService {
             // lock throughout, so no window opens and no collector starts
             // while rows are removed (M02-T11).
             OperatorRequest::PurgeRefusedCredentials { confirm: true } => {
-                let _guard = self
-                    .controller
-                    .import_guard()
-                    .map_err(OperatorRefusal::window)?;
+                let _hold = self.hold_collection_off()?;
                 self.backend.purge_refused_credentials()
             }
             // A backup runs beside a collection window (the operation copies

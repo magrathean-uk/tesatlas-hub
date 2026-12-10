@@ -2195,3 +2195,40 @@ fn history_only_listener_is_loopback_or_one_exact_private_ipv4() {
     assert_eq!(history_lan_public_url(Ipv4Addr::new(10, 0, 0, 2), 8443), "https://10.0.0.2:8443/");
     assert_eq!(history_lan_public_url(Ipv4Addr::new(10, 0, 0, 2), 443), "https://10.0.0.2/");
 }
+
+/// Always-on collection: `[collector] mode = "always_on"` parses, the
+/// default stays the window model, an unknown mode is refused, and macOS
+/// refuses always-on with a message that says why and what to do.
+#[test]
+fn always_on_mode_parses_defaults_to_windows_and_is_refused_on_macos() {
+    let base = valid_config(Path::new("/var/lib/tesatlas"));
+    let parse = |table: &str| {
+        HubConfig::from_exact_bytes(format!("{base}{table}").as_bytes()).map(|(config, _)| config)
+    };
+    let windows = parse("").expect("default configuration");
+    assert_eq!(windows.collector.mode, CollectionMode::Windows);
+    assert_eq!(
+        parse("[collector]\nmode = \"windows\"\n").expect("explicit windows").collector.mode,
+        CollectionMode::Windows
+    );
+    assert!(parse("[collector]\nmode = \"sometimes\"\n").is_err(), "unknown mode accepted");
+    let always_on = parse("[collector]\nmode = \"always_on\"\n");
+    if cfg!(target_os = "macos") {
+        let error = always_on.expect_err("macOS refuses always-on collection");
+        assert!(matches!(error, ConfigError::AlwaysOnNotOnMacos), "{error:?}");
+    } else {
+        let config = always_on.expect("always-on collection on this platform");
+        assert_eq!(config.collector.mode, CollectionMode::AlwaysOn);
+        assert_eq!(config.collector.mode.code(), "always_on");
+    }
+    // The platform rule itself, on both platforms.
+    assert!(CollectionMode::AlwaysOn.validate_on(false).is_ok());
+    assert!(CollectionMode::Windows.validate_on(true).is_ok());
+    let refused = CollectionMode::AlwaysOn.validate_on(true).expect_err("macOS");
+    let message = refused.to_string();
+    assert!(
+        message.contains("always_on") && message.contains("macOS") && message.contains("collection windows"),
+        "{message}"
+    );
+    assert!(format!("{:?}", windows.collector).contains("mode: Windows"));
+}
