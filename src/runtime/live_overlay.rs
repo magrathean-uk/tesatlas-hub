@@ -223,12 +223,22 @@ fn upsert(vehicle_id: Uuid, revision: i64, car_id: i64, entity: &str, entity_id:
 }
 
 /// The identity a live checkpoint holds for a head: the exact bytes of its
-/// 1.5 manifest, and the head's own content commitment (the digest over its
-/// ordered chunk digests, constant for the head).
+/// 1.5 manifest, and the head's own all-history commitment. That is the
+/// `target_raw_sha256` the 1.4 changed set which published the head signed,
+/// when there is one, so a 1.4 client that reached the head that way and then
+/// selects 1.5 finds the value it holds. A head no changed set published (a
+/// first head, or one reached only by a complete replacement) gives no client
+/// a commitment to compare; it uses the digest over its ordered chunk digests.
+/// Either way the overlay keeps the value it bound for the life of the head.
 pub(crate) fn head_identity(
     signing: &ManifestSigning,
     admission: &PendingPhysicalV3Admission,
+    hub: &HubStore,
 ) -> Result<LiveHeadIdentity, OverlayError> {
+    let target_raw_sha256 = match hub.physical_v3_published_target_raw_sha256(admission.vehicle_id, &admission.receipt_id)? {
+        Some(commitment) => commitment,
+        None => admission.ordered_chunks_sha256.to_string(),
+    };
     let manifest = signing
         .signed_physical_manifest_document_live(admission)
         .map_err(|error| OverlayError::Encode(error.to_string()))?;
@@ -237,8 +247,16 @@ pub(crate) fn head_identity(
         receipt_id: admission.receipt_id.clone(),
         manifest_sha256: Sha256Digest::of_bytes(&manifest).to_string(),
         sequence: admission.head_sequence,
-        target_raw_sha256: admission.ordered_chunks_sha256.to_string(),
+        target_raw_sha256,
     })
+}
+
+/// The same head: everything but the commitment, which is bound once.
+fn same_head(bound: &LiveHeadIdentity, current: &LiveHeadIdentity) -> bool {
+    bound.receipt_id == current.receipt_id
+        && bound.manifest_id == current.manifest_id
+        && bound.manifest_sha256 == current.manifest_sha256
+        && bound.sequence == current.sequence
 }
 
 fn binding_of(admission: &PendingPhysicalV3Admission) -> ProjectionBinding {
@@ -387,11 +405,14 @@ impl LiveOverlay {
             return Ok(Plan::Done(CatchUp::Unavailable));
         }
         let signing = ManifestSigning::from_cursor_key(cursor_key);
-        let identity = head_identity(&signing, &admission)?;
+        let mut identity = head_identity(&signing, &admission, hub)?;
         let binding = binding_of(&admission);
         let mut store = lock(&self.inner.writer);
         match store.head(vehicle_id)? {
-            Some(head) if head.identity == identity => {}
+            // The same head: the commitment it was bound with stays, as every
+            // step of the head already carries it (the transition that held it
+            // may since have expired with its base).
+            Some(head) if same_head(&head.identity, &identity) => identity = head.identity,
             existing => {
                 let seed = HeadSeed::from_head_packs(&admission.manifest, &binding, hub.packs_dir())?;
                 if existing.is_some() {
@@ -685,6 +706,13 @@ impl LiveOverlay {
                 Ok(LiveAnswer::Paused)
             }
         }
+    }
+
+    /// The all-history commitment the overlay bound for the vehicle's head:
+    /// what every live step of the head signs as `target_raw_sha256`.
+    #[cfg(test)]
+    pub(crate) fn bound_commitment(&self, vehicle_id: Uuid) -> Option<String> {
+        lock(&self.inner.reader).head(vehicle_id).ok().flatten().map(|head| head.identity.target_raw_sha256)
     }
 
     /// Asks for a fold. A turn that is publishing holds the writer for a

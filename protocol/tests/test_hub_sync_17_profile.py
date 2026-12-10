@@ -99,6 +99,11 @@ class HubSync17ProfileTests(unittest.TestCase):
         self.assertEqual(cases['wait17-replaced']['status'], 409)
         self.assertEqual((cases['wait17-global-bound']['status'], cases['wait17-global-bound']['retry_after']), (503, '5'))
         self.assertEqual(cases['wait17-discovery-selected']['expect_tokens'], ['sync.pack_bundle', 'sync.live_wait'])
+        overlay = cases['wait17-discovery-selected-overlay']
+        self.assertEqual(overlay['expect_tokens'], ['sync.pack_bundle', 'sync.live_wait', 'sync.live'])
+        self.assertTrue(overlay['serves_live_overlay'])
+        # sync.live is the 1.5.0 token, named only together with the wait.
+        self.assertIn('sync.live', load('profile.json')['capability']['live_overlay'])
         self.assertEqual(cases['wait17-discovery-bundle-only']['expect_tokens'], ['sync.pack_bundle'])
         self.assertEqual(cases['wait17-discovery-unselected']['expect_tokens'], [])
 

@@ -19,7 +19,9 @@
 //! `Retry-After: 5`). A waiter holds no slot of any kind once its client
 //! disconnects: the handler future is dropped and its guard frees the entry.
 //! The bearer and the vehicle grant are read again every [`AUTH_RECHECK`] (5 s)
-//! while a wait is open, so a revoked device or a removed grant ends its wait.
+//! while a wait is open, so a revoked device or a removed grant ends its wait,
+//! and once more before a held wait answers with anything published while it
+//! was held.
 //!
 //! # The publishing seam
 //!
@@ -47,6 +49,8 @@ use std::sync::{Mutex, PoisonError};
 use tokio::sync::{oneshot, watch};
 
 pub(super) const CAPABILITY: &str = "sync.live_wait";
+/// The hub-sync-v1@1.5.0 overlay token; discovery names it after [`CAPABILITY`].
+pub(super) const LIVE_OVERLAY_CAPABILITY: &str = "sync.live";
 /// The profile whose clients are told of [`CAPABILITY`] in discovery. It
 /// includes everything of hub-sync-v1@1.6.0.
 const LIVE_WAIT_PROFILE_ID: &str = "hub-sync-v1@1.7.0";
@@ -63,7 +67,6 @@ const RECHECK_SPREAD_MS: u64 = 2_500;
 /// The interim sampler's period; a wake after a change is at most this late.
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
 const BUSY_RETRY_AFTER_S: &str = "5";
-
 /// Whether the request selected hub-sync-v1@1.7.0, exactly once.
 pub(super) fn selected_in(headers: &HeaderMap) -> bool {
     let mut values = headers.get_all(SYNC_PROFILE_HEADER).iter();
@@ -238,6 +241,17 @@ impl LiveWait {
     /// Whether the vehicle's first sample has been taken.
     fn baseline_ready(&self, vehicle_id: Uuid) -> bool {
         self.lock().channels.get(&vehicle_id).is_some_and(|channel| channel.sampled.is_some())
+    }
+
+    /// Whether the vehicle's head is known (a first sample or a publisher set
+    /// it), so a wait may report it. Before that the state holds a placeholder.
+    fn head_established(&self, vehicle_id: Uuid) -> bool {
+        self.lock().channels.get(&vehicle_id).is_some_and(|channel| channel.head_known)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sampler_running(&self, vehicle_id: Uuid) -> bool {
+        self.lock().channels.get(&vehicle_id).is_some_and(|channel| channel.sampler_running)
     }
 
     #[cfg(test)]
@@ -566,6 +580,14 @@ impl WaitAuthorization {
     }
 }
 
+/// One recheck of an open wait's bearer and grant, one at a time across all
+/// waiters. A failed read refuses: a held wait never answers on a guess.
+async fn recheck_access(live: &LiveWait, access: &Arc<WaitAuthorization>) -> Recheck {
+    let access = Arc::clone(access);
+    let Ok(_turn) = live.rechecks.acquire().await else { return Recheck::Unauthorized };
+    tokio::task::spawn_blocking(move || access.check()).await.unwrap_or(Recheck::Unauthorized)
+}
+
 fn news(state: LiveState) -> Response {
     ([(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))], Json(state)).into_response()
 }
@@ -609,8 +631,26 @@ pub(super) async fn wait(
         )
             .into_response();
     };
+    if first_user {
+        // The registration that set the "running" flag starts the sampler at
+        // once, before any answer or await: whatever this wait does next, the
+        // sampler sees the last user leave and clears the flag itself.
+        live.spawn_sampler(Arc::clone(&state.store), vehicle_id);
+    }
+    if first_user || !live.baseline_ready(vehicle_id) {
+        // The baseline (or what changed while nobody waited) is read before
+        // anything is answered, so even a caller that is behind is told the
+        // head the catalogue holds, never the placeholder.
+        live.sample_and_apply(&state.store, vehicle_id).await;
+    }
+    if !live.head_established(vehicle_id) {
+        // The catalogue could not be read and no publisher has named the head:
+        // there is no head to report yet.
+        // The profile's 503 for a catalogue that cannot be read: no Retry-After.
+        return answer(StatusCode::SERVICE_UNAVAILABLE);
+    }
     let mut receiver = live.subscribe(vehicle_id);
-    // A caller that is already behind is answered before anything is read.
+    // A caller that is already behind is answered before it waits.
     {
         let current = *receiver.borrow();
         if current.live_sequence != query.after_live_sequence
@@ -618,16 +658,6 @@ pub(super) async fn wait(
         {
             return news(current);
         }
-    }
-    if first_user {
-        // The sampler starts first, so a client that leaves during the first
-        // read cannot strand the "running" flag.
-        live.spawn_sampler(Arc::clone(&state.store), vehicle_id);
-    }
-    if first_user || !live.baseline_ready(vehicle_id) {
-        // The baseline (or what changed while nobody waited) is read before the
-        // wait starts; the sampler keeps watching while anyone waits.
-        live.sample_and_apply(&state.store, vehicle_id).await;
     }
     let authorization = state.require_device_auth.then(|| WaitAuthorization {
         store: Arc::clone(&state.store),
@@ -651,6 +681,16 @@ pub(super) async fn wait(
         // Hub restarted since the caller last waited, which the caller also
         // answers with a catch-up.
         if current.live_sequence != query.after_live_sequence || current.head_sequence != head_baseline {
+            // Published while the wait was held: the bearer and the grant are
+            // read again first, so a device revoked (or a grant removed) since
+            // the last periodic recheck learns nothing new.
+            if let Some(access) = authorization.as_ref() {
+                match recheck_access(&live, access).await {
+                    Recheck::Allowed => {}
+                    Recheck::Unauthorized => break unauthorized(),
+                    Recheck::NotGranted => break vehicle_not_found(),
+                }
+            }
             break news(current);
         }
         tokio::select! {
@@ -663,12 +703,10 @@ pub(super) async fn wait(
             () = &mut deadline => break answer(StatusCode::NO_CONTENT),
             _ = recheck.tick() => {
                 if let Some(access) = authorization.as_ref() {
-                    let access = Arc::clone(access);
-                    let Ok(_turn) = live.rechecks.acquire().await else { break answer(StatusCode::SERVICE_UNAVAILABLE) };
-                    match tokio::task::spawn_blocking(move || access.check()).await {
-                        Ok(Recheck::Allowed) => {}
-                        Ok(Recheck::Unauthorized) | Err(_) => break unauthorized(),
-                        Ok(Recheck::NotGranted) => break vehicle_not_found(),
+                    match recheck_access(&live, access).await {
+                        Recheck::Allowed => {}
+                        Recheck::Unauthorized => break unauthorized(),
+                        Recheck::NotGranted => break vehicle_not_found(),
                     }
                 }
             }

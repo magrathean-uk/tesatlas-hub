@@ -1608,6 +1608,11 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     }
     if state.cursor_key.is_some() && live_wait_selected {
         capabilities.push(live_wait::CAPABILITY);
+        // The hub-sync-v1@1.5.0 overlay token, named with the wait only when
+        // this process serves the overlay, so an App negotiates both together.
+        if state.live_overlay.get().is_some() {
+            capabilities.push(live_wait::LIVE_OVERLAY_CAPABILITY);
+        }
     }
     (
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],

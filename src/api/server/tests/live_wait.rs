@@ -481,6 +481,104 @@ async fn the_interim_sampler_wakes_a_wait_when_the_head_moves() {
     assert_eq!(live.users(head.vehicle_id), 0);
 }
 
+/// Review H-2: on a fresh registry whose vehicle already has a head, the first
+/// wait (a caller at 0) is told the catalogue's head, not the placeholder, and
+/// the sampler that registration claimed is running, so a later wait at the
+/// sequences it was given is woken when the head moves.
+#[tokio::test]
+async fn a_cold_wait_reports_the_catalogue_head_and_leaves_a_running_sampler() {
+    let head = bulk_head(1, 1);
+    let published: u64 = head
+        .store
+        .open()
+        .unwrap()
+        .query_row(
+            "SELECT head_sequence FROM pending_physical_v3_admissions WHERE vehicle_id = ?1",
+            [head.vehicle_id.to_string()],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+        .try_into()
+        .unwrap();
+    head.store
+        .open()
+        .unwrap()
+        .execute("UPDATE pending_physical_v3_admissions SET head_sequence = 7 WHERE vehicle_id = ?1", [head.vehicle_id.to_string()])
+        .unwrap();
+    assert_ne!(published, 0);
+    let live = Arc::new(LiveWait::new());
+    let state = state_for(&head.store, &head.key, &live);
+    let app = router_for_state(state, CorsPolicy::default());
+    let phone = pair_phone(&head.store, "phone");
+
+    let first = app
+        .clone()
+        .oneshot(authorised_get(&wait_uri(head.vehicle_id, "after_live_sequence=0&timeout_s=5"), &phone.bearer))
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let told = json_of(first).await;
+    assert_eq!(told["head_sequence"], 7, "the first answer names the catalogue's head: {told}");
+    let live_sequence = told["live_sequence"].as_u64().unwrap();
+
+    // The client keeps its actual head and waits at what it was told.
+    let query = format!("after_live_sequence={live_sequence}&after_head_sequence=7&timeout_s=8");
+    let waiting = start_wait(&app, head.vehicle_id, &query, &phone);
+    settle().await;
+    assert!(!waiting.is_finished(), "a caller at the current head and sequence waits");
+    assert!(live.sampler_running(head.vehicle_id));
+    head.store
+        .open()
+        .unwrap()
+        .execute("UPDATE pending_physical_v3_admissions SET head_sequence = 8 WHERE vehicle_id = ?1", [head.vehicle_id.to_string()])
+        .unwrap();
+    let (response, _) = waiting.await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "the running sampler saw the head move");
+    assert_eq!(json_of(response).await["head_sequence"], 8);
+
+    // With nobody waiting the sampler stops and clears its flag.
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert_eq!(live.users(head.vehicle_id), 0);
+    assert!(!live.sampler_running(head.vehicle_id));
+}
+
+/// Review H-6: a device revoked (or a grant removed) while its wait is held is
+/// not told of a publication that lands before the periodic recheck.
+#[tokio::test]
+async fn a_publication_after_a_revocation_is_not_answered_to_the_held_wait() {
+    let f = fixture();
+    let current = f.live.state(f.vehicle_id).live_sequence;
+    let query = format!("after_live_sequence={current}&timeout_s=25");
+
+    let revoked = pair_phone(&f.store, "revoked");
+    let waiting = start_wait(&f.app, f.vehicle_id, &query, &revoked);
+    sampled(&f.live, f.vehicle_id).await;
+    settle().await;
+    f.store.revoke_device(revoked.device_id).expect("revoke");
+    let published = StdInstant::now();
+    f.live.publish(f.vehicle_id, LiveChange::ViewRefreshed);
+    let (response, ended) = waiting.await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(ended.duration_since(published) < Duration::from_secs(2), "answered at the publication, not at the timer");
+
+    let degranted = pair_phone(&f.store, "degranted");
+    let current = f.live.state(f.vehicle_id).live_sequence;
+    let waiting = start_wait(&f.app, f.vehicle_id, &format!("after_live_sequence={current}&timeout_s=25"), &degranted);
+    settle().await;
+    f.store
+        .open()
+        .unwrap()
+        .execute(
+            "DELETE FROM device_vehicle_grants WHERE device_id = ?1 AND vehicle_id = ?2",
+            [degranted.device_id.to_string(), f.vehicle_id.to_string()],
+        )
+        .unwrap();
+    f.live.publish(f.vehicle_id, LiveChange::ViewRefreshed);
+    let (response, _) = waiting.await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(f.live.waiting(), 0);
+}
+
 fn discovery_capabilities(response: serde_json::Value) -> Vec<String> {
     response["capabilities"]
         .as_array()
@@ -502,6 +600,10 @@ async fn discovery_with(app: &Router, profile: Option<&str>) -> Vec<String> {
 
 #[tokio::test]
 async fn discovery_names_the_wait_only_to_a_client_that_selected_1_7_0() {
+    // The overlay slot is process-wide: no other test installs one meanwhile.
+    let _turn = super::hub_sync::LIVE_SLOT_TURN.lock().await;
+    let _slot = super::hub_sync::UninstallLiveOverlay;
+    crate::runtime::live_overlay::uninstall();
     let f = fixture();
     let plain = discovery_with(&f.app, None).await;
     assert_eq!(plain.last().map(String::as_str), Some("auth.revoke"), "the 1.3.0 document is unchanged: {plain:?}");
@@ -533,6 +635,22 @@ async fn discovery_names_the_wait_only_to_a_client_that_selected_1_7_0() {
     let tokens = discovery_with(&keyless, Some("hub-sync-v1@1.7.0")).await;
     assert!(!tokens.iter().any(|token| token == "sync.live_wait" || token == "sync.pack_bundle"), "{tokens:?}");
     let _ = &f.key;
+
+    // A Hub that serves the live overlay names sync.live after the wait, to a
+    // client that selected 1.7.0 only; 1.4 to 1.6 clients read what they read before.
+    let temp = crate::private_tempdir().expect("private test root");
+    let overlay = crate::runtime::live_overlay::LiveOverlay::open(&temp.path().join("overlay")).expect("overlay");
+    crate::runtime::live_overlay::install(overlay);
+    let served = discovery_with(&f.app, Some("hub-sync-v1@1.7.0")).await;
+    assert_eq!(served[..plain.len()], plain[..]);
+    assert_eq!(served[plain.len()..], ["sync.pack_bundle", "sync.live_wait", "sync.live"]);
+    assert_eq!(discovery_with(&f.app, None).await, plain);
+    assert_eq!(discovery_with(&f.app, Some("hub-sync-v1@1.6.0")).await, bundle);
+    for other in ["hub-sync-v1@1.4.0", "hub-sync-v1@1.5.0"] {
+        assert_eq!(discovery_with(&f.app, Some(other)).await, plain, "{other}");
+    }
+    let keyless_served = discovery_with(&keyless, Some("hub-sync-v1@1.7.0")).await;
+    assert!(!keyless_served.iter().any(|token| token == "sync.live"), "{keyless_served:?}");
 }
 
 /// 64 idle waiters on one vehicle for twenty seconds: the CPU the process

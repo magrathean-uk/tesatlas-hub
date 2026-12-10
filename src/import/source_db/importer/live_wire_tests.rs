@@ -146,7 +146,7 @@ async fn live_wire_run(name: &str, interval: std::time::Duration, trials: i64) -
         .expect("admission")
         .expect("a published head");
     let signing = ManifestSigning::from_cursor_key(&fixture.cursor_key);
-    let head = head_identity(&signing, &admission).expect("head identity");
+    let head = head_identity(&signing, &admission, &fixture.store).expect("head identity");
     let first = overlay
         .catch_up(&fixture.store, &fixture.cursor_key, fixture.vehicle, routes.as_ref(), now_ms())
         .await
@@ -343,7 +343,7 @@ async fn bind_live_head(
         .pending_physical_v3_control_admission_for_vehicle(fixture.vehicle)
         .expect("admission")
         .expect("a published head");
-    let head = head_identity(&ManifestSigning::from_cursor_key(&fixture.cursor_key), &admission).expect("head identity");
+    let head = head_identity(&ManifestSigning::from_cursor_key(&fixture.cursor_key), &admission, &fixture.store).expect("head identity");
     let first = Box::pin(live_turn(fixture, overlay, routes, HistoryRefreshScope::Tail)).await;
     assert!(matches!(first, CatchUp::Serving { steps: 0, .. }), "a fresh head has nothing above it: {first:?}");
     head
@@ -524,7 +524,7 @@ async fn a_live_drive_deleted_in_the_recorder_reaches_the_app_as_a_fold_without_
         .pending_physical_v3_control_admission_for_vehicle(fixture.vehicle)
         .expect("admission")
         .expect("the folded head");
-    let folded = head_identity(&ManifestSigning::from_cursor_key(&fixture.cursor_key), &admission).expect("identity");
+    let folded = head_identity(&ManifestSigning::from_cursor_key(&fixture.cursor_key), &admission, &fixture.store).expect("identity");
     assert_ne!(folded.receipt_id, head.receipt_id, "the fold published a new head");
     let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
     assert!(matches!(carried, CatchUp::Serving { steps: 0, live_sequence: 0 }), "the overlay binds the folded head: {carried:?}");

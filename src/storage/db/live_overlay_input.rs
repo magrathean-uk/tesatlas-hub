@@ -139,3 +139,34 @@ impl HubStore {
         Ok(Some((stamp, decode_drive_route(&blob, json_bytes, count, drive_id)?)))
     }
 }
+
+impl HubStore {
+    /// The `target_raw_sha256` the 1.4 changed set that published
+    /// `receipt_id` signed: the commitment a client that reached the head
+    /// through it holds. `None` when no stored changed set published the head.
+    pub(crate) fn physical_v3_published_target_raw_sha256(
+        &self,
+        vehicle_id: Uuid,
+        receipt_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let receipt: Option<Vec<u8>> = self
+            .open_read_only_connection()?
+            .query_row(
+                "SELECT receipt_json FROM physical_v3_delta_transitions
+                  WHERE target_receipt_id = ?1 AND vehicle_id = ?2",
+                rusqlite::params![receipt_id, vehicle_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::Query)?;
+        let Some(receipt) = receipt else { return Ok(None) };
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&receipt).map_err(|_| StoreError::PhysicalV3AdmissionInvalid)?;
+        match receipt.get("target_raw_sha256").and_then(serde_json::Value::as_str) {
+            Some(digest) if digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+                Ok(Some(digest.to_owned()))
+            }
+            _ => Err(StoreError::PhysicalV3AdmissionInvalid),
+        }
+    }
+}

@@ -2,6 +2,7 @@
   "base": "Every rule, route, schema, signed document and status set of hub-sync-v1@1.6.0 applies unchanged, and through it those of 1.4.0. This profile adds one read route and one discovery token; it changes no manifest, changes-since, signing-key, pack or bundle document.",
   "capability": {
     "advertisement": "Discovery's capabilities member names sync.live_wait after sync.pack_bundle, only to a request that carries exactly one x-teslatlas-sync-profile header whose value is exactly hub-sync-v1@1.7.0, and only on a Hub that advertises sync.packs. Selecting 1.7.0 also names sync.pack_bundle, because 1.7.0 includes 1.6.0; a request that selects 1.6.0 receives sync.pack_bundle only, and every other discovery request receives the hub-http-v1@1.3.0 document unchanged, because both tokens contain characters outside the 1.3.0 capability grammar ^[a-z0-9.]{1,64}$.",
+    "live_overlay": "A Hub that serves the hub-sync-v1@1.5.0 live overlay also names sync.live, the 1.5.0 token, after sync.live_wait in the discovery document of a request that selects 1.7.0, so a client negotiates the overlay and the wait together. A Hub that does not serve the overlay never names it. Every other discovery request, including one that selects 1.6.0, is answered as before, so a 1.4, 1.5 or 1.6 client reads the document it read before.",
     "request_header": "x-teslatlas-sync-profile",
     "request_value": "hub-sync-v1@1.7.0",
     "token": "sync.live_wait"

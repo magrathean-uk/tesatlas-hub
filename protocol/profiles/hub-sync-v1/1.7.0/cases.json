@@ -111,13 +111,24 @@
       "status": 400
     },
     {
-      "description": "hub-sync-v1@1.7.0 selected: both tokens, after sync.packs and auth.revoke.",
+      "description": "hub-sync-v1@1.7.0 selected on a Hub that does not serve the live overlay: both tokens, after sync.packs and auth.revoke.",
       "expect_tokens": [
         "sync.pack_bundle",
         "sync.live_wait"
       ],
       "id": "wait17-discovery-selected",
       "request_header": "hub-sync-v1@1.7.0"
+    },
+    {
+      "description": "hub-sync-v1@1.7.0 selected on a Hub that serves the hub-sync-v1@1.5.0 live overlay: sync.live follows sync.live_wait. A request that selects 1.6.0 or nothing is answered as without the overlay.",
+      "expect_tokens": [
+        "sync.pack_bundle",
+        "sync.live_wait",
+        "sync.live"
+      ],
+      "id": "wait17-discovery-selected-overlay",
+      "request_header": "hub-sync-v1@1.7.0",
+      "serves_live_overlay": true
     },
     {
       "description": "hub-sync-v1@1.6.0 selected: the bundle token only.",

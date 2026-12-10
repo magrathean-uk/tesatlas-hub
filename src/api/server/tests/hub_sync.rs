@@ -2284,10 +2284,10 @@ async fn changes_since_rebases_retained_checkpoint_and_rejects_unknown_receipt()
 }
 
 /// The overlay slot is process-wide: tests that install one take turns.
-static LIVE_SLOT_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static LIVE_SLOT_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Takes the process-wide overlay slot back when a test ends, however it ends.
-struct UninstallLiveOverlay;
+pub(super) struct UninstallLiveOverlay;
 
 impl Drop for UninstallLiveOverlay {
     fn drop(&mut self) {
@@ -2496,4 +2496,107 @@ async fn hub_sync_15_live_rebase_names_the_head_that_replaced_the_base() {
     assert_eq!(hint["retry_request"]["base_live_sequence"], 0);
     assert_eq!(hint["retry_request"]["source"], source);
     assert_hub_sync_signature(&hint, &key);
+}
+
+/// Review H-8: a 1.4 client that reached a head through a signed 1.4 changed
+/// set holds that receipt's `target_raw_sha256`; once it selects 1.5, every
+/// live step of the head must carry the same commitment, for the life of the
+/// head, even after the transition that recorded it expires.
+#[tokio::test]
+async fn hub_sync_15_live_steps_carry_the_commitment_of_the_14_receipt_that_published_the_head() {
+    let temp = crate::private_tempdir().expect("private test root");
+    let store = HubStore::initialize(temp.path().join("store")).expect("store");
+    let key = CursorKey::from_bytes([0x18; 32]);
+    let now = current_epoch_ms().expect("clock");
+    let gate = store.try_acquire_publication_gate().expect("gate");
+    let (binding, first_candidate) = crate::sync::physical_fragments::tests::
+        public_admission_candidate_fixture_for_source_and_sequence(
+            &temp.path().join("first"), &store, &key, 1, "upgrade14", 1);
+    let first = store.stage_pending_physical_v3_admission(&gate, first_candidate).expect("first head");
+    let (_, second_candidate) = crate::sync::physical_fragments::tests::
+        public_admission_candidate_fixture_for_source_and_sequence(
+            &temp.path().join("second"), &store, &key, 2, "upgrade14", 2);
+    let second_preview = crate::db::physical_v3_admission_from_manifest(&second_candidate.manifest, binding.selected_car_id)
+        .expect("second identity");
+    // The importer passes the sealed stage digest: anything but the chunk digest.
+    let stage_commitment = Sha256Digest::of_bytes(b"sealed stage of the second head");
+    let delta = crate::import::source_db::physical_delta_pack::prepare_changed_set(
+        &first, &second_preview, &binding, &key, stage_commitment, store.packs_dir(), 0,
+    )
+    .expect("bounded changed set");
+    let second = store
+        .rotate_pending_physical_v3_admission_with_delta_at(&gate, second_candidate, Some(delta), now)
+        .expect("atomic rotation");
+    store
+        .activate_pending_physical_v3_rotation_at(&gate, binding.vehicle_id, &first.receipt_id, now)
+        .expect("public successor");
+    drop(gate);
+    assert_ne!(second.ordered_chunks_sha256, stage_commitment);
+
+    // The 1.4 client reaches the second head through the signed changed set.
+    let invitation = store.create_pairing("upgrade14", now - 1, i64::MAX).expect("invite");
+    let access = store
+        .claim_pairing(invitation.pairing_id, invitation.secret(), "client", now)
+        .expect("paired access");
+    let bearer = access.access_token.as_bearer();
+    let app = paired_router(store.clone(), &key);
+    let signing = ManifestSigning::from_cursor_key(&key);
+    let first_sha = Sha256Digest::of_bytes(&signing.signed_physical_manifest_document(&first).unwrap());
+    let request14 = serde_json::json!({
+        "source": {"installation_id":binding.installation_id,"account_id":binding.account_id,
+            "vehicle_id":binding.vehicle_id,"generation":binding.generation,
+            "selected_car_id":binding.selected_car_id},
+        "base_receipt_id":first.receipt_id,"base_manifest_id":first.snapshot_id.to_string(),
+        "base_manifest_sha256":first_sha.to_string(),"base_manifest_schema":"2.2",
+        "from_sequence":first.head_sequence,
+        "schema_version_range":{"minimum":"2.2","maximum":"2.2"},
+        "accepted_changed_set_formats":[hub_sync_v1::PHYSICAL_DELTA_FORMAT],
+    });
+    let changed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/vehicles/{}/sync/changes-since", binding.vehicle_id))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&request14).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed.status(), StatusCode::OK);
+    let receipt14 = response_json(changed).await;
+    assert_eq!(receipt14["kind"], "physical_changed_set");
+    assert_eq!(receipt14["target"]["receipt_id"], second.receipt_id);
+    assert_hub_sync_signature(&receipt14, &key);
+    let held = receipt14["target_raw_sha256"].as_str().expect("commitment").to_owned();
+    assert_eq!(held, stage_commitment.to_string());
+
+    // The overlay binds the head with the commitment the client holds.
+    let _turn = LIVE_SLOT_TURN.lock().await;
+    let _slot = UninstallLiveOverlay;
+    let overlay = crate::runtime::live_overlay::LiveOverlay::open(&temp.path().join("overlay")).expect("overlay");
+    crate::runtime::live_overlay::install(overlay.clone());
+    let caught_up = overlay.catch_up(&store, &key, binding.vehicle_id, &NoRoutes, now).await.expect("catch-up");
+    assert!(matches!(caught_up, crate::runtime::live_overlay::CatchUp::Serving { .. }), "{caught_up:?}");
+    assert_eq!(overlay.bound_commitment(binding.vehicle_id).as_deref(), Some(held.as_str()));
+
+    // The transition expires with its base: the bound head keeps its
+    // commitment and is not rotated.
+    let connection = store.open().unwrap();
+    connection
+        .execute("DELETE FROM physical_v3_delta_packs WHERE target_receipt_id = ?1", [second.receipt_id.as_str()])
+        .unwrap();
+    connection
+        .execute("DELETE FROM physical_v3_delta_transitions WHERE target_receipt_id = ?1", [second.receipt_id.as_str()])
+        .unwrap();
+    drop(connection);
+    assert_eq!(store.physical_v3_published_target_raw_sha256(binding.vehicle_id, &second.receipt_id).unwrap(), None);
+    let again = overlay.catch_up(&store, &key, binding.vehicle_id, &NoRoutes, now).await.expect("catch-up");
+    assert!(
+        matches!(again, crate::runtime::live_overlay::CatchUp::Serving { steps: 0, live_sequence: 0 }),
+        "{again:?}"
+    );
+    assert_eq!(overlay.bound_commitment(binding.vehicle_id).as_deref(), Some(held.as_str()));
 }

@@ -1014,7 +1014,7 @@ async fn serve_live_changes_since(
     {
         return unknown_base_receipt();
     }
-    let current = match head_identity(signing, &admission) {
+    let current = match head_identity(signing, &admission, &state.store) {
         Ok(identity) => identity,
         Err(error) => {
             tracing::error!(%error, "cannot derive the live head identity");
