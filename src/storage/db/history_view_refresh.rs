@@ -40,6 +40,38 @@ struct HistoryRefreshView {
     /// charge IDs count either way: they are source IDs.
     #[serde(default)]
     revision: Option<Uuid>,
+    /// What this path actually changed on this revision, for the live
+    /// overlay: source drive and charge IDs whose rows it wrote (a root, a
+    /// replaced route, a sample) and IDs it removed. A session re-read only
+    /// because it shares a checkpoint range with a changed one, and written
+    /// unchanged, is in neither. `None` on a record of an earlier build: every
+    /// listed ID then counts as changed.
+    #[serde(default)]
+    changed: Option<HistoryViewChanged>,
+}
+
+/// See [`HistoryRefreshView::changed`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct HistoryViewChanged {
+    drives: Vec<i64>,
+    charges: Vec<i64>,
+    removed_drives: Vec<i64>,
+    removed_charges: Vec<i64>,
+}
+
+impl HistoryViewChanged {
+    fn extend(&mut self, other: HistoryViewChanged) {
+        for (into, from) in [
+            (&mut self.drives, other.drives),
+            (&mut self.charges, other.charges),
+            (&mut self.removed_drives, other.removed_drives),
+            (&mut self.removed_charges, other.removed_charges),
+        ] {
+            into.extend(from);
+            into.sort_unstable();
+            into.dedup();
+        }
+    }
 }
 
 fn history_refresh_view_in(connection: &Connection, vehicle_key: &str) -> Result<Option<HistoryRefreshView>, StoreError> {
@@ -263,6 +295,7 @@ impl HubStore {
             return Ok(Err(HistoryViewRefused::Refused(reason)));
         }
         let mut writes = HistoryViewWrites::default();
+        let mut changed = HistoryViewChanged::default();
 
         let car_json = serde_json::to_string(commit.car).map_err(StoreError::SerializeLifecycleRow)?;
         transaction
@@ -284,6 +317,7 @@ impl HubStore {
                 Ok(index) => {
                     if upsert_imported_drive_in_transaction(&transaction, &vehicle_key, &commit.drives[index])? {
                         writes.drives_written += 1;
+                        changed.drives.push(*id);
                     }
                 }
                 Err(_) => {
@@ -306,7 +340,7 @@ impl HubStore {
                                 params![vehicle_key.as_str(), id],
                             )
                             .map_err(StoreError::LifecycleWrite)?;
-                        writes.drives_removed += u64::try_from(
+                        let removed = u64::try_from(
                             transaction
                                 .execute(
                                     "DELETE FROM materialised_drives WHERE vehicle_id = ?1 AND drive_id = ?2",
@@ -315,6 +349,10 @@ impl HubStore {
                                 .map_err(StoreError::LifecycleWrite)?,
                         )
                         .unwrap_or(0);
+                        writes.drives_removed += removed;
+                        if removed > 0 {
+                            changed.removed_drives.push(*id);
+                        }
                     }
                 }
             }
@@ -328,8 +366,32 @@ impl HubStore {
                 return Err(StoreError::InvalidImportGeneration);
             }
         }
-        writes.routes_written += put_drive_routes_in(&transaction, &vehicle_key, commit.routes, true)?;
-        writes.routes_removed += delete_drive_routes_in(&transaction, &vehicle_key, commit.unrouted)?;
+        // A replaced route whose bytes differ is a change of the drive's
+        // positions. A first route of a drive (none stored yet) is not: the
+        // side table is a cache of what the read model already showed. A
+        // dropped route is one the refresh could not re-read, so its positions
+        // may have changed.
+        for route in commit.routes {
+            let stored: bool = transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM drive_route_positions WHERE vehicle_id = ?1 AND drive_id = ?2)",
+                    params![vehicle_key.as_str(), route.0],
+                    |row| row.get(0),
+                )
+                .map_err(StoreError::Query)?;
+            let written = put_drive_routes_in(&transaction, &vehicle_key, std::slice::from_ref(route), true)?;
+            writes.routes_written += written;
+            if written > 0 && stored {
+                changed.drives.push(route.0);
+            }
+        }
+        for id in commit.unrouted {
+            let removed = delete_drive_routes_in(&transaction, &vehicle_key, std::slice::from_ref(id))?;
+            writes.routes_removed += removed;
+            if removed > 0 {
+                changed.drives.push(*id);
+            }
+        }
 
         // Charges: as the full reconcile writes them, keeping an owner's or a
         // legacy price exactly as it does.
@@ -351,7 +413,7 @@ impl HubStore {
                         None => 0,
                     };
                     let json = serde_json::to_string(&planned).map_err(StoreError::SerializeLifecycleRow)?;
-                    writes.charges_written += u64::try_from(
+                    let written = u64::try_from(
                         transaction
                             .execute(
                                 "INSERT INTO materialised_charges(vehicle_id, charge_id, car_id, charge_json, owner_cost_set)
@@ -367,9 +429,13 @@ impl HubStore {
                             .map_err(StoreError::LifecycleWrite)?,
                     )
                     .unwrap_or(0);
+                    writes.charges_written += written;
+                    if written > 0 {
+                        changed.charges.push(*id);
+                    }
                 }
                 Err(_) => {
-                    writes.charges_removed += u64::try_from(
+                    let removed = u64::try_from(
                         transaction
                             .execute(
                                 "DELETE FROM materialised_charges
@@ -379,13 +445,17 @@ impl HubStore {
                             .map_err(StoreError::LifecycleWrite)?,
                     )
                     .unwrap_or(0);
+                    writes.charges_removed += removed;
+                    if removed > 0 {
+                        changed.removed_charges.push(*id);
+                    }
                 }
             }
         }
 
         // Samples: every sample of an affected charge is written, and every
         // stored source sample of one that the source no longer has goes.
-        let mut stored_samples = std::collections::BTreeSet::new();
+        let mut stored_samples = std::collections::BTreeMap::new();
         {
             let mut statement = transaction
                 .prepare_cached(
@@ -398,14 +468,14 @@ impl HubStore {
                     .query_map(params![vehicle_key.as_str(), id, HUB_ID_BASE], |row| row.get::<_, i64>(0))
                     .map_err(StoreError::Query)?;
                 for row in rows {
-                    stored_samples.insert(row.map_err(StoreError::Query)?);
+                    stored_samples.insert(row.map_err(StoreError::Query)?, *id);
                 }
             }
         }
         for sample in commit.charge_samples {
             stored_samples.remove(&sample.id);
             let json = serde_json::to_string(sample).map_err(StoreError::SerializeLifecycleRow)?;
-            writes.samples_written += u64::try_from(
+            let written = u64::try_from(
                 transaction
                     .execute(
                         "INSERT INTO materialised_charge_samples(vehicle_id, sample_id, charge_id, sample_json)
@@ -419,9 +489,13 @@ impl HubStore {
                     .map_err(StoreError::LifecycleWrite)?,
             )
             .unwrap_or(0);
+            writes.samples_written += written;
+            if written > 0 {
+                changed.charges.push(sample.charge_process_id);
+            }
         }
-        for id in stored_samples {
-            writes.samples_removed += u64::try_from(
+        for (id, charge) in stored_samples {
+            let removed = u64::try_from(
                 transaction
                     .execute(
                         "DELETE FROM materialised_charge_samples WHERE vehicle_id = ?1 AND sample_id = ?2",
@@ -430,12 +504,31 @@ impl HubStore {
                     .map_err(StoreError::LifecycleWrite)?,
             )
             .unwrap_or(0);
+            writes.samples_removed += removed;
+            if removed > 0 {
+                changed.charges.push(charge);
+            }
         }
 
         // The IDs of an earlier record carry forward whatever its revision
         // (they are source IDs); its basis and dates do not.
         let prior = history_refresh_view_in(&transaction, &vehicle_key)?;
         let revision = physical_v3_import_revision_in(&transaction, vehicle_id)?.map(|revision| revision.run_id);
+        // What changed carries forward only on the same revision: a full
+        // import since published (or will publish) everything before it.
+        let changed = {
+            let mut new = HistoryViewChanged::default();
+            new.extend(changed);
+            match prior.as_ref() {
+                Some(view) if !view.superseded && view.revision.is_some() && view.revision == revision => {
+                    view.changed.clone().map(|mut carried| {
+                        carried.extend(new);
+                        carried
+                    })
+                }
+                _ => Some(new),
+            }
+        };
         let mut drives = prior.as_ref().map(|view| view.drives.clone()).unwrap_or_default();
         let mut charges = prior.map(|view| view.charges).unwrap_or_default();
         drives.extend(commit.drives.iter().map(|drive| drive.id));
@@ -463,6 +556,7 @@ impl HubStore {
             charges,
             completed_dates: Some(completed_dates),
             revision,
+            changed,
         };
         let value = serde_json::to_string(&view).map_err(StoreError::SerializeLifecycleRow)?;
         put_metadata_in(&transaction, &history_refresh_view_key(&vehicle_key), &value)?;
@@ -626,7 +720,7 @@ fn put_drive_routes_in(
     Ok(written)
 }
 
-fn delete_drive_routes_in(transaction: &Transaction<'_>, vehicle_key: &str, drive_ids: &[i64]) -> Result<u64, StoreError> {
+fn delete_drive_routes_in(transaction: &Connection, vehicle_key: &str, drive_ids: &[i64]) -> Result<u64, StoreError> {
     let mut removed = 0_u64;
     for id in drive_ids {
         removed += u64::try_from(
@@ -640,6 +734,63 @@ fn delete_drive_routes_in(transaction: &Transaction<'_>, vehicle_key: &str, driv
         .unwrap_or(0);
     }
     Ok(removed)
+}
+
+/// A full import publishes every drive's positions from the source again, and
+/// records the checkpoint it read them at. A stored route read before a source
+/// change would then disagree with the head for good: an equal checkpoint
+/// after a restart starts no refresh, and the backfill only reads missing
+/// routes. Run in the transaction that publishes the import, before its
+/// checkpoint replaces the prior basis: the routes of the drives the source
+/// changed between the basis they were read on (the prior import's
+/// checkpoint, or the incremental view's on that import) and the new
+/// checkpoint go, or every source route of the vehicle when the two cannot be
+/// compared. The backfill reads them again. Returns the routes dropped.
+fn invalidate_retained_drive_routes_in(
+    connection: &Connection,
+    vehicle_id: Uuid,
+    new: Option<&crate::source_db_reader::SourceDbPositionCheckpoint>,
+) -> Result<u64, StoreError> {
+    let present: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'drive_route_positions')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(StoreError::Query)?;
+    if !present {
+        return Ok(0);
+    }
+    let vehicle_key = vehicle_id.to_string();
+    let prior = metadata_value_in(connection, &history_position_checkpoint_key(vehicle_id))?
+        .and_then(|value| serde_json::from_str::<CommittedHistoryPositionCheckpoint>(&value).ok())
+        .filter(|recorded| recorded.binding.vehicle_id == vehicle_id);
+    let mut bases = Vec::new();
+    if let Some(prior) = prior {
+        if let Some(view) = history_refresh_view_in(connection, &vehicle_key)?
+            && view.revision == Some(prior.run_id)
+        {
+            bases.push(view.checkpoint);
+        }
+        bases.push(prior.checkpoint);
+    }
+    let changed: Option<std::collections::BTreeSet<i64>> = match new {
+        Some(new) if !bases.is_empty() => bases
+            .iter()
+            .map(|basis| new.refresh_changes(basis).map(|changes| changes.drives))
+            .collect::<Option<Vec<_>>>()
+            .map(|lists| lists.into_iter().flatten().collect()),
+        _ => None,
+    };
+    match changed {
+        Some(drives) => delete_drive_routes_in(connection, &vehicle_key, &drives.into_iter().collect::<Vec<_>>()),
+        None => Ok(u64::try_from(
+            connection
+                .execute("DELETE FROM drive_route_positions WHERE vehicle_id = ?1", params![vehicle_key])
+                .map_err(StoreError::LifecycleWrite)?,
+        )
+        .unwrap_or(0)),
+    }
 }
 
 impl HubStore {

@@ -24,6 +24,14 @@ pub(crate) struct OverlaySessions {
     /// elevation back-fill, an edited position), so the overlay re-reads only
     /// the routes that changed.
     pub(crate) drive_routes: Vec<(i64, u64)>,
+    /// What the view path changed since the last full import, as opposed to
+    /// what it only re-read (see `HistoryRefreshView::changed`): drives and
+    /// charges whose rows it wrote, and those it removed. A record of an
+    /// earlier build lists every ID as changed.
+    pub(crate) changed_drive_ids: Vec<i64>,
+    pub(crate) changed_charge_ids: Vec<i64>,
+    pub(crate) removed_drive_ids: Vec<i64>,
+    pub(crate) removed_charge_ids: Vec<i64>,
 }
 
 /// A stamp of a stored route: equal stamps mean equal stored bytes.
@@ -49,10 +57,19 @@ impl HubStore {
         else {
             return Ok(None);
         };
+        let changed = view.changed.clone().unwrap_or_else(|| HistoryViewChanged {
+            drives: view.drives.clone(),
+            charges: view.charges.clone(),
+            ..HistoryViewChanged::default()
+        });
         let mut sessions = OverlaySessions {
             car_id: binding.selected_car_id,
             drive_ids: view.drives.clone(),
             charge_ids: view.charges.clone(),
+            changed_drive_ids: changed.drives,
+            changed_charge_ids: changed.charges,
+            removed_drive_ids: changed.removed_drives,
+            removed_charge_ids: changed.removed_charges,
             ..OverlaySessions::default()
         };
         sessions.drive_ids.sort_unstable();

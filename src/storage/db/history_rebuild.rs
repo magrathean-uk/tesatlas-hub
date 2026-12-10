@@ -40,6 +40,30 @@ impl HubStore {
             .map_err(StoreError::Query)
     }
 
+    /// Whether any of `device_ids` is paired and not revoked or expired at
+    /// `now_ms`.
+    pub fn has_active_paired_device_among(&self, device_ids: &[Uuid], now_ms: i64) -> Result<bool, StoreError> {
+        if device_ids.is_empty() {
+            return Ok(false);
+        }
+        let connection = self.open_read_only_connection()?;
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM paired_devices
+                  WHERE device_id = ?1 AND revoked_at_ms IS NULL AND expires_at_ms > ?2)",
+            )
+            .map_err(StoreError::Query)?;
+        for device_id in device_ids {
+            let active: bool = statement
+                .query_row(params![device_id.to_string(), now_ms], |row| row.get(0))
+                .map_err(StoreError::Query)?;
+            if active {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The incremental refresh has brought the JSON read model ahead of the
     /// last full import (the App's sync packs are bound to that import) and
     /// no full import has reconciled it since.

@@ -1875,13 +1875,18 @@ async fn claim_pairing(
         claimed_at_ms,
         state.device_max_lifetime_ms,
     ) {
-        Ok(mut access) => Json(PairingClaimResponse {
-            device_id: access.device_id,
-            access_token: access.access_token.take_bearer().into(),
-            expires_at_ms: access.expires_at_ms,
-            reason: None,
-        })
-        .into_response(),
+        Ok(mut access) => {
+            // A history the overlay skipped while no App was paired reaches
+            // this one at once, not at the next recorder change.
+            state.live_overlay.wake_catch_up();
+            Json(PairingClaimResponse {
+                device_id: access.device_id,
+                access_token: access.access_token.take_bearer().into(),
+                expires_at_ms: access.expires_at_ms,
+                reason: None,
+            })
+            .into_response()
+        }
         // Do not distinguish a bad secret from expiry, reuse, or an unknown
         // identifier. All of those are invalid pairing authorization.
         Err(crate::db::StoreError::PairingRejected) => StatusCode::UNAUTHORIZED.into_response(),

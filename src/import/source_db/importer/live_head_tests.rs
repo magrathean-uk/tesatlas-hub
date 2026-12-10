@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Review round 2 (the view side of the live path), against the disposable
+// two-car PostgreSQL fixture with the scale history: what an incremental
+// refresh changed, as opposed to what it only re-read, decides the overlay's
+// folds, and a full import leaves no stored route behind the head.
+
+/// A full import of the recorder as it is now: the fold a refresh turn runs,
+/// or the supported import of a stopped service.
+async fn full_import_now(fixture: &ViewFixture) {
+    Box::pin(import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &fixture.store,
+        &fixture.source,
+        &fixture.password,
+        &fixture.cursor_key,
+        &fixture.request,
+        view_import_limits(),
+        Default::default(),
+    ))
+    .await
+    .expect("full import");
+}
+
+fn epoch_ms_now() -> i64 {
+    i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()).unwrap()
+}
+
+/// A position of the head's newest drive and a sample of a head charge, with
+/// the IDs right below `live_trial_sql(1, ..)`'s first ID: one source
+/// checkpoint range (256 IDs) holds them and the append's first rows, as a
+/// recorder's ascending IDs put a closed session next to the one before it.
+const ADJACENT_HEAD_ROWS_SQL: &str = "
+    INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+        SELECT 300009998, 101, id, start_date + interval '1185 seconds', -38.0, -15.0, start_km + 11.9
+          FROM public.drives WHERE id = 1011040;
+    INSERT INTO public.charges
+        (id, charging_process_id, date, battery_level, charge_energy_added, charger_power, ideal_battery_range_km)
+        VALUES (300009999, 1201, '2026-12-01 11:00:00', 48, 3.0, 6, 190.0)";
+
+/// A closed head drive whose positions fill a checkpoint range of their own.
+const OWN_RANGE_HEAD_DRIVE_SQL: &str = "
+    INSERT INTO public.drives (id, car_id, start_date, start_km) VALUES (2000000, 101, '2026-11-20 09:00:00', 500.0);
+    INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+        SELECT 200000000 + g, 101, 2000000, timestamp '2026-11-20 09:00:00' + g * interval '10 seconds',
+               -38.1 + g * 0.00001, -15.1, 500.0 + g * 0.01
+          FROM generate_series(0, 99) AS g;
+    UPDATE public.drives SET end_date = '2026-11-20 09:16:30', start_position_id = 200000000,
+           end_position_id = 200000099, end_km = 501.0, distance = 1.0, duration_min = 17
+     WHERE id = 2000000";
+
+/// Review H-4: an append whose first rows share a source checkpoint range
+/// with a head drive's last position and a head charge's last sample. The
+/// refresh re-reads those head sessions and writes them unchanged; the
+/// overlay publishes the append as a step (it used to fold the whole history
+/// first) and holds only the new drive and charge.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn an_append_sharing_a_checkpoint_range_with_head_sessions_is_published_live_not_folded() {
+    use crate::runtime::live_overlay::{CatchUp, LiveOverlay, RecorderRoutes};
+    let fixture = Box::pin(view_fixture("live-adjacent")).await;
+    fixture.change("adjacent head rows", ADJACENT_HEAD_ROWS_SQL).await;
+    Box::pin(full_import_now(&fixture)).await;
+    let overlay_dir = tempfile::tempdir().expect("overlay dir");
+    let overlay = LiveOverlay::open(overlay_dir.path()).expect("overlay");
+    let routes = RecorderRoutes::new(fixture.source.clone(), fixture.password.clone(), 101, view_refresh_limits());
+    let head = Box::pin(bind_live_head(&fixture, &overlay, &routes)).await;
+
+    fixture.change("append", &live_trial_sql(1, 500)).await;
+    let Some((report, Some(stats))) = Box::pin(fixture.scoped_first(HistoryRefreshScope::Tail)).await else {
+        panic!("the tail path takes the append");
+    };
+    assert!(!report.skipped);
+    assert!(
+        stats.affected_drives >= 2 && stats.affected_charging_processes >= 2,
+        "the head sessions sharing the range are re-read with the append: {stats:?}"
+    );
+    let carried = overlay
+        .catch_up(&fixture.store, &fixture.cursor_key, fixture.vehicle, &routes, epoch_ms_now())
+        .await
+        .expect("catch-up");
+    assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "the append is published live: {carried:?}");
+    let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, 0);
+    assert!(steps >= 1 && app_live >= 1, "the waiting App gets the append");
+    let rows = overlay.live_rows(fixture.vehicle);
+    let live = |table: &str| rows.iter().filter(|row| row.table == table).map(|row| row.id).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(live("drives"), std::collections::BTreeSet::from([3_000_001]), "only the new drive is live");
+    assert_eq!(live("charging_processes"), std::collections::BTreeSet::from([3_100_001]), "only the new charge is live");
+    Box::pin(fixture.assert_equals_fresh_import("after the adjacent append")).await;
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
+    assert!(matches!(carried, CatchUp::Serving { steps: 0, live_sequence } if live_sequence == app_live), "{carried:?}");
+}
+
+/// Review H-5: a head drive deleted in the recorder, its rows alone in their
+/// checkpoint range and no other session changed. The refresh removes it
+/// from the read model; the overlay asks for a fold and pauses live service
+/// (it used to go on serving a head that still shows the drive).
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn a_head_drive_deleted_in_the_recorder_folds_the_overlay() {
+    use crate::runtime::{
+        history_rebuild::FoldCause,
+        live_overlay::{BaseQuery, CatchUp, LiveAnswer, LiveOverlay, RecorderRoutes},
+    };
+    let fixture = Box::pin(view_fixture("live-head-delete")).await;
+    fixture.change("a head drive in its own range", OWN_RANGE_HEAD_DRIVE_SQL).await;
+    Box::pin(full_import_now(&fixture)).await;
+    let overlay_dir = tempfile::tempdir().expect("overlay dir");
+    let overlay = LiveOverlay::open(overlay_dir.path()).expect("overlay");
+    let routes = RecorderRoutes::new(fixture.source.clone(), fixture.password.clone(), 101, view_refresh_limits());
+    let head = Box::pin(bind_live_head(&fixture, &overlay, &routes)).await;
+    let deleted = 2_000_000_i64;
+    assert!(view_ids(&view_read_model(&fixture.store, fixture.vehicle), "drives").contains(&deleted));
+
+    fixture
+        .change(
+            "delete a head drive",
+            &format!(
+                "UPDATE public.drives SET start_position_id = NULL, end_position_id = NULL WHERE id = {deleted};
+                 DELETE FROM public.positions WHERE drive_id = {deleted};
+                 DELETE FROM public.drives WHERE id = {deleted}"
+            ),
+        )
+        .await;
+    let Some((report, Some(stats))) = Box::pin(fixture.scoped_first(HistoryRefreshScope::Full)).await else {
+        panic!("the incremental path takes the delete");
+    };
+    assert!(!report.skipped);
+    assert_eq!(stats.writes.drives_removed, 1, "{stats:?}");
+    let model = Box::pin(fixture.assert_equals_fresh_import("after the head delete")).await;
+    assert!(!view_ids(&model, "drives").contains(&deleted));
+    let carried = overlay
+        .catch_up(&fixture.store, &fixture.cursor_key, fixture.vehicle, &routes, epoch_ms_now())
+        .await
+        .expect("catch-up");
+    assert_eq!(carried, CatchUp::Fold(FoldCause::UnpublishableChange), "a deleted head drive folds");
+    let answer = overlay
+        .resolve(&BaseQuery {
+            vehicle_id: fixture.vehicle,
+            base_receipt_id: &head.receipt_id,
+            base_manifest_id: &head.manifest_id,
+            base_manifest_sha256: &head.manifest_sha256,
+            base_sequence: head.sequence,
+            base_live_sequence: 0,
+            current: &head,
+        })
+        .expect("resolve");
+    assert_eq!(answer, LiveAnswer::Paused, "a 1.5 App is not told the head is current");
+
+    // The fold publishes a head without the drive and the overlay serves again.
+    Box::pin(full_import_now(&fixture)).await;
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
+    assert!(matches!(carried, CatchUp::Serving { steps: 0, live_sequence: 0 }), "{carried:?}");
+}
+
+/// Review H-7: a drive's route is in the side table; with the service
+/// stopped, the recorder edits one of its positions and the supported full
+/// import runs. The import drops the routes of the drives it changed (and
+/// only those), so the positions route never serves the old position; the
+/// backfill reads it again.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn a_full_import_drops_the_stored_route_of_a_drive_whose_positions_it_changed() {
+    let fixture = Box::pin(view_fixture("route-full-import")).await;
+    Box::pin(fixture.backfill_all()).await;
+    let (drive, position) = (1_010_500_i64, 1_010_500_i64 * 120 + 60);
+    let (routes_before, _) = fixture.store.drive_route_totals(fixture.vehicle).expect("route totals");
+    let edited = |rows: &[crate::db::PublicPositionRow]| {
+        rows.iter().find(|row| row.position.id == position).map(|row| (row.position.latitude - -37.5).abs() < 1e-9)
+    };
+    assert_eq!(edited(&fixture.served_route(drive)), Some(false));
+
+    fixture.change("edit a position", &format!("UPDATE public.positions SET latitude = -37.5 WHERE id = {position}")).await;
+    Box::pin(full_import_now(&fixture)).await;
+    assert_ne!(edited(&fixture.served_route(drive)), Some(false), "no stale route is served after the full import");
+    let (routes_after, _) = fixture.store.drive_route_totals(fixture.vehicle).expect("route totals");
+    assert!(
+        routes_after < routes_before && routes_before - routes_after <= 3,
+        "only the routes of the changed range go: {routes_before} -> {routes_after}"
+    );
+    Box::pin(fixture.backfill_all()).await;
+    assert_eq!(edited(&fixture.served_route(drive)), Some(true), "the backfill serves the recorder's position");
+    assert_eq!(fixture.store.drive_route_totals(fixture.vehicle).expect("route totals").0, routes_before);
+}

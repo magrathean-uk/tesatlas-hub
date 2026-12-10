@@ -175,10 +175,19 @@ fn start_history_service_refresh(
                     }
                     if view_ahead {
                         if app_paired {
+                            // A paired device that reads only the physical
+                            // head (a 1.3 or 1.4 request) still needs a new
+                            // head for what the overlay serves to the others.
+                            let head_readers = store
+                                .has_active_paired_device_among(
+                                    &live_overlay::head_only_readers(),
+                                    current_epoch_ms().unwrap_or(0),
+                                )
+                                .unwrap_or(true);
                             let token = stop.child_token();
                             let _mark = maintenance.mark_rebuild(token.clone(), true);
                             let carried = rebuilder
-                                .catch_up_sync_packs(overlay_state, &token, |progress, token| {
+                                .catch_up_sync_packs(overlay_state, head_readers, &token, |progress, token| {
                                     rebuild_selected_history(
                                         data_dir.clone(),
                                         store.clone(),
@@ -280,6 +289,7 @@ fn start_history_service_refresh(
         }
     };
     live_overlay::forward_history_changes(refresh.change_feed(), vehicle_id);
+    live_overlay::install_catch_up_wake(refresh.catch_up_handle());
     Some(refresh)
 }
 
