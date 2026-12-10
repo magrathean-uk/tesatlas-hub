@@ -584,6 +584,7 @@ async fn a_publication_after_a_revocation_is_not_answered_to_the_held_wait() {
 /// published is not told of it: the answer to a caller that is behind (one
 /// that matched at registration, or a cold sequence-0 caller) rechecks too.
 #[tokio::test]
+#[expect(clippy::await_holding_lock, reason = "the held sampler reader is the point of the test")]
 async fn a_revocation_during_the_first_sample_is_not_answered_with_published_state() {
     let f = fixture();
     let revoked = pair_phone(&f.store, "revoked");
