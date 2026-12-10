@@ -84,16 +84,18 @@ mode = "always_on"
   nothing to Tesla, token refresh included, until the first one stops. Within
   a data directory the process lifetime lock and the collector lease apply as
   before.
-- One Hub per Tesla login per host: the service also claims the stored login
-  in `/var/tmp/tesatlas-hub-logins`, a host-wide directory that does not
-  depend on `HOME` or the user. The claim names the data directory that took
-  the login first. Another Hub with a copy of that login (two take-overs of
-  the same source login, or a copied data directory) reports phase `closed`
-  and sends nothing to Tesla, also after the first Hub stopped or crashed, so
-  a copied refresh token is never used twice. To move a login to another data
-  directory, stop the old Hub and remove its data directory, or delete its
-  `login-*.owner` file in that directory. A fresh sign-in in the new Hub
-  starts a login of its own and needs neither.
+- One Hub per Tesla login: the service also claims the stored login, keyed
+  on the token that began it, in `logins` beside the per-user claim. Both
+  live under the home the system's user database gives the service's user,
+  whatever `HOME` says. The claim names the data directory that took the
+  login first. Another Hub of that user with a copy of the login (two
+  take-overs of the same source login, or a copied data directory) reports
+  phase `closed` and sends nothing to Tesla, also after the first Hub
+  stopped or crashed, so a copied refresh token is never used twice. To move
+  a login to another data directory, stop the old Hub and remove its data
+  directory, or delete its `login-*.owner` file. A fresh sign-in starts a
+  login of its own and needs neither. Hubs of different OS users keep
+  separate claims, so they must never share a login.
 - The collector only reads: the products list, the vehicle state, vehicle
   data, the legacy stream and the token refresh. No build can wake a car or
   send it a command.

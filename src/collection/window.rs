@@ -44,7 +44,7 @@ pub use controller::{
 pub use gate::{EgressGate, GateRefusal, Permit, PermitKind, Provider, write_under_authority, writes_in_progress};
 pub use grant::{GrantBody, SignedGrant, TrustDocument};
 pub use issuer::{IssueRequest, Issuer};
-pub use login_claim::{LoginClaim, LoginClaimRefusal, default_login_claim_dir, owner_login_key};
+pub use login_claim::{LoginClaim, LoginClaimRefusal, account_home, login_claim_dir, owner_login_key};
 pub use refusal::Refusal;
 pub use state::{CloseReason, Gap, GraceDrive, Handback, HighWater, Phase};
 pub use supervisor::{CollectorSlot, StepReport, Supervisor};

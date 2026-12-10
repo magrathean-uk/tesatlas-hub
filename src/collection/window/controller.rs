@@ -395,7 +395,7 @@ impl WindowController {
 
     /// [`Self::start_always_on`] that also holds the host-wide claim on the
     /// stored Tesla login in `login_claims` (the service passes
-    /// [`super::default_login_claim_dir`]): while another Hub on this host
+    /// [`super::login_claim_dir`] of its per-user claim): while another Hub on this host
     /// holds that login, or it belongs to another data directory, the gate
     /// stays shut, whatever the per-user claim says (H4 and H5 of the second
     /// always-on review).

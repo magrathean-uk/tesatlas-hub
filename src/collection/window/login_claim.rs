@@ -6,8 +6,10 @@
 //! A refresh token is single use: two Hubs that refresh copies of one login
 //! spend it twice, and the second is refused for good. The per-user host
 //! claim keeps two Hubs of one user apart only while both see the same home
-//! and the holder lives. This claim is keyed on the login itself and lives in
-//! one directory for the whole host, whatever `HOME` says:
+//! and the holder lives. This claim is keyed on the login itself and lives
+//! beside the per-user claim, under the home the system's user database
+//! gives the account ([`account_home`]), whatever `HOME` a process was
+//! started with:
 //!
 //! - the login is the fingerprint of the refresh token that began the
 //!   credential chain (the token a take-over copied in, followed back through
@@ -20,18 +22,17 @@
 //!   store, also after its Hub stopped or crashed, so a waiting Hub never
 //!   replays a token the owner may already have spent.
 //!
-//! Rule: one Hub per Tesla login per host. To move a login to another data
-//! directory, stop the old Hub and remove its data directory (or its owner
-//! record in the claim directory). Files another user created are not opened
-//! and refuse the claim.
+//! Rule: one Hub per Tesla login on a host, run by one OS user. To move a
+//! login to another data directory, stop the old Hub and remove its data
+//! directory (or its owner record in the claim directory). Hubs of different
+//! OS users keep separate claims (the Debian service runs as its own user and
+//! may write nothing outside its state directory), so they must not share a
+//! login.
 
 use std::{
     fs,
     io::{Read, Write},
-    os::{
-        fd::OwnedFd,
-        unix::fs::{MetadataExt, PermissionsExt},
-    },
+    os::{fd::OwnedFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
 };
 
@@ -69,9 +70,36 @@ pub struct LoginClaim {
     key: String,
 }
 
-/// The fixed host-wide claim directory.
-pub fn default_login_claim_dir() -> PathBuf {
-    PathBuf::from("/var/tmp/tesatlas-hub-logins")
+/// The login claims of the user whose per-user host claim is `claim_path`:
+/// a `logins` folder beside it.
+pub fn login_claim_dir(claim_path: &Path) -> PathBuf {
+    claim_path
+        .parent()
+        .map_or_else(|| PathBuf::from("logins"), |parent| parent.join("logins"))
+}
+
+/// The home directory the system's user database (`/etc/passwd`) gives the
+/// effective user, when it lists one that exists: the claims of one OS user
+/// are then found at one path whatever `HOME` a process was started with
+/// (H5 of the second always-on review). `None` on macOS, whose Hub uses no
+/// always-on claim.
+pub fn account_home() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    let passwd = fs::read_to_string("/etc/passwd").ok()?;
+    home_for_uid(&passwd, own_uid()).filter(|home| home.is_dir())
+}
+
+fn home_for_uid(passwd: &str, uid: u32) -> Option<PathBuf> {
+    passwd.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        if fields.len() < 7 || fields[2].parse::<u32>().ok() != Some(uid) {
+            return None;
+        }
+        let home = Path::new(fields[5]);
+        home.is_absolute().then(|| home.to_path_buf())
+    })
 }
 
 /// The login of the store's Owner API pair: the fingerprint of the refresh
@@ -123,31 +151,19 @@ fn own_uid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 
-/// Makes or checks the claim directory: a real directory (never a link),
-/// either this user's or sticky, so no other user can replace this user's
-/// files in it.
+/// Makes or checks the claim directory: a real directory (never a link) of
+/// this user that no other user can write.
 fn prepare_dir(dir: &Path) -> Result<(), LoginClaimRefusal> {
-    match fs::symlink_metadata(dir) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            match fs::create_dir(dir) {
-                Ok(()) => {
-                    fs::set_permissions(dir, fs::Permissions::from_mode(0o1777))
-                        .map_err(|_| LoginClaimRefusal::Unusable)?;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(_) => return Err(LoginClaimRefusal::Unusable),
-            }
-        }
-        Err(_) => return Err(LoginClaimRefusal::Unusable),
+    use std::os::unix::fs::DirBuilderExt;
+    if fs::symlink_metadata(dir).is_err() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|_| LoginClaimRefusal::Unusable)?;
     }
     let metadata = fs::symlink_metadata(dir).map_err(|_| LoginClaimRefusal::Unusable)?;
-    let sticky = metadata.mode() & 0o1000 != 0;
-    let foreign_writable = metadata.mode() & 0o022 != 0;
-    if !metadata.file_type().is_dir()
-        || (metadata.uid() != own_uid() && metadata.uid() != 0 && !sticky)
-        || (foreign_writable && !sticky)
-    {
+    if !metadata.file_type().is_dir() || metadata.uid() != own_uid() || metadata.mode() & 0o022 != 0 {
         return Err(LoginClaimRefusal::Unusable);
     }
     Ok(())
@@ -247,6 +263,7 @@ impl LoginClaim {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     const LOGIN: [u8; 32] = [7; 32];
 
@@ -287,17 +304,18 @@ mod tests {
         );
     }
 
-    /// The claim directory is used only when no other user can swap files
-    /// in it, and a link never stands for a claim file.
+    /// The claim directory is private to the user, one another user can
+    /// write is refused, and a link never stands for a claim file.
     #[test]
     fn the_claim_directory_is_checked() {
         let root = tempfile::tempdir().unwrap();
         let first = data(root.path(), "first");
-        let claims = root.path().join("logins");
+        let claims = login_claim_dir(&root.path().join("state/tesatlas-hub/host-claim.lock"));
+        assert_eq!(claims, root.path().join("state/tesatlas-hub/logins"));
         drop(LoginClaim::acquire(&claims, &LOGIN, &first).unwrap());
         let mode = fs::symlink_metadata(&claims).unwrap().mode() & 0o7777;
-        assert_eq!(mode, 0o1777, "made sticky and shared");
-        // A world-writable directory that is not sticky is refused.
+        assert_eq!(mode, 0o700, "made private");
+        // A directory others can write is refused.
         let open_dir = root.path().join("open");
         fs::create_dir(&open_dir).unwrap();
         fs::set_permissions(&open_dir, fs::Permissions::from_mode(0o777)).unwrap();
@@ -313,5 +331,18 @@ mod tests {
             .unwrap();
         assert!(LoginClaim::acquire(&linked, &LOGIN, &first).is_err());
         assert!(!root.path().join("elsewhere").exists());
+    }
+
+    /// H5: the claims of an OS user are found from the user database, not
+    /// from `HOME`.
+    #[test]
+    fn the_account_home_comes_from_the_user_database() {
+        let passwd = "root:x:0:0:root:/root:/bin/sh\n\
+                      tesatlas:x:998:998::/var/lib/tesatlas-hub:/usr/sbin/nologin\n\
+                      odd:x:997:997::relative:/bin/sh\n";
+        assert_eq!(home_for_uid(passwd, 998), Some(PathBuf::from("/var/lib/tesatlas-hub")));
+        assert_eq!(home_for_uid(passwd, 0), Some(PathBuf::from("/root")));
+        assert_eq!(home_for_uid(passwd, 997), None, "a relative home is not used");
+        assert_eq!(home_for_uid(passwd, 5), None);
     }
 }

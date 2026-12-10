@@ -118,14 +118,19 @@ impl OffsetProbe for NoTimeProbe {
 /// controller.
 pub fn start_always_on_authority(data_dir: &Path, home: &Path) -> Arc<WindowController> {
     let host_id = super::host::this_host_id().unwrap_or_else(|_| "always-on".to_owned());
+    // H5 of the second always-on review: the claims of one OS user live under
+    // the home its account lists, whatever HOME this process was started with.
+    let home = crate::collection::window::account_home().unwrap_or_else(|| home.to_path_buf());
+    let config = service_window_config(data_dir, &home, host_id);
+    let logins = crate::collection::window::login_claim_dir(&config.claim_path);
     let controller = WindowController::start_always_on_with_login_claims(
-        service_window_config(data_dir, home, host_id),
+        config,
         service_window_deps(
             Arc::new(crate::collection::window::MemoryAnchor::default()),
             Arc::new(NoTimeProbe),
             Arc::new(StoreHighWater::new(data_dir)),
         ),
-        Some(crate::collection::window::default_login_claim_dir()),
+        Some(logins),
     );
     tracing::info!("always-on collection: no collection window is used on this Hub");
     Arc::new(controller)
