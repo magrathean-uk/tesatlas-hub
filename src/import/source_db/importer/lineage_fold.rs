@@ -70,6 +70,118 @@ fn fold_full_lineage_before_import(
     max_chunks: usize,
     limits: crate::db::V2LineageRebaseLimits,
 ) -> Result<LineageFoldBeforeImport, SourceDbImportError> {
+    fold_lineage_from(
+        store,
+        publication_gate,
+        cursor_key,
+        vehicle_id,
+        lineage_fold_trigger(max_chunks),
+        limits,
+    )
+}
+
+/// The fewest packs a fold can shrink: one pack cannot become fewer.
+const LINEAGE_FOLD_MINIMUM_PACKS: usize = 2;
+
+/// Folds the served lineage once a full import was refused for capacity
+/// (`ImportBaseReplacementRefused`), whatever its pack count: the refusal
+/// proves the coming import needs more slots than the lineage has left, so
+/// the trigger, which only guesses at that need, does not apply (a 503-pack
+/// lineage whose import needs ten batches is refused below the 504 trigger).
+/// Under the publication gate, with nothing of the refused run left
+/// reserved; the import then runs again on the fresh base.
+fn fold_lineage_after_capacity_refusal(
+    store: &HubStore,
+    publication_gate: &PublicationGate,
+    cursor_key: &CursorKey,
+    vehicle_id: Uuid,
+) -> Result<LineageFoldBeforeImport, SourceDbImportError> {
+    fold_lineage_from(
+        store,
+        publication_gate,
+        cursor_key,
+        vehicle_id,
+        LINEAGE_FOLD_MINIMUM_PACKS,
+        crate::db::V2LineageRebaseLimits::default(),
+    )
+}
+
+/// Runs an import pass; a full import's capacity refusal on a foldable
+/// lineage ([`ImportPass::CapacityRefused`]) folds the lineage and runs the
+/// pass once more on the fresh base. A second refusal, or a fold that did
+/// not happen, stands as `ImportBaseReplacementRefused`.
+async fn import_passes_with_capacity_fold(
+    store: &HubStore,
+    cursor_key: &CursorKey,
+    progress: SourceDbMigrationProgressReporter,
+    pass: impl AsyncFn(SourceDbMigrationProgressReporter) -> Result<ImportPass, SourceDbImportError>,
+) -> Result<CapturedSourceDbImport, SourceDbImportError> {
+    let mut folded = false;
+    loop {
+        let (vehicle_id, used, limit) = match pass(progress.clone()).await? {
+            ImportPass::Captured(captured) => return Ok(*captured),
+            ImportPass::CapacityRefused { vehicle_id, used, limit } => (vehicle_id, used, limit),
+        };
+        let refused = SourceDbImportError::ImportBaseReplacementRefused { used, limit };
+        if folded {
+            return Err(refused);
+        }
+        let publication_gate = store.acquire_publication_gate().await?;
+        match fold_lineage_after_capacity_refusal(store, &publication_gate, cursor_key, vehicle_id)? {
+            LineageFoldBeforeImport::Folded { .. } => folded = true,
+            LineageFoldBeforeImport::NotNeeded | LineageFoldBeforeImport::Kept => return Err(refused),
+        }
+    }
+}
+
+/// True when the served lineage is an import successor's of at least two
+/// packs whose head is not recorded as unfoldable: a fold may give it room.
+fn lineage_can_fold(store: &HubStore, vehicle_id: Uuid) -> Result<bool, SourceDbImportError> {
+    let Some((_, _, head)) = store.v2_head(vehicle_id)? else {
+        return Ok(false);
+    };
+    if !store.source_db_import_projection_state_exists(vehicle_id)? {
+        return Ok(false);
+    }
+    let Ok(used) = store.v2_lineage_pack_count(vehicle_id) else {
+        return Ok(false);
+    };
+    Ok(used >= LINEAGE_FOLD_MINIMUM_PACKS && !store.v2_lineage_rebase_refused(vehicle_id, head)?)
+}
+
+/// Where a capacity refusal of a direct successor (`used` of `limit` packs)
+/// goes. On a lineage that cannot fold it stands. A bounded history refresh
+/// never folds (its deadline is short), so it names the refusal
+/// `TooManyChanges`, which leads to the full rebuild that does. A full
+/// import hands it back to its caller to fold and run once more.
+fn route_capacity_refusal(
+    store: &HubStore,
+    vehicle_id: Uuid,
+    used: usize,
+    limit: usize,
+    bounded_refresh: bool,
+) -> Result<ImportPass, SourceDbImportError> {
+    let refused = SourceDbImportError::ImportBaseReplacementRefused { used, limit };
+    if !lineage_can_fold(store, vehicle_id)? {
+        return Err(refused);
+    }
+    if bounded_refresh {
+        tracing::info!(packs = used, limit, "the sync history is full; the refresh leaves the fold to a full rebuild");
+        return Err(SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::TooManyChanges).into());
+    }
+    Ok(ImportPass::CapacityRefused { vehicle_id, used, limit })
+}
+
+/// Folds the served lineage when it holds at least `minimum_packs` packs;
+/// see [`fold_full_lineage_before_import`].
+fn fold_lineage_from(
+    store: &HubStore,
+    publication_gate: &PublicationGate,
+    cursor_key: &CursorKey,
+    vehicle_id: Uuid,
+    minimum_packs: usize,
+    limits: crate::db::V2LineageRebaseLimits,
+) -> Result<LineageFoldBeforeImport, SourceDbImportError> {
     let Some((_, _, head)) = store.v2_head(vehicle_id)? else {
         return Ok(LineageFoldBeforeImport::NotNeeded);
     };
@@ -83,14 +195,14 @@ fn fold_full_lineage_before_import(
             return Ok(LineageFoldBeforeImport::Kept);
         }
     };
-    if used < lineage_fold_trigger(max_chunks) {
+    if used < minimum_packs {
         return Ok(LineageFoldBeforeImport::NotNeeded);
     }
     // A head already found unfoldable is not built again at every import.
     if store.v2_lineage_rebase_refused(vehicle_id, head)? {
         return Ok(LineageFoldBeforeImport::Kept);
     }
-    tracing::info!(%vehicle_id, packs = used, limit = max_chunks, "the sync history is full; folding it into a fresh base before the import");
+    tracing::info!(%vehicle_id, packs = used, "the sync history is full; folding it into a fresh base before the import");
     let candidate = match store.build_v2_lineage_rebase(publication_gate, vehicle_id, cursor_key, limits, &|| false) {
         Ok(candidate) => candidate,
         Err(error) => {

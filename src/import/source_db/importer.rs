@@ -841,23 +841,15 @@ async fn import_from_postgres_with_updates_capture_policy(
     progress: SourceDbMigrationProgressReporter,
     cutover_policy: CaptureCutoverPolicy<'_>,
 ) -> Result<CapturedSourceDbImport, SourceDbImportError> {
-    let publication_gate = store.acquire_publication_gate().await?;
-    match import_pass(
-        store,
-        source,
-        password,
-        cursor_key,
-        request,
-        limits,
-        prepare_schema_22,
-        progress,
-        cutover_policy,
-        publication_gate,
-    )
-    .await?
-    {
-        ImportPass::Captured(captured) => Ok(*captured),
-    }
+    let pass = async |progress| {
+        let publication_gate = store.acquire_publication_gate().await?;
+        import_pass(
+            store, source, password, cursor_key, request, limits, prepare_schema_22, progress, cutover_policy,
+            publication_gate,
+        )
+        .await
+    };
+    import_passes_with_capacity_fold(store, cursor_key, progress, pass).await
 }
 
 /// How a direct import goes on from the vehicle's V2 head.
@@ -905,6 +897,9 @@ fn direct_import_route(
 /// What one import published.
 enum ImportPass {
     Captured(Box<CapturedSourceDbImport>),
+    /// A full import's successor did not fit the foldable lineage of
+    /// `used` of `limit` packs; nothing was published.
+    CapacityRefused { vehicle_id: Uuid, used: usize, limit: usize },
 }
 
 impl From<CapturedSourceDbImport> for ImportPass {
@@ -986,8 +981,9 @@ async fn import_pass(
         generation: registered_source.generation,
         selected_car_id,
     };
-    // A full import folds a full sync history into a fresh base first; a
-    // bounded refresh never does (lineage_fold.rs).
+    // A full import folds a full sync history into a fresh base first (and
+    // again after a capacity refusal); a bounded refresh never does, its
+    // capacity refusal leads to a full rebuild (lineage_fold.rs).
     if refresh_budget.is_none() {
         fold_full_lineage_for_import(store, &publication_gate, cursor_key, vehicle.vehicle_id)?;
     }
@@ -1423,7 +1419,13 @@ async fn import_pass(
             &mut direct,
             &mut run_guard,
             |_| Ok(()),
-        )?;
+        );
+        let route = match route {
+            Err(SourceDbImportError::ImportBaseReplacementRefused { used, limit }) => {
+                return route_capacity_refusal(store, vehicle.vehicle_id, used, limit, refresh_budget.is_some());
+            }
+            other => other?,
+        };
         if let DirectSuccessorRoute::NewBase(planned) = route {
             if refresh_budget.is_some() {
                 return Err(SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::TooManyChanges).into());
