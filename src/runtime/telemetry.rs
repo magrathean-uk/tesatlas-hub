@@ -5,14 +5,14 @@
 //! Stock builds never contain a reporting client: everything here is a no-op
 //! unless the Hub is built with the `sentry` cargo feature (off by default)
 //! and, at run time, a DSN is configured in `TESATLAS_HUB_SENTRY_DSN`.
-//! Even then only allow-listed data leaves the process: structured fields of
-//! events, breadcrumbs and spans keep their value only when their name is in
-//! [`SAFE_FIELDS`] (diagnostic codes, states, timings and the Hub's own pack
-//! counts), and every free-text value that is kept (messages, error text) is
-//! stripped of IP addresses, DNS names, paths, quoted values, long numbers,
-//! tokens, bearer headers and coordinates by [`scrub_text`]. Recorder hosts,
-//! ports, database names, car selection, row counts and vehicle ids are not
-//! on the list, so they never reach an envelope.
+//!
+//! Even then no free text from the program leaves the process. An event or a
+//! breadcrumb carries its level, its timestamp and the static identity of its
+//! call site (target, module and line) instead of its message; its fields keep
+//! only integers, floats and booleans named in [`SAFE_FIELDS`] and text that is
+//! exactly one of the diagnostic codes in [`KNOWN_CODES`]. Every other field,
+//! formatted messages, error text and exception values are dropped, not
+//! scrubbed. A span carries its static name and allow-listed numbers only.
 
 use std::time::Duration;
 
@@ -24,44 +24,13 @@ pub const ENVIRONMENT_ENV: &str = "TESATLAS_HUB_SENTRY_ENVIRONMENT";
 /// How often the serving Hub checks in to its heartbeat monitor.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
-const SENSITIVE_KEYS: &[&str] = &[
-    "authorization",
-    "bearer",
-    "cookie",
-    "token",
-    "secret",
-    "password",
-    "passwd",
-    "apikey",
-    "api_key",
-    "latitude",
-    "longitude",
-    "lat",
-    "lon",
-    "lng",
-    "position",
-    "coordinates",
-    "address",
-    "vin",
-    "email",
-    "form",
-    "body",
-    "ip",
-    "ip_address",
-    "access",
-    "refresh",
-    "key",
-    "dsn",
-    "url",
-    "path",
-];
-
 /// The structured fields whose values may leave the process: diagnostic
 /// codes, states and reasons, timings, attempt counters and the Hub's own pack
-/// counts. Every other field (recorder host, port and database, DNS names,
-/// paths, car selection, vehicle ids, row counts and any owner value) is
-/// redacted. A field of an enclosing span arrives as `span_name:field` and is
-/// judged by its field name. Text values that pass are still scrubbed.
+/// counts. A number or boolean in one of them is sent; text only when it is one
+/// of [`KNOWN_CODES`]. Every other field (recorder host, port and database,
+/// DNS names, paths, car selection, vehicle ids, row counts, error text and any
+/// owner value) is dropped. A field of an enclosing span arrives as
+/// `span_name:field` and is judged by its field name.
 pub const SAFE_FIELDS: &[&str] = &[
     // What went wrong and where the Hub is.
     "error",
@@ -127,24 +96,39 @@ pub const SAFE_FIELDS: &[&str] = &[
     "head_sequence",
     "compacted_delta_packs",
     "replaced_delta_packs",
-    // Attributes the tracing integration sets on every span.
-    "sentry.tracing.target",
-    "code.module.name",
+    // The line number the tracing integration sets on every span.
     "code.line.number",
 ];
 
-const REDACTED: &str = "[redacted]";
+/// The only text values that may leave the process, each a fixed diagnostic
+/// code the Hub logs in an allow-listed field: states, outcomes, phases,
+/// history refresh reasons, collector classes, providers, SQLite journal
+/// modes and `std::io::ErrorKind` names. Any other text is dropped.
+pub const KNOWN_CODES: &[&str] = &[
+    // States and outcomes.
+    "ok", "failed", "running", "completed", "incomplete", "pending", "none", "unknown", "starting", "complete",
+    "ready", "degraded", "stopped", "skipped", "refused", "timed_out", "needs_attention", "current",
+    // Phases.
+    "counting", "metadata", "related_positions", "positions", "charges", "finalising", "lifetime_lock",
+    // History refresh reasons.
+    "access_refused", "saved_source_invalid", "password_unreadable", "cursor_key_unavailable",
+    "clock_unavailable", "different_history", "no_stored_checkpoint", "checkpoint_unavailable",
+    "history_too_large", "too_many_changes", "basis_changed", "refresh_timed_out", "source_refused",
+    "insufficient_free_space", "sync_packs_behind", "rebuild_crashed", "import_failed",
+    // Collector classes, operations and providers.
+    "store", "post_clear_scrub", "Legacy", "Fleet", "legacy", "fleet",
+    // SQLite journal modes.
+    "wal", "delete", "truncate", "persist", "memory", "off",
+    // std::io::ErrorKind.
+    "NotFound", "PermissionDenied", "AlreadyExists", "WouldBlock", "InvalidInput", "InvalidData", "TimedOut",
+    "WriteZero", "Interrupted", "Unsupported", "UnexpectedEof", "OutOfMemory", "StorageFull",
+    "ReadOnlyFilesystem", "ResourceBusy", "BrokenPipe", "ConnectionRefused", "ConnectionReset",
+    "ConnectionAborted", "NotConnected", "AddrInUse", "AddrNotAvailable", "Other",
+];
+
 /// Fixed host name on every event and transaction, so the machine name never leaves.
 #[cfg(feature = "sentry")]
 const SERVER_NAME: &str = "hub";
-
-fn is_sensitive_key(key: &str) -> bool {
-    let key = key.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_').to_ascii_lowercase();
-    !key.is_empty()
-        && SENSITIVE_KEYS
-            .iter()
-            .any(|word| key == *word || key.ends_with(&format!("_{word}")) || key.starts_with(&format!("{word}_")))
-}
 
 /// True when a structured field's value may leave the process (see
 /// [`SAFE_FIELDS`]); `span:field` is judged by `field`.
@@ -153,355 +137,197 @@ pub fn is_safe_field(key: &str) -> bool {
     SAFE_FIELDS.contains(&field)
 }
 
-fn looks_like_secret(word: &str) -> bool {
-    let word = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    word.len() >= 32
-        && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+' | '/' | '='))
+/// True when `text` is one of the fixed [`KNOWN_CODES`].
+pub fn is_known_code(text: &str) -> bool {
+    KNOWN_CODES.contains(&text)
 }
 
-fn looks_like_address(word: &str) -> bool {
-    // "[v6]:port" with optional surrounding punctuation.
-    let bracketed = word.trim_start_matches(['(', '"', '\'']);
-    if let Some(inner) = bracketed.strip_prefix('[')
-        && let Some((address, _)) = inner.split_once(']')
-        && address.parse::<std::net::IpAddr>().is_ok()
-    {
-        return true;
-    }
-    let word = word.trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';' | '"' | '\''));
-    if word.parse::<std::net::IpAddr>().is_ok() || word.parse::<std::net::SocketAddr>().is_ok() {
-        return true;
-    }
-    // host:port of an IPv4 or bracketed IPv6 address, with trailing punctuation.
-    let trimmed = word.trim_end_matches(['.', ':']);
-    trimmed.parse::<std::net::IpAddr>().is_ok()
-}
-
-/// A DNS name such as `recorder.home.arpa` (with an optional `:port`): two
-/// or more labels and an alphabetic top label. File names (`x.sqlite`) match
-/// too, which is fine: they are owner data as much as host names are.
-fn looks_like_hostname(word: &str) -> bool {
-    let word = word.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';' | '"' | '\''));
-    let word = word.trim_end_matches(['.', ':']);
-    let word = match word.rsplit_once(':') {
-        Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => host,
-        _ => word,
-    };
-    let labels: Vec<&str> = word.split('.').collect();
-    labels.len() >= 2
-        && labels
-            .iter()
-            .all(|label| !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
-        && labels
-            .last()
-            .is_some_and(|top| top.len() >= 2 && top.chars().all(|c| c.is_ascii_alphabetic()))
-}
-
-/// A file system path (`/home/x`, `~/x`, `a/b`, `C:\\x`): any word with a
-/// path separator and something besides it.
-fn looks_like_path(word: &str) -> bool {
-    word.contains(['/', '\\']) && word.chars().any(|c| c.is_ascii_alphanumeric())
-}
-
-/// A bare number of four or more digits (a port, a row count, a timestamp).
-fn looks_like_long_number(word: &str) -> bool {
-    let word = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    word.len() >= 4 && word.chars().all(|c| c.is_ascii_digit())
-}
-
-/// Replaces the content of every double-quoted span (ASCII or typographic)
-/// with the redaction marker: quoted values in error text and `Debug` output
-/// are names and values (a database name, a role, a path), never diagnostics.
-fn redact_quoted(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        let close = match c {
-            '"' => '"',
-            '\u{201c}' => '\u{201d}',
-            _ => {
-                out.push(c);
-                continue;
-            }
-        };
-        // Find the closing quote, honouring backslash escapes.
-        let mut inner = String::new();
-        let mut closed = false;
-        while let Some(next) = chars.next() {
-            if next == '\\' {
-                inner.push(next);
-                if let Some(escaped) = chars.next() {
-                    inner.push(escaped);
-                }
-                continue;
-            }
-            if next == close || (close == '"' && next == '\u{201d}') {
-                closed = true;
-                break;
-            }
-            inner.push(next);
-        }
-        out.push(c);
-        if closed {
-            if !inner.is_empty() {
-                out.push_str(REDACTED);
-            }
-            out.push(close);
-        } else {
-            out.push_str(&inner);
-        }
-    }
-    out
-}
-
-fn looks_like_coordinate(word: &str) -> bool {
-    word.split([',', ';']).any(looks_like_decimal_degrees)
-}
-
-fn looks_like_decimal_degrees(part: &str) -> bool {
-    let word = part.trim_matches(['(', ')', '[', ']']);
-    let Some((whole, fraction)) = word.split_once('.') else { return false };
-    let whole = whole.strip_prefix('-').unwrap_or(whole);
-    !whole.is_empty()
-        && whole.len() <= 3
-        && whole.chars().all(|c| c.is_ascii_digit())
-        && fraction.len() >= 4
-        && fraction.chars().all(|c| c.is_ascii_digit())
-}
-
-/// Removes bearer headers, secrets, IP addresses, DNS names, paths, quoted
-/// values, numbers of four or more digits, coordinates, URL userinfo, hosts,
-/// query values and values of sensitive `key=value` / `key: value` pairs
-/// (also in JSON and Rust `Debug` output) from free text.
-pub fn scrub_text(text: &str) -> String {
-    let text = redact_quoted(text);
-    let mut out = String::with_capacity(text.len());
-    // Words still to redact after a bearer or authorization header word.
-    let mut redact_next = 0u8;
-    for (index, word) in text.split_whitespace().enumerate() {
-        if index > 0 {
-            out.push(' ');
-        }
-        if redact_next > 0 {
-            redact_next -= 1;
-            out.push_str(REDACTED);
-            continue;
-        }
-        for (position, segment) in word.split(',').enumerate() {
-            if position > 0 {
-                out.push(',');
-            }
-            out.push_str(&scrub_segment(segment, &mut redact_next));
-        }
-    }
-    out
-}
-
-fn alpha_lower(text: &str) -> String {
-    text.trim_matches(|c: char| !c.is_ascii_alphabetic()).to_ascii_lowercase()
-}
-
-fn scrub_segment(segment: &str, redact_next: &mut u8) -> String {
-    match alpha_lower(segment).as_str() {
-        // "Authorization: Bearer <token>": the scheme and the credential both go.
-        "authorization" if !segment.contains(['=', ':']) || segment.ends_with([':', '=']) => {
-            *redact_next = 2;
-            return segment.to_owned();
-        }
-        "bearer" if !segment.contains('=') => {
-            *redact_next = 1;
-            return segment.to_owned();
-        }
-        _ => {}
-    }
-    if let Some(index) = segment.find("://") {
-        return scrub_url(segment, index);
-    }
-    if looks_like_secret(segment)
-        || looks_like_address(segment)
-        || looks_like_coordinate(segment)
-        || looks_like_hostname(segment)
-        || looks_like_path(segment)
-        || looks_like_long_number(segment)
-    {
-        return REDACTED.to_owned();
-    }
-    let Some(split) = segment.find(['=', ':']) else {
-        return segment.to_owned();
-    };
-    let (key, rest) = segment.split_at(split);
-    let (separator, value) = rest.split_at(1);
-    if looks_like_hostname(key) {
-        return REDACTED.to_owned();
-    }
-    if is_sensitive_key(key) {
-        if alpha_lower(key) == "authorization" {
-            match alpha_lower(value).as_str() {
-                "" => *redact_next = 2,
-                "bearer" | "basic" | "token" => *redact_next = 1,
-                _ => {}
-            }
-        } else if value.trim_matches(|c: char| !c.is_ascii_alphanumeric()).is_empty() {
-            // "password: hunter2": the value is the next word.
-            *redact_next = 1;
-        }
-        return format!("{key}={REDACTED}");
-    }
-    if value.is_empty() {
-        return segment.to_owned();
-    }
-    format!("{key}{separator}{}", scrub_segment(value, redact_next))
-}
-
-/// `scheme://userinfo@host:port/path?query#fragment`: userinfo, host (with
-/// port), query values and fragment are removed; long secret-like path
-/// segments too.
-fn scrub_url(segment: &str, marker: usize) -> String {
-    let start = segment[..marker]
-        .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
-        .map_or(0, |index| {
-            index + segment[index..].chars().next().map_or(1, char::len_utf8)
-        });
-    let (prefix, rest) = segment.split_at(start);
-    let scheme_end = marker - start;
-    let (scheme, after) = (&rest[..scheme_end], &rest[scheme_end + 3..]);
-    let tail_start = after.find(['/', '?', '#']).unwrap_or(after.len());
-    let (authority, tail) = after.split_at(tail_start);
-    let mut out = format!("{prefix}{scheme}://");
-    if authority.contains('@') {
-        out.push_str(REDACTED);
-        out.push('@');
-    }
-    out.push_str(REDACTED);
-    let (before_fragment, fragment) = match tail.split_once('#') {
-        Some((head, _)) => (head, true),
-        None => (tail, false),
-    };
-    let (path, query) = match before_fragment.split_once('?') {
-        Some((path, query)) => (path, Some(query)),
-        None => (before_fragment, None),
-    };
-    let path = path
-        .split('/')
-        .map(|part| if looks_like_secret(part) { REDACTED } else { part })
-        .collect::<Vec<_>>()
-        .join("/");
-    out.push_str(&path);
-    if let Some(query) = query {
-        out.push('?');
-        let pairs = query
-            .split('&')
-            .map(|pair| match pair.split_once('=') {
-                Some((key, _)) => format!("{key}={REDACTED}"),
-                None if pair.is_empty() => String::new(),
-                None => REDACTED.to_owned(),
-            })
-            .collect::<Vec<_>>();
-        out.push_str(&pairs.join("&"));
-    }
-    if fragment {
-        out.push('#');
-        out.push_str(REDACTED);
-    }
-    out
+/// True for the static identity of a call site (`tesatlas_hub::runtime:42`,
+/// `collector.decision`): a short run of identifier characters, colons, dots
+/// and dashes. No message, path or quoted value has that shape once it holds a
+/// space, a slash or a quote, so anything else is dropped.
+pub fn is_callsite_identity(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 160
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '-'))
 }
 
 #[cfg(feature = "sentry")]
 mod client {
-    use super::{DSN_ENV, ENVIRONMENT_ENV, REDACTED, SERVER_NAME, is_safe_field, scrub_text};
+    use super::{DSN_ENV, ENVIRONMENT_ENV, SERVER_NAME, is_callsite_identity, is_known_code, is_safe_field};
     use sentry::protocol::{Breadcrumb, Context, Envelope, EnvelopeItem, Event, Transaction, Value};
     use sentry::transports::DefaultTransportFactory;
     use sentry::{Transport, TransportFactory, TransportOptions};
     use std::{borrow::Cow, collections::BTreeMap, sync::Arc, time::Duration};
+    use tracing::field::{Field, Visit};
 
-    /// The tracing integration's context holding an event's fields.
-    const FIELDS_CONTEXT: &str = "Rust Tracing Fields";
-    /// The tracing integration's context holding an event's code location;
-    /// only the module and line are kept (a dependency's file path is the
-    /// build machine's).
-    const LOCATION_CONTEXT: &str = "Rust Tracing Location";
+    /// An event or span field that may leave the process: an allow-listed
+    /// name with a number, a boolean or a known code.
+    fn keeps(key: &str, value: &Value) -> bool {
+        is_safe_field(key)
+            && match value {
+                Value::Bool(_) | Value::Number(_) => true,
+                Value::String(text) => is_known_code(text),
+                _ => false,
+            }
+    }
 
-    /// Keeps the value of an allow-listed field (text scrubbed) and redacts
-    /// every other one.
-    fn allow_map(map: &mut BTreeMap<String, Value>) {
-        for (key, value) in map.iter_mut() {
-            if is_safe_field(key) {
-                allow_value(value);
-            } else {
-                *value = Value::String(REDACTED.into());
+    /// A span field that may leave the process: an allow-listed number.
+    fn keeps_number(key: &str, value: &Value) -> bool {
+        is_safe_field(key) && matches!(value, Value::Bool(_) | Value::Number(_))
+    }
+
+    fn keep_identity(text: &mut Option<String>) {
+        if text.as_deref().is_some_and(|text| !is_callsite_identity(text)) {
+            *text = None;
+        }
+    }
+
+    /// Records only what [`keeps`] lets through. `Debug` and `Display` values
+    /// of an allow-listed field are formatted and kept only when the result is
+    /// a known code; error values and every other field are never read.
+    #[derive(Default)]
+    pub(super) struct Fields(pub(super) BTreeMap<String, Value>);
+
+    impl Fields {
+        fn keep(&mut self, field: &Field, value: Value) {
+            if keeps(field.name(), &value) {
+                self.0.insert(field.name().to_owned(), value);
             }
         }
     }
 
-    /// An allow-listed field's value: numbers, booleans and null pass, text is
-    /// scrubbed, a list (an error chain) is judged item by item, and a nested
-    /// object (owner data of unknown shape) is redacted.
-    fn allow_value(value: &mut Value) {
-        match value {
-            Value::String(text) => *text = scrub_text(text),
-            Value::Array(items) => items.iter_mut().for_each(|item| match item {
-                Value::Array(_) | Value::Object(_) => *item = Value::String(REDACTED.into()),
-                other => allow_value(other),
-            }),
-            Value::Object(_) => *value = Value::String(REDACTED.into()),
-            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    impl Visit for Fields {
+        fn record_i64(&mut self, field: &Field, value: i64) {
+            self.keep(field, value.into());
+        }
+
+        fn record_u64(&mut self, field: &Field, value: u64) {
+            self.keep(field, value.into());
+        }
+
+        fn record_f64(&mut self, field: &Field, value: f64) {
+            self.keep(field, value.into());
+        }
+
+        fn record_bool(&mut self, field: &Field, value: bool) {
+            self.keep(field, value.into());
+        }
+
+        fn record_str(&mut self, field: &Field, value: &str) {
+            if is_safe_field(field.name()) && is_known_code(value) {
+                self.0.insert(field.name().to_owned(), value.into());
+            }
+        }
+
+        fn record_error(&mut self, _field: &Field, _value: &(dyn std::error::Error + 'static)) {}
+
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            if is_safe_field(field.name()) {
+                let text = format!("{value:?}");
+                if is_known_code(&text) {
+                    self.0.insert(field.name().to_owned(), text.into());
+                }
+            }
         }
     }
 
-    fn allow_tags(tags: &mut BTreeMap<String, String>) {
-        for (key, value) in tags.iter_mut() {
-            *value = if is_safe_field(key) { scrub_text(value) } else { REDACTED.into() };
+    /// The static identity of a call site: its module and line (the target
+    /// when it has no module), never a file path of the build machine.
+    pub(super) fn callsite_identity(metadata: &tracing::Metadata<'_>) -> String {
+        let place = metadata.module_path().unwrap_or_else(|| metadata.target());
+        match metadata.line() {
+            Some(line) => format!("{place}:{line}"),
+            None => place.to_owned(),
         }
     }
 
-    /// Keeps the operating system and runtime, the trace (its data
-    /// allow-listed), the allow-listed tracing fields and the module and line
-    /// of the code location; every other context goes.
+    fn sentry_level(level: tracing::Level) -> sentry::Level {
+        match level {
+            tracing::Level::ERROR => sentry::Level::Error,
+            tracing::Level::WARN => sentry::Level::Warning,
+            tracing::Level::INFO => sentry::Level::Info,
+            _ => sentry::Level::Debug,
+        }
+    }
+
+    /// Turns errors into events and the other levels into breadcrumbs, built
+    /// from the call site's static metadata and the fields [`Fields`] keeps.
+    /// The message, error values and enclosing spans' fields are never read.
+    pub(super) struct CallsiteLayer;
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CallsiteLayer {
+        fn on_event(&self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
+            let metadata = event.metadata();
+            let mut fields = Fields::default();
+            event.record(&mut fields);
+            let level = sentry_level(*metadata.level());
+            let identity = callsite_identity(metadata);
+            if *metadata.level() == tracing::Level::ERROR {
+                sentry::capture_event(Event {
+                    logger: Some(metadata.target().to_owned()),
+                    level,
+                    message: Some(identity),
+                    extra: fields.0,
+                    ..Default::default()
+                });
+            } else {
+                sentry::add_breadcrumb(Breadcrumb {
+                    ty: "log".into(),
+                    category: Some(metadata.target().to_owned()),
+                    level,
+                    message: Some(identity),
+                    data: fields.0,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    /// Keeps the operating system, the runtime and the trace (its numbers
+    /// only); every other context (the tracing fields and location among
+    /// them) goes.
     fn allow_contexts(contexts: &mut BTreeMap<String, Context>) {
-        contexts.retain(|name, context| match context {
+        contexts.retain(|_, context| match context {
             Context::Os(_) | Context::Runtime(_) => true,
             Context::Trace(trace) => {
-                if let Some(description) = trace.description.as_mut() {
-                    *description = scrub_text(description);
-                }
-                allow_map(&mut trace.data);
-                true
-            }
-            Context::Other(map) if name == FIELDS_CONTEXT => {
-                allow_map(map);
-                true
-            }
-            Context::Other(map) if name == LOCATION_CONTEXT => {
-                map.retain(|key, value| matches!(key.as_str(), "module_path" | "line") && !value.is_object());
-                map.values_mut().for_each(allow_value);
+                keep_identity(&mut trace.op);
+                keep_identity(&mut trace.description);
+                trace.data.retain(|key, value| keeps_number(key, value));
                 true
             }
             _ => false,
         });
     }
 
+    fn allow_tags(tags: &mut BTreeMap<String, String>) {
+        tags.retain(|key, value| is_safe_field(key) && is_known_code(value));
+    }
+
+    /// The last line of defence before an event leaves: whatever produced it
+    /// (the call-site layer, a panic, a later integration), no free text
+    /// survives. A message is kept only when it is a call-site identity;
+    /// exception values, log entries and culprits go.
     pub(super) fn scrub_event(mut event: Event<'static>) -> Option<Event<'static>> {
         event.user = None;
         event.request = None;
         event.server_name = Some(Cow::Borrowed(SERVER_NAME));
         event.modules.clear();
-        if let Some(message) = event.message.as_mut() {
-            *message = scrub_text(message);
-        }
-        if let Some(entry) = event.logentry.as_mut() {
-            entry.message = scrub_text(&entry.message);
-            // Format arguments are values, never diagnostics.
-            entry.params.iter_mut().for_each(|param| *param = Value::String(REDACTED.into()));
-        }
+        event.logentry = None;
+        event.culprit = None;
+        keep_identity(&mut event.message);
+        keep_identity(&mut event.logger);
+        keep_identity(&mut event.transaction);
         for exception in event.exception.values.iter_mut() {
-            if let Some(text) = exception.value.as_mut() {
-                *text = scrub_text(text);
+            exception.value = None;
+            if exception.ty != "panic" {
+                exception.ty = "error".into();
             }
+            keep_identity(&mut exception.module);
             if let Some(mechanism) = exception.mechanism.as_mut() {
-                if let Some(description) = mechanism.description.as_mut() {
-                    *description = scrub_text(description);
-                }
-                allow_map(&mut mechanism.data);
+                mechanism.description = None;
+                mechanism.help_link = None;
+                mechanism.data.clear();
             }
             if let Some(stacktrace) = exception.stacktrace.as_mut() {
                 for frame in stacktrace.frames.iter_mut() {
@@ -514,18 +340,13 @@ mod client {
             }
         }
         for thread in event.threads.values.iter_mut() {
+            thread.name = None;
             thread.stacktrace.iter_mut().flat_map(|s| s.frames.iter_mut()).for_each(|frame| {
                 frame.vars.clear();
                 frame.abs_path = None;
             });
         }
-        if let Some(culprit) = event.culprit.as_mut() {
-            *culprit = scrub_text(culprit);
-        }
-        if let Some(transaction) = event.transaction.as_mut() {
-            *transaction = scrub_text(transaction);
-        }
-        allow_map(&mut event.extra);
+        event.extra.retain(|key, value| keeps(key, value));
         allow_tags(&mut event.tags);
         allow_contexts(&mut event.contexts);
         event.breadcrumbs.values = std::mem::take(&mut event.breadcrumbs.values)
@@ -536,22 +357,22 @@ mod client {
     }
 
     /// Transactions are sent straight to the transport and never pass
-    /// `before_send`, so they are cleaned here instead.
+    /// `before_send`, so they are cleaned here instead: names, operations and
+    /// descriptions only when they are static identities, numbers only.
     pub(super) fn scrub_transaction(transaction: &mut Transaction<'static>) {
         transaction.user = None;
         transaction.request = None;
         transaction.server_name = Some(Cow::Borrowed(SERVER_NAME));
-        if let Some(name) = transaction.name.as_mut() {
-            *name = scrub_text(name);
+        if transaction.name.as_deref().is_some_and(|name| !is_callsite_identity(name)) {
+            transaction.name = Some("span".into());
         }
-        allow_map(&mut transaction.extra);
+        transaction.extra.retain(|key, value| keeps_number(key, value));
         allow_tags(&mut transaction.tags);
         allow_contexts(&mut transaction.contexts);
         for span in transaction.spans.iter_mut() {
-            if let Some(description) = span.description.as_mut() {
-                *description = scrub_text(description);
-            }
-            allow_map(&mut span.data);
+            keep_identity(&mut span.op);
+            keep_identity(&mut span.description);
+            span.data.retain(|key, value| keeps_number(key, value));
             allow_tags(&mut span.tags);
         }
     }
@@ -608,13 +429,9 @@ mod client {
     }
 
     pub(super) fn scrub_breadcrumb(mut crumb: Breadcrumb) -> Option<Breadcrumb> {
-        if let Some(message) = crumb.message.as_mut() {
-            *message = scrub_text(message);
-        }
-        allow_map(&mut crumb.data);
-        if let Some(category) = crumb.category.as_mut() {
-            *category = scrub_text(category);
-        }
+        keep_identity(&mut crumb.message);
+        keep_identity(&mut crumb.category);
+        crumb.data.retain(|key, value| keeps(key, value));
         Some(crumb)
     }
 
@@ -700,17 +517,17 @@ where
     base.init();
 }
 
-/// Errors become events, warnings and info breadcrumbs, info spans are traced.
+/// Errors become events, warnings and info breadcrumbs (both through
+/// [`client::CallsiteLayer`]), info spans are traced.
 #[cfg(feature = "sentry")]
 fn with_reporting<S>(subscriber: S) -> impl tracing::Subscriber + Send + Sync + 'static
 where
     S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a> + Send + Sync + 'static,
 {
-    use sentry::integrations::tracing::{BreadcrumbLayer, ErrorLayer, SpanLayer};
+    use sentry::integrations::tracing::SpanLayer;
     use tracing_subscriber::{Layer as _, filter::LevelFilter, layer::SubscriberExt as _};
     subscriber
-        .with(ErrorLayer::new().with_filter(LevelFilter::ERROR))
-        .with(BreadcrumbLayer::new().with_filter(LevelFilter::INFO))
+        .with(client::CallsiteLayer.with_filter(LevelFilter::INFO))
         .with(SpanLayer::new().with_filter(LevelFilter::INFO))
 }
 
@@ -806,78 +623,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bearer_tokens_addresses_and_coordinates_are_removed() {
-        let text = "request from 192.168.1.20 with Authorization: Bearer abc.def at 51.50735,-0.12776 failed";
-        let out = scrub_text(text);
-        assert!(!out.contains("192.168"));
-        assert!(!out.contains("abc.def"));
-        let header = scrub_text("sent Authorization: Bearer secretvalue then more");
-        assert!(!header.contains("secretvalue"));
-        assert!(header.contains("then more"));
-        assert!(!out.contains("51.50735"));
-        assert!(!out.contains("0.12776"));
-        assert!(out.contains("failed"));
-    }
-
-    #[test]
-    fn sensitive_pairs_and_long_secrets_are_removed() {
-        let out = scrub_text("token=abc123 latitude=51.5 refresh_token: x ok eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9abcdefghi");
-        assert!(!out.contains("abc123"));
-        assert!(!out.contains("51.5"));
-        assert!(!out.contains("eyJhbGci"));
-        assert!(out.contains("ok"));
-    }
-
-    #[test]
-    fn every_known_leak_form_is_removed() {
-        let cases: &[(&str, &[&str])] = &[
-            ("password: hunter2", &["hunter2"]),
-            ("Credentials { token: \"abc123\", password: \"hunter2\" }", &["abc123", "hunter2"]),
-            ("{\"refresh_token\": \"short\"}", &["short"]),
-            ("{\"refresh_token\":\"short\",\"b\":1}", &["short"]),
-            ("http://192.168.1.20:4000/api?token=abc123", &["192.168", "abc123", "4000"]),
-            ("postgres://recorder:hunter2@192.168.1.20:5432/recorder", &["hunter2", "192.168", "5432"]),
-            ("Authorization=Bearer abc123", &["abc123"]),
-            ("Authorization: Bearer abc123", &["abc123"]),
-            ("addr=10.0.0.1:443", &["10.0.0.1"]),
-            ("failed (https://hub.example.net/x?a=1&b=2#frag)", &["hub.example", "a=1", "b=2", "frag"]),
-            ("connect to [::1]:8080 refused", &["::1"]),
-            ("\u{201c}http://192.168.1.20/x\u{201d}", &["192.168"]),
-            ("\u{e9}://x", &[]),
-            ("\u{2192}https://10.0.0.1/a", &["10.0.0.1"]),
-        ];
-        for (input, gone) in cases {
-            let out = scrub_text(input);
-            for value in *gone {
-                assert!(!out.contains(value), "{value:?} survived in {out:?} (from {input:?})");
-            }
-        }
-        assert!(scrub_text("password: hunter2 and more").contains("and more"));
-    }
-
-    #[test]
-    fn dns_names_paths_quoted_values_and_long_numbers_are_removed() {
-        let cases: &[(&str, &[&str])] = &[
-            ("connect to recorder.home.arpa:5432 refused", &["recorder.home", "5432"]),
-            ("host=recorder.home.arpa database=household_history", &["recorder.home"]),
-            ("database \"household_history\" does not exist", &["household_history"]),
-            ("Db { name: \"household history\", rows: 4815162 }", &["household", "4815162"]),
-            ("could not remove /home/alice/My Hub/imports/x.sqlite: denied", &["alice", "imports", "x.sqlite"]),
-            ("C:\\Users\\alice\\hub", &["alice"]),
-            ("counted 4815162 rows", &["4815162"]),
-        ];
-        for (input, gone) in cases {
-            let out = scrub_text(input);
-            for value in *gone {
-                assert!(!out.contains(value), "{value:?} survived in {out:?} (from {input:?})");
-            }
-        }
-        // Diagnostics stay readable: short numbers, versions and plain words.
-        assert_eq!(scrub_text("packs 511 of 512 at 2.2"), "packs 511 of 512 at 2.2");
-        assert_eq!(scrub_text("e.g. a read-only snapshot"), "e.g. a read-only snapshot");
-    }
-
-    #[test]
     fn only_allow_listed_fields_are_safe() {
         for field in ["error", "packs", "duration_ms", "reason", "refresh:phase"] {
             assert!(is_safe_field(field), "{field}");
@@ -888,8 +633,22 @@ mod tests {
     }
 
     #[test]
-    fn plain_text_passes_through() {
-        assert_eq!(scrub_text("history refresh needs attention"), "history refresh needs attention");
+    fn only_call_site_identities_and_known_codes_pass() {
+        for text in ["tesatlas_hub::runtime::telemetry:42", "collector.decision", "import"] {
+            assert!(is_callsite_identity(text), "{text}");
+        }
+        for text in [
+            "",
+            "could not remove /home/alice/Private Archive/x",
+            "Private r2SpacedStageCanary Archive",
+            "\"quoted\"",
+            "a/b",
+            "C:\\Users",
+        ] {
+            assert!(!is_callsite_identity(text), "{text}");
+        }
+        assert!(is_known_code("too_many_changes") && is_known_code("NotFound"));
+        assert!(!is_known_code("too many changes") && !is_known_code("/home/alice"));
     }
 
     #[cfg(feature = "sentry")]
@@ -906,18 +665,21 @@ mod tests {
         transaction.spans.push(span);
         client::scrub_transaction(&mut transaction);
         let json = serde_json::to_string(&transaction).unwrap();
-        for leaked in ["my-laptop", "192.168", "abc123", "10.0.0.1", "hunter2"] {
+        for leaked in ["my-laptop", "192.168", "abc123", "10.0.0.1", "hunter2", "token"] {
             assert!(!json.contains(leaked), "{leaked} survived in {json}");
         }
         assert_eq!(transaction.server_name.as_deref(), Some("hub"));
     }
 
-    /// The reviewer's loopback probe (H1, 10 December 2026): an opted-in Hub
-    /// with the installed subscriber and transport records an INFO breadcrumb
-    /// with recorder details, car selection and a row count, a span with
-    /// recorder details, then an ERROR whose text carries a DNS name, a quoted
-    /// database name and a path. The envelopes the transport puts on the wire
-    /// to a loopback receiver must hold none of the canaries.
+    /// The reviewer's loopback probes (H1, 10 December 2026): an opted-in Hub
+    /// with the installed subscriber and transport records INFO and WARN
+    /// breadcrumbs with recorder details, car selection, a row count and free
+    /// text in allow-listed fields, a span with recorder details, a spaced path
+    /// and an `error` field, then ERRORs whose messages and `error` fields hold
+    /// quoted and unquoted multi-word values and a private stage path with a
+    /// space in a directory name (the real stage error type). The envelopes the
+    /// transport puts on the wire to a loopback receiver must hold none of the
+    /// canaries.
     #[cfg(feature = "sentry")]
     #[test]
     fn the_outbound_envelope_holds_no_recorder_or_owner_value() {
@@ -933,6 +695,16 @@ mod tests {
             "917263",
             "4815162",
             "0b5e55ed-canary",
+            "r2SpacedStageCanary",
+            "MsgUnquotedCanary",
+            "MsgQuotedCanary",
+            "ErrFieldCanary",
+            "ErrorChainCanary",
+            "SpanUnquotedCanary",
+            "SpanQuotedCanary",
+            "SpanErrorCanary",
+            "ReasonTextCanary",
+            "Rust Tracing Fields",
         ];
         crate::crypto::install_default_provider();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -993,32 +765,66 @@ mod tests {
                     .with(tracing_subscriber::fmt::layer().with_writer(std::io::sink)),
             );
             tracing::subscriber::with_default(subscriber, || {
-                tracing::info_span!("import", host = "canary-recorder.home.arpa", database = "canary_household", packs = 3u64)
-                    .in_scope(|| {
-                        tracing::info!(
-                            host = "canary-recorder.home.arpa",
-                            port = 54329u64,
-                            database = "canary_household",
-                            prepare_schema_22 = true,
-                            "Source database import opening a read-only PostgreSQL snapshot"
-                        );
-                        tracing::info!(selected_car_id = 917263i64, total_rows = 4815162u64, duration_ms = 12u64, "counted source rows");
-                        tracing::warn!(vehicle_id = "0b5e55ed-canary", packs = 511u64, "the sync history is full");
-                        let error = "connect to canary-recorder.home.arpa:54329 for database \"canary_household\" \
-                                     after removing /home/canary-owner/My Hub/stage failed";
-                        tracing::error!(%error, "could not discard unpublished physical source stage");
+                tracing::info_span!(
+                    "import",
+                    host = "canary-recorder.home.arpa",
+                    database = "canary_household",
+                    packs = 3u64,
+                    path = "/home/alice/Span SpanUnquotedCanary Dir/x.sqlite",
+                    detail = %"\"quoted SpanQuotedCanary words\"",
+                    error = %"stage under /home/alice/Private SpanErrorCanary Archive failed",
+                )
+                .in_scope(|| {
+                    tracing::info!(
+                        host = "canary-recorder.home.arpa",
+                        port = 54329u64,
+                        database = "canary_household",
+                        prepare_schema_22 = true,
+                        "Source database import opening a read-only PostgreSQL snapshot"
+                    );
+                    tracing::info!(selected_car_id = 917263i64, total_rows = 4815162u64, duration_ms = 12u64, "counted source rows");
+                    tracing::warn!(vehicle_id = "0b5e55ed-canary", packs = 511u64, "the sync history is full");
+                    tracing::warn!(reason = "free ReasonTextCanary words", status = "failed", "Hub pack reconciliation");
+                    tracing::warn!("stage at /home/alice/Private MsgUnquotedCanary Archive failed: \"quoted MsgQuotedCanary value\"");
+                    tracing::warn!(
+                        "removing {} failed: {:?}",
+                        "/home/alice/Private MsgUnquotedCanary Archive",
+                        "quoted MsgQuotedCanary value"
+                    );
+                    let stage = crate::import::source_db::stage::SourceDbStageError::RemoveStage {
+                        path: "/home/alice/Private r2SpacedStageCanary Archive/imports/synthetic.sqlite".into(),
+                        source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+                    };
+                    // The history-refresh warning shape, then the stage cleanup error shape.
+                    tracing::warn!(
+                        reason = "too_many_changes",
+                        error = %stage,
+                        retry_in_s = 60u64,
+                        "history refresh needs attention; the published history is unchanged"
+                    );
+                    tracing::error!(error = %stage, "could not discard unpublished physical source stage");
+                    let chained = std::io::Error::other("remove /home/alice/Private ErrorChainCanary Archive/imports failed");
+                    tracing::error!(error = &chained as &(dyn std::error::Error + 'static), "stage cleanup failed");
+                    tracing::error!(error = "ErrFieldCanary multi word text", "plain error field");
+                    let error = "connect to canary-recorder.home.arpa:54329 for database \"canary_household\" \
+                                 after removing /home/canary-owner/My Hub/stage failed";
+                    tracing::error!(%error, "could not open \"quoted MsgQuotedCanary name\" at /home/alice/Private MsgUnquotedCanary Archive");
                     });
             });
         });
         assert!(client.close(Some(std::time::Duration::from_secs(10))));
         let payload = String::from_utf8_lossy(&captured.lock().unwrap()).into_owned();
-        assert!(payload.contains("could not discard unpublished physical source stage"), "no event captured: {payload}");
+        // Events and breadcrumbs name their call site instead of their message.
+        assert!(payload.contains("\"tesatlas_hub::runtime::telemetry::tests:"), "no call-site identity: {payload}");
+        assert!(payload.contains("{\"type\":\"event\""), "no event captured: {payload}");
+        assert!(!payload.contains("could not discard"), "an event message left: {payload}");
         assert!(payload.contains("\"transaction\""), "no transaction captured: {payload}");
         for canary in CANARIES {
             assert!(!payload.contains(canary), "{canary} reached the envelope: {payload}");
         }
         // The allow-listed diagnostics still arrive.
         assert!(payload.contains("prepare_schema_22") && payload.contains("511"), "{payload}");
+        assert!(payload.contains("\"too_many_changes\"") && payload.contains("\"failed\""), "{payload}");
     }
 
     #[test]
