@@ -270,6 +270,74 @@ fn staged_publication_adapts_before_the_protocol_chunk_ceiling() {
     assert!(manifest.total_rows > 1_000);
 }
 
+/// A base the importer cut into many fragments (as the field Hub's 504-pack
+/// base was) folds into a fresh base of far fewer packs: repeated rows across
+/// fragments are identical and the fold's readback matches, so a full
+/// lineage of an importer base is never refused as inexact.
+#[test]
+fn an_importer_fragmented_base_folds_into_fewer_packs() {
+    let data = crate::private_tempdir().unwrap();
+    let imports = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(data.path()).unwrap();
+    let mut stage = SourceDbStage::create(
+        imports.path().join("imports"),
+        SourceDbStageLimits {
+            max_rows: 2_000,
+            max_stage_bytes: 4 * 1024 * 1024,
+            minimum_free_bytes: 0,
+        },
+    )
+    .unwrap();
+    let source = history();
+    for car in &source.cars {
+        stage.insert(SourceDbStageTable::Cars, car.id, car).unwrap();
+    }
+    for drive in (0..40).map(|index| completed_drive(100 + index)) {
+        stage.insert(SourceDbStageTable::Drives, drive.id, &drive).unwrap();
+    }
+    stage.seal().unwrap();
+    let cursor_key = CursorKey::from_bytes([12; 32]);
+    let report = publish_staged_history_with_limits(
+        &store,
+        &cursor_key,
+        &SourceDbImportRequest {
+            new_import_source: false,
+            source_key: "fold-source".into(),
+            scope: SourceDbImportScope::Selected(1),
+            imported_at_ms: 1_700_000_000_000,
+        },
+        &stage,
+        &SourceDbOpenSession {
+            car_id: 1,
+            ..SourceDbOpenSession::default()
+        },
+        SourceDbFragmentLimits {
+            max_rows_per_fragment: 3,
+            max_projected_json_bytes: 1024 * 1024,
+        },
+    )
+    .unwrap();
+    let vehicle_id = report.vehicle_id;
+    let used = store.v2_lineage_pack_count(vehicle_id).unwrap();
+    assert!(used >= 10, "the importer cut the base into many packs: {used}");
+    let gate = store.try_acquire_publication_gate().unwrap();
+    let folded = fold_full_lineage_before_import(
+        &store,
+        &gate,
+        &cursor_key,
+        vehicle_id,
+        used + 1,
+        crate::db::V2LineageRebaseLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(folded, LineageFoldBeforeImport::Folded { before: used, after: 1 });
+    assert_eq!(store.v2_lineage_pack_count(vehicle_id).unwrap(), 1);
+    assert!(
+        store.source_db_import_projection_state_exists(vehicle_id).unwrap(),
+        "the import's projection state stays on the fresh base"
+    );
+}
+
 #[tokio::test]
 #[ignore = "needs PostgreSQL: set TESATLAS_HUB_TEST_POSTGRES_URL (run with --ignored)"]
 async fn native_complete_corpus_publishes_a_durable_manifest_when_configured() {

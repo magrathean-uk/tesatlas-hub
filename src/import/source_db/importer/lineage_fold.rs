@@ -28,7 +28,10 @@ enum LineageFoldBeforeImport {
 }
 
 /// [`fold_full_lineage_before_import`] at the protocol's ceiling and the
-/// fold's default limits: the importer's step.
+/// fold's default limits: the step of a full import (a manual import or a
+/// history rebuild, which run off the serving runtime). A bounded history
+/// refresh never folds: it has a short deadline, and the fold reads and
+/// writes the whole history; its refusal leads to a rebuild, which folds.
 fn fold_full_lineage_for_import(
     store: &HubStore,
     publication_gate: &PublicationGate,
