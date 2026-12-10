@@ -986,8 +986,11 @@ async fn import_pass(
         generation: registered_source.generation,
         selected_car_id,
     };
-    // A full sync history is folded into a fresh base first (lineage_fold.rs).
-    fold_full_lineage_for_import(store, &publication_gate, cursor_key, vehicle.vehicle_id)?;
+    // A full import folds a full sync history into a fresh base first; a
+    // bounded refresh never does (lineage_fold.rs).
+    if refresh_budget.is_none() {
+        fold_full_lineage_for_import(store, &publication_gate, cursor_key, vehicle.vehicle_id)?;
+    }
     // Direct full-snapshot packs are a bounded capture transport even after
     // an immutable V2 base exists. Their identity must remain fresh so an
     // unneeded capture can never share a catalogued base object's path.
