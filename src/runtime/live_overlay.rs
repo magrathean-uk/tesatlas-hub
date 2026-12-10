@@ -140,6 +140,12 @@ pub enum CatchUp {
 }
 
 impl CatchUp {
+    /// Whether this call published at least one live step: news for the
+    /// Apps that wait, whatever the read model's own refresh did.
+    pub fn published_steps(self) -> bool {
+        matches!(self, Self::Serving { steps, .. } if steps > 0)
+    }
+
     /// The scheduler's view of this result.
     pub fn overlay_state(self) -> OverlayState {
         match self {
@@ -355,6 +361,13 @@ pub fn install(overlay: LiveOverlay) {
     process_slot().set(Some(overlay));
 }
 
+/// Where the live journal of the overlay this process serves stands for the
+/// vehicle (see [`LiveOverlay::live_position`]): `Ok(None)` with no overlay
+/// installed or no head bound, `Err` when the store could not be read.
+pub(crate) fn served_live_position(vehicle_id: Uuid) -> Result<Option<(String, u64)>, OverlayError> {
+    process_slot().get().map_or(Ok(None), |overlay| overlay.live_position(vehicle_id))
+}
+
 /// Where the routes of this process send a catch-up request: the first App
 /// pairing (an overlay with nothing to serve skipped its earlier turns) and a
 /// device that reads only the physical head.
@@ -427,6 +440,15 @@ impl LiveOverlay {
         };
         overlay.remove_stale_packs();
         Ok(overlay)
+    }
+
+    /// The bound head's receipt and its live position for the vehicle, `None`
+    /// with no head bound. Blocking (one short read). The wait route compares
+    /// it: a step a catch-up commits is news to a waiting App even when the
+    /// read model it publishes was committed in an earlier turn.
+    pub(crate) fn live_position(&self, vehicle_id: Uuid) -> Result<Option<(String, u64)>, OverlayError> {
+        let store = lock(&self.inner.reader);
+        Ok(store.head(vehicle_id)?.map(|head| (head.identity.receipt_id, head.live_position)))
     }
 
     /// Brings the overlay up to the read model: binds it to the served head,

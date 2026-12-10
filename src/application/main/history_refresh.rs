@@ -171,7 +171,13 @@ fn start_history_service_refresh(
                     // on every turn: it also binds a newly published head.
                     let mut overlay_state = OverlayState::Unavailable;
                     if app_paired && let Some(overlay) = overlay.as_ref() {
-                        overlay_state = overlay_catch_up(overlay, &store, &data_dir, &saved, limits).await;
+                        let (state, published) = overlay_catch_up(overlay, &store, &data_dir, &saved, limits).await;
+                        overlay_state = state;
+                        // A step of a read model an earlier turn committed (the
+                        // first pairing's catch-up, review H-9) is a change
+                        // the waiting Apps must hear of, though this turn's
+                        // refresh found the source unchanged.
+                        changed |= published;
                     }
                     if view_ahead {
                         if app_paired {
@@ -301,11 +307,11 @@ async fn overlay_catch_up(
     data_dir: &std::path::Path,
     saved: &tesatlas_hub::runtime::history_refresh::HistoryRefreshSource,
     limits: tesatlas_hub::source_db_reader::SourceDbReadLimits,
-) -> tesatlas_hub::runtime::history_rebuild::OverlayState {
+) -> (tesatlas_hub::runtime::history_rebuild::OverlayState, bool) {
     use tesatlas_hub::runtime::{history_rebuild::OverlayState, live_overlay::RecorderRoutes};
     let unavailable = |what: &str| {
         tracing::warn!(what, "live overlay catch-up skipped");
-        OverlayState::Unavailable
+        (OverlayState::Unavailable, false)
     };
     let Ok(cursor_key) = tesatlas_hub::legacy_owner_credentials::load_existing_cursor_key(data_dir) else {
         return unavailable("cursor key");
@@ -316,10 +322,10 @@ async fn overlay_catch_up(
     let routes = RecorderRoutes::new(source, password, saved.car_id, limits);
     let now_ms = current_epoch_ms().unwrap_or(0);
     match overlay.catch_up(store, &cursor_key, saved.vehicle_id, &routes, now_ms).await {
-        Ok(caught_up) => caught_up.overlay_state(),
+        Ok(caught_up) => (caught_up.overlay_state(), caught_up.published_steps()),
         Err(error) => {
             tracing::warn!(%error, "live overlay catch-up failed");
-            OverlayState::Unavailable
+            (OverlayState::Unavailable, false)
         }
     }
 }

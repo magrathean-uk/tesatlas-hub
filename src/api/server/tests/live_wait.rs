@@ -579,6 +579,72 @@ async fn a_publication_after_a_revocation_is_not_answered_to_the_held_wait() {
     assert_eq!(f.live.waiting(), 0);
 }
 
+/// Review H-9: a newly paired 1.7 App fetched the head, got the signed live
+/// no-op and waits at the sequence it was given. The catch-up then commits a
+/// live step of a read model an earlier turn had already refreshed, so nothing
+/// in the catalogue moves with it (the turn found the source unchanged). The
+/// wait must still wake: the step is news.
+#[tokio::test]
+async fn a_live_step_with_nothing_else_moving_wakes_a_held_wait() {
+    let _turn = super::hub_sync::LIVE_SLOT_TURN.lock().await;
+    let _slot = super::hub_sync::UninstallLiveOverlay;
+    let temp = crate::private_tempdir().expect("private test root");
+    let store = HubStore::initialize(temp.path().join("store")).expect("store");
+    let key = CursorKey::from_bytes([0x19; 32]);
+    let now = current_epoch_ms().expect("clock");
+    let gate = store.try_acquire_publication_gate().expect("gate");
+    let (binding, candidate) = crate::sync::physical_fragments::tests::
+        public_admission_candidate_fixture_for_source_and_sequence(
+            &temp.path().join("head"), &store, &key, 1, "h9-wait", 1);
+    store.stage_pending_physical_v3_admission(&gate, candidate).expect("head");
+    drop(gate);
+    let overlay_dir = temp.path().join("overlay");
+    let overlay = crate::runtime::live_overlay::LiveOverlay::open(&overlay_dir).expect("overlay");
+    crate::runtime::live_overlay::install(overlay.clone());
+    let bound = overlay
+        .catch_up(&store, &key, binding.vehicle_id, &super::hub_sync::NoRoutes, now)
+        .await
+        .expect("catch-up");
+    assert!(
+        matches!(bound, crate::runtime::live_overlay::CatchUp::Serving { steps: 0, live_sequence: 0 }),
+        "{bound:?}"
+    );
+
+    let live = Arc::new(LiveWait::new());
+    let app = router_for_state(state_for(&store, &key, &live), CorsPolicy::default());
+    let phone = pair_phone(&store, "h9-phone");
+    let first = app
+        .clone()
+        .oneshot(authorised_get(&wait_uri(binding.vehicle_id, "after_live_sequence=0&timeout_s=5"), &phone.bearer))
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let told = json_of(first).await;
+    let (sequence, head) = (told["live_sequence"].as_u64().unwrap(), told["head_sequence"].as_u64().unwrap());
+    let query = format!("after_live_sequence={sequence}&after_head_sequence={head}&timeout_s=10");
+    let waiting = start_wait(&app, binding.vehicle_id, &query, &phone);
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(!waiting.is_finished(), "nothing new yet: the App waits");
+
+    // What committing live step 1 writes to the head row, in the overlay's own
+    // store; the catalogue is untouched.
+    let committed = StdInstant::now();
+    rusqlite::Connection::open(overlay_dir.join("live.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE live_heads SET live_position = 1, high_water = MAX(high_water, 1) WHERE vehicle_id = ?1",
+            [binding.vehicle_id.to_string()],
+        )
+        .unwrap();
+    let (response, answered) = waiting.await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "the committed step wakes the wait");
+    assert!(answered.duration_since(committed) < Duration::from_secs(5), "woken by the sampler, not the timer");
+    let body = json_of(response).await;
+    assert_ne!(body["live_sequence"].as_u64().unwrap(), sequence);
+    assert_eq!(body["head_sequence"].as_u64().unwrap(), head, "the head did not move");
+}
+
 fn discovery_capabilities(response: serde_json::Value) -> Vec<String> {
     response["capabilities"]
         .as_array()

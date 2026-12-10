@@ -39,7 +39,9 @@
 //! catalogue every [`SAMPLE_INTERVAL`] on one held connection, reads nothing unless
 //! SQLite's `data_version` says another connection committed, and then reads
 //! the vehicle's physical head, lineage head and history refresh basis and
-//! publishes what changed. It stops when the last waiter leaves, so an idle Hub
+//! publishes what changed. It also reads where the live overlay's journal
+//! stands (its own store, one row) on every sample, so a live step is news
+//! even when nothing in the catalogue moved with it. It stops when the last waiter leaves, so an idle Hub
 //! does no sampling at all. A publisher call makes the sampler redundant but not wrong
 //! (a change seen twice only wakes a waiter twice).
 
@@ -157,6 +159,11 @@ struct Sampled {
     /// The V2 lineage head the Hub's own collector publishes: sequence and digest.
     v2_head: Option<(i64, String)>,
     view: Option<crate::source_db_reader::SourceDbPositionCheckpoint>,
+    /// The live overlay's bound head (receipt) and its live position. It is
+    /// kept in a store of its own, so it is read on every sample whatever the
+    /// catalogue's `data_version` says: a catch-up that commits a step of a
+    /// read model refreshed earlier moves nothing else (review H-9).
+    live: Option<(String, u64)>,
 }
 
 impl Sampled {
@@ -340,7 +347,7 @@ impl LiveWait {
                     if previous.physical_head != sampled.physical_head || previous.v2_head != sampled.v2_head {
                         changes.push(LiveChange::Head { head_sequence: sampled.head_sequence() });
                     }
-                    if previous.view != sampled.view {
+                    if previous.view != sampled.view || previous.live != sampled.live {
                         changes.push(LiveChange::ViewRefreshed);
                     }
                 }
@@ -349,6 +356,12 @@ impl LiveWait {
         for change in changes {
             self.publish(vehicle_id, change);
         }
+    }
+
+    /// One sample now, as the sampler takes it (the first sets the baseline).
+    #[cfg(test)]
+    pub(crate) async fn sample_now(self: &Arc<Self>, store: &Arc<HubStore>, vehicle_id: Uuid) {
+        self.sample_and_apply(store, vehicle_id).await;
     }
 
     /// The interim sampler of one vehicle; see the module documentation.
@@ -422,9 +435,14 @@ fn read_sample(store: &HubStore, vehicle_id: Uuid, reader: &Mutex<SamplerReader>
         let data_version: i64 = connection
             .query_row("PRAGMA data_version", [], |row| row.get(0))
             .map_err(crate::db::StoreError::Query)?;
-        if let (Some(last), Some(version)) = (reader.last.as_ref(), reader.data_version)
+        // A live store that cannot be read keeps the last reading: a guess
+        // would wake every waiter twice.
+        let live = crate::runtime::live_overlay::served_live_position(vehicle_id)
+            .unwrap_or_else(|_| reader.last.as_ref().and_then(|last| last.live.clone()));
+        if let (Some(last), Some(version)) = (reader.last.as_mut(), reader.data_version)
             && version == data_version
         {
+            last.live = live;
             return Ok(last.clone());
         }
         let key = vehicle_id.to_string();
@@ -438,7 +456,7 @@ fn read_sample(store: &HubStore, vehicle_id: Uuid, reader: &Mutex<SamplerReader>
             head("SELECT head_sequence, snapshot_id FROM pending_physical_v3_admissions WHERE vehicle_id = ?1")?;
         let v2_head = head("SELECT head_sequence, head_digest FROM sync_heads WHERE vehicle_id = ?1")?;
         let view = store.history_refresh_basis(vehicle_id)?.map(|(_, checkpoint)| checkpoint);
-        let sampled = Sampled { physical_head, v2_head, view };
+        let sampled = Sampled { physical_head, v2_head, view, live };
         reader.data_version = Some(data_version);
         reader.last = Some(sampled.clone());
         Ok(sampled)
