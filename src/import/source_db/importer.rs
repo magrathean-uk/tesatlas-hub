@@ -855,10 +855,12 @@ async fn import_from_postgres_with_updates_capture_policy(
     let mut folded = false;
     loop {
         let publication_gate = store.acquire_publication_gate().await?;
-        let pass = import_pass(
+        // Boxed: the pass is a large future, and the fold loop around it
+        // overflowed a 2 MiB test thread's stack in a debug build.
+        let pass = Box::pin(import_pass(
             store, source, password, cursor_key, request, limits, prepare_schema_22, progress.clone(), cutover_policy,
             publication_gate,
-        );
+        ));
         let (vehicle_id, used, limit) = match pass.await? {
             ImportPass::Captured(captured) => return Ok(*captured),
             ImportPass::CapacityRefused { vehicle_id, used, limit } => (vehicle_id, used, limit),
