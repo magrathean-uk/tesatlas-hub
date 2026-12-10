@@ -1608,8 +1608,7 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     }
     if state.cursor_key.is_some() && live_wait_selected {
         capabilities.push(live_wait::CAPABILITY);
-        // The hub-sync-v1@1.5.0 overlay token, named with the wait only when
-        // this process serves the overlay, so an App negotiates both together.
+        // The 1.5.0 overlay token, named with the wait only while this process serves it.
         if state.live_overlay.get().is_some() {
             capabilities.push(live_wait::LIVE_OVERLAY_CAPABILITY);
         }
@@ -1881,8 +1880,7 @@ async fn claim_pairing(
         state.device_max_lifetime_ms,
     ) {
         Ok(mut access) => {
-            // A history the overlay skipped while no App was paired reaches
-            // this one at once, not at the next recorder change.
+            // Wake the overlay catch-up so a skipped history reaches this App at once.
             state.live_overlay.wake_catch_up();
             Json(PairingClaimResponse {
                 device_id: access.device_id,
