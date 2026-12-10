@@ -7,6 +7,11 @@
 
 use super::*;
 
+// Always-on collection's seal, beside the window's tick here: what the
+// collector stores reaches 1.4 clients with no window and no import.
+#[path = "always_on_handback_tests.rs"]
+mod always_on;
+
 /// A collector tick in a second window, still open: the window opens, then
 /// one transaction stores and journals Hub drive `id` and a position of it,
 /// without the publication gate and without publishing them.

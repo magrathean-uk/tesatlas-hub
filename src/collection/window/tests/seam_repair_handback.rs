@@ -24,7 +24,7 @@ const SESSION: i64 = HUB_ID_BASE + 1;
 /// What the collector leaves when the window ends mid-drive or mid-charge:
 /// the session in the lifecycle's open state, its ten children (one each ten
 /// seconds from `first_ms`) in the open rows. Returns the last child's instant.
-fn collect_open_session(store: &HubStore, vehicle: &str, drive: bool, first_ms: i64) -> i64 {
+pub(super) fn collect_open_session(store: &HubStore, vehicle: &str, drive: bool, first_ms: i64) -> i64 {
     let vehicle_id: uuid::Uuid = vehicle.parse().unwrap();
     let mut state = crate::lifecycle::OpenSessionState::new();
     let instants: Vec<i64> = (0..10).map(|step| first_ms + step * 10 * SECOND).collect();

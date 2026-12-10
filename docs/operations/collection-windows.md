@@ -77,30 +77,41 @@ mode = "always_on"
   failure, with a backoff that doubles from 4 seconds up to 60. Token refresh
   runs on its normal schedule. No issuer trust, grant, consumption anchor,
   owner confirmation or network time probe is used or needed.
-- One collector per data directory still holds: the process lifetime lock
-  and the collector lease apply as before.
+- One collector per user: the service takes the same per-user collection
+  claim a window holds (`~/.local/state/tesatlas-hub/host-claim.lock`, outside
+  the data directory). A second Hub of the same user, even with another data
+  directory and port, reports phase `closed`, starts no collector and sends
+  nothing to Tesla, token refresh included, until the first one stops. Within
+  a data directory the process lifetime lock and the collector lease apply as
+  before.
 - The collector only reads: the products list, the vehicle state, vehicle
   data, the legacy stream and the token refresh. No build can wake a car or
   send it a command.
 - `window trust`, `window open` and `window close` are refused with
   `always_on`. `window status` reports `"collectionMode": "always_on"` with
-  phase `open`; `status` and `doctor` report `collectionMode` too.
+  phase `open` (`closed` while another Hub of the user holds the claim);
+  `status` and `doctor` report `collectionMode` too.
 - `/readyz` answers `ready` while the collector runs and holds its lease.
   `collector_absent` then means the collector is not running (starting,
-  backing off after a failure, or paused for a sign-in), never that a window
-  is closed.
+  backing off after a failure, paused for a sign-in, or held off because
+  another Hub of the user collects), never that a window is closed.
 - Sign-in, credential recovery and `purge-refused-credentials --confirm`
   pause the collector for their own run instead of waiting for a closed
   window. History repairs need the collector stopped, so they wait while
   always-on collection runs.
-- No window writes a handback. A drive or charge still open when the service
-  stops is carried on by the collector after the next start.
+- No window writes a handback. Instead, within about a minute of a drive or
+  charge reaching the store, the service records the time collected since
+  the last record as closed coverage, ending before any drive or charge still
+  open, and plans a new head for app profile 1.4 phones, so they receive the
+  new sessions without an import. A drive or charge still open when the
+  service stops is carried on by the collector after the next start.
 - Import and `take-over-source-token` still need the service stopped and the
   source application stopped, with the history imported first. After a
   take-over the report reads `"firstRefresh": "collector_start"`: the first
   refresh goes out when the service next starts the collector.
-- macOS refuses `mode = "always_on"` when it loads the configuration; the Mac
-  Hub keeps collection windows.
+- macOS refuses `mode = "always_on"` when it loads the configuration, and an
+  always-on controller built on macOS never opens its gate; the Mac Hub keeps
+  collection windows.
 
 To switch, stop the service, set the key and start it again. Removing the key
 (or `mode = "windows"`) returns to the window model.

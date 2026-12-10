@@ -1419,6 +1419,15 @@ impl SupervisorThread {
                             &publication_stop,
                         );
                     }
+                    // Always-on collection sealed what the collector stored
+                    // (no window closes): its 1.4 heads are planned again.
+                    if controller.take_coverage_sealed() {
+                        spawn_handback_publication(
+                            controller.data_dir(),
+                            &mut publications,
+                            &publication_stop,
+                        );
+                    }
                     // A handback that did not reach the store's coverage is
                     // written again; the heads stay refused until it is, and
                     // then the window's data is published (M03-T22).

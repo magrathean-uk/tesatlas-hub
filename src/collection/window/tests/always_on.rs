@@ -367,3 +367,156 @@ fn windows_mode_stays_closed_without_a_window() {
             .is_err()
     );
 }
+
+
+/// An always-on controller on `window_dir`, claiming at the rig's per-user
+/// claim path: two of them are two Hubs of one user in two data directories.
+fn always_on_at(rig: &Rig, window_dir: std::path::PathBuf) -> WindowController {
+    WindowController::start_always_on(
+        WindowConfig {
+            dir: window_dir,
+            claim_path: rig.claim_path(),
+            host_id: HOST.to_owned(),
+        },
+        WindowDeps {
+            clock: rig.clock.clone(),
+            anchor: Arc::new(UnusedAnchor),
+            probe: Arc::new(UnusedProbe),
+            gate: EgressGate::new(rig.clock.clone()),
+            handback: Arc::new(NoHighWater),
+        },
+    )
+}
+
+/// High 2 of the always-on review: a second always-on Hub of the same user
+/// (another data directory) does not hold the per-user collection claim, so
+/// its gate stays shut, its phase reads Closed (no collector starts) and it
+/// sends nothing; it takes the claim once the first Hub lets it go.
+#[test]
+fn always_on_second_hub_of_the_user_neither_collects_nor_refreshes() {
+    let rig = Rig::new();
+    let first = always_on_at(&rig, rig.tmp.path().join("first/window"));
+    let second = always_on_at(&rig, rig.tmp.path().join("second/window"));
+    assert_eq!(first.status().phase, Phase::Open);
+    assert_sends(&first);
+    assert_eq!(second.status().phase, Phase::Closed);
+    for _ in 0..3 {
+        rig.clock.advance(60);
+        assert_eq!(second.tick(), Ok(Phase::Closed));
+        for kind in [PermitKind::Request, PermitKind::Stream, PermitKind::TokenExchange] {
+            assert!(
+                second.gate().permit(Provider::Legacy, kind).is_err(),
+                "{kind:?} passed the second Hub's gate"
+            );
+        }
+    }
+    // A window-mode Hub of the user would be refused the same claim.
+    assert!(matches!(
+        crate::collection::window::HostClaim::acquire(&rig.claim_path()),
+        Err(Refusal::CollectorBusy)
+    ));
+    // The supervisor of the second Hub starts no collector.
+    let slot = FakeSlot::default();
+    let mut supervisor =
+        Supervisor::new(Arc::new(second), slot.clone()).with_custody(CredentialCustody::new());
+    let report = supervisor.step();
+    assert_eq!(report.phase, Phase::Closed);
+    assert_eq!(slot.log.lock().unwrap().starts, 0, "no collector on the second Hub");
+    drop(first);
+    let report = supervisor.step();
+    assert_eq!(report.phase, Phase::Open, "the claim passed to the second Hub");
+    assert_eq!(slot.log.lock().unwrap().starts, 1);
+}
+
+/// High 1 of the always-on review: what the collector stores is sealed as
+/// closed coverage once a drive or charge reaches the store, never inside a
+/// session still open (the seal ends at its start), and the segment carries
+/// over a restart.
+#[test]
+fn always_on_seals_closed_sessions_and_never_cuts_an_open_one() {
+    use super::import_seam_coverage::{data_dir, raw, store_with_vehicles};
+    use super::seam_repair_handback::collect_open_session;
+    let rig = Rig::new();
+    let (store, vehicle, _) = store_with_vehicles(&rig);
+    let start_ms = super::support::T0 * 1000;
+    let hub = always_on(&rig);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    assert!(!hub.take_coverage_sealed());
+    let always_on_rows = |connection: &rusqlite::Connection| -> Vec<(i64, i64)> {
+        let mut statement = connection
+            .prepare(
+                "SELECT opened_at_ms, closed_at_ms FROM collection_coverage
+                  WHERE seq >= ?1 ORDER BY seq",
+            )
+            .unwrap();
+        statement
+            .query_map([crate::db::ALWAYS_ON_COVERAGE_SEQ_BASE], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let journal_drive = |revision: i64| {
+        raw(&data_dir(&rig))
+            .execute(
+                "INSERT INTO sync_mutations(vehicle_id, revision, entity, entity_id, car_id,
+                    operation, payload_json, published, claimed_until_ms)
+                 VALUES (?1, ?2, 'drive', ?2, 1, 'upsert', '{}', 0, 0)",
+                rusqlite::params![vehicle, revision],
+            )
+            .unwrap();
+    };
+
+    // A drive closed, then a charge opened at +90 s: the seal stops there.
+    journal_drive(1_000_001);
+    let charge_from = start_ms + 90_000;
+    collect_open_session(&store, &vehicle, false, charge_from);
+    rig.clock.advance(120);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    assert!(hub.take_coverage_sealed());
+    assert_eq!(always_on_rows(&raw(&data_dir(&rig))), vec![(start_ms, charge_from)]);
+    // While the charge stays open nothing more is sealed.
+    rig.clock.advance(120);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    assert!(!hub.take_coverage_sealed());
+    assert_eq!(always_on_rows(&raw(&data_dir(&rig))).len(), 1);
+
+    // The charge closes (nothing open), and the rest up to now is sealed.
+    let encoded = crate::lifecycle::OpenSessionState::new().encode().unwrap();
+    raw(&data_dir(&rig))
+        .execute(
+            "UPDATE vehicle_lifecycle_state SET open_session_json = ?1 WHERE vehicle_id = ?2",
+            rusqlite::params![encoded, vehicle],
+        )
+        .unwrap();
+    journal_drive(1_000_002);
+    rig.clock.advance(60);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    assert!(hub.take_coverage_sealed());
+    let now_ms = start_ms + 300_000;
+    assert_eq!(
+        always_on_rows(&raw(&data_dir(&rig))),
+        vec![(start_ms, charge_from), (charge_from, now_ms)]
+    );
+    // Sealed in full: the next check finds nothing new.
+    rig.clock.advance(60);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    assert!(!hub.take_coverage_sealed());
+
+    // A restart carries the segment on from the last seal.
+    drop(hub);
+    journal_drive(1_000_003);
+    rig.clock.advance(60);
+    let restarted = always_on(&rig);
+    assert_eq!(restarted.tick(), Ok(Phase::Open));
+    assert!(restarted.take_coverage_sealed());
+    assert_eq!(
+        always_on_rows(&raw(&data_dir(&rig))).last(),
+        Some(&(now_ms, now_ms + 120_000))
+    );
+    // Windows mode forgets the segment.
+    drop(restarted);
+    let path = rig.window_dir().join(crate::collection::window::ALWAYS_ON_COVERAGE_FILE);
+    assert!(path.is_file());
+    let _ = rig.start_hub();
+    assert!(!path.exists());
+}

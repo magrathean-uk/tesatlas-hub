@@ -585,6 +585,163 @@ pub fn seal_restored_open_windows(
     Ok(sealed)
 }
 
+/// `grant_digest` of the coverage that always-on collection records
+/// (`[collector] mode = "always_on"`): it runs no window and holds no grant.
+pub const COVERAGE_ALWAYS_ON_DIGEST: &str = "always-on";
+
+/// Always-on coverage rows take sequences from here up, far above any window
+/// grant's sequence, so the two never collide in `collection_coverage`.
+pub const ALWAYS_ON_COVERAGE_SEQ_BASE: i64 = 1 << 62;
+
+/// What [`seal_always_on_coverage`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AlwaysOnSeal {
+    /// No drive or charge reached the store since the last seal.
+    Unchanged,
+    /// A session still open started at or before the segment's start, so no
+    /// part of the segment can be closed yet.
+    Deferred,
+    /// `[since, until_ms]` is recorded as closed coverage. `mark` is the
+    /// sessions mark the seal took in full; `None` when a session still open
+    /// cut the seal short of now, so the next check seals again once it closes.
+    Sealed { until_ms: i64, mark: Option<String> },
+}
+
+/// The drives and charges the store holds, as a mark that changes whenever
+/// one is stored or rewritten: per vehicle, the newest sync revision of each.
+/// It reads only the drive and charge entries of the journal's index.
+pub fn always_on_sessions_mark(connection: &Connection) -> Result<String, CoverageError> {
+    let vehicles: Vec<String> = {
+        let mut statement =
+            connection.prepare("SELECT vehicle_id FROM vehicles ORDER BY vehicle_id")?;
+        statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    let mut mark = String::new();
+    for vehicle in vehicles {
+        for entity in ["drive", "charge"] {
+            let newest: Option<i64> = connection.query_row(
+                "SELECT MAX(revision) FROM sync_mutations WHERE vehicle_id = ?1 AND entity = ?2",
+                params![vehicle, entity],
+                |row| row.get(0),
+            )?;
+            mark.push_str(&format!("{vehicle} {entity} {}\n", newest.unwrap_or(0)));
+        }
+    }
+    Ok(mark)
+}
+
+/// The earliest start of a drive or charge the lifecycle still holds open,
+/// over every vehicle; `None` when nothing is open. A state that does not
+/// decode is skipped, as the handback's close skips it.
+fn earliest_open_session_ms(transaction: &Transaction<'_>) -> Result<Option<i64>, CoverageError> {
+    let lifecycle = |error: &dyn std::fmt::Display| CoverageError::Lifecycle(error.to_string());
+    let vehicles: Vec<String> = {
+        let mut statement =
+            transaction.prepare("SELECT vehicle_id FROM vehicle_lifecycle_state ORDER BY vehicle_id")?;
+        statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    let mut earliest: Option<i64> = None;
+    for vehicle in vehicles {
+        let Ok(vehicle_id) = vehicle.parse::<Uuid>() else {
+            continue;
+        };
+        let Some(record) = load_lifecycle_state_in_transaction(transaction, vehicle_id)
+            .map_err(|error| lifecycle(&error))?
+        else {
+            continue;
+        };
+        let Ok(state) = crate::lifecycle::OpenSessionState::decode(&record.open_session_json)
+        else {
+            continue;
+        };
+        if let Some(start) = state.earliest_open_session_ms() {
+            earliest = Some(earliest.map_or(start, |known| known.min(start)));
+        }
+    }
+    Ok(earliest)
+}
+
+/// Always-on collection's handback (High 1 of the always-on review): records
+/// the time from `since_ms` to now as closed coverage once a drive or charge
+/// reached the store since the seal that took `sealed_mark`, so the vehicle's
+/// closed coverage changes, its planned 1.4 head is refused and the handback
+/// publication plans the next one with the new sessions in it.
+///
+/// Unlike a window's handback it closes no session: collection goes on, so a
+/// drive or charge still open is left to the collector, and the seal ends at
+/// the earliest start of one (never at a time inside it), so its rows reach a
+/// later seal whole. The segment starts no earlier than the newest closed
+/// coverage, so it never overlaps a window or an earlier seal. Gaps and the
+/// per-vehicle ends are read as at a window's handback. A store with no
+/// coverage table records nothing.
+pub fn seal_always_on_coverage(
+    connection: &Connection,
+    since_ms: i64,
+    now_ms: i64,
+    sealed_mark: Option<&str>,
+) -> Result<AlwaysOnSeal, CoverageError> {
+    if !coverage_table_present(connection)? {
+        return Ok(AlwaysOnSeal::Unchanged);
+    }
+    // A read first: most checks find nothing new and take no write lock.
+    if sealed_mark == Some(always_on_sessions_mark(connection)?.as_str()) {
+        return Ok(AlwaysOnSeal::Unchanged);
+    }
+    // Immediate: the collector writes beside this, and the mark, the open
+    // sessions and the row must be read and written against one state.
+    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    let mark = always_on_sessions_mark(&transaction)?;
+    if sealed_mark == Some(mark.as_str()) {
+        return Ok(AlwaysOnSeal::Unchanged);
+    }
+    let newest_closed: Option<i64> = transaction.query_row(
+        "SELECT MAX(closed_at_ms) FROM collection_coverage",
+        [],
+        |row| row.get(0),
+    )?;
+    let since_ms = newest_closed.map_or(since_ms, |closed| since_ms.max(closed));
+    let open_from = earliest_open_session_ms(&transaction)?;
+    let until_ms = open_from.map_or(now_ms, |start| start.min(now_ms));
+    if until_ms <= since_ms {
+        return Ok(AlwaysOnSeal::Deferred);
+    }
+    let seq = transaction
+        .query_row(
+            "SELECT MAX(seq) FROM collection_coverage WHERE seq >= ?1",
+            [ALWAYS_ON_COVERAGE_SEQ_BASE],
+            |row| row.get::<_, Option<i64>>(0),
+        )?
+        .map_or(ALWAYS_ON_COVERAGE_SEQ_BASE, |seq| seq.saturating_add(1));
+    let gaps = store_gaps_within(&transaction, since_ms, until_ms, true)?;
+    let gaps_json = serde_json::to_string(&gaps)
+        .map_err(|error| CoverageError::Malformed(error.to_string()))?;
+    let ends_json =
+        Value::Object(handback_vehicle_ends(&transaction, since_ms, until_ms)?).to_string();
+    transaction.execute(
+        "INSERT INTO collection_coverage
+             (seq, grant_digest, opened_at_ms, closed_at_ms, gaps_json, vehicle_ends_json, sealed)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            seq,
+            COVERAGE_ALWAYS_ON_DIGEST,
+            since_ms,
+            until_ms,
+            gaps_json,
+            ends_json,
+            COVERAGE_SEALED_HANDBACK
+        ],
+    )?;
+    transaction.commit()?;
+    Ok(AlwaysOnSeal::Sealed {
+        until_ms,
+        mark: (until_ms == now_ms).then_some(mark),
+    })
+}
+
 /// Merges `pieces` into sorted, disjoint, half-open intervals.
 fn merge_coverage_pieces(mut pieces: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
     pieces.retain(|(start, end)| end > start);

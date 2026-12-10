@@ -11,18 +11,22 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use crate::db::{
     CoverageError, WindowCoverage, coverage_gaps_from_seconds, coverage_unreconciled_in,
     coverage_unreconciled_pending, mark_coverage_unreconciled, open_coverage_store,
     record_coverage_handback, record_coverage_open, seal_restored_open_windows,
-    v2_lineage_rebase_due,
+    v2_lineage_rebase_due, AlwaysOnSeal, always_on_sessions_mark, seal_always_on_coverage,
 };
 
 use super::{
-    ALWAYS_ON_HORIZON_SECONDS, ALWAYS_ON_RENEW_SECONDS, BOOT_TIME_TOLERANCE_SECONDS,
+    ALWAYS_ON_COVERAGE_FILE, ALWAYS_ON_HORIZON_SECONDS, ALWAYS_ON_RENEW_SECONDS,
+    ALWAYS_ON_SEAL_CHECK_SECONDS, BOOT_TIME_TOLERANCE_SECONDS,
     CLOCK_FLOOR_EPOCH_SECONDS, DRIFT_TOLERANCE_SECONDS, NTP_MAX_OFFSET_SECONDS,
     NTP_RECHECK_SECONDS, SUPERVISOR_POLL_SECONDS,
     anchor::AnchorStore,
@@ -194,8 +198,42 @@ struct Inner {
     /// When (monotonic) the last tick began: in a drive grace the next one
     /// is due a supervisor poll after it, not after the tick ended.
     tick_started_mono: Option<u64>,
-    /// Always-on collection: the wall deadline the gate was last opened to.
-    always_on_until: Option<i64>,
+    /// Always-on collection's own state; unused by the window model.
+    always_on: AlwaysOnState,
+}
+
+/// What always-on collection keeps between ticks.
+#[derive(Debug, Default)]
+struct AlwaysOnState {
+    /// The wall deadline the gate was last opened to.
+    until: Option<i64>,
+    /// Where the next coverage seal starts (milliseconds).
+    since_ms: Option<i64>,
+    /// The sessions mark the last full seal took.
+    mark: Option<String>,
+    /// When (monotonic) the store was last checked for a seal.
+    checked_mono: Option<u64>,
+    /// The busy claim was logged; cleared once the claim is taken.
+    busy_logged: bool,
+}
+
+/// Always-on collection's record of its coverage segment, beside the window
+/// state: where the next seal starts and the mark of the last full one, so a
+/// restart neither loses the time since the last seal nor seals again what it
+/// already sealed. A start in windows mode removes it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct AlwaysOnCoverageRecord {
+    since_ms: i64,
+    #[serde(default)]
+    mark: Option<String>,
+}
+
+/// Always-on collection runs only where the configuration allows it: never on
+/// macOS, whose Hub collects inside collection windows. The controller holds
+/// this itself, so a library caller that builds an always-on controller on
+/// macOS gets a gate that never opens.
+fn always_on_permitted() -> bool {
+    !cfg!(target_os = "macos")
 }
 
 pub struct WindowController {
@@ -212,6 +250,9 @@ pub struct WindowController {
     /// claim; the gate is held open and the supervisor keeps the collector
     /// running (non-macOS builds only; the configuration refuses it on macOS).
     always_on: bool,
+    /// Always-on collection sealed coverage since the supervisor last asked:
+    /// the handback publication plans the next 1.4 head.
+    coverage_sealed: AtomicBool,
 }
 
 /// One time probe, read against the offset limit.
@@ -318,6 +359,9 @@ impl WindowController {
     /// `Faulted` and refuses every open.
     pub fn start(config: WindowConfig, deps: WindowDeps) -> (Self, ResumeOutcome) {
         let controller = Self::build(config, deps, false);
+        // Windows mode: a later always-on start begins a fresh segment, so
+        // its first seal never covers what an import or a window wrote here.
+        let _ = std::fs::remove_file(controller.always_on_coverage_path());
         let outcome = {
             let mut inner = controller.lock();
             controller.resume_locked(&mut inner)
@@ -338,13 +382,15 @@ impl WindowController {
 
     /// Builds the controller for always-on collection. Nothing of the window
     /// model is read or needed: no trust document, consumption anchor, time
-    /// probe, grant or host claim. The window directory's state is left as it
-    /// is and no window is resumed; the handbacks its ledger already holds
-    /// still reach the store, and a window a restored store left open is
-    /// sealed, exactly as at a start with no window open here. The gate opens
-    /// at once and stays open; the single-collector protections that do not
-    /// depend on a window (the process lifetime lock, the collector lease)
-    /// still apply. The anchor and probe in `deps` are never called.
+    /// probe or grant. The window directory's state is left as it is and no
+    /// window is resumed; the handbacks its ledger already holds still reach
+    /// the store, and a window a restored store left open is sealed, exactly
+    /// as at a start with no window open here. The gate opens only while this
+    /// controller holds the per-user host claim the window path takes, so a
+    /// second Hub of the same user (another data directory) neither collects
+    /// nor refreshes; it takes the claim when the first one lets it go. The
+    /// process lifetime lock and the collector lease still apply. The anchor
+    /// and probe in `deps` are never called.
     pub fn start_always_on(config: WindowConfig, deps: WindowDeps) -> Self {
         let controller = Self::build(config, deps, true);
         if controller.reconcile_coverage() {
@@ -352,7 +398,8 @@ impl WindowController {
         }
         {
             let mut inner = controller.lock();
-            controller.keep_always_on_gate_open(&mut inner);
+            controller.load_always_on_coverage(&mut inner);
+            controller.claim_always_on(&mut inner);
         }
         controller
     }
@@ -362,6 +409,49 @@ impl WindowController {
         self.always_on
     }
 
+    /// Whether always-on collection sealed coverage since the last call: the
+    /// supervisor then runs the handback publication.
+    pub fn take_coverage_sealed(&self) -> bool {
+        self.coverage_sealed.swap(false, Ordering::SeqCst)
+    }
+
+    /// Takes the per-user host claim (the one a window holds while it runs)
+    /// when this controller does not hold it yet, and keeps the gate open
+    /// while it does. Without it the gate is shut: another Hub of this user
+    /// collects. Returns whether the claim is held.
+    fn claim_always_on(&self, inner: &mut Inner) -> bool {
+        if inner.claim.is_none() {
+            let claimed = if always_on_permitted() {
+                HostClaim::acquire(&self.claim_path)
+            } else {
+                Err(Refusal::AlwaysOn)
+            };
+            match claimed {
+                Ok(claim) => {
+                    inner.claim = Some(claim);
+                    inner.always_on.busy_logged = false;
+                    tracing::info!("always-on collection: this Hub holds the user's collection claim");
+                }
+                Err(refusal) => {
+                    if !inner.always_on.busy_logged {
+                        inner.always_on.busy_logged = true;
+                        tracing::warn!(
+                            code = refusal.code(),
+                            "always-on collection: the collection claim is not held (another Hub of \
+                             this user collects, or always-on is not available here); this Hub \
+                             neither collects nor refreshes until it is"
+                        );
+                    }
+                    self.gate.close();
+                    inner.always_on.until = None;
+                    return false;
+                }
+            }
+        }
+        self.keep_always_on_gate_open(inner);
+        true
+    }
+
     /// Opens the gate again when it is shut (a deadline was seen) or its
     /// deadline is within the renewal margin.
     fn keep_always_on_gate_open(&self, inner: &mut Inner) {
@@ -369,14 +459,115 @@ impl WindowController {
         let mono = self.clock.mono();
         let due = !self.gate.is_open()
             || inner
-                .always_on_until
+                .always_on
+                .until
                 .is_none_or(|until| until.saturating_sub(wall) <= ALWAYS_ON_RENEW_SECONDS);
         if due {
             let until = wall.saturating_add(ALWAYS_ON_HORIZON_SECONDS);
             let horizon = ALWAYS_ON_HORIZON_SECONDS as u64;
             self.gate.open_always_on(until, mono.saturating_add(horizon));
-            inner.always_on_until = Some(until);
+            inner.always_on.until = Some(until);
             tracing::info!(until, "always-on collection: the egress gate is open");
+        }
+    }
+
+    fn always_on_coverage_path(&self) -> PathBuf {
+        self.store.dir().join(ALWAYS_ON_COVERAGE_FILE)
+    }
+
+    /// Reads where the next coverage seal starts. With no record (the first
+    /// always-on start, or the first after windows mode) the segment starts
+    /// now and the store's current sessions count as sealed: what an import
+    /// or a window already published is not sealed again.
+    fn load_always_on_coverage(&self, inner: &mut Inner) {
+        let recorded = std::fs::read(self.always_on_coverage_path())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<AlwaysOnCoverageRecord>(&bytes).ok());
+        if let Some(record) = recorded {
+            inner.always_on.since_ms = Some(record.since_ms);
+            inner.always_on.mark = record.mark;
+            return;
+        }
+        let Some(now_ms) = self.clock.wall().checked_mul(1000) else {
+            return;
+        };
+        inner.always_on.since_ms = Some(now_ms);
+        inner.always_on.mark = self.data_dir().and_then(|dir| {
+            let connection = open_coverage_store(&dir).ok()??;
+            always_on_sessions_mark(&connection).ok()
+        });
+        self.write_always_on_coverage(inner);
+    }
+
+    fn write_always_on_coverage(&self, inner: &Inner) {
+        let Some(since_ms) = inner.always_on.since_ms else {
+            return;
+        };
+        let record = AlwaysOnCoverageRecord {
+            since_ms,
+            mark: inner.always_on.mark.clone(),
+        };
+        let written = serde_json::to_vec(&record)
+            .map_err(|_| super::ledger::LedgerError::Io)
+            .and_then(|bytes| {
+                super::ledger::create_private_dir(self.store.dir())?;
+                super::ledger::write_atomic(&self.always_on_coverage_path(), &bytes)
+            });
+        if written.is_err() {
+            tracing::warn!(
+                "always-on collection: the coverage segment was not recorded; a restart may \
+                 start the next seal later"
+            );
+        }
+    }
+
+    /// Seals the coverage collected since the last seal once a drive or charge
+    /// reached the store (High 1 of the always-on review), at most once per
+    /// [`ALWAYS_ON_SEAL_CHECK_SECONDS`]: the vehicle's closed coverage changes,
+    /// so its 1.4 head is planned again with the new sessions instead of
+    /// staying current. A failure is logged and retried at the next check.
+    fn seal_always_on(&self, inner: &mut Inner) {
+        let mono = self.clock.mono();
+        if inner
+            .always_on
+            .checked_mono
+            .is_some_and(|checked| mono.saturating_sub(checked) < ALWAYS_ON_SEAL_CHECK_SECONDS)
+        {
+            return;
+        }
+        inner.always_on.checked_mono = Some(mono);
+        let (Some(dir), Some(since_ms)) = (self.data_dir(), inner.always_on.since_ms) else {
+            return;
+        };
+        let Some(now_ms) = self.clock.wall().checked_mul(1000) else {
+            return;
+        };
+        let sealed = (|| -> Result<AlwaysOnSeal, CoverageError> {
+            let Some(connection) = open_coverage_store(&dir)? else {
+                return Ok(AlwaysOnSeal::Unchanged);
+            };
+            seal_always_on_coverage(&connection, since_ms, now_ms, inner.always_on.mark.as_deref())
+        })();
+        match sealed {
+            Ok(AlwaysOnSeal::Sealed { until_ms, mark }) => {
+                inner.always_on.since_ms = Some(until_ms);
+                if mark.is_some() {
+                    inner.always_on.mark = mark;
+                }
+                self.write_always_on_coverage(inner);
+                self.coverage_sealed.store(true, Ordering::SeqCst);
+                tracing::info!(
+                    since_ms,
+                    until_ms,
+                    "always-on collection: the drives and charges collected are sealed for the \
+                     1.4 heads"
+                );
+            }
+            Ok(AlwaysOnSeal::Unchanged | AlwaysOnSeal::Deferred) => {}
+            Err(error) => tracing::warn!(
+                %error,
+                "always-on collection: the coverage seal failed; the next check retries it"
+            ),
         }
     }
 
@@ -401,9 +592,10 @@ impl WindowController {
                 fault: false,
                 last_handback: None,
                 tick_started_mono: None,
-                always_on_until: None,
+                always_on: AlwaysOnState::default(),
             }),
             always_on,
+            coverage_sealed: AtomicBool::new(false),
         }
     }
 
@@ -431,10 +623,13 @@ impl WindowController {
 
     pub fn status(&self) -> WindowStatus {
         if self.always_on {
+            // Open while this Hub holds the collection claim; Closed while
+            // another Hub of the user collects, so no collector starts here.
+            let phase = if self.lock().claim.is_some() { Phase::Open } else { Phase::Closed };
             return WindowStatus {
                 trusted: false,
                 faulted: false,
-                phase: Phase::Open,
+                phase,
                 close_reason: None,
                 seq: None,
                 grant_digest: None,
@@ -544,7 +739,7 @@ impl WindowController {
             fault: false,
             last_handback: None,
             tick_started_mono: None,
-            always_on_until: None,
+            always_on: AlwaysOnState::default(),
         };
         self.gate.close();
         Ok(())
@@ -979,8 +1174,13 @@ impl WindowController {
     pub fn tick(&self) -> Result<Phase, Refusal> {
         let mut inner = self.lock();
         if self.always_on {
-            // No clock guard, time probe or deadline: the gate is kept open.
-            self.keep_always_on_gate_open(&mut inner);
+            // No clock guard, time probe or deadline: the gate is kept open
+            // while the collection claim is held, and what the collector
+            // stored is sealed for the 1.4 heads.
+            if !self.claim_always_on(&mut inner) {
+                return Ok(Phase::Closed);
+            }
+            self.seal_always_on(&mut inner);
             return Ok(Phase::Open);
         }
         if inner.fault {
