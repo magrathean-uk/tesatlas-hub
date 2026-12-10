@@ -9,6 +9,8 @@ use super::*;
 
 // Always-on collection's seal, beside the window's tick here: what the
 // collector stores reaches 1.4 clients with no window and no import.
+// Linux only: on macOS the always-on controller keeps its gate shut.
+#[cfg(not(target_os = "macos"))]
 #[path = "always_on_handback_tests.rs"]
 mod always_on;
 

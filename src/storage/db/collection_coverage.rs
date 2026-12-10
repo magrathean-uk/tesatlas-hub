@@ -589,28 +589,137 @@ pub fn seal_restored_open_windows(
 /// (`[collector] mode = "always_on"`): it runs no window and holds no grant.
 pub const COVERAGE_ALWAYS_ON_DIGEST: &str = "always-on";
 
+/// `sealed` of the zero-length row that marks where always-on collection
+/// began in this store (its era start): it covers nothing.
+pub const COVERAGE_SEALED_ALWAYS_ON_START: &str = "always-on-start";
+
 /// Always-on coverage rows take sequences from here up, far above any window
 /// grant's sequence, so the two never collide in `collection_coverage`.
 pub const ALWAYS_ON_COVERAGE_SEQ_BASE: i64 = 1 << 62;
 
-/// What [`seal_always_on_coverage`] did.
+/// One vehicle's always-on seal: `[since_ms, until_ms]` is recorded as its closed
+/// coverage.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AlwaysOnSeal {
-    /// No drive or charge reached the store since the last seal.
-    Unchanged,
-    /// A session still open started at or before the segment's start, so no
-    /// part of the segment can be closed yet.
-    Deferred,
-    /// `[since, until_ms]` is recorded as closed coverage. `mark` is the
-    /// sessions mark the seal took in full; `None` when a session still open
-    /// cut the seal short of now, so the next check seals again once it closes.
-    Sealed { until_ms: i64, mark: Option<String> },
+pub struct AlwaysOnVehicleSeal {
+    pub vehicle_id: String,
+    pub since_ms: i64,
+    pub until_ms: i64,
 }
 
-/// The drives and charges the store holds, as a mark that changes whenever
-/// one is stored or rewritten: per vehicle, the newest sync revision of each.
-/// It reads only the drive and charge entries of the journal's index.
-pub fn always_on_sessions_mark(connection: &Connection) -> Result<String, CoverageError> {
+/// What [`seal_always_on_coverage`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AlwaysOnSealReport {
+    /// The vehicles sealed by this call.
+    pub sealed: Vec<AlwaysOnVehicleSeal>,
+    /// Each vehicle's sessions mark whose drives and charges are now all
+    /// inside its coverage; a vehicle absent here is checked again.
+    pub settled: std::collections::BTreeMap<String, String>,
+}
+
+/// Where always-on collection began in this store: the earliest era start
+/// it recorded; `None` when it never ran here (or the store is older than the
+/// coverage table). The import seam treats every Hub-range row from here on
+/// that lies outside closed coverage as collection still to be sealed, never
+/// as a row to remove.
+pub fn always_on_era_start(connection: &Connection) -> Result<Option<i64>, CoverageError> {
+    if !coverage_table_present(connection)? {
+        return Ok(None);
+    }
+    Ok(connection.query_row(
+        "SELECT MIN(opened_at_ms) FROM collection_coverage WHERE grant_digest = ?1",
+        [COVERAGE_ALWAYS_ON_DIGEST],
+        |row| row.get(0),
+    )?)
+}
+
+fn next_always_on_seq(connection: &Connection) -> Result<i64, CoverageError> {
+    Ok(connection
+        .query_row(
+            "SELECT MAX(seq) FROM collection_coverage WHERE seq >= ?1",
+            [ALWAYS_ON_COVERAGE_SEQ_BASE],
+            |row| row.get::<_, Option<i64>>(0),
+        )?
+        .map_or(ALWAYS_ON_COVERAGE_SEQ_BASE, |seq| seq.saturating_add(1)))
+}
+
+/// Records that always-on collection runs from here on (H1 of the second
+/// always-on review), unless the store's newest coverage is already
+/// always-on's (a restart carries on from its last seal). The mark is a
+/// zero-length closed row, so no vehicle's coverage or head digest moves. It
+/// starts at the earliest Hub-range row newer than every closed coverage row
+/// when that is before `now_ms` (an always-on build that recorded no start
+/// collected those), else at `now_ms`. Returns the start written, if any; a
+/// store with no coverage table records nothing.
+pub fn begin_always_on_era(connection: &Connection, now_ms: i64) -> Result<Option<i64>, CoverageError> {
+    if !coverage_table_present(connection)? {
+        return Ok(None);
+    }
+    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    let newest: Option<(String, i64)> = transaction
+        .query_row(
+            "SELECT grant_digest, closed_at_ms FROM collection_coverage
+              WHERE closed_at_ms IS NOT NULL ORDER BY closed_at_ms DESC, seq DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if newest
+        .as_ref()
+        .is_some_and(|(digest, _)| digest == COVERAGE_ALWAYS_ON_DIGEST)
+    {
+        return Ok(None);
+    }
+    let newest_close = newest.map(|(_, closed)| closed);
+    let earliest = earliest_hub_row_moment(&transaction, newest_close)?;
+    let start = earliest.map_or(now_ms, |earliest| earliest.min(now_ms));
+    let start = newest_close.map_or(start, |closed| start.max(closed));
+    let seq = next_always_on_seq(&transaction)?;
+    transaction.execute(
+        "INSERT INTO collection_coverage
+             (seq, grant_digest, opened_at_ms, closed_at_ms, gaps_json, vehicle_ends_json, sealed)
+         VALUES (?1, ?2, ?3, ?3, '[]', NULL, ?4)",
+        params![seq, COVERAGE_ALWAYS_ON_DIGEST, start, COVERAGE_SEALED_ALWAYS_ON_START],
+    )?;
+    transaction.commit()?;
+    Ok(Some(start))
+}
+
+/// The earliest moment of any vehicle's Hub-range rows (as `last_hub_row_ms`
+/// reads them) from `from_ms` on, or of all of them with no `from_ms`.
+fn earliest_hub_row_moment(
+    connection: &Connection,
+    from_ms: Option<i64>,
+) -> Result<Option<i64>, CoverageError> {
+    Ok(connection.query_row(
+        "SELECT MIN(moment) FROM (
+             SELECT CAST(json_extract(drive_json, '$.start_date_ms') AS INTEGER) AS moment
+               FROM materialised_drives WHERE drive_id BETWEEN ?1 AND ?2
+             UNION ALL
+             SELECT CAST(json_extract(charge_json, '$.start_date_ms') AS INTEGER)
+               FROM materialised_charges WHERE charge_id BETWEEN ?1 AND ?2
+             UNION ALL
+             SELECT CAST(json_extract(sample_json, '$.timestamp_ms') AS INTEGER)
+               FROM materialised_charge_samples WHERE sample_id BETWEEN ?1 AND ?2
+             UNION ALL
+             SELECT CAST(json_extract(position_json, '$.date_ms') AS INTEGER)
+               FROM materialised_positions WHERE position_id BETWEEN ?1 AND ?2
+             UNION ALL
+             SELECT CAST(COALESCE(json_extract(row_json, '$.date_ms'),
+                                  json_extract(row_json, '$.timestamp_ms')) AS INTEGER)
+               FROM lifecycle_open_rows
+              WHERE domain IN ('position', 'charge_sample') AND source_row_id BETWEEN ?1 AND ?2
+         ) WHERE moment IS NOT NULL AND (?3 IS NULL OR moment >= ?3)",
+        params![hub_ids::HUB_ID_BASE, hub_ids::HUB_ID_MAX, from_ms],
+        |row| row.get(0),
+    )?)
+}
+
+/// Each vehicle's sessions mark: its newest Hub-range drive and charge ids
+/// and their counts. Hub ids only grow, so a drive or charge the collector
+/// closes changes it; primary-key reads only, cheap enough for every check.
+pub fn always_on_vehicle_marks(
+    connection: &Connection,
+) -> Result<std::collections::BTreeMap<String, String>, CoverageError> {
     let vehicles: Vec<String> = {
         let mut statement =
             connection.prepare("SELECT vehicle_id FROM vehicles ORDER BY vehicle_id")?;
@@ -618,128 +727,277 @@ pub fn always_on_sessions_mark(connection: &Connection) -> Result<String, Covera
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?
     };
-    let mut mark = String::new();
+    let mut marks = std::collections::BTreeMap::new();
     for vehicle in vehicles {
-        for entity in ["drive", "charge"] {
-            let newest: Option<i64> = connection.query_row(
-                "SELECT MAX(revision) FROM sync_mutations WHERE vehicle_id = ?1 AND entity = ?2",
-                params![vehicle, entity],
-                |row| row.get(0),
-            )?;
-            mark.push_str(&format!("{vehicle} {entity} {}\n", newest.unwrap_or(0)));
-        }
+        let (drive, drives): (Option<i64>, i64) = connection.query_row(
+            "SELECT MAX(drive_id), COUNT(*) FROM materialised_drives
+              WHERE vehicle_id = ?1 AND drive_id BETWEEN ?2 AND ?3",
+            params![vehicle, hub_ids::HUB_ID_BASE, hub_ids::HUB_ID_MAX],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let (charge, charges): (Option<i64>, i64) = connection.query_row(
+            "SELECT MAX(charge_id), COUNT(*) FROM materialised_charges
+              WHERE vehicle_id = ?1 AND charge_id BETWEEN ?2 AND ?3",
+            params![vehicle, hub_ids::HUB_ID_BASE, hub_ids::HUB_ID_MAX],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        marks.insert(
+            vehicle,
+            format!(
+                "{} {drives} {} {charges}",
+                drive.unwrap_or(0),
+                charge.unwrap_or(0)
+            ),
+        );
     }
-    Ok(mark)
+    Ok(marks)
 }
 
-/// The earliest start of a drive or charge the lifecycle still holds open,
-/// over every vehicle; `None` when nothing is open. A state that does not
-/// decode is skipped, as the handback's close skips it.
-fn earliest_open_session_ms(transaction: &Transaction<'_>) -> Result<Option<i64>, CoverageError> {
+/// The end of `vehicle`'s closed coverage, where its next always-on seal
+/// starts: the newest end among the closed rows that concern it. A window's
+/// row and the era mark count by their close (the period a window ran is
+/// never sealed again); another always-on row counts by the end it records
+/// for this vehicle, and one that records none is another vehicle's.
+fn vehicle_coverage_frontier(connection: &Connection, vehicle: &str) -> Result<Option<i64>, CoverageError> {
+    let mut statement = connection.prepare(
+        "SELECT grant_digest, opened_at_ms, closed_at_ms, vehicle_ends_json
+           FROM collection_coverage WHERE closed_at_ms IS NOT NULL",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    let mut frontier: Option<i64> = None;
+    for row in rows {
+        let (digest, opened_ms, closed_ms, ends_json) = row?;
+        let end = match ends_json {
+            Some(text) if digest == COVERAGE_ALWAYS_ON_DIGEST => {
+                let ends: serde_json::Map<String, Value> = serde_json::from_str(&text)
+                    .map_err(|error| CoverageError::Malformed(error.to_string()))?;
+                match ends.get(vehicle).and_then(Value::as_i64) {
+                    Some(end) => end.clamp(opened_ms, closed_ms),
+                    None => continue,
+                }
+            }
+            _ => closed_ms,
+        };
+        frontier = Some(frontier.map_or(end, |known| known.max(end)));
+    }
+    Ok(frontier)
+}
+
+/// The newest moment of `vehicle`'s materialised (closed) Hub-range drives and
+/// charges reaching `from_ms` or later, and of their Hub-range positions and
+/// samples (and of Hub-range positions outside a drive). Rows of a session
+/// still open live in the lifecycle, not here.
+fn newest_closed_hub_moment(
+    connection: &Connection,
+    vehicle: &str,
+    from_ms: i64,
+) -> Result<Option<i64>, CoverageError> {
+    Ok(connection.query_row(
+        "WITH drives AS (
+             SELECT drive_id,
+                    CAST(COALESCE(json_extract(drive_json, '$.end_date_ms'),
+                                  json_extract(drive_json, '$.start_date_ms')) AS INTEGER) AS moment
+               FROM materialised_drives
+              WHERE vehicle_id = ?1 AND drive_id BETWEEN ?2 AND ?3
+         ), charges AS (
+             SELECT charge_id,
+                    CAST(COALESCE(json_extract(charge_json, '$.end_date_ms'),
+                                  json_extract(charge_json, '$.start_date_ms')) AS INTEGER) AS moment
+               FROM materialised_charges
+              WHERE vehicle_id = ?1 AND charge_id BETWEEN ?2 AND ?3
+         )
+         SELECT MAX(moment) FROM (
+             SELECT moment FROM drives
+             UNION ALL
+             SELECT moment FROM charges
+             UNION ALL
+             SELECT CAST(json_extract(position_json, '$.date_ms') AS INTEGER)
+               FROM materialised_positions
+              WHERE vehicle_id = ?1 AND position_id BETWEEN ?2 AND ?3
+                AND (drive_id IS NULL
+                     OR drive_id IN (SELECT drive_id FROM drives WHERE moment >= ?4))
+             UNION ALL
+             SELECT CAST(json_extract(sample_json, '$.timestamp_ms') AS INTEGER)
+               FROM materialised_charge_samples
+              WHERE vehicle_id = ?1 AND sample_id BETWEEN ?2 AND ?3
+                AND charge_id IN (SELECT charge_id FROM charges WHERE moment >= ?4)
+         ) WHERE moment >= ?4",
+        params![vehicle, hub_ids::HUB_ID_BASE, hub_ids::HUB_ID_MAX, from_ms],
+        |row| row.get(0),
+    )?)
+}
+
+/// The earliest moment of a drive or charge `vehicle`'s lifecycle still holds
+/// open or pending; `None` when nothing is. A state that does not decode holds
+/// the seal at its last update (nothing past it is sealed).
+fn vehicle_open_session_ms(
+    transaction: &Transaction<'_>,
+    vehicle: &str,
+) -> Result<Option<i64>, CoverageError> {
     let lifecycle = |error: &dyn std::fmt::Display| CoverageError::Lifecycle(error.to_string());
-    let vehicles: Vec<String> = {
-        let mut statement =
-            transaction.prepare("SELECT vehicle_id FROM vehicle_lifecycle_state ORDER BY vehicle_id")?;
-        statement
-            .query_map([], |row| row.get(0))?
-            .collect::<Result<_, _>>()?
+    let Ok(vehicle_id) = vehicle.parse::<Uuid>() else {
+        return Ok(None);
     };
-    let mut earliest: Option<i64> = None;
-    for vehicle in vehicles {
-        let Ok(vehicle_id) = vehicle.parse::<Uuid>() else {
-            continue;
-        };
-        let Some(record) = load_lifecycle_state_in_transaction(transaction, vehicle_id)
-            .map_err(|error| lifecycle(&error))?
-        else {
-            continue;
-        };
-        let Ok(state) = crate::lifecycle::OpenSessionState::decode(&record.open_session_json)
-        else {
-            continue;
-        };
-        if let Some(start) = state.earliest_open_session_ms() {
-            earliest = Some(earliest.map_or(start, |known| known.min(start)));
-        }
+    let Some(record) = load_lifecycle_state_in_transaction(transaction, vehicle_id)
+        .map_err(|error| lifecycle(&error))?
+    else {
+        return Ok(None);
+    };
+    match crate::lifecycle::OpenSessionState::decode(&record.open_session_json) {
+        Ok(state) => Ok(state.earliest_open_session_ms()),
+        Err(_) => Ok(Some(record.updated_at_ms)),
     }
-    Ok(earliest)
 }
 
-/// Always-on collection's handback (High 1 of the always-on review): records
-/// the time from `since_ms` to now as closed coverage once a drive or charge
-/// reached the store since the seal that took `sealed_mark`, so the vehicle's
-/// closed coverage changes, its planned 1.4 head is refused and the handback
-/// publication plans the next one with the new sessions in it.
+/// What one vehicle's seal would be, read without the write lock.
+enum VehicleSealPlan {
+    /// Every closed session of the vehicle is inside its coverage.
+    Nothing,
+    /// A session still open began before the rows to seal: retried later.
+    Deferred,
+    /// `[since, until]` is to be sealed; `complete` when it then holds every
+    /// materialised Hub-range row of the vehicle.
+    Seal { since: i64, until: i64, complete: bool },
+}
+
+fn plan_vehicle_seal(
+    transaction: &Transaction<'_>,
+    vehicle: &str,
+    now_ms: i64,
+) -> Result<VehicleSealPlan, CoverageError> {
+    let Some(since) = vehicle_coverage_frontier(transaction, vehicle)? else {
+        return Ok(VehicleSealPlan::Nothing);
+    };
+    let Some(newest) = newest_closed_hub_moment(transaction, vehicle, since)? else {
+        return Ok(VehicleSealPlan::Nothing);
+    };
+    let target = now_ms.max(newest.saturating_add(1));
+    let until = vehicle_open_session_ms(transaction, vehicle)?.map_or(target, |open| open.min(target));
+    if until <= since {
+        return Ok(VehicleSealPlan::Deferred);
+    }
+    Ok(VehicleSealPlan::Seal {
+        since,
+        until,
+        complete: until > newest,
+    })
+}
+
+/// Always-on collection's handback (H1 and H3 of the always-on reviews):
+/// for each vehicle whose closed drives or charges reached the store since
+/// its coverage ends, records `[frontier, until]` as that vehicle's closed
+/// coverage, so its planned 1.4 head is refused and the handback publication
+/// plans the next one with the new sessions in it.
 ///
-/// Unlike a window's handback it closes no session: collection goes on, so a
-/// drive or charge still open is left to the collector, and the seal ends at
-/// the earliest start of one (never at a time inside it), so its rows reach a
-/// later seal whole. The segment starts no earlier than the newest closed
-/// coverage, so it never overlaps a window or an earlier seal. Gaps and the
-/// per-vehicle ends are read as at a window's handback. A store with no
-/// coverage table records nothing.
+/// It closes no session and seals only clean instants: `until` is at least past
+/// the vehicle's newest materialised Hub-range row (a whole-second clock can
+/// not leave a closed session's last child outside) and never later than the
+/// start of a session the vehicle still holds open or pending, so every
+/// materialised row below the seal belongs to a closed session and an open
+/// one reaches a later seal whole. Each vehicle has its own row (its
+/// `vehicle_ends_json` names it alone) and its own frontier, so one vehicle's
+/// open charge never holds back another vehicle's drives. A vehicle whose
+/// mark is in `settled` is not read again. Nothing is sealed before the era
+/// start is recorded ([`begin_always_on_era`]) or while a window is open in the
+/// store. The reads run without the write lock; one IMMEDIATE transaction
+/// then writes the seals whose vehicle's mark, frontier and open session
+/// still agree with them.
 pub fn seal_always_on_coverage(
     connection: &Connection,
-    since_ms: i64,
     now_ms: i64,
-    sealed_mark: Option<&str>,
-) -> Result<AlwaysOnSeal, CoverageError> {
-    if !coverage_table_present(connection)? {
-        return Ok(AlwaysOnSeal::Unchanged);
+    settled: &std::collections::BTreeMap<String, String>,
+) -> Result<AlwaysOnSealReport, CoverageError> {
+    let mut report = AlwaysOnSealReport::default();
+    if !coverage_table_present(connection)? || always_on_era_start(connection)?.is_none() {
+        return Ok(report);
     }
-    // A read first: most checks find nothing new and take no write lock.
-    if sealed_mark == Some(always_on_sessions_mark(connection)?.as_str()) {
-        return Ok(AlwaysOnSeal::Unchanged);
-    }
-    // Immediate: the collector writes beside this, and the mark, the open
-    // sessions and the row must be read and written against one state.
-    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
-    let mark = always_on_sessions_mark(&transaction)?;
-    if sealed_mark == Some(mark.as_str()) {
-        return Ok(AlwaysOnSeal::Unchanged);
-    }
-    let newest_closed: Option<i64> = transaction.query_row(
-        "SELECT MAX(closed_at_ms) FROM collection_coverage",
+    let open_window: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM collection_coverage WHERE closed_at_ms IS NULL)",
         [],
         |row| row.get(0),
     )?;
-    let since_ms = newest_closed.map_or(since_ms, |closed| since_ms.max(closed));
-    let open_from = earliest_open_session_ms(&transaction)?;
-    let until_ms = open_from.map_or(now_ms, |start| start.min(now_ms));
-    if until_ms <= since_ms {
-        return Ok(AlwaysOnSeal::Deferred);
+    if open_window {
+        return Ok(report);
     }
-    let seq = transaction
-        .query_row(
-            "SELECT MAX(seq) FROM collection_coverage WHERE seq >= ?1",
-            [ALWAYS_ON_COVERAGE_SEQ_BASE],
-            |row| row.get::<_, Option<i64>>(0),
-        )?
-        .map_or(ALWAYS_ON_COVERAGE_SEQ_BASE, |seq| seq.saturating_add(1));
-    let gaps = store_gaps_within(&transaction, since_ms, until_ms, true)?;
-    let gaps_json = serde_json::to_string(&gaps)
-        .map_err(|error| CoverageError::Malformed(error.to_string()))?;
-    let ends_json =
-        Value::Object(handback_vehicle_ends(&transaction, since_ms, until_ms)?).to_string();
-    transaction.execute(
-        "INSERT INTO collection_coverage
-             (seq, grant_digest, opened_at_ms, closed_at_ms, gaps_json, vehicle_ends_json, sealed)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            seq,
-            COVERAGE_ALWAYS_ON_DIGEST,
-            since_ms,
+    let marks = always_on_vehicle_marks(connection)?;
+    let mut planned = Vec::new();
+    {
+        let snapshot = connection.unchecked_transaction()?;
+        for (vehicle, mark) in &marks {
+            if settled.get(vehicle) == Some(mark) {
+                report.settled.insert(vehicle.clone(), mark.clone());
+                continue;
+            }
+            match plan_vehicle_seal(&snapshot, vehicle, now_ms)? {
+                VehicleSealPlan::Nothing => {
+                    report.settled.insert(vehicle.clone(), mark.clone());
+                }
+                VehicleSealPlan::Deferred => {}
+                VehicleSealPlan::Seal { since, until, complete } => {
+                    planned.push((vehicle.clone(), mark.clone(), since, until, complete));
+                }
+            }
+        }
+    }
+    if planned.is_empty() {
+        return Ok(report);
+    }
+    // Immediate: the collector writes beside this; the checks and the rows
+    // are read and written against one state.
+    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    let marks_now = always_on_vehicle_marks(&transaction)?;
+    for (vehicle, mark, since, until, complete) in planned {
+        if marks_now.get(&vehicle) != Some(&mark)
+            || vehicle_coverage_frontier(&transaction, &vehicle)? != Some(since)
+        {
+            continue;
+        }
+        let open = vehicle_open_session_ms(&transaction, &vehicle)?;
+        let until_ms = open.map_or(until, |open| open.min(until));
+        if until_ms <= since {
+            continue;
+        }
+        let gaps: Vec<CoverageGap> = store_gaps_within(&transaction, since, until_ms, true)?
+            .into_iter()
+            .filter(|gap| gap.vehicle_id.as_deref().is_none_or(|id| id == vehicle))
+            .collect();
+        let gaps_json = serde_json::to_string(&gaps)
+            .map_err(|error| CoverageError::Malformed(error.to_string()))?;
+        let mut ends = serde_json::Map::new();
+        ends.insert(vehicle.clone(), Value::from(until_ms));
+        let seq = next_always_on_seq(&transaction)?;
+        transaction.execute(
+            "INSERT INTO collection_coverage
+                 (seq, grant_digest, opened_at_ms, closed_at_ms, gaps_json, vehicle_ends_json, sealed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                seq,
+                COVERAGE_ALWAYS_ON_DIGEST,
+                since,
+                until_ms,
+                gaps_json,
+                Value::Object(ends).to_string(),
+                COVERAGE_SEALED_HANDBACK
+            ],
+        )?;
+        if complete && until_ms == until {
+            report.settled.insert(vehicle.clone(), mark);
+        }
+        report.sealed.push(AlwaysOnVehicleSeal {
+            vehicle_id: vehicle,
+            since_ms: since,
             until_ms,
-            gaps_json,
-            ends_json,
-            COVERAGE_SEALED_HANDBACK
-        ],
-    )?;
+        });
+    }
     transaction.commit()?;
-    Ok(AlwaysOnSeal::Sealed {
-        until_ms,
-        mark: (until_ms == now_ms).then_some(mark),
-    })
+    Ok(report)
 }
 
 /// Merges `pieces` into sorted, disjoint, half-open intervals.

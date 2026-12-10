@@ -21,11 +21,11 @@ use crate::db::{
     CoverageError, WindowCoverage, coverage_gaps_from_seconds, coverage_unreconciled_in,
     coverage_unreconciled_pending, mark_coverage_unreconciled, open_coverage_store,
     record_coverage_handback, record_coverage_open, seal_restored_open_windows,
-    v2_lineage_rebase_due, AlwaysOnSeal, always_on_sessions_mark, seal_always_on_coverage,
+    v2_lineage_rebase_due, AlwaysOnSealReport, begin_always_on_era, seal_always_on_coverage,
 };
 
 use super::{
-    ALWAYS_ON_COVERAGE_FILE, ALWAYS_ON_HORIZON_SECONDS, ALWAYS_ON_RENEW_SECONDS,
+    ALWAYS_ON_HORIZON_SECONDS, ALWAYS_ON_RENEW_SECONDS,
     ALWAYS_ON_SEAL_CHECK_SECONDS, BOOT_TIME_TOLERANCE_SECONDS,
     CLOCK_FLOOR_EPOCH_SECONDS, DRIFT_TOLERANCE_SECONDS, NTP_MAX_OFFSET_SECONDS,
     NTP_RECHECK_SECONDS, SUPERVISOR_POLL_SECONDS,
@@ -207,25 +207,23 @@ struct Inner {
 struct AlwaysOnState {
     /// The wall deadline the gate was last opened to.
     until: Option<i64>,
-    /// Where the next coverage seal starts (milliseconds).
-    since_ms: Option<i64>,
-    /// The sessions mark the last full seal took.
-    mark: Option<String>,
+    /// The store records where always-on collection began (checked once per
+    /// process; tried again while the data directory holds no store).
+    era_recorded: bool,
+    /// Each vehicle's sessions mark whose drives and charges are all sealed:
+    /// the store is read again for a vehicle only once its mark moves.
+    settled: std::collections::BTreeMap<String, String>,
     /// When (monotonic) the store was last checked for a seal.
     checked_mono: Option<u64>,
     /// The busy claim was logged; cleared once the claim is taken.
     busy_logged: bool,
-}
-
-/// Always-on collection's record of its coverage segment, beside the window
-/// state: where the next seal starts and the mark of the last full one, so a
-/// restart neither loses the time since the last seal nor seals again what it
-/// already sealed. A start in windows mode removes it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct AlwaysOnCoverageRecord {
-    since_ms: i64,
-    #[serde(default)]
-    mark: Option<String>,
+    /// The host-wide claim on the stored Tesla login (H4 and H5 of the second
+    /// always-on review), when the controller checks logins.
+    login: Option<super::LoginClaim>,
+    /// Another Hub holds or owns the stored login: the gate stays shut.
+    login_blocked: bool,
+    /// When (monotonic) the login claim was last checked.
+    login_checked_mono: Option<u64>,
 }
 
 /// Always-on collection runs only where the configuration allows it: never on
@@ -253,6 +251,9 @@ pub struct WindowController {
     /// Always-on collection sealed coverage since the supervisor last asked:
     /// the handback publication plans the next 1.4 head.
     coverage_sealed: AtomicBool,
+    /// Always-on collection: the host-wide directory of login claims; `None`
+    /// checks no login (library and test controllers).
+    login_claims: Option<PathBuf>,
 }
 
 /// One time probe, read against the offset limit.
@@ -359,9 +360,6 @@ impl WindowController {
     /// `Faulted` and refuses every open.
     pub fn start(config: WindowConfig, deps: WindowDeps) -> (Self, ResumeOutcome) {
         let controller = Self::build(config, deps, false);
-        // Windows mode: a later always-on start begins a fresh segment, so
-        // its first seal never covers what an import or a window wrote here.
-        let _ = std::fs::remove_file(controller.always_on_coverage_path());
         let outcome = {
             let mut inner = controller.lock();
             controller.resume_locked(&mut inner)
@@ -392,13 +390,28 @@ impl WindowController {
     /// process lifetime lock and the collector lease still apply. The anchor
     /// and probe in `deps` are never called.
     pub fn start_always_on(config: WindowConfig, deps: WindowDeps) -> Self {
-        let controller = Self::build(config, deps, true);
+        Self::start_always_on_with_login_claims(config, deps, None)
+    }
+
+    /// [`Self::start_always_on`] that also holds the host-wide claim on the
+    /// stored Tesla login in `login_claims` (the service passes
+    /// [`super::default_login_claim_dir`]): while another Hub on this host
+    /// holds that login, or it belongs to another data directory, the gate
+    /// stays shut, whatever the per-user claim says (H4 and H5 of the second
+    /// always-on review).
+    pub fn start_always_on_with_login_claims(
+        config: WindowConfig,
+        deps: WindowDeps,
+        login_claims: Option<PathBuf>,
+    ) -> Self {
+        let mut controller = Self::build(config, deps, true);
+        controller.login_claims = login_claims;
         if controller.reconcile_coverage() {
             controller.seal_restored_coverage();
         }
         {
             let mut inner = controller.lock();
-            controller.load_always_on_coverage(&mut inner);
+            controller.record_always_on_era(&mut inner);
             controller.claim_always_on(&mut inner);
         }
         controller
@@ -448,8 +461,83 @@ impl WindowController {
                 }
             }
         }
+        if !self.claim_login(inner) {
+            self.gate.close();
+            inner.always_on.until = None;
+            return false;
+        }
         self.keep_always_on_gate_open(inner);
         true
+    }
+
+    /// Holds the host-wide claim on the login the store holds (see
+    /// [`super::login_claim`]), checked at start and then once per
+    /// [`ALWAYS_ON_SEAL_CHECK_SECONDS`]. Returns whether this Hub may use it:
+    /// no login stored, or the claim held and the login this data
+    /// directory's. A store that cannot be read keeps the last answer, and
+    /// refuses when no claim was ever held.
+    fn claim_login(&self, inner: &mut Inner) -> bool {
+        let Some(claims) = &self.login_claims else {
+            return true;
+        };
+        let mono = self.clock.mono();
+        if inner
+            .always_on
+            .login_checked_mono
+            .is_some_and(|checked| mono.saturating_sub(checked) < ALWAYS_ON_SEAL_CHECK_SECONDS)
+        {
+            return !inner.always_on.login_blocked;
+        }
+        inner.always_on.login_checked_mono = Some(mono);
+        let Some(data_dir) = self.data_dir() else {
+            return true;
+        };
+        let login = open_coverage_store(&data_dir)
+            .map_err(|error| error.to_string())
+            .and_then(|connection| match connection {
+                Some(connection) => super::owner_login_key(&connection).map_err(|error| error.to_string()),
+                None => Ok(None),
+            });
+        let login = match login {
+            Ok(login) => login,
+            Err(error) => {
+                tracing::warn!(%error, "always-on collection: the stored login could not be read");
+                if inner.always_on.login.is_none() {
+                    inner.always_on.login_blocked = true;
+                }
+                return !inner.always_on.login_blocked;
+            }
+        };
+        let Some(login) = login else {
+            inner.always_on.login = None;
+            inner.always_on.login_blocked = false;
+            return true;
+        };
+        let checked = match inner.always_on.login.take() {
+            Some(held) if held.is_for(&login) => held.check_owner(claims, &data_dir).map(|()| held),
+            _ => super::LoginClaim::acquire(claims, &login, &data_dir),
+        };
+        match checked {
+            Ok(claim) => {
+                if inner.always_on.login_blocked || inner.always_on.login.is_none() {
+                    tracing::info!("always-on collection: this Hub holds the claim on its Tesla login");
+                }
+                inner.always_on.login = Some(claim);
+                inner.always_on.login_blocked = false;
+                true
+            }
+            Err(refusal) => {
+                if !inner.always_on.login_blocked {
+                    tracing::warn!(
+                        code = refusal.code(),
+                        "always-on collection: another Hub on this host holds or owns this Tesla \
+                         login; this Hub neither collects nor refreshes (one Hub per login per host)"
+                    );
+                }
+                inner.always_on.login_blocked = true;
+                false
+            }
+        }
     }
 
     /// Opens the gate again when it is shut (a deadline was seen) or its
@@ -471,61 +559,43 @@ impl WindowController {
         }
     }
 
-    fn always_on_coverage_path(&self) -> PathBuf {
-        self.store.dir().join(ALWAYS_ON_COVERAGE_FILE)
-    }
-
-    /// Reads where the next coverage seal starts. With no record (the first
-    /// always-on start, or the first after windows mode) the segment starts
-    /// now and the store's current sessions count as sealed: what an import
-    /// or a window already published is not sealed again.
-    fn load_always_on_coverage(&self, inner: &mut Inner) {
-        let recorded = std::fs::read(self.always_on_coverage_path())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<AlwaysOnCoverageRecord>(&bytes).ok());
-        if let Some(record) = recorded {
-            inner.always_on.since_ms = Some(record.since_ms);
-            inner.always_on.mark = record.mark;
+    /// Records in the store where always-on collection began
+    /// ([`begin_always_on_era`]), once per process; while the data directory
+    /// holds no store it is tried again at the next seal check. From that
+    /// instant the import seam never removes a Hub-range row outside closed
+    /// coverage: it waits for its seal.
+    fn record_always_on_era(&self, inner: &mut Inner) {
+        if inner.always_on.era_recorded {
             return;
         }
-        let Some(now_ms) = self.clock.wall().checked_mul(1000) else {
+        let (Some(dir), Some(now_ms)) = (self.data_dir(), self.clock.wall().checked_mul(1000)) else {
             return;
         };
-        inner.always_on.since_ms = Some(now_ms);
-        inner.always_on.mark = self.data_dir().and_then(|dir| {
-            let connection = open_coverage_store(&dir).ok()??;
-            always_on_sessions_mark(&connection).ok()
+        let recorded = open_coverage_store(&dir).and_then(|connection| match connection {
+            Some(connection) => begin_always_on_era(&connection, now_ms).map(Some),
+            None => Ok(None),
         });
-        self.write_always_on_coverage(inner);
-    }
-
-    fn write_always_on_coverage(&self, inner: &Inner) {
-        let Some(since_ms) = inner.always_on.since_ms else {
-            return;
-        };
-        let record = AlwaysOnCoverageRecord {
-            since_ms,
-            mark: inner.always_on.mark.clone(),
-        };
-        let written = serde_json::to_vec(&record)
-            .map_err(|_| super::ledger::LedgerError::Io)
-            .and_then(|bytes| {
-                super::ledger::create_private_dir(self.store.dir())?;
-                super::ledger::write_atomic(&self.always_on_coverage_path(), &bytes)
-            });
-        if written.is_err() {
-            tracing::warn!(
-                "always-on collection: the coverage segment was not recorded; a restart may \
-                 start the next seal later"
-            );
+        match recorded {
+            Ok(Some(started)) => {
+                inner.always_on.era_recorded = true;
+                if let Some(start_ms) = started {
+                    tracing::info!(start_ms, "always-on collection: its start is recorded in the store");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(
+                %error,
+                "always-on collection: its start was not recorded; the next check retries it"
+            ),
         }
     }
 
-    /// Seals the coverage collected since the last seal once a drive or charge
-    /// reached the store (High 1 of the always-on review), at most once per
-    /// [`ALWAYS_ON_SEAL_CHECK_SECONDS`]: the vehicle's closed coverage changes,
-    /// so its 1.4 head is planned again with the new sessions instead of
-    /// staying current. A failure is logged and retried at the next check.
+    /// Seals, per vehicle, the coverage of the drives and charges the
+    /// collector closed since that vehicle's coverage ends (H1 and H3 of the
+    /// always-on reviews), at most once per [`ALWAYS_ON_SEAL_CHECK_SECONDS`]:
+    /// the vehicle's closed coverage changes, so its 1.4 head is planned again
+    /// with the new sessions instead of staying current. A failure is logged
+    /// and retried at the next check.
     fn seal_always_on(&self, inner: &mut Inner) {
         let mono = self.clock.mono();
         if inner
@@ -536,34 +606,36 @@ impl WindowController {
             return;
         }
         inner.always_on.checked_mono = Some(mono);
-        let (Some(dir), Some(since_ms)) = (self.data_dir(), inner.always_on.since_ms) else {
+        self.record_always_on_era(inner);
+        if !inner.always_on.era_recorded {
+            return;
+        }
+        let (Some(dir), Some(now_ms)) = (self.data_dir(), self.clock.wall().checked_mul(1000)) else {
             return;
         };
-        let Some(now_ms) = self.clock.wall().checked_mul(1000) else {
-            return;
-        };
-        let sealed = (|| -> Result<AlwaysOnSeal, CoverageError> {
+        let settled = &inner.always_on.settled;
+        let sealed = (|| -> Result<AlwaysOnSealReport, CoverageError> {
             let Some(connection) = open_coverage_store(&dir)? else {
-                return Ok(AlwaysOnSeal::Unchanged);
+                return Ok(AlwaysOnSealReport::default());
             };
-            seal_always_on_coverage(&connection, since_ms, now_ms, inner.always_on.mark.as_deref())
+            seal_always_on_coverage(&connection, now_ms, settled)
         })();
         match sealed {
-            Ok(AlwaysOnSeal::Sealed { until_ms, mark }) => {
-                inner.always_on.since_ms = Some(until_ms);
-                if mark.is_some() {
-                    inner.always_on.mark = mark;
+            Ok(report) => {
+                inner.always_on.settled = report.settled;
+                for seal in &report.sealed {
+                    tracing::info!(
+                        vehicle_id = %seal.vehicle_id,
+                        since_ms = seal.since_ms,
+                        until_ms = seal.until_ms,
+                        "always-on collection: the drives and charges collected are sealed for the \
+                         1.4 heads"
+                    );
                 }
-                self.write_always_on_coverage(inner);
-                self.coverage_sealed.store(true, Ordering::SeqCst);
-                tracing::info!(
-                    since_ms,
-                    until_ms,
-                    "always-on collection: the drives and charges collected are sealed for the \
-                     1.4 heads"
-                );
+                if !report.sealed.is_empty() {
+                    self.coverage_sealed.store(true, Ordering::SeqCst);
+                }
             }
-            Ok(AlwaysOnSeal::Unchanged | AlwaysOnSeal::Deferred) => {}
             Err(error) => tracing::warn!(
                 %error,
                 "always-on collection: the coverage seal failed; the next check retries it"
@@ -596,6 +668,7 @@ impl WindowController {
             }),
             always_on,
             coverage_sealed: AtomicBool::new(false),
+            login_claims: None,
         }
     }
 
@@ -625,7 +698,14 @@ impl WindowController {
         if self.always_on {
             // Open while this Hub holds the collection claim; Closed while
             // another Hub of the user collects, so no collector starts here.
-            let phase = if self.lock().claim.is_some() { Phase::Open } else { Phase::Closed };
+            let phase = {
+                let inner = self.lock();
+                if inner.claim.is_some() && !inner.always_on.login_blocked {
+                    Phase::Open
+                } else {
+                    Phase::Closed
+                }
+            };
             return WindowStatus {
                 trusted: false,
                 faulted: false,

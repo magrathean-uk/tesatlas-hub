@@ -84,6 +84,16 @@ mode = "always_on"
   nothing to Tesla, token refresh included, until the first one stops. Within
   a data directory the process lifetime lock and the collector lease apply as
   before.
+- One Hub per Tesla login per host: the service also claims the stored login
+  in `/var/tmp/tesatlas-hub-logins`, a host-wide directory that does not
+  depend on `HOME` or the user. The claim names the data directory that took
+  the login first. Another Hub with a copy of that login (two take-overs of
+  the same source login, or a copied data directory) reports phase `closed`
+  and sends nothing to Tesla, also after the first Hub stopped or crashed, so
+  a copied refresh token is never used twice. To move a login to another data
+  directory, stop the old Hub and remove its data directory, or delete its
+  `login-*.owner` file in that directory. A fresh sign-in in the new Hub
+  starts a login of its own and needs neither.
 - The collector only reads: the products list, the vehicle state, vehicle
   data, the legacy stream and the token refresh. No build can wake a car or
   send it a command.
@@ -100,11 +110,19 @@ mode = "always_on"
   window. History repairs need the collector stopped, so they wait while
   always-on collection runs.
 - No window writes a handback. Instead, within about a minute of a drive or
-  charge reaching the store, the service records the time collected since
-  the last record as closed coverage, ending before any drive or charge still
-  open, and plans a new head for app profile 1.4 phones, so they receive the
-  new sessions without an import. A drive or charge still open when the
-  service stops is carried on by the collector after the next start.
+  charge closing, the service records that car's time collected since its
+  last record as closed coverage, and plans a new head for app profile 1.4
+  phones, so they receive the new sessions without an import. Each car is
+  recorded on its own: one car charging overnight does not hold back another
+  car's drives. A record ends after the newest stored row of the car's closed
+  sessions and before any of its sessions still open, which the collector
+  carries on (also across a restart).
+- The start of always-on collection is recorded in the store. From then on an
+  import or a 1.4 publication never removes a position or charge sample the
+  Hub collected, and leaves every row not yet recorded as coverage alone
+  until its record. A 1.4 publication that
+  fails (the store busy, the build refused) runs again after a minute, then
+  at growing intervals up to half an hour.
 - Import and `take-over-source-token` still need the service stopped and the
   source application stopped, with the history imported first. After a
   take-over the report reads `"firstRefresh": "collector_start"`: the first

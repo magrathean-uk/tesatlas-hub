@@ -23,6 +23,7 @@ pub mod gate;
 pub mod grant;
 pub mod issuer;
 pub mod ledger;
+pub mod login_claim;
 pub mod refusal;
 pub mod state;
 pub mod supervisor;
@@ -43,6 +44,7 @@ pub use controller::{
 pub use gate::{EgressGate, GateRefusal, Permit, PermitKind, Provider, write_under_authority, writes_in_progress};
 pub use grant::{GrantBody, SignedGrant, TrustDocument};
 pub use issuer::{IssueRequest, Issuer};
+pub use login_claim::{LoginClaim, LoginClaimRefusal, default_login_claim_dir, owner_login_key};
 pub use refusal::Refusal;
 pub use state::{CloseReason, Gap, GraceDrive, Handback, HighWater, Phase};
 pub use supervisor::{CollectorSlot, StepReport, Supervisor};
@@ -113,9 +115,6 @@ pub const ALWAYS_ON_RENEW_SECONDS: i64 = 30 * 24 * 60 * 60;
 /// Always-on collection checks the store for drives and charges to seal for
 /// the 1.4 heads at most this often (monotonic seconds).
 pub const ALWAYS_ON_SEAL_CHECK_SECONDS: u64 = 60;
-
-/// Always-on collection's coverage segment record in the window directory.
-pub const ALWAYS_ON_COVERAGE_FILE: &str = "always-on-coverage.json";
 
 /// Boot times read this close are the same boot (NTP may nudge the value).
 pub const BOOT_TIME_TOLERANCE_SECONDS: i64 = 5;
