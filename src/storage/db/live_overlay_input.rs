@@ -192,6 +192,42 @@ fn physical_v3_head_commitments_table(connection: &Connection) -> Result<(), Sto
     transaction.commit().map_err(StoreError::Migrate)
 }
 
+/// Prunes the vehicle's rows of heads the catalogue no longer holds.
+fn prune_physical_v3_head_commitments(transaction: &Transaction<'_>, vehicle_key: &str) -> Result<(), StoreError> {
+    transaction
+        .execute(
+            "DELETE FROM physical_v3_head_commitments
+              WHERE vehicle_id = ?1
+                AND receipt_id NOT IN (SELECT receipt_id FROM pending_physical_v3_admissions)
+                AND receipt_id NOT IN (SELECT receipt_id FROM retained_physical_v3_admissions)",
+            params![vehicle_key],
+        )
+        .map_err(StoreError::PublishManifest)?;
+    Ok(())
+}
+
+/// Records, in the transaction that admits `admission`, the commitment of a
+/// head no changed set publishes (a first head, a complete replacement): the
+/// digest over its ordered chunk digests, as no client holds another. A
+/// changed set that publishes the head replaces it, in the same transaction,
+/// with the commitment it signed. So every head this build admits has a row,
+/// and a head without one was admitted by an earlier build (review H-8).
+fn record_physical_v3_admitted_head_commitment(
+    transaction: &Transaction<'_>,
+    admission: &PendingPhysicalV3Admission,
+) -> Result<(), StoreError> {
+    let vehicle_key = admission.vehicle_id.to_string();
+    prune_physical_v3_head_commitments(transaction, &vehicle_key)?;
+    transaction
+        .execute(
+            "INSERT OR IGNORE INTO physical_v3_head_commitments(receipt_id, vehicle_id, target_raw_sha256)
+             VALUES (?1, ?2, ?3)",
+            params![admission.receipt_id, vehicle_key, admission.ordered_chunks_sha256.to_string()],
+        )
+        .map_err(StoreError::PublishManifest)?;
+    Ok(())
+}
+
 /// Records, in the transaction that publishes `target` through a 1.4 changed
 /// set, the commitment that changed set signed, and prunes the vehicle's rows
 /// of heads the catalogue no longer holds.
@@ -205,15 +241,7 @@ fn record_physical_v3_head_commitment(
         .and_then(serde_json::Value::as_str)
         .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
     let vehicle_key = target.vehicle_id.to_string();
-    transaction
-        .execute(
-            "DELETE FROM physical_v3_head_commitments
-              WHERE vehicle_id = ?1
-                AND receipt_id NOT IN (SELECT receipt_id FROM pending_physical_v3_admissions)
-                AND receipt_id NOT IN (SELECT receipt_id FROM retained_physical_v3_admissions)",
-            params![vehicle_key],
-        )
-        .map_err(StoreError::PublishManifest)?;
+    prune_physical_v3_head_commitments(transaction, &vehicle_key)?;
     // A receipt without a well-formed commitment gave no client one to hold.
     let Some(digest) = digest else { return Ok(()) };
     transaction
@@ -230,8 +258,9 @@ impl HubStore {
     /// The `target_raw_sha256` the 1.4 changed set that published
     /// `receipt_id` signed: the commitment a client that reached the head
     /// through it holds. Recorded when the head was published, so it is still
-    /// known after the transition expires. `None` when no changed set
-    /// published the head.
+    /// known after the transition expires; a head no changed set published
+    /// has its ordered-chunk digest. `None` for a head an earlier build
+    /// admitted whose transition was gone before this record existed.
     pub(crate) fn physical_v3_published_target_raw_sha256(
         &self,
         vehicle_id: Uuid,

@@ -242,13 +242,39 @@ fn upsert(vehicle_id: Uuid, revision: i64, car_id: i64, entity: &str, entity_id:
 /// first head, or one reached only by a complete replacement) gives no client
 /// a commitment to compare; it uses the digest over its ordered chunk digests.
 /// Either way the overlay keeps the value it bound for the life of the head.
+/// A head whose commitment is unknown (see [`established_commitment`]) gets
+/// the chunk digest here too, but the overlay signs no step against it.
 pub(crate) fn head_identity(
     signing: &ManifestSigning,
     admission: &PendingPhysicalV3Admission,
     hub: &HubStore,
 ) -> Result<LiveHeadIdentity, OverlayError> {
-    let published = hub.physical_v3_published_target_raw_sha256(admission.vehicle_id, &admission.receipt_id)?;
-    identity_with(signing, admission, published)
+    identity_with(signing, admission, established_commitment(hub, admission)?)
+}
+
+/// The head's all-history commitment, when the Hub can establish it: the
+/// one recorded when the head was admitted (every head this build admits has
+/// one), else, for a head an earlier build admitted whose transition expired
+/// before the record existed, the sealed-stage digest its kept record holds,
+/// when that digest derives the head's own snapshot ID. The snapshot ID binds
+/// the digest of the stage the head was built from, which is exactly what any
+/// 1.4 changed set to the head signed. `None`: unknown (review H-8).
+pub(crate) fn established_commitment(
+    hub: &HubStore,
+    admission: &PendingPhysicalV3Admission,
+) -> Result<Option<String>, OverlayError> {
+    if let Some(recorded) = hub.physical_v3_published_target_raw_sha256(admission.vehicle_id, &admission.receipt_id)? {
+        return Ok(Some(recorded));
+    }
+    let kept = match hub.physical_v3_kept(admission.vehicle_id) {
+        Ok(Some(kept)) => kept,
+        // No kept stage, or a record this build cannot read: unknown.
+        Ok(None) | Err(crate::db::StoreError::PhysicalV3AdmissionConflict) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let Ok(stage) = kept.stage.parse::<Sha256Digest>() else { return Ok(None) };
+    let derives = crate::physical_publication::physical_v3_snapshot_id(stage, &binding_of(admission)) == admission.snapshot_id;
+    Ok(derives.then(|| stage.to_string()))
 }
 
 fn identity_with(
@@ -504,7 +530,7 @@ impl LiveOverlay {
             return Ok(Plan::Done(CatchUp::Unavailable));
         }
         let signing = ManifestSigning::from_cursor_key(cursor_key);
-        let published = hub.physical_v3_published_target_raw_sha256(vehicle_id, &admission.receipt_id)?;
+        let published = established_commitment(hub, &admission)?;
         let mut identity = identity_with(&signing, &admission, published.clone())?;
         let binding = binding_of(&admission);
         let mut store = lock(&self.inner.writer);
@@ -538,6 +564,16 @@ impl LiveOverlay {
                 }
             }
         }
+        // A head whose commitment the Hub cannot establish signs no step: a
+        // 1.4 client that reached it through a changed set holds a value the
+        // Hub no longer knows (review H-8). One an earlier build already
+        // signed steps for is folded now; otherwise it serves its no-ops and
+        // is folded into a new head, whose commitment is recorded, as soon as
+        // there is something to publish.
+        let commitment_unknown = published.is_none();
+        if commitment_unknown && store.head(vehicle_id)?.is_some_and(|head| head.high_water > 0) {
+            store.request_rotation(vehicle_id, RotationReason::CommitmentUnknown)?;
+        }
         match store.overlay_state(vehicle_id, &self.inner.bound)? {
             OverlayState::FoldRequired(cause) => return Ok(Plan::Done(CatchUp::Fold(cause))),
             OverlayState::Unavailable => return Ok(Plan::Done(CatchUp::Unavailable)),
@@ -556,7 +592,7 @@ impl LiveOverlay {
         let Some(mut sessions) = hub.live_overlay_sessions(vehicle_id)? else {
             // Nothing is ahead of the head; an interrupted earlier turn may
             // still have rows waiting for their step.
-            return Ok(Plan::Work(Box::new(nothing(binding.selected_car_id))));
+            return Self::unless_unsignable(&store, vehicle_id, commitment_unknown, nothing(binding.selected_car_id));
         };
         // A session at or below the head's own highest ID belongs to the head.
         // One the view removed is a deletion, one whose rows it wrote an edit:
@@ -651,7 +687,7 @@ impl LiveOverlay {
                 return Ok(Plan::Done(CatchUp::Fold(FoldCause::UnpublishableChange)));
             }
         }
-        Ok(Plan::Work(Box::new(Work {
+        let work = Work {
             identity,
             binding,
             car_id: sessions.car_id,
@@ -660,7 +696,24 @@ impl LiveOverlay {
             charges,
             samples,
             charge_stamps,
-        })))
+        };
+        Self::unless_unsignable(&store, vehicle_id, commitment_unknown, work)
+    }
+
+    /// `work`, unless it would sign a step against a head whose commitment
+    /// is unknown: then the head is folded instead.
+    fn unless_unsignable(
+        store: &LiveStore,
+        vehicle_id: Uuid,
+        commitment_unknown: bool,
+        work: Work,
+    ) -> Result<Plan, OverlayError> {
+        let publishes = !work.drives.is_empty() || !work.charges.is_empty() || store.pending_summary(vehicle_id)?.rows > 0;
+        if commitment_unknown && publishes {
+            store.request_rotation(vehicle_id, RotationReason::CommitmentUnknown)?;
+            return Ok(Plan::Done(CatchUp::Fold(FoldCause::UnpublishableChange)));
+        }
+        Ok(Plan::Work(Box::new(work)))
     }
 
     /// Phase two (blocking): store the recorder's exact rows of the sessions,
@@ -854,6 +907,13 @@ impl LiveOverlay {
     #[cfg(test)]
     pub(crate) fn bound_commitment(&self, vehicle_id: Uuid) -> Option<String> {
         lock(&self.inner.reader).head(vehicle_id).ok().flatten().map(|head| head.identity.target_raw_sha256)
+    }
+
+    /// Stores read-model mutations as pending live rows, as a catch-up does
+    /// before it publishes them (tests that need a step to sign).
+    #[cfg(test)]
+    pub(crate) fn apply_for_test(&self, vehicle_id: Uuid, mutations: &[SyncMutation]) -> ApplyOutcome {
+        lock(&self.inner.writer).apply_mutations(vehicle_id, mutations).expect("apply mutations")
     }
 
     /// Asks for a fold. A turn that is publishing holds the writer for a

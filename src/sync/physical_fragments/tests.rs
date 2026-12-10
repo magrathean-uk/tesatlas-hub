@@ -409,6 +409,23 @@ pub(crate) fn public_admission_candidate_fixture_for_source_and_sequence(
     source_key: &str,
     head_sequence: u64,
 ) -> (ProjectionBinding, StagedPhysicalProjectionV3) {
+    public_admission_candidate_fixture_with_snapshot(
+        temporary, store, cursor_key, update_count, source_key, head_sequence, |_| Uuid::new_v4(),
+    )
+}
+
+/// As [`public_admission_candidate_fixture_for_source_and_sequence`], with
+/// the snapshot ID `snapshot` gives for the vehicle's binding (a head whose
+/// ID derives from a chosen stage digest, say).
+pub(crate) fn public_admission_candidate_fixture_with_snapshot(
+    temporary: &std::path::Path,
+    store: &HubStore,
+    cursor_key: &CursorKey,
+    update_count: u32,
+    source_key: &str,
+    head_sequence: u64,
+    snapshot: impl FnOnce(&ProjectionBinding) -> Uuid,
+) -> (ProjectionBinding, StagedPhysicalProjectionV3) {
     assert!(update_count > 0);
     std::fs::create_dir_all(temporary).expect("public admission fixture root");
     let source = store
@@ -437,11 +454,12 @@ pub(crate) fn public_admission_candidate_fixture_for_source_and_sequence(
         (10..10 + i32::try_from(update_count).expect("bounded update count")).collect::<Vec<_>>();
     seed_updates(&mut stage, &ids);
     stage.seal().expect("sealed public physical stage");
+    let snapshot_id = snapshot(&binding);
     let candidate = write_staged_physical_updates_snapshot_v3_with_limits(
         &stage,
         &ProjectionPackWriter::new(store.packs_dir()),
         binding.clone(),
-        Uuid::new_v4(),
+        snapshot_id,
         SequenceRange {
             from_exclusive: head_sequence,
             to_inclusive: head_sequence,

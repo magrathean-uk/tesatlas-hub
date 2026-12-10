@@ -277,6 +277,10 @@ pub(crate) enum RotationReason {
     /// the one its publication recorded (an overlay bound by an earlier
     /// build): a new head is published rather than changing it mid-head.
     CommitmentRepair,
+    /// The head's all-history commitment cannot be established (a head an
+    /// earlier build published whose record is gone): no step is signed
+    /// against it; a new head is published instead.
+    CommitmentUnknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -359,6 +363,7 @@ impl RotationReason {
             Self::RootTooLarge => "root_too_large",
             Self::LiveRegression => "live_regression",
             Self::CommitmentRepair => "commitment_repair",
+            Self::CommitmentUnknown => "commitment_unknown",
         }
     }
 }

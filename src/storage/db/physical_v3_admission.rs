@@ -1894,6 +1894,7 @@ fn insert_pending_physical_v3_admission(
             ],
         )
         .map_err(StoreError::PublishManifest)?;
+    record_physical_v3_admitted_head_commitment(transaction, admission)?;
     for pack in &admission.manifest.chunks {
         transaction
             .execute(

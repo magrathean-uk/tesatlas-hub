@@ -2523,13 +2523,15 @@ async fn head_published_by_a_14_changed_set() -> HeadPublished14 {
         public_admission_candidate_fixture_for_source_and_sequence(
             &temp.path().join("first"), &store, &key, 1, "upgrade14", 1);
     let first = store.stage_pending_physical_v3_admission(&gate, first_candidate).expect("first head");
-    let (_, second_candidate) = crate::sync::physical_fragments::tests::
-        public_admission_candidate_fixture_for_source_and_sequence(
-            &temp.path().join("second"), &store, &key, 2, "upgrade14", 2);
+    // The importer passes the sealed stage digest: anything but the chunk
+    // digest. The head's snapshot ID derives from it, as a publication's does.
+    let stage_commitment = Sha256Digest::of_bytes(b"sealed stage of the second head");
+    let (_, second_candidate) = crate::sync::physical_fragments::tests::public_admission_candidate_fixture_with_snapshot(
+        &temp.path().join("second"), &store, &key, 2, "upgrade14", 2,
+        |binding| crate::physical_publication::physical_v3_snapshot_id(stage_commitment, binding),
+    );
     let second_preview = crate::db::physical_v3_admission_from_manifest(&second_candidate.manifest, binding.selected_car_id)
         .expect("second identity");
-    // The importer passes the sealed stage digest: anything but the chunk digest.
-    let stage_commitment = Sha256Digest::of_bytes(b"sealed stage of the second head");
     let delta = crate::import::source_db::physical_delta_pack::prepare_changed_set(
         &first, &second_preview, &binding, &key, stage_commitment, store.packs_dir(), 0,
     )
@@ -2685,4 +2687,150 @@ async fn the_14_commitment_survives_transition_expiry_before_the_first_bind_and_
         .unwrap();
     assert_eq!(reason.as_deref(), Some("commitment_repair"));
     assert_eq!(overlay.bound_commitment(vehicle_id).as_deref(), Some(ordered_chunks_sha256.as_str()));
+}
+
+/// Review H-8, third round: a head an earlier build published through a 1.4
+/// changed set, whose transition (and its base) expired before the upgrade
+/// that records commitments. The migration finds nothing to backfill. With the
+/// head's kept sealed stage deriving its snapshot ID, the first bind takes the
+/// commitment from it and the first signed live step carries the value the
+/// App's saved 1.4 receipt holds. Without that (no kept stage, or one of
+/// another head) the head serves its no-ops but signs no step: the step it
+/// would sign folds it into a new head; one an earlier build already signed
+/// steps for folds at once.
+#[tokio::test]
+async fn a_head_whose_transition_expired_before_the_upgrade_signs_its_14_commitment_or_folds() {
+    use crate::runtime::live_overlay::{CatchUp, LiveOverlay};
+    let HeadPublished14 { temp, store, key, vehicle_id, first_receipt_id, second_receipt_id, ordered_chunks_sha256, held, now } =
+        head_published_by_a_14_changed_set().await;
+    assert_ne!(held, ordered_chunks_sha256);
+    // The catalogue as the earlier build left it: the base and the transition
+    // expired, and no commitment record.
+    let connection = store.open().unwrap();
+    connection
+        .execute("DELETE FROM retained_physical_v3_admissions WHERE receipt_id = ?1", [first_receipt_id.as_str()])
+        .unwrap();
+    connection.execute_batch("DROP TABLE physical_v3_head_commitments").unwrap();
+    drop(connection);
+    drop(store);
+    let store = HubStore::initialize(temp.path().join("store")).expect("upgraded store");
+    assert_eq!(
+        store.physical_v3_published_target_raw_sha256(vehicle_id, &second_receipt_id).unwrap(),
+        None,
+        "the migration has no transition to recover the commitment from"
+    );
+    let admission = store.pending_physical_v3_control_admission_for_vehicle(vehicle_id).unwrap().expect("head");
+    assert_eq!(admission.receipt_id, second_receipt_id);
+    let binding = store.v2_projection_binding(vehicle_id).expect("binding");
+    let kept = |stage: &str| {
+        store
+            .open()
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO hub_metadata(key, value) VALUES (?1, ?2)",
+                [
+                    format!("physical_v3_kept:{vehicle_id}"),
+                    serde_json::json!({"stage": stage, "source": Sha256Digest::of_bytes(b"kept source").to_string()}).to_string(),
+                ],
+            )
+            .unwrap();
+    };
+    let update = |revision: i64| crate::db::SyncMutation {
+        vehicle_id,
+        revision,
+        entity: "update".to_owned(),
+        entity_id: 900 + revision,
+        car_id: binding.selected_car_id,
+        operation: "upsert".to_owned(),
+        payload_json: serde_json::json!({"id": 900 + revision, "car_id": binding.selected_car_id,
+            "start_date_ms": now - 7_200_000, "end_date_ms": now - 3_600_000, "version": "2026.44"}).to_string(),
+    };
+    let reason = |dir: &std::path::Path| -> Option<String> {
+        rusqlite::Connection::open(dir.join("live.sqlite"))
+            .unwrap()
+            .query_row("SELECT rotation_reason FROM live_heads WHERE vehicle_id = ?1", [vehicle_id.to_string()], |row| row.get(0))
+            .unwrap()
+    };
+
+    let invitation = store.create_pairing("legacy14", now - 1, i64::MAX).expect("invite");
+    let access = store.claim_pairing(invitation.pairing_id, invitation.secret(), "client", now).expect("paired access");
+    let bearer = access.access_token.as_bearer();
+    let app = paired_router(store.clone(), &key);
+    let live_sha = Sha256Digest::of_bytes(&ManifestSigning::from_cursor_key(&key).signed_physical_manifest_document_live(&admission).unwrap());
+    let changes = |base_live_sequence: u64| {
+        let payload = serde_json::json!({
+            "source": {"installation_id":binding.installation_id,"account_id":binding.account_id,
+                "vehicle_id":binding.vehicle_id,"generation":binding.generation,
+                "selected_car_id":binding.selected_car_id},
+            "base_receipt_id":admission.receipt_id,"base_manifest_id":admission.snapshot_id.to_string(),
+            "base_manifest_sha256":live_sha.to_string(),"base_manifest_schema":"2.2",
+            "from_sequence":admission.head_sequence,"base_live_sequence":base_live_sequence,
+            "schema_version_range":{"minimum":"2.2","maximum":"2.2"},
+            "accepted_changed_set_formats":[hub_sync_v1::PHYSICAL_DELTA_FORMAT],
+        });
+        Request::builder()
+            .method("POST")
+            .uri(format!("/v1/vehicles/{vehicle_id}/sync/changes-since"))
+            .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+            .unwrap()
+    };
+    let _turn = LIVE_SLOT_TURN.lock().await;
+    let _slot = UninstallLiveOverlay;
+
+    // The head's own kept sealed stage: its digest derives the head's
+    // snapshot ID, so it is what the 1.4 changed set signed.
+    kept(&held);
+    let derived_dir = temp.path().join("overlay-derived");
+    let overlay = LiveOverlay::open(&derived_dir).expect("overlay");
+    crate::runtime::live_overlay::install(overlay.clone());
+    let bound = overlay.catch_up(&store, &key, vehicle_id, &NoRoutes, now).await.expect("catch-up");
+    assert!(matches!(bound, CatchUp::Serving { steps: 0, live_sequence: 0 }), "{bound:?}");
+    assert_eq!(overlay.bound_commitment(vehicle_id).as_deref(), Some(held.as_str()), "first bind after the upgrade");
+    assert!(matches!(overlay.apply_for_test(vehicle_id, &[update(1)]), crate::sync::physical_live::ApplyOutcome::Applied { .. }));
+    let published = overlay.catch_up(&store, &key, vehicle_id, &NoRoutes, now).await.expect("catch-up");
+    assert!(matches!(published, CatchUp::Serving { steps: 1, live_sequence: 1 }), "{published:?}");
+    let step = app.clone().oneshot(changes(0)).await.unwrap();
+    assert_eq!(step.status(), StatusCode::OK);
+    let step = response_json(step).await;
+    assert_eq!(step["kind"], "physical_changed_set");
+    assert_eq!(step["live_sequence"], 1);
+    assert_hub_sync_signature(&step, &key);
+    assert_eq!(step["target_raw_sha256"].as_str(), Some(held.as_str()), "the step carries the App's saved 1.4 commitment");
+    assert_eq!(reason(&derived_dir), None);
+
+    // No kept stage of this head (another head's is kept): the commitment is
+    // unknown. No-ops are served; the step that would be signed folds.
+    kept(&Sha256Digest::of_bytes(b"sealed stage of another head").to_string());
+    let unknown_dir = temp.path().join("overlay-unknown");
+    let overlay = LiveOverlay::open(&unknown_dir).expect("overlay");
+    crate::runtime::live_overlay::install(overlay.clone());
+    let bound = overlay.catch_up(&store, &key, vehicle_id, &NoRoutes, now).await.expect("catch-up");
+    assert!(matches!(bound, CatchUp::Serving { steps: 0, live_sequence: 0 }), "{bound:?}");
+    let noop = app.clone().oneshot(changes(0)).await.unwrap();
+    assert_eq!(noop.status(), StatusCode::OK);
+    assert_eq!(response_json(noop).await["kind"], "no_op");
+    assert!(matches!(overlay.apply_for_test(vehicle_id, &[update(1)]), crate::sync::physical_live::ApplyOutcome::Applied { .. }));
+    let folded = overlay.catch_up(&store, &key, vehicle_id, &NoRoutes, now).await.expect("catch-up");
+    assert!(matches!(folded, CatchUp::Fold(_)), "no step is signed against an unknown commitment: {folded:?}");
+    assert_eq!(reason(&unknown_dir).as_deref(), Some("commitment_unknown"));
+    assert_eq!(overlay.live_position(vehicle_id).unwrap().map(|(_, position)| position), Some(0), "nothing signed");
+    let paused = app.clone().oneshot(changes(0)).await.unwrap();
+    assert_eq!(paused.status(), StatusCode::SERVICE_UNAVAILABLE, "live service waits for the new head");
+
+    // An earlier build bound the head (with the chunk digest) and signed a
+    // step: it folds at once.
+    let signed_dir = temp.path().join("overlay-signed");
+    let overlay = LiveOverlay::open(&signed_dir).expect("overlay");
+    crate::runtime::live_overlay::install(overlay.clone());
+    let bound = overlay.catch_up(&store, &key, vehicle_id, &NoRoutes, now).await.expect("catch-up");
+    assert!(matches!(bound, CatchUp::Serving { steps: 0, live_sequence: 0 }), "{bound:?}");
+    rusqlite::Connection::open(signed_dir.join("live.sqlite"))
+        .unwrap()
+        .execute("UPDATE live_heads SET live_position = 1, high_water = 1 WHERE vehicle_id = ?1", [vehicle_id.to_string()])
+        .unwrap();
+    let folded = overlay.catch_up(&store, &key, vehicle_id, &NoRoutes, now).await.expect("catch-up");
+    assert!(matches!(folded, CatchUp::Fold(_)), "{folded:?}");
+    assert_eq!(reason(&signed_dir).as_deref(), Some("commitment_unknown"));
 }
