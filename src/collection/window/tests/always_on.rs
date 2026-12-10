@@ -166,11 +166,15 @@ fn always_on_supervisor_starts_the_collector_at_once_and_restarts_it_with_backof
         log.running = false;
         log.fail_starts = 1;
     }
-    supervisor.step();
-    rig.clock.advance(5);
-    supervisor.step();
+    // The exit is noted (second failure: 8 s), then the start fails (third
+    // failure: 16 s), then the next start after that backoff succeeds.
+    assert!(!supervisor.step().collector_running);
+    rig.clock.advance(10);
+    assert!(!supervisor.step().collector_running);
     assert_eq!(slot.log.lock().unwrap().starts, 2, "the failed start counted no run");
-    rig.clock.advance(60);
+    rig.clock.advance(10);
+    assert!(!supervisor.step().collector_running, "still inside the 16 s backoff");
+    rig.clock.advance(10);
     assert!(supervisor.step().collector_running);
     assert_eq!(slot.log.lock().unwrap().starts, 3);
     // A run that lasts past the backoff cap clears the failure count, and a

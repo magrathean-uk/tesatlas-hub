@@ -24,6 +24,9 @@ use crate::{
     source_db_reader::SourceDbReadLimits,
 };
 
+mod collection_mode;
+pub use collection_mode::CollectionMode;
+
 const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 pub(crate) const FLEET_TELEMETRY_INGRESS_PORT: u16 = 8080;
 
@@ -544,38 +547,6 @@ pub struct CollectorConfig {
     /// from configuration, and this mode is never used for Fleet TOKEN auth.
     #[serde(default)]
     pub legacy_auth: LegacyAuthConfig,
-}
-
-/// `[collector] mode`: when the service lets the collector send to Tesla.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum CollectionMode {
-    /// Only inside an Open collection window opened with a signed grant.
-    #[default]
-    Windows,
-    /// From service start for as long as the service runs, with no window,
-    /// grant, issuer trust, anchor or time probe. Refused on macOS builds.
-    AlwaysOn,
-}
-
-impl CollectionMode {
-    /// The value shown by `status`, `doctor` and `window status`.
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::Windows => "windows",
-            Self::AlwaysOn => "always_on",
-        }
-    }
-
-    /// Whether this mode may run on the Mac (`macos`) or elsewhere. The Mac
-    /// Hub keeps its window model; always-on collection is for Linux and other
-    /// non-macOS builds only.
-    pub fn validate_on(self, macos: bool) -> Result<(), ConfigError> {
-        if macos && self == Self::AlwaysOn {
-            return Err(ConfigError::AlwaysOnNotOnMacos);
-        }
-        Ok(())
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

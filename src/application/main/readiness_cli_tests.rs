@@ -1058,3 +1058,40 @@ async fn cadence_observe_refuses_before_handoff_and_cannot_finish_as_a_wait() {
         .expect("gaps");
     assert_eq!(gaps, 0);
 }
+
+/// Always-on collection (non-macOS builds): `status` names the mode, reports
+/// `collector_absent` only while no collector holds its lease (never a
+/// window state), and is ready once the collector runs. `doctor` names the
+/// mode too.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn always_on_status_and_doctor_name_the_mode_and_ready_follows_the_collector() {
+    let (temporary, store) = private_hub();
+    let config = load(temporary.path(), "always-on.toml", "mode = \"always_on\"\ninterval_seconds = 300");
+    assert_eq!(config.collector.mode, tesatlas_hub::config::CollectionMode::AlwaysOn);
+    let absent = status(temporary.path(), &config, NOW_MS);
+    assert_eq!(absent["collectionMode"], "always_on");
+    assert_eq!(absent["ready"], false);
+    assert_eq!(absent["readinessReason"], "collector_absent");
+    assert_eq!(absent["collectorRunning"], false);
+    lease(&store, NOW_MS - 10_000, NOW_MS - 1_000, NOW_MS + 29_000, "active");
+    let running = status(temporary.path(), &config, NOW_MS);
+    assert_eq!(running["collectionMode"], "always_on");
+    assert_eq!(running["ready"], true);
+    assert_eq!(running["readinessReason"], serde_json::Value::Null);
+    assert_eq!(running["collectorRunning"], true);
+    let report = tesatlas_hub::diagnostics::inspect_hub(&store, &config).expect("doctor report");
+    assert_eq!(report.collector.collection_mode, tesatlas_hub::config::CollectionMode::AlwaysOn);
+    let printed = serde_json::to_value(&report).expect("doctor JSON");
+    assert_eq!(printed["collector"]["collectionMode"], "always_on");
+    let detail = report
+        .checks
+        .iter()
+        .find(|check| check.name == "collectorReadiness")
+        .map(|check| check.detail.clone())
+        .expect("collector readiness check");
+    assert!(detail.starts_with("mode=always_on "), "{detail}");
+    // The default stays the window model.
+    let windows = load(temporary.path(), "windows.toml", "interval_seconds = 300");
+    assert_eq!(status(temporary.path(), &windows, NOW_MS)["collectionMode"], "windows");
+}

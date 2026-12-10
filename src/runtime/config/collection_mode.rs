@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! `[collector] mode`: collection windows (the default) or always-on
+//! collection on Linux and other non-macOS builds.
+
+use serde::{Deserialize, Serialize};
+
+use super::ConfigError;
+
+/// `[collector] mode`: when the service lets the collector send to Tesla.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionMode {
+    /// Only inside an Open collection window opened with a signed grant.
+    #[default]
+    Windows,
+    /// From service start for as long as the service runs, with no window,
+    /// grant, issuer trust, anchor or time probe. Refused on macOS builds.
+    AlwaysOn,
+}
+
+impl CollectionMode {
+    /// The value shown by `status`, `doctor` and `window status`.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Windows => "windows",
+            Self::AlwaysOn => "always_on",
+        }
+    }
+
+    /// Whether this mode may run on the Mac (`macos`) or elsewhere. The Mac
+    /// Hub keeps its window model; always-on collection is for Linux and other
+    /// non-macOS builds only.
+    pub fn validate_on(self, macos: bool) -> Result<(), ConfigError> {
+        if macos && self == Self::AlwaysOn {
+            return Err(ConfigError::AlwaysOnNotOnMacos);
+        }
+        Ok(())
+    }
+}
