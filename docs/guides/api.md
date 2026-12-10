@@ -255,9 +255,13 @@ Authorization: Bearer ...
 - `401` and `404` are the bearer and vehicle-grant refusals of the other
   routes (an ungranted vehicle is the answer for an unknown one). Both are
   checked again every 5 seconds while a wait is open, so a revoked device or a
-  removed grant ends its wait with the same answer.
+  removed grant ends its wait with the same answer, and once more before a held
+  wait answers with anything published while it was held.
 - `409`, empty: another wait of the same device replaced this one. `503` with
-  `Retry-After: 5`: the Hub already holds 64 waiters of other devices.
+  `Retry-After: 5`: the Hub already holds 64 waiters of other devices. An empty
+  `503` without it: the vehicle's head could not be read for a first answer.
+  The first wait of a vehicle reads its head before it answers, so even an
+  immediate answer names the head the Hub serves.
 - `HEAD` checks the route, bearer and grant and answers `204` at once.
 
 Bounds: one wait per device (a second wait of the same device replaces the
@@ -306,7 +310,9 @@ may still call the route; the token only tells a client that it exists.
 1.6.0: a request that selects 1.7.0 reads both `sync.pack_bundle` and
 `sync.live_wait` (in that order, after the 1.3.0 tokens), a request that selects
 1.6.0 reads `sync.pack_bundle` only, and any other request reads the 1.3.0
-document unchanged.
+document unchanged. A Hub that serves the `hub-sync-v1@1.5.0` live overlay
+also names `sync.live` after `sync.live_wait` to a request that selects 1.7.0,
+so an App negotiates the overlay and the wait together.
 
 Tokens appear in the order of the `capabilities` list in the profile's
 `profile.json`; the contract treats the list as a set. A TLS-facing Hub, which
