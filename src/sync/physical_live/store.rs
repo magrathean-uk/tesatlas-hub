@@ -1173,7 +1173,7 @@ impl ApplyWork {
                                         || stored_row(tx, vehicle_id, "drives", drive_id)?.is_some_and(|stored| stored.origin == 1)
                                 }
                             };
-                            if position.id > self.head_max("positions") && parent_live {
+                            if parent_live {
                                 self.upsert(tx, &key, position, revision, parent)?;
                             }
                         }
