@@ -66,7 +66,8 @@ The app's `none_sent` status says the source login is untouched until the first
 refresh; sign out in Hub before returning to the source. `attempt_recorded`
 says a refresh is in progress: keep the source stopped until the outcome is
 known, and use a new sign-in if returning there. `completed` says Hub holds the
-login and the source copy no longer works. `sign_in_required` asks for a new
+login; the source copy may stop working (in testing the source application
+kept refreshing its own copy). `sign_in_required` asks for a new
 Hub sign-in and says returning to the source also needs a new sign-in. Sign out
 in Hub before returning to the source in either of those last two states. See the
 [migration guide](../releases/migration.md) for key errors, retries and how to

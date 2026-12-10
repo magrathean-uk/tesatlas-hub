@@ -505,6 +505,27 @@ impl EgressGate {
         state.paused = false;
     }
 
+    /// Opens the gate for always-on collection: no window, so no grant
+    /// sequence (a run records no window's intake latencies), and deadlines
+    /// the controller renews long before they come. Every other rule of the
+    /// gate holds: a deadline seen still latches it, and only the controller
+    /// opens it again.
+    pub(super) fn open_always_on(&self, deadline_wall: i64, deadline_mono: u64) {
+        let mut state = self.inner.lock();
+        self.inner.window_seq.store(0, Ordering::SeqCst);
+        state.generation = state.generation.wrapping_add(1);
+        state.open = Some(OpenWindow {
+            deadline_wall,
+            deadline_mono,
+            grace: None,
+            revoked: Arc::new(AtomicBool::new(false)),
+        });
+        state.expiry_observed = None;
+        state.signed_end_seen = None;
+        state.grace = None;
+        state.paused = false;
+    }
+
     /// Arms the open window with its grant's drive grace: at the signed end
     /// the gate waits for the controller instead of latching. A no-op on a
     /// shut gate.

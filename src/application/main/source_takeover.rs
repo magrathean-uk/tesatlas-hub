@@ -26,7 +26,8 @@
 //!    client is connected to the source database, and is decrypted and
 //!    checked against Tesla's token grammar and issuer pin;
 //! 8. the vault's single take-over writer stores it as origin `source_token`
-//!    with the Hub as refresher, due for refresh at the next window.
+//!    with the Hub as refresher, due for refresh at the next window (in
+//!    always-on collection, when the collector starts with the service).
 //!
 //! Every refusal keeps its stable code from the reader or the vault
 //! (`slot_occupied`, `fresh_sign_in_required`, `refresh_token_spent`,
@@ -161,7 +162,8 @@ fn vault_refusal(error: tesatlas_hub::CredentialVaultEntryError) -> OperatorRefu
 pub(crate) struct TakeoverReport {
     status: &'static str,
     origin: &'static str,
-    /// `next_window` while no refresh was sent, else null.
+    /// While no refresh was sent: `next_window`, or `collector_start` in
+    /// always-on collection; else null.
     first_refresh: Option<&'static str>,
     /// The status projection's `legacyCredentials.refreshProgress` (M09-T16, B5).
     refresh_progress: Option<&'static str>,
@@ -173,11 +175,21 @@ pub(crate) struct TakeoverReport {
 
 const NONE_SENT: &str = "none_sent";
 
-pub(crate) fn takeover_report() -> TakeoverReport {
+/// When the first refresh of a taken-over login is due: at the next
+/// collection window, or, in always-on collection, when the collector starts
+/// with the service.
+pub(crate) fn first_refresh(mode: tesatlas_hub::config::CollectionMode) -> &'static str {
+    match mode {
+        tesatlas_hub::config::CollectionMode::Windows => "next_window",
+        tesatlas_hub::config::CollectionMode::AlwaysOn => "collector_start",
+    }
+}
+
+pub(crate) fn takeover_report(mode: tesatlas_hub::config::CollectionMode) -> TakeoverReport {
     TakeoverReport {
         status: "taken_over",
         origin: "source_token",
-        first_refresh: Some("next_window"),
+        first_refresh: Some(first_refresh(mode)),
         refresh_progress: Some(NONE_SENT),
         source_sessions_seen: 0,
         source_never_mutated: true,
@@ -186,12 +198,15 @@ pub(crate) fn takeover_report() -> TakeoverReport {
 
 /// M09-T16 (B3): the slot already holds the source row's login (a run after a
 /// lost report or a crash past the vault commit). Nothing was written.
-pub(crate) fn already_taken_over_report(refresh_progress: Option<&'static str>) -> TakeoverReport {
+pub(crate) fn already_taken_over_report(
+    refresh_progress: Option<&'static str>,
+    mode: tesatlas_hub::config::CollectionMode,
+) -> TakeoverReport {
     TakeoverReport {
         status: "already_taken_over",
-        first_refresh: (refresh_progress == Some(NONE_SENT)).then_some("next_window"),
+        first_refresh: (refresh_progress == Some(NONE_SENT)).then_some(first_refresh(mode)),
         refresh_progress,
-        ..takeover_report()
+        ..takeover_report(mode)
     }
 }
 
@@ -271,10 +286,16 @@ async fn run_admitted_takeover(
     if outcome == tesatlas_hub::SourceTakeoverOutcome::AlreadyStored {
         let status = tesatlas_hub::auth::credential_sign_in::credential_status(&store_for_status, &config.data_dir, super::current_epoch_ms()?)?;
         tracing::info!("the source's Tesla login was already taken over; nothing was written");
-        return Ok(already_taken_over_report(status.legacy_credentials.refresh_progress.flatten()));
+        return Ok(already_taken_over_report(
+            status.legacy_credentials.refresh_progress.flatten(),
+            config.collector.mode,
+        ));
     }
-    tracing::info!("the source's Tesla login was taken over; first refresh at the next window");
-    Ok(takeover_report())
+    tracing::info!(
+        first_refresh = first_refresh(config.collector.mode),
+        "the source's Tesla login was taken over"
+    );
+    Ok(takeover_report(config.collector.mode))
 }
 
 /// The source pair: from the Hub's own read-only source connection, or, in a
@@ -347,6 +368,7 @@ mod double {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tesatlas_hub::config::CollectionMode;
 
     fn code(input: &[u8]) -> String {
         match parse_input(input) {
@@ -473,14 +495,29 @@ mod tests {
             assert_eq!(reader_refusal(error).code, error.code());
         }
         assert_eq!(
-            serde_json::to_string(&takeover_report()).expect("report"),
+            serde_json::to_string(&takeover_report(CollectionMode::Windows)).expect("report"),
             r#"{"status":"taken_over","origin":"source_token","firstRefresh":"next_window","refreshProgress":"none_sent","sourceSessionsSeen":0,"sourceNeverMutated":true}"#
         );
         for (progress, first) in [("none_sent", r#""next_window""#), ("attempt_recorded", "null"), ("completed", "null"), ("sign_in_required", "null")] {
             assert_eq!(
-                serde_json::to_string(&already_taken_over_report(Some(progress))).expect("report"),
+                serde_json::to_string(&already_taken_over_report(Some(progress), CollectionMode::Windows)).expect("report"),
                 format!(r#"{{"status":"already_taken_over","origin":"source_token","firstRefresh":{first},"refreshProgress":"{progress}","sourceSessionsSeen":0,"sourceNeverMutated":true}}"#)
             );
         }
+    }
+
+    /// Always-on collection: a take-over's first refresh is due when the
+    /// collector starts with the service, not at a window.
+    #[test]
+    fn always_on_takeover_report_names_the_collector_start() {
+        assert_eq!(
+            serde_json::to_string(&takeover_report(CollectionMode::AlwaysOn)).expect("report"),
+            r#"{"status":"taken_over","origin":"source_token","firstRefresh":"collector_start","refreshProgress":"none_sent","sourceSessionsSeen":0,"sourceNeverMutated":true}"#
+        );
+        assert_eq!(
+            already_taken_over_report(Some("none_sent"), CollectionMode::AlwaysOn).first_refresh,
+            Some("collector_start")
+        );
+        assert_eq!(already_taken_over_report(Some("completed"), CollectionMode::AlwaysOn).first_refresh, None);
     }
 }

@@ -2459,6 +2459,7 @@ fn intake_window(seq: u64) -> crate::collection::window::WindowStatus {
         drive_grace_seconds: None,
         in_drive_grace: false,
         drive_grace_until: None,
+        always_on: false,
     }
 }
 

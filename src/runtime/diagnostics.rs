@@ -16,7 +16,10 @@ use uuid::Uuid;
 
 use crate::{
     BUILD_VERSION,
-    config::{CadenceViolationReport, CollectorMode, CollectorProvider, HubConfig, collector_mode},
+    config::{
+        CadenceViolationReport, CollectionMode, CollectorMode, CollectorProvider, HubConfig,
+        collector_mode,
+    },
     db::{
         CatalogueInventory, HubStore, ReadinessContext, SCHEMA_VERSION, StoreError,
         StreamAuditSummary, SupervisedCollectorLeaseStatus,
@@ -155,6 +158,9 @@ pub struct GeocoderDiagnostics {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CollectorDiagnostics {
+    /// `windows` (the collector runs inside collection windows) or
+    /// `always_on` (from service start, non-macOS builds).
+    pub collection_mode: CollectionMode,
     pub provider: CollectorProvider,
     pub interval_seconds: u64,
     pub request_timeout_seconds: u64,
@@ -573,7 +579,8 @@ pub fn inspect_hub(store: &HubStore, config: &HubConfig) -> Result<HubDoctorRepo
         name: "collectorReadiness".to_owned(),
         passed: collector_readiness_passes(collector_required, diagnostic_can_start, &readiness),
         detail: format!(
-            "required={} initOnly={} canStart={} readiness={} attention={} detail={}",
+            "mode={} required={} initOnly={} canStart={} readiness={} attention={} detail={}",
+            config.collector.mode.code(),
             collector_required,
             init_only,
             can_start,
@@ -676,6 +683,7 @@ pub fn inspect_hub(store: &HubStore, config: &HubConfig) -> Result<HubDoctorRepo
         },
         credential_store: credential_projection.credential_store,
         collector: CollectorDiagnostics {
+            collection_mode: config.collector.mode,
             provider: config.collector.provider,
             interval_seconds: config.collector.interval_seconds,
             request_timeout_seconds: config.collector.request_timeout_seconds,

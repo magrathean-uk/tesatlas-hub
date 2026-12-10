@@ -854,6 +854,16 @@ pub enum LegacyVehicleAction {
     HonkHorn,
 }
 
+/// Compile-time proof that no build, always-on collection included, permits
+/// a wake or a vehicle command: the build fails if any action is permitted.
+const _: () = {
+    let mut at = 0;
+    while at < LegacyVehicleAction::ALL.len() {
+        assert!(!LegacyVehicleAction::ALL[at].is_permitted());
+        at += 1;
+    }
+};
+
 impl LegacyVehicleAction {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -874,6 +884,20 @@ impl LegacyVehicleAction {
     pub const fn is_permitted(self) -> bool {
         false
     }
+
+    /// Every action, for the compile-time proof below.
+    const ALL: [Self; 10] = [
+        Self::Wake,
+        Self::ClimateStart,
+        Self::ClimateStop,
+        Self::ChargeStart,
+        Self::ChargeStop,
+        Self::SetChargeLimit(80),
+        Self::Lock,
+        Self::Unlock,
+        Self::FlashLights,
+        Self::HonkHorn,
+    ];
 
     #[cfg(test)]
     const fn endpoint_suffix(self) -> &'static str {

@@ -5,6 +5,7 @@
 //! clock rollback, handback and import admission. Row-level import catch-up
 //! is proven by M03-T04, not here.
 
+mod always_on;
 mod collection_window;
 mod drive_grace;
 mod import_seam_coverage;

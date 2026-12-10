@@ -475,6 +475,11 @@ impl TlsListenerConfig {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CollectorConfig {
+    /// When the collector may run: inside collection windows (the default,
+    /// and the only mode on macOS) or always on (Linux and other non-macOS
+    /// builds).
+    #[serde(default)]
+    pub mode: CollectionMode,
     #[serde(default)]
     pub provider: CollectorProvider,
     #[serde(default = "default_owner_api_base_url")]
@@ -541,6 +546,38 @@ pub struct CollectorConfig {
     pub legacy_auth: LegacyAuthConfig,
 }
 
+/// `[collector] mode`: when the service lets the collector send to Tesla.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionMode {
+    /// Only inside an Open collection window opened with a signed grant.
+    #[default]
+    Windows,
+    /// From service start for as long as the service runs, with no window,
+    /// grant, issuer trust, anchor or time probe. Refused on macOS builds.
+    AlwaysOn,
+}
+
+impl CollectionMode {
+    /// The value shown by `status`, `doctor` and `window status`.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Windows => "windows",
+            Self::AlwaysOn => "always_on",
+        }
+    }
+
+    /// Whether this mode may run on the Mac (`macos`) or elsewhere. The Mac
+    /// Hub keeps its window model; always-on collection is for Linux and other
+    /// non-macOS builds only.
+    pub fn validate_on(self, macos: bool) -> Result<(), ConfigError> {
+        if macos && self == Self::AlwaysOn {
+            return Err(ConfigError::AlwaysOnNotOnMacos);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CollectorProvider {
@@ -553,6 +590,7 @@ impl fmt::Debug for CollectorConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("CollectorConfig")
+            .field("mode", &self.mode)
             .field("provider", &self.provider)
             .field(
                 "owner_api_base_url",
@@ -851,6 +889,7 @@ const fn default_fleet_monthly_cap_cents() -> u32 {
 impl Default for CollectorConfig {
     fn default() -> Self {
         Self {
+            mode: CollectionMode::Windows,
             provider: CollectorProvider::Legacy,
             owner_api_base_url: default_owner_api_base_url(),
             request_timeout_seconds: default_owner_api_timeout_seconds(),
@@ -2540,6 +2579,7 @@ impl HubConfig {
                 || self.collector.legacy_auth.enabled
                 || self.collector.legacy_auth.token_url.is_some()
                 || self.collector.provider != CollectorProvider::Legacy
+                || self.collector.mode != CollectionMode::Windows
                 || self.collector.fleet_telemetry.is_some()
                 || self.collector.fleet_command_proxy_url.is_some()
                 || self.collector.fleet_command_proxy_root_certificate_path.is_some()
@@ -2559,6 +2599,7 @@ impl HubConfig {
         self.http.validate()?;
         self.pairing.validate()?;
         self.backup.validate(&self.data_dir)?;
+        self.collector.mode.validate_on(cfg!(target_os = "macos"))?;
         if self.collector.request_timeout_seconds == 0 {
             return Err(ConfigError::InvalidOwnerApiTimeout);
         }
@@ -2762,6 +2803,10 @@ pub enum ConfigError {
         "fleet_command_proxy_url and fleet_command_proxy_root_certificate_path are not supported: the Fleet API is used for polling only and no vehicle command is sent. Remove both keys."
     )]
     FleetCommandProxyNotOffered,
+    #[error(
+        "[collector] mode = \"always_on\" is available only on Linux and other non-macOS builds; the Mac Hub collects inside collection windows. Remove the key or set mode = \"windows\"."
+    )]
+    AlwaysOnNotOnMacos,
     #[error("geocoder endpoint is invalid or unsafe")]
     InvalidGeocoderEndpoint,
     #[error("geocoder language is invalid")]
@@ -2904,6 +2949,7 @@ mod n1_src_runtime_config_rs_display_tests {
                 ConfigError::EdgeDeliveryRetired => (),
                 ConfigError::FleetTelemetryNotOffered => (),
                 ConfigError::FleetCommandProxyNotOffered => (),
+                ConfigError::AlwaysOnNotOnMacos => (),
                 ConfigError::InvalidGeocoderEndpoint => (),
                 ConfigError::InvalidGeocoderLanguage => (),
                 ConfigError::InvalidGeocoderTimeout => (),
@@ -2943,6 +2989,7 @@ mod n1_src_runtime_config_rs_display_tests {
         check_config_error(ConfigError::InvalidFleetCommandProxy);
         check_config_error(ConfigError::InvalidFleetTelemetry);
         check_config_error(ConfigError::FleetTelemetryListenerCollision);
+        check_config_error(ConfigError::AlwaysOnNotOnMacos);
         check_config_error(ConfigError::EdgeDeliveryRetired);
         check_config_error(ConfigError::FleetTelemetryNotOffered);
         check_config_error(ConfigError::FleetCommandProxyNotOffered);

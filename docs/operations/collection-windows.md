@@ -1,7 +1,8 @@
 # Collection windows
 
 Hub sends Tesla traffic only on the host a signed grant names and only while
-a collection window is open. Its login comes from a Hub sign-in or a migration
+a collection window is open. A Linux Hub can instead collect continuously with
+no window; see [Always-on collection (Linux)](#always-on-collection-linux). Its login comes from a Hub sign-in or a migration
 from the source application: it must be stopped before take-over and stay stopped,
 and the Hub becomes the only program that refreshes that login. Outside a
 window Hub sends nothing to Tesla (no sign-in exchange, vehicle discovery,
@@ -55,11 +56,54 @@ The app distinguishes four refresh states. `none_sent` means the source login
 is untouched and the first refresh waits for a window; sign out in Hub before
 returning to the source. `attempt_recorded` means a refresh is in progress:
 keep the source stopped until its outcome is known, and use a new sign-in if
-returning to it. `completed` means Hub holds the login and the source copy no
-longer works. `sign_in_required` asks for a new Hub sign-in and also requires
+returning to it. `completed` means Hub holds the login; the source copy may
+stop working (in testing the source application kept refreshing its own
+copy). `sign_in_required` asks for a new Hub sign-in and also requires
 a new sign-in if returning to the source. For either of those last two states,
 sign out in Hub before restarting the source application. See the
 [migration guide](../releases/migration.md#going-back-to-the-source-application).
+
+## Always-on collection (Linux)
+
+A Linux Hub (the Debian package, the container or any other non-macOS build)
+can record continuously, with no collection window:
+
+```toml
+[collector]
+mode = "always_on"
+```
+
+- The service starts the collector when it starts and restarts it after a
+  failure, with a backoff that doubles from 4 seconds up to 60. Token refresh
+  runs on its normal schedule. No issuer trust, grant, consumption anchor,
+  owner confirmation or network time probe is used or needed.
+- One collector per data directory still holds: the process lifetime lock
+  and the collector lease apply as before.
+- The collector only reads: the products list, the vehicle state, vehicle
+  data, the legacy stream and the token refresh. No build can wake a car or
+  send it a command.
+- `window trust`, `window open` and `window close` are refused with
+  `always_on`. `window status` reports `"collectionMode": "always_on"` with
+  phase `open`; `status` and `doctor` report `collectionMode` too.
+- `/readyz` answers `ready` while the collector runs and holds its lease.
+  `collector_absent` then means the collector is not running (starting,
+  backing off after a failure, or paused for a sign-in), never that a window
+  is closed.
+- Sign-in, credential recovery and `purge-refused-credentials --confirm`
+  pause the collector for their own run instead of waiting for a closed
+  window. History repairs need the collector stopped, so they wait while
+  always-on collection runs.
+- No window writes a handback. A drive or charge still open when the service
+  stops is carried on by the collector after the next start.
+- Import and `take-over-source-token` still need the service stopped and the
+  source application stopped, with the history imported first. After a
+  take-over the report reads `"firstRefresh": "collector_start"`: the first
+  refresh goes out when the service next starts the collector.
+- macOS refuses `mode = "always_on"` when it loads the configuration; the Mac
+  Hub keeps collection windows.
+
+To switch, stop the service, set the key and start it again. Removing the key
+(or `mode = "windows"`) returns to the window model.
 
 ## How a window works
 

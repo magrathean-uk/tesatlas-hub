@@ -597,6 +597,74 @@ async fn source_takeover_refresh_keeps_origin_and_fences_the_old_token() {
     assert_eq!(rig.backend.token_posts().len(), 1, "the takeover sends nothing");
 }
 
+/// Always-on collection: a taken-over pair is refreshed with no collection
+/// window, through the always-on controller's gate (no trust, anchor, probe or
+/// grant). The same refresh behind a gate with no window open sends nothing.
+#[tokio::test]
+async fn always_on_takeover_then_first_refresh_needs_no_window() {
+    use crate::collection::window::{
+        EgressGate, ManualClock, ManualProbe, MemoryAnchor, NoHighWater, WindowClock,
+        WindowConfig, WindowController, WindowDeps,
+    };
+    let controller = |dir: &std::path::Path, always_on: bool| {
+        let clock: Arc<ManualClock> = Arc::new(ManualClock::new(T0));
+        let config = WindowConfig {
+            dir: dir.join("window"),
+            claim_path: dir.join("claim/host-claim.lock"),
+            host_id: "host-always-on-test".to_owned(),
+        };
+        let deps = WindowDeps {
+            clock: clock.clone(),
+            anchor: Arc::new(MemoryAnchor::new()),
+            probe: Arc::new(ManualProbe::new(0.0)),
+            gate: EgressGate::new(clock.clone()),
+            handback: Arc::new(NoHighWater),
+        };
+        let hub = if always_on {
+            WindowController::start_always_on(config, deps)
+        } else {
+            WindowController::start(config, deps).0
+        };
+        (hub, clock as Arc<dyn WindowClock>)
+    };
+    let scratch = crate::private_tempdir().expect("scratch");
+
+    // Windows mode with no window open: the refresh is refused at the gate.
+    let closed_rig = new_rig().await;
+    let (closed, closed_clock) = controller(&scratch.path().join("closed"), false);
+    let _closed_route = crate::fleet_api::egress::test_support::route_on(
+        closed_rig.token_url().as_str(),
+        closed.gate().clone(),
+        closed_clock,
+    );
+    let taken = OwnerTokens::from_secret_parts(jg(), "refresh-0".into()).expect("synthetic pair");
+    closed_rig.vault().store_source_takeover(&taken).expect("takeover");
+    let mut manager = closed_rig.manager();
+    assert!(closed_rig.refresh(&mut manager).await.is_err(), "no window, no refresh");
+    assert!(closed_rig.backend.token_posts().is_empty(), "nothing reached the token endpoint");
+    drop(manager);
+
+    // Always-on: the first refresh after the take-over goes out at once.
+    let rig = new_rig().await;
+    let (hub, clock) = controller(&scratch.path().join("always-on"), true);
+    let _route = crate::fleet_api::egress::test_support::route_on(
+        rig.token_url().as_str(),
+        hub.gate().clone(),
+        clock,
+    );
+    let g0 = rig.vault().store_source_takeover(&taken).expect("takeover").stored_generation().expect("stored");
+    assert!(rig.backend.token_posts().is_empty(), "the takeover sends nothing");
+    let mut manager = rig.manager();
+    assert!(manager.allows_refresh(), "the Hub owns the refresh");
+    rig.refresh(&mut manager).await.expect("first refresh without a window");
+    let posts = rig.backend.token_posts();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].refresh.as_deref(), Some("refresh-0"));
+    let successor = rig.vault().load(CredentialSlot::OwnerApi).expect("successor").expect("present");
+    assert_eq!((successor.access.as_str(), successor.refresh.as_str()), ("AT1", "refresh-1"));
+    assert_ne!(successor.generation, g0);
+}
+
 fn row_of(rig: &Rig) -> (String, Option<String>, Option<i64>, bool) {
     let row = rig.row();
     (row.state, row.reason, row.retry_at, row.collecting)
