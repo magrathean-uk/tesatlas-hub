@@ -441,8 +441,6 @@ struct Work {
     route_stamps: HashMap<i64, u64>,
     charges: Vec<(i64, String)>,
     samples: Vec<(i64, i64, String)>,
-    /// What was sent for each charge: its JSON and its samples together.
-    charge_stamps: Vec<(i64, u64)>,
 }
 
 impl LiveOverlay {
@@ -587,7 +585,6 @@ impl LiveOverlay {
             route_stamps: HashMap::new(),
             charges: Vec::new(),
             samples: Vec::new(),
-            charge_stamps: Vec::new(),
         };
         let Some(mut sessions) = hub.live_overlay_sessions(vehicle_id)? else {
             // Nothing is ahead of the head; an interrupted earlier turn may
@@ -695,7 +692,6 @@ impl LiveOverlay {
             route_stamps: routes,
             charges,
             samples,
-            charge_stamps,
         };
         Self::unless_unsignable(&store, vehicle_id, commitment_unknown, work)
     }
@@ -769,6 +765,9 @@ impl LiveOverlay {
         // cannot delete); one it never sent is left out, as a full
         // publication of the recorder leaves it out.
         let mut samples: Vec<&(i64, i64, String)> = Vec::with_capacity(work.samples.len());
+        // The view's samples left out because the recorder no longer held
+        // them: what was sent for their charge is not what the view lists.
+        let mut left_out: BTreeSet<(i64, i64)> = BTreeSet::new();
         for sample in &work.samples {
             let (charge, id, _) = sample;
             if !closed_charges.contains(charge) {
@@ -780,6 +779,7 @@ impl LiveOverlay {
                     store.request_rotation(vehicle_id, RotationReason::Tombstone)?;
                     return Ok(CatchUp::Fold(FoldCause::UnpublishableChange));
                 }
+                left_out.insert((*charge, *id));
                 continue;
             }
             samples.push(sample);
@@ -834,11 +834,21 @@ impl LiveOverlay {
                 sent.insert((vehicle_id, "routes", *id), *stamp);
             }
         }
-        let sent_charges: BTreeSet<i64> = charges.iter().map(|(id, _)| *id).collect();
-        for (id, stamp) in &work.charge_stamps {
-            if sent_charges.contains(id) {
-                sent.insert((vehicle_id, "charging_processes", *id), *stamp);
+        // A charge's stamp is of what this step sent: the view's samples less
+        // those the recorder no longer held. A sample left out and then
+        // restored unchanged leaves the view as it was, so the view's stamp
+        // differs from this one and the charge is sent again with it (review
+        // round 3); one that stays deleted leaves the view, which then stamps
+        // as sent.
+        let mut sent_samples: BTreeMap<i64, Vec<(i64, &str)>> = BTreeMap::new();
+        for (charge, id, json) in &work.samples {
+            if !left_out.contains(&(*charge, *id)) {
+                sent_samples.entry(*charge).or_default().push((*id, json.as_str()));
             }
+        }
+        for (id, json) in &charges {
+            let stamp = charge_hash(json, sent_samples.get(id).map_or(&[][..], Vec::as_slice));
+            sent.insert((vehicle_id, "charging_processes", *id), stamp);
         }
         drop(sent);
         let live_sequence = store.head(vehicle_id)?.map_or(0, |head| head.live_position);

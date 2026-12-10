@@ -653,6 +653,31 @@ async fn charges_at_head_range_positions_and_a_sample_deleted_before_the_exact_r
     assert!(find(&live, "charging_processes", third_process).is_some(), "the charge is published");
     assert!(find(&live, "charges", gone).is_none(), "the sample deleted before the exact read is not signed");
     assert_live_rows_equal_a_full_publication(&live, &Box::pin(fresh_publication_rows(&fixture)).await, "a sample deleted before the exact read");
+
+    // (3) Review round 3: the sample returns, byte for byte, before the next
+    // refresh. The recorder agrees with the view's checkpoint again, so the
+    // view does not change; what was sent for the charge lacks the sample, so
+    // the charge is sent again and the App gets it.
+    let app_live = overlay.live_position(fixture.vehicle).expect("live position").expect("bound").1;
+    fixture
+        .change(
+            "the deleted sample returns",
+            &format!(
+                "INSERT INTO public.charges (id, charging_process_id, date, battery_level, charge_energy_added, charger_power,
+                        ideal_battery_range_km)
+                    VALUES ({gone}, {third_process}, '2026-12-02 16:30:30.333333', 50, 4.5, 11, 180.0)"
+            ),
+        )
+        .await;
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
+    assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "the returned sample is published: {carried:?}");
+    let (_, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, app_live);
+    assert!(steps >= 1, "the App gets a step with the returned sample");
+    let live = overlay.live_rows(fixture.vehicle);
+    assert!(find(&live, "charges", gone).is_some(), "the returned sample is signed");
+    assert_live_rows_equal_a_full_publication(&live, &Box::pin(fresh_publication_rows(&fixture)).await, "a deleted sample that returned");
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
+    assert!(matches!(carried, CatchUp::Serving { steps: 0, .. }), "what was sent now matches the view: {carried:?}");
 }
 
 /// The reviewer's check: after the first step, the recorder back-fills the
