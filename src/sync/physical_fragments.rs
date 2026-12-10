@@ -33,6 +33,11 @@ use crate::{
     },
 };
 
+mod stable;
+pub use stable::{
+    write_staged_physical_stable_snapshot_v3, write_staged_physical_stable_snapshot_v3_with_limits,
+};
+
 const STAGE_PAGE_ROWS: u32 = 10_000;
 const CHARGE_STAGE_PAGE_ROWS: u32 = 512;
 const DEFAULT_MAX_ROWS_PER_CHUNK: u64 = 50_000;
@@ -193,6 +198,231 @@ fn write_staged_physical_updates_snapshot_v3_inner(
     limits: SourceDbPhysicalFragmentLimits,
     fail_before_ordinal: Option<u32>,
 ) -> Result<StagedPhysicalProjectionV3, SourceDbPhysicalFragmentError> {
+    let PhysicalStagePreflight {
+        roots,
+        relations: relation_preflight,
+        logical_source_rows,
+    } = preflight_physical_stage(stage, &binding, snapshot_id, sequence, limits)?;
+
+    let mut accumulator = PhysicalChunkAccumulator::new(roots, limits)?;
+    let mut flusher = SequentialFlusher {
+        writer,
+        binding: &binding,
+        snapshot_id,
+        sequence,
+        chunks: Vec::new(),
+        fail_before_ordinal,
+    };
+    let mut emitted_address_ids = HashSet::with_capacity(relation_preflight.address_count);
+    let mut emitted_geofence_ids = HashSet::with_capacity(relation_preflight.geofence_count);
+
+    let drives = stream_drives(
+        stage,
+        &binding,
+        limits,
+        &mut accumulator,
+        &mut emitted_address_ids,
+        &mut emitted_geofence_ids,
+        &mut flusher,
+    );
+    if let Err(error) = drives {
+        cleanup_chunks(&mut flusher.chunks);
+        return Err(error);
+    }
+
+    let positions = for_each_page::<SourceDbPositionPhysicalV2_2, _>(
+        stage,
+        SourceDbStageTable::Positions,
+        |row| {
+            require_source_id(row.source_id, i64::from(row.value.id), "positions")?;
+            if i64::from(row.value.car_id) != binding.selected_car_id {
+                return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
+            }
+            let projected = row.value.into();
+            let projected_bytes = serialized_bytes(&projected)?;
+            if accumulator.needs_flush(projected_bytes, limits)? {
+                flusher.flush(&mut accumulator)?;
+            }
+            accumulator.snapshot.positions.push(projected);
+            accumulator.add_payload(projected_bytes)?;
+            Ok(())
+        },
+    );
+    if let Err(error) = positions {
+        cleanup_chunks(&mut flusher.chunks);
+        return Err(error);
+    }
+
+    let charging_processes = stream_charging_processes(
+        stage,
+        &binding,
+        limits,
+        &mut accumulator,
+        &mut emitted_address_ids,
+        &mut emitted_geofence_ids,
+        &mut flusher,
+    );
+    if let Err(error) = charging_processes {
+        cleanup_chunks(&mut flusher.chunks);
+        return Err(error);
+    }
+    if emitted_address_ids.len() != relation_preflight.address_count
+        || emitted_geofence_ids.len() != relation_preflight.geofence_count
+    {
+        cleanup_chunks(&mut flusher.chunks);
+        return Err(SourceDbPhysicalFragmentError::UnemittedRelationRows);
+    }
+
+    let states =
+        for_each_page::<SourceDbStatePhysicalV2_2, _>(stage, SourceDbStageTable::States, |row| {
+            require_source_id(row.source_id, i64::from(row.value.id), "states")?;
+            if i64::from(row.value.car_id) != binding.selected_car_id {
+                return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
+            }
+            let projected = row.value.into();
+            let projected_bytes = serialized_bytes(&projected)?;
+            if accumulator.needs_flush(projected_bytes, limits)? {
+                flusher.flush(&mut accumulator)?;
+            }
+            accumulator.snapshot.states.push(projected);
+            accumulator.add_payload(projected_bytes)?;
+            Ok(())
+        });
+    if let Err(error) = states {
+        cleanup_chunks(&mut flusher.chunks);
+        return Err(error);
+    }
+
+    let updates =
+        for_each_page::<SourceDbUpdatePhysicalV2_2, _>(stage, SourceDbStageTable::Updates, |row| {
+            require_source_id(row.source_id, i64::from(row.value.id), "updates")?;
+            if i64::from(row.value.car_id) != binding.selected_car_id {
+                return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
+            }
+            let projected = row.value.into();
+            let projected_bytes = serialized_bytes(&projected)?;
+            if accumulator.needs_flush(projected_bytes, limits)? {
+                flusher.flush(&mut accumulator)?;
+            }
+            accumulator.snapshot.updates.push(projected);
+            accumulator.add_payload(projected_bytes)?;
+            Ok(())
+        });
+    if let Err(error) = updates {
+        cleanup_chunks(&mut flusher.chunks);
+        return Err(error);
+    }
+
+    if (accumulator.payload_rows != 0 || flusher.chunks.is_empty())
+        && let Err(error) = flusher.flush(&mut accumulator)
+    {
+        cleanup_chunks(&mut flusher.chunks);
+        return Err(error);
+    }
+    let chunks = flusher.chunks;
+    finish_signed_candidate(chunks, binding, snapshot_id, sequence, cursor_key, logical_source_rows)
+}
+
+/// Total the chunks' transport rows and sign the one manifest over them.
+/// Takes ownership of the chunks: any failure removes the ones it created.
+fn finish_signed_candidate(
+    mut chunks: Vec<BuiltProjectionPack>,
+    binding: ProjectionBinding,
+    snapshot_id: Uuid,
+    sequence: SequenceRange,
+    cursor_key: &CursorKey,
+    logical_source_rows: u64,
+) -> Result<StagedPhysicalProjectionV3, SourceDbPhysicalFragmentError> {
+    let total_rows = match chunks.iter().try_fold(0_u64, |total, chunk| {
+        total
+            .checked_add(chunk.metadata.row_count)
+            .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)
+    }) {
+        Ok(total) => total,
+        Err(error) => {
+            cleanup_chunks(&mut chunks);
+            return Err(error);
+        }
+    };
+    let manifest = match signed_full_snapshot_manifest_with_limits(
+        &binding,
+        snapshot_id,
+        sequence,
+        &chunks,
+        total_rows,
+        cursor_key,
+        ProtocolLimits::hub_sync_v1_1_3_schema_2_2(),
+    ) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            cleanup_chunks(&mut chunks);
+            return Err(error.into());
+        }
+    };
+    Ok(StagedPhysicalProjectionV3 {
+        chunks,
+        manifest,
+        binding,
+        logical_source_rows,
+        cleanup_on_drop: true,
+        handback_packs_verified: false,
+    })
+}
+
+/// Where a full chunk goes. The row-streaming code above stays the same
+/// whether chunks are numbered by arrival (the head-bound layout) or keyed
+/// by calendar month (the stable layout).
+trait ChunkFlush {
+    /// Write the accumulator's rows as one chunk and reset it.
+    fn flush(
+        &mut self,
+        accumulator: &mut PhysicalChunkAccumulator,
+    ) -> Result<(), SourceDbPhysicalFragmentError>;
+}
+
+/// The head-bound layout: chunks are numbered in arrival order and carry the
+/// snapshot id and head sequence in their bytes.
+struct SequentialFlusher<'a> {
+    writer: &'a ProjectionPackWriter,
+    binding: &'a ProjectionBinding,
+    snapshot_id: Uuid,
+    sequence: SequenceRange,
+    chunks: Vec<BuiltProjectionPack>,
+    fail_before_ordinal: Option<u32>,
+}
+
+impl ChunkFlush for SequentialFlusher<'_> {
+    fn flush(
+        &mut self,
+        accumulator: &mut PhysicalChunkAccumulator,
+    ) -> Result<(), SourceDbPhysicalFragmentError> {
+        flush_chunk(
+            self.writer,
+            self.binding,
+            self.snapshot_id,
+            self.sequence,
+            accumulator,
+            &mut self.chunks,
+            self.fail_before_ordinal,
+        )
+    }
+}
+
+struct PhysicalStagePreflight {
+    roots: PhysicalRoots,
+    relations: RelationPreflight,
+    logical_source_rows: u64,
+}
+
+/// The checks both layouts share before any chunk is written: the request,
+/// the sealed physical stage, its root rows and every relation.
+fn preflight_physical_stage(
+    stage: &SourceDbStage,
+    binding: &ProjectionBinding,
+    snapshot_id: Uuid,
+    sequence: SequenceRange,
+    limits: SourceDbPhysicalFragmentLimits,
+) -> Result<PhysicalStagePreflight, SourceDbPhysicalFragmentError> {
     limits.validate()?;
     if snapshot_id.is_nil() {
         return Err(SourceDbPhysicalFragmentError::NilSnapshotId);
@@ -229,186 +459,14 @@ fn write_staged_physical_updates_snapshot_v3_inner(
     preflight_charges(stage, binding.selected_car_id)?;
     let relation_preflight = preflight_relations(stage, binding.selected_car_id)?;
 
-    let roots = PhysicalRoots {
-        global_settings: settings.value.into(),
-        car: car.value.into(),
-        car_settings: car_settings.value.into(),
-    };
-    let mut accumulator = PhysicalChunkAccumulator::new(roots, limits)?;
-    let mut chunks = Vec::new();
-    let mut emitted_address_ids = HashSet::with_capacity(relation_preflight.address_count);
-    let mut emitted_geofence_ids = HashSet::with_capacity(relation_preflight.geofence_count);
-
-    let drives = stream_drives(
-        stage,
-        writer,
-        &binding,
-        snapshot_id,
-        sequence,
-        limits,
-        &mut accumulator,
-        &mut chunks,
-        &mut emitted_address_ids,
-        &mut emitted_geofence_ids,
-        fail_before_ordinal,
-    );
-    if let Err(error) = drives {
-        cleanup_chunks(&mut chunks);
-        return Err(error);
-    }
-
-    let positions = for_each_page::<SourceDbPositionPhysicalV2_2, _>(
-        stage,
-        SourceDbStageTable::Positions,
-        |row| {
-            require_source_id(row.source_id, i64::from(row.value.id), "positions")?;
-            if i64::from(row.value.car_id) != binding.selected_car_id {
-                return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
-            }
-            let projected = row.value.into();
-            let projected_bytes = serialized_bytes(&projected)?;
-            if accumulator.needs_flush(projected_bytes, limits)? {
-                flush_chunk(
-                    writer,
-                    &binding,
-                    snapshot_id,
-                    sequence,
-                    &mut accumulator,
-                    &mut chunks,
-                    fail_before_ordinal,
-                )?;
-            }
-            accumulator.snapshot.positions.push(projected);
-            accumulator.add_payload(projected_bytes)?;
-            Ok(())
+    Ok(PhysicalStagePreflight {
+        roots: PhysicalRoots {
+            global_settings: settings.value.into(),
+            car: car.value.into(),
+            car_settings: car_settings.value.into(),
         },
-    );
-    if let Err(error) = positions {
-        cleanup_chunks(&mut chunks);
-        return Err(error);
-    }
-
-    let charging_processes = stream_charging_processes(
-        stage,
-        writer,
-        &binding,
-        snapshot_id,
-        sequence,
-        limits,
-        &mut accumulator,
-        &mut chunks,
-        &mut emitted_address_ids,
-        &mut emitted_geofence_ids,
-        fail_before_ordinal,
-    );
-    if let Err(error) = charging_processes {
-        cleanup_chunks(&mut chunks);
-        return Err(error);
-    }
-    if emitted_address_ids.len() != relation_preflight.address_count
-        || emitted_geofence_ids.len() != relation_preflight.geofence_count
-    {
-        cleanup_chunks(&mut chunks);
-        return Err(SourceDbPhysicalFragmentError::UnemittedRelationRows);
-    }
-
-    let states =
-        for_each_page::<SourceDbStatePhysicalV2_2, _>(stage, SourceDbStageTable::States, |row| {
-            require_source_id(row.source_id, i64::from(row.value.id), "states")?;
-            if i64::from(row.value.car_id) != binding.selected_car_id {
-                return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
-            }
-            let projected = row.value.into();
-            let projected_bytes = serialized_bytes(&projected)?;
-            if accumulator.needs_flush(projected_bytes, limits)? {
-                flush_chunk(
-                    writer,
-                    &binding,
-                    snapshot_id,
-                    sequence,
-                    &mut accumulator,
-                    &mut chunks,
-                    fail_before_ordinal,
-                )?;
-            }
-            accumulator.snapshot.states.push(projected);
-            accumulator.add_payload(projected_bytes)?;
-            Ok(())
-        });
-    if let Err(error) = states {
-        cleanup_chunks(&mut chunks);
-        return Err(error);
-    }
-
-    let updates =
-        for_each_page::<SourceDbUpdatePhysicalV2_2, _>(stage, SourceDbStageTable::Updates, |row| {
-            require_source_id(row.source_id, i64::from(row.value.id), "updates")?;
-            if i64::from(row.value.car_id) != binding.selected_car_id {
-                return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
-            }
-            let projected = row.value.into();
-            let projected_bytes = serialized_bytes(&projected)?;
-            if accumulator.needs_flush(projected_bytes, limits)? {
-                flush_chunk(
-                    writer,
-                    &binding,
-                    snapshot_id,
-                    sequence,
-                    &mut accumulator,
-                    &mut chunks,
-                    fail_before_ordinal,
-                )?;
-            }
-            accumulator.snapshot.updates.push(projected);
-            accumulator.add_payload(projected_bytes)?;
-            Ok(())
-        });
-    if let Err(error) = updates {
-        cleanup_chunks(&mut chunks);
-        return Err(error);
-    }
-
-    if (accumulator.payload_rows != 0 || chunks.is_empty())
-        && let Err(error) = flush_chunk(
-            writer,
-            &binding,
-            snapshot_id,
-            sequence,
-            &mut accumulator,
-            &mut chunks,
-            fail_before_ordinal,
-        )
-    {
-        cleanup_chunks(&mut chunks);
-        return Err(error);
-    }
-    let total_rows = chunks.iter().try_fold(0_u64, |total, chunk| {
-        total
-            .checked_add(chunk.metadata.row_count)
-            .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)
-    })?;
-    let manifest = match signed_full_snapshot_manifest_with_limits(
-        &binding,
-        snapshot_id,
-        sequence,
-        &chunks,
-        total_rows,
-        cursor_key,
-        ProtocolLimits::hub_sync_v1_1_3_schema_2_2(),
-    ) {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            cleanup_chunks(&mut chunks);
-            return Err(error.into());
-        }
-    };
-    Ok(StagedPhysicalProjectionV3 {
-        chunks,
-        manifest,
-        binding,
+        relations: relation_preflight,
         logical_source_rows: stage_stats.row_count,
-        cleanup_on_drop: true,
-        handback_packs_verified: false,
     })
 }
 
@@ -817,69 +875,81 @@ fn append_parent_relations(
     accumulator.add_payload_group(rows, relations.serialized_bytes)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn stream_drives(
     stage: &SourceDbStage,
-    writer: &ProjectionPackWriter,
     binding: &ProjectionBinding,
-    snapshot_id: Uuid,
-    sequence: SequenceRange,
     limits: SourceDbPhysicalFragmentLimits,
     accumulator: &mut PhysicalChunkAccumulator,
-    chunks: &mut Vec<BuiltProjectionPack>,
     emitted_address_ids: &mut HashSet<i32>,
     emitted_geofence_ids: &mut HashSet<i32>,
-    fail_before_ordinal: Option<u32>,
+    flusher: &mut dyn ChunkFlush,
 ) -> Result<(), SourceDbPhysicalFragmentError> {
     for_each_page::<SourceDbDrivePhysicalV2_2, _>(stage, SourceDbStageTable::Drives, |row| {
-        require_source_id(row.source_id, i64::from(row.value.id), "drives")?;
-        if i64::from(row.value.car_id) != binding.selected_car_id {
-            return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
-        }
-        let address_ids = [row.value.start_address_id, row.value.end_address_id]
-            .into_iter()
-            .flatten();
-        let geofence_ids = [row.value.start_geofence_id, row.value.end_geofence_id]
-            .into_iter()
-            .flatten();
-        let relations = collect_owned_relations(
+        emit_drive(
             stage,
-            address_ids,
-            geofence_ids,
+            binding,
+            limits,
+            accumulator,
             emitted_address_ids,
             emitted_geofence_ids,
-        )?;
-        let projected = row.value.into();
-        let projected_bytes = serialized_bytes(&projected)?;
-        let group_rows = 1_u64
-            .checked_add(relations.row_count()?)
-            .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)?;
-        let group_bytes = projected_bytes
-            .checked_add(relations.serialized_bytes)
-            .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)?;
-        let needs_flush = if relations.is_empty() {
-            accumulator.needs_flush(projected_bytes, limits)?
-        } else {
-            accumulator.group_needs_flush(group_rows, group_bytes, limits)?
-        };
-        if needs_flush {
-            flush_chunk(
-                writer,
-                binding,
-                snapshot_id,
-                sequence,
-                accumulator,
-                chunks,
-                fail_before_ordinal,
-            )?;
-            if !relations.is_empty() {
-                accumulator.group_needs_flush(group_rows, group_bytes, limits)?;
-            }
-        }
-        accumulator.snapshot.drives.push(projected);
-        accumulator.add_payload(projected_bytes)?;
-        append_parent_relations(accumulator, relations)
+            flusher,
+            row,
+        )
     })
+}
+
+/// Add one drive and the relation rows it owns to the open chunk, flushing
+/// first when the group does not fit.
+#[allow(clippy::too_many_arguments)]
+fn emit_drive(
+    stage: &SourceDbStage,
+    binding: &ProjectionBinding,
+    limits: SourceDbPhysicalFragmentLimits,
+    accumulator: &mut PhysicalChunkAccumulator,
+    emitted_address_ids: &mut HashSet<i32>,
+    emitted_geofence_ids: &mut HashSet<i32>,
+    flusher: &mut dyn ChunkFlush,
+    row: crate::source_db_stage::SourceDbStageRow<SourceDbDrivePhysicalV2_2>,
+) -> Result<(), SourceDbPhysicalFragmentError> {
+    require_source_id(row.source_id, i64::from(row.value.id), "drives")?;
+    if i64::from(row.value.car_id) != binding.selected_car_id {
+        return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
+    }
+    let address_ids = [row.value.start_address_id, row.value.end_address_id]
+        .into_iter()
+        .flatten();
+    let geofence_ids = [row.value.start_geofence_id, row.value.end_geofence_id]
+        .into_iter()
+        .flatten();
+    let relations = collect_owned_relations(
+        stage,
+        address_ids,
+        geofence_ids,
+        emitted_address_ids,
+        emitted_geofence_ids,
+    )?;
+    let projected = row.value.into();
+    let projected_bytes = serialized_bytes(&projected)?;
+    let group_rows = 1_u64
+        .checked_add(relations.row_count()?)
+        .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)?;
+    let group_bytes = projected_bytes
+        .checked_add(relations.serialized_bytes)
+        .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)?;
+    let needs_flush = if relations.is_empty() {
+        accumulator.needs_flush(projected_bytes, limits)?
+    } else {
+        accumulator.group_needs_flush(group_rows, group_bytes, limits)?
+    };
+    if needs_flush {
+        flusher.flush(accumulator)?;
+        if !relations.is_empty() {
+            accumulator.group_needs_flush(group_rows, group_bytes, limits)?;
+        }
+    }
+    accumulator.snapshot.drives.push(projected);
+    accumulator.add_payload(projected_bytes)?;
+    append_parent_relations(accumulator, relations)
 }
 
 fn preflight_charges(
@@ -906,210 +976,191 @@ fn preflight_charges(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn stream_charging_processes(
     stage: &SourceDbStage,
-    writer: &ProjectionPackWriter,
     binding: &ProjectionBinding,
-    snapshot_id: Uuid,
-    sequence: SequenceRange,
     limits: SourceDbPhysicalFragmentLimits,
     accumulator: &mut PhysicalChunkAccumulator,
-    chunks: &mut Vec<BuiltProjectionPack>,
     emitted_address_ids: &mut HashSet<i32>,
     emitted_geofence_ids: &mut HashSet<i32>,
-    fail_before_ordinal: Option<u32>,
+    flusher: &mut dyn ChunkFlush,
 ) -> Result<(), SourceDbPhysicalFragmentError> {
     for_each_page::<SourceDbChargingProcessPhysicalV2_2, _>(
         stage,
         SourceDbStageTable::ChargingProcesses,
         |row| {
-            require_source_id(row.source_id, i64::from(row.value.id), "charging_processes")?;
-            if i64::from(row.value.car_id) != binding.selected_car_id {
-                return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
-            }
-            let process_id = row.value.id;
-            let mut relations = Some(collect_owned_relations(
+            emit_charging_process(
                 stage,
-                row.value.address_id,
-                row.value.geofence_id,
+                binding,
+                limits,
+                accumulator,
                 emitted_address_ids,
                 emitted_geofence_ids,
-            )?);
-            let projected_process: ProjectionChargingProcessV2_2 = row.value.into();
-            let process_bytes = serialized_bytes(&projected_process)?;
-            let mut saw_charge = false;
-            for_each_charge_for_process(stage, process_id, |charge_row| {
-                require_source_id(
-                    charge_row.source_id,
-                    i64::from(charge_row.value.id),
-                    "charges",
+                flusher,
+                row,
+            )
+        },
+    )
+}
+
+/// Add one charging process, its charges and the relation rows it owns to
+/// the open chunk. The parent repeats in a later chunk only when its
+/// charges fill the open one.
+#[allow(clippy::too_many_arguments)]
+fn emit_charging_process(
+    stage: &SourceDbStage,
+    binding: &ProjectionBinding,
+    limits: SourceDbPhysicalFragmentLimits,
+    accumulator: &mut PhysicalChunkAccumulator,
+    emitted_address_ids: &mut HashSet<i32>,
+    emitted_geofence_ids: &mut HashSet<i32>,
+    flusher: &mut dyn ChunkFlush,
+    row: crate::source_db_stage::SourceDbStageRow<SourceDbChargingProcessPhysicalV2_2>,
+) -> Result<(), SourceDbPhysicalFragmentError> {
+    require_source_id(row.source_id, i64::from(row.value.id), "charging_processes")?;
+    if i64::from(row.value.car_id) != binding.selected_car_id {
+        return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
+    }
+    let process_id = row.value.id;
+    let mut relations = Some(collect_owned_relations(
+        stage,
+        row.value.address_id,
+        row.value.geofence_id,
+        emitted_address_ids,
+        emitted_geofence_ids,
+    )?);
+    let projected_process: ProjectionChargingProcessV2_2 = row.value.into();
+    let process_bytes = serialized_bytes(&projected_process)?;
+    let mut saw_charge = false;
+    for_each_charge_for_process(stage, process_id, |charge_row| {
+        require_source_id(
+            charge_row.source_id,
+            i64::from(charge_row.value.id),
+            "charges",
+        )?;
+        if charge_row.value.charging_process_id != process_id {
+            return Err(SourceDbPhysicalFragmentError::ChargeParentMismatch {
+                charge_id: charge_row.value.id,
+                expected: process_id,
+                actual: charge_row.value.charging_process_id,
+            });
+        }
+        let projected_charge: ProjectionChargeV2_2 = charge_row.value.into();
+        let charge_bytes = serialized_bytes(&projected_charge)?;
+        if !saw_charge {
+            let owned = relations
+                .take()
+                .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)?;
+            let group_rows = 2_u64
+                .checked_add(owned.row_count()?)
+                .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)?;
+            let group_bytes = process_bytes
+                .checked_add(owned.serialized_bytes)
+                .and_then(|bytes| bytes.checked_add(charge_bytes))
+                .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)?;
+            let needs_flush = if owned.is_empty() {
+                accumulator.parent_child_needs_flush(process_bytes, charge_bytes, limits)?
+            } else {
+                match accumulator.group_needs_flush(group_rows, group_bytes, limits) {
+                    Ok(needs_flush) => needs_flush,
+                    Err(SourceDbPhysicalFragmentError::ParentRelationsExceedTarget) => {
+                        false
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+            if needs_flush {
+                flusher.flush(accumulator)?;
+            }
+            let relations_and_charge_fit = if owned.is_empty() {
+                accumulator.parent_child_needs_flush(
+                    process_bytes,
+                    charge_bytes,
+                    limits,
                 )?;
-                if charge_row.value.charging_process_id != process_id {
-                    return Err(SourceDbPhysicalFragmentError::ChargeParentMismatch {
-                        charge_id: charge_row.value.id,
-                        expected: process_id,
-                        actual: charge_row.value.charging_process_id,
-                    });
+                true
+            } else {
+                match accumulator.group_needs_flush(group_rows, group_bytes, limits) {
+                    Ok(false) => true,
+                    Ok(true) => {
+                        return Err(SourceDbPhysicalFragmentError::AccountingOverflow);
+                    }
+                    Err(SourceDbPhysicalFragmentError::ParentRelationsExceedTarget) => {
+                        false
+                    }
+                    Err(error) => return Err(error),
                 }
-                let projected_charge: ProjectionChargeV2_2 = charge_row.value.into();
-                let charge_bytes = serialized_bytes(&projected_charge)?;
-                if !saw_charge {
-                    let owned = relations
-                        .take()
-                        .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)?;
-                    let group_rows = 2_u64
-                        .checked_add(owned.row_count()?)
-                        .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)?;
-                    let group_bytes = process_bytes
-                        .checked_add(owned.serialized_bytes)
-                        .and_then(|bytes| bytes.checked_add(charge_bytes))
-                        .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)?;
-                    let needs_flush = if owned.is_empty() {
-                        accumulator.parent_child_needs_flush(process_bytes, charge_bytes, limits)?
-                    } else {
-                        match accumulator.group_needs_flush(group_rows, group_bytes, limits) {
-                            Ok(needs_flush) => needs_flush,
-                            Err(SourceDbPhysicalFragmentError::ParentRelationsExceedTarget) => {
-                                false
-                            }
-                            Err(error) => return Err(error),
-                        }
-                    };
-                    if needs_flush {
-                        flush_chunk(
-                            writer,
-                            binding,
-                            snapshot_id,
-                            sequence,
-                            accumulator,
-                            chunks,
-                            fail_before_ordinal,
-                        )?;
-                    }
-                    let relations_and_charge_fit = if owned.is_empty() {
-                        accumulator.parent_child_needs_flush(
-                            process_bytes,
-                            charge_bytes,
-                            limits,
-                        )?;
-                        true
-                    } else {
-                        match accumulator.group_needs_flush(group_rows, group_bytes, limits) {
-                            Ok(false) => true,
-                            Ok(true) => {
-                                return Err(SourceDbPhysicalFragmentError::AccountingOverflow);
-                            }
-                            Err(SourceDbPhysicalFragmentError::ParentRelationsExceedTarget) => {
-                                false
-                            }
-                            Err(error) => return Err(error),
-                        }
-                    };
-                    if !relations_and_charge_fit {
-                        let relation_rows = group_rows - 1;
-                        let relation_bytes = group_bytes - charge_bytes;
-                        if accumulator.group_needs_flush(relation_rows, relation_bytes, limits)? {
-                            flush_chunk(
-                                writer,
-                                binding,
-                                snapshot_id,
-                                sequence,
-                                accumulator,
-                                chunks,
-                                fail_before_ordinal,
-                            )?;
-                            accumulator.group_needs_flush(relation_rows, relation_bytes, limits)?;
-                        }
-                    }
-                    accumulator
-                        .snapshot
-                        .charging_processes
-                        .push(projected_process.clone());
-                    accumulator.add_payload(process_bytes)?;
-                    append_parent_relations(accumulator, owned)?;
-                    if !relations_and_charge_fit {
-                        flush_chunk(
-                            writer,
-                            binding,
-                            snapshot_id,
-                            sequence,
-                            accumulator,
-                            chunks,
-                            fail_before_ordinal,
-                        )?;
-                        accumulator.parent_child_needs_flush(
-                            process_bytes,
-                            charge_bytes,
-                            limits,
-                        )?;
-                        accumulator
-                            .snapshot
-                            .charging_processes
-                            .push(projected_process.clone());
-                        accumulator.add_payload(process_bytes)?;
-                    }
-                } else if accumulator.needs_flush(charge_bytes, limits)? {
-                    flush_chunk(
-                        writer,
-                        binding,
-                        snapshot_id,
-                        sequence,
-                        accumulator,
-                        chunks,
-                        fail_before_ordinal,
-                    )?;
-                    accumulator.parent_child_needs_flush(process_bytes, charge_bytes, limits)?;
-                    accumulator
-                        .snapshot
-                        .charging_processes
-                        .push(projected_process.clone());
-                    accumulator.add_payload(process_bytes)?;
+            };
+            if !relations_and_charge_fit {
+                let relation_rows = group_rows - 1;
+                let relation_bytes = group_bytes - charge_bytes;
+                if accumulator.group_needs_flush(relation_rows, relation_bytes, limits)? {
+                    flusher.flush(accumulator)?;
+                    accumulator.group_needs_flush(relation_rows, relation_bytes, limits)?;
                 }
-                accumulator.snapshot.charges.push(projected_charge);
-                accumulator.add_payload(charge_bytes)?;
-                saw_charge = true;
-                Ok(())
-            })?;
-            if !saw_charge {
-                let owned = relations
-                    .take()
-                    .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)?;
-                let group_rows = 1_u64
-                    .checked_add(owned.row_count()?)
-                    .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)?;
-                let group_bytes = process_bytes
-                    .checked_add(owned.serialized_bytes)
-                    .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)?;
-                let needs_flush = if owned.is_empty() {
-                    accumulator.needs_flush(process_bytes, limits)?
-                } else {
-                    accumulator.group_needs_flush(group_rows, group_bytes, limits)?
-                };
-                if needs_flush {
-                    flush_chunk(
-                        writer,
-                        binding,
-                        snapshot_id,
-                        sequence,
-                        accumulator,
-                        chunks,
-                        fail_before_ordinal,
-                    )?;
-                    if !owned.is_empty() {
-                        accumulator.group_needs_flush(group_rows, group_bytes, limits)?;
-                    }
-                }
+            }
+            accumulator
+                .snapshot
+                .charging_processes
+                .push(projected_process.clone());
+            accumulator.add_payload(process_bytes)?;
+            append_parent_relations(accumulator, owned)?;
+            if !relations_and_charge_fit {
+                flusher.flush(accumulator)?;
+                accumulator.parent_child_needs_flush(
+                    process_bytes,
+                    charge_bytes,
+                    limits,
+                )?;
                 accumulator
                     .snapshot
                     .charging_processes
-                    .push(projected_process);
+                    .push(projected_process.clone());
                 accumulator.add_payload(process_bytes)?;
-                append_parent_relations(accumulator, owned)?;
             }
-            Ok(())
-        },
-    )
+        } else if accumulator.needs_flush(charge_bytes, limits)? {
+            flusher.flush(accumulator)?;
+            accumulator.parent_child_needs_flush(process_bytes, charge_bytes, limits)?;
+            accumulator
+                .snapshot
+                .charging_processes
+                .push(projected_process.clone());
+            accumulator.add_payload(process_bytes)?;
+        }
+        accumulator.snapshot.charges.push(projected_charge);
+        accumulator.add_payload(charge_bytes)?;
+        saw_charge = true;
+        Ok(())
+    })?;
+    if !saw_charge {
+        let owned = relations
+            .take()
+            .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)?;
+        let group_rows = 1_u64
+            .checked_add(owned.row_count()?)
+            .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)?;
+        let group_bytes = process_bytes
+            .checked_add(owned.serialized_bytes)
+            .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)?;
+        let needs_flush = if owned.is_empty() {
+            accumulator.needs_flush(process_bytes, limits)?
+        } else {
+            accumulator.group_needs_flush(group_rows, group_bytes, limits)?
+        };
+        if needs_flush {
+            flusher.flush(accumulator)?;
+            if !owned.is_empty() {
+                accumulator.group_needs_flush(group_rows, group_bytes, limits)?;
+            }
+        }
+        accumulator
+            .snapshot
+            .charging_processes
+            .push(projected_process);
+        accumulator.add_payload(process_bytes)?;
+        append_parent_relations(accumulator, owned)?;
+    }
+    Ok(())
 }
 
 fn for_each_charge_for_process<F>(

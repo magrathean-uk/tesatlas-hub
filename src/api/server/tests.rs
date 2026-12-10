@@ -63,6 +63,9 @@ mod pack_offers;
 #[path = "tests/pack_delivery.rs"]
 mod pack_delivery;
 
+#[path = "tests/live_wait.rs"]
+mod live_wait_tests;
+
 #[path = "tests/receiver.rs"]
 mod receiver;
 
@@ -134,6 +137,7 @@ fn local_tls_server_config(
         http: Default::default(),
         pairing: Default::default(),
         backup: Default::default(),
+        history: Default::default(),
     }
 }
 
@@ -149,6 +153,7 @@ fn local_plain_server_config(data_dir: std::path::PathBuf, bind: SocketAddr) -> 
         http: Default::default(),
         pairing: Default::default(),
         backup: Default::default(),
+        history: Default::default(),
     }
 }
 
@@ -2988,4 +2993,33 @@ fn device_auth_store_errors_are_unavailable_not_unauthorized() {
         device_auth_reject(unavailable).status(),
         StatusCode::SERVICE_UNAVAILABLE
     );
+}
+
+/// Review H-9: a claimed pairing asks the history service for an overlay
+/// catch-up, so the first App gets the newest drive the overlay skipped while
+/// no App was paired, not at the next recorder change. A refused claim asks
+/// for nothing.
+#[tokio::test]
+async fn a_claimed_pairing_wakes_the_overlay_catch_up() {
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let (sender, mut woken) = tokio::sync::mpsc::channel(1);
+    let mut state = AppState::new(store.clone(), false, true, true, None, None, None, None);
+    state.live_overlay = Arc::new(crate::runtime::live_overlay::LiveOverlaySlot::with_catch_up_wake(sender));
+    let router = router_for_state(state, CorsPolicy::default());
+    let invitation = store.create_pairing("first", 1_000, i64::MAX).expect("pairing invitation");
+    let claim = |secret: String| {
+        Request::builder()
+            .method("POST")
+            .uri(format!("/v1/pairings/{}/claim", invitation.pairing_id))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::json!({"secret": secret, "device_name": "first"}).to_string()))
+            .unwrap()
+    };
+    let refused = router.clone().oneshot(claim("not-the-secret".to_owned())).await.expect("claim");
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert!(woken.try_recv().is_err(), "a refused claim wakes nothing");
+    let claimed = router.oneshot(claim(invitation.secret().to_owned())).await.expect("claim");
+    assert_eq!(claimed.status(), StatusCode::OK);
+    assert_eq!(woken.try_recv(), Ok(()), "the claim wakes one catch-up");
 }

@@ -355,12 +355,14 @@ fn m1_t3_floor_fixture_rows_survive_to_head() {
                 "drive_repair_index_heads",
                 "drive_repair_inputs",
                 "drive_repair_suppressions",
+                "drive_route_positions",
                 "import_seam_links",
+                "physical_v3_head_commitments",
             ]
             && added_tables.iter().all(|table| {
                 after[*table].len() == usize::from(*table == "credential_format_state")
             }),
-        "assertion failed: {test}: only the seven C10 tables, the two empty backup live-state tables (M06-T07, M06-T02), the two empty v80 seam tables (M03-T11) and the seven empty drive repair tables (M03-T26) and the empty offer lease table (#98) are added, with one state row and no converted credentials"
+        "assertion failed: {test}: only the seven C10 tables, the two empty backup live-state tables (M06-T07, M06-T02), the two empty v80 seam tables (M03-T11) and the seven empty drive repair tables (M03-T26), the empty offer lease table (#98), the empty drive route table (H2) and the empty head commitment table (live H-8) are added, with one state row and no converted credentials"
     );
     let state: (
         i64,

@@ -78,6 +78,9 @@ use pack_stream::{PackServeCache, pack_range_header, stream_pack};
 
 #[path = "server/pack_bundle.rs"]
 mod pack_bundle;
+
+#[path = "server/live_wait.rs"]
+pub(crate) mod live_wait;
 #[cfg(test)]
 use pack_stream::{open_admitted_physical_pack, read_verified_physical_pack};
 use vehicle_access::{VehicleAccessDenied, json_sync_route_vehicle, require_vehicle_access};
@@ -447,6 +450,10 @@ pub struct AppState {
     /// The digest checks already made on pack files, shared by the per-pack
     /// route and the bundle route.
     pack_cache: Arc<PackServeCache>,
+    /// The live wait route's sequences and waiters (hub-sync-v1@1.7.0).
+    live_wait: Arc<live_wait::LiveWait>,
+    /// The live overlay of this process (hub-sync-v1@1.5.0), when one is installed.
+    live_overlay: Arc<crate::runtime::live_overlay::LiveOverlaySlot>,
     fleet_telemetry: Option<Arc<FleetTelemetryIngress>>,
 }
 
@@ -651,6 +658,8 @@ impl AppState {
             pack_stream_slots: Arc::new(tokio::sync::Semaphore::new(MAX_ACTIVE_PACK_STREAMS)),
             pack_streams_by_device: Arc::new(Mutex::new(HashMap::new())),
             pack_cache: Arc::new(PackServeCache::default()),
+            live_wait: live_wait::process(),
+            live_overlay: crate::runtime::live_overlay::process_slot(),
             fleet_telemetry: fleet_telemetry.map(Arc::new),
         }
     }
@@ -991,6 +1000,23 @@ fn router_for_state(state: AppState, cors: CorsPolicy) -> Router {
             cors.clone(),
             browser_cors::apply,
         ));
+    // A wait lasts up to 25 s: outside the in-flight cap and the 15 s handler
+    // timeout of the other routes; its own bounds are in live_wait.
+    let live_wait_routes = Router::new()
+        .route(
+            "/v1/vehicles/{vehicle_id}/sync/wait",
+            get(live_wait::wait),
+        )
+        .layer(DefaultBodyLimit::max(4 * 1024))
+        .layer(axum::middleware::from_fn(crate::platform::name_migration::wire::accept_both_header_spellings))
+        .layer(axum::middleware::from_fn_with_state(
+            cors.clone(),
+            browser_cors::apply,
+        ));
+    let live_wait_router = trace_router(live_wait_routes)
+        .layer(PropagateRequestIdLayer::x_request_id())
+        .layer(SetRequestIdLayer::x_request_id(MakeRequestUuid))
+        .with_state(state.clone());
     let telemetry = Router::new()
         .route("/v1/internal/fleet-telemetry", post(ingest_fleet_telemetry))
         .layer(DefaultBodyLimit::max(MAX_FLEET_TELEMETRY_INPUT_BYTES));
@@ -1002,8 +1028,9 @@ fn router_for_state(state: AppState, cors: CorsPolicy) -> Router {
         router,
         MAX_IN_FLIGHT_HTTP_REQUESTS,
         HTTP_HANDLER_TIMEOUT,
-        cors,
+        cors.clone(),
     )
+    .merge(live_wait::apply_limits(live_wait_router, cors))
 }
 
 /// Private loopback-only Fleet receiver router. It deliberately contains no
@@ -1573,8 +1600,18 @@ async fn capabilities(State(state): State<AppState>, headers: HeaderMap) -> Resp
     // `sync.pack_bundle` is outside the hub-http-v1@1.3.0 token grammar, so
     // only a client that selected hub-sync-v1@1.6.0 is told of it; every other
     // client reads the 1.3.0 discovery document unchanged.
-    if state.cursor_key.is_some() && pack_bundle::selected_in(&headers) {
+    // hub-sync-v1@1.7.0 includes the bundle and adds `sync.live_wait`, with
+    // the same rule: a client that did not select it reads the 1.3.0 document.
+    let live_wait_selected = live_wait::selected_in(&headers);
+    if state.cursor_key.is_some() && (pack_bundle::selected_in(&headers) || live_wait_selected) {
         capabilities.push(pack_bundle::CAPABILITY);
+    }
+    if state.cursor_key.is_some() && live_wait_selected {
+        capabilities.push(live_wait::CAPABILITY);
+        // The 1.5.0 overlay token, named with the wait only while this process serves it.
+        if state.live_overlay.get().is_some() {
+            capabilities.push(live_wait::LIVE_OVERLAY_CAPABILITY);
+        }
     }
     (
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
@@ -1842,13 +1879,17 @@ async fn claim_pairing(
         claimed_at_ms,
         state.device_max_lifetime_ms,
     ) {
-        Ok(mut access) => Json(PairingClaimResponse {
-            device_id: access.device_id,
-            access_token: access.access_token.take_bearer().into(),
-            expires_at_ms: access.expires_at_ms,
-            reason: None,
-        })
-        .into_response(),
+        Ok(mut access) => {
+            // Wake the overlay catch-up so a skipped history reaches this App at once.
+            state.live_overlay.wake_catch_up();
+            Json(PairingClaimResponse {
+                device_id: access.device_id,
+                access_token: access.access_token.take_bearer().into(),
+                expires_at_ms: access.expires_at_ms,
+                reason: None,
+            })
+            .into_response()
+        }
         // Do not distinguish a bad secret from expiry, reuse, or an unknown
         // identifier. All of those are invalid pairing authorization.
         Err(crate::db::StoreError::PairingRejected) => StatusCode::UNAUTHORIZED.into_response(),
@@ -1932,6 +1973,7 @@ async fn manifest(
         hub_sync_v1::BootstrapSelection::Selected14 => {
             return hub_sync_v1::bootstrap_manifest(&state, scope, vehicle_id, true).await;
         }
+        hub_sync_v1::BootstrapSelection::Selected15 => return hub_sync_v1::bootstrap_manifest_live(&state, scope, vehicle_id),
         hub_sync_v1::BootstrapSelection::Unsupported => {
             return hub_sync_v1::unavailable_bootstrap_manifest();
         }
@@ -2325,6 +2367,15 @@ async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Re
                                 }
                             }
                         }
+                        // A pack of the live overlay's journal (read-only, no lease).
+                        match hub_sync_v1::live_overlay_pack(&state, scope, digest) {
+                            Ok(Some(pack)) => {
+                                delta_pack = true;
+                                break 'current (pack, true);
+                            }
+                            Ok(None) => {}
+                            Err(response) => return response,
+                        }
                         // Issues #98/#109: a digest offered to this device
                         // stays fetchable for its lease after a rotation.
                         match hub_sync_v1::offered_pack(&state, scope, digest, now_ms) {
@@ -2337,7 +2388,7 @@ async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Re
                                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
                             }
                             Ok(None) if state.cursor_key.is_none() => {
-                                return prepared_pack_without_cursor_key(&state.store, digest, scope);
+                                return hub_sync_v1::prepared_pack_without_cursor_key(&state.store, digest, scope);
                             }
                             Ok(None) => return StatusCode::NOT_FOUND.into_response(),
                             Err(response) => return response,
@@ -2426,25 +2477,6 @@ async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Re
         &state.pack_cache,
     )
     .await
-}
-
-/// A Hub with no cursor key cannot verify a prepared pack's receipt, so the 503
-/// is for a digest the device may be served that has a catalogued month. Any
-/// other digest, an ungranted one included, is the empty 404 of an unknown
-/// digest: the grant decides before the missing key can tell them apart.
-fn prepared_pack_without_cursor_key(
-    store: &HubStore,
-    digest: Sha256Digest,
-    scope: VehicleScope,
-) -> Response {
-    match crate::sync::prepared_map::current_pack_candidate_exists(store, digest, scope) {
-        Ok(false) => StatusCode::NOT_FOUND.into_response(),
-        Ok(true) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        Err(error) => {
-            tracing::error!(%error, %digest, "cannot check prepared pack catalogue without a cursor key");
-            StatusCode::SERVICE_UNAVAILABLE.into_response()
-        }
-    }
 }
 
 fn authorize_device(

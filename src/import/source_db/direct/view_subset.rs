@@ -22,6 +22,8 @@ pub(crate) struct DirectViewReads {
     /// Charge samples of the affected charging processes (each read once in
     /// each of its two forms; counted once).
     pub(crate) charge_samples: u64,
+    /// Positions of the drives whose route the change re-reads.
+    pub(crate) route_positions: u64,
 }
 
 /// The re-projected view of the affected sessions.
@@ -37,7 +39,73 @@ pub(crate) struct DirectViewSubset {
     pub(crate) charges: Vec<ProjectionCharge>,
     /// Every sample of the affected charges, in source ID order.
     pub(crate) charge_samples: Vec<crate::hub_pack::ProjectionChargeSample>,
+    /// The whole route (every position) of each re-projected drive the
+    /// change names, drive IDs ascending.
+    pub(crate) routes: Vec<(i64, Vec<crate::hub_pack::ProjectionPosition>)>,
+    /// Named drives whose route was too large to re-read within this refresh:
+    /// their stored route is discarded and read again by the backfill.
+    pub(crate) unrouted: Vec<i64>,
+    /// Affected drives whose own positions the change added, edited or
+    /// removed (not drives that only share a changed checkpoint range with
+    /// such rows), ascending. Each counts as changed: a stored route cannot
+    /// clear it, as the backfill may have stored the edited bytes already.
+    pub(crate) positions_changed: Vec<i64>,
     pub(crate) reads: DirectViewReads,
+}
+
+/// The most positions one incremental view refresh re-reads for the routes of
+/// the drives a change names (a new drive has a few thousand). A larger
+/// change discards those routes and leaves them to the backfill.
+pub(crate) const DIRECT_VIEW_MAX_ROUTE_POSITIONS: usize = 400_000;
+
+/// Drives read in one `COPY`.
+const DIRECT_ROUTE_DRIVES_PER_QUERY: usize = 32;
+
+/// Every position of each of `drive_ids` (ascending, closed drives of the
+/// selected car) from the connection's snapshot, projected as the full
+/// capture projects them: one entry per drive, empty when it has none.
+/// `Ok(None)`: together they hold more than `maximum` positions.
+pub(crate) async fn read_direct_drive_routes(
+    client: &Client,
+    selected_car_id: i64,
+    selected_car_id_i16: i16,
+    drive_ids: &[i64],
+    limits: SourceDbReadLimits,
+    maximum: usize,
+) -> Result<Option<Vec<(i64, Vec<crate::hub_pack::ProjectionPosition>)>>, SourceDbDirectError> {
+    let mut routes: std::collections::BTreeMap<i64, Vec<crate::hub_pack::ProjectionPosition>> =
+        drive_ids.iter().map(|id| (*id, Vec::new())).collect();
+    let reply_deadline = source_reply_deadline(limits);
+    let mut total = 0_usize;
+    for batch in drive_ids.chunks(DIRECT_ROUTE_DRIVES_PER_QUERY) {
+        let ids = batch
+            .iter()
+            .map(|id| i32::try_from(*id).map_err(|_| SourceDbDirectError::InvalidRelatedPosition(*id)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let sql = drive_positions_binary_copy_sql(selected_car_id_i16, &ids);
+        let mut rows = within_source_reply_deadline(
+            reply_deadline,
+            open_bounded_copy(client, &sql, position_copy_types(), "positions", DIRECT_COPY_ROW_BUDGET),
+        )
+        .await?;
+        while let Some(row) = within_source_reply_deadline(reply_deadline, rows.next_row()).await? {
+            let position = decode_binary_position(&row)?;
+            total += 1;
+            if total > maximum {
+                return Ok(None);
+            }
+            let Some(drive_id) = position.drive_id else {
+                continue;
+            };
+            let Some(route) = routes.get_mut(&drive_id) else {
+                return Err(SourceDbDirectError::NonProgressingPage("positions"));
+            };
+            if let Some(projected) = project_position(&position, selected_car_id, true)? {
+                route.push(projected);
+            }
+        }
+    }
+    Ok(Some(routes.into_iter().collect()))
 }
 
 /// The affected session IDs: those the basis comparison named, and those
@@ -195,10 +263,34 @@ pub(crate) async fn read_direct_view_subset(
         .iter()
         .map(crate::source_db_projection::project_physical_charge_sample_v2_2)
         .collect();
+    // The routes of the drives the change itself names (a new or closed
+    // drive, an edited position range); one that only refers to a changed
+    // address keeps its stored route.
+    let named_routes: Vec<i64> = projected_drives
+        .iter()
+        .map(|drive| drive.id)
+        .filter(|id| changes.drives.binary_search(id).is_ok())
+        .collect();
+    let (routes, unrouted) = if named_routes.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        match read_direct_drive_routes(
+            client, selected_car_id, selected_car_id_i16, &named_routes, limits, DIRECT_VIEW_MAX_ROUTE_POSITIONS,
+        )
+        .await?
+        {
+            Some(routes) => (routes, Vec::new()),
+            None => (Vec::new(), named_routes),
+        }
+    };
+    let mut positions_changed =
+        crate::source_db_reader::read_drives_with_changed_positions(client, selected_car_id_i16, limits, changes).await?;
+    positions_changed.retain(|id| drive_ids.binary_search(id).is_ok());
     let reads = DirectViewReads {
         session_rows,
         related_positions: u64::try_from(related_positions.len()).unwrap_or(u64::MAX),
         charge_samples: u64::try_from(samples.len()).unwrap_or(u64::MAX),
+        route_positions: routes.iter().map(|(_, route)| u64::try_from(route.len()).unwrap_or(u64::MAX)).sum(),
     };
     Ok(Some(DirectViewSubset {
         car,
@@ -207,6 +299,9 @@ pub(crate) async fn read_direct_view_subset(
         charge_ids,
         charges: projected_charges,
         charge_samples,
+        routes,
+        unrouted,
+        positions_changed,
         reads,
     }))
 }

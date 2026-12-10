@@ -45,7 +45,10 @@ discovery profile it names defines that token; a Hub that does not serve the
 overlay answers the 1.5 selector with an empty `406`. `hub-http-v1@1.2.0` and
 `1.1.0` do not define `sync.live`, so a Hub that serves 1.5 under either of them
 does not advertise it; a later `hub-http-v1` minor adds the token, and the exact
-capability equality of the 1.1.0 actual-Hub matrix is adjusted then. A client
+capability equality of the 1.1.0 actual-Hub matrix is adjusted then. A Hub that
+serves the overlay names `sync.live` after `sync.live_wait` in the discovery
+document of a request that selects `hub-sync-v1@1.7.0`; every other discovery
+request reads the document it read before. A client
 selects it with `x-teslatlas-sync-profile: hub-sync-v1@1.5.0` and the same
 `x-teslatlas-supported-schemas: 2.1,2.2` header, and every changes-since request
 adds the required `base_live_sequence` (0 through 9007199254740991). A request

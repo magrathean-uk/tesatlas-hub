@@ -2538,3 +2538,49 @@ async fn design_later_32_negotiated_drive_items_carry_elevation_coverage() {
     .await;
     assert_eq!(other_vehicle["elevation_coverage"], "unknown");
 }
+
+// ------------------------------------------------------------- drive routes
+
+/// A drive whose positions are a stored route (a source drive the read model
+/// holds) answers the positions route exactly as one with collected rows: the
+/// same pages, cursors, window and limit errors.
+#[tokio::test]
+async fn a_stored_drive_route_answers_the_positions_route_as_collected_positions_do() {
+    let history = History::new();
+    let app = history.app();
+    let vehicle = vehicle_a();
+    let base = format!("/v1/vehicles/{vehicle}/drives/10/positions");
+    let queries = ["limit=2", "limit=5", "", "from_ms=1100&to_ms=1400&limit=2", "limit=2048"];
+    let mut collected = Vec::new();
+    for query in queries {
+        collected.push(walk(&app, &base, query).await);
+    }
+    let too_big = call(&app, &with_query(&base, "limit=2049")).await;
+    let too_big_status = too_big.status();
+    assert_eq!(too_big_status, StatusCode::BAD_REQUEST);
+
+    // Move the drive's positions into a route.
+    let rows = history
+        .store
+        .drive_positions_window_page(vehicle, 10, 0, i64::MAX, None, 100)
+        .expect("collected positions");
+    assert_eq!(rows.len(), 5);
+    history
+        .store
+        .open()
+        .unwrap()
+        .execute("DELETE FROM materialised_positions WHERE vehicle_id = ?1 AND drive_id = 10", rusqlite::params![vehicle.to_string()])
+        .unwrap();
+    assert!(history.store.drive_positions_window_page(vehicle, 10, 0, i64::MAX, None, 100).unwrap().is_empty());
+    let gate = history.store.acquire_publication_gate().await.expect("gate");
+    let routes = vec![(10_i64, rows.into_iter().map(|row| row.position).collect::<Vec<_>>())];
+    assert_eq!(history.store.commit_drive_routes(&gate, vehicle, &routes).expect("route"), 1);
+    drop(gate);
+
+    for (query, expected) in queries.iter().zip(&collected) {
+        assert_eq!(&walk(&app, &base, query).await, expected, "query {query:?}");
+    }
+    assert_eq!(call(&app, &with_query(&base, "limit=2049")).await.status(), too_big_status);
+    // An unknown or unfinished drive is still a drive that is not found.
+    expect_error(call(&app, &format!("/v1/vehicles/{vehicle}/drives/15/positions")).await, StatusCode::NOT_FOUND, "drive_not_found").await;
+}

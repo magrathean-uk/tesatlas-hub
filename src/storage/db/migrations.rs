@@ -43,7 +43,9 @@ fn migrate(connection: &Connection) -> Result<(), StoreError> {
     if version == SCHEMA_VERSION {
         backup_pack_pins_table(connection)?;
         drive_elevation_coverage_table(connection)?;
-        device_pack_offers_table(connection)
+        drive_route_positions_table(connection)?;
+        device_pack_offers_table(connection)?;
+        physical_v3_head_commitments_table(connection)
     } else {
         Err(StoreError::UnsupportedSchema(version))
     }

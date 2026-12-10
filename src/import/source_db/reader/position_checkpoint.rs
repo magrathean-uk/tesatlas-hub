@@ -96,6 +96,23 @@ pub(crate) struct SourceDbRefreshChanges {
     pub(crate) position_windows: Vec<i32>,
     /// Referenced addresses added, changed or removed.
     pub(crate) addresses: Vec<i64>,
+    /// The stored position ranges whose rows now digest differently, with
+    /// what they held: [`read_drives_with_changed_positions`] tells rows
+    /// appended above them from an edit of them.
+    pub(crate) replaced_position_ranges: Vec<SourceDbReplacedRange>,
+    /// Drives with positions in a range that appeared or went: rows of them
+    /// were added or removed.
+    pub(crate) drives_in_new_or_removed_ranges: Vec<i64>,
+}
+
+/// A stored position range whose rows now digest differently: its stored
+/// row count and digest, and the drives with rows in it before or now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SourceDbReplacedRange {
+    pub(crate) first_id: i32,
+    pub(crate) prior_count: u16,
+    pub(crate) prior_digest: crate::protocol::Sha256Digest,
+    pub(crate) parents: Vec<i64>,
 }
 
 impl SourceDbRefreshChanges {
@@ -231,6 +248,25 @@ impl SourceDbPositionCheckpoint {
         tables.sort_unstable();
         tables.dedup();
         let (position_windows, mut drives) = changed_ranges(&self.ranges, &stored.ranges);
+        let mut replaced_position_ranges = Vec::new();
+        let mut drives_in_new_or_removed_ranges = Vec::new();
+        for range in &self.ranges {
+            match find_range(&stored.ranges, range.first_id) {
+                Some(before) if before.same_rows(range) => {}
+                Some(before) => replaced_position_ranges.push(SourceDbReplacedRange {
+                    first_id: range.first_id,
+                    prior_count: before.count,
+                    prior_digest: before.digest,
+                    parents: sorted_ids(range.parents.iter().chain(&before.parents).map(|id| i64::from(*id)).collect()),
+                }),
+                None => drives_in_new_or_removed_ranges.extend(range.parents.iter().map(|id| i64::from(*id))),
+            }
+        }
+        for range in &stored.ranges {
+            if find_range(&self.ranges, range.first_id).is_none() {
+                drives_in_new_or_removed_ranges.extend(range.parents.iter().map(|id| i64::from(*id)));
+            }
+        }
         let (charge_windows, mut charging_processes) =
             changed_ranges(&current.charge_ranges, &prior.charge_ranges);
         drives.extend(changed_rows(&current.drives, &prior.drives));
@@ -243,6 +279,8 @@ impl SourceDbPositionCheckpoint {
             charging_processes: sorted_ids(charging_processes),
             position_windows,
             addresses: sorted_ids(changed_rows(&current.addresses, &prior.addresses)),
+            replaced_position_ranges,
+            drives_in_new_or_removed_ranges: sorted_ids(drives_in_new_or_removed_ranges),
         })
     }
 
@@ -534,22 +572,47 @@ where
     }
 }
 
+#[cfg(test)]
 async fn read_refresh_basis(
     client: &Client,
     selected_car_id: i16,
     limits: SourceDbReadLimits,
     schema_fingerprint: &str,
 ) -> Result<SourceDbRefreshBasis, SourceDbReaderError> {
+    read_refresh_basis_with(client, selected_car_id, limits, schema_fingerprint, None).await
+}
+
+/// `stored_charge_ranges`: the charge ranges of the basis being appended to,
+/// and how many of its last ranges to digest again. The older ones are kept
+/// as they are, so an append-only change costs the tail, not the history.
+/// Every other part of the basis is read afresh.
+async fn read_refresh_basis_with(
+    client: &Client,
+    selected_car_id: i16,
+    limits: SourceDbReadLimits,
+    schema_fingerprint: &str,
+    stored_charge_ranges: Option<(&[SourceDbPositionRange], i32)>,
+) -> Result<SourceDbRefreshBasis, SourceDbReaderError> {
     const TABLE: &str = "refresh_basis";
+    let (start_id, mut charge_ranges) = match stored_charge_ranges {
+        Some((stored, window_ranges)) if !stored.is_empty() => {
+            let start_id = tail_start_id(stored, window_ranges);
+            (start_id, splice_tail_ranges(stored, Vec::new(), start_id))
+        }
+        _ => (1, Vec::new()),
+    };
     let charges = RangeDigestQueries {
         table: "charge_checkpoint",
         next_id_sql: CHARGE_CHECKPOINT_NEXT_ID_SQL.to_owned(),
         window_sql: source_db_charge_checkpoint_sql(),
+        start_id,
     };
-    let charge_ranges = read_range_digests_in_windows(
-        client, selected_car_id, limits, POSITION_CHECKPOINT_WINDOW_RANGES, &charges,
-    )
-    .await?;
+    charge_ranges.extend(
+        read_range_digests_in_windows(
+            client, selected_car_id, limits, POSITION_CHECKPOINT_WINDOW_RANGES, &charges,
+        )
+        .await?,
+    );
     let reply_deadline = limits
         .checkpoint_statement_timeout
         .saturating_add(SOURCE_REPLY_GRACE)
@@ -700,6 +763,20 @@ async fn read_source_db_refresh_basis(
     limits: SourceDbReadLimits,
     schema_fingerprint: &str,
 ) -> Result<SourceDbRefreshBasis, SourceDbReaderError> {
+    read_source_db_refresh_basis_with(lease, source, password, selected_car_id, limits, schema_fingerprint, None)
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn read_source_db_refresh_basis_with(
+    lease: &ExportedSnapshotLease,
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    selected_car_id: i16,
+    limits: SourceDbReadLimits,
+    schema_fingerprint: &str,
+    stored_charge_ranges: Option<(&[SourceDbPositionRange], i32)>,
+) -> Result<SourceDbRefreshBasis, SourceDbReaderError> {
     let lane = open_snapshot_capture_lane(source, password, lease.snapshot_id(), limits).await?;
     let result = async {
         lane.client()
@@ -707,7 +784,8 @@ async fn read_source_db_refresh_basis(
                 limits.checkpoint_statement_timeout,
             ))
             .await?;
-        read_refresh_basis(lane.client(), selected_car_id, limits, schema_fingerprint).await
+        read_refresh_basis_with(lane.client(), selected_car_id, limits, schema_fingerprint, stored_charge_ranges)
+            .await
     }
     .await;
     let closed = lane.finish().await;
@@ -732,10 +810,23 @@ async fn read_position_ranges_in_windows(
     limits: SourceDbReadLimits,
     window: i32,
 ) -> Result<SourceDbPositionCheckpoint, SourceDbReaderError> {
+    read_position_ranges_from(client, selected_car_id, limits, window, 1).await
+}
+
+/// The position ranges whose IDs are at or above `start_id`: the whole
+/// checkpoint from 1, the tail of an append-only change from a later one.
+async fn read_position_ranges_from(
+    client: &Client,
+    selected_car_id: i16,
+    limits: SourceDbReadLimits,
+    window: i32,
+    start_id: i32,
+) -> Result<SourceDbPositionCheckpoint, SourceDbReaderError> {
     let queries = RangeDigestQueries {
         table: "position_checkpoint",
         next_id_sql: POSITION_CHECKPOINT_NEXT_ID_SQL.to_owned(),
         window_sql: source_db_position_checkpoint_sql(),
+        start_id,
     };
     let ranges = read_range_digests_in_windows(client, selected_car_id, limits, window, &queries).await?;
     Ok(SourceDbPositionCheckpoint {
@@ -751,6 +842,8 @@ struct RangeDigestQueries {
     table: &'static str,
     next_id_sql: String,
     window_sql: String,
+    /// The first ID read (aligned or not): 1 reads every range.
+    start_id: i32,
 }
 
 async fn read_range_digests_in_windows(
@@ -776,7 +869,7 @@ async fn read_range_digests_in_windows(
     let mut statements = 0_u64;
     let mut ranges = Vec::new();
     let mut previous = None;
-    let mut from_id = 1_i32;
+    let mut from_id = queries.start_id.max(1);
     loop {
         let next = query_bounded(
             client,
@@ -863,6 +956,86 @@ async fn read_range_digests_in_windows(
         "read the source range checkpoint"
     );
     Ok(ranges)
+}
+
+/// Over one stored range (`$2..=$3`) of the car (`$1`): the digest and count
+/// of its first `$4` rows by ID, as [`source_db_position_checkpoint_sql`]
+/// digests a range, and the drives of the rows after them.
+fn source_db_position_prefix_sql() -> String {
+    let columns = crate::source_db_schema::pinned_source_column_names(SourceTable::Positions)
+        .map(|column| format!("position.\"{column}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "WITH stored_window AS (
+             SELECT position.*, pg_catalog.row_number() OVER (ORDER BY position.id) AS ordinal
+               FROM public.positions AS position
+              WHERE position.car_id = $1
+                AND position.id BETWEEN $2 AND $3)
+         SELECT (SELECT pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.string_agg(
+                         pg_catalog.encode(pg_catalog.sha256(
+                             pg_catalog.record_send(ROW({columns}))
+                         ), 'hex'), '' ORDER BY position.id
+                     ), 'UTF8'))
+                   FROM stored_window AS position
+                  WHERE position.ordinal <= $4) AS digest,
+                (SELECT count(*)::integer FROM stored_window AS position WHERE position.ordinal <= $4) AS prefix_count,
+                (SELECT pg_catalog.array_agg(DISTINCT position.drive_id ORDER BY position.drive_id)
+                            FILTER (WHERE position.drive_id IS NOT NULL)
+                   FROM stored_window AS position
+                  WHERE position.ordinal > $4) AS appended_parents"
+    )
+}
+
+/// The drives whose own positions a change added, edited or removed, as
+/// opposed to drives that only share a changed range with such rows. A
+/// replaced range whose first stored-count rows still digest as stored kept
+/// every row it held: only the drives of the rows above them changed. Any
+/// other replaced range names every drive it held or holds (an edit inside
+/// it cannot be placed more exactly). Drives of a range that appeared or went
+/// are named too. Each replaced range costs one statement over at most 256
+/// rows, on the snapshot the checkpoint was read from.
+pub(crate) async fn read_drives_with_changed_positions(
+    client: &Client,
+    selected_car_id: i16,
+    limits: SourceDbReadLimits,
+    changes: &SourceDbRefreshChanges,
+) -> Result<Vec<i64>, SourceDbReaderError> {
+    let table = "position_prefix";
+    let mut drives = changes.drives_in_new_or_removed_ranges.clone();
+    if changes.replaced_position_ranges.is_empty() {
+        return Ok(drives);
+    }
+    let sql = source_db_position_prefix_sql();
+    let reply_deadline = limits
+        .checkpoint_statement_timeout
+        .saturating_add(SOURCE_REPLY_GRACE)
+        .min(source_reply_deadline(limits));
+    for range in &changes.replaced_position_ranges {
+        let last_id = range.first_id.saturating_add(POSITION_CHECKPOINT_WIDTH - 1);
+        let prior_count = i64::from(range.prior_count);
+        let rows = query_bounded(
+            client,
+            &sql,
+            &[&selected_car_id, &range.first_id, &last_id, &prior_count],
+            table,
+            SourceReadBudget::new(1, MIN_SOURCE_PAGE_BYTES).with_reply_deadline(reply_deadline),
+        )
+        .await?;
+        let [row] = rows.as_slice() else {
+            return Err(SourceDbReaderError::NonProgressingPage { table });
+        };
+        let prefix_count: i32 = row.try_get("prefix_count")?;
+        let digest: Option<&[u8]> = row.try_get("digest")?;
+        let appended = row.try_get::<_, Option<Vec<i32>>>("appended_parents")?.unwrap_or_default();
+        let kept = i64::from(prefix_count) == prior_count && digest == Some(range.prior_digest.as_bytes().as_slice());
+        if kept {
+            drives.extend(appended.into_iter().map(i64::from));
+        } else {
+            drives.extend(&range.parents);
+        }
+    }
+    Ok(sorted_ids(drives))
 }
 
 /// Use the physical capture as the compatibility input with the same
@@ -1004,6 +1177,12 @@ fn refresh_changes_name_the_sessions_each_change_affects() {
             position_ranges: 1,
             drives: vec![1003],
             position_windows: vec![3 * POSITION_CHECKPOINT_WIDTH],
+            replaced_position_ranges: vec![SourceDbReplacedRange {
+                first_id: 3 * POSITION_CHECKPOINT_WIDTH,
+                prior_count: 3,
+                prior_digest: crate::protocol::Sha256Digest::from_bytes([1; 32]),
+                parents: vec![1003],
+            }],
             ..Default::default()
         }),
     );
@@ -1045,6 +1224,15 @@ fn refresh_changes_name_the_sessions_each_change_affects() {
             charging_processes: vec![1010],
             position_windows: vec![199 * POSITION_CHECKPOINT_WIDTH, 200 * POSITION_CHECKPOINT_WIDTH],
             addresses: Vec::new(),
+            // The previous last range is checked for rows kept as stored;
+            // the new range's drive gained positions.
+            replaced_position_ranges: vec![SourceDbReplacedRange {
+                first_id: 199 * POSITION_CHECKPOINT_WIDTH,
+                prior_count: 3,
+                prior_digest: crate::protocol::Sha256Digest::from_bytes([1; 32]),
+                parents: vec![1199, 1200],
+            }],
+            drives_in_new_or_removed_ranges: vec![1200],
         }),
     );
 
@@ -1063,7 +1251,9 @@ fn refresh_changes_name_the_sessions_each_change_affects() {
     assert_eq!(drive_row.refresh_changes(&stored).unwrap().drives, [1007]);
     let mut gone = stored.clone();
     gone.ranges.clear();
-    assert_eq!(gone.refresh_changes(&stored).unwrap().position_ranges, 200);
+    let gone = gone.refresh_changes(&stored).unwrap();
+    assert_eq!(gone.position_ranges, 200);
+    assert_eq!(gone.drives_in_new_or_removed_ranges.len(), 200, "the drives of removed ranges lost positions");
     // An edited, added or dropped referenced address is named by its ID.
     let mut addresses = stored.clone();
     let basis = addresses.basis.as_mut().unwrap();

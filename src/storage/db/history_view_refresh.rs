@@ -40,6 +40,38 @@ struct HistoryRefreshView {
     /// charge IDs count either way: they are source IDs.
     #[serde(default)]
     revision: Option<Uuid>,
+    /// What this path actually changed on this revision, for the live
+    /// overlay: source drive and charge IDs whose rows it wrote (a root, a
+    /// replaced route, a sample) and IDs it removed. A session re-read only
+    /// because it shares a checkpoint range with a changed one, and written
+    /// unchanged, is in neither. `None` on a record of an earlier build: every
+    /// listed ID then counts as changed.
+    #[serde(default)]
+    changed: Option<HistoryViewChanged>,
+}
+
+/// See [`HistoryRefreshView::changed`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct HistoryViewChanged {
+    drives: Vec<i64>,
+    charges: Vec<i64>,
+    removed_drives: Vec<i64>,
+    removed_charges: Vec<i64>,
+}
+
+impl HistoryViewChanged {
+    fn extend(&mut self, other: HistoryViewChanged) {
+        for (into, from) in [
+            (&mut self.drives, other.drives),
+            (&mut self.charges, other.charges),
+            (&mut self.removed_drives, other.removed_drives),
+            (&mut self.removed_charges, other.removed_charges),
+        ] {
+            into.extend(from);
+            into.sort_unstable();
+            into.dedup();
+        }
+    }
 }
 
 fn history_refresh_view_in(connection: &Connection, vehicle_key: &str) -> Result<Option<HistoryRefreshView>, StoreError> {
@@ -153,6 +185,15 @@ pub(crate) struct HistoryViewCommit<'a> {
     pub(crate) charge_ids: &'a [i64],
     pub(crate) charges: &'a [crate::hub_pack::ProjectionCharge],
     pub(crate) charge_samples: &'a [crate::hub_pack::ProjectionChargeSample],
+    /// The whole route of each re-projected drive the change names: replaces
+    /// the stored one.
+    pub(crate) routes: &'a [DriveRoute],
+    /// Named drives whose route is not read now: their stored one is dropped
+    /// (the backfill reads them again), never left stale.
+    pub(crate) unrouted: &'a [i64],
+    /// Named drives whose own positions the source checkpoint says changed
+    /// (not only rows appended next to them), ascending.
+    pub(crate) positions_changed: &'a [i64],
 }
 
 /// Read-model rows one incremental view refresh wrote or removed.
@@ -164,11 +205,16 @@ pub(crate) struct HistoryViewWrites {
     pub(crate) charges_removed: u64,
     pub(crate) samples_written: u64,
     pub(crate) samples_removed: u64,
+    /// Drive routes written (a changed route counts, an identical one does not).
+    pub(crate) routes_written: u64,
+    pub(crate) routes_removed: u64,
 }
 
 impl HistoryViewWrites {
     pub(crate) fn rows(&self) -> u64 {
         self.drives_written
+            + self.routes_written
+            + self.routes_removed
             + self.drives_removed
             + self.charges_written
             + self.charges_removed
@@ -252,6 +298,7 @@ impl HubStore {
             return Ok(Err(HistoryViewRefused::Refused(reason)));
         }
         let mut writes = HistoryViewWrites::default();
+        let mut changed = HistoryViewChanged::default();
 
         let car_json = serde_json::to_string(commit.car).map_err(StoreError::SerializeLifecycleRow)?;
         transaction
@@ -273,6 +320,7 @@ impl HubStore {
                 Ok(index) => {
                     if upsert_imported_drive_in_transaction(&transaction, &vehicle_key, &commit.drives[index])? {
                         writes.drives_written += 1;
+                        changed.drives.push(*id);
                     }
                 }
                 Err(_) => {
@@ -295,7 +343,7 @@ impl HubStore {
                                 params![vehicle_key.as_str(), id],
                             )
                             .map_err(StoreError::LifecycleWrite)?;
-                        writes.drives_removed += u64::try_from(
+                        let removed = u64::try_from(
                             transaction
                                 .execute(
                                     "DELETE FROM materialised_drives WHERE vehicle_id = ?1 AND drive_id = ?2",
@@ -304,8 +352,58 @@ impl HubStore {
                                 .map_err(StoreError::LifecycleWrite)?,
                         )
                         .unwrap_or(0);
+                        writes.drives_removed += removed;
+                        if removed > 0 {
+                            changed.removed_drives.push(*id);
+                        }
                     }
                 }
+            }
+        }
+
+        // Routes of the named drives, with their drive rows, so a drive and
+        // its positions are never visible apart. A removed drive's route goes
+        // with it (the drive-delete trigger).
+        for route in commit.routes {
+            if commit.drive_ids.binary_search(&route.0).is_err() {
+                return Err(StoreError::InvalidImportGeneration);
+            }
+        }
+        // A replaced route whose bytes differ is a change of the drive's
+        // positions. A first route of a drive (none stored yet) is not by
+        // itself: the side table is a cache of what the read model already
+        // showed. A dropped route is one the refresh could not re-read, so its
+        // positions may have changed. The source checkpoint decides for every
+        // drive it names, stored route or not: its positions changed when rows
+        // of it did, not when rows were only appended next to them. The stored
+        // route cannot clear it: the backfill reads routes on a snapshot of
+        // its own, between checkpoints, so it can already hold the edited
+        // bytes the checkpoint has just found (review round 3).
+        for id in commit.positions_changed {
+            if commit.drive_ids.binary_search(id).is_err() {
+                return Err(StoreError::InvalidImportGeneration);
+            }
+            changed.drives.push(*id);
+        }
+        for route in commit.routes {
+            let stored: bool = transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM drive_route_positions WHERE vehicle_id = ?1 AND drive_id = ?2)",
+                    params![vehicle_key.as_str(), route.0],
+                    |row| row.get(0),
+                )
+                .map_err(StoreError::Query)?;
+            let written = put_drive_routes_in(&transaction, &vehicle_key, std::slice::from_ref(route), true)?;
+            writes.routes_written += written;
+            if written > 0 && stored {
+                changed.drives.push(route.0);
+            }
+        }
+        for id in commit.unrouted {
+            let removed = delete_drive_routes_in(&transaction, &vehicle_key, std::slice::from_ref(id))?;
+            writes.routes_removed += removed;
+            if removed > 0 {
+                changed.drives.push(*id);
             }
         }
 
@@ -329,7 +427,7 @@ impl HubStore {
                         None => 0,
                     };
                     let json = serde_json::to_string(&planned).map_err(StoreError::SerializeLifecycleRow)?;
-                    writes.charges_written += u64::try_from(
+                    let written = u64::try_from(
                         transaction
                             .execute(
                                 "INSERT INTO materialised_charges(vehicle_id, charge_id, car_id, charge_json, owner_cost_set)
@@ -345,9 +443,13 @@ impl HubStore {
                             .map_err(StoreError::LifecycleWrite)?,
                     )
                     .unwrap_or(0);
+                    writes.charges_written += written;
+                    if written > 0 {
+                        changed.charges.push(*id);
+                    }
                 }
                 Err(_) => {
-                    writes.charges_removed += u64::try_from(
+                    let removed = u64::try_from(
                         transaction
                             .execute(
                                 "DELETE FROM materialised_charges
@@ -357,13 +459,17 @@ impl HubStore {
                             .map_err(StoreError::LifecycleWrite)?,
                     )
                     .unwrap_or(0);
+                    writes.charges_removed += removed;
+                    if removed > 0 {
+                        changed.removed_charges.push(*id);
+                    }
                 }
             }
         }
 
         // Samples: every sample of an affected charge is written, and every
         // stored source sample of one that the source no longer has goes.
-        let mut stored_samples = std::collections::BTreeSet::new();
+        let mut stored_samples = std::collections::BTreeMap::new();
         {
             let mut statement = transaction
                 .prepare_cached(
@@ -376,14 +482,14 @@ impl HubStore {
                     .query_map(params![vehicle_key.as_str(), id, HUB_ID_BASE], |row| row.get::<_, i64>(0))
                     .map_err(StoreError::Query)?;
                 for row in rows {
-                    stored_samples.insert(row.map_err(StoreError::Query)?);
+                    stored_samples.insert(row.map_err(StoreError::Query)?, *id);
                 }
             }
         }
         for sample in commit.charge_samples {
             stored_samples.remove(&sample.id);
             let json = serde_json::to_string(sample).map_err(StoreError::SerializeLifecycleRow)?;
-            writes.samples_written += u64::try_from(
+            let written = u64::try_from(
                 transaction
                     .execute(
                         "INSERT INTO materialised_charge_samples(vehicle_id, sample_id, charge_id, sample_json)
@@ -397,9 +503,13 @@ impl HubStore {
                     .map_err(StoreError::LifecycleWrite)?,
             )
             .unwrap_or(0);
+            writes.samples_written += written;
+            if written > 0 {
+                changed.charges.push(sample.charge_process_id);
+            }
         }
-        for id in stored_samples {
-            writes.samples_removed += u64::try_from(
+        for (id, charge) in stored_samples {
+            let removed = u64::try_from(
                 transaction
                     .execute(
                         "DELETE FROM materialised_charge_samples WHERE vehicle_id = ?1 AND sample_id = ?2",
@@ -408,12 +518,31 @@ impl HubStore {
                     .map_err(StoreError::LifecycleWrite)?,
             )
             .unwrap_or(0);
+            writes.samples_removed += removed;
+            if removed > 0 {
+                changed.charges.push(charge);
+            }
         }
 
         // The IDs of an earlier record carry forward whatever its revision
         // (they are source IDs); its basis and dates do not.
         let prior = history_refresh_view_in(&transaction, &vehicle_key)?;
         let revision = physical_v3_import_revision_in(&transaction, vehicle_id)?.map(|revision| revision.run_id);
+        // What changed carries forward only on the same revision: a full
+        // import since published (or will publish) everything before it.
+        let changed = {
+            let mut new = HistoryViewChanged::default();
+            new.extend(changed);
+            match prior.as_ref() {
+                Some(view) if !view.superseded && view.revision.is_some() && view.revision == revision => {
+                    view.changed.clone().map(|mut carried| {
+                        carried.extend(new);
+                        carried
+                    })
+                }
+                _ => Some(new),
+            }
+        };
         let mut drives = prior.as_ref().map(|view| view.drives.clone()).unwrap_or_default();
         let mut charges = prior.map(|view| view.charges).unwrap_or_default();
         drives.extend(commit.drives.iter().map(|drive| drive.id));
@@ -441,12 +570,378 @@ impl HubStore {
             charges,
             completed_dates: Some(completed_dates),
             revision,
+            changed,
         };
         let value = serde_json::to_string(&view).map_err(StoreError::SerializeLifecycleRow)?;
         put_metadata_in(&transaction, &history_refresh_view_key(&vehicle_key), &value)?;
         self.maybe_stream_fault(StreamFaultPoint::Commit)?;
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
         Ok(Ok(writes))
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// Drive routes: the positions of a closed source drive, served by
+// /drives/{id}/positions without waiting for a pack rebuild.
+//
+// They live in a side table, never in `materialised_positions`: that table is
+// the Hub collector's own rows (the import seam, terrain enrichment, the
+// coverage and high-water readers and the snapshot publisher all read it), and
+// twelve million source positions do not belong in it. One row per drive holds
+// the drive's whole route as a zstd-compressed JSON array of the same
+// `ProjectionPosition` rows the packs carry, so a page is one primary-key
+// lookup and a decode, and the table costs a few tens of bytes per position
+// instead of several hundred. The rows follow the drive: deleting the drive
+// deletes its route.
+// ---------------------------------------------------------------------------
+
+const DRIVE_ROUTE_POSITIONS_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS drive_route_positions (
+    vehicle_id TEXT NOT NULL,
+    drive_id INTEGER NOT NULL CHECK (drive_id > 0),
+    position_count INTEGER NOT NULL CHECK (position_count >= 0),
+    json_bytes INTEGER NOT NULL CHECK (json_bytes >= 0),
+    positions BLOB NOT NULL,
+    PRIMARY KEY (vehicle_id, drive_id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS drive_route_positions_follow_drive
+AFTER DELETE ON materialised_drives
+BEGIN
+    DELETE FROM drive_route_positions
+    WHERE vehicle_id = OLD.vehicle_id AND drive_id = OLD.drive_id;
+END;";
+
+fn drive_route_positions_table(connection: &Connection) -> Result<(), StoreError> {
+    let present = |connection: &Connection| -> Result<bool, StoreError> {
+        connection
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM sqlite_schema
+                 WHERE (type = 'table' AND name = 'drive_route_positions')
+                    OR (type = 'trigger' AND name = 'drive_route_positions_follow_drive')) = 2",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Migrate)
+    };
+    if present(connection)? {
+        return Ok(());
+    }
+    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
+        .map_err(StoreError::Migrate)?;
+    admit_writable_catalogue(&transaction)?;
+    if schema_version(&transaction)? == SCHEMA_VERSION && !present(&transaction)? {
+        transaction
+            .execute_batch(DRIVE_ROUTE_POSITIONS_SCHEMA)
+            .map_err(StoreError::Migrate)?;
+    }
+    transaction.commit().map_err(StoreError::Migrate)
+}
+
+/// One drive's route: the drive ID and every position of it.
+pub(crate) type DriveRoute = (i64, Vec<crate::hub_pack::ProjectionPosition>);
+
+const DRIVE_ROUTE_ZSTD_LEVEL: i32 = 6;
+/// The most JSON bytes one stored route may decode to (a route of this size is
+/// about a million positions); the stored size is checked before decoding.
+const DRIVE_ROUTE_MAX_JSON_BYTES: i64 = 256 * 1024 * 1024;
+/// The page-size ceiling of the positions route, as `drive_positions_window_page`.
+const PUBLIC_POSITIONS_MAXIMUM_FETCH: u32 = 2049;
+/// Drives one backfill pass looks up at a time.
+pub(crate) const DRIVE_ROUTE_BACKFILL_DRIVES: u32 = 64;
+
+fn invalid_route() -> StoreError {
+    StoreError::InvalidPublicProjectionIdentity("drive route")
+}
+
+fn encode_drive_route(positions: &[crate::hub_pack::ProjectionPosition]) -> Result<(Vec<u8>, i64), StoreError> {
+    let json = serde_json::to_vec(positions).map_err(StoreError::SerializeLifecycleRow)?;
+    let size = i64::try_from(json.len()).map_err(|_| invalid_route())?;
+    if size > DRIVE_ROUTE_MAX_JSON_BYTES {
+        return Err(invalid_route());
+    }
+    let blob = zstd::bulk::compress(&json, DRIVE_ROUTE_ZSTD_LEVEL).map_err(|_| invalid_route())?;
+    Ok((blob, size))
+}
+
+fn decode_drive_route(
+    blob: &[u8],
+    json_bytes: i64,
+    position_count: i64,
+    drive_id: i64,
+) -> Result<Vec<crate::hub_pack::ProjectionPosition>, StoreError> {
+    if !(0..=DRIVE_ROUTE_MAX_JSON_BYTES).contains(&json_bytes) {
+        return Err(invalid_route());
+    }
+    let capacity = usize::try_from(json_bytes).map_err(|_| invalid_route())?;
+    let json = zstd::bulk::decompress(blob, capacity).map_err(|_| invalid_route())?;
+    let positions: Vec<crate::hub_pack::ProjectionPosition> =
+        serde_json::from_slice(&json).map_err(StoreError::DeserializeLifecycleRow)?;
+    if i64::try_from(positions.len()).ok() != Some(position_count)
+        || positions.iter().any(|position| position.drive_id != Some(drive_id))
+    {
+        return Err(invalid_route());
+    }
+    Ok(positions)
+}
+
+/// Stores the routes of source drives that have a row in the read model:
+/// `replace` writes the route as given (a changed one is replaced, an
+/// identical one is left), otherwise a drive that already has one keeps it.
+/// Returns the routes written. Source rows only.
+fn put_drive_routes_in(
+    transaction: &Transaction<'_>,
+    vehicle_key: &str,
+    routes: &[DriveRoute],
+    replace: bool,
+) -> Result<u64, StoreError> {
+    use crate::db::hub_ids::is_hub_id;
+
+    let mut written = 0_u64;
+    for (drive_id, positions) in routes {
+        if *drive_id <= 0
+            || is_hub_id(*drive_id)
+            || positions.iter().any(|position| {
+                position.drive_id != Some(*drive_id) || position.id <= 0 || is_hub_id(position.id)
+            })
+        {
+            return Err(StoreError::InvalidImportGeneration);
+        }
+        let (blob, json_bytes) = encode_drive_route(positions)?;
+        let count = i64::try_from(positions.len()).map_err(|_| invalid_route())?;
+        let conflict = if replace {
+            "DO UPDATE SET position_count = excluded.position_count, json_bytes = excluded.json_bytes,
+                           positions = excluded.positions
+             WHERE drive_route_positions.positions IS NOT excluded.positions"
+        } else {
+            "DO NOTHING"
+        };
+        written += u64::try_from(
+            transaction
+                .execute(
+                    &format!(
+                        "INSERT INTO drive_route_positions(vehicle_id, drive_id, position_count, json_bytes, positions)
+                         SELECT ?1, ?2, ?3, ?4, ?5
+                          WHERE EXISTS(SELECT 1 FROM materialised_drives WHERE vehicle_id = ?1 AND drive_id = ?2)
+                         ON CONFLICT(vehicle_id, drive_id) {conflict}"
+                    ),
+                    params![vehicle_key, drive_id, count, json_bytes, blob],
+                )
+                .map_err(StoreError::LifecycleWrite)?,
+        )
+        .unwrap_or(0);
+    }
+    Ok(written)
+}
+
+fn delete_drive_routes_in(transaction: &Connection, vehicle_key: &str, drive_ids: &[i64]) -> Result<u64, StoreError> {
+    let mut removed = 0_u64;
+    for id in drive_ids {
+        removed += u64::try_from(
+            transaction
+                .execute(
+                    "DELETE FROM drive_route_positions WHERE vehicle_id = ?1 AND drive_id = ?2",
+                    params![vehicle_key, id],
+                )
+                .map_err(StoreError::LifecycleWrite)?,
+        )
+        .unwrap_or(0);
+    }
+    Ok(removed)
+}
+
+/// A full import publishes every drive's positions from the source again, and
+/// records the checkpoint it read them at. A stored route read before a source
+/// change would then disagree with the head for good: an equal checkpoint
+/// after a restart starts no refresh, and the backfill only reads missing
+/// routes. Run in the transaction that publishes the import, before its
+/// checkpoint replaces the prior basis: the routes of the drives the source
+/// changed between the basis they were read on (the prior import's
+/// checkpoint, or the incremental view's on that import) and the new
+/// checkpoint go, or every source route of the vehicle when the two cannot be
+/// compared. The backfill reads them again. Returns the routes dropped.
+fn invalidate_retained_drive_routes_in(
+    connection: &Connection,
+    vehicle_id: Uuid,
+    new: Option<&crate::source_db_reader::SourceDbPositionCheckpoint>,
+) -> Result<u64, StoreError> {
+    let present: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'drive_route_positions')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(StoreError::Query)?;
+    if !present {
+        return Ok(0);
+    }
+    let vehicle_key = vehicle_id.to_string();
+    let prior = metadata_value_in(connection, &history_position_checkpoint_key(vehicle_id))?
+        .and_then(|value| serde_json::from_str::<CommittedHistoryPositionCheckpoint>(&value).ok())
+        .filter(|recorded| recorded.binding.vehicle_id == vehicle_id);
+    let mut bases = Vec::new();
+    if let Some(prior) = prior {
+        if let Some(view) = history_refresh_view_in(connection, &vehicle_key)?
+            && view.revision == Some(prior.run_id)
+        {
+            bases.push(view.checkpoint);
+        }
+        bases.push(prior.checkpoint);
+    }
+    let changed: Option<std::collections::BTreeSet<i64>> = match new {
+        Some(new) if !bases.is_empty() => bases
+            .iter()
+            .map(|basis| new.refresh_changes(basis).map(|changes| changes.drives))
+            .collect::<Option<Vec<_>>>()
+            .map(|lists| lists.into_iter().flatten().collect()),
+        _ => None,
+    };
+    match changed {
+        Some(drives) => delete_drive_routes_in(connection, &vehicle_key, &drives.into_iter().collect::<Vec<_>>()),
+        None => Ok(u64::try_from(
+            connection
+                .execute("DELETE FROM drive_route_positions WHERE vehicle_id = ?1", params![vehicle_key])
+                .map_err(StoreError::LifecycleWrite)?,
+        )
+        .unwrap_or(0)),
+    }
+}
+
+impl HubStore {
+    /// Source drives of the vehicle that have no stored route yet, newest
+    /// first (the drives an App needs first), at most `limit`.
+    pub(crate) fn drive_ids_missing_route(&self, vehicle_id: Uuid, limit: u32) -> Result<Vec<i64>, StoreError> {
+        use crate::db::hub_ids::HUB_ID_BASE;
+
+        if vehicle_id.is_nil() {
+            return Err(StoreError::NilVehicleId);
+        }
+        let connection = self.open_read_only_connection()?;
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT d.drive_id FROM materialised_drives d
+                  WHERE d.vehicle_id = ?1 AND d.drive_id < ?2
+                    AND CAST(json_extract(d.drive_json, '$.end_date_ms') AS INTEGER) > 0
+                    AND NOT EXISTS (SELECT 1 FROM drive_route_positions r
+                                     WHERE r.vehicle_id = d.vehicle_id AND r.drive_id = d.drive_id)
+                    AND NOT EXISTS (SELECT 1 FROM materialised_positions p INDEXED BY materialised_positions_drive
+                                     WHERE p.vehicle_id = d.vehicle_id AND p.drive_id = d.drive_id)
+                  ORDER BY d.drive_id DESC LIMIT ?3",
+            )
+            .map_err(StoreError::Query)?;
+        let rows = statement
+            .query_map(params![vehicle_id.to_string(), HUB_ID_BASE, limit], |row| row.get::<_, i64>(0))
+            .map_err(StoreError::Query)?;
+        rows.collect::<Result<_, _>>().map_err(StoreError::Query)
+    }
+
+    /// Stores routes read after the drives were published (the backfill):
+    /// only for drives that still have none, and not while the Hub's own rows
+    /// or a repair layer shape the vehicle's drives. Returns the routes
+    /// written.
+    pub(crate) fn commit_drive_routes(
+        &self,
+        _publication_gate: &PublicationGate,
+        vehicle_id: Uuid,
+        routes: &[DriveRoute],
+    ) -> Result<u64, StoreError> {
+        if vehicle_id.is_nil() {
+            return Err(StoreError::NilVehicleId);
+        }
+        let vehicle_key = vehicle_id.to_string();
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::Begin)?;
+        if history_view_refresh_refusal_in(&transaction, vehicle_id)?.is_some() {
+            return Ok(0);
+        }
+        let written = put_drive_routes_in(&transaction, &vehicle_key, routes, false)?;
+        transaction.commit().map_err(StoreError::LifecycleWrite)?;
+        Ok(written)
+    }
+
+    /// Drops the stored routes of drives whose positions the source changed
+    /// and the refresh could not re-read in step; the backfill reads them
+    /// again. Never leaves a stale route.
+    pub(crate) fn discard_drive_routes(
+        &self,
+        _publication_gate: &PublicationGate,
+        vehicle_id: Uuid,
+        drive_ids: &[i64],
+    ) -> Result<u64, StoreError> {
+        if vehicle_id.is_nil() {
+            return Err(StoreError::NilVehicleId);
+        }
+        let vehicle_key = vehicle_id.to_string();
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::Begin)?;
+        let removed = delete_drive_routes_in(&transaction, &vehicle_key, drive_ids)?;
+        transaction.commit().map_err(StoreError::LifecycleWrite)?;
+        Ok(removed)
+    }
+
+    /// Drives with a stored route and the positions they hold, for the status
+    /// readers and the tests.
+    pub fn drive_route_totals(&self, vehicle_id: Uuid) -> Result<(u64, u64), StoreError> {
+        let connection = self.open_read_only_connection()?;
+        let (drives, positions): (i64, Option<i64>) = connection
+            .query_row(
+                "SELECT COUNT(*), SUM(position_count) FROM drive_route_positions WHERE vehicle_id = ?1",
+                params![vehicle_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(StoreError::Query)?;
+        Ok((u64::try_from(drives).unwrap_or(0), u64::try_from(positions.unwrap_or(0)).unwrap_or(0)))
+    }
+
+    /// One bounded page of a drive's positions for the public read API, in
+    /// `(date_ms, id)` order inside the half-open window `[from_ms, to_ms)`,
+    /// after the keyset `after`, with the arguments and limits of
+    /// `drive_positions_window_page`. A drive with a stored route is served
+    /// from it; any other drive (one the Hub collected itself) from its
+    /// collected positions. The caller looks the parent drive up first.
+    pub fn public_drive_positions_page(
+        &self,
+        vehicle_id: Uuid,
+        drive_id: i64,
+        from_ms: i64,
+        to_ms: i64,
+        after: Option<(i64, i64)>,
+        limit: u32,
+    ) -> Result<Vec<PublicPositionRow>, StoreError> {
+        if vehicle_id.is_nil() {
+            return Err(StoreError::NilVehicleId);
+        }
+        if drive_id <= 0 {
+            return Err(StoreError::InvalidDriveId);
+        }
+        let (after_date_ms, after_id) =
+            validate_public_page_arguments(from_ms, to_ms, after, limit, PUBLIC_POSITIONS_MAXIMUM_FETCH, (-1, 0))?;
+        let stored: Option<(i64, i64, Vec<u8>)> = self
+            .open_read_only_connection()?
+            .query_row(
+                "SELECT position_count, json_bytes, positions FROM drive_route_positions
+                  WHERE vehicle_id = ?1 AND drive_id = ?2",
+                params![vehicle_id.to_string(), drive_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(StoreError::Query)?;
+        let Some((count, json_bytes, blob)) = stored else {
+            return self.drive_positions_window_page(vehicle_id, drive_id, from_ms, to_ms, after, limit);
+        };
+        let mut positions = decode_drive_route(&blob, json_bytes, count, drive_id)?;
+        positions.retain(|position| {
+            position.date_ms >= from_ms
+                && position.date_ms < to_ms
+                && (position.date_ms, position.id) > (after_date_ms, after_id)
+        });
+        positions.sort_unstable_by_key(|position| (position.date_ms, position.id));
+        positions.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        Ok(positions.into_iter().map(|position| PublicPositionRow { position, terrain: None }).collect())
     }
 }
 

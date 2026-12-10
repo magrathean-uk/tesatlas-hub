@@ -301,6 +301,21 @@ impl ProjectionPackWriter {
         )
     }
 
+    /// Write and locally verify one head-independent stable physical chunk
+    /// (`chunk_scope` `stable_v1`). The request's snapshot id, ordinal and
+    /// sequence only shape the returned transport metadata; none of them is
+    /// written into the pack, so the bytes depend on the rows and the chunk
+    /// identity (`pack_id`) alone.
+    pub fn write_stable_physical_chunk_2_2(
+        &self,
+        request: &ProjectionPackRequestV2_2<'_>,
+    ) -> Result<BuiltProjectionPack, ProjectionPackError> {
+        self.write_full_snapshot_2_2_with_purpose(
+            request,
+            ProjectionPackPurposeV2_2::HubSyncStableChunk,
+        )
+    }
+
     fn write_full_snapshot_2_2_with_purpose(
         &self,
         request: &ProjectionPackRequestV2_2<'_>,

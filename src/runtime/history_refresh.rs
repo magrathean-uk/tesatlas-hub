@@ -2,10 +2,19 @@
 
 //! One start, wake and periodic timer for the read-only history service.
 
-use std::{future::Future, path::PathBuf, time::Duration};
+use std::{
+    collections::HashMap,
+    future::Future,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
-use tokio::{sync::mpsc, task::JoinHandle};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinHandle,
+};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -13,7 +22,11 @@ use super::{
     broken_drive_repair::MaintenanceExclusion,
     shutdown::{ShutdownBudget, ShutdownTimedOut},
 };
-use crate::source_db_connection::ReadOnlySource;
+use crate::{
+    credentials::SourceDbPassword,
+    source_db_connection::ReadOnlySource,
+    source_db_reader::{SourceDbReadLimits, TailProbe, TailSnapshot, TailVerdict},
+};
 
 pub const FRESHNESS_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const OFFLINE_RETRY: Duration = Duration::from_secs(60);
@@ -226,11 +239,173 @@ pub struct HistoryFreshness {
 pub struct HistoryRefreshTurn {
     pub outcome: HistoryRefreshOutcome,
     pub retry_after: Option<Duration>,
+    /// The attempt changed what the read model shows (it applied a change or
+    /// published a rebuild): the per-vehicle change feed is bumped.
+    pub changed: bool,
+    /// A `Recent` attempt found no recent position or charge change behind
+    /// the recorder's edit counters (see [`HistoryRefreshNotes`]).
+    pub unexplained_edit: bool,
 }
 
 impl From<HistoryRefreshOutcome> for HistoryRefreshTurn {
     fn from(outcome: HistoryRefreshOutcome) -> Self {
-        Self { outcome, retry_after: None }
+        Self { outcome, retry_after: None, changed: false, unexplained_edit: false }
+    }
+}
+
+/// What an attempt reads from the recorder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshMode {
+    /// The full checkpoint comparison: the integrity sweep, the first
+    /// attempt, every retry and the answer to an edit or a counter reset.
+    Sweep,
+    /// The tail probe saw an append or a small-table change: only the tail of
+    /// the position and charge digests is read again.
+    Tail,
+    /// The probe saw an edit or deletion of a position or charge sample: the
+    /// last few ranges are read again, and an edit nothing there explains is
+    /// answered by the full comparison.
+    Recent,
+}
+
+/// Counters trail the data they count by up to ten seconds, so a `Recent`
+/// attempt that finds nothing right after one that found something is the
+/// lag, not an old edit: this long (at least three probe intervals) it is
+/// not escalated.
+const RECENT_GRACE_FLOOR: Duration = Duration::from_secs(45);
+
+/// One change feed per vehicle: a sequence that is bumped after every applied
+/// change, so a waiter (the Hub's wait route) wakes at once instead of
+/// polling. The value is a process-local counter that starts at 0 when the
+/// Hub starts; a consumer compares it with the last value it saw and treats
+/// any difference as "changed" (a restart restarts the count).
+#[derive(Clone, Default)]
+pub struct HistoryChangeFeed {
+    senders: Arc<Mutex<HashMap<Uuid, watch::Sender<u64>>>>,
+}
+
+impl HistoryChangeFeed {
+    fn sender(&self, vehicle_id: Uuid) -> watch::Sender<u64> {
+        let mut senders = self.senders.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        senders.entry(vehicle_id).or_insert_with(|| watch::channel(0).0).clone()
+    }
+
+    /// A receiver for the vehicle; its current value counts as seen.
+    pub fn subscribe(&self, vehicle_id: Uuid) -> watch::Receiver<u64> {
+        self.sender(vehicle_id).subscribe()
+    }
+
+    /// The vehicle's current sequence.
+    pub fn sequence(&self, vehicle_id: Uuid) -> u64 {
+        *self.sender(vehicle_id).borrow()
+    }
+
+    /// Records one applied change and wakes every waiter; returns the new sequence.
+    pub fn publish(&self, vehicle_id: Uuid) -> u64 {
+        let sender = self.sender(vehicle_id);
+        sender.send_modify(|sequence| *sequence = sequence.wrapping_add(1));
+        *sender.borrow()
+    }
+}
+
+/// What a probe step saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeStep {
+    /// The recorder answered; this is what changed since the previous probe.
+    Verdict(TailVerdict),
+    /// The recorder did not answer (down, refusing, timed out).
+    Unavailable,
+}
+
+/// The source of probe steps; `TailWatcher` is the production one.
+pub trait RecorderProbe: Send + 'static {
+    fn probe(&mut self) -> impl Future<Output = ProbeStep> + Send;
+}
+
+/// The loop's settings for the tail probe.
+pub struct Probing<P> {
+    pub probe: P,
+    /// Seconds between probes (the configured interval).
+    pub interval: Duration,
+    /// How long after the last full checkpoint the next one runs.
+    pub sweep_interval: Duration,
+    pub vehicle_id: Uuid,
+    /// Called at most every [`VERIFIED_RECORD_INTERVAL`] while probes find the
+    /// recorder current: the status reads "current" from the last success.
+    pub verified: Box<dyn FnMut() + Send>,
+}
+
+/// A probe that found nothing to do records that the history is current at
+/// most this often (the freshness window is 30 minutes).
+pub const VERIFIED_RECORD_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+/// Production probe: one long-lived reader session, reopened after a failure,
+/// and the snapshot of the previous step to compare against. The first step
+/// after a (re)connection reads a baseline.
+pub struct TailWatcher {
+    source: ReadOnlySource,
+    password: SourceDbPassword,
+    car_id: i64,
+    limits: SourceDbReadLimits,
+    probe: Option<TailProbe>,
+    previous: Option<TailSnapshot>,
+}
+
+impl TailWatcher {
+    pub fn new(
+        source: ReadOnlySource,
+        password: SourceDbPassword,
+        car_id: i64,
+        mut limits: SourceDbReadLimits,
+    ) -> Self {
+        limits.connect_timeout = limits.connect_timeout.min(Duration::from_secs(8));
+        Self { source, password, car_id, limits, probe: None, previous: None }
+    }
+
+    async fn step(&mut self) -> Result<TailVerdict, crate::source_db_reader::SourceDbReaderError> {
+        if self.probe.as_ref().is_some_and(TailProbe::is_closed) {
+            self.probe = None;
+        }
+        if self.probe.is_none() {
+            self.probe = Some(TailProbe::connect(&self.source, &self.password, self.car_id, self.limits).await?);
+        }
+        let read = self.probe.as_ref().expect("probe session opened").read().await;
+        let snapshot = match read {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                if let Some(probe) = self.probe.take() {
+                    probe.finish().await;
+                }
+                return Err(error);
+            }
+        };
+        let verdict = self.previous.as_ref().map_or(TailVerdict::Unchanged, |previous| snapshot.verdict_since(previous));
+        self.previous = Some(snapshot);
+        Ok(verdict)
+    }
+}
+
+impl RecorderProbe for TailWatcher {
+    async fn probe(&mut self) -> ProbeStep {
+        match self.step().await {
+            Ok(verdict) => ProbeStep::Verdict(verdict),
+            Err(error) => {
+                tracing::info!(%error, "history tail probe could not read the source");
+                // The next step starts from a fresh baseline: nothing can be
+                // said about the time in between.
+                self.previous = None;
+                ProbeStep::Unavailable
+            }
+        }
+    }
+}
+
+/// The type of an absent probe.
+pub struct NoProbe;
+
+impl RecorderProbe for NoProbe {
+    async fn probe(&mut self) -> ProbeStep {
+        ProbeStep::Unavailable
     }
 }
 
@@ -240,26 +415,75 @@ pub const EARLIEST_REBUILD_RETRY: Duration = Duration::from_secs(60);
 
 pub struct HistoryRefresh {
     wake: mpsc::Sender<()>,
+    catch_up: mpsc::Sender<()>,
     stop: CancellationToken,
     task: JoinHandle<()>,
+    changes: HistoryChangeFeed,
 }
 
 impl HistoryRefresh {
-    pub fn start<Run, Attempt, Ended>(maintenance: MaintenanceExclusion, run: Run) -> Self
+    /// The earlier shape: one attempt, then the fixed 30-minute cycle, no probe.
+    pub fn start<Run, Attempt, Ended>(maintenance: MaintenanceExclusion, mut run: Run) -> Self
     where
         Run: FnMut(CancellationToken) -> Attempt + Send + 'static,
         Attempt: Future<Output = Ended> + Send + 'static,
         Ended: Into<HistoryRefreshTurn> + 'static,
     {
+        Self::spawn::<NoProbe, _, _, _>(maintenance, None, move |stop, _mode| run(stop))
+    }
+
+    /// The tail-probe shape: a full checkpoint attempt first and then every
+    /// `sweep_interval`, a probe every `interval` in between that sends an
+    /// append to a tail attempt and anything else to a full one at once.
+    pub fn start_probing<P, Run, Attempt, Ended>(maintenance: MaintenanceExclusion, probing: Probing<P>, run: Run) -> Self
+    where
+        P: RecorderProbe,
+        Run: FnMut(CancellationToken, RefreshMode) -> Attempt + Send + 'static,
+        Attempt: Future<Output = Ended> + Send + 'static,
+        Ended: Into<HistoryRefreshTurn> + 'static,
+    {
+        Self::spawn(maintenance, Some(probing), run)
+    }
+
+    fn spawn<P, Run, Attempt, Ended>(maintenance: MaintenanceExclusion, probing: Option<Probing<P>>, run: Run) -> Self
+    where
+        P: RecorderProbe,
+        Run: FnMut(CancellationToken, RefreshMode) -> Attempt + Send + 'static,
+        Attempt: Future<Output = Ended> + Send + 'static,
+        Ended: Into<HistoryRefreshTurn> + 'static,
+    {
         let (wake, requests) = mpsc::channel(1);
+        let (catch_up, catch_ups) = mpsc::channel(1);
         let stop = CancellationToken::new();
-        let task = tokio::spawn(refresh_loop(maintenance, requests, stop.clone(), run));
-        Self { wake, stop, task }
+        let changes = HistoryChangeFeed::default();
+        let task = tokio::spawn(refresh_loop(
+            maintenance,
+            Signals { wake: requests, catch_up: catch_ups },
+            stop.clone(),
+            run,
+            probing,
+            changes.clone(),
+        ));
+        Self { wake, catch_up, stop, task, changes }
+    }
+
+    /// The per-vehicle change feed (see [`HistoryChangeFeed`]): bumped after
+    /// every applied change, for the wait route to subscribe to.
+    pub fn change_feed(&self) -> HistoryChangeFeed {
+        self.changes.clone()
     }
 
     /// A wake signal can be duplicated by the OS while the Mac resumes.
     pub fn wake_handle(&self) -> mpsc::Sender<()> {
         self.wake.clone()
+    }
+
+    /// Asks for a turn that only has to bring what the read model already
+    /// holds to the App (a first pairing, a device that reads only the
+    /// physical head): with a probe it reads the recorder's tail, not the
+    /// whole history. A turn already running or queued covers it.
+    pub fn catch_up_handle(&self) -> mpsc::Sender<()> {
+        self.catch_up.clone()
     }
 
     pub fn request_stop(&self) {
@@ -291,39 +515,102 @@ impl Drop for HistoryRefresh {
     }
 }
 
-async fn refresh_loop<Run, Attempt, Ended>(
+/// The worst of two verdicts: a sweep covers a recent edit covers a tail covers nothing.
+fn worse(a: TailVerdict, b: TailVerdict) -> TailVerdict {
+    match (a, b) {
+        (TailVerdict::Sweep, _) | (_, TailVerdict::Sweep) => TailVerdict::Sweep,
+        (TailVerdict::Recent, _) | (_, TailVerdict::Recent) => TailVerdict::Recent,
+        (TailVerdict::Tail, _) | (_, TailVerdict::Tail) => TailVerdict::Tail,
+        _ => TailVerdict::Unchanged,
+    }
+}
+
+/// What wakes the refresh loop besides its timers and probes.
+struct Signals {
+    wake: mpsc::Receiver<()>,
+    catch_up: mpsc::Receiver<()>,
+}
+
+async fn refresh_loop<P, Run, Attempt, Ended>(
     maintenance: MaintenanceExclusion,
-    mut wake: mpsc::Receiver<()>,
+    signals: Signals,
     stop: CancellationToken,
     mut run: Run,
+    mut probing: Option<Probing<P>>,
+    changes: HistoryChangeFeed,
 ) where
-    Run: FnMut(CancellationToken) -> Attempt,
+    P: RecorderProbe,
+    Run: FnMut(CancellationToken, RefreshMode) -> Attempt,
     Attempt: Future<Output = Ended>,
     Ended: Into<HistoryRefreshTurn>,
 {
+    let Signals { mut wake, mut catch_up } = signals;
     let mut is_retry = false;
     let mut mac_wake = MacWake::new();
+    let mut mode = RefreshMode::Sweep;
+    let mut last_sweep = tokio::time::Instant::now();
+    let mut last_verified = tokio::time::Instant::now();
+    let mut last_explained: Option<tokio::time::Instant> = None;
+    let sweep_interval = probing.as_ref().map_or(FRESHNESS_INTERVAL, |probing| probing.sweep_interval);
     loop {
         let turn = tokio::select! {
             biased;
             () = stop.cancelled() => return,
             turn = maintenance.take_async() => turn,
         };
-        let report = super::telemetry::Job::start("history-refresh", FRESHNESS_INTERVAL.as_secs() / 60);
-        let ended: HistoryRefreshTurn = run(stop.child_token()).await.into();
+        // The baseline is read before a full checkpoint: whatever the
+        // recorder does while it runs shows up in the next probe.
+        if mode == RefreshMode::Sweep
+            && let Some(probing) = probing.as_mut()
+        {
+            let _ = probing.probe.probe().await;
+        }
+        let report = (mode == RefreshMode::Sweep)
+            .then(|| super::telemetry::Job::start("history-refresh", sweep_interval.as_secs() / 60));
+        let ended: HistoryRefreshTurn = run(stop.child_token(), mode).await.into();
         let outcome = ended.outcome;
-        report.finish(matches!(outcome, HistoryRefreshOutcome::Current));
+        if let Some(report) = report {
+            report.finish(matches!(outcome, HistoryRefreshOutcome::Current));
+        }
+        if mode == RefreshMode::Sweep {
+            last_sweep = tokio::time::Instant::now();
+        }
+        if ended.changed
+            && let Some(probing) = &probing
+        {
+            let sequence = changes.publish(probing.vehicle_id);
+            tracing::debug!(sequence, "history change feed advanced");
+        }
         drop(turn);
         // The attempt just ran on the available source and accounts for any
         // wake events received while waiting for maintenance or while busy.
         let _ = wake.try_recv();
         mac_wake.mark();
         is_retry = outcome == HistoryRefreshOutcome::SourceUnavailable && !is_retry;
+        let attempted = mode;
+        // Whatever the next attempt is, it is a full one unless a probe says
+        // the change is an append.
+        mode = RefreshMode::Sweep;
+        if attempted != RefreshMode::Sweep && ended.changed {
+            last_explained = Some(tokio::time::Instant::now());
+        }
+        if attempted == RefreshMode::Recent && ended.unexplained_edit && outcome == HistoryRefreshOutcome::Current {
+            let grace = probing
+                .as_ref()
+                .map_or(RECENT_GRACE_FLOOR, |probing| (probing.interval * 3).max(RECENT_GRACE_FLOOR));
+            if last_explained.is_none_or(|at| at.elapsed() > grace) {
+                // An edit of an older row: only the full comparison finds it.
+                tracing::info!("history edit counters moved with nothing recent behind them; running the full comparison");
+                continue;
+            }
+        }
+        let probing_phase = probing.is_some()
+            && matches!(outcome, HistoryRefreshOutcome::Current | HistoryRefreshOutcome::SourceUnavailable);
         let timer = async {
             if is_retry {
                 tokio::time::sleep(OFFLINE_RETRY).await;
             } else if outcome == HistoryRefreshOutcome::Current {
-                tokio::time::sleep(FRESHNESS_INTERVAL).await;
+                tokio::time::sleep_until(last_sweep + sweep_interval).await;
             } else if outcome == HistoryRefreshOutcome::NeedsAttention {
                 let wait = ended
                     .retry_after
@@ -334,6 +621,12 @@ async fn refresh_loop<Run, Attempt, Ended>(
             }
         };
         tokio::pin!(timer);
+        let probe_every = probing.as_ref().map_or(FRESHNESS_INTERVAL, |probing| probing.interval);
+        let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + probe_every, probe_every);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // What the probes have seen since the last attempt; a probe that
+        // could not read the recorder makes it a full checkpoint.
+        let mut pending = TailVerdict::Unchanged;
         loop {
             tokio::select! {
                 biased;
@@ -349,6 +642,55 @@ async fn refresh_loop<Run, Attempt, Ended>(
                     Some(()) if !is_retry => break,
                     Some(()) => {}
                 },
+                Some(()) = catch_up.recv(), if !is_retry => {
+                    // What a probe left pending still decides the turn.
+                    if probing.is_some() {
+                        mode = match pending {
+                            TailVerdict::Sweep => RefreshMode::Sweep,
+                            TailVerdict::Recent => RefreshMode::Recent,
+                            TailVerdict::Tail | TailVerdict::Unchanged => RefreshMode::Tail,
+                        };
+                    }
+                    break;
+                }
+                _ = ticks.tick(), if probing_phase => {
+                    let Some(probing) = probing.as_mut() else { continue };
+                    let step = probing.probe.probe().await;
+                    let answered = matches!(step, ProbeStep::Verdict(_));
+                    match step {
+                        ProbeStep::Unavailable => pending = worse(pending, TailVerdict::Sweep),
+                        // The recorder is back after a failed attempt: nothing
+                        // is known about the time it was away.
+                        ProbeStep::Verdict(_) if outcome == HistoryRefreshOutcome::SourceUnavailable => {
+                            pending = TailVerdict::Sweep;
+                        }
+                        ProbeStep::Verdict(verdict) => pending = worse(pending, verdict),
+                    }
+                    // A probe that could not read the recorder decides nothing;
+                    // the next one does (a pending sweep stays pending).
+                    if !answered {
+                        continue;
+                    }
+                    match pending {
+                        TailVerdict::Unchanged => {
+                            if outcome == HistoryRefreshOutcome::Current
+                                && last_verified.elapsed() >= VERIFIED_RECORD_INTERVAL
+                            {
+                                (probing.verified)();
+                                last_verified = tokio::time::Instant::now();
+                            }
+                        }
+                        TailVerdict::Tail => {
+                            mode = RefreshMode::Tail;
+                            break;
+                        }
+                        TailVerdict::Recent => {
+                            mode = RefreshMode::Recent;
+                            break;
+                        }
+                        TailVerdict::Sweep => break,
+                    }
+                }
             }
         }
     }
@@ -480,6 +822,8 @@ mod refusal_tests {
             std::future::ready(HistoryRefreshTurn {
                 outcome: HistoryRefreshOutcome::NeedsAttention,
                 retry_after,
+                changed: false,
+                unexplained_edit: false,
             })
         });
         // Waits are taken from the back: 3 h (capped at the normal 30 min),
@@ -599,5 +943,322 @@ mod refusal_tests {
             serde_json::to_value(HistoryRefreshReason::Unknown).unwrap(),
             HistoryRefreshReason::Unknown.as_str()
         );
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const PROBE: Duration = Duration::from_secs(15);
+    const SWEEP: Duration = Duration::from_secs(6 * 3600);
+
+    /// Scripted probe: pops steps; when the script is empty it keeps saying nothing changed.
+    #[derive(Clone, Default)]
+    struct Script {
+        steps: Arc<Mutex<std::collections::VecDeque<ProbeStep>>>,
+        probes: Arc<AtomicUsize>,
+    }
+
+    impl Script {
+        fn push(&self, step: ProbeStep) {
+            self.steps.lock().unwrap().push_back(step);
+        }
+
+        fn probes(&self) -> usize {
+            self.probes.load(Ordering::SeqCst)
+        }
+    }
+
+    impl RecorderProbe for Script {
+        async fn probe(&mut self) -> ProbeStep {
+            self.probes.fetch_add(1, Ordering::SeqCst);
+            self.steps.lock().unwrap().pop_front().unwrap_or(ProbeStep::Verdict(TailVerdict::Unchanged))
+        }
+    }
+
+    struct Harness {
+        runner: HistoryRefresh,
+        script: Script,
+        attempts: mpsc::UnboundedReceiver<RefreshMode>,
+        verified: Arc<AtomicUsize>,
+        vehicle: Uuid,
+    }
+
+    /// `outcomes`: what each attempt returns, in order (the last repeats).
+    fn harness(outcomes: Vec<(HistoryRefreshOutcome, bool, bool)>) -> Harness {
+        let script = Script::default();
+        let (seen, attempts) = mpsc::unbounded_channel();
+        let outcomes = Arc::new(Mutex::new(outcomes.into_iter().collect::<std::collections::VecDeque<_>>()));
+        let verified = Arc::new(AtomicUsize::new(0));
+        let vehicle = Uuid::from_u128(7);
+        let probing = Probing {
+            probe: script.clone(),
+            interval: PROBE,
+            sweep_interval: SWEEP,
+            vehicle_id: vehicle,
+            verified: {
+                let verified = Arc::clone(&verified);
+                Box::new(move || {
+                    verified.fetch_add(1, Ordering::SeqCst);
+                })
+            },
+        };
+        let runner = HistoryRefresh::start_probing(MaintenanceExclusion::default(), probing, move |_, mode| {
+            seen.send(mode).unwrap();
+            let mut outcomes = outcomes.lock().unwrap();
+            let (outcome, changed, unexplained_edit) =
+                if outcomes.len() > 1 { outcomes.pop_front().unwrap() } else { outcomes[0] };
+            std::future::ready(HistoryRefreshTurn { outcome, retry_after: None, changed, unexplained_edit })
+        });
+        Harness { runner, script, attempts, verified, vehicle }
+    }
+
+    async fn settle() {
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Advance in probe-sized steps so each tick is observed.
+    async fn advance(total: Duration) {
+        let mut left = total;
+        while !left.is_zero() {
+            let step = left.min(Duration::from_secs(1));
+            tokio::time::advance(step).await;
+            settle().await;
+            left -= step;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_change_costs_one_probe_per_interval_and_nothing_else_until_the_sweep() {
+        let mut h = harness(vec![(HistoryRefreshOutcome::Current, false, false)]);
+        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep), "the first attempt is a full checkpoint");
+        settle().await;
+        let after_start = h.script.probes();
+        advance(Duration::from_secs(3600)).await;
+        let probes = h.script.probes() - after_start;
+        assert_eq!(probes, 3600 / 15, "one probe per interval");
+        assert!(h.attempts.try_recv().is_err(), "an hour without change runs nothing else");
+        assert!(h.verified.load(Ordering::SeqCst) >= 11, "the status is kept current every few minutes");
+        assert!(h.verified.load(Ordering::SeqCst) <= 13);
+        advance(SWEEP - Duration::from_secs(3600) - Duration::from_secs(2)).await;
+        assert!(h.attempts.try_recv().is_err(), "not before the sweep interval");
+        advance(Duration::from_secs(4)).await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep), "the integrity sweep");
+        h.runner.request_stop();
+    }
+
+    /// Review H-9: a catch-up request (the first App pairing) runs a turn at
+    /// once, a tail one: the overlay then publishes what the read model holds
+    /// without waiting for the next recorder change or the sweep.
+    #[tokio::test(start_paused = true)]
+    async fn a_catch_up_request_runs_one_tail_turn_at_once() {
+        let mut h = harness(vec![(HistoryRefreshOutcome::Current, false, false)]);
+        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
+        settle().await;
+        advance(PROBE * 3).await;
+        assert!(h.attempts.try_recv().is_err(), "a quiet recorder runs nothing");
+        let catch_up = h.runner.catch_up_handle();
+        catch_up.try_send(()).unwrap();
+        settle().await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Tail), "the request runs a tail turn at once");
+        advance(PROBE * 3).await;
+        assert!(h.attempts.try_recv().is_err(), "and nothing after it");
+        // A probe that could not answer left a sweep pending: the request runs that.
+        h.script.push(ProbeStep::Unavailable);
+        advance(PROBE).await;
+        catch_up.try_send(()).unwrap();
+        settle().await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep));
+        h.runner.request_stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_append_runs_one_tail_attempt_bumps_the_feed_and_leaves_the_sweep_time_alone() {
+        let mut h = harness(vec![(HistoryRefreshOutcome::Current, false, false), (HistoryRefreshOutcome::Current, true, false)]);
+        let feed = h.runner.change_feed();
+        let mut waiter = feed.subscribe(h.vehicle);
+        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
+        settle().await;
+        assert_eq!(feed.sequence(h.vehicle), 0, "an attempt that changed nothing publishes nothing");
+        advance(Duration::from_secs(100)).await;
+        h.script.push(ProbeStep::Verdict(TailVerdict::Tail));
+        advance(PROBE).await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Tail), "an append reads only the tail");
+        assert!(waiter.has_changed().unwrap(), "a waiter wakes");
+        assert_eq!(*waiter.borrow_and_update(), 1);
+        assert_eq!(feed.sequence(h.vehicle), 1);
+        assert!(h.attempts.try_recv().is_err(), "one tail attempt for one change");
+        // The sweep is still due 6 h after the first one, not after the tail attempt.
+        advance(SWEEP - Duration::from_secs(100) - PROBE - Duration::from_secs(5)).await;
+        assert!(h.attempts.try_recv().is_err());
+        advance(Duration::from_secs(10)).await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep));
+        h.runner.request_stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_edit_or_a_counter_reset_runs_the_full_comparison_at_once() {
+        let mut h = harness(vec![(HistoryRefreshOutcome::Current, false, false)]);
+        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
+        settle().await;
+        h.script.push(ProbeStep::Verdict(TailVerdict::Sweep));
+        advance(PROBE).await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep));
+        h.runner.request_stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_edit_nothing_recent_explains_runs_the_full_comparison_at_once() {
+        let mut h = harness(vec![
+            (HistoryRefreshOutcome::Current, false, false),
+            (HistoryRefreshOutcome::Current, false, true),
+            (HistoryRefreshOutcome::Current, false, false),
+        ]);
+        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
+        settle().await;
+        h.script.push(ProbeStep::Verdict(TailVerdict::Recent));
+        advance(PROBE).await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Recent), "the recent ranges first");
+        settle().await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep), "then the full comparison, without waiting for a probe");
+        assert!(h.attempts.try_recv().is_err());
+        h.runner.request_stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn counters_that_lag_a_change_just_applied_are_not_an_old_edit() {
+        let mut h = harness(vec![
+            (HistoryRefreshOutcome::Current, false, false),
+            (HistoryRefreshOutcome::Current, true, false),
+            (HistoryRefreshOutcome::Current, false, true),
+            (HistoryRefreshOutcome::Current, false, true),
+        ]);
+        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
+        settle().await;
+        // A drive closes; its elevation back-fill follows, and the counters trail it.
+        h.script.push(ProbeStep::Verdict(TailVerdict::Tail));
+        advance(PROBE).await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Tail));
+        h.script.push(ProbeStep::Verdict(TailVerdict::Recent));
+        advance(PROBE).await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Recent));
+        settle().await;
+        assert!(h.attempts.try_recv().is_err(), "within the grace the unexplained edit is the counters' lag");
+        // Long after, the same finding is an older row.
+        advance(Duration::from_secs(120)).await;
+        h.script.push(ProbeStep::Verdict(TailVerdict::Recent));
+        advance(PROBE).await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Recent));
+        settle().await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep));
+        h.runner.request_stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tail_and_a_sweep_seen_together_run_the_sweep_once() {
+        let mut h = harness(vec![(HistoryRefreshOutcome::Current, false, false)]);
+        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
+        settle().await;
+        h.script.push(ProbeStep::Verdict(TailVerdict::Tail));
+        advance(PROBE).await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Tail));
+        settle().await;
+        h.script.push(ProbeStep::Verdict(TailVerdict::Sweep));
+        advance(PROBE).await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep));
+        assert!(h.attempts.try_recv().is_err());
+        h.runner.request_stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_recorder_that_goes_away_and_comes_back_gets_a_full_comparison_not_a_guess() {
+        let mut h = harness(vec![(HistoryRefreshOutcome::Current, false, false)]);
+        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
+        settle().await;
+        for _ in 0..4 {
+            h.script.push(ProbeStep::Unavailable);
+        }
+        advance(PROBE * 4).await;
+        assert!(h.attempts.try_recv().is_err(), "an unreachable recorder runs nothing");
+        // Back, and the first answer carries no verdict (a fresh baseline).
+        h.script.push(ProbeStep::Verdict(TailVerdict::Unchanged));
+        advance(PROBE).await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep), "nothing is known about the gap");
+        h.runner.request_stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_recorder_back_after_two_failed_attempts_is_picked_up_without_a_wake() {
+        let outcomes = vec![
+            (HistoryRefreshOutcome::SourceUnavailable, false, false),
+            (HistoryRefreshOutcome::SourceUnavailable, false, false),
+            (HistoryRefreshOutcome::Current, true, false),
+        ];
+        let mut h = harness(outcomes);
+        for _ in 0..1_000 {
+            h.script.push(ProbeStep::Unavailable);
+        }
+        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
+        advance(OFFLINE_RETRY).await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep));
+        // Two failures in a row: without a probe the loop now waits for a wake.
+        advance(Duration::from_secs(3600)).await;
+        assert!(h.attempts.try_recv().is_err());
+        h.script.steps.lock().unwrap().clear();
+        advance(PROBE).await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep), "the probe saw the recorder answer");
+        h.runner.request_stop();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rebuild_that_needs_attention_is_never_probed_around() {
+        let mut h = harness(vec![(HistoryRefreshOutcome::NeedsAttention, false, false)]);
+        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
+        settle().await;
+        let before = h.script.probes();
+        h.script.push(ProbeStep::Verdict(TailVerdict::Tail));
+        advance(ATTENTION_RETRY - Duration::from_secs(2)).await;
+        assert_eq!(h.script.probes(), before, "no probes while the refresh needs attention");
+        assert!(h.attempts.try_recv().is_err());
+        advance(Duration::from_secs(4)).await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep));
+        h.runner.request_stop();
+    }
+
+    #[test]
+    fn the_change_feed_is_per_vehicle_and_wakes_waiters() {
+        let feed = HistoryChangeFeed::default();
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut waiter = feed.subscribe(a);
+        assert!(!waiter.has_changed().unwrap());
+        assert_eq!(feed.publish(a), 1);
+        assert_eq!(feed.publish(a), 2);
+        assert_eq!(feed.sequence(b), 0, "another vehicle is untouched");
+        assert!(waiter.has_changed().unwrap());
+        assert_eq!(*waiter.borrow_and_update(), 2);
+        let late = feed.subscribe(a);
+        assert_eq!(*late.borrow(), 2, "a late subscriber starts at the current value");
+        assert!(!late.has_changed().unwrap());
+    }
+
+    #[test]
+    fn history_settings_default_to_a_15_second_probe_and_a_six_hour_sweep() {
+        let config = crate::config::HistoryConfig::default();
+        assert_eq!((config.probe_interval_seconds, config.integrity_sweep_minutes), (15, 360));
+        assert!(config.validate().is_ok());
+        for (probe, sweep) in [(4, 360), (61, 360), (15, 4), (15, 10_081)] {
+            let bad = crate::config::HistoryConfig { probe_interval_seconds: probe, integrity_sweep_minutes: sweep };
+            assert!(bad.validate().is_err(), "{probe} {sweep}");
+        }
+        let parsed: crate::config::HubConfig = toml::from_str(
+            "data_dir = \"/tmp/x\"\nbind = \"127.0.0.1:1\"\n[history]\nprobe_interval_seconds = 5\nintegrity_sweep_minutes = 30\n",
+        )
+        .expect("history section");
+        assert_eq!(parsed.history.probe_interval(), Duration::from_secs(5));
+        assert_eq!(parsed.history.integrity_sweep_interval(), Duration::from_secs(1800));
     }
 }

@@ -136,7 +136,7 @@ impl ViewFixture {
     async fn checkpoint_first(&self) -> Option<(SourceDbImportReport, Option<HistoryViewRefreshStats>)> {
         refresh_from_checkpoint(
             &self.store, &self.source, &self.password, &self.request, self.vehicle, view_refresh_limits(), 0,
-            &mut false,
+            HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(),
         )
             .await
             .expect("checkpoint-first refresh")
@@ -223,9 +223,15 @@ async fn incremental_view_refresh_reads_and_writes_only_an_appended_drive_and_ch
     assert!(stats.reads.session_rows <= drives + 16, "{stats:?}");
     assert_eq!(
         stats.writes,
-        crate::db::HistoryViewWrites { drives_written: 1, charges_written: 1, samples_written: 2, ..Default::default() },
+        crate::db::HistoryViewWrites {
+            drives_written: 1, charges_written: 1, samples_written: 2,
+            // The routes of the two drives the changed range names.
+            routes_written: 2, ..Default::default()
+        },
     );
-    assert_eq!(report.projected_rows, 4);
+    assert_eq!(report.projected_rows, 6);
+    // Their positions only: the new drive's four and the open drive's three.
+    assert!(stats.reads.route_positions <= 8, "{stats:?}");
     // The reported latest drive and charge follow the view.
     let freshness = fixture.store.history_freshness(
         Some(&fixture.store.history_refresh_basis(fixture.vehicle).unwrap().expect("basis").0),
@@ -259,8 +265,15 @@ async fn incremental_view_refresh_reprojects_only_the_drive_of_an_edited_old_pos
     assert!((1..=4).contains(&stats.affected_drives), "{stats:?}");
     assert_eq!(stats.affected_charging_processes, 0, "{stats:?}");
     assert_eq!(stats.reads.charge_samples, 0, "{stats:?}");
-    // The drive's end coordinates are part of its row; nothing else changed.
-    assert_eq!(stats.writes, crate::db::HistoryViewWrites { drives_written: 1, ..Default::default() }, "{stats:?}");
+    // The drive's end coordinates are part of its row; nothing else changed
+    // but the routes of the three drives the edited range names, which the
+    // view had none of yet (the positions of each are read, once).
+    assert_eq!(
+        stats.writes,
+        crate::db::HistoryViewWrites { drives_written: 1, routes_written: 3, ..Default::default() },
+        "{stats:?}"
+    );
+    assert!(stats.reads.route_positions <= 4 * 120, "{stats:?}");
     fixture.assert_equals_fresh_import("edit").await;
     fixture.assert_checkpoint_only("after the edit").await;
 }
@@ -367,12 +380,17 @@ async fn interrupted_incremental_view_refresh_keeps_the_last_view() {
     fixture.store.inject_stream_fault(crate::db::StreamFaultPoint::Commit);
     let failed = refresh_from_checkpoint(
         &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(), 0,
-        &mut false,
+        HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(),
     )
     .await;
     assert!(failed.is_err(), "the injected commit fault fails the refresh: {failed:?}");
     assert_eq!(view_read_model(&fixture.store, fixture.vehicle), model, "fault: the last view stays");
     assert_eq!(fixture.store.history_refresh_basis(fixture.vehicle).unwrap().expect("basis"), basis);
+    assert_eq!(
+        fixture.store.drive_route_totals(fixture.vehicle).unwrap().0,
+        0,
+        "fault: no drive route is stored without its drive"
+    );
 
     let stop = tokio_util::sync::CancellationToken::new();
     stop.cancel();
@@ -385,7 +403,9 @@ async fn interrupted_incremental_view_refresh_keeps_the_last_view() {
     assert_eq!(view_read_model(&fixture.store, fixture.vehicle), model, "stop: the last view stays");
 
     let (report, _) = fixture.incremental("the next refresh").await;
-    assert_eq!(report.projected_rows, 4, "{report:?}");
+    // The two drives, the charge and its samples, and the two drives' routes.
+    assert_eq!(report.projected_rows, 6, "{report:?}");
+    assert_eq!(fixture.store.drive_route_totals(fixture.vehicle).unwrap().0, 2, "the routes arrive with their drives");
     fixture.assert_equals_fresh_import("after the interruption").await;
 }
 

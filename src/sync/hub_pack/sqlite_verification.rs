@@ -375,7 +375,7 @@ fn verify_projection_sqlite_2_2(
     ] {
         verify_projection_foreign_keys(&connection, table, expected_foreign_keys)?;
     }
-    let expected_metadata = [
+    let mut expected_metadata = vec![
         ("protocol", "teslatlas-sync".to_owned()),
         ("pack_format", "hub_projection_sqlite".to_owned()),
         ("schema_major", HUB_PROJECTION_SCHEMA_V3.major.to_string()),
@@ -473,6 +473,7 @@ fn verify_projection_sqlite_2_2(
         ("head_sequence", request.sequence.to_inclusive.to_string()),
         ("row_count", row_count.to_string()),
     ];
+    adapt_metadata_to_purpose_v2_2(&mut expected_metadata, purpose);
     let mut expected_metadata = expected_metadata
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
@@ -538,8 +539,22 @@ fn verify_projection_sqlite_2_2_publication_identity(
     connection
         .execute_batch("PRAGMA trusted_schema = OFF;")
         .map_err(ProjectionPackError::ConfigureSqlite)?;
-    let expected = [
-        ("publication_scope", "hub_sync_v1_1_3_physical".to_owned()),
+    let mut statement = connection
+        .prepare("SELECT value FROM hub_pack_metadata WHERE key = ?1")
+        .map_err(ProjectionPackError::IntegrityCheck)?;
+    let stable = statement
+        .query_row(["publication_scope"], |row| row.get::<_, String>(0))
+        .optional()
+        .map_err(ProjectionPackError::IntegrityCheck)?
+        .as_deref()
+        == Some(STABLE_CHUNK_PUBLICATION_SCOPE);
+    let purpose = if stable {
+        ProjectionPackPurposeV2_2::HubSyncStableChunk
+    } else {
+        ProjectionPackPurposeV2_2::HubSyncV1_1_3Physical
+    };
+    let mut expected = vec![
+        ("publication_scope", purpose.publication_scope().to_owned()),
         ("ledger_state", "sealed_physical_source".to_owned()),
         ("reconciliation", "source_exact".to_owned()),
         ("pack_id", pack.pack_id.to_string()),
@@ -554,9 +569,20 @@ fn verify_projection_sqlite_2_2_publication_identity(
         ("head_sequence", manifest.head_sequence.to_string()),
         ("row_count", pack.row_count.to_string()),
     ];
-    let mut statement = connection
-        .prepare("SELECT value FROM hub_pack_metadata WHERE key = ?1")
-        .map_err(ProjectionPackError::IntegrityCheck)?;
+    adapt_metadata_to_purpose_v2_2(&mut expected, purpose);
+    if stable {
+        // A stable chunk is bound to a head only by the signed manifest, so
+        // its bytes must name no head at all.
+        for key in HEAD_IDENTITY_METADATA_KEYS {
+            let stored = statement
+                .query_row([key], |row| row.get::<_, String>(0))
+                .optional()
+                .map_err(ProjectionPackError::IntegrityCheck)?;
+            if stored.is_some() {
+                return Err(invalid("stable chunk names a head"));
+            }
+        }
+    }
     for (key, value) in expected {
         let stored = statement
             .query_row([key], |row| row.get::<_, String>(0))

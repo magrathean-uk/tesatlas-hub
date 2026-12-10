@@ -1,0 +1,128 @@
+{
+  "cases": [
+    {
+      "id": "stable18-month-1",
+      "description": "start of epoch",
+      "pg_us": 0,
+      "month": "2000-01"
+    },
+    {
+      "id": "stable18-month-2",
+      "description": "one microsecond before",
+      "pg_us": -1,
+      "month": "1999-12"
+    },
+    {
+      "id": "stable18-month-3",
+      "description": "last second of February 2026",
+      "pg_us": 825638399999999,
+      "month": "2026-02"
+    },
+    {
+      "id": "stable18-month-4",
+      "description": "first instant of March 2026",
+      "pg_us": 825638400000000,
+      "month": "2026-03"
+    },
+    {
+      "id": "stable18-month-5",
+      "description": "leap day 2028",
+      "pg_us": 888753600000000,
+      "month": "2028-02"
+    },
+    {
+      "id": "stable18-month-6",
+      "description": "last instant of 2026",
+      "pg_us": 852076799999999,
+      "month": "2026-12"
+    },
+    {
+      "id": "stable18-month-7",
+      "description": "first instant of 2027",
+      "pg_us": 852076800000000,
+      "month": "2027-01"
+    },
+    {
+      "id": "stable18-pack-id-1",
+      "description": "pack_id of part 0 of positions in 2026-03",
+      "vehicle_id": "33333333-3333-4333-8333-333333333333",
+      "name": "teslatlas-hub/schema-2.2/stable-chunk/2026-03/positions/0",
+      "pack_id": "0dbfe357-6e9e-5579-b770-d56f9df4d9c1"
+    },
+    {
+      "id": "stable18-pack-id-2",
+      "description": "pack_id of part 1 of positions in 2026-03",
+      "vehicle_id": "33333333-3333-4333-8333-333333333333",
+      "name": "teslatlas-hub/schema-2.2/stable-chunk/2026-03/positions/1",
+      "pack_id": "eaeec198-5cdd-59d0-b4a5-b5e6dca1a313"
+    },
+    {
+      "id": "stable18-pack-id-3",
+      "description": "pack_id of part 0 of drives in 2026-03",
+      "vehicle_id": "33333333-3333-4333-8333-333333333333",
+      "name": "teslatlas-hub/schema-2.2/stable-chunk/2026-03/drives/0",
+      "pack_id": "0dfbf94f-69f2-564f-8896-93329cb887fc"
+    },
+    {
+      "id": "stable18-pack-id-4",
+      "description": "pack_id of part 0 of charging in 2026-04",
+      "vehicle_id": "33333333-3333-4333-8333-333333333333",
+      "name": "teslatlas-hub/schema-2.2/stable-chunk/2026-04/charging/0",
+      "pack_id": "148c15b1-24a6-5fd2-8364-f3db89310a50"
+    },
+    {
+      "id": "stable18-pack-id-5",
+      "description": "pack_id of part 2 of updates in 2026-12",
+      "vehicle_id": "33333333-3333-4333-8333-333333333333",
+      "name": "teslatlas-hub/schema-2.2/stable-chunk/2026-12/updates/2",
+      "pack_id": "4502a2cd-c60c-5a8b-ab6d-708a87e81660"
+    },
+    {
+      "id": "stable18-pack-id-roots",
+      "description": "pack_id of the single chunk of a stage that has root rows only",
+      "vehicle_id": "33333333-3333-4333-8333-333333333333",
+      "name": "teslatlas-hub/schema-2.2/stable-chunk/roots/roots/0",
+      "pack_id": "cf9dd154-2e30-5b49-b4ab-c767eb508c19"
+    },
+    {
+      "id": "stable18-metadata-keys",
+      "description": "A stable chunk has none of these keys and has chunk_scope.",
+      "forbidden_keys": [
+        "snapshot_id",
+        "ordinal",
+        "base_sequence",
+        "head_sequence"
+      ],
+      "required_keys": {
+        "chunk_scope": "stable_v1",
+        "publication_scope": "hub_sync_v1_8_physical_stable"
+      }
+    },
+    {
+      "id": "stable18-manifest-order",
+      "description": "Manifest order within one vehicle.",
+      "order": [
+        "2026-03/drives/0",
+        "2026-03/charging/0",
+        "2026-03/positions/0",
+        "2026-03/positions/1",
+        "2026-03/states/0",
+        "2026-04/drives/0"
+      ]
+    },
+    {
+      "id": "stable18-negotiation-selected",
+      "description": "Exactly this header value selects the stable manifest.",
+      "request_headers": {
+        "x-teslatlas-sync-profile": "hub-sync-v1@1.8.0"
+      },
+      "expect": "stable"
+    },
+    {
+      "id": "stable18-negotiation-unselected",
+      "description": "No header, another value or more than one value gets the head-bound manifest.",
+      "request_headers": {},
+      "expect": "head_bound"
+    }
+  ]
+}

@@ -1894,6 +1894,7 @@ fn insert_pending_physical_v3_admission(
             ],
         )
         .map_err(StoreError::PublishManifest)?;
+    record_physical_v3_admitted_head_commitment(transaction, admission)?;
     for pack in &admission.manifest.chunks {
         transaction
             .execute(
@@ -1981,6 +1982,7 @@ fn insert_physical_v3_delta_transition(
             delta.receipt_json,delta.packs.len() as i64,total_compressed as i64,
             total_uncompressed as i64,delta.total_rows as i64,delta.impacted_roots_count as i64],
     ).map_err(StoreError::PublishManifest)?;
+    record_physical_v3_head_commitment(transaction, target, &receipt)?;
     for pack in &delta.packs {
         transaction.execute(
             "INSERT INTO physical_v3_delta_packs

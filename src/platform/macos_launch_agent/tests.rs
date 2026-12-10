@@ -151,6 +151,7 @@ fn source_run_config(temporary: &Path, data_dir: &Path) -> HubConfig {
         http: Default::default(),
         pairing: Default::default(),
         backup: Default::default(),
+        history: Default::default(),
     }
 }
 
@@ -970,6 +971,7 @@ fn idle_start_config(data_dir: &Path) -> HubConfig {
         http: Default::default(),
         pairing: Default::default(),
         backup: Default::default(),
+        history: Default::default(),
     }
 }
 

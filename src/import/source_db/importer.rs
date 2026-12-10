@@ -592,7 +592,7 @@ pub async fn import_selected_from_postgres_with_schema_22(
 /// Catch up an existing read-only history binding. Without an admitted
 /// predecessor this returns an error and leaves full imports to the operator.
 #[allow(clippy::too_many_arguments)]
-pub async fn refresh_selected_history(
+pub async fn refresh_selected_history_scoped(
     store: &HubStore,
     source: &ReadOnlySource,
     password: &SourceDbPassword,
@@ -600,6 +600,8 @@ pub async fn refresh_selected_history(
     request: &SourceDbImportRequest,
     vehicle_id: Uuid,
     mut limits: SourceDbReadLimits,
+    scope: HistoryRefreshScope,
+    notes: &mut HistoryRefreshNotes,
     stop: tokio_util::sync::CancellationToken,
 ) -> Result<SourceDbImportReport, SourceDbImportError> {
     use std::time::Duration;
@@ -617,23 +619,24 @@ pub async fn refresh_selected_history(
     if stop.is_cancelled() {
         return Err(SourceDbImportError::HistoryRefreshInterrupted);
     }
-    let mut basis_changed = false;
     let unchanged = tokio::select! {
         biased;
         _ = stop.cancelled() => return Err(SourceDbImportError::HistoryRefreshInterrupted),
         _ = tokio::time::sleep(HISTORY_REFRESH_CHECKPOINT_DEADLINE) => return Err(SourceDbImportError::HistoryRefreshTimedOut),
-        unchanged = refresh_if_source_unchanged(store, source, password, request, vehicle_id, limits, &mut basis_changed) => unchanged?,
+        unchanged = refresh_if_source_unchanged(store, source, password, request, vehicle_id, limits, scope, notes) => unchanged?,
     };
     if let Some(report) = unchanged {
+        backfill_drive_routes(store, source, password, request, vehicle_id, limits, &stop).await;
         return Ok(report);
     }
+    let route_stop = stop.clone();
     let budget = HistoryRefreshBudget {
         deadline: std::time::Instant::now() + Duration::from_secs(180),
         stop,
     };
     budget.check()?;
     let policy = CaptureCutoverPolicy::HistoryRefresh { vehicle_id, budget: &budget };
-    tokio::select! {
+    let report = tokio::select! {
         biased;
         _ = budget.stop.cancelled() => Err(SourceDbImportError::HistoryRefreshInterrupted),
         _ = tokio::time::sleep_until(budget.deadline.into()) => Err(SourceDbImportError::HistoryRefreshTimedOut),
@@ -642,7 +645,11 @@ pub async fn refresh_selected_history(
             SourceDbMigrationProgressReporter::default(), policy,
         ) => captured.map(|captured| captured.report),
     }
-    .map_err(|error| if basis_changed { name_basis_changed(error) } else { error })
+    .map_err(|error| if notes.basis_changed { name_basis_changed(error) } else { error })?;
+    // The full import publishes the sessions and the App's packs, not the
+    // read model's drive routes: read those for the drives that have none.
+    backfill_drive_routes(store, source, password, request, vehicle_id, limits, &route_stop).await;
+    Ok(report)
 }
 
 /// The checkpoint comparison found no comparable basis (the stored one has
@@ -665,6 +672,8 @@ fn name_basis_changed(error: SourceDbImportError) -> SourceDbImportError {
 
 // The refresh fast path for an unchanged source (H6).
 include!("importer/refresh_unchanged.rs");
+// The drive-route backfill that follows a refresh.
+include!("importer/route_backfill.rs");
 
 /// Selected-car schema-2.2 import with optional machine-readable progress.
 pub async fn import_selected_from_postgres_with_schema_22_and_progress(

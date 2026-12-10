@@ -1,0 +1,148 @@
+{
+  "cases": [
+    {
+      "body": {
+        "head_sequence": 3,
+        "live_sequence": 105
+      },
+      "description": "The client's live_sequence is behind the Hub's.",
+      "hub": {
+        "head_sequence": 3,
+        "live_sequence": 105
+      },
+      "id": "wait17-news-now",
+      "query": "after_live_sequence=104",
+      "status": 200
+    },
+    {
+      "body": {
+        "head_sequence": 3,
+        "live_sequence": 105
+      },
+      "description": "after_live_sequence=0 is answered at once.",
+      "hub": {
+        "head_sequence": 3,
+        "live_sequence": 105
+      },
+      "id": "wait17-never-synced",
+      "query": "after_live_sequence=0",
+      "status": 200
+    },
+    {
+      "body": {
+        "head_sequence": 3,
+        "live_sequence": 105
+      },
+      "description": "A client value above the Hub's means a restart; it is answered at once with the Hub's value.",
+      "hub": {
+        "head_sequence": 3,
+        "live_sequence": 105
+      },
+      "id": "wait17-hub-restarted",
+      "query": "after_live_sequence=9000",
+      "status": 200
+    },
+    {
+      "body": {
+        "head_sequence": 4,
+        "live_sequence": 105
+      },
+      "description": "A head the client does not hold is news, with an unchanged live sequence.",
+      "hub": {
+        "head_sequence": 4,
+        "live_sequence": 105
+      },
+      "id": "wait17-head-not-held",
+      "query": "after_live_sequence=105&after_head_sequence=3",
+      "status": 200
+    },
+    {
+      "description": "Nothing new: the wait ends at timeout_s with an empty 204.",
+      "hub": {
+        "head_sequence": 3,
+        "live_sequence": 105
+      },
+      "id": "wait17-current-timeout",
+      "query": "after_live_sequence=105&after_head_sequence=3&timeout_s=1",
+      "status": 204,
+      "waits_s": 1
+    },
+    {
+      "body": {
+        "head_sequence": 3,
+        "live_sequence": 106
+      },
+      "description": "A change while waiting wakes the wait: the live sequence moves by one.",
+      "hub": {
+        "head_sequence": 3,
+        "live_sequence": 105
+      },
+      "id": "wait17-published-while-waiting",
+      "query": "after_live_sequence=105",
+      "status": 200,
+      "then": "view refreshed"
+    },
+    {
+      "description": "A second wait of the same device ends the first.",
+      "id": "wait17-replaced",
+      "query": "after_live_sequence=105",
+      "status": 409
+    },
+    {
+      "description": "The 65th device with a wait is refused.",
+      "id": "wait17-global-bound",
+      "query": "after_live_sequence=105",
+      "retry_after": "5",
+      "status": 503
+    },
+    {
+      "description": "Each of these queries is an empty 400.",
+      "id": "wait17-query-strictness",
+      "queries": [
+        "",
+        "timeout_s=5",
+        "after_live_sequence=",
+        "after_live_sequence=-1",
+        "after_live_sequence=1&after_live_sequence=2",
+        "after_live_sequence=1&timeout_s=0",
+        "after_live_sequence=1&timeout_s=26",
+        "after_live_sequence=1&extra=1"
+      ],
+      "status": 400
+    },
+    {
+      "description": "hub-sync-v1@1.7.0 selected on a Hub that does not serve the live overlay: both tokens, after sync.packs and auth.revoke.",
+      "expect_tokens": [
+        "sync.pack_bundle",
+        "sync.live_wait"
+      ],
+      "id": "wait17-discovery-selected",
+      "request_header": "hub-sync-v1@1.7.0"
+    },
+    {
+      "description": "hub-sync-v1@1.7.0 selected on a Hub that serves the hub-sync-v1@1.5.0 live overlay: sync.live follows sync.live_wait. A request that selects 1.6.0 or nothing is answered as without the overlay.",
+      "expect_tokens": [
+        "sync.pack_bundle",
+        "sync.live_wait",
+        "sync.live"
+      ],
+      "id": "wait17-discovery-selected-overlay",
+      "request_header": "hub-sync-v1@1.7.0",
+      "serves_live_overlay": true
+    },
+    {
+      "description": "hub-sync-v1@1.6.0 selected: the bundle token only.",
+      "expect_tokens": [
+        "sync.pack_bundle"
+      ],
+      "id": "wait17-discovery-bundle-only",
+      "request_header": "hub-sync-v1@1.6.0"
+    },
+    {
+      "description": "No selection: the hub-http-v1@1.3.0 document, neither token.",
+      "expect_tokens": [],
+      "id": "wait17-discovery-unselected",
+      "request_header": null
+    }
+  ]
+}

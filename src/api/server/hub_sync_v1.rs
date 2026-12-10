@@ -10,6 +10,7 @@ const MAX_CHANGES_SINCE_REQUEST_BYTES: usize = 8_192;
 const MAX_PROFILE_PACK_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_I_JSON_INTEGER: u64 = 9_007_199_254_740_991;
 pub(super) const HUB_SYNC_PROFILE_14: &str = "hub-sync-v1@1.4.0";
+pub(super) const HUB_SYNC_PROFILE_15: &str = "hub-sync-v1@1.5.0";
 pub(super) const PHYSICAL_DELTA_FORMAT: &str = "teslatlas-physical-v3-delta-v1"; // rename:keep (the App switches in lockstep, DEC-160)
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +31,21 @@ struct PhysicalChangesSinceRequest {
     base_manifest_sha256: String,
     base_manifest_schema: String,
     from_sequence: u64,
+    schema_version_range: SchemaVersionRange,
+    accepted_changed_set_formats: Vec<String>,
+}
+
+/// A 1.5 request: the 1.4 members and the live position the client holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LiveChangesSinceRequest {
+    source: PhysicalSource,
+    base_receipt_id: String,
+    base_manifest_id: String,
+    base_manifest_sha256: String,
+    base_manifest_schema: String,
+    from_sequence: u64,
+    base_live_sequence: u64,
     schema_version_range: SchemaVersionRange,
     accepted_changed_set_formats: Vec<String>,
 }
@@ -203,6 +219,7 @@ pub(super) enum BootstrapSelection {
     Legacy,
     Selected,
     Selected14,
+    Selected15,
     Unsupported,
 }
 
@@ -218,6 +235,10 @@ pub(super) fn bootstrap_selection(headers: &HeaderMap) -> BootstrapSelection {
         && has_exact_single_header(headers, SUPPORTED_SCHEMAS_HEADER, b"2.1,2.2")
     {
         BootstrapSelection::Selected14
+    } else if has_exact_single_header(headers, SYNC_PROFILE_HEADER, HUB_SYNC_PROFILE_15.as_bytes())
+        && has_exact_single_header(headers, SUPPORTED_SCHEMAS_HEADER, b"2.1,2.2")
+    {
+        BootstrapSelection::Selected15
     } else {
         BootstrapSelection::Unsupported
     }
@@ -373,8 +394,24 @@ pub(super) async fn changes_since(
             );
         }
     };
-    if serde_json::from_slice::<serde_json::Value>(&raw)
-        .ok()
+    let members = serde_json::from_slice::<serde_json::Value>(&raw).ok();
+    // A request that carries `base_live_sequence` is a hub-sync-v1@1.5.0
+    // request; it is never also a 1.4 one (the closed schemas exclude each
+    // other).
+    if members
+        .as_ref()
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|object| object.contains_key("base_live_sequence"))
+    {
+        return match parse_live_changes_since_request(&raw) {
+            Ok((request, base_live_sequence)) => {
+                state.live_overlay.note_changes_reader(device.device_id, true);
+                serve_live_changes_since(&state, scope, vehicle_id, request, base_live_sequence).await
+            }
+            Err(error) => request_error_response(error),
+        };
+    }
+    if members
         .and_then(|value| {
             value
                 .as_object()
@@ -383,7 +420,10 @@ pub(super) async fn changes_since(
         .unwrap_or(false)
     {
         return match parse_physical_changes_since_request(&raw) {
-            Ok(request) => serve_physical_changes_since_14(&state, scope, vehicle_id, request),
+            Ok(request) => {
+                state.live_overlay.note_changes_reader(device.device_id, false);
+                serve_physical_changes_since_14(&state, scope, vehicle_id, request)
+            }
             Err(error) => request_error_response(error),
         };
     }
@@ -422,6 +462,8 @@ pub(super) async fn changes_since(
             );
         }
     };
+    // A 1.3 request: this device reads only what a full import publishes.
+    state.live_overlay.note_changes_reader(device.device_id, false);
 
     if request.base_manifest_schema == "2.1" {
         state
@@ -468,6 +510,40 @@ fn parse_physical_changes_since_request(
             RequestValidationError::InvalidJson
         }
     })?;
+    validate_physical_changes_since_request(request)
+}
+
+/// A 1.5 request: the 1.4 checks on the 1.4 members, and the live position.
+fn parse_live_changes_since_request(
+    raw: &[u8],
+) -> Result<(PhysicalChangesSinceRequest, u64), RequestValidationError> {
+    let live: LiveChangesSinceRequest = serde_json::from_slice(raw).map_err(|error| {
+        if error.is_data() {
+            RequestValidationError::InvalidRequest
+        } else {
+            RequestValidationError::InvalidJson
+        }
+    })?;
+    if live.base_live_sequence > MAX_I_JSON_INTEGER {
+        return Err(RequestValidationError::InvalidRequest);
+    }
+    let base_live_sequence = live.base_live_sequence;
+    let request = validate_physical_changes_since_request(PhysicalChangesSinceRequest {
+        source: live.source,
+        base_receipt_id: live.base_receipt_id,
+        base_manifest_id: live.base_manifest_id,
+        base_manifest_sha256: live.base_manifest_sha256,
+        base_manifest_schema: live.base_manifest_schema,
+        from_sequence: live.from_sequence,
+        schema_version_range: live.schema_version_range,
+        accepted_changed_set_formats: live.accepted_changed_set_formats,
+    })?;
+    Ok((request, base_live_sequence))
+}
+
+fn validate_physical_changes_since_request(
+    request: PhysicalChangesSinceRequest,
+) -> Result<PhysicalChangesSinceRequest, RequestValidationError> {
     if request.base_manifest_schema != "2.2"
         || request.schema_version_range.minimum != "2.2"
         || request.schema_version_range.maximum != "2.2"
@@ -874,6 +950,201 @@ fn serve_physical_changes_since(
     )
 }
 
+/// The hub-sync-v1@1.5.0 bootstrap: the signed schema 2.2 manifest of the
+/// served head with `live_sequence` 0. A Hub that does not serve the overlay,
+/// or a vehicle with no public physical head, answers the empty 406.
+pub(super) fn bootstrap_manifest_live(state: &AppState, scope: VehicleScope, vehicle_id: Uuid) -> Response {
+    let (Some(signing), Some(_overlay)) = (state.manifest_signing.as_deref(), state.live_overlay.get()) else {
+        return unavailable_bootstrap_manifest();
+    };
+    let mut reselected = false;
+    loop {
+        let admission = match state.store.pending_physical_v3_control_admission_for_vehicle(vehicle_id) {
+            Ok(Some(admission)) if crate::db::physical_v3_admission_is_public(&admission) => admission,
+            Ok(_) => return unavailable_bootstrap_manifest(),
+            Err(error) => {
+                tracing::error!(%error, %vehicle_id, "cannot load admitted physical bootstrap");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        };
+        match record_pack_offers(state, scope, vehicle_id, &admission.receipt_id, physical_offers(&admission)) {
+            Ok(true) => {}
+            Ok(false) if !reselected => {
+                reselected = true;
+                continue;
+            }
+            Ok(false) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            Err(response) => return response,
+        }
+        return match signing.signed_physical_manifest_document_live(&admission) {
+            Ok(bytes) => bounded_control_json_bytes(StatusCode::OK, bytes, false)
+                .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response()),
+            Err(error) => {
+                tracing::error!(%error, "cannot encode the live signed manifest");
+                StatusCode::SERVICE_UNAVAILABLE.into_response()
+            }
+        };
+    }
+}
+
+/// A hub-sync-v1@1.5.0 `changes-since`: the base is resolved in the order of
+/// the profile (`live_rules.base_resolution`) against the overlay's store, and
+/// answered with the next live changed set, a signed no-op, a signed rebase to
+/// the head that exists, or a failure. Nothing is built inside the request.
+async fn serve_live_changes_since(
+    state: &AppState,
+    scope: VehicleScope,
+    vehicle_id: Uuid,
+    request: PhysicalChangesSinceRequest,
+    base_live_sequence: u64,
+) -> Response {
+    use crate::runtime::live_overlay::{BaseQuery, LiveAnswer, head_identity};
+
+    let (Some(signing), Some(overlay)) = (state.manifest_signing.as_deref(), state.live_overlay.get()) else {
+        // A Hub that does not serve the overlay does not know the member.
+        return request_error_response(RequestValidationError::InvalidRequest);
+    };
+    let admission = match state.store.pending_physical_v3_control_admission_for_vehicle(vehicle_id) {
+        Ok(Some(admission)) if crate::db::physical_v3_admission_is_public(&admission) => admission,
+        Ok(_) => return schema_range_unsupported(),
+        Err(error) => {
+            tracing::error!(%error, %vehicle_id, "cannot load the live physical head");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    if request.source.vehicle_id != vehicle_id
+        || request.source.installation_id != admission.installation_id
+        || request.source.account_id != admission.account_id
+        || request.source.generation != admission.manifest.generation
+        || request.source.selected_car_id != admission.selected_car_id
+    {
+        return unknown_base_receipt();
+    }
+    let current = match head_identity(signing, &admission, &state.store) {
+        Ok(identity) => identity,
+        Err(error) => {
+            tracing::error!(%error, "cannot derive the live head identity");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    };
+    let answer = {
+        let overlay = overlay.clone();
+        let (request, current) = (request.clone(), current.clone());
+        tokio::task::spawn_blocking(move || {
+            overlay.resolve(&BaseQuery {
+                vehicle_id,
+                base_receipt_id: &request.base_receipt_id,
+                base_manifest_id: &request.base_manifest_id,
+                base_manifest_sha256: &request.base_manifest_sha256,
+                base_sequence: request.from_sequence,
+                base_live_sequence,
+                current: &current,
+            })
+        })
+        .await
+    };
+    let answer = match answer {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(error)) => {
+            tracing::error!(%error, %vehicle_id, "cannot resolve the live base");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    match answer {
+        LiveAnswer::Unrecorded => unknown_base_receipt(),
+        LiveAnswer::Paused => (StatusCode::SERVICE_UNAVAILABLE, [(header::RETRY_AFTER, HeaderValue::from_static("5"))])
+            .into_response(),
+        LiveAnswer::NoOp { live_sequence } => {
+            development_sync_event(
+                crate::runtime::development_event_log::Outcome::NoOp,
+                admission.head_sequence,
+                admission.head_sequence,
+            );
+            signed_control_response(
+                StatusCode::OK,
+                &serde_json::json!({
+                    "kind": "no_op",
+                    "vehicle_id": vehicle_id,
+                    "base_receipt_id": request.base_receipt_id,
+                    "base_manifest_sha256": request.base_manifest_sha256,
+                    "base_manifest_schema": "2.2",
+                    "sequence": request.from_sequence,
+                    "manifest_schema": "2.2",
+                    "live_sequence": live_sequence,
+                }),
+                signing,
+            )
+        }
+        LiveAnswer::Step(entry) => {
+            // The receipt was signed when the step was published; serve it
+            // only while this Hub's key still verifies it.
+            if !signing.verifies_control_document(&entry.receipt_json) {
+                tracing::error!(%vehicle_id, "a stored live receipt signature is invalid");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            development_sync_event(
+                crate::runtime::development_event_log::Outcome::ChangedSet,
+                admission.head_sequence,
+                admission.head_sequence,
+            );
+            bounded_control_json_bytes(StatusCode::OK, entry.receipt_json, false)
+                .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())
+        }
+        LiveAnswer::RebaseHeadChanged => {
+            let replacement = serde_json::json!({
+                "manifest_id": admission.snapshot_id.to_string(),
+                "receipt_id": admission.receipt_id,
+                "manifest_sha256": current.manifest_sha256,
+                "sequence": admission.head_sequence,
+                "schema_version": "2.2",
+                "chunks": admission.manifest.chunks.iter().map(wire_chunk).collect::<Vec<_>>(),
+            });
+            let requested = serde_json::json!({
+                "manifest_id": request.base_manifest_id,
+                "receipt_id": request.base_receipt_id,
+                "manifest_sha256": request.base_manifest_sha256,
+                "sequence": request.from_sequence,
+                "schema_version": "2.2",
+            });
+            if let Err(response) =
+                require_pack_offers(state, scope, vehicle_id, &admission.receipt_id, physical_offers(&admission))
+            {
+                return response;
+            }
+            let retry = serde_json::json!({
+                "source": request.source,
+                "base_receipt_id": admission.receipt_id,
+                "base_manifest_id": admission.snapshot_id.to_string(),
+                "base_manifest_sha256": current.manifest_sha256,
+                "base_manifest_schema": "2.2",
+                "from_sequence": admission.head_sequence,
+                "base_live_sequence": 0,
+                "schema_version_range": request.schema_version_range,
+                "accepted_changed_set_formats": request.accepted_changed_set_formats,
+            });
+            development_sync_event(
+                crate::runtime::development_event_log::Outcome::RebaseRequired,
+                request.from_sequence,
+                admission.head_sequence,
+            );
+            signed_control_response(
+                StatusCode::CONFLICT,
+                &serde_json::json!({
+                    "kind": "rebase_required",
+                    "vehicle_id": vehicle_id,
+                    "requested_base": requested,
+                    "requested_live_sequence": base_live_sequence,
+                    "reason": "head_changed",
+                    "replacement": replacement,
+                    "retry_request": retry,
+                }),
+                signing,
+            )
+        }
+    }
+}
+
 fn serve_physical_changes_since_14(
     state: &AppState,
     scope: VehicleScope,
@@ -1199,6 +1470,48 @@ pub(super) fn offer_scope(
         VehicleScope::Unrestricted
     } else {
         state.vehicle_scope(device)
+    }
+}
+
+/// A Hub with no cursor key cannot verify a prepared pack's receipt, so the 503
+/// is for a digest the device may be served that has a catalogued month. Any
+/// other digest, an ungranted one included, is the empty 404 of an unknown
+/// digest: the grant decides before the missing key can tell them apart.
+pub(super) fn prepared_pack_without_cursor_key(
+    store: &HubStore,
+    digest: Sha256Digest,
+    scope: VehicleScope,
+) -> Response {
+    match crate::sync::prepared_map::current_pack_candidate_exists(store, digest, scope) {
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Ok(true) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(error) => {
+            tracing::error!(%error, %digest, "cannot check prepared pack catalogue without a cursor key");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+/// A pack of the live overlay's journal, when the scope may read the vehicle
+/// it belongs to (an ungranted one is the empty 404 of an unknown digest).
+#[allow(clippy::result_large_err)] // an axum Response is the handler error by design
+pub(super) fn live_overlay_pack(
+    state: &AppState,
+    scope: VehicleScope,
+    digest: Sha256Digest,
+) -> Result<Option<StoredPack>, Response> {
+    let unavailable = |error: &dyn std::fmt::Display| {
+        tracing::error!(%error, %digest, "cannot load a live overlay pack");
+        StatusCode::SERVICE_UNAVAILABLE.into_response()
+    };
+    let Some(overlay) = state.live_overlay.get() else { return Ok(None) };
+    let Some((vehicle_id, pack)) = overlay.pack(digest).map_err(|error| unavailable(&error))? else {
+        return Ok(None);
+    };
+    match state.store.vehicle_accessible(scope, vehicle_id, VehicleVisibility::Active) {
+        Ok(true) => Ok(Some(pack)),
+        Ok(false) => Err(StatusCode::NOT_FOUND.into_response()),
+        Err(error) => Err(unavailable(&error)),
     }
 }
 

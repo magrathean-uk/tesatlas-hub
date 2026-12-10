@@ -52,6 +52,7 @@ and 1.1.0 profiles have been retired and are no longer part of the protocol pack
 | `GET` | `/v1/vehicles/{vehicle_id}/sync/noop` | Schema 2.2 no-op synchronization response. |
 | `GET` | `/v1/vehicles/{vehicle_id}/sync/prepared-artefacts/{artifact_id}` | Get an available, signed prepared-map receipt for the current physical head. |
 | `GET` | `/v1/vehicles/{vehicle_id}/sync/bundle` | Stream every pack of a bootstrap manifest as one framed response (`sync.pack_bundle`, `hub-sync-v1@1.6.0`; see Pack bundle). |
+| `GET` | `/v1/vehicles/{vehicle_id}/sync/wait` | Long poll: answer when the vehicle has new data, or empty at the timeout (`sync.live_wait`, `hub-sync-v1@1.7.0`; see Live wait). |
 | `GET` | `/v1/packs/sha256/{object_name}` | Stream one manifest-authorized immutable pack. |
 | `POST` | `/v1/internal/fleet-telemetry` | Private supervised Fleet Telemetry ingestion. |
 
@@ -226,6 +227,58 @@ exact file it was made on (device, inode, size and both change times) and only
 once the file has been unchanged for three seconds; a pack rewritten in place is
 read and checked again. The answers and bytes of the route do not change.
 
+## Live wait
+
+`hub-sync-v1@1.7.0` adds one route a foreground client holds open so that it
+learns of new data within a second of the Hub publishing it, over the connection
+it already has. It carries no data: it says that there is something to fetch,
+and the client then runs `changes-since` as it always does. It is additive and
+includes 1.6.0; a client that does not see the capability never calls it.
+
+```text
+GET /v1/vehicles/{vehicle_id}/sync/wait?after_live_sequence=N&timeout_s=25
+Authorization: Bearer ...
+```
+
+- `after_live_sequence` (required, decimal digits) is the `live_sequence` the
+  client last saw, 0 for none. `timeout_s` (optional, 1 to 25, default 25) is
+  how long the Hub may hold the request. `after_head_sequence` (optional) is the
+  head the client holds; without it the head at the start of the wait is
+  the baseline. Each at most once; no other parameter. Anything else is an empty
+  400.
+- `200` `{"live_sequence": M, "head_sequence": H}` (`Cache-Control: no-store`)
+  as soon as `M` is not `N` or the head is not the expected one. A client whose
+  `N` is behind is answered at once. A client whose `N` is above the Hub's (the
+  Hub restarted; its sequences restart at the restart time in milliseconds) is
+  answered at once too, and catches up with `changes-since`.
+- `204`, empty, when `timeout_s` passes with nothing new: wait again.
+- `401` and `404` are the bearer and vehicle-grant refusals of the other
+  routes (an ungranted vehicle is the answer for an unknown one). Both are
+  checked again every 5 seconds while a wait is open, so a revoked device or a
+  removed grant ends its wait with the same answer, and once more before a held
+  wait answers with anything published while it was held.
+- `409`, empty: another wait of the same device replaced this one. `503` with
+  `Retry-After: 5`: the Hub already holds 64 waiters of other devices. An empty
+  `503` without it: the vehicle's head could not be read for a first answer.
+  The first wait of a vehicle reads its head before it answers, so even an
+  immediate answer names the head the Hub serves.
+- `HEAD` checks the route, bearer and grant and answers `204` at once.
+
+Bounds: one wait per device (a second wait of the same device replaces the
+first, whatever the vehicle), 64 in all. A wait takes no pack-stream slot and
+does not count against the in-flight request cap or the 15 second handler
+timeout of the other routes; the 25 second ceiling keeps NAT and URL-session
+idle limits out of play. A client that goes away frees its wait at once.
+
+The loop a client runs: on `200` call `changes-since`, apply the result, wait
+again with the `live_sequence` of the answer; on `204` wait again; on any error
+back off (1, 2, 5, 15, 60 seconds); stop when the app leaves the foreground.
+While idle that is one small request every 25 seconds.
+
+The sequence is advanced by the Hub, by one for every applied change to what a
+client reads: an incremental view refresh, a live journal step, a new head. The
+wake follows the change by under a second.
+
 ## Discovery and drive queries
 
 `GET /.well-known/teslatlas-hub` is not secret-bearing and is never cached
@@ -252,6 +305,14 @@ exactly one `x-teslatlas-sync-profile: hub-sync-v1@1.6.0` header, and only when
 so every other client reads the 1.3.0 document byte for byte as before. It
 follows the 1.3.0 tokens in the list. A client that does not send the header
 may still call the route; the token only tells a client that it exists.
+
+`sync.live_wait` follows the same rule for `hub-sync-v1@1.7.0`, which includes
+1.6.0: a request that selects 1.7.0 reads both `sync.pack_bundle` and
+`sync.live_wait` (in that order, after the 1.3.0 tokens), a request that selects
+1.6.0 reads `sync.pack_bundle` only, and any other request reads the 1.3.0
+document unchanged. A Hub that serves the `hub-sync-v1@1.5.0` live overlay
+also names `sync.live` after `sync.live_wait` to a request that selects 1.7.0,
+so an App negotiates the overlay and the wait together.
 
 Tokens appear in the order of the `capabilities` list in the profile's
 `profile.json`; the contract treats the list as a set. A TLS-facing Hub, which
