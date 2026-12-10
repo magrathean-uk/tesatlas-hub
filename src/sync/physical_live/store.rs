@@ -236,6 +236,23 @@ pub(super) fn read_table(connection: &Connection, table: &'static str) -> Result
     Ok(out)
 }
 
+/// The recorder's exact rows of the sessions being published, by table and id.
+pub(crate) type ExactRows = BTreeMap<(&'static str, i64), LiveRow>;
+
+/// What a drive and a charging process name in the context tables.
+const DRIVE_CONTEXT: &[(&str, &str)] = &[
+    ("addresses", "start_address_id"),
+    ("addresses", "end_address_id"),
+    ("geofences", "start_geofence_id"),
+    ("geofences", "end_geofence_id"),
+];
+const CHARGE_CONTEXT: &[(&str, &str)] = &[("addresses", "address_id"), ("geofences", "geofence_id")];
+
+/// `rows` keyed for [`LiveStore::apply_mutations_exact`].
+pub(crate) fn exact_rows_by_key(rows: Vec<LiveRow>) -> ExactRows {
+    rows.into_iter().map(|row| ((row.table, row.id), row)).collect()
+}
+
 /// A change the overlay cannot publish as a small step. The caller folds the
 /// live rows into a new head instead; nothing was stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -464,6 +481,21 @@ impl LiveStore {
         vehicle_id: Uuid,
         mutations: &[SyncMutation],
     ) -> Result<ApplyOutcome, LiveStoreError> {
+        self.apply_mutations_exact(vehicle_id, mutations, &ExactRows::new())
+    }
+
+    /// [`Self::apply_mutations`] with the recorder's exact rows of the
+    /// sessions: a drive, charging process, position or sample found in
+    /// `exact` is stored as it is there (with the positions, addresses and
+    /// geofences the session names) instead of being converted from the read
+    /// model, so the live row is the row a full publication carries. The
+    /// mutations still decide what is published and what folds.
+    pub(crate) fn apply_mutations_exact(
+        &mut self,
+        vehicle_id: Uuid,
+        mutations: &[SyncMutation],
+        exact: &ExactRows,
+    ) -> Result<ApplyOutcome, LiveStoreError> {
         let tx = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let head = head_of(&tx, vehicle_id)?.ok_or(LiveStoreError::NoHead)?;
         let fresh: Vec<&SyncMutation> =
@@ -482,7 +514,7 @@ impl LiveStore {
         let last_revision = fresh.last().map_or(head.applied_revision, |m| m.revision);
         let max_ids: BTreeMap<String, i64> = serde_json::from_str(&head_max_ids(&tx, vehicle_id)?).map_err(LiveStoreError::Json)?;
         let mut work = ApplyWork::load(&tx, vehicle_id, max_ids)?;
-        match work.run(&tx, vehicle_id, &fresh)? {
+        match work.run(&tx, vehicle_id, &fresh, exact)? {
             Some(reason) => {
                 drop(work);
                 drop(tx); // nothing of the batch is kept
@@ -980,11 +1012,31 @@ impl ApplyWork {
         Ok(())
     }
 
+    /// The addresses and geofences `row` names, from `exact`. One the head
+    /// holds unchanged is not stored again (its digest is equal).
+    fn upsert_named_context(
+        &mut self,
+        tx: &Transaction<'_>,
+        key: &str,
+        row: &LiveRow,
+        exact: &ExactRows,
+        revision: i64,
+        columns: &[(&'static str, &'static str)],
+    ) -> Result<(), LiveStoreError> {
+        for (table, column) in columns {
+            if let Some(named) = row.int(column).and_then(|id| exact.get(&(*table, id))) {
+                self.upsert(tx, key, named, revision, None)?;
+            }
+        }
+        Ok(())
+    }
+
     fn run(
         &mut self,
         tx: &Transaction<'_>,
         vehicle_id: Uuid,
         mutations: &[&SyncMutation],
+        exact: &ExactRows,
     ) -> Result<Option<RotationReason>, LiveStoreError> {
         let key = vehicle_id.to_string();
         // Parse everything first: a refusal must leave nothing stored.
@@ -1043,7 +1095,10 @@ impl ApplyWork {
                     return Ok(Some(RotationReason::OrphanChild));
                 }
             }
-            let row = convert::position_row(position)?;
+            let row = match exact.get(&("positions", position.id)) {
+                Some(row) => row.clone(),
+                None => convert::position_row(position)?,
+            };
             self.upsert(tx, &key, &row, *revision, position.drive_id)?;
         }
         for (revision, sample) in &samples {
@@ -1056,7 +1111,10 @@ impl ApplyWork {
             if !known {
                 return Ok(Some(RotationReason::OrphanChild));
             }
-            let row = convert::sample_row(sample)?;
+            let row = match exact.get(&("charges", sample.id)) {
+                Some(row) => row.clone(),
+                None => convert::sample_row(sample)?,
+            };
             self.upsert(tx, &key, &row, *revision, Some(sample.charge_process_id))?;
         }
         // Roots in revision order, drives and charges together, so the ids
@@ -1075,6 +1133,18 @@ impl ApplyWork {
         for (revision, root) in roots {
             match root {
                 Root::Drive(drive) => {
+                    if let Some(row) = exact.get(&("drives", drive.id)) {
+                        // The recorder's own drive row and every one of its
+                        // positions, as a full publication carries them.
+                        for position in exact.range(("positions", i64::MIN)..=("positions", i64::MAX)).map(|(_, row)| row) {
+                            if position.int("drive_id") == Some(drive.id) {
+                                self.upsert(tx, &key, position, revision, Some(drive.id))?;
+                            }
+                        }
+                        self.upsert(tx, &key, row, revision, None)?;
+                        self.upsert_named_context(tx, &key, row, exact, revision, DRIVE_CONTEXT)?;
+                        continue;
+                    }
                     let mut children = children_of(tx, vehicle_id, "positions", drive.id)?;
                     children.sort_by_key(|child| (child.row.int("date_pg_us").unwrap_or(i64::MIN), child.row.id));
                     let row = convert::drive_row(
@@ -1088,6 +1158,28 @@ impl ApplyWork {
                 Root::Charge(charge) => {
                     if charge.end_date_ms.is_none() {
                         continue; // open charges are not published; the closing mutation brings the row
+                    }
+                    if let Some(row) = exact.get(&("charging_processes", charge.id)) {
+                        // The recorder's own process row, the position it
+                        // names (when that position is not the head's and
+                        // not a child of a drive the overlay does not hold),
+                        // and its address and geofence.
+                        if let Some(position) = row.int("position_id").and_then(|id| exact.get(&("positions", id))) {
+                            let parent = position.int("drive_id");
+                            let parent_live = match parent {
+                                None => true,
+                                Some(drive_id) => {
+                                    self.batch_drives.contains(&drive_id)
+                                        || stored_row(tx, vehicle_id, "drives", drive_id)?.is_some_and(|stored| stored.origin == 1)
+                                }
+                            };
+                            if position.id > self.head_max("positions") && parent_live {
+                                self.upsert(tx, &key, position, revision, parent)?;
+                            }
+                        }
+                        self.upsert(tx, &key, row, revision, None)?;
+                        self.upsert_named_context(tx, &key, row, exact, revision, CHARGE_CONTEXT)?;
+                        continue;
                     }
                     let existing = stored_row(tx, vehicle_id, "charging_processes", charge.id)?
                         .and_then(|stored| stored.row.int("position_id"));

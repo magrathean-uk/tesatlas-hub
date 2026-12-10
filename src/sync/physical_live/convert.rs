@@ -83,6 +83,30 @@ impl ConvertContext {
     }
 }
 
+/// The recorder's exact rows of a few sessions as typed live rows: written
+/// with a full pack's schema and inserts and read back as a pack is read, so
+/// each row is byte for byte the row a full publication carries.
+pub(crate) fn exact_session_rows(
+    sessions: &crate::source_db_reader::LiveSessionRows,
+) -> Result<Vec<LiveRow>, LiveStoreError> {
+    let rows = crate::hub_pack::PhysicalSessionRowsV2_2 {
+        drives: sessions.drives.iter().cloned().map(Into::into).collect(),
+        positions: sessions.positions.iter().cloned().map(Into::into).collect(),
+        charging_processes: sessions.charging_processes.iter().cloned().map(Into::into).collect(),
+        charges: sessions.charges.iter().cloned().map(Into::into).collect(),
+        addresses: sessions.addresses.iter().cloned().map(Into::into).collect(),
+        geofences: sessions.geofences.iter().cloned().map(Into::into).collect(),
+    };
+    let connection = rusqlite::Connection::open_in_memory()?;
+    crate::hub_pack::write_physical_session_rows_v2_2(&connection, &rows)
+        .map_err(|error| LiveStoreError::Pack(error.to_string()))?;
+    let mut out = Vec::new();
+    for table in ["addresses", "geofences", "drives", "positions", "charging_processes", "charges"] {
+        out.extend(super::store::read_table(&connection, table)?);
+    }
+    Ok(out)
+}
+
 pub(crate) fn position_row(position: &ProjectionPosition) -> Result<LiveRow, LiveStoreError> {
     let mut row = RowBuilder::new("positions", position.id);
     row.int32("car_id", Some(position.car_id))?;

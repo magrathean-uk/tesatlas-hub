@@ -383,6 +383,132 @@ async fn fresh_publication_children(fixture: &ViewFixture, table: &'static str, 
     live_children(&rows, table, parent, parent_id)
 }
 
+/// A drive that starts and ends at an address first seen after the head,
+/// and a charge at a position of its own (no drive), with microsecond
+/// timestamps: the shapes a recorder writes that a conversion from the read
+/// model cannot reproduce.
+fn live_exact_trial_sql() -> String {
+    let (drive, process, address, first) = (3_000_000, 3_100_000, 3_200_000, 300_000_000_i64);
+    let parked = first + 5_000;
+    format!(
+        "INSERT INTO public.addresses (id, display_name, name, latitude, longitude, inserted_at, updated_at)
+            VALUES ({address}, 'Live Street 1, Live Town, Live County', 'Live Street', -38.05, -15.0,
+                    '2026-12-02 12:00:00.654321', '2026-12-02 12:00:00.654321');
+         INSERT INTO public.drives (id, car_id, start_date, start_km, start_address_id)
+            VALUES ({drive}, 101, '2026-12-02 10:00:00.250001', 200.0, {address});
+         INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+            SELECT {first} + g, 101, {drive}, timestamp '2026-12-02 10:00:00.123456' + g * interval '1 second',
+                   -38.0 + g * 0.00001, -15.0, 200.0 + g * 0.001
+              FROM generate_series(0, 499) AS g;
+         UPDATE public.drives SET end_date = '2026-12-02 11:00:00.750001', start_position_id = {first},
+                end_position_id = {first} + 499, end_address_id = {address}, end_km = 230.0, distance = 30.0,
+                duration_min = 60
+          WHERE id = {drive};
+         INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer, battery_level)
+            VALUES ({parked}, 101, NULL, '2026-12-02 11:00:30.987654', -38.05, -15.0, 230.0, 40);
+         INSERT INTO public.charging_processes (id, car_id, position_id, address_id, start_date, end_date,
+                charge_energy_added, duration_min)
+            VALUES ({process}, 101, {parked}, {address}, '2026-12-02 11:00:30.987654', '2026-12-02 12:00:30.500001',
+                    9.0, 60);
+         INSERT INTO public.charges (id, charging_process_id, date, battery_level, charge_energy_added, charger_power,
+                ideal_battery_range_km)
+            VALUES ({first}, {process}, '2026-12-02 11:00:30.987654', 40, 0.0, 11, 150.0),
+                   ({first} + 1, {process}, '2026-12-02 12:00:30.500001', 60, 9.0, 0, 250.0)"
+    )
+}
+
+/// (table, id) to row digest of the tables a live session touches, in the
+/// head a fresh full import of the recorder publishes.
+async fn fresh_publication_rows(fixture: &ViewFixture) -> std::collections::BTreeMap<(String, i64), [u8; 32]> {
+    let (_root, fresh, fresh_vehicle) =
+        Box::pin(import_view_store(&fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request)).await;
+    let admission = fresh
+        .pending_physical_v3_control_admission_for_vehicle(fresh_vehicle)
+        .expect("admission")
+        .expect("the fresh import published a head");
+    let binding = crate::hub_pack::ProjectionBinding {
+        installation_id: admission.installation_id,
+        account_id: admission.account_id,
+        vehicle_id: admission.vehicle_id,
+        generation: admission.manifest.generation,
+        selected_car_id: admission.selected_car_id,
+    };
+    let mut rows = std::collections::BTreeMap::new();
+    for table in ["drives", "positions", "charging_processes", "charges", "addresses", "geofences"] {
+        for row in crate::sync::physical_live::head_table_rows(&admission.manifest, &binding, fresh.packs_dir(), table)
+            .expect("fresh head rows")
+        {
+            rows.insert((table.to_owned(), row.id), row.digest());
+        }
+    }
+    rows
+}
+
+/// Every live row of the overlay is, byte for byte, the row with the same
+/// table and id that a full publication of the same recorder carries.
+fn assert_live_rows_equal_a_full_publication(
+    live: &[crate::sync::physical_live::LiveRow],
+    fresh: &std::collections::BTreeMap<(String, i64), [u8; 32]>,
+    stage: &str,
+) {
+    for row in live {
+        let full = fresh.get(&(row.table.to_owned(), row.id));
+        assert!(full.is_some(), "{stage}: live {} {} is not in a full publication", row.table, row.id);
+        assert_eq!(full, Some(&row.digest()), "{stage}: live {} {} differs from a full publication", row.table, row.id);
+    }
+}
+
+/// Review H-3: a live charge at a position of its own, a drive and charge at
+/// an address first seen after the head, and microsecond timestamps reach the
+/// App as the very rows a full publication carries (real position and address
+/// ids, every column, no synthetic row); an edit of the charge's position is
+/// published as that position.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn live_rows_equal_a_full_publication_for_a_parked_charge_a_new_address_and_microseconds() {
+    use crate::runtime::live_overlay::{CatchUp, LiveOverlay, RecorderRoutes};
+    let fixture = Box::pin(view_fixture("live-exact")).await;
+    let overlay_dir = tempfile::tempdir().expect("overlay dir");
+    let overlay = LiveOverlay::open(overlay_dir.path()).expect("overlay");
+    let routes = RecorderRoutes::new(fixture.source.clone(), fixture.password.clone(), 101, view_refresh_limits());
+    let head = Box::pin(bind_live_head(&fixture, &overlay, &routes)).await;
+    let (process, address, parked) = (3_100_000_i64, 3_200_000_i64, 300_005_000_i64);
+
+    fixture.change("append", &live_exact_trial_sql()).await;
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
+    assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "{carried:?}");
+    let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, 0);
+    assert!(steps >= 1);
+    let live = overlay.live_rows(fixture.vehicle);
+    let find = |rows: &[crate::sync::physical_live::LiveRow], table: &str, id: i64| {
+        rows.iter().find(|row| row.table == table && row.id == id).cloned()
+    };
+    let charge = find(&live, "charging_processes", process).expect("the live charge");
+    assert_eq!(charge.int("position_id"), Some(parked), "the charge names the recorder's position");
+    assert_eq!(charge.int("address_id"), Some(address), "the charge names the recorder's address");
+    assert!(find(&live, "positions", parked).is_some(), "the charge's own position is published");
+    assert!(find(&live, "addresses", address).is_some(), "the new address is published under its recorder id");
+    assert!(
+        !live.iter().any(|row| row.table == "positions" && row.id >= crate::sync::physical_live::SYNTH_POSITION_ID_BASE),
+        "no synthetic position"
+    );
+    assert_live_rows_equal_a_full_publication(&live, &Box::pin(fresh_publication_rows(&fixture)).await, "after the append");
+
+    // The charge's position is edited in the recorder.
+    fixture
+        .change("parked position edit", &format!("UPDATE public.positions SET latitude = -38.06, longitude = -15.01 WHERE id = {parked}"))
+        .await;
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Full)).await;
+    assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "the edited position is published: {carried:?}");
+    let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, app_live);
+    assert!(steps >= 1);
+    let live = overlay.live_rows(fixture.vehicle);
+    assert_eq!(find(&live, "positions", parked).and_then(|row| row.int("latitude_e6")), Some(-38_060_000));
+    assert_live_rows_equal_a_full_publication(&live, &Box::pin(fresh_publication_rows(&fixture)).await, "after the edit");
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
+    assert!(matches!(carried, CatchUp::Serving { steps: 0, live_sequence } if live_sequence == app_live), "{carried:?}");
+}
+
 /// The reviewer's check: after the first step, the recorder back-fills the
 /// elevation of the drive's positions and a `Recent` refresh runs. The App
 /// gets the edited positions as a step (it used to get a no-op), then an
@@ -450,6 +576,8 @@ async fn a_live_drive_and_charge_follow_later_recorder_edits_and_equal_a_full_pu
         Box::pin(fresh_publication_children(&fixture, "charges", "charging_process_id", process)).await,
         "samples of the live charge equal a full publication"
     );
+    // And every other live row: the drive, the charge and what they name.
+    assert_live_rows_equal_a_full_publication(&rows, &Box::pin(fresh_publication_rows(&fixture)).await, "after the live edits");
     // Nothing is left to publish, and the head did not move.
     let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
     assert!(matches!(carried, CatchUp::Serving { steps: 0, live_sequence } if live_sequence == app_live), "{carried:?}");

@@ -1058,3 +1058,56 @@ fn physical_rows_carry_exact_representations() {
     assert_eq!(drive.int("start_position_id"), Some(first));
     assert!(rows.iter().filter(|r| r.table == "positions").all(|r| r.int("latitude_e6_is_nan") == Some(0)));
 }
+
+/// Review H-3: with the recorder's exact rows, a live charge is stored as the
+/// recorder holds it: its own position (real id, microsecond timestamp, every
+/// column) and its address, no synthetic stationary position and no address
+/// made from a label. The step the App verifies carries those rows.
+#[test]
+fn exact_recorder_rows_replace_the_converted_charge_its_position_and_address() {
+    use crate::{
+        hub_pack::ProjectionFixedNumericV2_2,
+        source_db_reader::LiveSessionRows,
+        sync::physical_fragments::tests::{physical_address, physical_charge, physical_charging_process, physical_position},
+    };
+    let mut fx = Fx::new();
+    let (charge_id, mutations) = fx.charge(2, T0, "Somewhere New", true);
+    let sample_ids: Vec<i64> =
+        mutations.iter().filter(|mutation| mutation.entity == "charge_sample").map(|mutation| mutation.entity_id).collect();
+    let parked = HEAD_ID_BOUND + 4_321;
+    let mut process = physical_charging_process(i32::try_from(charge_id).unwrap(), ProjectionFixedNumericV2_2::Finite(420));
+    process.position_id = i32::try_from(parked).unwrap();
+    process.address_id = Some(40);
+    let mut position = physical_position();
+    position.id = i32::try_from(parked).unwrap();
+    position.drive_id = None;
+    // Not a whole millisecond: the read model's milliseconds cannot carry it.
+    position.date_pg_us = 818_000_000_123_456;
+    position.latitude_e6 = ProjectionFixedNumericV2_2::Finite(52_000_001);
+    let sessions = LiveSessionRows {
+        charging_processes: vec![process],
+        positions: vec![position],
+        charges: sample_ids.iter().map(|id| physical_charge(i32::try_from(*id).unwrap(), i32::try_from(charge_id).unwrap())).collect(),
+        addresses: vec![physical_address(40)],
+        ..LiveSessionRows::default()
+    };
+    let exact_rows = super::convert::exact_session_rows(&sessions).unwrap();
+    assert_eq!(exact_rows.len(), 1 + 1 + sample_ids.len() + 1);
+    let exact = super::store::exact_rows_by_key(exact_rows.clone());
+    assert!(matches!(fx.store.apply_mutations_exact(fx.vehicle, &mutations, &exact).unwrap(), ApplyOutcome::Applied { .. }));
+
+    let rows = fx.store.rows(fx.vehicle, true).unwrap();
+    for expected in &exact_rows {
+        let stored = rows.iter().find(|row| row.table == expected.table && row.id == expected.id);
+        assert_eq!(stored.map(LiveRow::digest), Some(expected.digest()), "{} {} is the recorder's row", expected.table, expected.id);
+    }
+    let charge = rows.iter().find(|row| row.table == "charging_processes").unwrap();
+    assert_eq!((charge.int("position_id"), charge.int("address_id")), (Some(parked), Some(40)));
+    assert!(!rows.iter().any(|row| row.table == "positions" && row.id >= SYNTH_POSITION_ID_BASE), "no synthetic position");
+    assert!(!rows.iter().any(|row| row.table == "addresses" && row.id != 40), "no address made from a label");
+    let position = rows.iter().find(|row| row.table == "positions" && row.id == parked).unwrap();
+    assert_eq!(position.int("date_pg_us"), Some(818_000_000_123_456));
+
+    let step = fx.step();
+    verify_like_app(&step, &fx).unwrap();
+}

@@ -644,3 +644,44 @@ fn insert_charges_v2_2(
     }
     Ok(())
 }
+
+/// Exact physical rows of a few sessions: drives, positions, charging
+/// processes, charge samples and the addresses and geofences they name.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PhysicalSessionRowsV2_2 {
+    pub(crate) drives: Vec<ProjectionDriveV2_2>,
+    pub(crate) positions: Vec<ProjectionPositionV2_2>,
+    pub(crate) charging_processes: Vec<ProjectionChargingProcessV2_2>,
+    pub(crate) charges: Vec<ProjectionChargeV2_2>,
+    pub(crate) addresses: Vec<ProjectionAddressV2_2>,
+    pub(crate) geofences: Vec<ProjectionGeofenceV2_2>,
+}
+
+/// Writes `rows` into fresh tables of `connection` with the pack schema and
+/// the very inserts a full physical pack uses, so a reader of these tables
+/// sees each row exactly as a full publication carries it.
+pub(crate) fn write_physical_session_rows_v2_2(
+    connection: &Connection,
+    rows: &PhysicalSessionRowsV2_2,
+) -> Result<(), ProjectionPackError> {
+    for ddl in [
+        THP2_2_ADDRESSES_SQLITE_DDL,
+        THP2_2_GEOFENCES_SQLITE_DDL,
+        THP2_2_DRIVES_SQLITE_DDL,
+        THP2_2_POSITIONS_SQLITE_DDL,
+        THP2_2_CHARGING_PROCESSES_SQLITE_DDL,
+        THP2_2_CHARGES_SQLITE_DDL,
+    ] {
+        connection.execute_batch(ddl).map_err(ProjectionPackError::CreateSchema)?;
+    }
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(ProjectionPackError::BeginTransaction)?;
+    insert_addresses_v2_2(&transaction, &rows.addresses)?;
+    insert_geofences_v2_2(&transaction, &rows.geofences)?;
+    insert_drives_v2_2(&transaction, &rows.drives)?;
+    insert_positions_v2_2(&transaction, &rows.positions)?;
+    insert_charging_processes_v2_2(&transaction, &rows.charging_processes)?;
+    insert_charges_v2_2(&transaction, &rows.charges)?;
+    transaction.commit().map_err(ProjectionPackError::Commit)
+}

@@ -2393,11 +2393,12 @@ async fn hub_sync_15_live_routes_follow_the_profile_rules_for_a_head_without_liv
 struct NoRoutes;
 
 impl crate::runtime::live_overlay::RouteSource for NoRoutes {
-    async fn routes(
+    async fn sessions(
         &self,
         _: Vec<i64>,
-    ) -> Result<std::collections::BTreeMap<i64, Vec<crate::hub_pack::ProjectionPosition>>, String> {
-        Ok(std::collections::BTreeMap::new())
+        _: Vec<i64>,
+    ) -> Result<crate::source_db_reader::LiveSessionRows, String> {
+        Ok(crate::source_db_reader::LiveSessionRows::default())
     }
 }
 

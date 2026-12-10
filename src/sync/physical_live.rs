@@ -11,8 +11,10 @@
 //! the size of the history, and no head pack is rewritten.
 //!
 //! * `row`: typed physical values, the 1.4 pack schema and the row digest.
-//! * `convert`: lineage JSON rows to physical rows (ids, address and
-//!   geofence spaces, stationary positions for charges).
+//! * `convert`: the recorder's exact rows of a session (written and read
+//!   back with a full pack's schema and inserts), and, where no exact row is
+//!   given, lineage JSON rows to physical rows (ids, address and geofence
+//!   spaces, stationary positions for charges).
 //! * `store`: the row store, the second mutation cursor, the head ledger and
 //!   the journal with its fold bound.
 //! * `step`: the directed changed-set builder and its pack and receipt writer.
@@ -34,7 +36,7 @@ mod store;
 pub(crate) mod tests;
 
 #[allow(unused_imports)]
-pub(crate) use convert::SYNTH_POSITION_ID_BASE;
+pub(crate) use convert::{SYNTH_POSITION_ID_BASE, exact_session_rows};
 #[allow(unused_imports)]
 pub(crate) use row::{LiveRow, LiveValue, table_schema};
 #[allow(unused_imports)]
@@ -44,6 +46,6 @@ pub(crate) use step::{LiveStepLimits, PrepareOutcome, PreparedLiveStep, StepCont
 pub(crate) use store::head_table_rows;
 #[allow(unused_imports)]
 pub(crate) use store::{
-    ApplyOutcome, FoldBound, FoldReason, HeadSeed, JournalEntry, LiveHeadIdentity, LiveHeadState,
-    LiveStore, LiveStoreError, PendingSummary, RotationReason,
+    ApplyOutcome, ExactRows, FoldBound, FoldReason, HeadSeed, JournalEntry, LiveHeadIdentity, LiveHeadState,
+    LiveStore, LiveStoreError, PendingSummary, RotationReason, exact_rows_by_key,
 };

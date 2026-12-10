@@ -117,27 +117,6 @@ impl HubStore {
         Ok(Some(sessions))
     }
 
-    /// The stored route of one drive and its stamp (see
-    /// [`OverlaySessions::drive_routes`]), or `None` when it has none yet.
-    pub(crate) fn live_overlay_drive_route(
-        &self,
-        vehicle_id: Uuid,
-        drive_id: i64,
-    ) -> Result<Option<(u64, Vec<crate::hub_pack::ProjectionPosition>)>, StoreError> {
-        let stored: Option<(i64, i64, Vec<u8>)> = self
-            .open_read_only_connection()?
-            .query_row(
-                "SELECT position_count, json_bytes, positions FROM drive_route_positions
-                  WHERE vehicle_id = ?1 AND drive_id = ?2",
-                params![vehicle_id.to_string(), drive_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .map_err(StoreError::Query)?;
-        let Some((count, json_bytes, blob)) = stored else { return Ok(None) };
-        let stamp = drive_route_stamp(count, json_bytes, &blob);
-        Ok(Some((stamp, decode_drive_route(&blob, json_bytes, count, drive_id)?)))
-    }
 }
 
 impl HubStore {
