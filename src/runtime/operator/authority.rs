@@ -360,7 +360,6 @@ impl RecoveryGate {
     }
 }
 
-/// The redacted window status the operator commands print.
 /// What keeps collection off while a credential recovery or purge runs: the
 /// import lock between windows, or the vault's custody in always-on
 /// collection. Dropping it lets collection go on.
@@ -370,6 +369,7 @@ struct CollectionHold {
     _custody: Option<crate::collection::window::CustodyGuard>,
 }
 
+/// The redacted window status the operator commands print.
 pub fn status_json(status: &WindowStatus) -> Value {
     json!({
         "collectionMode": if status.always_on { "always_on" } else { "windows" },

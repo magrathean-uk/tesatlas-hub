@@ -12,9 +12,9 @@ use std::{
 
 use super::support::{FakeSlot, HOST, Rig};
 use crate::collection::window::{
-    ALWAYS_ON_HORIZON_SECONDS, ALWAYS_ON_RENEW_SECONDS, AnchorStore, CredentialCustody,
-    EgressGate, NoHighWater, OffsetProbe, Phase, PermitKind, Provider, Supervisor,
-    WindowConfig, WindowController, WindowDeps, refusal::Refusal, state::CloseReason,
+    ALWAYS_ON_HORIZON_SECONDS, ALWAYS_ON_RENEW_SECONDS, AnchorStore, CredentialCustody, EgressGate,
+    NoHighWater, OffsetProbe, PermitKind, Phase, Provider, Supervisor, WindowConfig,
+    WindowController, WindowDeps, refusal::Refusal, state::CloseReason,
 };
 
 /// An anchor that fails the test if the controller ever asks it.
@@ -58,7 +58,11 @@ fn always_on(rig: &Rig) -> Arc<WindowController> {
 
 fn assert_sends(controller: &WindowController) {
     for provider in [Provider::Legacy, Provider::Fleet] {
-        for kind in [PermitKind::Request, PermitKind::Stream, PermitKind::TokenExchange] {
+        for kind in [
+            PermitKind::Request,
+            PermitKind::Stream,
+            PermitKind::TokenExchange,
+        ] {
             controller
                 .gate()
                 .permit(provider, kind)
@@ -78,9 +82,16 @@ fn always_on_start_needs_no_trust_anchor_probe_or_grant() {
     assert!(status.always_on);
     assert_eq!(status.phase, Phase::Open);
     assert!(!status.trusted && !status.faulted);
-    assert_eq!((status.seq, status.deadline, status.grant_digest), (None, None, None));
+    assert_eq!(
+        (status.seq, status.deadline, status.grant_digest),
+        (None, None, None)
+    );
     assert_sends(&controller);
-    assert_eq!(controller.gate().window_seq(), None, "no window's intake latencies");
+    assert_eq!(
+        controller.gate().window_seq(),
+        None,
+        "no window's intake latencies"
+    );
     // Ticks run no clock check and no time probe (the probe panics if asked),
     // and the gate stays open across days with no window.
     for _ in 0..10 {
@@ -88,7 +99,10 @@ fn always_on_start_needs_no_trust_anchor_probe_or_grant() {
         assert_eq!(controller.tick(), Ok(Phase::Open));
         assert_sends(&controller);
     }
-    assert_eq!(controller.next_wakeup_seconds(), crate::collection::window::SUPERVISOR_POLL_SECONDS);
+    assert_eq!(
+        controller.next_wakeup_seconds(),
+        crate::collection::window::SUPERVISOR_POLL_SECONDS
+    );
     // Nothing of the window model was written.
     for name in ["state.json", "trust.json", "ledger.jsonl"] {
         assert!(rig.read(name).is_empty(), "{name} was written");
@@ -109,7 +123,10 @@ fn always_on_refuses_window_verbs_and_import_admission() {
     assert_sends(&controller);
     // Collection never stops on its own, so the import lock is never free:
     // no import, repair pass or recovery runs beside it under that lock.
-    assert_eq!(controller.import_guard().unwrap_err(), Refusal::WindowActive);
+    assert_eq!(
+        controller.import_guard().unwrap_err(),
+        Refusal::WindowActive
+    );
 }
 
 #[test]
@@ -131,11 +148,19 @@ fn always_on_gate_renews_before_its_horizon_and_reopens_after_a_clock_jump() {
         .permit(Provider::Legacy, PermitKind::Request)
         .expect("permit after renewal");
     assert_eq!(renewed.time_left(), horizon);
-    assert!(!held.is_cancelled(), "a renewal cuts no permit already held");
+    assert!(
+        !held.is_cancelled(),
+        "a renewal cuts no permit already held"
+    );
     // A wall step past the horizon latches the gate as any deadline does;
     // the next tick opens it again.
     rig.clock.shift_wall(2 * ALWAYS_ON_HORIZON_SECONDS);
-    assert!(controller.gate().permit(Provider::Legacy, PermitKind::Request).is_err());
+    assert!(
+        controller
+            .gate()
+            .permit(Provider::Legacy, PermitKind::Request)
+            .is_err()
+    );
     assert!(renewed.is_cancelled(), "the latch cut the held permit");
     assert_eq!(controller.tick(), Ok(Phase::Open));
     assert_sends(&controller);
@@ -156,9 +181,16 @@ fn always_on_supervisor_starts_the_collector_at_once_and_restarts_it_with_backof
     // The collector fails: the next step notes it and waits out the backoff.
     slot.log.lock().unwrap().running = false;
     assert!(!supervisor.step().collector_running);
-    assert_eq!(slot.log.lock().unwrap().starts, 1, "no restart inside the backoff");
+    assert_eq!(
+        slot.log.lock().unwrap().starts,
+        1,
+        "no restart inside the backoff"
+    );
     rig.clock.advance(5);
-    assert!(supervisor.step().collector_running, "restarted after the backoff");
+    assert!(
+        supervisor.step().collector_running,
+        "restarted after the backoff"
+    );
     assert_eq!(slot.log.lock().unwrap().starts, 2);
     // A start that fails backs off too, then succeeds.
     {
@@ -171,9 +203,16 @@ fn always_on_supervisor_starts_the_collector_at_once_and_restarts_it_with_backof
     assert!(!supervisor.step().collector_running);
     rig.clock.advance(10);
     assert!(!supervisor.step().collector_running);
-    assert_eq!(slot.log.lock().unwrap().starts, 2, "the failed start counted no run");
+    assert_eq!(
+        slot.log.lock().unwrap().starts,
+        2,
+        "the failed start counted no run"
+    );
     rig.clock.advance(10);
-    assert!(!supervisor.step().collector_running, "still inside the 16 s backoff");
+    assert!(
+        !supervisor.step().collector_running,
+        "still inside the 16 s backoff"
+    );
     rig.clock.advance(10);
     assert!(supervisor.step().collector_running);
     assert_eq!(slot.log.lock().unwrap().starts, 3);
@@ -181,7 +220,11 @@ fn always_on_supervisor_starts_the_collector_at_once_and_restarts_it_with_backof
     // later day still keeps the collector running with no window.
     rig.clock.advance(DAY);
     assert!(supervisor.step().collector_running);
-    assert_eq!(slot.log.lock().unwrap().stops, 0, "nothing stopped the collector");
+    assert_eq!(
+        slot.log.lock().unwrap().stops,
+        0,
+        "nothing stopped the collector"
+    );
 }
 
 #[test]
@@ -206,9 +249,16 @@ fn always_on_custody_stops_the_collector_until_it_is_released() {
     assert!(!slot.log.lock().unwrap().running, "the collector stopped");
     rig.clock.advance(120);
     supervisor.lock().unwrap().step();
-    assert_eq!(slot.log.lock().unwrap().starts, 1, "no start while custody is held");
+    assert_eq!(
+        slot.log.lock().unwrap().starts,
+        1,
+        "no start while custody is held"
+    );
     drop(guard);
-    assert!(supervisor.lock().unwrap().step().collector_running, "started again");
+    assert!(
+        supervisor.lock().unwrap().step().collector_running,
+        "started again"
+    );
     assert_eq!(slot.log.lock().unwrap().starts, 2);
 }
 
@@ -234,7 +284,10 @@ fn production_sources_build_no_vehicle_command_or_wake_route() {
         }
     }
     fn test_only_file(path: &std::path::Path) -> bool {
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
         name.ends_with("tests.rs")
             || name.ends_with("_test.rs")
             || name.contains("test_support")
@@ -254,13 +307,15 @@ fn production_sources_build_no_vehicle_command_or_wake_route() {
     }
     let route = |line: &str| {
         let quoted = line.split('"').skip(1).step_by(2);
-        quoted
-            .into_iter()
-            .any(|text| text.contains("wake_up") || text.contains("command/") || text.contains("signed_command"))
-            && !line.contains(".contains(")
+        quoted.into_iter().any(|text| {
+            text.contains("wake_up") || text.contains("command/") || text.contains("signed_command")
+        }) && !line.contains(".contains(")
     };
     let mut files = Vec::new();
-    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
     let mut checked = 0;
     let mut offending = Vec::new();
     for path in files.iter().filter(|path| !test_only_file(path)) {
@@ -285,8 +340,14 @@ fn production_sources_build_no_vehicle_command_or_wake_route() {
             }
         }
     }
-    assert!(checked >= 3, "the scan found the test-only routes ({checked})");
-    assert!(offending.is_empty(), "wake or command routes outside test code: {offending:?}");
+    assert!(
+        checked >= 3,
+        "the scan found the test-only routes ({checked})"
+    );
+    assert!(
+        offending.is_empty(),
+        "wake or command routes outside test code: {offending:?}"
+    );
 }
 
 /// The window model is unchanged: a controller started the usual way is
@@ -299,5 +360,10 @@ fn windows_mode_stays_closed_without_a_window() {
     let status = controller.status();
     assert!(!status.always_on);
     assert_eq!(status.phase, Phase::Closed);
-    assert!(controller.gate().permit(Provider::Legacy, PermitKind::Request).is_err());
+    assert!(
+        controller
+            .gate()
+            .permit(Provider::Legacy, PermitKind::Request)
+            .is_err()
+    );
 }
