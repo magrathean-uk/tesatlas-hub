@@ -823,3 +823,68 @@ async fn a_live_drive_deleted_in_the_recorder_reaches_the_app_as_a_fold_without_
     assert!(drives.contains(&kept) && !drives.contains(&deleted), "drives of the folded head");
     assert!(processes.contains(&kept_process) && !processes.contains(&deleted_process), "charges of the folded head");
 }
+
+/// Takes the process-wide overlay slot back when the test ends.
+struct UninstallOverlay;
+
+impl Drop for UninstallOverlay {
+    fn drop(&mut self) {
+        crate::runtime::live_overlay::uninstall();
+    }
+}
+
+/// Review H-9, the delayed publication: the read model reaches a new drive
+/// while its live step is not yet published (the first pairing's catch-up has
+/// not run). The wait route's sampler sees the view move, the 1.7 App asks,
+/// gets the signed no-op and waits at the sequence it was given. The catch-up
+/// then commits the step with nothing in the catalogue moving (the turn found
+/// the source unchanged). The sampler must see the step, so the App wakes and
+/// replays it; it used to wait until unrelated activity.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn a_live_step_published_after_its_view_refresh_wakes_a_waiting_app() {
+    use crate::{
+        api::server::live_wait::LiveWait,
+        runtime::live_overlay::{CatchUp, LiveOverlay, RecorderRoutes},
+    };
+    let fixture = Box::pin(view_fixture("live-h9-wait")).await;
+    let overlay_dir = tempfile::tempdir().expect("overlay dir");
+    let overlay = LiveOverlay::open(overlay_dir.path()).expect("overlay");
+    let _slot = UninstallOverlay;
+    crate::runtime::live_overlay::install(overlay.clone());
+    let routes = RecorderRoutes::new(fixture.source.clone(), fixture.password.clone(), 101, view_refresh_limits());
+    let head = Box::pin(bind_live_head(&fixture, &overlay, &routes)).await;
+    let store = std::sync::Arc::new(fixture.store.clone());
+    let live = std::sync::Arc::new(LiveWait::new());
+    live.sample_now(&store, fixture.vehicle).await;
+    let mut waiter = live.subscribe(fixture.vehicle);
+    let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, 0);
+    assert_eq!((app_live, steps), (0, 0), "the App starts at the head");
+
+    // The read model takes the drive; its publication is still to come.
+    fixture.change("append", &live_trial_sql(1, 500)).await;
+    let Some((report, Some(_))) = Box::pin(fixture.scoped_first(HistoryRefreshScope::Tail)).await else {
+        panic!("the tail path takes the append");
+    };
+    assert!(!report.skipped);
+    live.sample_now(&store, fixture.vehicle).await;
+    assert!(waiter.has_changed().unwrap(), "the view refresh wakes the App");
+    let told = waiter.borrow_and_update().live_sequence;
+    let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, 0);
+    assert_eq!((app_live, steps), (0, 0), "nothing is published yet: a signed no-op, and the App waits at {told}");
+    live.sample_now(&store, fixture.vehicle).await;
+    assert!(!waiter.has_changed().unwrap(), "nothing new while the publication is delayed");
+
+    // The delayed catch-up publishes the step.
+    let carried = overlay
+        .catch_up(&fixture.store, &fixture.cursor_key, fixture.vehicle, &routes, epoch_ms_now())
+        .await
+        .expect("catch-up");
+    assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "{carried:?}");
+    assert!(carried.published_steps());
+    live.sample_now(&store, fixture.vehicle).await;
+    assert!(waiter.has_changed().unwrap(), "the published step wakes the waiting App");
+    assert_ne!(waiter.borrow_and_update().live_sequence, told);
+    let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, 0);
+    assert!(steps >= 1 && app_live >= 1, "the woken App replays the drive");
+}

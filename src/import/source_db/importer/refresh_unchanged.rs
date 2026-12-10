@@ -265,6 +265,7 @@ async fn refresh_from_checkpoint(
                     charge_samples: &subset.charge_samples,
                     routes: &subset.routes,
                     unrouted: &subset.unrouted,
+                    positions_changed: &subset.positions_changed,
                 },
             )?;
             let writes = match committed {

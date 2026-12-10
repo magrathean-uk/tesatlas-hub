@@ -45,6 +45,11 @@ pub(crate) struct DirectViewSubset {
     /// Named drives whose route was too large to re-read within this refresh:
     /// their stored route is discarded and read again by the backfill.
     pub(crate) unrouted: Vec<i64>,
+    /// Affected drives whose own positions the change added, edited or
+    /// removed (not drives that only share a changed checkpoint range with
+    /// such rows), ascending. A drive with no stored route has nothing else to
+    /// compare its re-read route with.
+    pub(crate) positions_changed: Vec<i64>,
     pub(crate) reads: DirectViewReads,
 }
 
@@ -278,6 +283,9 @@ pub(crate) async fn read_direct_view_subset(
             None => (Vec::new(), named_routes),
         }
     };
+    let mut positions_changed =
+        crate::source_db_reader::read_drives_with_changed_positions(client, selected_car_id_i16, limits, changes).await?;
+    positions_changed.retain(|id| drive_ids.binary_search(id).is_ok());
     let reads = DirectViewReads {
         session_rows,
         related_positions: u64::try_from(related_positions.len()).unwrap_or(u64::MAX),
@@ -293,6 +301,7 @@ pub(crate) async fn read_direct_view_subset(
         charge_samples,
         routes,
         unrouted,
+        positions_changed,
         reads,
     }))
 }

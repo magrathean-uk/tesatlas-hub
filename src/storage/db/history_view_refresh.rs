@@ -191,6 +191,9 @@ pub(crate) struct HistoryViewCommit<'a> {
     /// Named drives whose route is not read now: their stored one is dropped
     /// (the backfill reads them again), never left stale.
     pub(crate) unrouted: &'a [i64],
+    /// Named drives whose own positions the source checkpoint says changed
+    /// (not only rows appended next to them), ascending.
+    pub(crate) positions_changed: &'a [i64],
 }
 
 /// Read-model rows one incremental view refresh wrote or removed.
@@ -367,10 +370,28 @@ impl HubStore {
             }
         }
         // A replaced route whose bytes differ is a change of the drive's
-        // positions. A first route of a drive (none stored yet) is not: the
-        // side table is a cache of what the read model already showed. A
-        // dropped route is one the refresh could not re-read, so its positions
-        // may have changed.
+        // positions. A first route of a drive (none stored yet) is not by
+        // itself: the side table is a cache of what the read model already
+        // showed. A dropped route is one the refresh could not re-read, so its
+        // positions may have changed. A drive with no stored route (the
+        // backfill has not reached it) has nothing to compare with: the source
+        // checkpoint decides, and its positions changed when rows of it did,
+        // not when rows were only appended next to them.
+        for id in commit.positions_changed {
+            if commit.drive_ids.binary_search(id).is_err() {
+                return Err(StoreError::InvalidImportGeneration);
+            }
+            let stored: bool = transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM drive_route_positions WHERE vehicle_id = ?1 AND drive_id = ?2)",
+                    params![vehicle_key.as_str(), id],
+                    |row| row.get(0),
+                )
+                .map_err(StoreError::Query)?;
+            if !stored {
+                changed.drives.push(*id);
+            }
+        }
         for route in commit.routes {
             let stored: bool = transaction
                 .query_row(

@@ -152,6 +152,55 @@ async fn a_head_drive_deleted_in_the_recorder_folds_the_overlay() {
     assert!(matches!(carried, CatchUp::Serving { steps: 0, live_sequence: 0 }), "{carried:?}");
 }
 
+/// Review round 2, new high: an older closed head drive whose route the
+/// backfill has not stored yet. The recorder edits the latitude of one of its
+/// interior positions (the drive row and its endpoints unchanged) and the full
+/// comparison takes the incremental path. With no stored route to compare,
+/// the first route used to count as cache population: the edit went unnoticed
+/// and live clients kept the old route. The source checkpoint now says the
+/// drive's own rows changed, so the overlay folds and the new head carries the
+/// edited route.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn an_interior_position_edit_of_a_head_drive_with_no_stored_route_folds() {
+    use crate::runtime::{
+        history_rebuild::FoldCause,
+        live_overlay::{CatchUp, LiveOverlay, RecorderRoutes},
+    };
+    let fixture = Box::pin(view_fixture("live-unrouted-edit")).await;
+    let overlay_dir = tempfile::tempdir().expect("overlay dir");
+    let overlay = LiveOverlay::open(overlay_dir.path()).expect("overlay");
+    let routes = RecorderRoutes::new(fixture.source.clone(), fixture.password.clone(), 101, view_refresh_limits());
+    Box::pin(bind_live_head(&fixture, &overlay, &routes)).await;
+    let (drive, position) = (1_010_500_i64, 1_010_500_i64 * 120 + 60);
+    let route_stored = || -> bool {
+        fixture
+            .store
+            .open()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM drive_route_positions WHERE vehicle_id = ?1 AND drive_id = ?2)",
+                rusqlite::params![fixture.vehicle.to_string(), drive],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert!(!route_stored(), "the backfill has not reached the drive");
+
+    fixture.change("edit an interior position", &format!("UPDATE public.positions SET latitude = -37.5 WHERE id = {position}")).await;
+    let Some((report, Some(stats))) = Box::pin(fixture.scoped_first(HistoryRefreshScope::Full)).await else {
+        panic!("the incremental path takes the edit");
+    };
+    assert!(!report.skipped);
+    assert!(stats.affected_drives >= 1, "{stats:?}");
+    assert!(route_stored(), "the refresh stored the drive's first route");
+    let carried = overlay
+        .catch_up(&fixture.store, &fixture.cursor_key, fixture.vehicle, &routes, epoch_ms_now())
+        .await
+        .expect("catch-up");
+    assert_eq!(carried, CatchUp::Fold(FoldCause::UnpublishableChange), "the edited head route is a change");
+}
+
 /// Review H-7: a drive's route is in the side table; with the service
 /// stopped, the recorder edits one of its positions and the supported full
 /// import runs. The import drops the routes of the drives it changed (and

@@ -2390,7 +2390,7 @@ async fn hub_sync_15_live_routes_follow_the_profile_rules_for_a_head_without_liv
     assert_eq!(response_json(unknown).await["code"], "unknown_base_receipt");
 }
 
-struct NoRoutes;
+pub(super) struct NoRoutes;
 
 impl crate::runtime::live_overlay::RouteSource for NoRoutes {
     async fn sessions(
