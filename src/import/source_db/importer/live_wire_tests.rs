@@ -323,7 +323,7 @@ async fn live_turn(
     routes: &crate::runtime::live_overlay::RecorderRoutes,
     scope: HistoryRefreshScope,
 ) -> crate::runtime::live_overlay::CatchUp {
-    fixture.scoped_first(scope).await;
+    Box::pin(fixture.scoped_first(scope)).await;
     let now_ms = i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()).unwrap();
     overlay
         .catch_up(&fixture.store, &fixture.cursor_key, fixture.vehicle, routes, now_ms)
@@ -344,7 +344,7 @@ async fn bind_live_head(
         .expect("admission")
         .expect("a published head");
     let head = head_identity(&ManifestSigning::from_cursor_key(&fixture.cursor_key), &admission).expect("head identity");
-    let first = live_turn(fixture, overlay, routes, HistoryRefreshScope::Tail).await;
+    let first = Box::pin(live_turn(fixture, overlay, routes, HistoryRefreshScope::Tail)).await;
     assert!(matches!(first, CatchUp::Serving { steps: 0, .. }), "a fresh head has nothing above it: {first:?}");
     head
 }
@@ -366,7 +366,7 @@ fn live_children(
 /// the recorder publishes.
 async fn fresh_publication_children(fixture: &ViewFixture, table: &'static str, parent: &str, parent_id: i64) -> std::collections::BTreeMap<i64, [u8; 32]> {
     let (_root, fresh, fresh_vehicle) =
-        import_view_store(&fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request).await;
+        Box::pin(import_view_store(&fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request)).await;
     let admission = fresh
         .pending_physical_v3_control_admission_for_vehicle(fresh_vehicle)
         .expect("admission")
@@ -392,31 +392,32 @@ async fn fresh_publication_children(fixture: &ViewFixture, table: &'static str, 
 #[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
 async fn a_live_drive_and_charge_follow_later_recorder_edits_and_equal_a_full_publication() {
     use crate::runtime::live_overlay::{CatchUp, LiveOverlay, RecorderRoutes};
-    let fixture = view_fixture("live-edits").await;
+    let fixture = Box::pin(view_fixture("live-edits")).await;
     let overlay_dir = tempfile::tempdir().expect("overlay dir");
     let overlay = LiveOverlay::open(overlay_dir.path()).expect("overlay");
     let routes = RecorderRoutes::new(fixture.source.clone(), fixture.password.clone(), 101, view_refresh_limits());
-    let head = bind_live_head(&fixture, &overlay, &routes).await;
+    let head = Box::pin(bind_live_head(&fixture, &overlay, &routes)).await;
     let (drive, process, first) = (3_000_000_i64, 3_100_000_i64, 300_000_000_i64);
 
     // The drive closes and is published live.
     fixture.change("append", &live_trial_sql(0, 3_000)).await;
-    let carried = live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail).await;
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
     assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "{carried:?}");
     let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, 0);
     assert!(steps >= 1);
     // The next turn compares the drive's stored route with what was sent:
     // equal content, nothing to publish.
-    let carried = live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail).await;
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
     assert!(matches!(carried, CatchUp::Serving { steps: 0, .. }), "the stored route equals the recorder's: {carried:?}");
     let before = live_children(&overlay.live_rows(fixture.vehicle), "positions", "drive_id", drive);
     assert_eq!(before.len(), 3_000);
 
+    eprintln!("stage: appended and published, live {app_live}");
     // The recorder back-fills the elevation of the closed drive's positions.
     fixture
         .change("elevation", &format!("UPDATE public.positions SET elevation = 120 WHERE drive_id = {drive} AND id % 2 = 0"))
         .await;
-    let carried = live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Recent).await;
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Recent)).await;
     assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "the back-fill is published: {carried:?}");
     let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, app_live);
     assert!(steps >= 1, "the waiting App gets the back-filled positions as a step, not a no-op");
@@ -424,31 +425,33 @@ async fn a_live_drive_and_charge_follow_later_recorder_edits_and_equal_a_full_pu
     let changed = after.iter().filter(|(id, digest)| before.get(id) != Some(digest)).count();
     assert_eq!((after.len(), changed), (3_000, 1_500), "every back-filled position and no other changed");
 
+    eprintln!("stage: back-fill published, live {app_live}");
     // A sample of the live charge is edited; the charge's own row is not.
     fixture
         .change("sample edit", &format!("UPDATE public.charges SET battery_level = 41, ideal_battery_range_km = 151.0 WHERE id = {first}"))
         .await;
-    let carried = live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Full).await;
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Full)).await;
     assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "the edited sample is published: {carried:?}");
     let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, app_live);
     assert!(steps >= 1);
-    fixture.assert_equals_fresh_import("after the live edits").await;
+    Box::pin(fixture.assert_equals_fresh_import("after the live edits")).await;
 
+    eprintln!("stage: sample edit published, live {app_live}");
     // Row for row, the overlay's rows of the drive and charge are what a full
     // rebuild of the same recorder publishes.
     let rows = overlay.live_rows(fixture.vehicle);
     assert_eq!(
         live_children(&rows, "positions", "drive_id", drive),
-        fresh_publication_children(&fixture, "positions", "drive_id", drive).await,
+        Box::pin(fresh_publication_children(&fixture, "positions", "drive_id", drive)).await,
         "positions of the live drive equal a full publication"
     );
     assert_eq!(
         live_children(&rows, "charges", "charging_process_id", process),
-        fresh_publication_children(&fixture, "charges", "charging_process_id", process).await,
+        Box::pin(fresh_publication_children(&fixture, "charges", "charging_process_id", process)).await,
         "samples of the live charge equal a full publication"
     );
     // Nothing is left to publish, and the head did not move.
-    let carried = live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail).await;
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
     assert!(matches!(carried, CatchUp::Serving { steps: 0, live_sequence } if live_sequence == app_live), "{carried:?}");
 }
 
@@ -464,15 +467,15 @@ async fn a_live_drive_deleted_in_the_recorder_reaches_the_app_as_a_fold_without_
         runtime::history_rebuild::FoldCause,
         sync::manifest_signing::ManifestSigning,
     };
-    let fixture = view_fixture("live-delete").await;
+    let fixture = Box::pin(view_fixture("live-delete")).await;
     let overlay_dir = tempfile::tempdir().expect("overlay dir");
     let overlay = LiveOverlay::open(overlay_dir.path()).expect("overlay");
     let routes = RecorderRoutes::new(fixture.source.clone(), fixture.password.clone(), 101, view_refresh_limits());
-    let head = bind_live_head(&fixture, &overlay, &routes).await;
+    let head = Box::pin(bind_live_head(&fixture, &overlay, &routes)).await;
     let mut app_live = 0;
     for trial in 0..2 {
         fixture.change("append", &live_trial_sql(trial, 500)).await;
-        let carried = live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail).await;
+        let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
         assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "{carried:?}");
         app_live = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, app_live).0;
     }
@@ -490,8 +493,8 @@ async fn a_live_drive_deleted_in_the_recorder_reaches_the_app_as_a_fold_without_
             ),
         )
         .await;
-    let carried = live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Full).await;
-    let model = fixture.assert_equals_fresh_import("after the delete").await;
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Full)).await;
+    let model = Box::pin(fixture.assert_equals_fresh_import("after the delete")).await;
     assert!(!view_ids(&model, "drives").contains(&deleted) && view_ids(&model, "drives").contains(&kept));
     assert_eq!(carried, CatchUp::Fold(FoldCause::UnpublishableChange), "a deleted live session folds");
     let query = |current: &crate::sync::physical_live::LiveHeadIdentity, base_live_sequence| {
@@ -510,10 +513,10 @@ async fn a_live_drive_deleted_in_the_recorder_reaches_the_app_as_a_fold_without_
     assert_eq!(query(&head, app_live), LiveAnswer::Paused, "live service waits for the fold");
 
     // The fold: a full import publishes a new head; the overlay binds to it.
-    import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+    Box::pin(import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
         &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request, view_import_limits(),
         Default::default(),
-    )
+    ))
     .await
     .expect("fold import");
     let admission = fixture
@@ -523,7 +526,7 @@ async fn a_live_drive_deleted_in_the_recorder_reaches_the_app_as_a_fold_without_
         .expect("the folded head");
     let folded = head_identity(&ManifestSigning::from_cursor_key(&fixture.cursor_key), &admission).expect("identity");
     assert_ne!(folded.receipt_id, head.receipt_id, "the fold published a new head");
-    let carried = live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail).await;
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
     assert!(matches!(carried, CatchUp::Serving { steps: 0, live_sequence: 0 }), "the overlay binds the folded head: {carried:?}");
     // The App, still on the old head, is sent to the new one.
     assert_eq!(query(&folded, app_live), LiveAnswer::RebaseHeadChanged);
