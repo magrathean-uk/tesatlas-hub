@@ -5,9 +5,14 @@
 //! Stock builds never contain a reporting client: everything here is a no-op
 //! unless the Hub is built with the `sentry` cargo feature (off by default)
 //! and, at run time, a DSN is configured in `TESATLAS_HUB_SENTRY_DSN`.
-//! Even then, before an event or breadcrumb leaves the process it is stripped
-//! of IP addresses, tokens, bearer headers, request data, hostnames and
-//! coordinates by [`scrub_text`] and the event filters below.
+//! Even then only allow-listed data leaves the process: structured fields of
+//! events, breadcrumbs and spans keep their value only when their name is in
+//! [`SAFE_FIELDS`] (diagnostic codes, states, timings and the Hub's own pack
+//! counts), and every free-text value that is kept (messages, error text) is
+//! stripped of IP addresses, DNS names, paths, quoted values, long numbers,
+//! tokens, bearer headers and coordinates by [`scrub_text`]. Recorder hosts,
+//! ports, database names, car selection, row counts and vehicle ids are not
+//! on the list, so they never reach an envelope.
 
 use std::time::Duration;
 
@@ -51,6 +56,83 @@ const SENSITIVE_KEYS: &[&str] = &[
     "path",
 ];
 
+/// The structured fields whose values may leave the process: diagnostic
+/// codes, states and reasons, timings, attempt counters and the Hub's own pack
+/// counts. Every other field (recorder host, port and database, DNS names,
+/// paths, car selection, vehicle ids, row counts and any owner value) is
+/// redacted. A field of an enclosing span arrives as `span_name:field` and is
+/// judged by its field name. Text values that pass are still scrubbed.
+pub const SAFE_FIELDS: &[&str] = &[
+    // What went wrong and where the Hub is.
+    "error",
+    "error_type",
+    "kind",
+    "code",
+    "class",
+    "reason",
+    "reason_class",
+    "refusal",
+    "outcome",
+    "status",
+    "http_status",
+    "phase",
+    "state",
+    "step",
+    "component",
+    "operation",
+    "attention",
+    "auth_state",
+    "auth_reason",
+    "provider",
+    "journal_mode",
+    "schema_version",
+    "prepare_schema_22",
+    "gated",
+    "configured",
+    "running",
+    "tls_configured",
+    // Timings.
+    "ms",
+    "duration_ms",
+    "duration_seconds",
+    "elapsed_s",
+    "commit_ms",
+    "longest_commit_ms",
+    "gate_held_ms",
+    "reserve_ms",
+    "backoff_ms",
+    "delay_ms",
+    "next_in_ms",
+    "retry_in_s",
+    "retry_seconds",
+    "interval_seconds",
+    "interval_minutes",
+    "timeout_seconds",
+    "wait_s",
+    "outage_ms",
+    "queue_lag_ms",
+    // Attempts and the Hub's own pack bookkeeping.
+    "connect_attempts",
+    "subscribe_attempts",
+    "transport_attempt",
+    "consecutive_failures",
+    "failures",
+    "refusals",
+    "refusal_streak",
+    "packs",
+    "pack_count",
+    "before",
+    "after",
+    "limit",
+    "head_sequence",
+    "compacted_delta_packs",
+    "replaced_delta_packs",
+    // Attributes the tracing integration sets on every span.
+    "sentry.tracing.target",
+    "code.module.name",
+    "code.line.number",
+];
+
 const REDACTED: &str = "[redacted]";
 /// Fixed host name on every event and transaction, so the machine name never leaves.
 #[cfg(feature = "sentry")]
@@ -62,6 +144,13 @@ fn is_sensitive_key(key: &str) -> bool {
         && SENSITIVE_KEYS
             .iter()
             .any(|word| key == *word || key.ends_with(&format!("_{word}")) || key.starts_with(&format!("{word}_")))
+}
+
+/// True when a structured field's value may leave the process (see
+/// [`SAFE_FIELDS`]); `span:field` is judged by `field`.
+pub fn is_safe_field(key: &str) -> bool {
+    let field = key.rsplit_once(':').map_or(key, |(_, field)| field);
+    SAFE_FIELDS.contains(&field)
 }
 
 fn looks_like_secret(word: &str) -> bool {
@@ -88,6 +177,83 @@ fn looks_like_address(word: &str) -> bool {
     trimmed.parse::<std::net::IpAddr>().is_ok()
 }
 
+/// A DNS name such as `recorder.home.arpa` (with an optional `:port`): two
+/// or more labels and an alphabetic top label. File names (`x.sqlite`) match
+/// too, which is fine: they are owner data as much as host names are.
+fn looks_like_hostname(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';' | '"' | '\''));
+    let word = word.trim_end_matches(['.', ':']);
+    let word = match word.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => host,
+        _ => word,
+    };
+    let labels: Vec<&str> = word.split('.').collect();
+    labels.len() >= 2
+        && labels
+            .iter()
+            .all(|label| !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+        && labels
+            .last()
+            .is_some_and(|top| top.len() >= 2 && top.chars().all(|c| c.is_ascii_alphabetic()))
+}
+
+/// A file system path (`/home/x`, `~/x`, `a/b`, `C:\\x`): any word with a
+/// path separator and something besides it.
+fn looks_like_path(word: &str) -> bool {
+    word.contains(['/', '\\']) && word.chars().any(|c| c.is_ascii_alphanumeric())
+}
+
+/// A bare number of four or more digits (a port, a row count, a timestamp).
+fn looks_like_long_number(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    word.len() >= 4 && word.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Replaces the content of every double-quoted span (ASCII or typographic)
+/// with the redaction marker: quoted values in error text and `Debug` output
+/// are names and values (a database name, a role, a path), never diagnostics.
+fn redact_quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let close = match c {
+            '"' => '"',
+            '\u{201c}' => '\u{201d}',
+            _ => {
+                out.push(c);
+                continue;
+            }
+        };
+        // Find the closing quote, honouring backslash escapes.
+        let mut inner = String::new();
+        let mut closed = false;
+        while let Some(next) = chars.next() {
+            if next == '\\' {
+                inner.push(next);
+                if let Some(escaped) = chars.next() {
+                    inner.push(escaped);
+                }
+                continue;
+            }
+            if next == close || (close == '"' && next == '\u{201d}') {
+                closed = true;
+                break;
+            }
+            inner.push(next);
+        }
+        out.push(c);
+        if closed {
+            if !inner.is_empty() {
+                out.push_str(REDACTED);
+            }
+            out.push(close);
+        } else {
+            out.push_str(&inner);
+        }
+    }
+    out
+}
+
 fn looks_like_coordinate(word: &str) -> bool {
     word.split([',', ';']).any(looks_like_decimal_degrees)
 }
@@ -103,10 +269,12 @@ fn looks_like_decimal_degrees(part: &str) -> bool {
         && fraction.chars().all(|c| c.is_ascii_digit())
 }
 
-/// Removes bearer headers, secrets, IP addresses, coordinates, URL userinfo,
-/// hosts, query values and values of sensitive `key=value` / `key: value`
-/// pairs (also in JSON and Rust `Debug` output) from free text.
+/// Removes bearer headers, secrets, IP addresses, DNS names, paths, quoted
+/// values, numbers of four or more digits, coordinates, URL userinfo, hosts,
+/// query values and values of sensitive `key=value` / `key: value` pairs
+/// (also in JSON and Rust `Debug` output) from free text.
 pub fn scrub_text(text: &str) -> String {
+    let text = redact_quoted(text);
     let mut out = String::with_capacity(text.len());
     // Words still to redact after a bearer or authorization header word.
     let mut redact_next = 0u8;
@@ -149,7 +317,13 @@ fn scrub_segment(segment: &str, redact_next: &mut u8) -> String {
     if let Some(index) = segment.find("://") {
         return scrub_url(segment, index);
     }
-    if looks_like_secret(segment) || looks_like_address(segment) || looks_like_coordinate(segment) {
+    if looks_like_secret(segment)
+        || looks_like_address(segment)
+        || looks_like_coordinate(segment)
+        || looks_like_hostname(segment)
+        || looks_like_path(segment)
+        || looks_like_long_number(segment)
+    {
         return REDACTED.to_owned();
     }
     let Some(split) = segment.find(['=', ':']) else {
@@ -157,6 +331,9 @@ fn scrub_segment(segment: &str, redact_next: &mut u8) -> String {
     };
     let (key, rest) = segment.split_at(split);
     let (separator, value) = rest.split_at(1);
+    if looks_like_hostname(key) {
+        return REDACTED.to_owned();
+    }
     if is_sensitive_key(key) {
         if alpha_lower(key) == "authorization" {
             match alpha_lower(value).as_str() {
@@ -231,37 +408,76 @@ fn scrub_url(segment: &str, marker: usize) -> String {
 
 #[cfg(feature = "sentry")]
 mod client {
-    use super::{DSN_ENV, ENVIRONMENT_ENV, REDACTED, SERVER_NAME, is_sensitive_key, scrub_text};
+    use super::{DSN_ENV, ENVIRONMENT_ENV, REDACTED, SERVER_NAME, is_safe_field, scrub_text};
     use sentry::protocol::{Breadcrumb, Context, Envelope, EnvelopeItem, Event, Transaction, Value};
     use sentry::transports::DefaultTransportFactory;
     use sentry::{Transport, TransportFactory, TransportOptions};
     use std::{borrow::Cow, collections::BTreeMap, sync::Arc, time::Duration};
 
-    fn scrub_map(map: &mut BTreeMap<String, Value>) {
+    /// The tracing integration's context holding an event's fields.
+    const FIELDS_CONTEXT: &str = "Rust Tracing Fields";
+    /// The tracing integration's context holding an event's code location;
+    /// only the module and line are kept (a dependency's file path is the
+    /// build machine's).
+    const LOCATION_CONTEXT: &str = "Rust Tracing Location";
+
+    /// Keeps the value of an allow-listed field (text scrubbed) and redacts
+    /// every other one.
+    fn allow_map(map: &mut BTreeMap<String, Value>) {
         for (key, value) in map.iter_mut() {
-            if is_sensitive_key(key) {
-                *value = Value::String(REDACTED.into());
+            if is_safe_field(key) {
+                allow_value(value);
             } else {
-                scrub_value(value);
+                *value = Value::String(REDACTED.into());
             }
         }
     }
 
-    fn scrub_value(value: &mut Value) {
+    /// An allow-listed field's value: numbers, booleans and null pass, text is
+    /// scrubbed, a list (an error chain) is judged item by item, and a nested
+    /// object (owner data of unknown shape) is redacted.
+    fn allow_value(value: &mut Value) {
         match value {
             Value::String(text) => *text = scrub_text(text),
-            Value::Array(items) => items.iter_mut().for_each(scrub_value),
-            Value::Object(object) => {
-                for (key, inner) in object.iter_mut() {
-                    if is_sensitive_key(key) {
-                        *inner = Value::String(REDACTED.into());
-                    } else {
-                        scrub_value(inner);
-                    }
-                }
-            }
-            _ => {}
+            Value::Array(items) => items.iter_mut().for_each(|item| match item {
+                Value::Array(_) | Value::Object(_) => *item = Value::String(REDACTED.into()),
+                other => allow_value(other),
+            }),
+            Value::Object(_) => *value = Value::String(REDACTED.into()),
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
         }
+    }
+
+    fn allow_tags(tags: &mut BTreeMap<String, String>) {
+        for (key, value) in tags.iter_mut() {
+            *value = if is_safe_field(key) { scrub_text(value) } else { REDACTED.into() };
+        }
+    }
+
+    /// Keeps the operating system and runtime, the trace (its data
+    /// allow-listed), the allow-listed tracing fields and the module and line
+    /// of the code location; every other context goes.
+    fn allow_contexts(contexts: &mut BTreeMap<String, Context>) {
+        contexts.retain(|name, context| match context {
+            Context::Os(_) | Context::Runtime(_) => true,
+            Context::Trace(trace) => {
+                if let Some(description) = trace.description.as_mut() {
+                    *description = scrub_text(description);
+                }
+                allow_map(&mut trace.data);
+                true
+            }
+            Context::Other(map) if name == FIELDS_CONTEXT => {
+                allow_map(map);
+                true
+            }
+            Context::Other(map) if name == LOCATION_CONTEXT => {
+                map.retain(|key, value| matches!(key.as_str(), "module_path" | "line") && !value.is_object());
+                map.values_mut().for_each(allow_value);
+                true
+            }
+            _ => false,
+        });
     }
 
     pub(super) fn scrub_event(mut event: Event<'static>) -> Option<Event<'static>> {
@@ -274,11 +490,18 @@ mod client {
         }
         if let Some(entry) = event.logentry.as_mut() {
             entry.message = scrub_text(&entry.message);
-            entry.params.iter_mut().for_each(scrub_value);
+            // Format arguments are values, never diagnostics.
+            entry.params.iter_mut().for_each(|param| *param = Value::String(REDACTED.into()));
         }
         for exception in event.exception.values.iter_mut() {
             if let Some(text) = exception.value.as_mut() {
                 *text = scrub_text(text);
+            }
+            if let Some(mechanism) = exception.mechanism.as_mut() {
+                if let Some(description) = mechanism.description.as_mut() {
+                    *description = scrub_text(description);
+                }
+                allow_map(&mut mechanism.data);
             }
             if let Some(stacktrace) = exception.stacktrace.as_mut() {
                 for frame in stacktrace.frames.iter_mut() {
@@ -296,15 +519,15 @@ mod client {
                 frame.abs_path = None;
             });
         }
-        scrub_map(&mut event.extra);
-        event.tags.retain(|key, _| !is_sensitive_key(key));
-        event.tags.values_mut().for_each(|value| *value = scrub_text(value));
-        event.contexts.retain(|_, context| {
-            matches!(
-                context,
-                sentry::protocol::Context::Os(_) | sentry::protocol::Context::Runtime(_)
-            )
-        });
+        if let Some(culprit) = event.culprit.as_mut() {
+            *culprit = scrub_text(culprit);
+        }
+        if let Some(transaction) = event.transaction.as_mut() {
+            *transaction = scrub_text(transaction);
+        }
+        allow_map(&mut event.extra);
+        allow_tags(&mut event.tags);
+        allow_contexts(&mut event.contexts);
         event.breadcrumbs.values = std::mem::take(&mut event.breadcrumbs.values)
             .into_iter()
             .filter_map(scrub_breadcrumb)
@@ -321,37 +544,50 @@ mod client {
         if let Some(name) = transaction.name.as_mut() {
             *name = scrub_text(name);
         }
-        scrub_map(&mut transaction.extra);
-        transaction.tags.retain(|key, _| !is_sensitive_key(key));
-        transaction.tags.values_mut().for_each(|value| *value = scrub_text(value));
-        transaction
-            .contexts
-            .retain(|_, context| matches!(context, Context::Os(_) | Context::Runtime(_) | Context::Trace(_)));
+        allow_map(&mut transaction.extra);
+        allow_tags(&mut transaction.tags);
+        allow_contexts(&mut transaction.contexts);
         for span in transaction.spans.iter_mut() {
             if let Some(description) = span.description.as_mut() {
                 *description = scrub_text(description);
             }
-            scrub_map(&mut span.data);
-            span.tags.retain(|key, _| !is_sensitive_key(key));
-            span.tags.values_mut().for_each(|value| *value = scrub_text(value));
+            allow_map(&mut span.data);
+            allow_tags(&mut span.tags);
         }
     }
 
-    struct ScrubbingTransport(Arc<dyn Transport>);
+    /// Only events (scrubbed again: idempotent), transactions (scrubbed),
+    /// cron check-ins (a fixed slug and status) and client reports (counts of
+    /// dropped items) leave; sessions, attachments, logs and anything a later
+    /// SDK adds are dropped.
+    pub(super) fn clean_envelope(envelope: Envelope) -> Envelope {
+        let mut cleaned = Envelope::new();
+        for item in envelope.into_items() {
+            match item {
+                EnvelopeItem::Event(event) => {
+                    if let Some(event) = scrub_event(*event) {
+                        cleaned.add_item(EnvelopeItem::Event(Box::new(event)));
+                    }
+                }
+                EnvelopeItem::Transaction(mut transaction) => {
+                    scrub_transaction(&mut transaction);
+                    cleaned.add_item(EnvelopeItem::Transaction(transaction));
+                }
+                item @ (EnvelopeItem::MonitorCheckIn(_) | EnvelopeItem::ClientReport(_)) => cleaned.add_item(item),
+                _ => {}
+            }
+        }
+        cleaned
+    }
+
+    pub(super) struct ScrubbingTransport(pub(super) Arc<dyn Transport>);
 
     impl Transport for ScrubbingTransport {
         fn send_envelope(&self, envelope: Envelope) {
-            let mut cleaned = Envelope::new();
-            for item in envelope.into_items() {
-                match item {
-                    EnvelopeItem::Transaction(mut transaction) => {
-                        scrub_transaction(&mut transaction);
-                        cleaned.add_item(EnvelopeItem::Transaction(transaction));
-                    }
-                    other => cleaned.add_item(other),
-                }
+            let cleaned = clean_envelope(envelope);
+            if cleaned.items().next().is_some() {
+                self.0.send_envelope(cleaned);
             }
-            self.0.send_envelope(cleaned);
         }
 
         fn flush(&self, timeout: Duration) -> bool {
@@ -375,20 +611,30 @@ mod client {
         if let Some(message) = crumb.message.as_mut() {
             *message = scrub_text(message);
         }
-        scrub_map(&mut crumb.data);
+        allow_map(&mut crumb.data);
+        if let Some(category) = crumb.category.as_mut() {
+            *category = scrub_text(category);
+        }
         Some(crumb)
     }
 
     pub(super) fn init() -> Option<sentry::ClientInitGuard> {
         let dsn = std::env::var(DSN_ENV).ok()?;
-        let dsn = dsn.trim();
-        if dsn.is_empty() {
-            return None;
-        }
         let environment = std::env::var(ENVIRONMENT_ENV)
             .ok()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| "self-hosted".to_owned());
+        Some(sentry::init(options(&dsn, environment)?))
+    }
+
+    /// The client options of an opted-in Hub: every outbound path (events,
+    /// breadcrumbs, transactions and the transport itself) goes through the
+    /// allow-list above.
+    pub(super) fn options(dsn: &str, environment: String) -> Option<sentry::ClientOptions> {
+        let dsn = dsn.trim();
+        if dsn.is_empty() {
+            return None;
+        }
         let mut options = sentry::ClientOptions::new()
             .sample_rate(1.0)
             .traces_sample_rate(1.0)
@@ -401,7 +647,7 @@ mod client {
         options.attach_stacktrace = true;
         options.server_name = Some(Cow::Borrowed(SERVER_NAME));
         options.transport = Some(Arc::new(ScrubbingTransportFactory));
-        Some(sentry::init(options))
+        Some(options)
     }
 }
 
@@ -610,6 +856,38 @@ mod tests {
     }
 
     #[test]
+    fn dns_names_paths_quoted_values_and_long_numbers_are_removed() {
+        let cases: &[(&str, &[&str])] = &[
+            ("connect to recorder.home.arpa:5432 refused", &["recorder.home", "5432"]),
+            ("host=recorder.home.arpa database=household_history", &["recorder.home"]),
+            ("database \"household_history\" does not exist", &["household_history"]),
+            ("Db { name: \"household history\", rows: 4815162 }", &["household", "4815162"]),
+            ("could not remove /home/alice/My Hub/imports/x.sqlite: denied", &["alice", "imports", "x.sqlite"]),
+            ("C:\\Users\\alice\\hub", &["alice"]),
+            ("counted 4815162 rows", &["4815162"]),
+        ];
+        for (input, gone) in cases {
+            let out = scrub_text(input);
+            for value in *gone {
+                assert!(!out.contains(value), "{value:?} survived in {out:?} (from {input:?})");
+            }
+        }
+        // Diagnostics stay readable: short numbers, versions and plain words.
+        assert_eq!(scrub_text("packs 511 of 512 at 2.2"), "packs 511 of 512 at 2.2");
+        assert_eq!(scrub_text("e.g. a read-only snapshot"), "e.g. a read-only snapshot");
+    }
+
+    #[test]
+    fn only_allow_listed_fields_are_safe() {
+        for field in ["error", "packs", "duration_ms", "reason", "refresh:phase"] {
+            assert!(is_safe_field(field), "{field}");
+        }
+        for field in ["host", "port", "database", "selected_car_id", "total_rows", "vehicle_id", "path", "detail", "import:host"] {
+            assert!(!is_safe_field(field), "{field}");
+        }
+    }
+
+    #[test]
     fn plain_text_passes_through() {
         assert_eq!(scrub_text("history refresh needs attention"), "history refresh needs attention");
     }
@@ -632,6 +910,115 @@ mod tests {
             assert!(!json.contains(leaked), "{leaked} survived in {json}");
         }
         assert_eq!(transaction.server_name.as_deref(), Some("hub"));
+    }
+
+    /// The reviewer's loopback probe (H1, 10 December 2026): an opted-in Hub
+    /// with the installed subscriber and transport records an INFO breadcrumb
+    /// with recorder details, car selection and a row count, a span with
+    /// recorder details, then an ERROR whose text carries a DNS name, a quoted
+    /// database name and a path. The envelopes the transport puts on the wire
+    /// to a loopback receiver must hold none of the canaries.
+    #[cfg(feature = "sentry")]
+    #[test]
+    fn the_outbound_envelope_holds_no_recorder_or_owner_value() {
+        use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        const CANARIES: &[&str] = &[
+            "canary-recorder",
+            "canary_household",
+            "canary-owner",
+            "54329",
+            "917263",
+            "4815162",
+            "0b5e55ed-canary",
+        ];
+        crate::crypto::install_default_provider();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let captured = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = captured.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut length, mut chunked, mut gzip) = (0usize, false, false);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(value) = lower.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                    chunked |= lower.starts_with("transfer-encoding:") && lower.contains("chunked");
+                    gzip |= lower.starts_with("content-encoding:") && lower.contains("gzip");
+                }
+                let mut body = Vec::new();
+                if chunked {
+                    loop {
+                        let mut size = String::new();
+                        reader.read_line(&mut size).unwrap();
+                        let size = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+                        let mut chunk = vec![0; size + 2];
+                        reader.read_exact(&mut chunk).unwrap();
+                        if size == 0 {
+                            break;
+                        }
+                        body.extend_from_slice(&chunk[..size]);
+                    }
+                } else {
+                    body.resize(length, 0);
+                    reader.read_exact(&mut body).unwrap();
+                }
+                if gzip {
+                    let mut plain = Vec::new();
+                    flate2::read::GzDecoder::new(&body[..]).read_to_end(&mut plain).unwrap();
+                    body = plain;
+                }
+                sink.lock().unwrap().extend_from_slice(&body);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+
+        let options = client::options(&format!("http://synthetic@127.0.0.1:{port}/1"), "test".into()).unwrap();
+        let client = Arc::new(sentry::Client::from(options));
+        let hub = Arc::new(sentry::Hub::new(Some(client.clone()), Arc::new(sentry::Scope::default())));
+        sentry::Hub::run(hub, || {
+            let subscriber = with_reporting(
+                tracing_subscriber::registry()
+                    .with(tracing_subscriber::EnvFilter::new("info"))
+                    .with(tracing_subscriber::fmt::layer().with_writer(std::io::sink)),
+            );
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::info_span!("import", host = "canary-recorder.home.arpa", database = "canary_household", packs = 3u64)
+                    .in_scope(|| {
+                        tracing::info!(
+                            host = "canary-recorder.home.arpa",
+                            port = 54329u64,
+                            database = "canary_household",
+                            prepare_schema_22 = true,
+                            "Source database import opening a read-only PostgreSQL snapshot"
+                        );
+                        tracing::info!(selected_car_id = 917263i64, total_rows = 4815162u64, duration_ms = 12u64, "counted source rows");
+                        tracing::warn!(vehicle_id = "0b5e55ed-canary", packs = 511u64, "the sync history is full");
+                        let error = "connect to canary-recorder.home.arpa:54329 for database \"canary_household\" \
+                                     after removing /home/canary-owner/My Hub/stage failed";
+                        tracing::error!(%error, "could not discard unpublished physical source stage");
+                    });
+            });
+        });
+        assert!(client.close(Some(std::time::Duration::from_secs(10))));
+        let payload = String::from_utf8_lossy(&captured.lock().unwrap()).into_owned();
+        assert!(payload.contains("could not discard unpublished physical source stage"), "no event captured: {payload}");
+        assert!(payload.contains("\"transaction\""), "no transaction captured: {payload}");
+        for canary in CANARIES {
+            assert!(!payload.contains(canary), "{canary} reached the envelope: {payload}");
+        }
+        // The allow-listed diagnostics still arrive.
+        assert!(payload.contains("prepare_schema_22") && payload.contains("511"), "{payload}");
     }
 
     #[test]
