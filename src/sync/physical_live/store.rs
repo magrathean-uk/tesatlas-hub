@@ -190,6 +190,25 @@ impl HeadSeed {
     }
 }
 
+/// Every row of one table of a published head, as its packs hold it: what a
+/// full publication carries, for comparing the overlay with it.
+#[cfg(test)]
+pub(crate) fn head_table_rows(
+    manifest: &SyncManifest,
+    binding: &ProjectionBinding,
+    packs_dir: &Path,
+    table: &'static str,
+) -> Result<Vec<LiveRow>, LiveStoreError> {
+    let mut rows = Vec::new();
+    for pack in &manifest.chunks {
+        let path = packs_dir.join("sha256").join(format!("{}.sqlite.zst", pack.sha256));
+        let verified = open_verified_physical_pack_2_2(pack, manifest, binding, &path, PackCheck::Authenticated)
+            .map_err(|error| LiveStoreError::Pack(error.to_string()))?;
+        rows.extend(read_table(verified.connection(), table)?);
+    }
+    Ok(rows)
+}
+
 pub(super) fn read_table(connection: &Connection, table: &'static str) -> Result<Vec<LiveRow>, LiveStoreError> {
     let columns = table_schema(table).ok_or(LiveStoreError::Value("unknown physical table"))?.columns.len();
     let mut statement = connection.prepare(&format!("SELECT * FROM {table} ORDER BY id"))?;
@@ -504,6 +523,32 @@ impl LiveStore {
     /// Whether the overlay holds a live row.
     pub(crate) fn has_live_row(&self, vehicle_id: Uuid, table: &'static str, id: i64) -> Result<bool, LiveStoreError> {
         Ok(stored_row(&self.connection, vehicle_id, table, id)?.is_some_and(|stored| stored.origin == 1))
+    }
+
+    /// The ids of the live rows of a table (the roots and rows the overlay
+    /// published or holds for publication, never the head's seeded context).
+    pub(crate) fn live_ids(&self, vehicle_id: Uuid, table: &'static str) -> Result<BTreeSet<i64>, LiveStoreError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT row_id FROM live_rows WHERE vehicle_id = ?1 AND table_name = ?2 AND origin = 1",
+        )?;
+        let rows = statement.query_map(params![vehicle_id.to_string(), table], |row| row.get::<_, i64>(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The ids of the stored children of one parent (the positions of a
+    /// drive, the samples of a charge).
+    pub(crate) fn child_ids(
+        &self,
+        vehicle_id: Uuid,
+        table: &'static str,
+        parent_id: i64,
+    ) -> Result<BTreeSet<i64>, LiveStoreError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT row_id FROM live_rows WHERE vehicle_id = ?1 AND table_name = ?2 AND parent_id = ?3",
+        )?;
+        let rows =
+            statement.query_map(params![vehicle_id.to_string(), table, parent_id], |row| row.get::<_, i64>(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The vehicle and size of the journal pack a digest names, if the active

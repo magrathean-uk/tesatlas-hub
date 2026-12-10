@@ -19,6 +19,19 @@ pub(crate) struct OverlaySessions {
     pub(crate) charges: Vec<(i64, String)>,
     /// (charge ID, sample ID, `ProjectionChargeSample` JSON).
     pub(crate) charge_samples: Vec<(i64, i64, String)>,
+    /// (drive ID, stamp of the stored route) of the listed drives that have a
+    /// route. The stamp changes whenever the refresh rewrites the route (an
+    /// elevation back-fill, an edited position), so the overlay re-reads only
+    /// the routes that changed.
+    pub(crate) drive_routes: Vec<(i64, u64)>,
+}
+
+/// A stamp of a stored route: equal stamps mean equal stored bytes.
+fn drive_route_stamp(position_count: i64, json_bytes: i64, blob: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (position_count, json_bytes, blob).hash(&mut hasher);
+    hasher.finish()
 }
 
 impl HubStore {
@@ -50,6 +63,12 @@ impl HubStore {
             let mut drive = transaction
                 .prepare_cached("SELECT drive_json FROM materialised_drives WHERE vehicle_id = ?1 AND drive_id = ?2")
                 .map_err(StoreError::Query)?;
+            let mut route = transaction
+                .prepare_cached(
+                    "SELECT position_count, json_bytes, positions FROM drive_route_positions
+                      WHERE vehicle_id = ?1 AND drive_id = ?2",
+                )
+                .map_err(StoreError::Query)?;
             for id in &sessions.drive_ids {
                 if let Some(json) = drive
                     .query_row(params![vehicle_key.as_str(), id], |row| row.get::<_, String>(0))
@@ -57,6 +76,15 @@ impl HubStore {
                     .map_err(StoreError::Query)?
                 {
                     sessions.drives.push((*id, json));
+                    if let Some(stamp) = route
+                        .query_row(params![vehicle_key.as_str(), id], |row| {
+                            Ok(drive_route_stamp(row.get(0)?, row.get(1)?, &row.get::<_, Vec<u8>>(2)?))
+                        })
+                        .optional()
+                        .map_err(StoreError::Query)?
+                    {
+                        sessions.drive_routes.push((*id, stamp));
+                    }
                 }
             }
             let mut charge = transaction
@@ -87,5 +115,27 @@ impl HubStore {
             }
         }
         Ok(Some(sessions))
+    }
+
+    /// The stored route of one drive and its stamp (see
+    /// [`OverlaySessions::drive_routes`]), or `None` when it has none yet.
+    pub(crate) fn live_overlay_drive_route(
+        &self,
+        vehicle_id: Uuid,
+        drive_id: i64,
+    ) -> Result<Option<(u64, Vec<crate::hub_pack::ProjectionPosition>)>, StoreError> {
+        let stored: Option<(i64, i64, Vec<u8>)> = self
+            .open_read_only_connection()?
+            .query_row(
+                "SELECT position_count, json_bytes, positions FROM drive_route_positions
+                  WHERE vehicle_id = ?1 AND drive_id = ?2",
+                params![vehicle_id.to_string(), drive_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(StoreError::Query)?;
+        let Some((count, json_bytes, blob)) = stored else { return Ok(None) };
+        let stamp = drive_route_stamp(count, json_bytes, &blob);
+        Ok(Some((stamp, decode_drive_route(&blob, json_bytes, count, drive_id)?)))
     }
 }
