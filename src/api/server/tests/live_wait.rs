@@ -579,6 +579,53 @@ async fn a_publication_after_a_revocation_is_not_answered_to_the_held_wait() {
     assert_eq!(f.live.waiting(), 0);
 }
 
+/// Review H-6, second round: a wait whose first catalogue sample is still
+/// running when the device is revoked (or loses its grant) and something is
+/// published is not told of it: the answer to a caller that is behind (one
+/// that matched at registration, or a cold sequence-0 caller) rechecks too.
+#[tokio::test]
+async fn a_revocation_during_the_first_sample_is_not_answered_with_published_state() {
+    let f = fixture();
+    let revoked = pair_phone(&f.store, "revoked");
+    let current = f.live.state(f.vehicle_id).live_sequence;
+    let held = f.live.hold_sampler(f.vehicle_id);
+    let guard = held.lock().unwrap();
+    let waiting = start_wait(&f.app, f.vehicle_id, &format!("after_live_sequence={current}&timeout_s=25"), &revoked);
+    settle().await;
+    assert!(!waiting.is_finished(), "the first sample is held");
+    f.store.revoke_device(revoked.device_id).expect("revoke");
+    f.live.publish(f.vehicle_id, LiveChange::ViewRefreshed);
+    drop(guard);
+    let (response, _) = waiting.await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "a revoked device learns nothing new");
+
+    // A cold caller at sequence 0 whose grant goes while the sample runs.
+    let f = fixture();
+    let degranted = pair_phone(&f.store, "degranted");
+    let held = f.live.hold_sampler(f.vehicle_id);
+    let guard = held.lock().unwrap();
+    let waiting = start_wait(&f.app, f.vehicle_id, "after_live_sequence=0&timeout_s=25", &degranted);
+    settle().await;
+    assert!(!waiting.is_finished(), "the first sample is held");
+    f.store
+        .open()
+        .unwrap()
+        .execute(
+            "DELETE FROM device_vehicle_grants WHERE device_id = ?1 AND vehicle_id = ?2",
+            [degranted.device_id.to_string(), f.vehicle_id.to_string()],
+        )
+        .unwrap();
+    f.live.publish(f.vehicle_id, LiveChange::ViewRefreshed);
+    drop(guard);
+    let (response, _) = waiting.await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    // A device that keeps its grant is still answered at once.
+    let kept = pair_phone(&f.store, "kept");
+    let response = f.app.clone().oneshot(authorised_get(&wait_uri(f.vehicle_id, "after_live_sequence=0&timeout_s=5"), &kept.bearer)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
 fn discovery_capabilities(response: serde_json::Value) -> Vec<String> {
     response["capabilities"]
         .as_array()

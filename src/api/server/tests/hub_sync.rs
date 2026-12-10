@@ -2499,12 +2499,21 @@ async fn hub_sync_15_live_rebase_names_the_head_that_replaced_the_base() {
     assert_hub_sync_signature(&hint, &key);
 }
 
-/// Review H-8: a 1.4 client that reached a head through a signed 1.4 changed
-/// set holds that receipt's `target_raw_sha256`; once it selects 1.5, every
-/// live step of the head must carry the same commitment, for the life of the
-/// head, even after the transition that recorded it expires.
-#[tokio::test]
-async fn hub_sync_15_live_steps_carry_the_commitment_of_the_14_receipt_that_published_the_head() {
+/// A head published by a 1.4 changed set, and the signed commitment a 1.4
+/// client that reached it through that changed set holds.
+struct HeadPublished14 {
+    temp: tempfile::TempDir,
+    store: HubStore,
+    key: CursorKey,
+    vehicle_id: Uuid,
+    first_receipt_id: String,
+    second_receipt_id: String,
+    ordered_chunks_sha256: String,
+    held: String,
+    now: i64,
+}
+
+async fn head_published_by_a_14_changed_set() -> HeadPublished14 {
     let temp = crate::private_tempdir().expect("private test root");
     let store = HubStore::initialize(temp.path().join("store")).expect("store");
     let key = CursorKey::from_bytes([0x18; 32]);
@@ -2573,31 +2582,107 @@ async fn hub_sync_15_live_steps_carry_the_commitment_of_the_14_receipt_that_publ
     assert_hub_sync_signature(&receipt14, &key);
     let held = receipt14["target_raw_sha256"].as_str().expect("commitment").to_owned();
     assert_eq!(held, stage_commitment.to_string());
+    HeadPublished14 {
+        store,
+        key,
+        vehicle_id: binding.vehicle_id,
+        first_receipt_id: first.receipt_id.clone(),
+        second_receipt_id: second.receipt_id.clone(),
+        ordered_chunks_sha256: second.ordered_chunks_sha256.to_string(),
+        held,
+        now,
+        temp,
+    }
+}
 
-    // The overlay binds the head with the commitment the client holds.
+/// Review H-8: a 1.4 client that reached a head through a signed 1.4 changed
+/// set holds that receipt's `target_raw_sha256`; once it selects 1.5, every
+/// live step of the head must carry the same commitment, for the life of the
+/// head, even after the transition that recorded it expires.
+#[tokio::test]
+async fn hub_sync_15_live_steps_carry_the_commitment_of_the_14_receipt_that_published_the_head() {
+    let HeadPublished14 { temp, store, key, vehicle_id, second_receipt_id, held, now, .. } =
+        head_published_by_a_14_changed_set().await;
     let _turn = LIVE_SLOT_TURN.lock().await;
     let _slot = UninstallLiveOverlay;
     let overlay = crate::runtime::live_overlay::LiveOverlay::open(&temp.path().join("overlay")).expect("overlay");
     crate::runtime::live_overlay::install(overlay.clone());
-    let caught_up = overlay.catch_up(&store, &key, binding.vehicle_id, &NoRoutes, now).await.expect("catch-up");
+    let caught_up = overlay.catch_up(&store, &key, vehicle_id, &NoRoutes, now).await.expect("catch-up");
     assert!(matches!(caught_up, crate::runtime::live_overlay::CatchUp::Serving { .. }), "{caught_up:?}");
-    assert_eq!(overlay.bound_commitment(binding.vehicle_id).as_deref(), Some(held.as_str()));
+    assert_eq!(overlay.bound_commitment(vehicle_id).as_deref(), Some(held.as_str()));
 
     // The transition expires with its base: the bound head keeps its
     // commitment and is not rotated.
     let connection = store.open().unwrap();
     connection
-        .execute("DELETE FROM physical_v3_delta_packs WHERE target_receipt_id = ?1", [second.receipt_id.as_str()])
+        .execute("DELETE FROM physical_v3_delta_packs WHERE target_receipt_id = ?1", [second_receipt_id.as_str()])
         .unwrap();
     connection
-        .execute("DELETE FROM physical_v3_delta_transitions WHERE target_receipt_id = ?1", [second.receipt_id.as_str()])
+        .execute("DELETE FROM physical_v3_delta_transitions WHERE target_receipt_id = ?1", [second_receipt_id.as_str()])
         .unwrap();
     drop(connection);
-    assert_eq!(store.physical_v3_published_target_raw_sha256(binding.vehicle_id, &second.receipt_id).unwrap(), None);
-    let again = overlay.catch_up(&store, &key, binding.vehicle_id, &NoRoutes, now).await.expect("catch-up");
+    assert_eq!(
+        store.physical_v3_published_target_raw_sha256(vehicle_id, &second_receipt_id).unwrap().as_deref(),
+        Some(held.as_str()),
+        "the commitment was recorded when the head was published"
+    );
+    let again = overlay.catch_up(&store, &key, vehicle_id, &NoRoutes, now).await.expect("catch-up");
     assert!(
         matches!(again, crate::runtime::live_overlay::CatchUp::Serving { steps: 0, live_sequence: 0 }),
         "{again:?}"
     );
-    assert_eq!(overlay.bound_commitment(binding.vehicle_id).as_deref(), Some(held.as_str()));
+    assert_eq!(overlay.bound_commitment(vehicle_id).as_deref(), Some(held.as_str()));
+}
+
+/// Review H-8, second round: catalogue maintenance expires the base (and with
+/// it the transition) while the overlay is off; the overlay that first binds
+/// the head afterwards still binds the commitment the 1.4 client holds. An
+/// overlay an earlier build bound with the chunk digest is corrected while it
+/// has signed nothing, and folded into a new head once it has.
+#[tokio::test]
+async fn the_14_commitment_survives_transition_expiry_before_the_first_bind_and_a_wrong_bind_is_repaired() {
+    let HeadPublished14 { temp, store, key, vehicle_id, first_receipt_id, second_receipt_id, ordered_chunks_sha256, held, now } =
+        head_published_by_a_14_changed_set().await;
+    assert_ne!(held, ordered_chunks_sha256);
+    let connection = store.open().unwrap();
+    connection
+        .execute("DELETE FROM retained_physical_v3_admissions WHERE receipt_id = ?1", [first_receipt_id.as_str()])
+        .unwrap();
+    let transitions: i64 = connection
+        .query_row("SELECT COUNT(*) FROM physical_v3_delta_transitions WHERE target_receipt_id = ?1", [second_receipt_id.as_str()], |row| row.get(0))
+        .unwrap();
+    assert_eq!(transitions, 0, "the transition expired with its base");
+    drop(connection);
+
+    let _turn = LIVE_SLOT_TURN.lock().await;
+    let _slot = UninstallLiveOverlay;
+    let dir = temp.path().join("overlay");
+    let overlay = crate::runtime::live_overlay::LiveOverlay::open(&dir).expect("overlay");
+    crate::runtime::live_overlay::install(overlay.clone());
+    let caught_up = overlay.catch_up(&store, &key, vehicle_id, &NoRoutes, now).await.expect("catch-up");
+    assert!(matches!(caught_up, crate::runtime::live_overlay::CatchUp::Serving { .. }), "{caught_up:?}");
+    assert_eq!(overlay.bound_commitment(vehicle_id).as_deref(), Some(held.as_str()), "first bind after expiry");
+
+    // An earlier build bound the same head with the chunk digest and signed nothing.
+    let live = rusqlite::Connection::open(dir.join("live.sqlite")).unwrap();
+    live.execute("UPDATE live_heads SET target_raw_sha256 = ?1 WHERE vehicle_id = ?2", [ordered_chunks_sha256.as_str(), &vehicle_id.to_string()])
+        .unwrap();
+    let repaired = overlay.catch_up(&store, &key, vehicle_id, &NoRoutes, now).await.expect("catch-up");
+    assert!(matches!(repaired, crate::runtime::live_overlay::CatchUp::Serving { steps: 0, live_sequence: 0 }), "{repaired:?}");
+    assert_eq!(overlay.bound_commitment(vehicle_id).as_deref(), Some(held.as_str()), "corrected in place");
+
+    // One that already signed a step with it: the head is folded, never
+    // changed between its steps.
+    live.execute(
+        "UPDATE live_heads SET target_raw_sha256 = ?1, live_position = 1, high_water = 1 WHERE vehicle_id = ?2",
+        [ordered_chunks_sha256.as_str(), &vehicle_id.to_string()],
+    )
+    .unwrap();
+    let folded = overlay.catch_up(&store, &key, vehicle_id, &NoRoutes, now).await.expect("catch-up");
+    assert!(matches!(folded, crate::runtime::live_overlay::CatchUp::Fold(_)), "{folded:?}");
+    let reason: Option<String> = live
+        .query_row("SELECT rotation_reason FROM live_heads WHERE vehicle_id = ?1", [vehicle_id.to_string()], |row| row.get(0))
+        .unwrap();
+    assert_eq!(reason.as_deref(), Some("commitment_repair"));
+    assert_eq!(overlay.bound_commitment(vehicle_id).as_deref(), Some(ordered_chunks_sha256.as_str()));
 }

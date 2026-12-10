@@ -509,6 +509,152 @@ async fn live_rows_equal_a_full_publication_for_a_parked_charge_a_new_address_an
     assert!(matches!(carried, CatchUp::Serving { steps: 0, live_sequence } if live_sequence == app_live), "{carried:?}");
 }
 
+/// Exact rows read after `sql` runs in the recorder: a change that lands
+/// between the view's commit and the overlay's exact snapshot.
+struct ChangedBeforeExactRead<'a> {
+    fixture: &'a ViewFixture,
+    routes: &'a crate::runtime::live_overlay::RecorderRoutes,
+    sql: String,
+}
+
+impl crate::runtime::live_overlay::RouteSource for ChangedBeforeExactRead<'_> {
+    async fn sessions(&self, drive_ids: Vec<i64>, charge_ids: Vec<i64>) -> Result<crate::source_db_reader::LiveSessionRows, String> {
+        self.fixture.change("between the view and the exact read", &self.sql).await;
+        self.routes.sessions(drive_ids, charge_ids).await
+    }
+}
+
+/// Review H-3, second round. (1) A standalone position the head holds is
+/// edited and a new charge names it; a new charge names a standalone position
+/// whose ID is below the head's highest but which the head never held (an
+/// out-of-order commit). Both positions reach the App with their charges, as
+/// a full publication carries them. (2) A sample is deleted after the view
+/// commits and before the overlay's exact read: it is not signed.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
+async fn charges_at_head_range_positions_and_a_sample_deleted_before_the_exact_read_equal_a_full_publication() {
+    use crate::runtime::live_overlay::{CatchUp, LiveOverlay, RecorderRoutes};
+    let fixture = Box::pin(view_fixture("live-head-position")).await;
+    let (edited, unheld) = (100_000_i64, 100_001_i64);
+    fixture
+        .change(
+            "a standalone position before the head",
+            &format!(
+                "INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer, battery_level)
+                    VALUES ({edited}, 101, NULL, '2026-12-01 13:00:30.987654', -38.03, -15.0, 130.0, 50)"
+            ),
+        )
+        .await;
+    Box::pin(import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request, view_import_limits(),
+        Default::default(),
+    ))
+    .await
+    .expect("a head with the standalone position");
+    let overlay_dir = tempfile::tempdir().expect("overlay dir");
+    let overlay = LiveOverlay::open(overlay_dir.path()).expect("overlay");
+    let routes = RecorderRoutes::new(fixture.source.clone(), fixture.password.clone(), 101, view_refresh_limits());
+    let head = Box::pin(bind_live_head(&fixture, &overlay, &routes)).await;
+    {
+        let admission = fixture
+            .store
+            .pending_physical_v3_control_admission_for_vehicle(fixture.vehicle)
+            .expect("admission")
+            .expect("head");
+        let binding = crate::hub_pack::ProjectionBinding {
+            installation_id: admission.installation_id,
+            account_id: admission.account_id,
+            vehicle_id: admission.vehicle_id,
+            generation: admission.manifest.generation,
+            selected_car_id: admission.selected_car_id,
+        };
+        let positions: std::collections::BTreeSet<i64> =
+            crate::sync::physical_live::head_table_rows(&admission.manifest, &binding, fixture.store.packs_dir(), "positions")
+                .expect("head rows")
+                .into_iter()
+                .map(|row| row.id)
+                .collect();
+        assert!(positions.contains(&edited), "the head holds the standalone position");
+        assert!(!positions.contains(&unheld), "the head does not hold the later one");
+        assert!(positions.last().is_some_and(|top| *top > unheld), "both IDs are below the head's highest");
+    }
+
+    // (1) The head's position is edited and a new charge names it; another
+    // new charge names a position below the head's highest ID.
+    let (first_process, second_process) = (3_100_000_i64, 3_100_001_i64);
+    fixture
+        .change(
+            "charges at head-range positions",
+            &format!(
+                "UPDATE public.positions SET latitude = -38.07, longitude = -15.02 WHERE id = {edited};
+                 INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer, battery_level)
+                    VALUES ({unheld}, 101, NULL, '2026-12-02 14:00:30.123456', -38.08, -15.03, 131.0, 45);
+                 INSERT INTO public.charging_processes (id, car_id, position_id, start_date, end_date,
+                        charge_energy_added, duration_min)
+                    VALUES ({first_process}, 101, {edited}, '2026-12-02 13:00:30.987654', '2026-12-02 13:30:30.500001', 5.0, 30),
+                           ({second_process}, 101, {unheld}, '2026-12-02 14:00:30.123456', '2026-12-02 14:30:30.250001', 6.0, 30);
+                 INSERT INTO public.charges (id, charging_process_id, date, battery_level, charge_energy_added, charger_power,
+                        ideal_battery_range_km)
+                    VALUES (300100000, {first_process}, '2026-12-02 13:00:30.987654', 50, 0.0, 11, 150.0),
+                           (300100001, {first_process}, '2026-12-02 13:30:30.500001', 60, 5.0, 0, 200.0),
+                           (300100002, {second_process}, '2026-12-02 14:00:30.123456', 45, 0.0, 11, 140.0),
+                           (300100003, {second_process}, '2026-12-02 14:30:30.250001', 58, 6.0, 0, 210.0)"
+            ),
+        )
+        .await;
+    let carried = Box::pin(live_turn(&fixture, &overlay, &routes, HistoryRefreshScope::Tail)).await;
+    assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "{carried:?}");
+    let (app_live, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, 0);
+    assert!(steps >= 1);
+    let live = overlay.live_rows(fixture.vehicle);
+    let find = |rows: &[crate::sync::physical_live::LiveRow], table: &str, id: i64| {
+        rows.iter().find(|row| row.table == table && row.id == id).cloned()
+    };
+    assert_eq!(find(&live, "charging_processes", first_process).and_then(|row| row.int("position_id")), Some(edited));
+    assert_eq!(
+        find(&live, "positions", edited).and_then(|row| row.int("latitude_e6")),
+        Some(-38_070_000),
+        "the edited head position is sent with the charge that names it"
+    );
+    assert!(find(&live, "positions", unheld).is_some(), "the position the head never held is sent with its charge");
+    assert_live_rows_equal_a_full_publication(&live, &Box::pin(fresh_publication_rows(&fixture)).await, "head-range positions");
+
+    // (2) A new charge whose middle sample goes between the view's commit and
+    // the exact read.
+    let (third_process, parked, gone) = (3_100_002_i64, 300_200_000_i64, 300_100_005_i64);
+    fixture
+        .change(
+            "a charge with three samples",
+            &format!(
+                "INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer, battery_level)
+                    VALUES ({parked}, 101, NULL, '2026-12-02 16:00:30.111111', -38.09, -15.04, 132.0, 40);
+                 INSERT INTO public.charging_processes (id, car_id, position_id, start_date, end_date,
+                        charge_energy_added, duration_min)
+                    VALUES ({third_process}, 101, {parked}, '2026-12-02 16:00:30.111111', '2026-12-02 17:00:30.999999', 9.0, 60);
+                 INSERT INTO public.charges (id, charging_process_id, date, battery_level, charge_energy_added, charger_power,
+                        ideal_battery_range_km)
+                    VALUES (300100004, {third_process}, '2026-12-02 16:00:30.111111', 40, 0.0, 11, 140.0),
+                           ({gone}, {third_process}, '2026-12-02 16:30:30.333333', 50, 4.5, 11, 180.0),
+                           (300100006, {third_process}, '2026-12-02 17:00:30.999999', 60, 9.0, 0, 220.0)"
+            ),
+        )
+        .await;
+    Box::pin(fixture.scoped_first(HistoryRefreshScope::Tail)).await;
+    let deleting = ChangedBeforeExactRead { fixture: &fixture, routes: &routes, sql: format!("DELETE FROM public.charges WHERE id = {gone}") };
+    let now_ms = i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()).unwrap();
+    let carried = overlay
+        .catch_up(&fixture.store, &fixture.cursor_key, fixture.vehicle, &deleting, now_ms)
+        .await
+        .expect("catch-up");
+    assert!(matches!(carried, CatchUp::Serving { steps, .. } if steps >= 1), "{carried:?}");
+    let (_, steps, ..) = app_follows_steps(&overlay, &head, fixture.vehicle, &fixture.cursor_key, app_live);
+    assert!(steps >= 1);
+    let live = overlay.live_rows(fixture.vehicle);
+    assert!(find(&live, "charging_processes", third_process).is_some(), "the charge is published");
+    assert!(find(&live, "charges", gone).is_none(), "the sample deleted before the exact read is not signed");
+    assert_live_rows_equal_a_full_publication(&live, &Box::pin(fresh_publication_rows(&fixture)).await, "a sample deleted before the exact read");
+}
+
 /// The reviewer's check: after the first step, the recorder back-fills the
 /// elevation of the drive's positions and a `Recent` refresh runs. The App
 /// gets the edited positions as a step (it used to get a no-op), then an

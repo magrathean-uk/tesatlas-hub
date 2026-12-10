@@ -255,6 +255,11 @@ impl LiveWait {
     }
 
     #[cfg(test)]
+    pub(crate) fn hold_sampler(&self, vehicle_id: Uuid) -> Arc<Mutex<impl Sized>> {
+        self.channel_reader(vehicle_id)
+    }
+
+    #[cfg(test)]
     pub(crate) fn sampled(&self, vehicle_id: Uuid) -> bool {
         self.baseline_ready(vehicle_id)
     }
