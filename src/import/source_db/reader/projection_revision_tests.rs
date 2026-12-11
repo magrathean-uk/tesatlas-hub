@@ -9,9 +9,14 @@
 //! The guarded set is derived, not hand-picked: every non-test `.rs` and
 //! `.sql` file under [`GUARDED_ROOTS`], less the reviewed [`EXCLUDED`]
 //! entries. A new module under a root is covered on arrival. Every `crate::`
-//! path those sources use must resolve to a guarded source or to a reviewed
-//! [`DEPENDENCIES`] entry that shapes no history, so a new dependency outside
-//! the roots fails until someone classifies it.
+//! path those sources use, and every path into a crate of this repository
+//! (workspace members and path dependencies, such as `tesatlas_compute`),
+//! must resolve to a guarded source or to a reviewed [`DEPENDENCIES`] entry
+//! that shapes no history, so a new dependency outside the roots fails until
+//! someone classifies it.
+//!
+//! [`LEDGER`] is append-only and [`LEDGER_CHAIN`] freezes every recorded
+//! entry, so refreshing a recorded digest in place fails.
 
 use std::{
     collections::BTreeSet,
@@ -30,7 +35,8 @@ const FROZEN_IDENTIFIERS_PATH: &str = concat!("crate::runtime::legacy", "_names"
 /// reader, decoders, projection, stages and kept archives; the pack, fragment,
 /// physical publication and update writers; the Hub's durable materialisation;
 /// the session folding the projection calls; the identifiers and wire types
-/// whose bytes enter published digests.
+/// whose bytes enter published digests; the Compute crate's cleaner and
+/// rasteriser, which shape the signed prepared months.
 const GUARDED_ROOTS: &[&str] = &[
     "src/import",
     "src/sync",
@@ -42,6 +48,7 @@ const GUARDED_ROOTS: &[&str] = &[
     "src/geo/location.rs",
     "src/geo/geofence_validation.rs",
     "src/api/protocol.rs",
+    "compute/src",
 ];
 
 /// Paths under a root that shape no published or captured history, with why.
@@ -78,8 +85,9 @@ enum Coverage {
     Outside(&'static str),
 }
 
-/// Every `crate::` path prefix the guarded sources use. The longest matching
-/// prefix decides.
+/// Every `crate::` path prefix, and every local crate, the guarded sources
+/// use. A local crate's own `crate::` paths are read under its Rust name. The
+/// longest matching prefix decides.
 const DEPENDENCIES: &[(&str, Coverage)] = &[
     ("crate::import", Coverage::Guarded(&["src/import"])),
     ("crate::source_db_direct", Coverage::Guarded(&["src/import/source_db/direct.rs"])),
@@ -129,6 +137,7 @@ const DEPENDENCIES: &[(&str, Coverage)] = &[
     ("crate::terrain", Coverage::Outside("a terrain tile identifier type")),
     ("crate::private_tempdir", Coverage::Outside("test temporary directories")),
     ("crate::source_commit", Coverage::Outside("the build identity, deliberately not part of the revision")),
+    ("tesatlas_compute", Coverage::Guarded(&["compute/src"])),
 ];
 
 /// What a ledger entry decided about the guarded sources it records.
@@ -138,9 +147,9 @@ enum Decision {
     Introduced,
     /// `HISTORY_PROJECTION_REVISION` moved up by one in the same change.
     Bumped,
-    /// Reviewed: the history published for the same source rows cannot
-    /// differ, and why (a sentence a reviewer can check).
-    SameOutput(&'static str),
+    /// Reviewed: no output change. The history published for the same
+    /// source rows cannot differ, and why (a sentence a reviewer can check).
+    NoOutputChange(&'static str),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -152,15 +161,51 @@ struct Pin {
 
 /// Append-only. A change to the guarded sources appends one entry; an
 /// existing entry is never edited. Review checks the decision.
-const LEDGER: &[Pin] = &[Pin {
-    revision: 1,
-    sources: "d37b6e6da7324a3ba8f90d5f77603f8fb6ff03f64df0673fc14578e2b7489ebe",
-    decision: Decision::Introduced,
-}];
+const LEDGER: &[Pin] = &[
+    Pin {
+        revision: 1,
+        sources: "d37b6e6da7324a3ba8f90d5f77603f8fb6ff03f64df0673fc14578e2b7489ebe",
+        decision: Decision::Introduced,
+    },
+    Pin {
+        revision: 1,
+        sources: "4e23e44179f0f138bd23d2aaf090eed90409bb2223a9421a7be53ebac849d592",
+        decision: Decision::NoOutputChange(
+            "I11 review: the guarded set gained the Compute crate's sources (compute/src); no guarded source changed",
+        ),
+    },
+];
+
+/// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
+/// A new entry appends its line in the same change; a recorded line never
+/// changes. Editing any recorded entry, the newest included, fails here.
+const LEDGER_CHAIN: &[&str] = &[
+    "0ca9444b3e04af5ddb0c230e61e38a898236c6a84e6f3581a76f80bfec5b8436",
+    "1c2f77049d8e0328f362176618c79f1c75a269fc79004d6e518ba2db0c0a3d43",
+];
 
 const MINIMUM_REASON_CHARS: usize = 40;
 
-fn check_ledger(ledger: &[Pin], revision: u32, digest: &str) -> Result<(), String> {
+/// The SHA-256 of each ledger prefix: entry `i` of the result covers
+/// `ledger[..=i]`, every field and reason included.
+fn ledger_chain(ledger: &[Pin]) -> Vec<String> {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    ledger
+        .iter()
+        .map(|pin| {
+            let (kind, reason) = match pin.decision {
+                Decision::Introduced => ("introduced", ""),
+                Decision::Bumped => ("bumped", ""),
+                Decision::NoOutputChange(reason) => ("no-output-change", reason),
+            };
+            hasher.update(format!("{}\0{}\0{kind}\0{reason}\n", pin.revision, pin.sources).as_bytes());
+            hex::encode(hasher.clone().finalize())
+        })
+        .collect()
+}
+
+fn check_ledger(ledger: &[Pin], frozen: &[&str], revision: u32, digest: &str) -> Result<(), String> {
     let Some((first, rest)) = ledger.split_first() else {
         return Err("the ledger is empty".to_owned());
     };
@@ -184,16 +229,29 @@ fn check_ledger(ledger: &[Pin], revision: u32, digest: &str) -> Result<(), Strin
             Decision::Bumped => {
                 return Err(format!("a Bumped entry moves the revision by one, not {} to {}", previous.revision, pin.revision));
             }
-            Decision::SameOutput(reason) if pin.revision == previous.revision => {
+            Decision::NoOutputChange(reason) if pin.revision == previous.revision => {
                 if reason.trim().chars().count() < MINIMUM_REASON_CHARS {
-                    return Err(format!("SameOutput for {} needs a reviewed reason, not {reason:?}", pin.sources));
+                    return Err(format!("NoOutputChange for {} needs a reviewed reason, not {reason:?}", pin.sources));
                 }
             }
-            Decision::SameOutput(_) => {
-                return Err("a SameOutput entry keeps the revision; a new revision is Bumped".to_owned());
+            Decision::NoOutputChange(_) => {
+                return Err("a NoOutputChange entry keeps the revision; a new revision is Bumped".to_owned());
             }
         }
         previous = pin;
+    }
+    let chain = ledger_chain(ledger);
+    if let Some(index) = frozen.iter().zip(&chain).position(|(frozen, actual)| frozen != actual) {
+        return Err(format!(
+            "LEDGER entry {index} or one before it differs from its frozen LEDGER_CHAIN line: a recorded entry is \
+             frozen. Restore it and append a new entry instead"
+        ));
+    }
+    if frozen.len() > ledger.len() {
+        return Err("LEDGER_CHAIN freezes more entries than LEDGER holds: a recorded entry was removed".to_owned());
+    }
+    if frozen.len() < ledger.len() {
+        return Err(format!("freeze the new LEDGER entries: append {:?} to LEDGER_CHAIN", &chain[frozen.len()..]));
     }
     if previous.revision != revision {
         return Err(format!(
@@ -208,7 +266,8 @@ fn check_ledger(ledger: &[Pin], revision: u32, digest: &str) -> Result<(), Strin
              never edit one: if the history published for the same source rows can differ, set \
              HISTORY_PROJECTION_REVISION to {next} (every Hub rebuilds once) and append \
              Pin {{ revision: {next}, sources: \"{digest}\", decision: Decision::Bumped }}; otherwise append \
-             Pin {{ revision: {revision}, sources: \"{digest}\", decision: Decision::SameOutput(\"why it cannot differ\") }}"
+             Pin {{ revision: {revision}, sources: \"{digest}\", decision: Decision::NoOutputChange(\"why it cannot differ\") }}. \
+             A Compute change that alters prepared months also moves tesatlas_compute::ALGORITHM_VERSION"
         ));
     }
     Ok(())
@@ -264,9 +323,58 @@ fn sources_digest(overlay: &dyn Fn(&str, String) -> String) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// The `crate::` paths in `text`, use-trees expanded, cut to two segments
-/// after `crate`.
-fn crate_paths(text: &str) -> BTreeSet<String> {
+/// The crates of this repository the Hub builds with: workspace members and
+/// path dependencies, as (Rust name, package-relative directory).
+fn local_crates() -> Vec<(String, String)> {
+    let root = package_root();
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).expect("package manifest");
+    let mut directories = BTreeSet::new();
+    if let Some((_, workspace)) = manifest.split_once("[workspace]")
+        && let Some((_, members)) = workspace.split_once("members")
+        && let Some((_, list)) = members.split_once('[')
+        && let Some((list, _)) = list.split_once(']')
+    {
+        directories.extend(list.split(',').map(|item| item.trim().trim_matches('"').to_owned()).filter(|item| !item.is_empty()));
+    }
+    for line in manifest.lines().filter(|line| line.contains('{')) {
+        if let Some((_, rest)) = line.split_once("path = \"")
+            && let Some((directory, _)) = rest.split_once('"')
+            && directory != "."
+        {
+            directories.insert(directory.trim_end_matches('/').to_owned());
+        }
+    }
+    directories
+        .into_iter()
+        .map(|directory| {
+            let crate_manifest = std::fs::read_to_string(root.join(&directory).join("Cargo.toml")).expect("local crate manifest");
+            let name = crate_manifest
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("name = \""))
+                .and_then(|rest| rest.split_once('"'))
+                .map(|(name, _)| name.replace('-', "_"))
+                .expect("local crate name");
+            (name, directory)
+        })
+        .collect()
+}
+
+/// How a guarded source names crates: (name in the text, name in
+/// [`DEPENDENCIES`]). Inside a local crate, `crate` is that crate's name.
+fn crate_names(relative: &str, crates: &[(String, String)]) -> Vec<(String, String)> {
+    let own = crates
+        .iter()
+        .find(|(_, directory)| relative.starts_with(&format!("{directory}/")))
+        .map_or_else(|| "crate".to_owned(), |(name, _)| name.clone());
+    std::iter::once(("crate".to_owned(), own))
+        .chain(crates.iter().map(|(name, _)| (name.clone(), name.clone())))
+        .collect()
+}
+
+/// The paths into `names` in `text`, use-trees expanded, cut to two
+/// segments after the crate. A local crate named without `::` (an alias or
+/// `extern crate`) records its bare name, so the whole crate is classified.
+fn crate_paths(text: &str, names: &[(String, String)]) -> BTreeSet<String> {
     fn identifier(byte: Option<&u8>) -> bool {
         byte.is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
     }
@@ -328,14 +436,22 @@ fn crate_paths(text: &str) -> BTreeSet<String> {
     }
     let bytes = text.as_bytes();
     let mut out = BTreeSet::new();
-    let mut from = 0;
-    while let Some(found) = text[from..].find("crate::") {
-        let at = from + found;
-        from = at + "crate::".len();
-        if at > 0 && identifier(bytes.get(at - 1)) {
-            continue;
+    for (name, canonical) in names {
+        let mut from = 0;
+        while let Some(found) = text[from..].find(name.as_str()) {
+            let at = from + found;
+            from = at + name.len();
+            if (at > 0 && identifier(bytes.get(at - 1))) || identifier(bytes.get(from)) {
+                continue;
+            }
+            let after = space(bytes, from);
+            if text[after..].starts_with("::") {
+                from = after + 2;
+                tree(bytes, from, std::slice::from_ref(canonical), &mut out);
+            } else if name != "crate" {
+                out.insert(canonical.clone());
+            }
         }
-        tree(bytes, from, &["crate".to_owned()], &mut out);
     }
     out
 }
@@ -353,7 +469,7 @@ fn coverage(path: &str) -> Option<Coverage> {
 #[test]
 fn the_history_sources_are_pinned_to_the_projection_revision() {
     let digest = sources_digest(&|_, text| text);
-    if let Err(problem) = check_ledger(LEDGER, HISTORY_PROJECTION_REVISION, &digest) {
+    if let Err(problem) = check_ledger(LEDGER, LEDGER_CHAIN, HISTORY_PROJECTION_REVISION, &digest) {
         panic!("{problem}");
     }
 }
@@ -406,10 +522,19 @@ fn every_exclusion_and_dependency_of_the_guarded_sources_is_reviewed() {
     }
     let guarded = guarded_sources();
     assert!(guarded.len() > 100, "the guarded set is derived from the roots: {}", guarded.len());
+    let crates = local_crates();
+    assert!(
+        crates.iter().any(|(name, directory)| name == "tesatlas_compute" && directory == "compute"),
+        "the local crates are read from the manifest: {crates:?}"
+    );
     let mut unclassified = BTreeSet::new();
+    let mut local_paths = BTreeSet::new();
     for relative in &guarded {
         let text = std::fs::read_to_string(root.join(relative)).expect("guarded source");
-        for path in crate_paths(&text) {
+        for path in crate_paths(&text, &crate_names(relative, &crates)) {
+            if !path.starts_with("crate::") {
+                local_paths.insert(path.clone());
+            }
             match coverage(&path) {
                 Some(coverage) => {
                     if let Coverage::Guarded(targets) = coverage {
@@ -431,6 +556,10 @@ fn every_exclusion_and_dependency_of_the_guarded_sources_is_reviewed() {
         unclassified.is_empty(),
         "classify these crate paths in DEPENDENCIES (Guarded by a root, or Outside with why they shape no history): {unclassified:#?}"
     );
+    assert!(
+        local_paths.iter().any(|path| path.starts_with("tesatlas_compute::")),
+        "the prepared month's Compute calls are seen: {local_paths:?}"
+    );
     for (prefix, coverage) in DEPENDENCIES {
         if let Coverage::Outside(reason) = coverage {
             assert!(!reason.trim().is_empty(), "{prefix} has a reason");
@@ -440,47 +569,138 @@ fn every_exclusion_and_dependency_of_the_guarded_sources_is_reviewed() {
 
 #[test]
 fn crate_paths_expand_use_trees() {
+    let crates = vec![("tesatlas_compute".to_owned(), "compute".to_owned())];
     let paths = crate_paths(
         "use crate::{db::{self, HubStore}, hub_pack::Pack as P, geo::location::X};\n\
-         let _ = crate::private_tempdir(); my_crate::ignored::path; crate::lifecycle::apply_sample(x);",
+         let _ = crate::private_tempdir(); my_crate::ignored::path; crate::lifecycle::apply_sample(x);\n\
+         pub(crate) fn f() {} use tesatlas_compute::{Drive, cleaner::clean};\n\
+         let _ = tesatlas_compute::ALGORITHM_VERSION; not_tesatlas_compute::x; tesatlas_computed::y;",
+        &crate_names("src/sync/prepared_map.rs", &crates),
     );
     let expected: BTreeSet<String> = [
         "crate::db::self", "crate::db::HubStore", "crate::hub_pack::Pack", "crate::geo::location",
-        "crate::private_tempdir", "crate::lifecycle::apply_sample",
+        "crate::private_tempdir", "crate::lifecycle::apply_sample", "tesatlas_compute::Drive",
+        "tesatlas_compute::cleaner::clean", "tesatlas_compute::ALGORITHM_VERSION",
     ]
     .into_iter()
     .map(str::to_owned)
     .collect();
     assert_eq!(paths, expected);
+    let aliased = crate_paths("use tesatlas_compute as compute;", &crate_names("src/sync/x.rs", &crates));
+    assert_eq!(aliased, BTreeSet::from(["tesatlas_compute".to_owned()]), "an alias classifies the whole crate");
+    let inside = crate_paths("use crate::{Error, check_cancelled};", &crate_names("compute/src/raster.rs", &crates));
+    assert_eq!(
+        inside,
+        BTreeSet::from(["tesatlas_compute::Error".to_owned(), "tesatlas_compute::check_cancelled".to_owned()]),
+        "a local crate's own crate:: paths are read under its name"
+    );
     assert!(matches!(coverage("crate::geo::location"), Some(Coverage::Guarded(_))));
     assert!(matches!(coverage("crate::auth::credential_envelope"), Some(Coverage::Outside(_))));
+    assert!(matches!(coverage("tesatlas_compute::Drive"), Some(Coverage::Guarded(["compute/src"]))));
     assert!(coverage("crate::geocoder").is_none());
+    assert!(coverage("tesatlas_other::x").is_none(), "a new local crate fails until classified");
+}
+
+/// Checks `ledger` against a chain that freezes exactly its own entries, so
+/// only the decision rules are under test.
+fn check_rules(ledger: &[Pin], revision: u32, digest: &str) -> Result<(), String> {
+    let chain = ledger_chain(ledger);
+    let frozen: Vec<&str> = chain.iter().map(String::as_str).collect();
+    check_ledger(ledger, &frozen, revision, digest)
+}
+
+fn leak(text: String) -> &'static str {
+    text.leak()
 }
 
 /// Refreshing the pin alone is refused: a new state of the sources needs a
-/// bump of exactly one or a reviewed same-output reason, and the revision
-/// constant must agree with the last entry.
+/// bump of exactly one or a reviewed no-output-change reason, and the
+/// revision constant must agree with the last entry.
 #[test]
-fn the_ledger_takes_a_bump_or_a_reviewed_same_output_decision_only() {
-    let a = "a".repeat(64);
-    let b = "b".repeat(64);
-    let (a, b): (&'static str, &'static str) = (a.leak(), b.leak());
+fn the_ledger_takes_a_bump_or_a_reviewed_no_output_change_decision_only() {
+    let (a, b) = (leak("a".repeat(64)), leak("b".repeat(64)));
     let reason = "only a comment changed; no statement or value differs";
     let pin = |revision, sources, decision| Pin { revision, sources, decision };
     let introduced = pin(1, a, Decision::Introduced);
-    assert_eq!(check_ledger(&[introduced], 1, a), Ok(()));
-    assert!(check_ledger(&[introduced], 1, b).is_err(), "changed sources need a new entry");
-    assert!(check_ledger(&[introduced], 2, a).is_err(), "a bump without an entry");
-    assert_eq!(check_ledger(&[introduced, pin(2, b, Decision::Bumped)], 2, b), Ok(()));
-    assert!(check_ledger(&[introduced, pin(2, b, Decision::Bumped)], 1, b).is_err(), "the constant was not bumped");
-    assert!(check_ledger(&[introduced, pin(1, b, Decision::Bumped)], 1, b).is_err(), "a bump moves the revision");
-    assert!(check_ledger(&[introduced, pin(3, b, Decision::Bumped)], 3, b).is_err(), "by one");
-    assert_eq!(check_ledger(&[introduced, pin(1, b, Decision::SameOutput(reason))], 1, b), Ok(()));
-    assert!(check_ledger(&[introduced, pin(1, b, Decision::SameOutput("ok"))], 1, b).is_err(), "a real reason");
-    assert!(check_ledger(&[introduced, pin(2, b, Decision::SameOutput(reason))], 2, b).is_err());
-    assert!(check_ledger(&[introduced, pin(1, a, Decision::SameOutput(reason))], 1, a).is_err(), "append only");
-    assert!(check_ledger(&[introduced, pin(1, b, Decision::Introduced)], 1, b).is_err());
-    assert!(check_ledger(&[pin(1, a, Decision::Bumped)], 1, a).is_err());
-    assert!(check_ledger(&[], 1, a).is_err());
-    assert!(check_ledger(&[pin(1, "short", Decision::Introduced)], 1, "short").is_err());
+    assert_eq!(check_rules(&[introduced], 1, a), Ok(()));
+    assert!(check_rules(&[introduced], 1, b).is_err(), "changed sources need a new entry");
+    assert!(check_rules(&[introduced], 2, a).is_err(), "a bump without an entry");
+    assert_eq!(check_rules(&[introduced, pin(2, b, Decision::Bumped)], 2, b), Ok(()));
+    assert!(check_rules(&[introduced, pin(2, b, Decision::Bumped)], 1, b).is_err(), "the constant was not bumped");
+    assert!(check_rules(&[introduced, pin(1, b, Decision::Bumped)], 1, b).is_err(), "a bump moves the revision");
+    assert!(check_rules(&[introduced, pin(3, b, Decision::Bumped)], 3, b).is_err(), "by one");
+    assert_eq!(check_rules(&[introduced, pin(1, b, Decision::NoOutputChange(reason))], 1, b), Ok(()));
+    assert!(check_rules(&[introduced, pin(1, b, Decision::NoOutputChange("ok"))], 1, b).is_err(), "a real reason");
+    assert!(check_rules(&[introduced, pin(2, b, Decision::NoOutputChange(reason))], 2, b).is_err());
+    assert!(check_rules(&[introduced, pin(1, a, Decision::NoOutputChange(reason))], 1, a).is_err(), "append only");
+    assert!(check_rules(&[introduced, pin(1, b, Decision::Introduced)], 1, b).is_err());
+    assert!(check_rules(&[pin(1, a, Decision::Bumped)], 1, a).is_err());
+    assert!(check_rules(&[], 1, a).is_err());
+    assert!(check_rules(&[pin(1, "short", Decision::Introduced)], 1, "short").is_err());
+
+    let ledger = [introduced, pin(1, b, Decision::NoOutputChange(reason))];
+    let chain = ledger_chain(&ledger);
+    assert_eq!(chain.len(), 2);
+    let unfrozen = check_ledger(&ledger, &[chain[0].as_str()], 1, b).expect_err("the new entry is frozen in the same change");
+    assert!(unfrozen.contains("append"), "{unfrozen}");
+    assert!(check_ledger(&ledger[..1], &[chain[0].as_str(), chain[1].as_str()], 1, a).is_err(), "a removed entry");
+    let reworded = [introduced, pin(1, b, Decision::NoOutputChange("only whitespace changed; no statement or value differs"))];
+    let problem = check_ledger(&reworded, &[chain[0].as_str(), chain[1].as_str()], 1, b).expect_err("a reworded reason");
+    assert!(problem.contains("frozen"), "{problem}");
+}
+
+/// Reviewer, round 2: after an edit to physical capture, replacing a recorded
+/// entry's digest with the new one (the pin-only edit) passed the one-entry
+/// ledger. Every recorded entry is frozen now; only an appended, frozen
+/// decision passes.
+#[test]
+fn a_pin_only_edit_of_a_recorded_ledger_entry_fails() {
+    let capture = "src/import/source_db/reader/physical_capture.rs";
+    let edited = leak(sources_digest(&|relative, text| {
+        if relative == capture { text.replacen("53", "54", 1) + "\n// sample 1402\n" } else { text }
+    }));
+    assert_ne!(edited, sources_digest(&|_, text| text));
+    let revision = HISTORY_PROJECTION_REVISION;
+    assert!(check_ledger(LEDGER, LEDGER_CHAIN, revision, edited).is_err(), "the unchanged ledger refuses the edit");
+    for index in 0..LEDGER.len() {
+        let mut ledger = LEDGER.to_vec();
+        ledger[index].sources = edited;
+        let problem = check_ledger(&ledger, LEDGER_CHAIN, revision, edited).expect_err("a pin-only edit fails");
+        assert!(problem.contains("frozen"), "entry {index}: {problem}");
+    }
+    let mut appended = LEDGER.to_vec();
+    appended.push(Pin {
+        revision,
+        sources: edited,
+        decision: Decision::NoOutputChange("reviewed: the edited sample keeps every published row and digest"),
+    });
+    assert!(check_ledger(&appended, LEDGER_CHAIN, revision, edited).is_err(), "an appended entry is frozen too");
+    let chain = ledger_chain(&appended);
+    let mut frozen = LEDGER_CHAIN.to_vec();
+    frozen.push(&chain[LEDGER.len()]);
+    assert_eq!(check_ledger(&appended, &frozen, revision, edited), Ok(()));
+    let mut bumped = LEDGER.to_vec();
+    bumped.push(Pin { revision: revision + 1, sources: edited, decision: Decision::Bumped });
+    let chain = ledger_chain(&bumped);
+    let mut frozen = LEDGER_CHAIN.to_vec();
+    frozen.push(&chain[LEDGER.len()]);
+    assert_eq!(check_ledger(&bumped, &frozen, revision + 1, edited), Ok(()));
+}
+
+/// Reviewer, round 2: a cleaner-only change in the Compute crate (the 10 m
+/// low-speed drift minimum to 12 m) changes which segments a prepared month
+/// keeps, and left the guarded digest unchanged. It now needs a decision.
+#[test]
+fn a_compute_cleaner_change_fails_without_a_ledger_entry() {
+    let cleaner = "compute/src/cleaner.rs";
+    assert!(guarded_sources().iter().any(|source| source == cleaner), "{cleaner} is guarded");
+    let original = std::fs::read_to_string(package_root().join(cleaner)).expect("cleaner source");
+    let minimum = "speed < 5) {\n            10.0\n";
+    assert_eq!(original.matches(minimum).count(), 1, "the low-speed minimum is where the reviewer found it");
+    let edited = sources_digest(&|relative, text| {
+        if relative == cleaner { text.replacen(minimum, "speed < 5) {\n            12.0\n", 1) } else { text }
+    });
+    assert_ne!(edited, sources_digest(&|_, text| text), "a cleaner change moves the guarded digest");
+    let problem = check_ledger(LEDGER, LEDGER_CHAIN, HISTORY_PROJECTION_REVISION, &edited).expect_err("needs a decision");
+    assert!(problem.contains("append one LEDGER entry"), "{problem}");
 }
