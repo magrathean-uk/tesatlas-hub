@@ -99,6 +99,16 @@ pub fn start_service_authority(
     Ok((Arc::new(controller), outcome))
 }
 
+/// The owner's hand-back at service start: whenever the configured collection
+/// mode is not always-on, a history-only Hub's (no collector, so no window
+/// controller starts) included, the store stops being the always-on recorder
+/// and its history refresh imports the source again. Returns whether the
+/// store was the recorder.
+pub fn hand_back_always_on_at_start(config: &crate::config::HubConfig) -> bool {
+    config.collector.mode != crate::config::CollectionMode::AlwaysOn
+        && crate::collection::window::hand_back_always_on_recording(&config.data_dir)
+}
+
 /// The time probe of always-on collection: it is never asked (the controller
 /// runs no clock check without a window) and, if it were, it measures nothing
 /// and sends nothing.

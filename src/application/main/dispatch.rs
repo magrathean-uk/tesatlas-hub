@@ -2248,6 +2248,11 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 // open of this process reuses it rather than truncating and
                 // rebuilding it (M08-T32, guest run P6j).
                 let catalogue_hold = store.hold_catalogue()?;
+                // The owner's hand-back: a start that does not collect
+                // always-on ends the store's recording, a history-only
+                // Hub's too (it starts no window controller), so its
+                // history refresh imports the source again.
+                operator::authority::hand_back_always_on_at_start(&config);
                 if config.is_history_only() {
                     let admission = admitted_user_hub.ok_or("Serve reached runtime without user admission")?;
                     let budget = tesatlas_hub::runtime::shutdown::ShutdownBudget::process();

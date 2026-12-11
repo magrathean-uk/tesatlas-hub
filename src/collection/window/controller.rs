@@ -348,6 +348,38 @@ pub(crate) fn write_coverage_handback(dir: &Path, window: &WindowCoverage) -> bo
     written.is_ok()
 }
 
+/// The owner's hand-back (third always-on review): a Hub started on a
+/// configuration that does not collect always-on (collection windows, or a
+/// history-only Hub with no collector at all) is no longer the recorder of the
+/// store in `data_dir`, so imports from the source run again under the window
+/// rules. The always-on coverage and era marks stay. A store that cannot be
+/// opened keeps its state and is handed back at the next such start. Returns
+/// whether the store was the recorder.
+pub fn hand_back_always_on_recording(data_dir: &Path) -> bool {
+    let ended = open_coverage_store(data_dir).and_then(|connection| match connection {
+        Some(connection) => end_always_on_recording(&connection),
+        None => Ok(false),
+    });
+    match ended {
+        Ok(true) => {
+            tracing::info!(
+                "always-on recording handed back: this Hub collects in windows again and its source \
+                 database may be imported again"
+            );
+            true
+        }
+        Ok(false) => false,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "always-on recording could not be handed back; the next start that does not collect \
+                 always-on retries"
+            );
+            false
+        }
+    }
+}
+
 fn last_handback(ledger: &[Line<HubEntry>]) -> Option<Handback> {
     ledger.iter().rev().find_map(|line| match &line.entry {
         HubEntry::Closed { handback } => Some(handback.clone()),
@@ -380,29 +412,11 @@ impl WindowController {
         (controller, outcome)
     }
 
-    /// The owner's hand-back (third always-on review): a Hub started in
-    /// windows mode on a store an always-on Hub recorded into is no longer
-    /// the recorder, so imports from the source run again under the window
-    /// rules. A store that cannot be opened keeps its state and is handed
-    /// back at the next windows-mode start.
+    /// The owner's hand-back at a windows-mode start: see
+    /// [`hand_back_always_on_recording`].
     fn hand_back_always_on_recording(&self) {
-        let Some(dir) = self.data_dir() else {
-            return;
-        };
-        let ended = open_coverage_store(&dir).and_then(|connection| match connection {
-            Some(connection) => end_always_on_recording(&connection),
-            None => Ok(false),
-        });
-        match ended {
-            Ok(true) => tracing::info!(
-                "always-on recording handed back: this Hub collects in windows again and its source \
-                 database may be imported again"
-            ),
-            Ok(false) => {}
-            Err(error) => tracing::warn!(
-                %error,
-                "always-on recording could not be handed back; the next windows-mode start retries"
-            ),
+        if let Some(dir) = self.data_dir() {
+            hand_back_always_on_recording(&dir);
         }
     }
 

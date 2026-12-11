@@ -39,7 +39,7 @@ pub use clock::{
 pub use custody::{CredentialCustody, CustodyGuard};
 pub use controller::{
     DriveActivity, HandbackSource, ImportGuard, NewestHubRow, NoHighWater, ResumeOutcome, WindowConfig,
-    WindowController, WindowDeps, WindowStatus,
+    WindowController, WindowDeps, WindowStatus, hand_back_always_on_recording,
 };
 pub use gate::{EgressGate, GateRefusal, Permit, PermitKind, Provider, write_under_authority, writes_in_progress};
 pub use grant::{GrantBody, SignedGrant, TrustDocument};

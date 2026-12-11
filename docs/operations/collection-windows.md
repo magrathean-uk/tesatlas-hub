@@ -142,8 +142,10 @@ mode = "always_on"
   report reads `"firstRefresh": "collector_start"`: the first refresh goes
   out when the service next starts the collector.
 - To import from the source again, hand back first: stop the service, set
-  `mode = "windows"` and start it once. That start ends the recording (logged
-  as "always-on recording handed back"); the rows the Hub collected stay, and
+  `mode = "windows"` (or switch the Hub to a history-only configuration, with
+  no `[collector]`) and start it once. Any start that does not collect
+  always-on ends the recording (logged as "always-on recording handed back");
+  the rows the Hub collected stay, and
   an import never removes those recorded during always-on that lie outside
   closed coverage. Give the login back to the source application before it
   records again.
