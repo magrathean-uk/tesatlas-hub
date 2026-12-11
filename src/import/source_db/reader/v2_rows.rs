@@ -354,6 +354,33 @@ fn decode_drive_v2_2(row: &Row) -> Result<SourceDbDrivePhysicalV2_2, SourceDbRea
     })
 }
 
+// Test only: stands in for a corrected position decoder, so a test can tell
+// which decoder produced the published rows (I11 fix round). Zero leaves the
+// decoded value untouched, bit for bit.
+#[cfg(test)]
+thread_local! {
+    static POSITION_ODOMETER_SKEW_KM: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_position_odometer_skew_km(skew: f64) {
+    POSITION_ODOMETER_SKEW_KM.with(|cell| cell.set(skew));
+}
+
+#[cfg(test)]
+fn decoded_position_odometer(odometer: Option<ProjectionFloat64BitsV2_2>) -> Option<ProjectionFloat64BitsV2_2> {
+    let skew = POSITION_ODOMETER_SKEW_KM.with(std::cell::Cell::get);
+    if skew.to_bits() == 0 {
+        return odometer;
+    }
+    odometer.map(|bits| ProjectionFloat64BitsV2_2::from_f64(f64::from_bits(bits.0) + skew))
+}
+
+#[cfg(not(test))]
+const fn decoded_position_odometer(odometer: Option<ProjectionFloat64BitsV2_2>) -> Option<ProjectionFloat64BitsV2_2> {
+    odometer
+}
+
 fn decode_position_v2_2(row: &Row) -> Result<SourceDbPositionPhysicalV2_2, SourceDbReaderError> {
     Ok(SourceDbPositionPhysicalV2_2 {
         id: required_i32(row, "positions", "id")?,
@@ -365,7 +392,7 @@ fn decode_position_v2_2(row: &Row) -> Result<SourceDbPositionPhysicalV2_2, Sourc
         elevation: optional_i16(row, "positions", "elevation")?,
         speed: optional_i16(row, "positions", "speed")?,
         power: optional_i16(row, "positions", "power")?,
-        odometer: optional_float_bits(row, "positions", "odometer")?,
+        odometer: decoded_position_odometer(optional_float_bits(row, "positions", "odometer")?),
         ideal_battery_range_km_e2: optional_fixed_numeric_v2_2(
             row,
             "positions",

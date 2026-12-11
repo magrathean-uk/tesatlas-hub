@@ -99,3 +99,7 @@ mod tests;
 #[cfg(test)]
 #[path = "reader/bounded_tests.rs"]
 mod bounded_tests;
+
+#[cfg(test)]
+#[path = "reader/projection_revision_tests.rs"]
+mod projection_revision_tests;

@@ -36,8 +36,10 @@ const REFRESH_BASIS_VERSION: u16 = 2;
 /// runs one full pass. A build that leaves it alone (a new version, a new
 /// commit, a change elsewhere) keeps the stored basis, so an upgrade with no
 /// new source data neither rebuilds the history nor moves a published head.
-/// `the_projection_sources_are_pinned_to_the_projection_revision` fails on any
-/// change to the projection sources until this revision has been considered.
+/// `the_history_sources_are_pinned_to_the_projection_revision` (in
+/// `reader/projection_revision_tests.rs`) fails on any change to the sources
+/// that shape published or physically captured history until a ledger entry
+/// records the decision: a bump, or a reviewed same-output reason.
 pub(crate) const HISTORY_PROJECTION_REVISION: u32 = 1;
 
 /// The projector revision a basis records: the projection revision and the
@@ -330,6 +332,35 @@ impl SourceDbPositionCheckpoint {
             })
     }
 
+    /// Whether rows decoded and staged under `prior` are what this build
+    /// decodes from the same source rows: both checkpoints carry a basis of
+    /// this layout naming the same projector revision and source schema. The
+    /// raw range digests alone cannot tell, because a deliberate projection
+    /// revision (a decoding fix, say) changes the decoded rows while the
+    /// source rows and their digests stay the same.
+    pub(crate) fn same_projection(&self, prior: &Self) -> bool {
+        match (&self.basis, &prior.basis) {
+            (Some(current), Some(prior)) => {
+                current.version == REFRESH_BASIS_VERSION
+                    && prior.version == current.version
+                    && current.projector == prior.projector
+                    && current.schema == prior.schema
+            }
+            _ => false,
+        }
+    }
+
+    /// The changed position ranges when the archive staged under `prior` may
+    /// supply the unchanged ones: the same projection (see
+    /// [`Self::same_projection`]) and few enough changes. `None` means
+    /// capture every position from the source.
+    pub(crate) fn reusable_change_count(&self, prior: &Self) -> Option<usize> {
+        if !self.same_projection(prior) {
+            return None;
+        }
+        self.bounded_change_count(prior)
+    }
+
     pub(crate) fn bounded_change_count(&self, prior: &Self) -> Option<usize> {
         if self.version != POSITION_CHECKPOINT_VERSION || prior.version != self.version {
             return None;
@@ -354,7 +385,7 @@ async fn capture_checkpoint_positions(
     current: &SourceDbPositionCheckpoint,
     prior: &mut HistoryPositionReuse,
 ) -> Result<(), SourceDbReaderError> {
-    let Some(changed_ranges) = current.bounded_change_count(&prior.checkpoint) else {
+    let Some(changed_ranges) = current.reusable_change_count(&prior.checkpoint) else {
         return capture_physical_position_pages(client, selected_car_id, limits, retained_rows, stage).await;
     };
     let prior_stage = prior.stage.stage_mut();
@@ -1274,6 +1305,37 @@ fn refresh_changes_name_the_sessions_each_change_affects() {
     assert_eq!(addresses.refresh_changes(&stored).unwrap().addresses, [1, 3, 9]);
 }
 
+/// I11 fix round: an archive staged under another projection revision, basis
+/// layout or source schema is never reused, even when every raw range digest
+/// matches: its decoded rows are what an earlier decoder produced, so a
+/// deliberate revision would publish them again under the new revision.
+#[cfg(test)]
+#[test]
+fn an_archive_of_another_projection_revision_is_never_reused() {
+    let stored = refresh_basis_checkpoint(70, 2);
+    let current = refresh_basis_checkpoint(70, 2);
+    assert!(current.same_projection(&stored));
+    assert_eq!(current.reusable_change_count(&stored), Some(0), "the same projection reuses the archive");
+    let mut earlier = stored.clone();
+    earlier.basis.as_mut().unwrap().projector = projector_revision_for(HISTORY_PROJECTION_REVISION - 1);
+    assert_eq!(current.bounded_change_count(&earlier), Some(0), "the raw ranges alone still match");
+    assert!(!current.same_projection(&earlier));
+    assert_eq!(current.reusable_change_count(&earlier), None, "another projection revision captures afresh");
+    let mut later = stored.clone();
+    later.basis.as_mut().unwrap().projector = projector_revision_for(HISTORY_PROJECTION_REVISION + 1);
+    assert_eq!(current.reusable_change_count(&later), None);
+    let mut schema = stored.clone();
+    schema.basis.as_mut().unwrap().schema = "another-schema".to_owned();
+    assert_eq!(current.reusable_change_count(&schema), None, "another source schema captures afresh");
+    let mut layout = stored.clone();
+    layout.basis.as_mut().unwrap().version = REFRESH_BASIS_VERSION - 1;
+    assert_eq!(current.reusable_change_count(&layout), None, "another basis layout captures afresh");
+    let mut bare = stored.clone();
+    bare.basis = None;
+    assert_eq!(current.reusable_change_count(&bare), None, "an archive without a basis proves nothing");
+    assert_eq!(bare.reusable_change_count(&stored), None);
+}
+
 #[cfg(test)]
 #[test]
 fn range_parents_do_not_change_a_ranges_identity_for_reuse() {
@@ -1451,74 +1513,6 @@ fn the_projector_revision_follows_the_projection_revision_not_the_build() {
     let mut before = stored.clone();
     before.basis.as_mut().unwrap().projector = format!("2026.36.2/{}/refresh-basis-2", "a".repeat(40));
     assert_eq!(stored.refresh_changes(&before), None);
-}
-
-/// The sources whose change can alter what the history projection publishes
-/// for the same source rows: the projection, its published state, the
-/// read-model projection and the source row decoding. Test files are left
-/// out; a directory is read whole, so a new module is covered too.
-#[cfg(test)]
-const PROJECTION_SOURCES: &[&str] = &[
-    "src/import/source_db/projection.rs",
-    "src/import/source_db/projection",
-    "src/import/source_db/projection_state.rs",
-    "src/import/source_db/projection_state",
-    "src/import/source_db/direct.rs",
-    "src/import/source_db/direct",
-    "src/import/source_db/reader/binary_rows.rs",
-    "src/import/source_db/reader/decoding.rs",
-    "src/import/source_db/reader/v2_rows.rs",
-    "src/import/source_db/reader/view_subset.rs",
-];
-
-/// The projection sources this revision was last considered against. Change
-/// it together with a look at `HISTORY_PROJECTION_REVISION`, never alone.
-#[cfg(test)]
-const PROJECTION_SOURCES_PIN: &str = "dd098c68ffd64cf6a8f6c2ceca100d91b2a7176571a7a9dfabbf3ce382ec1ae8";
-
-#[cfg(test)]
-fn projection_sources_digest() -> String {
-    use sha2::Digest as _;
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut pending: Vec<std::path::PathBuf> = PROJECTION_SOURCES.iter().map(|path| root.join(path)).collect();
-    let mut files = Vec::new();
-    while let Some(path) = pending.pop() {
-        if path.is_dir() {
-            pending.extend(std::fs::read_dir(&path).expect("projection source directory").map(|entry| entry.expect("entry").path()));
-            continue;
-        }
-        let relative = path.strip_prefix(root).expect("inside the package").to_string_lossy().replace('\\', "/");
-        if relative.ends_with(".rs") && !relative.ends_with("tests.rs") {
-            files.push((relative, path));
-        }
-    }
-    files.sort();
-    let mut hasher = sha2::Sha256::new();
-    for (relative, path) in files {
-        let text = std::fs::read_to_string(&path).expect("projection source").replace("\r\n", "\n");
-        hasher.update(relative.as_bytes());
-        hasher.update([0]);
-        hasher.update(text.as_bytes());
-        hasher.update([0]);
-    }
-    hex::encode(hasher.finalize())
-}
-
-/// I11: the projection revision moves on purpose, not with every build, so a
-/// change to the projection sources must be looked at: bump
-/// `HISTORY_PROJECTION_REVISION` when the published history for the same
-/// source rows can differ (every Hub then rebuilds once), then pin the new
-/// digest either way.
-#[cfg(test)]
-#[test]
-fn the_projection_sources_are_pinned_to_the_projection_revision() {
-    let digest = projection_sources_digest();
-    assert_eq!(
-        digest, PROJECTION_SOURCES_PIN,
-        "the history projection sources changed: if the history the Hub publishes for the same source rows can \
-         differ, bump HISTORY_PROJECTION_REVISION (every Hub rebuilds once); either way set PROJECTION_SOURCES_PIN \
-         to {digest}"
-    );
 }
 
 #[cfg(test)]
