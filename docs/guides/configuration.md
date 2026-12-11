@@ -281,7 +281,8 @@ full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the 
   than `full_rebuild_interval_minutes` after the last one ended, whether it
   succeeded or failed. A refusal inside the interval waits for it, except
   `basis_changed` (and `no_stored_checkpoint`): the first refresh after an upgrade
-  finds that the stored basis was made by another build, reports `basis_changed`
+  to a build with another history projection revision (or after a source schema
+  change) finds that the stored basis cannot be compared, reports `basis_changed`
   and rebuilds in the background at once, unless the last rebuild failed or
   crashed, which still waits. Refusals that
   arrive while a rebuild runs join it. A rebuild a clean stop interrupted runs again
