@@ -400,9 +400,15 @@ where
         } else {
             None
         };
+        // An archive staged under another projection revision or source schema
+        // holds rows an earlier decoder produced: never reuse them, capture
+        // every position from the source instead.
         let (mut position_reuse, refusal) = match (&position_checkpoint, position_reuse) {
-            (Some(current), Some(archive)) if current.bounded_change_count(&archive.checkpoint).is_some() => {
+            (Some(current), Some(archive)) if current.reusable_change_count(&archive.checkpoint).is_some() => {
                 ((archive.open)(archive.checkpoint), HistoryRefreshLimit::NoStoredCheckpoint)
+            }
+            (Some(current), Some(archive)) if !current.same_projection(&archive.checkpoint) => {
+                (None, HistoryRefreshLimit::BasisChanged)
             }
             (None, _) => (None, HistoryRefreshLimit::CheckpointUnavailable),
             (Some(_), None) => (None, HistoryRefreshLimit::NoStoredCheckpoint),

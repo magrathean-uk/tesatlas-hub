@@ -23,25 +23,33 @@ pub(crate) struct SourceDbPositionCheckpoint {
     basis: Option<SourceDbRefreshBasis>,
 }
 
-// A refresh compares the whole basis, so a Hub upgrade or a source schema
-// migration forces one full pass even when no row changed.
+// A refresh compares the whole basis, so a source schema migration or a
+// deliberate projection revision forces one full pass even when no row
+// changed. A Hub upgrade alone does not.
 const REFRESH_BASIS_VERSION: u16 = 2;
 
-/// The projector revision a basis records: the package version, the exact
-/// source commit the build embeds, and the basis layout. The version alone
-/// rarely changes between releases, so a build that fixes or changes the
-/// projection under the same version string would otherwise keep reporting
-/// the old projection as current. Every distributable build embeds its exact
-/// commit (the build refuses a malformed one, and `corresponding_source_url`
-/// needs it), so every release differs from the one before and an upgrade
-/// forces one full pass. An unbound developer build has no commit and is not
-/// distributable, so it never upgrades another installation.
+/// The revision of the history projection: what the Hub publishes (read
+/// model, published state, the App's history) for the same source rows.
+/// Bump it on purpose, in the change itself, when that output can differ:
+/// projection or decoding fixes, new or changed published fields, a changed
+/// session rule. Every Hub whose stored basis names another revision then
+/// runs one full pass. A build that leaves it alone (a new version, a new
+/// commit, a change elsewhere) keeps the stored basis, so an upgrade with no
+/// new source data neither rebuilds the history nor moves a published head.
+/// `the_history_sources_are_pinned_to_the_projection_revision` (in
+/// `reader/projection_revision_tests.rs`) fails on any change to the sources
+/// that shape published or physically captured history until a ledger entry
+/// records the decision: a bump, or a reviewed same-output reason.
+pub(crate) const HISTORY_PROJECTION_REVISION: u32 = 1;
+
+/// The projector revision a basis records: the projection revision and the
+/// basis layout, never the build's version or source commit.
 fn projector_revision() -> String {
-    projector_revision_for(env!("CARGO_PKG_VERSION"), crate::source_commit())
+    projector_revision_for(HISTORY_PROJECTION_REVISION)
 }
 
-fn projector_revision_for(version: &str, commit: Option<&str>) -> String {
-    format!("{version}/{}/refresh-basis-2", commit.unwrap_or("unbound"))
+pub(crate) fn projector_revision_for(projection_revision: u32) -> String {
+    format!("projection-{projection_revision}/refresh-basis-{REFRESH_BASIS_VERSION}")
 }
 
 /// The rest of the source a history projection depends on: the charge
@@ -288,6 +296,11 @@ impl SourceDbPositionCheckpoint {
         self.basis.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn basis_projector(&self) -> Option<&str> {
+        self.basis.as_ref().map(|basis| basis.projector.as_str())
+    }
+
     /// Source rows of the history this checkpoint covers: positions, charge
     /// samples, drives and charging processes of the car.
     pub(crate) fn history_rows(&self) -> usize {
@@ -319,6 +332,35 @@ impl SourceDbPositionCheckpoint {
             })
     }
 
+    /// Whether rows decoded and staged under `prior` are what this build
+    /// decodes from the same source rows: both checkpoints carry a basis of
+    /// this layout naming the same projector revision and source schema. The
+    /// raw range digests alone cannot tell, because a deliberate projection
+    /// revision (a decoding fix, say) changes the decoded rows while the
+    /// source rows and their digests stay the same.
+    pub(crate) fn same_projection(&self, prior: &Self) -> bool {
+        match (&self.basis, &prior.basis) {
+            (Some(current), Some(prior)) => {
+                current.version == REFRESH_BASIS_VERSION
+                    && prior.version == current.version
+                    && current.projector == prior.projector
+                    && current.schema == prior.schema
+            }
+            _ => false,
+        }
+    }
+
+    /// The changed position ranges when the archive staged under `prior` may
+    /// supply the unchanged ones: the same projection (see
+    /// [`Self::same_projection`]) and few enough changes. `None` means
+    /// capture every position from the source.
+    pub(crate) fn reusable_change_count(&self, prior: &Self) -> Option<usize> {
+        if !self.same_projection(prior) {
+            return None;
+        }
+        self.bounded_change_count(prior)
+    }
+
     pub(crate) fn bounded_change_count(&self, prior: &Self) -> Option<usize> {
         if self.version != POSITION_CHECKPOINT_VERSION || prior.version != self.version {
             return None;
@@ -343,7 +385,7 @@ async fn capture_checkpoint_positions(
     current: &SourceDbPositionCheckpoint,
     prior: &mut HistoryPositionReuse,
 ) -> Result<(), SourceDbReaderError> {
-    let Some(changed_ranges) = current.bounded_change_count(&prior.checkpoint) else {
+    let Some(changed_ranges) = current.reusable_change_count(&prior.checkpoint) else {
         return capture_physical_position_pages(client, selected_car_id, limits, retained_rows, stage).await;
     };
     let prior_stage = prior.stage.stage_mut();
@@ -1263,6 +1305,37 @@ fn refresh_changes_name_the_sessions_each_change_affects() {
     assert_eq!(addresses.refresh_changes(&stored).unwrap().addresses, [1, 3, 9]);
 }
 
+/// I11 fix round: an archive staged under another projection revision, basis
+/// layout or source schema is never reused, even when every raw range digest
+/// matches: its decoded rows are what an earlier decoder produced, so a
+/// deliberate revision would publish them again under the new revision.
+#[cfg(test)]
+#[test]
+fn an_archive_of_another_projection_revision_is_never_reused() {
+    let stored = refresh_basis_checkpoint(70, 2);
+    let current = refresh_basis_checkpoint(70, 2);
+    assert!(current.same_projection(&stored));
+    assert_eq!(current.reusable_change_count(&stored), Some(0), "the same projection reuses the archive");
+    let mut earlier = stored.clone();
+    earlier.basis.as_mut().unwrap().projector = projector_revision_for(HISTORY_PROJECTION_REVISION - 1);
+    assert_eq!(current.bounded_change_count(&earlier), Some(0), "the raw ranges alone still match");
+    assert!(!current.same_projection(&earlier));
+    assert_eq!(current.reusable_change_count(&earlier), None, "another projection revision captures afresh");
+    let mut later = stored.clone();
+    later.basis.as_mut().unwrap().projector = projector_revision_for(HISTORY_PROJECTION_REVISION + 1);
+    assert_eq!(current.reusable_change_count(&later), None);
+    let mut schema = stored.clone();
+    schema.basis.as_mut().unwrap().schema = "another-schema".to_owned();
+    assert_eq!(current.reusable_change_count(&schema), None, "another source schema captures afresh");
+    let mut layout = stored.clone();
+    layout.basis.as_mut().unwrap().version = REFRESH_BASIS_VERSION - 1;
+    assert_eq!(current.reusable_change_count(&layout), None, "another basis layout captures afresh");
+    let mut bare = stored.clone();
+    bare.basis = None;
+    assert_eq!(current.reusable_change_count(&bare), None, "an archive without a basis proves nothing");
+    assert_eq!(bare.reusable_change_count(&stored), None);
+}
+
 #[cfg(test)]
 #[test]
 fn range_parents_do_not_change_a_ranges_identity_for_reuse() {
@@ -1406,39 +1479,40 @@ fn session_digest_statements_page_by_id() {
     }
 }
 
-/// The revision a basis records changes with the build's source commit, not
-/// only with the version string, so an upgrade to a build with the same
-/// version forces the full pass; a refresh then cannot report `Current`.
+/// I11: the revision a basis records follows the deliberate projection
+/// revision only. Two builds of the same projection (another version string,
+/// another source commit) record the same basis, so an upgrade with no new
+/// data compares as unchanged; a bumped projection revision cannot be
+/// compared, and the caller runs the full pass.
 #[cfg(test)]
 #[test]
-fn the_projector_revision_follows_the_source_commit_not_only_the_version() {
-    let first = "a".repeat(40);
-    let second = "b".repeat(40);
-    let one = projector_revision_for("2026.36.2", Some(&first));
-    let other = projector_revision_for("2026.36.2", Some(&second));
-    let unbound = projector_revision_for("2026.36.2", None);
-    assert_ne!(one, other, "a new commit under the same version differs");
-    assert_ne!(one, unbound);
-    assert_ne!(other, unbound);
-    assert_eq!(one, projector_revision_for("2026.36.2", Some(&first)));
-    assert_ne!(one, projector_revision_for("2026.36.3", Some(&first)), "a new version differs");
-    assert!(one.contains(&first), "{one}");
-    // The running build records its own revision.
-    assert_eq!(
-        projector_revision(),
-        projector_revision_for(env!("CARGO_PKG_VERSION"), crate::source_commit())
-    );
+fn the_projector_revision_follows_the_projection_revision_not_the_build() {
+    assert_eq!(projector_revision(), format!("projection-{HISTORY_PROJECTION_REVISION}/refresh-basis-2"));
+    assert!(!projector_revision().contains(env!("CARGO_PKG_VERSION")), "no version string");
+    if let Some(commit) = crate::source_commit() {
+        assert!(!projector_revision().contains(commit), "no source commit");
+    }
     assert_eq!(refresh_basis_checkpoint(5, 1).basis.unwrap().projector, projector_revision());
 
-    // A stored basis from a build of another commit cannot be compared: the
-    // refresh reports no change set and the caller runs the full pass.
+    // The basis an earlier build of the same projection stored is the one
+    // this build reads: nothing changed, nothing to rebuild.
     let stored = refresh_basis_checkpoint(5, 1);
-    let mut earlier_build = stored.clone();
-    earlier_build.basis.as_mut().unwrap().projector = one;
-    let mut later_build = stored.clone();
-    later_build.basis.as_mut().unwrap().projector = other;
-    assert_eq!(later_build.refresh_changes(&earlier_build), None);
-    assert!(later_build.refresh_changes(&later_build).unwrap().is_empty());
+    let upgraded = refresh_basis_checkpoint(5, 1);
+    assert!(upgraded.refresh_changes(&stored).expect("comparable after an upgrade").is_empty());
+
+    // A deliberate bump (either way) is no comparable basis: one full pass.
+    for other in [HISTORY_PROJECTION_REVISION + 1, HISTORY_PROJECTION_REVISION - 1] {
+        let mut bumped = stored.clone();
+        bumped.basis.as_mut().unwrap().projector = projector_revision_for(other);
+        assert_eq!(bumped.refresh_changes(&stored), None, "{other}");
+        assert_eq!(stored.refresh_changes(&bumped), None, "{other}");
+    }
+    // A basis stored by a build before I11 named its version and commit: it
+    // is no comparable basis either, so the first upgrade to this scheme
+    // runs one full pass and every later upgrade keeps the basis.
+    let mut before = stored.clone();
+    before.basis.as_mut().unwrap().projector = format!("2026.36.2/{}/refresh-basis-2", "a".repeat(40));
+    assert_eq!(stored.refresh_changes(&before), None);
 }
 
 #[cfg(test)]

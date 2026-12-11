@@ -70,10 +70,15 @@ build, and the service restarts if it was running. When the new package has the 
 version string as the one installed (a rebuilt local package), add
 `--reinstall` to the `apt install` line.
 
-A history-only Hub's first refresh after an upgrade finds that its stored basis
-was made by the old build, reports `basis_changed` and rebuilds the history in
-the background at once, without waiting for `full_rebuild_interval_minutes`;
-until it finishes `status` shows the earlier history, with the rebuild's progress.
+A history-only Hub keeps its stored history basis across an upgrade unless the
+new build changes the history projection revision (its release notes say so).
+With the same revision and no new source data, the first refresh finds the
+history current: nothing is rebuilt and the Apps download nothing new. A new
+revision, or the first upgrade from a build that recorded its version and commit
+in the basis instead, makes that refresh report `basis_changed` and rebuild the
+history in the background at once, without waiting for
+`full_rebuild_interval_minutes`; until it finishes `status` shows the earlier
+history, with the rebuild's progress.
 
 ### A loopback history-only configuration with TLS
 
