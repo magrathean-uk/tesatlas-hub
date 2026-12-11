@@ -40,7 +40,7 @@ const REFRESH_BASIS_VERSION: u16 = 2;
 /// `reader/projection_revision_tests.rs`) fails on any change to the sources
 /// that shape published or physically captured history until a ledger entry
 /// records the decision: a bump, or a reviewed same-output reason.
-pub(crate) const HISTORY_PROJECTION_REVISION: u32 = 1;
+pub(crate) const HISTORY_PROJECTION_REVISION: u32 = 2;
 
 /// The projector revision a basis records: the projection revision and the
 /// basis layout, never the build's version or source commit.
