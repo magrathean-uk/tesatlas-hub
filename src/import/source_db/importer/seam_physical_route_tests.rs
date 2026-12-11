@@ -209,8 +209,8 @@ fn import_both(fixture: &Fixture, root: &Path, name: &str, history: &SourceDbHis
 /// A paired 1.4 client's connection to the router.
 pub(super) struct Paired {
     runtime: tokio::runtime::Runtime,
-    app: axum::Router,
-    bearer: String,
+    pub(super) app: axum::Router,
+    pub(super) bearer: String,
 }
 
 impl Paired {

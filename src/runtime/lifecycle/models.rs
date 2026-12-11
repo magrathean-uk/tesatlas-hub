@@ -254,6 +254,27 @@ pub struct ImportedOpenSessionRefs {
 impl OpenSessionState {
     pub const CURRENT_VERSION: u32 = 1;
 
+    /// The earliest moment of a drive or charge this state still holds open
+    /// or pending (a gap charge awaiting its corroboration, a counter reset
+    /// awaiting its decision); `None` when nothing is open. Always-on
+    /// coverage is sealed no later than this, so a session is never cut.
+    pub fn earliest_open_session_ms(&self) -> Option<i64> {
+        [
+            self.open_drive.as_ref().map(|drive| drive.start_date_ms),
+            self.open_charge.as_ref().map(|charge| charge.start_date_ms),
+            self.pending_gap_charge.as_ref().map(|pending| {
+                let parked = pending.snapshot.at_ms.unwrap_or(pending.snapshot.seen_at_ms);
+                parked.min(pending.sample.timestamp_ms)
+            }),
+            self.pending_counter_reset
+                .as_ref()
+                .map(|pending| pending.sample.timestamp_ms),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
     pub fn new() -> Self {
         Self {
             version: Self::CURRENT_VERSION,

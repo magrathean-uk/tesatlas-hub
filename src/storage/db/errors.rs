@@ -289,6 +289,10 @@ pub enum StoreError {
     ImportGenerationNotFound,
     #[error("import generation promotion became unsettled by newer live state")]
     ImportGenerationConflict,
+    /// The store is an always-on recorder ([`ALWAYS_ON_RECORDER_KEY`]): no
+    /// import from the source starts and no source open session is promoted.
+    #[error("this Hub records the car itself (always-on collection, recording since {since_ms} ms): its source database is history up to the take-over and is not imported again; to import from the source, hand back first (stop the Hub, set [collector] mode = \"windows\", start it once, and give the login back to the source application)")]
+    AlwaysOnRecorder { since_ms: i64 },
     #[error("cannot access lineage catalogue: {0}")]
     LineageCatalog(rusqlite::Error),
     #[error("lineage catalogue conflicts with an existing sequence")]
@@ -752,6 +756,7 @@ mod n1_src_storage_db_errors_rs_display_tests {
                 StoreError::InvalidImportGeneration => (),
                 StoreError::ImportGenerationNotFound => (),
                 StoreError::ImportGenerationConflict => (),
+                StoreError::AlwaysOnRecorder { .. } => (),
                 StoreError::LineageCatalog(..) => (),
                 StoreError::LineageCatalogConflict => (),
                 StoreError::LineageCompactionUnavailable => (),
@@ -1021,6 +1026,7 @@ mod n1_src_storage_db_errors_rs_display_tests {
         check_store_error(StoreError::InvalidImportGeneration);
         check_store_error(StoreError::ImportGenerationNotFound);
         check_store_error(StoreError::ImportGenerationConflict);
+        check_store_error(StoreError::AlwaysOnRecorder { since_ms: 1 });
         check_store_error(StoreError::LineageCatalog(example()));
         check_store_error(StoreError::LineageCatalogConflict);
         check_store_error(StoreError::LineageCompactionUnavailable);

@@ -365,6 +365,25 @@ matter, so writing out Tesla's default address, with or without a slash, still
 means Legacy. Tesla's global and China addresses are both Legacy. A token
 endpoint never selects the mode.
 
+### Always-on collection (Linux)
+
+`[collector] mode` decides when the collector may run:
+
+| Value | Platforms | Behaviour |
+|---|---|---|
+| `"windows"` (default) | all | Only inside an Open collection window opened with a signed grant. |
+| `"always_on"` | Linux and other non-macOS builds | From service start, restarted with backoff after a failure, with no window, grant, issuer trust or time probe. |
+
+```toml
+[collector]
+mode = "always_on"
+```
+
+macOS refuses `"always_on"` when it loads the configuration, and a
+history-only Hub refuses it with its other collector settings. See
+[Always-on collection](../operations/collection-windows.md#always-on-collection-linux)
+for what changes in status, readiness, sign-in and take-over.
+
 ### Sign-in endpoint and region
 
 Legacy mode renews a sign-in only at Tesla's two login hosts. The access token's own

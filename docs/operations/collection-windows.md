@@ -1,7 +1,8 @@
 # Collection windows
 
 Hub sends Tesla traffic only on the host a signed grant names and only while
-a collection window is open. Its login comes from a Hub sign-in or a migration
+a collection window is open. A Linux Hub can instead collect continuously with
+no window; see [Always-on collection (Linux)](#always-on-collection-linux). Its login comes from a Hub sign-in or a migration
 from the source application: it must be stopped before take-over and stay stopped,
 and the Hub becomes the only program that refreshes that login. Outside a
 window Hub sends nothing to Tesla (no sign-in exchange, vehicle discovery,
@@ -55,11 +56,103 @@ The app distinguishes four refresh states. `none_sent` means the source login
 is untouched and the first refresh waits for a window; sign out in Hub before
 returning to the source. `attempt_recorded` means a refresh is in progress:
 keep the source stopped until its outcome is known, and use a new sign-in if
-returning to it. `completed` means Hub holds the login and the source copy no
-longer works. `sign_in_required` asks for a new Hub sign-in and also requires
+returning to it. `completed` means Hub holds the login; the source copy may
+stop working (in testing the source application kept refreshing its own
+copy). `sign_in_required` asks for a new Hub sign-in and also requires
 a new sign-in if returning to the source. For either of those last two states,
 sign out in Hub before restarting the source application. See the
 [migration guide](../releases/migration.md#going-back-to-the-source-application).
+
+## Always-on collection (Linux)
+
+A Linux Hub (the Debian package, the container or any other non-macOS build)
+can record continuously, with no collection window:
+
+```toml
+[collector]
+mode = "always_on"
+```
+
+- The service starts the collector when it starts and restarts it after a
+  failure, with a backoff that doubles from 4 seconds up to 60. Token refresh
+  runs on its normal schedule. No issuer trust, grant, consumption anchor,
+  owner confirmation or network time probe is used or needed.
+- One collector per user: the service takes the same per-user collection
+  claim a window holds (`~/.local/state/tesatlas-hub/host-claim.lock`, outside
+  the data directory). A second Hub of the same user, even with another data
+  directory and port, reports phase `closed`, starts no collector and sends
+  nothing to Tesla, token refresh included, until the first one stops. Within
+  a data directory the process lifetime lock and the collector lease apply as
+  before.
+- One Hub per Tesla login: the service also claims the stored login, keyed
+  on the token that began it, in `logins` beside the per-user claim. Both
+  live under the home the system's user database (`/etc/passwd`) gives the
+  service's user, whatever `HOME` says; a user with no home listed there
+  (a bare numeric uid) cannot start always-on and the service exits with an
+  error that says so. The claim names the data directory that took the
+  login first. Another Hub of that user with a copy of the login (two
+  take-overs of the same source login, or a copied data directory) reports
+  phase `closed` and sends nothing to Tesla, also after the first Hub
+  stopped or crashed, so a copied refresh token is never used twice. To move
+  a login to another data directory, stop the old Hub and remove its data
+  directory, or delete its `login-*.owner` file. A fresh sign-in starts a
+  login of its own and needs neither. Hubs of different OS users keep
+  separate claims, so they must never share a login.
+- The collector only reads: the products list, the vehicle state, vehicle
+  data, the legacy stream and the token refresh. No build can wake a car or
+  send it a command.
+- `window trust`, `window open` and `window close` are refused with
+  `always_on`. `window status` reports `"collectionMode": "always_on"` with
+  phase `open` (`closed` while another Hub of the user holds the claim);
+  `status` and `doctor` report `collectionMode` too.
+- `/readyz` answers `ready` while the collector runs and holds its lease.
+  `collector_absent` then means the collector is not running (starting,
+  backing off after a failure, paused for a sign-in, or held off because
+  another Hub of the user collects), never that a window is closed.
+- Sign-in, credential recovery and `purge-refused-credentials --confirm`
+  pause the collector for their own run instead of waiting for a closed
+  window. History repairs need the collector stopped, so they wait while
+  always-on collection runs.
+- No window writes a handback. Instead, within about a minute of a drive or
+  charge closing (including one that was open when the login was taken over,
+  which keeps its source id), the service records that car's time collected since its
+  last record as closed coverage, and plans a new head for app profile 1.4
+  phones, so they receive the new sessions without an import. Each car is
+  recorded on its own: one car charging overnight does not hold back another
+  car's drives. A record ends after the newest stored row of the car's closed
+  sessions and before any of its sessions still open, which the collector
+  carries on (also across a restart).
+- The Hub is the recorder: once an always-on Hub holds its claim and its
+  store holds a login (taken over or its own), the store records it. From then
+  on the source database is history up to the take-over and is never
+  imported again: `migrate`, a history refresh or rebuild, and any other
+  import into that store are refused with an error that says so, before the
+  source is contacted, and the source's current-position reader does not
+  run. A 1.4 publication only composes heads from the history imported
+  before and the Hub's own store: it never removes, replaces or merges away a
+  drive, charge, position or charge sample the Hub collected, and leaves
+  every row not yet recorded as coverage alone until its record. A 1.4
+  publication that fails (the store busy, the build refused, its thread not
+  started) runs again after a minute, then at growing intervals up to half an
+  hour.
+- Import and `take-over-source-token` still need the service stopped and the
+  source application stopped. Import the history first, then take over, then
+  start the service: an always-on Hub with no login yet does not record, so
+  the store stays importable until the take-over. After a take-over the
+  report reads `"firstRefresh": "collector_start"`: the first refresh goes
+  out when the service next starts the collector.
+- To import from the source again, hand back first: stop the service, set
+  `mode = "windows"` and start it once. That start ends the recording (logged
+  as "always-on recording handed back"); the rows the Hub collected stay, and
+  an import never removes those recorded during always-on that lie outside
+  closed coverage. Give the login back to the source application before it
+  records again.
+- macOS refuses `mode = "always_on"` when it loads the configuration, and an
+  always-on controller built on macOS never opens its gate; the Mac Hub keeps
+  collection windows.
+
+To switch, stop the service, set the key and start it again. Removing the key
+(or `mode = "windows"`) returns to the window model.
 
 ## How a window works
 

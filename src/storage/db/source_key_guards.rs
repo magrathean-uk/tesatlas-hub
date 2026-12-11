@@ -71,6 +71,9 @@ impl HubStore {
         // This existing identity/version admission performs queries only, even
         // though ordinary startup uses it before opening a writable catalogue.
         admit_writable_catalogue(&connection)?;
+        // Third always-on review: a recording Hub is not imported into; the
+        // operator is told before the source is contacted.
+        refuse_while_recording(&connection)?;
         let version = schema_version(&connection)?;
         let empty: bool = connection
             .query_row(

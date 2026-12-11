@@ -1201,7 +1201,7 @@ where
     type StartedWorkers = (Option<crate::collector::PublicationDrain>, Option<tokio::task::JoinHandle<()>>);
     let started_workers: Arc<Mutex<StartedWorkers>> = Arc::default();
     let (started, worker_store, worker_admission) = (Arc::clone(&started_workers), store.clone(), Arc::clone(&admission));
-    let current = config.import_source.current.clone();
+    let current = config.collector.mode.source_current(config.import_source.current.clone());
     let start_workers: ListeningHook = Box::new(move || {
         let drain = drain_cursor_key.map(|cursor_key| crate::collector::PublicationDrain::spawn(
             worker_store.clone(), cursor_key, Some(Arc::clone(&worker_admission)),

@@ -99,6 +99,57 @@ pub fn start_service_authority(
     Ok((Arc::new(controller), outcome))
 }
 
+/// The time probe of always-on collection: it is never asked (the controller
+/// runs no clock check without a window) and, if it were, it measures nothing
+/// and sends nothing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoTimeProbe;
+
+impl OffsetProbe for NoTimeProbe {
+    fn offset_seconds(&self) -> Result<f64, crate::collection::window::Refusal> {
+        Err(crate::collection::window::Refusal::ClockOffset)
+    }
+}
+
+/// Starts the service's always-on authority for `data_dir` (`[collector]
+/// mode = "always_on"`, non-macOS builds): no keychain anchor, issuer trust,
+/// owner dialog, network time probe or grant is used, and no window is
+/// resumed. The host id is read when the host has one; it only labels this
+/// controller.
+pub fn start_always_on_authority(data_dir: &Path) -> Result<Arc<WindowController>, String> {
+    // H5 of the second and third always-on reviews: the claims of one OS user
+    // live under the home its account lists, whatever HOME this process was
+    // started with; with no such home the Hub does not start always-on.
+    let home = always_on_home(crate::collection::window::account_home())?;
+    let host_id = super::host::this_host_id().unwrap_or_else(|_| "always-on".to_owned());
+    let config = service_window_config(data_dir, &home, host_id);
+    let logins = crate::collection::window::login_claim_dir(&config.claim_path);
+    let controller = WindowController::start_always_on_with_login_claims(
+        config,
+        service_window_deps(
+            Arc::new(crate::collection::window::MemoryAnchor::default()),
+            Arc::new(NoTimeProbe),
+            Arc::new(StoreHighWater::new(data_dir)),
+        ),
+        Some(logins),
+    );
+    tracing::info!("always-on collection: no collection window is used on this Hub");
+    Ok(Arc::new(controller))
+}
+
+/// The home always-on collection keeps its claims under: the account's home
+/// from the system user database, never the process's HOME (two processes of
+/// one user with two HOME values would otherwise hold two claims: H5 of the
+/// third always-on review).
+pub(crate) fn always_on_home(account_home: Option<PathBuf>) -> Result<PathBuf, String> {
+    account_home.ok_or_else(|| {
+        "always-on collection needs this user's home directory from the system user database \
+         (/etc/passwd), and none that exists is listed for this user; run the Hub as an account \
+         listed there (the Debian package's tesatlas user is) or use collection windows"
+            .to_owned()
+    })
+}
+
 /// Per-table high-water marks read from the Hub database (read-only).
 #[derive(Debug, Clone)]
 pub struct StoreHighWater {
@@ -329,9 +380,19 @@ impl RecoveryGate {
     }
 }
 
+/// What keeps collection off while a credential recovery or purge runs: the
+/// import lock between windows, or the vault's custody in always-on
+/// collection. Dropping it lets collection go on.
+#[derive(Debug)]
+struct CollectionHold {
+    _import: Option<crate::collection::window::ImportGuard>,
+    _custody: Option<crate::collection::window::CustodyGuard>,
+}
+
 /// The redacted window status the operator commands print.
 pub fn status_json(status: &WindowStatus) -> Value {
     json!({
+        "collectionMode": if status.always_on { "always_on" } else { "windows" },
         "phase": status.phase,
         "trusted": status.trusted,
         "faulted": status.faulted,
@@ -371,6 +432,7 @@ fn window_status_json_reports_stall_candidates() {
         drive_grace_seconds: None,
         in_drive_grace: false,
         drive_grace_until: None,
+        always_on: false,
     };
     let clear = status_json(&status);
     assert_eq!(clear.get("stalls"), Some(&json!([])));
@@ -587,6 +649,33 @@ impl OperatorService {
         status
     }
 
+    /// Holds collection off for a credential recovery or purge. Between
+    /// windows that is the import lock, which keeps a window from opening; in
+    /// always-on collection there is no window, so the vault's custody is
+    /// taken instead: the supervisor stops the collector and starts none
+    /// until the returned hold is dropped.
+    fn hold_collection_off(&self) -> Result<CollectionHold, OperatorRefusal> {
+        if !self.controller.is_always_on() {
+            return self
+                .controller
+                .import_guard()
+                .map(|guard| CollectionHold { _import: Some(guard), _custody: None })
+                .map_err(OperatorRefusal::window);
+        }
+        use crate::collection::window::custody::{CUSTODY_WAIT, SIGN_IN_BUSY};
+        crate::collection::window::CredentialCustody::process_wide()
+            .acquire(CUSTODY_WAIT, &*self.kick)
+            .map(|guard| CollectionHold { _import: None, _custody: Some(guard) })
+            .map_err(|code| {
+                let message = if code == SIGN_IN_BUSY {
+                    "a sign-in or another credential operation is in progress"
+                } else {
+                    "the collector did not stop; try again"
+                };
+                OperatorRefusal::new(code, message)
+            })
+    }
+
     fn require_open_window(&self) -> Result<(), OperatorRefusal> {
         if self.controller.status().phase != Phase::Open {
             return Err(OperatorRefusal::new(
@@ -637,6 +726,17 @@ impl OperatorHandler for OperatorService {
                     ));
                 }
             }
+        }
+        // Always-on collection has no window to trust, open or close.
+        if self.controller.is_always_on()
+            && matches!(
+                request,
+                OperatorRequest::WindowTrust { .. }
+                    | OperatorRequest::WindowOpen { .. }
+                    | OperatorRequest::WindowClose
+            )
+        {
+            return Err(OperatorRefusal::window(crate::collection::window::Refusal::AlwaysOn));
         }
         match request {
             OperatorRequest::WindowStatus => Ok(self.status()),
@@ -718,10 +818,7 @@ impl OperatorHandler for OperatorService {
                 recovery_key_file,
             } => {
                 Self::recovery_paths(&[&destination, &recovery_key_file])?;
-                let _guard = self
-                    .controller
-                    .import_guard()
-                    .map_err(OperatorRefusal::window)?;
+                let _hold = self.hold_collection_off()?;
                 self.backend
                     .recovery_export(&destination, &recovery_key_file)
             }
@@ -730,10 +827,7 @@ impl OperatorHandler for OperatorService {
                 recovery_key_file,
             } => {
                 Self::recovery_paths(&[&source, &recovery_key_file])?;
-                let _guard = self
-                    .controller
-                    .import_guard()
-                    .map_err(OperatorRefusal::window)?;
+                let _hold = self.hold_collection_off()?;
                 let report = self.backend.recovery_restore(&source, &recovery_key_file)?;
                 // The vault the restore opened is closed again; the service
                 // may now start its API with the restored key.
@@ -748,10 +842,7 @@ impl OperatorHandler for OperatorService {
             // lock throughout, so no window opens and no collector starts
             // while rows are removed (M02-T11).
             OperatorRequest::PurgeRefusedCredentials { confirm: true } => {
-                let _guard = self
-                    .controller
-                    .import_guard()
-                    .map_err(OperatorRefusal::window)?;
+                let _hold = self.hold_collection_off()?;
                 self.backend.purge_refused_credentials()
             }
             // A backup runs beside a collection window (the operation copies
@@ -920,20 +1011,36 @@ pub fn publish_window_after_handback(data_dir: &Path) {
     publish_window_after_handback_until(data_dir, &AtomicBool::new(false));
 }
 
+/// What [`publish_window_after_handback_until`] reports: whether its passes
+/// completed. One that did not (the store did not open, the publication gate
+/// stayed busy, the build failed, a head was withheld) leaves a 1.4 head
+/// refused that no later event may replan (H2 of the second always-on
+/// review), so the supervisor runs the publication again later.
+pub(crate) type PublicationOutcome = Arc<Mutex<Option<bool>>>;
+
 /// [`publish_window_after_handback`], ending a fresh-base build early once
-/// `stop` is set (the supervisor sets it when the service stops).
-fn publish_window_after_handback_until(data_dir: &Path, stop: &AtomicBool) {
+/// `stop` is set (the supervisor sets it when the service stops). `None`
+/// when no pass ran here: the request went to the thread holding the run
+/// lock, which reports its own passes (H2 residual of the third always-on
+/// review: a coalesced request must not report a success it never ran).
+fn publish_window_after_handback_until(data_dir: &Path, stop: &AtomicBool) -> Option<bool> {
     let present = |path: PathBuf| std::fs::symlink_metadata(path).is_ok();
     if !present(data_dir.join("hub.sqlite")) {
-        return;
+        return Some(true);
     }
+    let mut completed: Option<bool> = None;
     if let Err(error) = run_handback_requests(data_dir, stop, |run| {
         #[cfg(test)]
         pg3_tests::observe_pass();
-        publish_handback_once(data_dir, stop, run);
+        completed = Some(publish_handback_once(data_dir, stop, run));
     }) {
         tracing::warn!(%error, "handback publication: the run lock or rerun request failed");
+        completed = Some(false);
     }
+    if stop.load(Ordering::Relaxed) {
+        return Some(true);
+    }
+    completed
 }
 
 fn run_handback_requests(
@@ -975,22 +1082,26 @@ fn run_handback_requests(
     Ok(())
 }
 
-fn publish_handback_once(data_dir: &Path, stop: &AtomicBool, run: &HandbackRunGuard<'_>) {
+/// One publication pass; `false` when it did not complete (see
+/// [`PublicationOutcome`]).
+fn publish_handback_once(data_dir: &Path, stop: &AtomicBool, run: &HandbackRunGuard<'_>) -> bool {
     let present = |path: PathBuf| std::fs::symlink_metadata(path).is_ok();
     let key_present = present(crate::legacy_owner_credentials::cursor_key_path(data_dir));
     let store = match crate::db::HubStore::open_existing(data_dir) {
         Ok(store) => store,
         Err(error) => {
             tracing::warn!(%error, "handback publication: the store did not open");
-            return;
+            return false;
         }
     };
+    let mut completed = true;
     let cursor_key = if key_present {
         match crate::legacy_owner_credentials::load_or_create_cursor_key(data_dir) {
             Ok(key) => Some(key),
             Err(error) => {
                 tracing::warn!(%error, "handback publication: the cursor key did not load");
                 defer_lineage_rebases(&store);
+                completed = false;
                 None
             }
         }
@@ -1002,11 +1113,11 @@ fn publish_handback_once(data_dir: &Path, stop: &AtomicBool, run: &HandbackRunGu
     };
     if cursor_key.is_none() {
         match store.has_handback_candidates() {
-            Ok(false) => return,
+            Ok(false) => return completed,
             Ok(true) => {}
             Err(error) => {
                 tracing::warn!(%error, "handback publication: candidate markers could not be read");
-                return;
+                return false;
             }
         }
     }
@@ -1020,16 +1131,17 @@ fn publish_handback_once(data_dir: &Path, stop: &AtomicBool, run: &HandbackRunGu
                 );
                 defer_lineage_rebases(&store);
             }
-            return;
+            return false;
         }
         Err(error) => {
             tracing::warn!(%error, "handback publication: could not acquire the publication gate");
             defer_lineage_rebases(&store);
-            return;
+            return false;
         }
     };
     if let Err(error) = &sweep {
         tracing::warn!(%error, "handback publication: stale candidates could not be swept");
+        completed = false;
     }
     if let Some(cursor_key) = cursor_key {
         if sweep.is_ok() {
@@ -1042,9 +1154,18 @@ fn publish_handback_once(data_dir: &Path, stop: &AtomicBool, run: &HandbackRunGu
                 Ok(outcomes) => {
                     for (vehicle_id, outcome) in outcomes {
                         tracing::info!(%vehicle_id, ?outcome, "handback publication of the 1.4 head");
+                        if matches!(
+                            outcome,
+                            crate::import::source_db::importer::HandbackPhysicalOutcome::Withheld(_)
+                        ) {
+                            completed = false;
+                        }
                     }
                 }
-                Err(error) => tracing::warn!(%error, "handback publication failed"),
+                Err(error) => {
+                    tracing::warn!(%error, "handback publication failed");
+                    completed = false;
+                }
             }
         }
         match clock.acquire(&store) {
@@ -1077,6 +1198,7 @@ fn publish_handback_once(data_dir: &Path, stop: &AtomicBool, run: &HandbackRunGu
     }
     let gate_held_ms = clock.held_ms();
     tracing::info!(gate_held_ms, "handback gate held");
+    completed
 }
 
 /// Asks for every due fresh-base request again at its growing interval, so
@@ -1099,6 +1221,12 @@ mod pg3_tests {
 
     thread_local! {
         static PASS: RefCell<Option<PassObserver>> = const { RefCell::new(None) };
+        static SPAWN_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Whether the next publication thread start on this thread fails.
+    pub(super) fn spawn_fails() -> bool {
+        SPAWN_FAILS.with(|fails| fails.replace(false))
     }
 
     pub(super) fn observe_pass() {
@@ -1128,6 +1256,141 @@ mod pg3_tests {
         assert_eq!(clock.held_ms(), 0);
         drop(gate);
         assert!(clock.acquire(&store).expect("stopped wait").is_none());
+    }
+
+    /// H2 of the second always-on review: a publication that did not
+    /// complete runs again with no new seal, handback or restart, after a
+    /// wait that grows while it keeps failing; a completed pass cancels the
+    /// retry and resets the wait.
+    #[test]
+    fn pg5_failed_publication_runs_again_after_a_growing_wait() {
+        let home = crate::private_tempdir().expect("private test store");
+        std::fs::write(home.path().join("hub.sqlite"), b"not a database").expect("broken store");
+        assert_eq!(
+            publish_window_after_handback_until(home.path(), &AtomicBool::new(false)),
+            Some(false)
+        );
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut retry = PublicationRetry::new();
+        let mut running = Vec::new();
+        let join = |running: &mut Vec<JoinHandle<()>>| {
+            for handle in running.drain(..) {
+                handle.join().expect("publication thread");
+            }
+        };
+        let t0 = std::time::Instant::now();
+        spawn_handback_publication(Some(home.path().to_owned()), &mut running, &stop, retry.outcome());
+        join(&mut running);
+        assert!(!retry.due(t0, &mut running), "not before the wait");
+        assert_eq!(retry.wait(t0), Some(PUBLICATION_RETRY_FIRST));
+        let t1 = t0 + PUBLICATION_RETRY_FIRST;
+        assert!(retry.due(t1, &mut running), "due once the wait is over");
+        assert!(!retry.due(t1, &mut running), "one retry per failure");
+        spawn_handback_publication(Some(home.path().to_owned()), &mut running, &stop, retry.outcome());
+        join(&mut running);
+        assert!(!retry.due(t1, &mut running));
+        assert_eq!(retry.wait(t1), Some(PUBLICATION_RETRY_FIRST * 2), "the wait doubles");
+        // The store is whole again: the retry completes and resets the wait.
+        std::fs::remove_file(home.path().join("hub.sqlite")).expect("remove");
+        HubStore::initialize(home.path()).expect("initialise");
+        let t2 = t1 + PUBLICATION_RETRY_FIRST * 2;
+        assert!(retry.due(t2, &mut running));
+        spawn_handback_publication(Some(home.path().to_owned()), &mut running, &stop, retry.outcome());
+        join(&mut running);
+        assert!(!retry.due(t2 + PUBLICATION_RETRY_MAX, &mut running), "completed: no retry");
+        assert_eq!(retry.wait(t2), None);
+        *retry.outcome().lock().unwrap() = Some(false);
+        assert!(!retry.due(t2, &mut running));
+        assert_eq!(retry.wait(t2), Some(PUBLICATION_RETRY_FIRST), "the wait was reset");
+    }
+
+    /// H5 residual of the third always-on review: with no home in the system
+    /// user database (a numeric container uid, say) always-on refuses to
+    /// start instead of keeping its claims under the process's HOME, where
+    /// two processes of the user with two HOME values held two claims.
+    #[test]
+    fn h5_always_on_starts_only_with_the_account_home() {
+        let refused = always_on_home(None).expect_err("no account home");
+        assert!(refused.contains("/etc/passwd"), "{refused}");
+        let home = PathBuf::from("/var/lib/tesatlas-hub");
+        assert_eq!(always_on_home(Some(home.clone())), Ok(home));
+    }
+
+    /// H2 residual of the third always-on review, first route: the seal's
+    /// request is taken, then the publication thread does not start (an
+    /// exhausted thread allowance). Before the fix nothing was reported and
+    /// no retry was scheduled; now the failed start is a failed pass and the
+    /// publication runs again after the wait, also when the failed start was
+    /// itself a retry.
+    #[test]
+    fn pg6_a_publication_thread_that_does_not_start_runs_again() {
+        let home = crate::private_tempdir().expect("private test store");
+        HubStore::initialize(home.path()).expect("initialise");
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut retry = PublicationRetry::new();
+        let mut running = Vec::new();
+        let join = |running: &mut Vec<JoinHandle<()>>| {
+            for handle in running.drain(..) {
+                handle.join().expect("publication thread");
+            }
+        };
+        let t0 = std::time::Instant::now();
+        SPAWN_FAILS.with(|fails| fails.set(true));
+        spawn_handback_publication(Some(home.path().to_owned()), &mut running, &stop, retry.outcome());
+        assert!(running.is_empty(), "no thread started");
+        assert_eq!(*retry.outcome().lock().unwrap(), Some(false), "the failed start is reported");
+        assert!(!retry.due(t0, &mut running), "not before the wait");
+        assert_eq!(retry.wait(t0), Some(PUBLICATION_RETRY_FIRST));
+        let t1 = t0 + PUBLICATION_RETRY_FIRST;
+        assert!(retry.due(t1, &mut running), "the retry is due");
+        // The retry's own start fails too: it is scheduled again.
+        SPAWN_FAILS.with(|fails| fails.set(true));
+        spawn_handback_publication(Some(home.path().to_owned()), &mut running, &stop, retry.outcome());
+        assert!(!retry.due(t1, &mut running));
+        assert_eq!(retry.wait(t1), Some(PUBLICATION_RETRY_FIRST * 2), "scheduled again");
+        let t2 = t1 + PUBLICATION_RETRY_FIRST * 2;
+        assert!(retry.due(t2, &mut running));
+        spawn_handback_publication(Some(home.path().to_owned()), &mut running, &stop, retry.outcome());
+        assert_eq!(running.len(), 1, "the thread starts once capacity is back");
+        join(&mut running);
+        assert!(!retry.due(t2 + PUBLICATION_RETRY_MAX, &mut running), "completed: no retry");
+        assert_eq!(retry.wait(t2), None);
+    }
+
+    /// H2 residual of the third always-on review, second route: a request
+    /// coalesced into the run-lock holder's rerun ran no pass, so it reports
+    /// nothing and cannot overwrite the holder's failure with a success.
+    #[test]
+    fn pg6_a_coalesced_request_reports_no_outcome() {
+        let home = crate::private_tempdir().expect("private test store");
+        HubStore::initialize(home.path()).expect("initialise");
+        let lock = HandbackRunFile::open(home.path()).expect("run lock");
+        let held = lock.try_acquire().expect("try lock").expect("run lock held");
+        assert_eq!(
+            publish_window_after_handback_until(home.path(), &AtomicBool::new(false)),
+            None,
+            "no pass ran here: the holder runs the rerun"
+        );
+        assert!(lock.rerun_requested().expect("rerun bit"), "the request went to the holder");
+        let stop = Arc::new(AtomicBool::new(false));
+        let retry = PublicationRetry::new();
+        *retry.outcome().lock().unwrap() = Some(false);
+        let mut running = Vec::new();
+        spawn_handback_publication(Some(home.path().to_owned()), &mut running, &stop, retry.outcome());
+        for handle in running.drain(..) {
+            handle.join().expect("publication thread");
+        }
+        assert_eq!(
+            *retry.outcome().lock().unwrap(),
+            Some(false),
+            "the holder's failure stands"
+        );
+        drop(held);
+        assert_eq!(
+            publish_window_after_handback_until(home.path(), &AtomicBool::new(false)),
+            Some(true),
+            "with the lock free the pass runs here and reports"
+        );
     }
 
     #[test]
@@ -1259,18 +1522,39 @@ fn spawn_handback_publication(
     data_dir: Option<PathBuf>,
     running: &mut Vec<JoinHandle<()>>,
     stop: &Arc<AtomicBool>,
+    outcome: &PublicationOutcome,
 ) {
     let Some(data_dir) = data_dir else {
         return;
     };
     running.retain(|handle| !handle.is_finished());
     let stop = Arc::clone(stop);
-    let spawned = std::thread::Builder::new()
-        .name("hub-handback-publication".to_owned())
-        .spawn(move || publish_window_after_handback_until(&data_dir, &stop));
+    let thread_outcome = Arc::clone(outcome);
+    let builder = std::thread::Builder::new().name("hub-handback-publication".to_owned());
+    let run = move || {
+        if let Some(completed) = publish_window_after_handback_until(&data_dir, &stop) {
+            *thread_outcome.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(completed);
+        }
+    };
+    // Tests force the spawn itself to fail (as an exhausted thread allowance
+    // does).
+    #[cfg(test)]
+    let spawned = if pg3_tests::spawn_fails() {
+        Err(std::io::Error::other("a forced thread start failure"))
+    } else {
+        builder.spawn(run)
+    };
+    #[cfg(not(test))]
+    let spawned = builder.spawn(run);
     match spawned {
         Ok(handle) => running.push(handle),
-        Err(error) => tracing::warn!(%error, "handback publication did not start"),
+        Err(error) => {
+            // H2 residual of the third always-on review: the seal (or
+            // handback) that asked for this run is already taken, so a
+            // thread that never started is a failed pass, retried later.
+            tracing::warn!(%error, "handback publication did not start; it runs again later");
+            *outcome.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(false);
+        }
     }
 }
 
@@ -1279,6 +1563,73 @@ fn spawn_handback_publication(
 fn lineage_rebase_spawn_due(due: bool, running: &mut Vec<JoinHandle<()>>) -> bool {
     running.retain(|handle| !handle.is_finished());
     due && running.is_empty()
+}
+
+/// First wait before a publication that did not complete runs again.
+const PUBLICATION_RETRY_FIRST: Duration = Duration::from_secs(60);
+/// Longest wait between such retries.
+const PUBLICATION_RETRY_MAX: Duration = Duration::from_secs(30 * 60);
+
+/// Runs a handback publication again when the last one did not complete (H2
+/// of the second always-on review): without it a head refused by a seal or
+/// a handback stays refused until another seal, handback or restart. The
+/// wait starts at a minute and doubles to half an hour; a completed pass
+/// cancels a pending retry and resets the wait.
+pub(crate) struct PublicationRetry {
+    outcome: PublicationOutcome,
+    due_at: Option<std::time::Instant>,
+    backoff: Duration,
+}
+
+impl PublicationRetry {
+    pub(crate) fn new() -> Self {
+        Self {
+            outcome: Arc::new(Mutex::new(None)),
+            due_at: None,
+            backoff: PUBLICATION_RETRY_FIRST,
+        }
+    }
+
+    /// Where the publication threads report.
+    pub(crate) fn outcome(&self) -> &PublicationOutcome {
+        &self.outcome
+    }
+
+    /// Reads what the last finished pass reported; `true` when a retry is
+    /// due now and no publication runs (the caller then starts one).
+    pub(crate) fn due(&mut self, now: std::time::Instant, running: &mut Vec<JoinHandle<()>>) -> bool {
+        let reported = self
+            .outcome
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        match reported {
+            Some(false) if self.due_at.is_none() => {
+                self.due_at = Some(now + self.backoff);
+                tracing::info!(
+                    retry_in_seconds = self.backoff.as_secs(),
+                    "handback publication did not complete; it runs again"
+                );
+                self.backoff = self.backoff.saturating_mul(2).min(PUBLICATION_RETRY_MAX);
+            }
+            Some(true) => {
+                self.due_at = None;
+                self.backoff = PUBLICATION_RETRY_FIRST;
+            }
+            _ => {}
+        }
+        running.retain(|handle| !handle.is_finished());
+        if self.due_at.is_some_and(|at| now >= at) && running.is_empty() {
+            self.due_at = None;
+            return true;
+        }
+        false
+    }
+
+    /// How long until a pending retry is due, for the supervisor's wait.
+    pub(crate) fn wait(&self, now: std::time::Instant) -> Option<Duration> {
+        self.due_at.map(|at| at.saturating_duration_since(now))
+    }
 }
 
 /// The supervisor thread: it steps the window supervisor at least every
@@ -1332,10 +1683,12 @@ impl SupervisorThread {
                 // finish is planned again (M03-T22).
                 let mut publications = Vec::new();
                 let publication_stop = Arc::new(AtomicBool::new(false));
+                let mut retry = PublicationRetry::new();
                 spawn_handback_publication(
                     controller.data_dir(),
                     &mut publications,
                     &publication_stop,
+                    retry.outcome(),
                 );
                 let mut supervisor = Supervisor::new(controller.clone(), slot);
                 let collector_deadline = loop {
@@ -1346,6 +1699,17 @@ impl SupervisorThread {
                             controller.data_dir(),
                             &mut publications,
                             &publication_stop,
+                            retry.outcome(),
+                        );
+                    }
+                    // Always-on collection sealed what the collector stored
+                    // (no window closes): its 1.4 heads are planned again.
+                    if controller.take_coverage_sealed() {
+                        spawn_handback_publication(
+                            controller.data_dir(),
+                            &mut publications,
+                            &publication_stop,
+                            retry.outcome(),
                         );
                     }
                     // A handback that did not reach the store's coverage is
@@ -1357,6 +1721,17 @@ impl SupervisorThread {
                             controller.data_dir(),
                             &mut publications,
                             &publication_stop,
+                            retry.outcome(),
+                        );
+                    }
+                    // A publication that did not complete runs again (H2 of
+                    // the second always-on review), after a growing wait.
+                    if retry.due(std::time::Instant::now(), &mut publications) {
+                        spawn_handback_publication(
+                            controller.data_dir(),
+                            &mut publications,
+                            &publication_stop,
+                            retry.outcome(),
                         );
                     }
                     // A request for a fresh compatibility base (issue #106) that
@@ -1367,13 +1742,17 @@ impl SupervisorThread {
                             controller.data_dir(),
                             &mut publications,
                             &publication_stop,
+                            retry.outcome(),
                         );
                     }
                     if let Some(fault) = report.fault {
                         tracing::warn!(code = fault.code(), "collection window fault");
                     }
-                    let wait = controller.next_wakeup_seconds().max(1) as u64;
-                    match receiver.recv_timeout(Duration::from_secs(wait)) {
+                    let mut wait = Duration::from_secs(controller.next_wakeup_seconds().max(1) as u64);
+                    if let Some(retry_in) = retry.wait(std::time::Instant::now()) {
+                        wait = wait.min(retry_in.max(Duration::from_secs(1)));
+                    }
+                    match receiver.recv_timeout(wait) {
                         Ok(Signal::Kick) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                         // A start refused before the reload (an idle Hub's
                         // `collector_not_ready`) left a backoff of up to a

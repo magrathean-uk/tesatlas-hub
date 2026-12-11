@@ -597,6 +597,212 @@ async fn source_takeover_refresh_keeps_origin_and_fences_the_old_token() {
     assert_eq!(rig.backend.token_posts().len(), 1, "the takeover sends nothing");
 }
 
+/// Always-on collection: a taken-over pair is refreshed with no collection
+/// window, through the always-on controller's gate (no trust, anchor, probe or
+/// grant). The same refresh behind a gate with no window open sends nothing.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn always_on_takeover_then_first_refresh_needs_no_window() {
+    use crate::collection::window::{
+        EgressGate, ManualClock, ManualProbe, MemoryAnchor, NoHighWater, WindowClock,
+        WindowConfig, WindowController, WindowDeps,
+    };
+    let controller = |dir: &std::path::Path, always_on: bool| {
+        let clock: Arc<ManualClock> = Arc::new(ManualClock::new(T0));
+        let config = WindowConfig {
+            dir: dir.join("window"),
+            claim_path: dir.join("claim/host-claim.lock"),
+            host_id: "host-always-on-test".to_owned(),
+        };
+        let deps = WindowDeps {
+            clock: clock.clone(),
+            anchor: Arc::new(MemoryAnchor::new()),
+            probe: Arc::new(ManualProbe::new(0.0)),
+            gate: EgressGate::new(clock.clone()),
+            handback: Arc::new(NoHighWater),
+        };
+        let hub = if always_on {
+            WindowController::start_always_on(config, deps)
+        } else {
+            WindowController::start(config, deps).0
+        };
+        (hub, clock as Arc<dyn WindowClock>)
+    };
+    let scratch = crate::private_tempdir().expect("scratch");
+
+    // Windows mode with no window open: the refresh is refused at the gate.
+    let closed_rig = new_rig().await;
+    let (closed, closed_clock) = controller(&scratch.path().join("closed"), false);
+    let _closed_route = crate::fleet_api::egress::test_support::route_on(
+        closed_rig.token_url().as_str(),
+        closed.gate().clone(),
+        closed_clock,
+    );
+    let taken = OwnerTokens::from_secret_parts(jg(), "refresh-0".into()).expect("synthetic pair");
+    closed_rig.vault().store_source_takeover(&taken).expect("takeover");
+    let mut manager = closed_rig.manager();
+    assert!(closed_rig.refresh(&mut manager).await.is_err(), "no window, no refresh");
+    assert!(closed_rig.backend.token_posts().is_empty(), "nothing reached the token endpoint");
+    drop(manager);
+
+    // Always-on: the first refresh after the take-over goes out at once.
+    let rig = new_rig().await;
+    let (hub, clock) = controller(&scratch.path().join("always-on"), true);
+    let _route = crate::fleet_api::egress::test_support::route_on(
+        rig.token_url().as_str(),
+        hub.gate().clone(),
+        clock,
+    );
+    let g0 = rig.vault().store_source_takeover(&taken).expect("takeover").stored_generation().expect("stored");
+    assert!(rig.backend.token_posts().is_empty(), "the takeover sends nothing");
+    let mut manager = rig.manager();
+    assert!(manager.allows_refresh(), "the Hub owns the refresh");
+    rig.refresh(&mut manager).await.expect("first refresh without a window");
+    let posts = rig.backend.token_posts();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].refresh.as_deref(), Some("refresh-0"));
+    let successor = rig.vault().load(CredentialSlot::OwnerApi).expect("successor").expect("present");
+    assert_eq!((successor.access.as_str(), successor.refresh.as_str()), ("AT1", "refresh-1"));
+    assert_ne!(successor.generation, g0);
+}
+
+/// High 2 of the always-on review: two always-on Hubs of one user, each in its
+/// own data directory with the same taken-over pair, both try the first
+/// refresh against a loopback token endpoint. Only the Hub holding the
+/// per-user collection claim sends; the other is refused at its gate.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn always_on_two_hubs_of_one_user_send_exactly_one_refresh() {
+    use crate::collection::window::{
+        EgressGate, ManualClock, ManualProbe, MemoryAnchor, NoHighWater, Phase, WindowClock,
+        WindowConfig, WindowController, WindowDeps,
+    };
+    let scratch = crate::private_tempdir().expect("scratch");
+    let claim_path = scratch.path().join("home/.local/state/tesatlas-hub/host-claim.lock");
+    let hub = |name: &str| {
+        let clock: Arc<ManualClock> = Arc::new(ManualClock::new(T0));
+        let controller = WindowController::start_always_on(
+            WindowConfig {
+                dir: scratch.path().join(name).join("window"),
+                claim_path: claim_path.clone(),
+                host_id: "host-always-on-test".to_owned(),
+            },
+            WindowDeps {
+                clock: clock.clone(),
+                anchor: Arc::new(MemoryAnchor::new()),
+                probe: Arc::new(ManualProbe::new(0.0)),
+                gate: EgressGate::new(clock.clone()),
+                handback: Arc::new(NoHighWater),
+            },
+        );
+        (controller, clock as Arc<dyn WindowClock>)
+    };
+    let taken = OwnerTokens::from_secret_parts(jg(), "refresh-0".into()).expect("synthetic pair");
+    let (first, first_clock) = hub("first");
+    let (second, second_clock) = hub("second");
+    assert_eq!(first.status().phase, Phase::Open);
+    assert_eq!(second.status().phase, Phase::Closed, "the claim is the first Hub's");
+
+    let first_rig = new_rig().await;
+    let _first_route = crate::fleet_api::egress::test_support::route_on(
+        first_rig.token_url().as_str(),
+        first.gate().clone(),
+        first_clock,
+    );
+    let second_rig = new_rig().await;
+    let _second_route = crate::fleet_api::egress::test_support::route_on(
+        second_rig.token_url().as_str(),
+        second.gate().clone(),
+        second_clock,
+    );
+    first_rig.vault().store_source_takeover(&taken).expect("first takeover");
+    second_rig.vault().store_source_takeover(&taken).expect("second takeover");
+
+    let mut first_manager = first_rig.manager();
+    let mut second_manager = second_rig.manager();
+    first_rig.refresh(&mut first_manager).await.expect("the claiming Hub refreshes");
+    assert!(
+        second_rig.refresh(&mut second_manager).await.is_err(),
+        "the second Hub is refused at its gate"
+    );
+    let first_posts = first_rig.backend.token_posts();
+    let second_posts = second_rig.backend.token_posts();
+    assert_eq!(first_posts.len() + second_posts.len(), 1, "exactly one refresh");
+    assert_eq!(first_posts[0].refresh.as_deref(), Some("refresh-0"));
+    assert!(second_posts.is_empty());
+    assert_eq!(second.tick(), Ok(Phase::Closed), "still not the second Hub's turn");
+}
+
+/// H4 and H5 of the second always-on review: two always-on Hubs took over the
+/// same login into their own data directories, under different homes (so
+/// different per-user claims). Only the first refreshes. Once it has stopped,
+/// as after a crash between its refresh and its save, the second still sends
+/// nothing: the login stays with the first data directory while its store
+/// exists, so the copied token is never replayed.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn always_on_a_login_is_refreshed_by_one_hub_on_the_host() {
+    use crate::collection::window::{
+        EgressGate, ManualClock, ManualProbe, MemoryAnchor, NoHighWater, Phase, WindowClock,
+        WindowConfig, WindowController, WindowDeps,
+    };
+    let scratch = crate::private_tempdir().expect("scratch");
+    let logins = scratch.path().join("logins");
+    let taken = OwnerTokens::from_secret_parts(jg(), "refresh-0".into()).expect("synthetic pair");
+    let first_rig = new_rig().await;
+    let second_rig = new_rig().await;
+    first_rig.vault().store_source_takeover(&taken).expect("first takeover");
+    second_rig.vault().store_source_takeover(&taken).expect("second takeover");
+    let hub = |rig: &Rig, home: &str| {
+        let clock: Arc<ManualClock> = Arc::new(ManualClock::new(T0));
+        let controller = WindowController::start_always_on_with_login_claims(
+            WindowConfig {
+                dir: rig.directory.path().join("window"),
+                claim_path: scratch.path().join(home).join(".local/state/tesatlas-hub/host-claim.lock"),
+                host_id: "host-always-on-test".to_owned(),
+            },
+            WindowDeps {
+                clock: clock.clone(),
+                anchor: Arc::new(MemoryAnchor::new()),
+                probe: Arc::new(ManualProbe::new(0.0)),
+                gate: EgressGate::new(clock.clone()),
+                handback: Arc::new(NoHighWater),
+            },
+            Some(logins.clone()),
+        );
+        (controller, clock)
+    };
+    let (first, first_clock) = hub(&first_rig, "home-a");
+    let (second, second_clock) = hub(&second_rig, "home-b");
+    assert_eq!(first.status().phase, Phase::Open);
+    assert_eq!(second.status().phase, Phase::Closed, "the login is the first Hub's");
+    let first_route = crate::fleet_api::egress::test_support::route_on(
+        first_rig.token_url().as_str(),
+        first.gate().clone(),
+        first_clock as Arc<dyn WindowClock>,
+    );
+    let _second_route = crate::fleet_api::egress::test_support::route_on(
+        second_rig.token_url().as_str(),
+        second.gate().clone(),
+        second_clock.clone() as Arc<dyn WindowClock>,
+    );
+    let mut first_manager = first_rig.manager();
+    let mut second_manager = second_rig.manager();
+    first_rig.refresh(&mut first_manager).await.expect("the first Hub refreshes");
+    assert!(second_rig.refresh(&mut second_manager).await.is_err(), "refused at the gate");
+    assert_eq!(first_rig.backend.token_posts().len(), 1);
+    assert!(second_rig.backend.token_posts().is_empty());
+
+    // The first Hub stops. The second takes neither the login nor the turn.
+    drop(first_manager);
+    drop(first_route);
+    drop(first);
+    second_clock.advance(120);
+    assert_eq!(second.tick(), Ok(Phase::Closed));
+    assert!(second_rig.refresh(&mut second_manager).await.is_err(), "the copied token was replayed");
+    assert!(second_rig.backend.token_posts().is_empty());
+}
+
 fn row_of(rig: &Rig) -> (String, Option<String>, Option<i64>, bool) {
     let row = rig.row();
     (row.state, row.reason, row.retry_at, row.collecting)
@@ -2742,3 +2948,53 @@ async fn credential_attention_transitions_are_logged_once_and_redacted() {
 
 #[path = "rejection_tests.rs"]
 mod rejection_tests;
+
+/// Third always-on review: the Hub records only once its store holds a login
+/// (import, take over, serve still works); a windows-mode start hands back.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test]
+async fn always_on_a_hub_becomes_the_recorder_once_it_holds_a_login() {
+    use crate::collection::window::{
+        EgressGate, ManualClock, ManualProbe, MemoryAnchor, NoHighWater, Phase, WindowConfig,
+        WindowController, WindowDeps,
+    };
+    let scratch = crate::private_tempdir().expect("scratch");
+    let rig = new_rig().await;
+    let recorder = || crate::db::always_on_recorder_since(&rig.store.open().unwrap()).unwrap();
+    let preflight = || crate::db::HubStore::preflight_import_source_key(rig.directory.path(), "default", false);
+    let deps = |clock: &Arc<ManualClock>| WindowDeps {
+        clock: clock.clone(),
+        anchor: Arc::new(MemoryAnchor::new()),
+        probe: Arc::new(ManualProbe::new(0.0)),
+        gate: EgressGate::new(clock.clone()),
+        handback: Arc::new(NoHighWater),
+    };
+    let config = || WindowConfig {
+        dir: rig.directory.path().join("window"),
+        claim_path: scratch.path().join("home/.local/state/tesatlas-hub/host-claim.lock"),
+        host_id: "host-always-on-recorder".to_owned(),
+    };
+    let clock: Arc<ManualClock> = Arc::new(ManualClock::new(T0));
+    let hub = WindowController::start_always_on_with_login_claims(
+        config(),
+        deps(&clock),
+        Some(scratch.path().join("home/.local/state/tesatlas-hub/logins")),
+    );
+    clock.advance(120);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    assert_eq!(recorder(), None, "no login: not the recorder, the store stays importable");
+    preflight().expect("an import is admitted before the take-over");
+    let taken = OwnerTokens::from_secret_parts(jg(), "refresh-0".into()).expect("synthetic pair");
+    rig.vault().store_source_takeover(&taken).expect("takeover");
+    clock.advance(120);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    assert!(recorder().is_some_and(|since| since <= (T0 + 240) * 1000), "the Hub with a login records");
+    let refused = preflight().expect_err("the recorder refuses an import");
+    assert!(matches!(refused, crate::db::StoreError::AlwaysOnRecorder { .. }), "{refused}");
+    assert!(refused.to_string().contains("hand back first"), "{refused}");
+
+    drop(hub);
+    let (_windows, _) = WindowController::start(config(), deps(&Arc::new(ManualClock::new(T0 + 600))));
+    assert_eq!(recorder(), None, "handed back");
+    preflight().expect("an import is admitted after the hand-back");
+}

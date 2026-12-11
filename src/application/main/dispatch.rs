@@ -130,6 +130,7 @@ fn build_status_report(
         "readinessDetail": view.detail,
         "collectorRunning": view.running,
         "collector": collector,
+        "collectionMode": config.collector.mode.code(),
         "provider": config.collector.provider,
         "vehicle": vehicle,
         "vehicles": vehicle_summaries,
@@ -2340,9 +2341,23 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 let recovery = operator::authority::RecoveryGate::new(
                     operator::authority::credential_recovery_pending(&config.data_dir),
                 );
-                let (authority, resumed) =
-                    start_window_authority(&config.data_dir, &operator_home()?)?;
+                let (authority, resumed) = if config.collector.mode
+                    == tesatlas_hub::config::CollectionMode::AlwaysOn
+                {
+                    // Always-on collection (non-macOS builds; the
+                    // configuration refuses it on macOS): no window authority
+                    // is needed, the collector runs from service start.
+                    (
+                        operator::authority::start_always_on_authority(&config.data_dir)?,
+                        None,
+                    )
+                } else {
+                    let (authority, resumed) =
+                        start_window_authority(&config.data_dir, &operator_home()?)?;
+                    (authority, Some(resumed))
+                };
                 tracing::info!(
+                    collection_mode = config.collector.mode.code(),
                     window = ?authority.status().phase,
                     resumed = ?resumed,
                     provider = ?config.collector.provider,

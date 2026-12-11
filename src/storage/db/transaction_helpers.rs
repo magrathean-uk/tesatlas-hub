@@ -183,6 +183,9 @@ fn promote_imported_open_session_in_transaction(
     session
         .validate()
         .map_err(|_| StoreError::InvalidLifecycleSession)?;
+    // Third always-on review (H1, second path): a recording Hub's open
+    // session is never replaced by the source's.
+    refuse_while_recording(transaction)?;
     let previous = load_lifecycle_state_in_transaction(transaction, vehicle_id)?;
     if let Some((last_observation_id, prior_updated_at_ms)) = expected {
         let actual = previous
@@ -201,6 +204,9 @@ fn promote_imported_open_session_in_transaction(
                 .map_err(|_| StoreError::InvalidLifecycleSession)
         })
         .transpose()?;
+    // Always-on (third review): a store that ran always-on (and was handed
+    // back since) keeps the Hub's open drive and charge even before any seal.
+    let always_on_era = always_on_era_in(transaction)?.is_some();
     // M03-T18: once the vehicle has coverage, an import never discards the
     // lifecycle's open drive the Hub owns. The seam settles it first when the
     // source decides it, so one still open here is one the seam kept (or one
@@ -213,7 +219,7 @@ fn promote_imported_open_session_in_transaction(
                 Some(open) => {
                     let covered =
                         match crate::db::coverage_intervals_for_vehicle(transaction, &vehicle_key) {
-                            Ok(intervals) => !intervals.is_empty(),
+                            Ok(intervals) => !intervals.is_empty() || always_on_era,
                             Err(_) => true,
                         };
                     covered.then_some(open.session.id)
@@ -233,7 +239,7 @@ fn promote_imported_open_session_in_transaction(
                 Some(open) => {
                     let covered =
                         match crate::db::coverage_intervals_for_vehicle(transaction, &vehicle_key) {
-                            Ok(intervals) => !intervals.is_empty(),
+                            Ok(intervals) => !intervals.is_empty() || always_on_era,
                             Err(_) => true,
                         };
                     covered.then_some(open.session.id)
@@ -595,6 +601,7 @@ fn apply_import_seam_to_drives_in_transaction(
         ..SeamLinks::default()
     };
     let plan = plan_seam(&coverage, &hub, &source, &links);
+    refuse_always_on_removals_in_transaction(transaction, &vehicle_key, &plan)?;
     let drive_plan = &plan.drives;
     let position_plan = &plan.positions;
 
@@ -1133,7 +1140,14 @@ fn import_seam_hub_charges_in_connection(
 ) -> Result<(), StoreError> {
     use crate::db::hub_ids::{HUB_ID_BASE, HUB_ID_MAX, is_hub_id};
     use crate::import::source_db::seam::{ChildRow, SessionRow};
-    let open = import_seam_open_charge_in_connection(connection, vehicle_key, coverage)?;
+    // Always-on collection (H1 of the second and third always-on reviews): a
+    // Hub row outside closed coverage waits for its seal (see
+    // [`AlwaysOnCut`]) and is never weighed; an open charge waits whole.
+    let cut = always_on_cut_in(connection)?;
+    let open = import_seam_open_charge_in_connection(connection, vehicle_key, coverage)?.filter(|open| {
+        !cut.open_waits(coverage, open.session.id, open.session.start_ms, open.samples.values().copied())
+    });
+    let mut samples = Vec::new();
     {
         let mut statement = connection
             .prepare(
@@ -1157,7 +1171,7 @@ fn import_seam_hub_charges_in_connection(
             let (id, parent, at_ms) = row.map_err(StoreError::Query)?;
             // A Hub sample without an instant cannot be placed; it stays.
             if let Some(at_ms) = at_ms {
-                hub.charge_samples.push(ChildRow {
+                samples.push(ChildRow {
                     id,
                     at_ms,
                     parent: Some(parent),
@@ -1165,11 +1179,9 @@ fn import_seam_hub_charges_in_connection(
             }
         }
     }
-    let held_by_hub_sample: HashSet<i64> = hub
-        .charge_samples
-        .iter()
-        .filter_map(|row| row.parent)
-        .collect();
+    let held_by_hub_sample: HashSet<i64> = samples.iter().filter_map(|row| row.parent).collect();
+    hub.charge_samples
+        .extend(samples.into_iter().filter(|row| !cut.waits(coverage, row.at_ms)));
     let marked = seam_inherited_in_connection(connection, vehicle_key, "charge")?;
     let mut statement = connection
         .prepare(
@@ -1199,6 +1211,9 @@ fn import_seam_hub_charges_in_connection(
             || held_by_hub_sample.contains(&id)
             || marked.contains(&id);
         if is_hub_id(id) || inherited {
+            if cut.session_waits(coverage, id, start_ms) {
+                continue;
+            }
             hub.charges.push(SessionRow {
                 id,
                 start_ms,
@@ -1252,9 +1267,15 @@ fn apply_import_seam_to_charges_in_transaction(
     use crate::import::source_db::seam::InheritedCopy;
     let vehicle_key = vehicle_id.to_string();
     let charge_plan = &plan.charges;
+    refuse_always_on_removals_in_transaction(transaction, &vehicle_key, plan)?;
     let open_charge = if write_source_copies {
         let coverage = import_seam_coverage_in_transaction(transaction, &vehicle_key)?;
-        import_seam_open_charge_in_connection(transaction, &vehicle_key, &coverage)?
+        // As the reader: an open charge always-on collection still writes,
+        // or with a row still to seal, was not weighed and is not settled.
+        let cut = always_on_cut_in(transaction)?;
+        import_seam_open_charge_in_connection(transaction, &vehicle_key, &coverage)?.filter(|open| {
+            !cut.open_waits(&coverage, open.session.id, open.session.start_ms, open.samples.values().copied())
+        })
     } else {
         None
     };

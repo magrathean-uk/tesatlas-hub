@@ -23,6 +23,7 @@ pub mod gate;
 pub mod grant;
 pub mod issuer;
 pub mod ledger;
+pub mod login_claim;
 pub mod refusal;
 pub mod state;
 pub mod supervisor;
@@ -43,6 +44,7 @@ pub use controller::{
 pub use gate::{EgressGate, GateRefusal, Permit, PermitKind, Provider, write_under_authority, writes_in_progress};
 pub use grant::{GrantBody, SignedGrant, TrustDocument};
 pub use issuer::{IssueRequest, Issuer};
+pub use login_claim::{LoginClaim, LoginClaimRefusal, account_home, login_claim_dir, owner_login_key};
 pub use refusal::Refusal;
 pub use state::{CloseReason, Gap, GraceDrive, Handback, HighWater, Phase};
 pub use supervisor::{CollectorSlot, StepReport, Supervisor};
@@ -98,6 +100,21 @@ pub const SUPERVISOR_POLL_SECONDS: i64 = 5;
 
 /// 2020-01-01T00:00:00Z: a host clock before it is certainly wrong.
 pub const CLOCK_FLOOR_EPOCH_SECONDS: i64 = 1_577_836_800;
+
+/// Always-on collection (Linux and other non-macOS builds, `[collector] mode =
+/// "always_on"`): the gate is held open this far ahead of each renewal. It
+/// stays below the longest timer the runtime schedules without clamping, so a
+/// permit's time left is always an ordinary duration.
+pub const ALWAYS_ON_HORIZON_SECONDS: i64 = 365 * 24 * 60 * 60;
+
+/// Always-on collection renews its gate once less than this is left; a
+/// collector run that holds a permit from before the renewal ends at that
+/// permit's deadline and the supervisor starts the next one.
+pub const ALWAYS_ON_RENEW_SECONDS: i64 = 30 * 24 * 60 * 60;
+
+/// Always-on collection checks the store for drives and charges to seal for
+/// the 1.4 heads at most this often (monotonic seconds).
+pub const ALWAYS_ON_SEAL_CHECK_SECONDS: u64 = 60;
 
 /// Boot times read this close are the same boot (NTP may nudge the value).
 pub const BOOT_TIME_TOLERANCE_SECONDS: i64 = 5;
