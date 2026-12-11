@@ -15,6 +15,7 @@ pub mod history_refresh;
 pub mod live_overlay;
 pub mod lifecycle;
 pub mod operator;
+pub mod recorder_freshness;
 pub mod shutdown;
 pub mod telemetry;
 

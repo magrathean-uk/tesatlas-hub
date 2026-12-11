@@ -63,6 +63,9 @@ mod discovery;
 
 #[path = "server/summary_clock.rs"]
 mod summary_clock;
+#[path = "server/recorder_freshness.rs"]
+mod recorder_freshness;
+use recorder_freshness::{CurrentResponse, Ready, watch_recorder_freshness};
 #[cfg(unix)]
 pub use summary_clock::serve_for_admitted_user;
 #[cfg(all(test, unix))]
@@ -103,6 +106,7 @@ use crate::{
         CursorKey, HUB_PROJECTION_SCHEMA_V1, HUB_PROJECTION_SCHEMA_V2, HUB_PROJECTION_SCHEMA_V3,
         LineageManifestV2, SchemaVersion, Sha256Digest, SyncManifest,
     },
+    runtime::recorder_freshness::RecorderSource,
 };
 
 pub const MAX_TLS_CERTIFICATE_CHAIN_BYTES: usize = 256 * 1024;
@@ -416,6 +420,7 @@ pub struct AppState {
     store: Arc<HubStore>,
     supervised_collector_required: bool,
     history_only: bool,
+    recorder_source: Option<RecorderSource>,
     require_device_auth: bool,
     pairing_claim_enabled: bool,
     /// The absolute lifetime each claimed device is given
@@ -639,6 +644,7 @@ impl AppState {
             store: Arc::new(store),
             supervised_collector_required,
             history_only: false,
+            recorder_source: None,
             require_device_auth,
             pairing_claim_enabled,
             device_max_lifetime_ms: PAIRED_DEVICE_MAX_LIFETIME_MS,
@@ -935,6 +941,7 @@ fn tls_router_for_config(
         ))
         .with_readiness_mode(crate::config::collector_mode(&config.collector))
         .with_history_only(config.is_history_only())
+        .with_recorder_source(config)
         .with_summary_now_ms(summary_now_ms),
         CorsPolicy::for_config(config),
     )
@@ -1211,7 +1218,8 @@ where
         *started.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (drain, current);
         run_listening_hook(on_listening);
     });
-    let result = serve_with_cursor_key_at(
+    let recorder = watch_recorder_freshness(Arc::new(store.clone()), config.into());
+    let serve = serve_with_cursor_key_at(
         store,
         config,
         native_config_digest,
@@ -1220,8 +1228,11 @@ where
         summary_now_ms,
         Some(start_workers),
         shutdown,
-    )
-    .await;
+    );
+    let result = tokio::select! {
+        result = serve => result,
+        () = recorder => unreachable!("recorder monitor runs until serving ends"),
+    };
     let (publication_drain, mut current_worker) =
         std::mem::take(&mut *started_workers.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
     // The publication task ends cooperatively; its active bounded turn finishes
@@ -1407,6 +1418,7 @@ where
                         )
                         .with_readiness_mode(crate::config::collector_mode(&config.collector))
                         .with_history_only(config.is_history_only())
+                        .with_recorder_source(config)
                         .with_summary_now_ms(summary_now_ms),
                         CorsPolicy::for_config(config),
                     )
@@ -1529,35 +1541,23 @@ async fn ready(State(state): State<AppState>) -> impl IntoResponse {
         }).await.unwrap_or(true)
     };
     let readiness = if credential_store_error { None } else { Some(state.service_readiness().await) };
-    let mut response = match readiness {
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-            Json(Ready { status: "not_ready", reason: Some("credential_store_error") }),
-        ).into_response(),
-        Some(Ok(())) => (
-            StatusCode::OK,
-            [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-            Json(Ready {
-                status: "ready",
-                reason: None,
-            }),
-        )
-            .into_response(),
-        Some(Err(reason)) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-            Json(Ready {
-                status: "not_ready",
-                reason: Some(reason.code()),
-            }),
-        )
-            .into_response(),
+    let (code, status, reason) = match readiness {
+        None => (StatusCode::SERVICE_UNAVAILABLE, "not_ready", Some("credential_store_error")),
+        Some(Ok(())) => (StatusCode::OK, "ready", None),
+        Some(Err(reason)) => (StatusCode::SERVICE_UNAVAILABLE, "not_ready", Some(reason.code())),
     };
+    let recorder = match state.readiness_now_ms() {
+        Ok(now) => state.recorder_freshness(None, now).await,
+        Err(_) => None,
+    };
+    let mut response = (
+        code,
+        [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+        Json(Ready { status, reason, recorder }),
+    ).into_response();
     if state.history_only {
-        // The wire body keeps the published hub-http-v1 shape (a closed reason
-        // list that strict clients validate), so a Hub with nothing imported
-        // says so in a header instead of a new reason.
+        // The readiness reason list is closed. Signal an empty history in the
+        // existing header.
         let store = Arc::clone(&state.store);
         let published = tokio::task::spawn_blocking(move || {
             store.published_vehicles_in_scope(crate::db::VehicleScope::Unrestricted)
@@ -1709,7 +1709,10 @@ async fn current_vehicle(State(state): State<AppState>, uri: Uri, headers: Heade
     }
     (
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-        Json(summary),
+        Json(CurrentResponse {
+            summary,
+            recorder: state.recorder_freshness(Some(vehicle_id), now_ms).await,
+        }),
     )
         .into_response()
 }
@@ -2792,13 +2795,6 @@ where
 struct Health<'a> {
     status: &'a str,
     version: &'a str,
-}
-
-#[derive(Serialize)]
-struct Ready<'a> {
-    status: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<&'a str>,
 }
 
 #[derive(Serialize)]

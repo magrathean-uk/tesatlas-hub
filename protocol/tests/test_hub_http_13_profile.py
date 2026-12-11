@@ -509,6 +509,27 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual([route for route in profile['routes'] if route['kind'] == 'ready'], [route for route in base_profile['routes'] if route['kind'] == 'ready'])
         self.assertEqual(profile['routes'][2]['path'], '/readyz')
 
+    def test_recorder_freshness_is_additive_to_ready_and_current(self):
+        from conformance import hub_http_12
+
+        headers = {'content-type': 'application/json', 'cache-control': 'no-store'}
+        fields = {'recorderLastWroteMs': 1_700_000_000_000, 'recorderStale': True,
+                  'recorderStatusReason': 'recorder_stale'}
+        for validator, root in [(hub_http_12, BASE), (conf, PROFILE)]:
+            profile = validator.Profile(root)
+            for kind in ('ready', 'current'):
+                with self.subTest(profile=root.name, resource=kind):
+                    old = load(f'examples/{kind}.json', root)
+                    self.assertEqual(validator.validate_raw(profile, kind, 200, headers, json.dumps(old).encode()), [])
+                    extended = {**old, **fields}
+                    # Older clients validate the known fields of this same frozen schema.
+                    legacy_schema = profile.reference_validator(profile.body_reference(kind), False)
+                    self.assertTrue(legacy_schema.is_valid(extended))
+                    self.assertEqual(validator.validate_raw(profile, kind, 200, headers, json.dumps(extended).encode()), [])
+                    extended['recorderStale'] = False
+                    self.assertEqual(validator.validate_raw(profile, kind, 200, headers, json.dumps(extended).encode()),
+                                     ['invalid recorder freshness'])
+
     def test_no_collection_object_gaps_resource_detail_or_cadence_field_exists(self):
         resources = load('resources.schema.json')
         self.assertEqual(set(resources['$defs']), {'vehicles', 'current', 'address_provenance', 'elevation_provenance', 'drive', 'drives', 'position',

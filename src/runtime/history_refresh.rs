@@ -349,6 +349,8 @@ pub struct TailWatcher {
     limits: SourceDbReadLimits,
     probe: Option<TailProbe>,
     previous: Option<TailSnapshot>,
+    recorder_status: Option<(crate::db::HubStore, Uuid, String)>,
+    recorded_observation_ms: Option<i64>,
 }
 
 impl TailWatcher {
@@ -359,7 +361,17 @@ impl TailWatcher {
         mut limits: SourceDbReadLimits,
     ) -> Self {
         limits.connect_timeout = limits.connect_timeout.min(Duration::from_secs(8));
-        Self { source, password, car_id, limits, probe: None, previous: None }
+        Self {
+            source, password, car_id, limits, probe: None, previous: None,
+            recorder_status: None, recorded_observation_ms: None,
+        }
+    }
+
+    /// Make the probe's observation available even when the tail does not
+    /// need to publish history (for example, while a charge is still open).
+    pub fn with_recorder_status(mut self, store: crate::db::HubStore, saved: &HistoryRefreshSource) -> Self {
+        self.recorder_status = Some((store, saved.vehicle_id, saved.source_key.clone()));
+        self
     }
 
     async fn step(&mut self) -> Result<TailVerdict, crate::source_db_reader::SourceDbReaderError> {
@@ -380,6 +392,18 @@ impl TailWatcher {
             }
         };
         let verdict = self.previous.as_ref().map_or(TailVerdict::Unchanged, |previous| snapshot.verdict_since(previous));
+        if let Some((store, vehicle, source_key)) = &self.recorder_status
+            && let Some(at) = self.probe.as_ref().expect("probe session opened")
+                .recorder_observation(&snapshot).await
+            && Some(at) > self.recorded_observation_ms
+        {
+            let (store, vehicle, source_key) = (store.clone(), *vehicle, source_key.clone());
+            if let Ok(Ok(())) = tokio::task::spawn_blocking(move || {
+                store.record_source_recorder_observation(vehicle, &source_key, at)
+            }).await {
+                self.recorded_observation_ms = Some(at);
+            }
+        }
         self.previous = Some(snapshot);
         Ok(verdict)
     }

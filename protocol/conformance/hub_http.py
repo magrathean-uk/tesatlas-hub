@@ -55,6 +55,24 @@ def strict_json(raw):
         return parsed
     return json.loads(raw,object_pairs_hook=unique,parse_constant=reject,parse_float=finite)
 
+def split_recorder_freshness(value):
+    """Check the optional recorder fields before validating the frozen body shape."""
+    keys = {'recorderLastWroteMs', 'recorderStale', 'recorderStatusReason'}
+    if not isinstance(value, dict) or keys.isdisjoint(value):
+        return value, True
+    if not keys <= value.keys():
+        return value, False
+    at, stale, reason = (value[key] for key in (
+        'recorderLastWroteMs', 'recorderStale', 'recorderStatusReason'))
+    if type(stale) is not bool:
+        return value, False
+    if at is None:
+        valid = not stale and reason == 'recorder_observation_unavailable'
+    else:
+        valid = (type(at) is int and 0 <= at <= 2**63 - 1
+                 and reason == ('recorder_stale' if stale else None))
+    return {key: field for key, field in value.items() if key not in keys}, valid
+
 def read_private(path):
     fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     with os.fdopen(fd,'rb') as stream:

@@ -638,7 +638,22 @@ validate_resource "$private_dir/current.json" "$private_dir/current.headers" cur
 
 `/healthz` reports process health and the product `version`. `/readyz` reports
 whether the Hub can serve the published surface; a ready Hub does not promise
-that a vehicle has a recent observation. A `current` response can contain
+that a vehicle has a recent observation. Configured Hubs add the optional
+fields below to `/readyz` and the authenticated `current` response. The CLI
+`status` groups these fields under `recorderFreshness`.
+
+- `recorderLastWroteMs` is the newest observation in Unix epoch milliseconds,
+  or `null` when unavailable. History-only and windows Hubs use external
+  recorder observations. An always-on Hub uses its own stored telemetry
+  samples. The `current` response reports the requested vehicle's timestamp.
+- `recorderStale` is true when the timestamp is known and over two hours old.
+  A stale recorder leaves the Hub's readiness result unchanged.
+- `recorderStatusReason` is `recorder_stale` when stale,
+  `recorder_observation_unavailable` without an observation, and `null` when
+  fresh. The running Hub logs a warning on entry to stale and an informational
+  message on recovery.
+
+A `current` response can contain
 `null` for unavailable or unknown values. Preserve `null` and numeric zero as
 different values, and use `observed_at_ms` when deciding whether an
 observation is fresh.

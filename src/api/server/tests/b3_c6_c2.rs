@@ -190,10 +190,8 @@ async fn c6_st_s54_no_collection_minor() {
     }
 
     // (b) The four states over HTTP, from the router the managed service builds
-    // from its loaded configuration. Each answer is exactly the 1.2.0 answer of
-    // the Hub before this change (the same four answers were read from the
-    // `hub@6aba8c4` build): the status, no-store, and the body bytes with no
-    // member beyond `status` (and `reason` when not ready).
+    // from its loaded configuration. The status, no-store and service reason
+    // keep their 1.2.0 meaning alongside the additive recorder fields.
     let temporary = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temporary.path()).expect("store");
     // A store that holds a vehicle: the status reader treats an empty store as a
@@ -214,7 +212,7 @@ async fn c6_st_s54_no_collection_minor() {
         assert_eq!(cache, "no-store", "{label}");
         assert_eq!(
             String::from_utf8(body).expect("UTF-8 body"),
-            r#"{"status":"ready"}"#,
+            r#"{"status":"ready","recorderLastWroteMs":null,"recorderStale":false,"recorderStatusReason":"recorder_observation_unavailable"}"#,
             "{label}"
         );
     };
@@ -341,8 +339,8 @@ async fn c6_st_s54_no_collection_minor() {
     assert!(parsed.get("collectorCadenceError").is_none());
     assert_eq!(
         parsed.as_object().unwrap().len(),
-        1,
-        "no member beyond status"
+        4,
+        "status and the three recorder fields"
     );
 
     // The third: not ready, no lease: `collector_absent`, for either
@@ -356,7 +354,7 @@ async fn c6_st_s54_no_collection_minor() {
         assert_eq!(cache, "no-store");
         assert_eq!(
             String::from_utf8(body).expect("UTF-8 body"),
-            r#"{"status":"not_ready","reason":"collector_absent"}"#
+            r#"{"status":"not_ready","reason":"collector_absent","recorderLastWroteMs":null,"recorderStale":false,"recorderStatusReason":"recorder_observation_unavailable"}"#
         );
     }
 }

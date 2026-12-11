@@ -131,6 +131,7 @@ const DEPENDENCIES: &[(&str, Coverage)] = &[
     ("crate::runtime::development_event_log", Coverage::Outside("development event log")),
     ("crate::runtime::history_rebuild", Coverage::Outside("when a rebuild runs, not what it publishes")),
     ("crate::runtime::history_refresh", Coverage::Outside("when a refresh runs, not what it publishes")),
+    ("crate::runtime::recorder_freshness", Coverage::Outside("recorder status and event reporting")),
     ("crate::runtime::operator", Coverage::Outside("operator messages and cancellation of private handback work")),
     ("crate::runtime::name_test_support", Coverage::Outside("test support")),
     ("crate::server", Coverage::Outside("HTTP header names and routing")),
@@ -188,6 +189,13 @@ const LEDGER: &[Pin] = &[
             "Shutdown only interrupts private service handback builds before admission; the committed import capture is retried with the same projection and publication rules.",
         ),
     },
+    Pin {
+        revision: 1,
+        sources: "08f33fc8a660f3aa52679966120bd61b8e5072702daa1af07553ffe890247765",
+        decision: Decision::NoOutputChange(
+            "I8 records and reads source observation times for recorder status only; the probe verdict, import rows, projection and pack bytes are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -198,6 +206,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "1c2f77049d8e0328f362176618c79f1c75a269fc79004d6e518ba2db0c0a3d43",
     "b87ce304cba2c2cab97ad9f8d4bcca50d4c58863e9f701a501b390d45da3652f",
     "db302dfee83a824ce404f5185f3e175e76441d9f316cceb817d4fffa7aab74fb",
+    "6fd464affb119dc7773dc9ed91e6020194205fe1d34796426d99911f50d79be0",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
