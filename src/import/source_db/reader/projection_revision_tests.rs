@@ -188,6 +188,12 @@ const LEDGER: &[Pin] = &[
             "Shutdown only interrupts private service handback builds before admission; the committed import capture is retried with the same projection and publication rules.",
         ),
     },
+    // An open session sealed at hand-back excludes the repeated source child.
+    Pin {
+        revision: 2,
+        sources: "d02e18b4ccef2b095033a2685df43ee88f8b62b41d2ee96e136b6269099cd6dd",
+        decision: Decision::Bumped,
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -198,6 +204,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "1c2f77049d8e0328f362176618c79f1c75a269fc79004d6e518ba2db0c0a3d43",
     "b87ce304cba2c2cab97ad9f8d4bcca50d4c58863e9f701a501b390d45da3652f",
     "db302dfee83a824ce404f5185f3e175e76441d9f316cceb817d4fffa7aab74fb",
+    "add785b627597d4fb3777cba01cfbcf2652cc02343269339f20678b7093736c0",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
