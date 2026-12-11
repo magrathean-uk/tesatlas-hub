@@ -174,6 +174,13 @@ const LEDGER: &[Pin] = &[
             "I11 review: the guarded set gained the Compute crate's sources (compute/src); no guarded source changed",
         ),
     },
+    Pin {
+        revision: 1,
+        sources: "2f0fc28ccf49ba9dee6bcbbc007e591aed35ce96d71aa48f3be39e9851b3f6ac",
+        decision: Decision::NoOutputChange(
+            "main-1211 merge: the hand-back fix changed collection_coverage.rs only; an import-only store never holds the always-on recorder key, so the hand-back writes nothing there and its import projection is unchanged",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -182,6 +189,7 @@ const LEDGER: &[Pin] = &[
 const LEDGER_CHAIN: &[&str] = &[
     "0ca9444b3e04af5ddb0c230e61e38a898236c6a84e6f3581a76f80bfec5b8436",
     "1c2f77049d8e0328f362176618c79f1c75a269fc79004d6e518ba2db0c0a3d43",
+    "b87ce304cba2c2cab97ad9f8d4bcca50d4c58863e9f701a501b390d45da3652f",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
