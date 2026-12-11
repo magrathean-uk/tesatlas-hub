@@ -211,10 +211,11 @@ impl HubStore {
         } else {
             None
         };
+        let always_on = always_on_cut_in(&transaction)?;
         let cutoff = SeamCutoff {
             open_window: open_window_start,
-            always_on: crate::db::always_on_era_start(&transaction)
-                .map_err(|_| StoreError::ImportGenerationConflict)?,
+            always_on: always_on.era,
+            recorder: always_on.recorder,
         };
         let (coverage, before) = import_seam_plan_for_windows(
             &transaction, vehicle_id, drives, charges, &prior, cutoff,
@@ -255,6 +256,16 @@ impl HubStore {
                 rows.charges.retain(|row| includes(row.start_date_ms));
                 rows.positions.retain(|row| includes(row.date_ms));
                 rows.charge_samples.retain(|row| includes(row.timestamp_ms));
+            }
+            // While the store is the recorder, a Hub-range row outside closed
+            // coverage is left out whatever its time, as the plan left it out.
+            if cutoff.recorder {
+                use crate::db::hub_ids::is_hub_id;
+                let includes = |id: i64, at_ms: i64| !is_hub_id(id) || coverage.contains(at_ms);
+                rows.drives.retain(|row| includes(row.id, row.start_date_ms));
+                rows.charges.retain(|row| includes(row.id, row.start_date_ms));
+                rows.positions.retain(|row| includes(row.id, row.date_ms));
+                rows.charge_samples.retain(|row| includes(row.id, row.timestamp_ms));
             }
             Some(rows)
         } else {
@@ -353,6 +364,9 @@ struct SeamCutoff {
     /// always-on review): a Hub row from here on is either sealed coverage,
     /// which the Hub keeps, or waits for its seal.
     always_on: Option<i64>,
+    /// The store is the recorder: a Hub-range row outside closed coverage
+    /// waits for its seal whatever its time.
+    recorder: bool,
 }
 
 impl SeamCutoff {
@@ -370,6 +384,89 @@ fn always_on_era_in(connection: &Connection) -> Result<Option<i64>, StoreError> 
     crate::db::always_on_era_start(connection).map_err(|_| StoreError::ImportGenerationConflict)
 }
 
+/// What the seam leaves out of a plan for always-on collection, read once
+/// per reader from the store it reads.
+#[derive(Debug, Clone, Copy, Default)]
+struct AlwaysOnCut {
+    /// Where always-on collection began (the earliest era start).
+    era: Option<i64>,
+    /// The store is the recorder ([`crate::db::ALWAYS_ON_RECORDER_KEY`]):
+    /// the seam only composes the head from the frozen source stage and never
+    /// changes a row the Hub collected (third always-on review).
+    recorder: bool,
+}
+
+impl AlwaysOnCut {
+    /// Whether a Hub-range row at `at_ms` is left out of the plan, as
+    /// collection still to be sealed: outside closed coverage and, while the
+    /// store is the recorder, whatever its time (by provenance, so a row an
+    /// earlier build stored before the era mark is covered too); in a store
+    /// handed back, from the era start on.
+    fn waits(self, coverage: &crate::import::source_db::seam::HubCoverage, at_ms: i64) -> bool {
+        !coverage.contains(at_ms) && (self.recorder || self.era.is_some_and(|era| at_ms >= era))
+    }
+
+    /// The same for a session: a Hub-range one by [`Self::waits`]; one
+    /// inherited at the take-over (it keeps its source id and began before
+    /// the era) only from the era start, so it is still weighed against its
+    /// source copy and keeps the Hub's extension.
+    fn session_waits(
+        self,
+        coverage: &crate::import::source_db::seam::HubCoverage,
+        id: i64,
+        start_ms: i64,
+    ) -> bool {
+        if crate::db::hub_ids::is_hub_id(id) {
+            self.waits(coverage, start_ms)
+        } else {
+            !coverage.contains(start_ms) && self.era.is_some_and(|era| start_ms >= era)
+        }
+    }
+
+    /// Whether an open drive or charge (`start_ms`, children at `children`)
+    /// is left out whole: always while the store is the recorder (the
+    /// collector is still writing it), else when it or a child waits.
+    fn open_waits(
+        self,
+        coverage: &crate::import::source_db::seam::HubCoverage,
+        id: i64,
+        start_ms: i64,
+        mut children: impl Iterator<Item = i64>,
+    ) -> bool {
+        self.recorder
+            || self.session_waits(coverage, id, start_ms)
+            || children.any(|at_ms| self.era.is_some_and(|era| at_ms >= era) && !coverage.contains(at_ms))
+    }
+}
+
+/// Refuses ([`StoreError::AlwaysOnRecorder`]) while the store behind
+/// `connection` is an always-on recorder: no import from the source starts
+/// and no source open session is promoted (third always-on review).
+fn refuse_while_recording(connection: &Connection) -> Result<(), StoreError> {
+    match crate::db::always_on_recorder_since(connection) {
+        Ok(None) => Ok(()),
+        Ok(Some(since_ms)) => Err(StoreError::AlwaysOnRecorder { since_ms }),
+        Err(_) => Err(StoreError::ImportGenerationConflict),
+    }
+}
+
+impl HubStore {
+    /// See [`refuse_while_recording`]: the importers ask before they read
+    /// the source or write anything.
+    pub(crate) fn refuse_import_while_recording(&self) -> Result<(), StoreError> {
+        refuse_while_recording(&self.open()?)
+    }
+}
+
+fn always_on_cut_in(connection: &Connection) -> Result<AlwaysOnCut, StoreError> {
+    Ok(AlwaysOnCut {
+        era: always_on_era_in(connection)?,
+        recorder: crate::db::always_on_recorder_since(connection)
+            .map_err(|_| StoreError::ImportGenerationConflict)?
+            .is_some(),
+    })
+}
+
 /// The write guard behind the seam's always-on cut (H1 of the second
 /// always-on review), run by every apply of a seam plan before it writes: a
 /// plan that would remove a Hub-range position or charge sample (stored or
@@ -382,10 +479,28 @@ fn refuse_always_on_removals_in_transaction(
     vehicle_key: &str,
     plan: &crate::import::source_db::seam::SeamPlan,
 ) -> Result<(), StoreError> {
+    use crate::db::hub_ids::is_hub_id;
+    let cut = always_on_cut_in(connection)?;
+    if cut.recorder {
+        // By provenance (third always-on review): while the store is the
+        // recorder no Hub-range position, sample, drive or charge is removed
+        // or superseded, whatever its time.
+        let removes = plan.positions.hub_removed.iter().any(|id| is_hub_id(*id))
+            || plan.charge_samples.hub_removed.iter().any(|id| is_hub_id(*id))
+            || plan.drives.superseded.iter().any(|link| is_hub_id(link.loser_id))
+            || plan.charges.superseded.iter().any(|link| is_hub_id(link.loser_id));
+        if removes {
+            tracing::warn!(
+                "import seam: the plan would remove or supersede a row this recording Hub collected; refused"
+            );
+            return Err(StoreError::ImportGenerationConflict);
+        }
+        return Ok(());
+    }
     if plan.positions.hub_removed.is_empty() && plan.charge_samples.hub_removed.is_empty() {
         return Ok(());
     }
-    let Some(era) = always_on_era_in(connection)? else {
+    let Some(era) = cut.era else {
         return Ok(());
     };
     for (sql, ids) in [
@@ -1076,19 +1191,23 @@ fn import_seam_hub_drives_in_connection(
         positions
     };
     let marked = seam_inherited_in_connection(connection, vehicle_key, "drive")?;
-    // Always-on collection (H1 of the second always-on review): from the era
-    // start on, a Hub row outside closed coverage waits for its seal. It is
-    // never weighed, so no plan removes, moves or settles it; an open drive
-    // with such a row waits whole.
-    let era = always_on_era_in(connection)?;
-    let unsealed = |at_ms: i64| era.is_some_and(|era| at_ms >= era && !coverage.contains(at_ms));
+    // Always-on collection (H1 of the second and third always-on reviews): a
+    // Hub row outside closed coverage waits for its seal (see
+    // [`AlwaysOnCut`]). It is never weighed, so no plan removes, moves or
+    // settles it; an open drive waits whole.
+    let cut = always_on_cut_in(connection)?;
     let open = if coverage.intervals().is_empty() {
         None
     } else {
         import_seam_open_drive_in_connection(connection, vehicle_key)?
             .filter(|open| !stored.contains_key(&open.session.id))
             .filter(|open| {
-                !unsealed(open.session.start_ms) && !open.positions.values().any(|at| unsealed(*at))
+                !cut.open_waits(
+                    coverage,
+                    open.session.id,
+                    open.session.start_ms,
+                    open.positions.values().copied(),
+                )
             })
     };
 
@@ -1103,7 +1222,7 @@ fn import_seam_hub_drives_in_connection(
             || held_by_hub_position.contains(id)
             || marked.contains(id);
         if is_hub_id(*id) || inherited {
-            if unsealed(drive.start_ms) {
+            if cut.session_waits(coverage, *id, drive.start_ms) {
                 continue;
             }
             rows.drives.push(SessionRow {
@@ -1118,7 +1237,7 @@ fn import_seam_hub_drives_in_connection(
     }
     rows.positions = hub_positions
         .iter()
-        .filter(|(_, position)| !unsealed(position.at_ms))
+        .filter(|(_, position)| !cut.waits(coverage, position.at_ms))
         .map(|(id, position)| ChildRow {
             id: *id,
             at_ms: position.at_ms,

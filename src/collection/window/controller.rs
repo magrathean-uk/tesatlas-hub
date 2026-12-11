@@ -21,7 +21,8 @@ use crate::db::{
     CoverageError, WindowCoverage, coverage_gaps_from_seconds, coverage_unreconciled_in,
     coverage_unreconciled_pending, mark_coverage_unreconciled, open_coverage_store,
     record_coverage_handback, record_coverage_open, seal_restored_open_windows,
-    v2_lineage_rebase_due, AlwaysOnSealReport, begin_always_on_era, seal_always_on_coverage,
+    v2_lineage_rebase_due, AlwaysOnSealReport, begin_always_on_era, end_always_on_recording,
+    seal_always_on_coverage, store_holds_login,
 };
 
 use super::{
@@ -375,7 +376,34 @@ impl WindowController {
                 controller.seal_restored_coverage();
             }
         }
+        controller.hand_back_always_on_recording();
         (controller, outcome)
+    }
+
+    /// The owner's hand-back (third always-on review): a Hub started in
+    /// windows mode on a store an always-on Hub recorded into is no longer
+    /// the recorder, so imports from the source run again under the window
+    /// rules. A store that cannot be opened keeps its state and is handed
+    /// back at the next windows-mode start.
+    fn hand_back_always_on_recording(&self) {
+        let Some(dir) = self.data_dir() else {
+            return;
+        };
+        let ended = open_coverage_store(&dir).and_then(|connection| match connection {
+            Some(connection) => end_always_on_recording(&connection),
+            None => Ok(false),
+        });
+        match ended {
+            Ok(true) => tracing::info!(
+                "always-on recording handed back: this Hub collects in windows again and its source \
+                 database may be imported again"
+            ),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(
+                %error,
+                "always-on recording could not be handed back; the next windows-mode start retries"
+            ),
+        }
     }
 
     /// Builds the controller for always-on collection. Nothing of the window
@@ -411,8 +439,9 @@ impl WindowController {
         }
         {
             let mut inner = controller.lock();
-            controller.record_always_on_era(&mut inner);
-            controller.claim_always_on(&mut inner);
+            if controller.claim_always_on(&mut inner) {
+                controller.record_always_on_era(&mut inner);
+            }
         }
         controller
     }
@@ -571,7 +600,13 @@ impl WindowController {
         let (Some(dir), Some(now_ms)) = (self.data_dir(), self.clock.wall().checked_mul(1000)) else {
             return;
         };
+        // With login claims (the service), the store becomes the recorder
+        // only once it holds a login (taken over or the Hub's own): an
+        // always-on Hub started before the import and the take-over leaves
+        // the store importable. Tested again at every seal check.
+        let checks_login = self.login_claims.is_some();
         let recorded = open_coverage_store(&dir).and_then(|connection| match connection {
+            Some(connection) if checks_login && !store_holds_login(&connection)? => Ok(None),
             Some(connection) => begin_always_on_era(&connection, now_ms).map(Some),
             None => Ok(None),
         });

@@ -1174,7 +1174,17 @@ where
     type StartedWorkers = (Option<crate::collector::PublicationDrain>, Option<tokio::task::JoinHandle<()>>);
     let started_workers: Arc<Mutex<StartedWorkers>> = Arc::default();
     let (started, worker_store, worker_admission) = (Arc::clone(&started_workers), store.clone(), Arc::clone(&admission));
-    let current = config.import_source.current.clone();
+    // Third always-on review: an always-on Hub is the recorder; the source's
+    // live position is not read beside its own collection.
+    let current = match config.import_source.current.clone() {
+        Some(_) if config.collector.mode == crate::config::CollectionMode::AlwaysOn => {
+            tracing::info!(
+                "always-on collection: the source database's current position is not read; this Hub records the car"
+            );
+            None
+        }
+        current => current,
+    };
     let start_workers: ListeningHook = Box::new(move || {
         let drain = drain_cursor_key.map(|cursor_key| crate::collector::PublicationDrain::spawn(
             worker_store.clone(), cursor_key, Some(Arc::clone(&worker_admission)),

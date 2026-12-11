@@ -116,11 +116,12 @@ impl OffsetProbe for NoTimeProbe {
 /// owner dialog, network time probe or grant is used, and no window is
 /// resumed. The host id is read when the host has one; it only labels this
 /// controller.
-pub fn start_always_on_authority(data_dir: &Path, home: &Path) -> Arc<WindowController> {
+pub fn start_always_on_authority(data_dir: &Path) -> Result<Arc<WindowController>, String> {
+    // H5 of the second and third always-on reviews: the claims of one OS user
+    // live under the home its account lists, whatever HOME this process was
+    // started with; with no such home the Hub does not start always-on.
+    let home = always_on_home(crate::collection::window::account_home())?;
     let host_id = super::host::this_host_id().unwrap_or_else(|_| "always-on".to_owned());
-    // H5 of the second always-on review: the claims of one OS user live under
-    // the home its account lists, whatever HOME this process was started with.
-    let home = crate::collection::window::account_home().unwrap_or_else(|| home.to_path_buf());
     let config = service_window_config(data_dir, &home, host_id);
     let logins = crate::collection::window::login_claim_dir(&config.claim_path);
     let controller = WindowController::start_always_on_with_login_claims(
@@ -133,7 +134,20 @@ pub fn start_always_on_authority(data_dir: &Path, home: &Path) -> Arc<WindowCont
         Some(logins),
     );
     tracing::info!("always-on collection: no collection window is used on this Hub");
-    Arc::new(controller)
+    Ok(Arc::new(controller))
+}
+
+/// The home always-on collection keeps its claims under: the account's home
+/// from the system user database, never the process's HOME (two processes of
+/// one user with two HOME values would otherwise hold two claims: H5 of the
+/// third always-on review).
+pub(crate) fn always_on_home(account_home: Option<PathBuf>) -> Result<PathBuf, String> {
+    account_home.ok_or_else(|| {
+        "always-on collection needs this user's home directory from the system user database \
+         (/etc/passwd), and none that exists is listed for this user; run the Hub as an account \
+         listed there (the Debian package's tesatlas user is) or use collection windows"
+            .to_owned()
+    })
 }
 
 /// Per-table high-water marks read from the Hub database (read-only).
@@ -1005,22 +1019,28 @@ pub fn publish_window_after_handback(data_dir: &Path) {
 pub(crate) type PublicationOutcome = Arc<Mutex<Option<bool>>>;
 
 /// [`publish_window_after_handback`], ending a fresh-base build early once
-/// `stop` is set (the supervisor sets it when the service stops).
-fn publish_window_after_handback_until(data_dir: &Path, stop: &AtomicBool) -> bool {
+/// `stop` is set (the supervisor sets it when the service stops). `None`
+/// when no pass ran here: the request went to the thread holding the run
+/// lock, which reports its own passes (H2 residual of the third always-on
+/// review: a coalesced request must not report a success it never ran).
+fn publish_window_after_handback_until(data_dir: &Path, stop: &AtomicBool) -> Option<bool> {
     let present = |path: PathBuf| std::fs::symlink_metadata(path).is_ok();
     if !present(data_dir.join("hub.sqlite")) {
-        return true;
+        return Some(true);
     }
-    let mut completed = true;
+    let mut completed: Option<bool> = None;
     if let Err(error) = run_handback_requests(data_dir, stop, |run| {
         #[cfg(test)]
         pg3_tests::observe_pass();
-        completed = publish_handback_once(data_dir, stop, run);
+        completed = Some(publish_handback_once(data_dir, stop, run));
     }) {
         tracing::warn!(%error, "handback publication: the run lock or rerun request failed");
-        completed = false;
+        completed = Some(false);
     }
-    completed || stop.load(Ordering::Relaxed)
+    if stop.load(Ordering::Relaxed) {
+        return Some(true);
+    }
+    completed
 }
 
 fn run_handback_requests(
@@ -1201,6 +1221,12 @@ mod pg3_tests {
 
     thread_local! {
         static PASS: RefCell<Option<PassObserver>> = const { RefCell::new(None) };
+        static SPAWN_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Whether the next publication thread start on this thread fails.
+    pub(super) fn spawn_fails() -> bool {
+        SPAWN_FAILS.with(|fails| fails.replace(false))
     }
 
     pub(super) fn observe_pass() {
@@ -1240,7 +1266,10 @@ mod pg3_tests {
     fn pg5_failed_publication_runs_again_after_a_growing_wait() {
         let home = crate::private_tempdir().expect("private test store");
         std::fs::write(home.path().join("hub.sqlite"), b"not a database").expect("broken store");
-        assert!(!publish_window_after_handback_until(home.path(), &AtomicBool::new(false)));
+        assert_eq!(
+            publish_window_after_handback_until(home.path(), &AtomicBool::new(false)),
+            Some(false)
+        );
         let stop = Arc::new(AtomicBool::new(false));
         let mut retry = PublicationRetry::new();
         let mut running = Vec::new();
@@ -1273,6 +1302,95 @@ mod pg3_tests {
         *retry.outcome().lock().unwrap() = Some(false);
         assert!(!retry.due(t2, &mut running));
         assert_eq!(retry.wait(t2), Some(PUBLICATION_RETRY_FIRST), "the wait was reset");
+    }
+
+    /// H5 residual of the third always-on review: with no home in the system
+    /// user database (a numeric container uid, say) always-on refuses to
+    /// start instead of keeping its claims under the process's HOME, where
+    /// two processes of the user with two HOME values held two claims.
+    #[test]
+    fn h5_always_on_starts_only_with_the_account_home() {
+        let refused = always_on_home(None).expect_err("no account home");
+        assert!(refused.contains("/etc/passwd"), "{refused}");
+        let home = PathBuf::from("/var/lib/tesatlas-hub");
+        assert_eq!(always_on_home(Some(home.clone())), Ok(home));
+    }
+
+    /// H2 residual of the third always-on review, first route: the seal's
+    /// request is taken, then the publication thread does not start (an
+    /// exhausted thread allowance). Before the fix nothing was reported and
+    /// no retry was scheduled; now the failed start is a failed pass and the
+    /// publication runs again after the wait, also when the failed start was
+    /// itself a retry.
+    #[test]
+    fn pg6_a_publication_thread_that_does_not_start_runs_again() {
+        let home = crate::private_tempdir().expect("private test store");
+        HubStore::initialize(home.path()).expect("initialise");
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut retry = PublicationRetry::new();
+        let mut running = Vec::new();
+        let join = |running: &mut Vec<JoinHandle<()>>| {
+            for handle in running.drain(..) {
+                handle.join().expect("publication thread");
+            }
+        };
+        let t0 = std::time::Instant::now();
+        SPAWN_FAILS.with(|fails| fails.set(true));
+        spawn_handback_publication(Some(home.path().to_owned()), &mut running, &stop, retry.outcome());
+        assert!(running.is_empty(), "no thread started");
+        assert_eq!(*retry.outcome().lock().unwrap(), Some(false), "the failed start is reported");
+        assert!(!retry.due(t0, &mut running), "not before the wait");
+        assert_eq!(retry.wait(t0), Some(PUBLICATION_RETRY_FIRST));
+        let t1 = t0 + PUBLICATION_RETRY_FIRST;
+        assert!(retry.due(t1, &mut running), "the retry is due");
+        // The retry's own start fails too: it is scheduled again.
+        SPAWN_FAILS.with(|fails| fails.set(true));
+        spawn_handback_publication(Some(home.path().to_owned()), &mut running, &stop, retry.outcome());
+        assert!(!retry.due(t1, &mut running));
+        assert_eq!(retry.wait(t1), Some(PUBLICATION_RETRY_FIRST * 2), "scheduled again");
+        let t2 = t1 + PUBLICATION_RETRY_FIRST * 2;
+        assert!(retry.due(t2, &mut running));
+        spawn_handback_publication(Some(home.path().to_owned()), &mut running, &stop, retry.outcome());
+        assert_eq!(running.len(), 1, "the thread starts once capacity is back");
+        join(&mut running);
+        assert!(!retry.due(t2 + PUBLICATION_RETRY_MAX, &mut running), "completed: no retry");
+        assert_eq!(retry.wait(t2), None);
+    }
+
+    /// H2 residual of the third always-on review, second route: a request
+    /// coalesced into the run-lock holder's rerun ran no pass, so it reports
+    /// nothing and cannot overwrite the holder's failure with a success.
+    #[test]
+    fn pg6_a_coalesced_request_reports_no_outcome() {
+        let home = crate::private_tempdir().expect("private test store");
+        HubStore::initialize(home.path()).expect("initialise");
+        let lock = HandbackRunFile::open(home.path()).expect("run lock");
+        let held = lock.try_acquire().expect("try lock").expect("run lock held");
+        assert_eq!(
+            publish_window_after_handback_until(home.path(), &AtomicBool::new(false)),
+            None,
+            "no pass ran here: the holder runs the rerun"
+        );
+        assert!(lock.rerun_requested().expect("rerun bit"), "the request went to the holder");
+        let stop = Arc::new(AtomicBool::new(false));
+        let retry = PublicationRetry::new();
+        *retry.outcome().lock().unwrap() = Some(false);
+        let mut running = Vec::new();
+        spawn_handback_publication(Some(home.path().to_owned()), &mut running, &stop, retry.outcome());
+        for handle in running.drain(..) {
+            handle.join().expect("publication thread");
+        }
+        assert_eq!(
+            *retry.outcome().lock().unwrap(),
+            Some(false),
+            "the holder's failure stands"
+        );
+        drop(held);
+        assert_eq!(
+            publish_window_after_handback_until(home.path(), &AtomicBool::new(false)),
+            Some(true),
+            "with the lock free the pass runs here and reports"
+        );
     }
 
     #[test]
@@ -1411,16 +1529,32 @@ fn spawn_handback_publication(
     };
     running.retain(|handle| !handle.is_finished());
     let stop = Arc::clone(stop);
-    let outcome = Arc::clone(outcome);
-    let spawned = std::thread::Builder::new()
-        .name("hub-handback-publication".to_owned())
-        .spawn(move || {
-            let completed = publish_window_after_handback_until(&data_dir, &stop);
-            *outcome.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(completed);
-        });
+    let thread_outcome = Arc::clone(outcome);
+    let builder = std::thread::Builder::new().name("hub-handback-publication".to_owned());
+    let run = move || {
+        if let Some(completed) = publish_window_after_handback_until(&data_dir, &stop) {
+            *thread_outcome.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(completed);
+        }
+    };
+    // Tests force the spawn itself to fail (as an exhausted thread allowance
+    // does).
+    #[cfg(test)]
+    let spawned = if pg3_tests::spawn_fails() {
+        Err(std::io::Error::other("a forced thread start failure"))
+    } else {
+        builder.spawn(run)
+    };
+    #[cfg(not(test))]
+    let spawned = builder.spawn(run);
     match spawned {
         Ok(handle) => running.push(handle),
-        Err(error) => tracing::warn!(%error, "handback publication did not start"),
+        Err(error) => {
+            // H2 residual of the third always-on review: the seal (or
+            // handback) that asked for this run is already taken, so a
+            // thread that never started is a failed pass, retried later.
+            tracing::warn!(%error, "handback publication did not start; it runs again later");
+            *outcome.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(false);
+        }
     }
 }
 

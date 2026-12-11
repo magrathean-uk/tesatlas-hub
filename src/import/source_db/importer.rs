@@ -604,6 +604,9 @@ pub async fn refresh_selected_history(
 ) -> Result<SourceDbImportReport, SourceDbImportError> {
     use std::time::Duration;
 
+    // Third always-on review: a recording Hub is never refreshed from its
+    // source, and the source is not read.
+    store.refuse_import_while_recording()?;
     if !source.verifies_history_role() || request.new_import_source {
         return Err(SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::DifferentHistory).into());
     }
@@ -936,6 +939,9 @@ async fn import_pass(
         "Source database import opening a read-only PostgreSQL snapshot; source rows are never deleted"
     );
     let selected_car_id = selected_car_id(request)?;
+    // Third always-on review: a recording Hub's source is history up to the
+    // take-over; nothing is read from it or written before this refusal.
+    store.refuse_import_while_recording()?;
     // Issue #60: an earlier import's interrupted publication is finished (or
     // dropped, or refused) before this one may record its own.
     resume_import_publications(store, cursor_key, &publication_gate)?;
@@ -1880,6 +1886,7 @@ fn publish_staged_history_with_limits(
     }
     admit_session_source_ids(open_session)?;
     admit_stage_source_ids(stage)?;
+    store.refuse_import_while_recording()?;
     let publication_gate = store.try_acquire_publication_gate()?;
     let selected_car_id = selected_car_id(request)?;
     let car = stage

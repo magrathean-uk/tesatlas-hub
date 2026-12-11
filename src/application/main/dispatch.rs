@@ -2348,10 +2348,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     // configuration refuses it on macOS): no window authority
                     // is needed, the collector runs from service start.
                     (
-                        operator::authority::start_always_on_authority(
-                            &config.data_dir,
-                            &operator_home()?,
-                        ),
+                        operator::authority::start_always_on_authority(&config.data_dir)?,
                         None,
                     )
                 } else {

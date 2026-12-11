@@ -2427,6 +2427,8 @@ impl HubStore {
         validate_timestamp("import generation created_at_ms", created_at_ms)?;
         let run_id = Uuid::new_v4();
         let connection = self.open()?;
+        // Third always-on review: a recording Hub starts no import generation.
+        refuse_while_recording(&connection)?;
         let (base_last_observation_id, base_updated_at_ms): (i64, i64) = connection
             .query_row(
                 "SELECT last_observation_id, updated_at_ms
