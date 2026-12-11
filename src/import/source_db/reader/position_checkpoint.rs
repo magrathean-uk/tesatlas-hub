@@ -23,25 +23,31 @@ pub(crate) struct SourceDbPositionCheckpoint {
     basis: Option<SourceDbRefreshBasis>,
 }
 
-// A refresh compares the whole basis, so a Hub upgrade or a source schema
-// migration forces one full pass even when no row changed.
+// A refresh compares the whole basis, so a source schema migration or a
+// deliberate projection revision forces one full pass even when no row
+// changed. A Hub upgrade alone does not.
 const REFRESH_BASIS_VERSION: u16 = 2;
 
-/// The projector revision a basis records: the package version, the exact
-/// source commit the build embeds, and the basis layout. The version alone
-/// rarely changes between releases, so a build that fixes or changes the
-/// projection under the same version string would otherwise keep reporting
-/// the old projection as current. Every distributable build embeds its exact
-/// commit (the build refuses a malformed one, and `corresponding_source_url`
-/// needs it), so every release differs from the one before and an upgrade
-/// forces one full pass. An unbound developer build has no commit and is not
-/// distributable, so it never upgrades another installation.
+/// The revision of the history projection: what the Hub publishes (read
+/// model, published state, the App's history) for the same source rows.
+/// Bump it on purpose, in the change itself, when that output can differ:
+/// projection or decoding fixes, new or changed published fields, a changed
+/// session rule. Every Hub whose stored basis names another revision then
+/// runs one full pass. A build that leaves it alone (a new version, a new
+/// commit, a change elsewhere) keeps the stored basis, so an upgrade with no
+/// new source data neither rebuilds the history nor moves a published head.
+/// `the_projection_sources_are_pinned_to_the_projection_revision` fails on any
+/// change to the projection sources until this revision has been considered.
+pub(crate) const HISTORY_PROJECTION_REVISION: u32 = 1;
+
+/// The projector revision a basis records: the projection revision and the
+/// basis layout, never the build's version or source commit.
 fn projector_revision() -> String {
-    projector_revision_for(env!("CARGO_PKG_VERSION"), crate::source_commit())
+    projector_revision_for(HISTORY_PROJECTION_REVISION)
 }
 
-fn projector_revision_for(version: &str, commit: Option<&str>) -> String {
-    format!("{version}/{}/refresh-basis-2", commit.unwrap_or("unbound"))
+pub(crate) fn projector_revision_for(projection_revision: u32) -> String {
+    format!("projection-{projection_revision}/refresh-basis-{REFRESH_BASIS_VERSION}")
 }
 
 /// The rest of the source a history projection depends on: the charge
@@ -286,6 +292,11 @@ impl SourceDbPositionCheckpoint {
 
     pub(crate) fn has_refresh_basis(&self) -> bool {
         self.basis.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn basis_projector(&self) -> Option<&str> {
+        self.basis.as_ref().map(|basis| basis.projector.as_str())
     }
 
     /// Source rows of the history this checkpoint covers: positions, charge
@@ -1406,39 +1417,108 @@ fn session_digest_statements_page_by_id() {
     }
 }
 
-/// The revision a basis records changes with the build's source commit, not
-/// only with the version string, so an upgrade to a build with the same
-/// version forces the full pass; a refresh then cannot report `Current`.
+/// I11: the revision a basis records follows the deliberate projection
+/// revision only. Two builds of the same projection (another version string,
+/// another source commit) record the same basis, so an upgrade with no new
+/// data compares as unchanged; a bumped projection revision cannot be
+/// compared, and the caller runs the full pass.
 #[cfg(test)]
 #[test]
-fn the_projector_revision_follows_the_source_commit_not_only_the_version() {
-    let first = "a".repeat(40);
-    let second = "b".repeat(40);
-    let one = projector_revision_for("2026.36.2", Some(&first));
-    let other = projector_revision_for("2026.36.2", Some(&second));
-    let unbound = projector_revision_for("2026.36.2", None);
-    assert_ne!(one, other, "a new commit under the same version differs");
-    assert_ne!(one, unbound);
-    assert_ne!(other, unbound);
-    assert_eq!(one, projector_revision_for("2026.36.2", Some(&first)));
-    assert_ne!(one, projector_revision_for("2026.36.3", Some(&first)), "a new version differs");
-    assert!(one.contains(&first), "{one}");
-    // The running build records its own revision.
-    assert_eq!(
-        projector_revision(),
-        projector_revision_for(env!("CARGO_PKG_VERSION"), crate::source_commit())
-    );
+fn the_projector_revision_follows_the_projection_revision_not_the_build() {
+    assert_eq!(projector_revision(), format!("projection-{HISTORY_PROJECTION_REVISION}/refresh-basis-2"));
+    assert!(!projector_revision().contains(env!("CARGO_PKG_VERSION")), "no version string");
+    if let Some(commit) = crate::source_commit() {
+        assert!(!projector_revision().contains(commit), "no source commit");
+    }
     assert_eq!(refresh_basis_checkpoint(5, 1).basis.unwrap().projector, projector_revision());
 
-    // A stored basis from a build of another commit cannot be compared: the
-    // refresh reports no change set and the caller runs the full pass.
+    // The basis an earlier build of the same projection stored is the one
+    // this build reads: nothing changed, nothing to rebuild.
     let stored = refresh_basis_checkpoint(5, 1);
-    let mut earlier_build = stored.clone();
-    earlier_build.basis.as_mut().unwrap().projector = one;
-    let mut later_build = stored.clone();
-    later_build.basis.as_mut().unwrap().projector = other;
-    assert_eq!(later_build.refresh_changes(&earlier_build), None);
-    assert!(later_build.refresh_changes(&later_build).unwrap().is_empty());
+    let upgraded = refresh_basis_checkpoint(5, 1);
+    assert!(upgraded.refresh_changes(&stored).expect("comparable after an upgrade").is_empty());
+
+    // A deliberate bump (either way) is no comparable basis: one full pass.
+    for other in [HISTORY_PROJECTION_REVISION + 1, HISTORY_PROJECTION_REVISION - 1] {
+        let mut bumped = stored.clone();
+        bumped.basis.as_mut().unwrap().projector = projector_revision_for(other);
+        assert_eq!(bumped.refresh_changes(&stored), None, "{other}");
+        assert_eq!(stored.refresh_changes(&bumped), None, "{other}");
+    }
+    // A basis stored by a build before I11 named its version and commit: it
+    // is no comparable basis either, so the first upgrade to this scheme
+    // runs one full pass and every later upgrade keeps the basis.
+    let mut before = stored.clone();
+    before.basis.as_mut().unwrap().projector = format!("2026.36.2/{}/refresh-basis-2", "a".repeat(40));
+    assert_eq!(stored.refresh_changes(&before), None);
+}
+
+/// The sources whose change can alter what the history projection publishes
+/// for the same source rows: the projection, its published state, the
+/// read-model projection and the source row decoding. Test files are left
+/// out; a directory is read whole, so a new module is covered too.
+#[cfg(test)]
+const PROJECTION_SOURCES: &[&str] = &[
+    "src/import/source_db/projection.rs",
+    "src/import/source_db/projection",
+    "src/import/source_db/projection_state.rs",
+    "src/import/source_db/projection_state",
+    "src/import/source_db/direct.rs",
+    "src/import/source_db/direct",
+    "src/import/source_db/reader/binary_rows.rs",
+    "src/import/source_db/reader/decoding.rs",
+    "src/import/source_db/reader/v2_rows.rs",
+    "src/import/source_db/reader/view_subset.rs",
+];
+
+/// The projection sources this revision was last considered against. Change
+/// it together with a look at `HISTORY_PROJECTION_REVISION`, never alone.
+#[cfg(test)]
+const PROJECTION_SOURCES_PIN: &str = "dd098c68ffd64cf6a8f6c2ceca100d91b2a7176571a7a9dfabbf3ce382ec1ae8";
+
+#[cfg(test)]
+fn projection_sources_digest() -> String {
+    use sha2::Digest as _;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut pending: Vec<std::path::PathBuf> = PROJECTION_SOURCES.iter().map(|path| root.join(path)).collect();
+    let mut files = Vec::new();
+    while let Some(path) = pending.pop() {
+        if path.is_dir() {
+            pending.extend(std::fs::read_dir(&path).expect("projection source directory").map(|entry| entry.expect("entry").path()));
+            continue;
+        }
+        let relative = path.strip_prefix(root).expect("inside the package").to_string_lossy().replace('\\', "/");
+        if relative.ends_with(".rs") && !relative.ends_with("tests.rs") {
+            files.push((relative, path));
+        }
+    }
+    files.sort();
+    let mut hasher = sha2::Sha256::new();
+    for (relative, path) in files {
+        let text = std::fs::read_to_string(&path).expect("projection source").replace("\r\n", "\n");
+        hasher.update(relative.as_bytes());
+        hasher.update([0]);
+        hasher.update(text.as_bytes());
+        hasher.update([0]);
+    }
+    hex::encode(hasher.finalize())
+}
+
+/// I11: the projection revision moves on purpose, not with every build, so a
+/// change to the projection sources must be looked at: bump
+/// `HISTORY_PROJECTION_REVISION` when the published history for the same
+/// source rows can differ (every Hub then rebuilds once), then pin the new
+/// digest either way.
+#[cfg(test)]
+#[test]
+fn the_projection_sources_are_pinned_to_the_projection_revision() {
+    let digest = projection_sources_digest();
+    assert_eq!(
+        digest, PROJECTION_SOURCES_PIN,
+        "the history projection sources changed: if the history the Hub publishes for the same source rows can \
+         differ, bump HISTORY_PROJECTION_REVISION (every Hub rebuilds once); either way set PROJECTION_SOURCES_PIN \
+         to {digest}"
+    );
 }
 
 #[cfg(test)]

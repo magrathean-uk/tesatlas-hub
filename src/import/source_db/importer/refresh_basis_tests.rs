@@ -140,3 +140,111 @@ async fn history_refresh_reads_only_the_checkpoint_while_the_source_is_unchanged
     drop(owner);
     owner_connection.await.expect("fixture task").expect("fixture owner closed");
 }
+
+// I11: a Hub upgrade with no new source data keeps the stored basis. The
+// restarted store refreshes from the checkpoint alone, publishes nothing and
+// serves the same heads, so a phone has nothing to fetch. A basis stored
+// under another projection revision (a deliberate bump) is no comparable
+// basis: one full pass publishes a new head and a basis of the current
+// revision, and the next refresh is checkpoint-only again.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn an_upgrade_without_new_data_keeps_the_basis_and_a_projection_bump_rebuilds_once() {
+    async fn refresh(
+        store: &HubStore,
+        source: &ReadOnlySource,
+        password: &SourceDbPassword,
+        cursor_key: &CursorKey,
+        request: &SourceDbImportRequest,
+        vehicle: Uuid,
+        limits: SourceDbReadLimits,
+    ) -> (SourceDbImportReport, HistoryRefreshNotes) {
+        let mut notes = HistoryRefreshNotes::default();
+        let report = refresh_selected_history_scoped(
+            store, source, password, cursor_key, request, vehicle, limits, HistoryRefreshScope::Full, &mut notes,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect("history refresh");
+        (report, notes)
+    }
+    let source = ReadOnlySource::parse(
+        &std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL"),
+    )
+    .expect("credential-free fixture source")
+    .require_history_role();
+    let password = SourceDbPassword::from_bytes(b"fixture-password").expect("synthetic password");
+    let root = crate::private_tempdir().expect("fixture data root");
+    let data_dir = root.path().join("hub");
+    let store = HubStore::initialize(&data_dir).expect("fresh store");
+    let cursor_key = CursorKey::from_bytes([135; 32]);
+    let request = SourceDbImportRequest {
+        new_import_source: false,
+        source_key: "i11-upgrade".into(),
+        scope: SourceDbImportScope::Selected(101),
+        imported_at_ms: 1_800_000_000_000,
+    };
+    let limits = SourceDbReadLimits {
+        maximum_rows: 64,
+        maximum_stage_bytes: 16 * 1024 * 1024,
+        minimum_free_bytes: 0,
+        ..SourceDbReadLimits::default()
+    };
+    let vehicle = import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &store, &source, &password, &cursor_key, &request, limits, Default::default(),
+    )
+    .await
+    .expect("first selected history")
+    .import
+    .vehicle_id;
+    let published = |store: &HubStore| {
+        (
+            store.v2_head(vehicle).expect("legacy lookup").expect("legacy head"),
+            store
+                .pending_physical_v3_control_admission_for_vehicle(vehicle)
+                .expect("physical lookup")
+                .expect("served physical head")
+                .snapshot_id,
+            store.history_refresh_basis(vehicle).expect("basis lookup").expect("stored basis").1,
+        )
+    };
+    let before = published(&store);
+    assert_eq!(
+        before.2.basis_projector(),
+        Some(crate::source_db_reader::projector_revision_for(crate::source_db_reader::HISTORY_PROJECTION_REVISION).as_str())
+    );
+
+    // The upgrade: the Hub stops and a new build opens the same data. The
+    // build identity is not part of the basis, so nothing differs.
+    drop(store);
+    let store = HubStore::initialize(&data_dir).expect("the upgraded Hub opens its store");
+    assert_eq!(published(&store), before, "the upgrade alone moves nothing");
+    let (report, notes) = refresh(&store, &source, &password, &cursor_key, &request, vehicle, limits).await;
+    assert!(report.skipped, "nothing published after the upgrade");
+    assert_eq!(report.projected_rows, 0, "nothing projected after the upgrade");
+    assert!(!notes.basis_changed, "the stored basis is comparable after the upgrade");
+    assert_eq!(published(&store), before, "same heads: a phone fetches nothing");
+
+    // A basis stored under an earlier projection revision: one full pass.
+    let key = format!("history_position_checkpoint:{vehicle}");
+    let raw = rusqlite::Connection::open(store.database_path()).expect("raw catalogue");
+    let value: String = raw
+        .query_row("SELECT value FROM hub_metadata WHERE key = ?1", [&key], |row| row.get(0))
+        .expect("committed checkpoint");
+    let mut committed: serde_json::Value = serde_json::from_str(&value).expect("checkpoint JSON");
+    let earlier = crate::source_db_reader::projector_revision_for(crate::source_db_reader::HISTORY_PROJECTION_REVISION - 1);
+    committed["checkpoint"]["basis"]["projector"] = serde_json::Value::String(earlier.clone());
+    raw.execute("UPDATE hub_metadata SET value = ?1 WHERE key = ?2", [committed.to_string(), key])
+        .expect("store the earlier revision");
+    drop(raw);
+    assert_eq!(published(&store).2.basis_projector(), Some(earlier.as_str()));
+    let (report, notes) = refresh(&store, &source, &password, &cursor_key, &request, vehicle, limits).await;
+    assert!(notes.basis_changed, "another projection revision is no comparable basis");
+    assert!(!report.skipped, "the full pass publishes");
+    let rebuilt = published(&store);
+    assert_ne!(rebuilt.0, before.0, "a new legacy head");
+    assert_eq!(rebuilt.2.basis_projector(), before.2.basis_projector(), "the basis of the current revision");
+    let (report, notes) = refresh(&store, &source, &password, &cursor_key, &request, vehicle, limits).await;
+    assert!(report.skipped && !notes.basis_changed, "checkpoint-only again");
+    assert_eq!(published(&store), rebuilt);
+}
