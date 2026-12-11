@@ -1316,3 +1316,117 @@ fn coverage_intervals_in(
     }
     Ok(merge_coverage_pieces(pieces))
 }
+
+#[cfg(test)]
+mod always_on_recorder_tests {
+    //! Third always-on review: a recording store refuses every import entry
+    //! and every seam plan that would remove or supersede a Hub-collected
+    //! row, by provenance (its Hub-range id), not by its time.
+    use super::*;
+    use crate::import::source_db::seam::{SeamLink, SeamPlan};
+
+    const ERA: i64 = 1_760_000_000_000;
+
+    fn recording_store() -> (tempfile::TempDir, HubStore, Uuid, Uuid) {
+        let dir = crate::private_tempdir().expect("store directory");
+        let store = HubStore::initialize(dir.path()).expect("store");
+        let source = store
+            .register_source(&SourceDescriptor::new(IMPORT_SOURCE_KIND, "recorder"), ERA - 1)
+            .expect("source")
+            .source_id;
+        let vehicle = store
+            .register_vehicle(&VehicleDescriptor::new(source, "recorder-car"), ERA - 1)
+            .expect("vehicle")
+            .vehicle_id;
+        // A Hub-range position an earlier build stored before the era mark,
+        // outside any coverage (the reviewer's first H1 path).
+        store
+            .open()
+            .unwrap()
+            .execute(
+                "INSERT INTO materialised_positions(vehicle_id, position_id, drive_id, car_id, position_json)
+                 VALUES (?1, ?2, NULL, 1, ?3)",
+                params![vehicle.to_string(), hub_ids::HUB_ID_BASE + 1, format!("{{\"date_ms\": {}}}", ERA - 60_000)],
+            )
+            .unwrap();
+        assert_eq!(begin_always_on_era(&store.open().unwrap(), ERA).unwrap(), Some(ERA - 60_000));
+        (dir, store, source, vehicle)
+    }
+
+    #[test]
+    fn a_recording_store_refuses_any_plan_removing_a_hub_row() {
+        let (_dir, store, _source, vehicle) = recording_store();
+        let connection = store.open().unwrap();
+        assert_eq!(always_on_recorder_since(&connection).unwrap(), Some(ERA - 60_000));
+        let key = vehicle.to_string();
+        let mut removes_position = SeamPlan::default();
+        removes_position.positions.hub_removed.push(hub_ids::HUB_ID_BASE + 1);
+        let mut supersedes_drive = SeamPlan::default();
+        supersedes_drive.drives.superseded.push(SeamLink {
+            loser_id: hub_ids::HUB_ID_BASE + 2,
+            winner_id: 10,
+        });
+        let mut removes_sample = SeamPlan::default();
+        removes_sample.charge_samples.hub_removed.push(hub_ids::HUB_ID_BASE + 3);
+        for plan in [&removes_position, &supersedes_drive, &removes_sample] {
+            assert!(
+                matches!(
+                    refuse_always_on_removals_in_transaction(&connection, &key, plan),
+                    Err(StoreError::ImportGenerationConflict)
+                ),
+                "{plan:?}"
+            );
+        }
+        // A source row the seam skips is no Hub row: still planned.
+        let mut skips_source = SeamPlan::default();
+        skips_source.drives.skipped.push(SeamLink { loser_id: 10, winner_id: hub_ids::HUB_ID_BASE + 2 });
+        refuse_always_on_removals_in_transaction(&connection, &key, &skips_source).expect("source side");
+
+        // Handed back: the window rules apply again, with the era cut by time
+        // (a row from before the era start may be removed, one from it on not).
+        assert!(end_always_on_recording(&connection).unwrap());
+        connection
+            .execute(
+                "UPDATE collection_coverage SET opened_at_ms = ?1, closed_at_ms = ?1 WHERE sealed = ?2",
+                params![ERA, COVERAGE_SEALED_ALWAYS_ON_START],
+            )
+            .unwrap();
+        refuse_always_on_removals_in_transaction(&connection, &key, &removes_position)
+            .expect("before the era, a handed-back store follows the window rules");
+    }
+
+    #[test]
+    fn a_recording_store_refuses_every_import_entry() {
+        let (dir, store, source, vehicle) = recording_store();
+        let recording = |result: Result<(), StoreError>| {
+            matches!(result, Err(StoreError::AlwaysOnRecorder { since_ms }) if since_ms == ERA - 60_000)
+        };
+        assert!(recording(store.begin_import_generation(source, vehicle, 1, ERA).map(|_| ())));
+        assert!(recording(HubStore::preflight_import_source_key(dir.path(), "default", false)));
+        let session = SourceDbOpenSession { car_id: 1, ..Default::default() };
+        assert!(recording(store.seed_imported_open_session(source, vehicle, 1, &session, ERA).map(|_| ())));
+        let mut connection = store.open().unwrap();
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        assert!(recording(
+            promote_imported_open_session_in_transaction(&transaction, source, vehicle, 1, &session, ERA, None)
+                .map(|_| ())
+        ));
+        drop(transaction);
+        // Nothing started: no generation, the Hub's row is still there.
+        let connection = store.open().unwrap();
+        let generations: i64 = connection
+            .query_row("SELECT COUNT(*) FROM import_generations", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(generations, 0);
+        let kept: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM materialised_positions WHERE position_id = ?1)",
+                [hub_ids::HUB_ID_BASE + 1],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(kept);
+    }
+}

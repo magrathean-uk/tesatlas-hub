@@ -86,8 +86,10 @@ mode = "always_on"
   before.
 - One Hub per Tesla login: the service also claims the stored login, keyed
   on the token that began it, in `logins` beside the per-user claim. Both
-  live under the home the system's user database gives the service's user,
-  whatever `HOME` says. The claim names the data directory that took the
+  live under the home the system's user database (`/etc/passwd`) gives the
+  service's user, whatever `HOME` says; a user with no home listed there
+  (a bare numeric uid) cannot start always-on and the service exits with an
+  error that says so. The claim names the data directory that took the
   login first. Another Hub of that user with a copy of the login (two
   take-overs of the same source login, or a copied data directory) reports
   phase `closed` and sends nothing to Tesla, also after the first Hub
@@ -112,23 +114,39 @@ mode = "always_on"
   window. History repairs need the collector stopped, so they wait while
   always-on collection runs.
 - No window writes a handback. Instead, within about a minute of a drive or
-  charge closing, the service records that car's time collected since its
+  charge closing (including one that was open when the login was taken over,
+  which keeps its source id), the service records that car's time collected since its
   last record as closed coverage, and plans a new head for app profile 1.4
   phones, so they receive the new sessions without an import. Each car is
   recorded on its own: one car charging overnight does not hold back another
   car's drives. A record ends after the newest stored row of the car's closed
   sessions and before any of its sessions still open, which the collector
   carries on (also across a restart).
-- The start of always-on collection is recorded in the store. From then on an
-  import or a 1.4 publication never removes a position or charge sample the
-  Hub collected, and leaves every row not yet recorded as coverage alone
-  until its record. A 1.4 publication that
-  fails (the store busy, the build refused) runs again after a minute, then
-  at growing intervals up to half an hour.
+- The Hub is the recorder: once an always-on Hub holds its claim and its
+  store holds a login (taken over or its own), the store records it. From then
+  on the source database is history up to the take-over and is never
+  imported again: `migrate`, a history refresh or rebuild, and any other
+  import into that store are refused with an error that says so, before the
+  source is contacted, and the source's current-position reader does not
+  run. A 1.4 publication only composes heads from the history imported
+  before and the Hub's own store: it never removes, replaces or merges away a
+  drive, charge, position or charge sample the Hub collected, and leaves
+  every row not yet recorded as coverage alone until its record. A 1.4
+  publication that fails (the store busy, the build refused, its thread not
+  started) runs again after a minute, then at growing intervals up to half an
+  hour.
 - Import and `take-over-source-token` still need the service stopped and the
-  source application stopped, with the history imported first. After a
-  take-over the report reads `"firstRefresh": "collector_start"`: the first
-  refresh goes out when the service next starts the collector.
+  source application stopped. Import the history first, then take over, then
+  start the service: an always-on Hub with no login yet does not record, so
+  the store stays importable until the take-over. After a take-over the
+  report reads `"firstRefresh": "collector_start"`: the first refresh goes
+  out when the service next starts the collector.
+- To import from the source again, hand back first: stop the service, set
+  `mode = "windows"` and start it once. That start ends the recording (logged
+  as "always-on recording handed back"); the rows the Hub collected stay, and
+  an import never removes those recorded during always-on that lie outside
+  closed coverage. Give the login back to the source application before it
+  records again.
 - macOS refuses `mode = "always_on"` when it loads the configuration, and an
   always-on controller built on macOS never opens its gate; the Mac Hub keeps
   collection windows.

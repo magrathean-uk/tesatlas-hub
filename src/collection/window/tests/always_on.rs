@@ -613,3 +613,93 @@ fn always_on_era_starts_at_the_rows_an_earlier_build_collected() {
         Some(start_ms - 3_600_000)
     );
 }
+
+/// One journal entry of `entity` `id`, as the collector writes beside a
+/// materialised session.
+fn journal(connection: &rusqlite::Connection, vehicle: &str, entity: &str, id: i64) {
+    let revision: i64 = connection
+        .query_row(
+            "INSERT INTO sync_mutation_sequences(vehicle_id, next_revision) VALUES (?1, 2)
+             ON CONFLICT(vehicle_id) DO UPDATE SET next_revision = next_revision + 1
+             RETURNING next_revision - 1",
+            [vehicle],
+            |row| row.get(0),
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO sync_mutations(vehicle_id, revision, entity, entity_id, car_id, operation, payload_json)
+             VALUES (?1, ?2, ?3, ?4, 1, 'upsert', '{}')",
+            rusqlite::params![vehicle, revision, entity, id],
+        )
+        .unwrap();
+}
+
+/// A of the third always-on review: a drive or charge open at the take-over
+/// keeps its source id when the collector closes it, with the Hub's own
+/// positions and samples under it. Its close moves the seal mark and the
+/// seal reaches past its end, so its Hub rows reach the 1.4 heads. Before the
+/// fix the mark counted Hub-range parents only and nothing was sealed.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn always_on_seals_sessions_inherited_at_the_take_over() {
+    use super::import_seam_coverage::{data_dir, raw, store_with_vehicles};
+    let rig = Rig::new();
+    let (_store, a, b) = store_with_vehicles(&rig);
+    let db = || raw(&data_dir(&rig));
+    let base = crate::db::hub_ids::HUB_ID_BASE;
+    let start_ms = super::support::T0 * 1000;
+    let hub = always_on(&rig);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    assert_eq!(crate::db::always_on_era_start(&db()).unwrap(), Some(start_ms));
+
+    // A: source drive 70, open at the take-over, closed by the collector.
+    let (drive_from, drive_to) = (start_ms - 600_000, start_ms + 100_000);
+    db().execute(
+        "INSERT INTO materialised_drives(vehicle_id, drive_id, car_id, drive_json) VALUES (?1, 70, 1, ?2)",
+        rusqlite::params![a, format!("{{\"start_date_ms\": {drive_from}, \"end_date_ms\": {drive_to}}}")],
+    )
+    .unwrap();
+    for (id, date_ms) in [(701, start_ms - 300_000), (base + 40, start_ms + 50_000), (base + 41, drive_to)] {
+        db().execute(
+            "INSERT INTO materialised_positions(vehicle_id, position_id, drive_id, car_id, position_json)
+             VALUES (?1, ?2, 70, 1, ?3)",
+            rusqlite::params![a, id, format!("{{\"date_ms\": {date_ms}}}")],
+        )
+        .unwrap();
+    }
+    journal(&db(), &a, "drive", 70);
+    rig.clock.advance(120);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    assert!(hub.take_coverage_sealed(), "the inherited drive's close is sealed");
+    assert_eq!(seals(&db()), vec![(a.clone(), start_ms, start_ms + 120_000)]);
+    let coverage = crate::import::source_db::seam::HubCoverage::for_store(&db(), &a).unwrap();
+    assert!(coverage.contains(start_ms + 50_000) && coverage.contains(drive_to));
+    assert!(!coverage.contains(start_ms - 300_000), "the source's part stays the source's");
+
+    // B: source charge 80, open at the take-over, closed by the collector.
+    let (charge_from, charge_to) = (start_ms - 900_000, start_ms + 200_000);
+    db().execute(
+        "INSERT INTO materialised_charges(vehicle_id, charge_id, car_id, charge_json) VALUES (?1, 80, 1, ?2)",
+        rusqlite::params![b, format!("{{\"start_date_ms\": {charge_from}, \"end_date_ms\": {charge_to}}}")],
+    )
+    .unwrap();
+    db().execute(
+        "INSERT INTO materialised_charge_samples(vehicle_id, sample_id, charge_id, sample_json)
+         VALUES (?1, ?2, 80, ?3)",
+        rusqlite::params![b, base + 50, format!("{{\"timestamp_ms\": {charge_to}}}")],
+    )
+    .unwrap();
+    journal(&db(), &b, "charge", 80);
+    rig.clock.advance(120);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    assert!(hub.take_coverage_sealed(), "the inherited charge's close is sealed");
+    assert_eq!(seals(&db()).last(), Some(&(b.clone(), start_ms, start_ms + 240_000)));
+    let coverage = crate::import::source_db::seam::HubCoverage::for_store(&db(), &b).unwrap();
+    assert!(coverage.contains(charge_to), "the Hub's last sample is sealed");
+
+    // Nothing new: nothing sealed again.
+    rig.clock.advance(120);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    assert!(!hub.take_coverage_sealed());
+}

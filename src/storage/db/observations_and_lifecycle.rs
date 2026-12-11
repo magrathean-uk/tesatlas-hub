@@ -1996,6 +1996,9 @@ impl HubStore {
         session
             .validate()
             .map_err(|_| StoreError::InvalidLifecycleSession)?;
+        // Third always-on review: a recording Hub's open session is never
+        // replaced by a source snapshot.
+        self.refuse_import_while_recording()?;
 
         let previous = self.load_lifecycle_state(vehicle_id)?;
         let previous_state = previous

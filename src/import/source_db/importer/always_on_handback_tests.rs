@@ -15,7 +15,12 @@ use std::sync::Arc;
 
 /// An always-on controller on the fixture's data directory, its clock at T.
 fn always_on_hub(fixture: &Fixture, host: &str) -> (WindowController, Arc<ManualClock>) {
-    let clock = Arc::new(ManualClock::new(T / 1000));
+    always_on_hub_at(fixture, host, T)
+}
+
+/// [`always_on_hub`] with its clock at `at_ms`.
+fn always_on_hub_at(fixture: &Fixture, host: &str, at_ms: i64) -> (WindowController, Arc<ManualClock>) {
+    let clock = Arc::new(ManualClock::new(at_ms / 1000));
     let data = fixture._temporary.path().to_path_buf();
     let hub = WindowController::start_always_on(
         WindowConfig {
@@ -203,4 +208,307 @@ fn always_on_seal_holds_a_last_position_inside_the_sealing_second() {
     assert!(position_stored(&fixture, h1 + 1), "the handback removed the drive's last position");
     assert_eq!(existing.sync(&env, &fixture), "physical_changed_set");
     assert_eq!(existing.mirror.positions.get(&(h1 + 1)), Some(&(Some(h1), last)));
+}
+
+/// The source history of a car driving at the take-over: drive 10 long
+/// before, and drive 70 still open at T with two positions.
+fn history_open_at_takeover() -> SourceDbHistory {
+    let mut open = source_drive(70, T - 10 * MINUTE, T);
+    open.end_date_ms = None;
+    let mut source = base_history();
+    source.drives.push(open);
+    source.positions.extend([
+        source_position(701, Some(70), T - 10 * MINUTE),
+        source_position(702, Some(70), T - 5 * MINUTE),
+    ]);
+    source
+}
+
+/// The collector closes the inherited drive 70 at `end_ms` (it keeps its
+/// source id) with Hub positions of its own at `hub_positions`, as it stores
+/// and journals them, then published as live sync.
+fn close_inherited_drive(fixture: &Fixture, end_ms: i64, hub_positions: &[(i64, i64)]) {
+    use crate::lifecycle::{OpenSessionState, force_close_open_sessions};
+    let vehicle = fixture.binding.vehicle_id;
+    let record = fixture.store.load_lifecycle_state(vehicle).unwrap().expect("lifecycle state");
+    let state = OpenSessionState::decode(&record.open_session_json).unwrap();
+    assert_eq!(state.open_drive.as_ref().map(|drive| drive.id), Some(70), "drive 70 was open at the take-over");
+    let mut closed = force_close_open_sessions(state, CAR, end_ms).unwrap();
+    assert_eq!(closed.delta.drives.len(), 1, "the lifecycle closes the inherited drive");
+    closed.delta.drives[0].end_date_ms = end_ms;
+    fixture
+        .store
+        .commit_lifecycle_delta(&crate::db::LifecycleCommit {
+            vehicle_id: vehicle,
+            car_id: CAR,
+            open_session_json: &closed.state.encode().unwrap(),
+            last_observation_id: closed.state.last_observation_id,
+            quarantined: false,
+            updated_at_ms: end_ms,
+            delta: &closed.delta,
+        })
+        .unwrap();
+    let positions: Vec<(i64, i64, i64)> = hub_positions.iter().map(|(id, at)| (*id, 70, *at)).collect();
+    hub_rows(fixture, &[], &positions);
+}
+
+/// One Hub charge (id, start, end) and its samples (id, instant), as the
+/// collector stores and journals them at the charge's close, then published
+/// as live sync.
+fn hub_charge(fixture: &Fixture, charge: (i64, i64, i64), samples: &[(i64, i64)]) {
+    let mut row = project_vehicle(&charge_history(vec![source_process(1, T, T + MINUTE)], vec![]), CAR)
+        .expect("projection")
+        .snapshot
+        .charges[0]
+        .clone();
+    let vehicle = fixture.binding.vehicle_id.to_string();
+    let mut connection = fixture.store.open().expect("catalogue");
+    let transaction = connection.transaction().expect("transaction");
+    let journal = |entity: &str, id: i64, json: &str| {
+        let revision: i64 = transaction
+            .query_row(
+                "INSERT INTO sync_mutation_sequences(vehicle_id, next_revision) VALUES (?1, 2)
+                 ON CONFLICT(vehicle_id) DO UPDATE SET next_revision = next_revision + 1
+                 RETURNING next_revision - 1",
+                params![vehicle.as_str()],
+                |row| row.get(0),
+            )
+            .expect("revision");
+        transaction
+            .execute(
+                "INSERT INTO sync_mutations(vehicle_id, revision, entity, entity_id, car_id,
+                    operation, payload_json, published, claimed_until_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'upsert', ?6, 0, 0)",
+                params![vehicle.as_str(), revision, entity, id, CAR, json],
+            )
+            .expect("mutation");
+    };
+    row.id = charge.0;
+    row.start_date_ms = charge.1;
+    row.end_date_ms = Some(charge.2);
+    let json = serde_json::to_string(&row).expect("charge json");
+    transaction
+        .execute(
+            "INSERT INTO materialised_charges(vehicle_id, charge_id, car_id, charge_json) VALUES (?1, ?2, ?3, ?4)",
+            params![vehicle.as_str(), charge.0, CAR, json],
+        )
+        .expect("Hub charge");
+    journal("charge", charge.0, &json);
+    for (id, at_ms) in samples {
+        let mut sample =
+            crate::source_db_projection::project_charge_sample(&source_sample(*id, charge.0, *at_ms));
+        sample.charger_power_kw = Some(11.0);
+        sample.charge_energy_added_kwh = Some(2.5);
+        sample.ideal_range_km = Some(310.0);
+        let json = serde_json::to_string(&sample).expect("sample json");
+        transaction
+            .execute(
+                "INSERT INTO materialised_charge_samples(vehicle_id, sample_id, charge_id, sample_json)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![vehicle.as_str(), id, charge.0, json],
+            )
+            .expect("Hub sample");
+        journal("charge_sample", *id, &json);
+    }
+    transaction.commit().expect("commit");
+    publish_sync_mutations_ahead_of_packs(
+        &fixture.store,
+        &fixture.gate,
+        &fixture.cursor_key,
+        fixture.binding.vehicle_id,
+    )
+    .expect("live sync of the Hub's collection");
+}
+
+/// Whether the store holds `id` in `table` (`column` its id column).
+fn stored(fixture: &Fixture, table: &str, column: &str, id: i64) -> bool {
+    fixture
+        .store
+        .open()
+        .unwrap()
+        .query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE vehicle_id = ?1 AND {column} = ?2)"),
+            params![fixture.binding.vehicle_id.to_string(), id],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// A of the third always-on review: a drive still open at the take-over
+/// keeps its source id when the collector closes it, its new positions have
+/// Hub ids. Its close is sealed and the positions the Hub collected reach an
+/// existing and a new 1.4 client. Before the fix nothing was sealed while the
+/// car stayed parked, so the phone never got them.
+#[test]
+fn always_on_inherited_drive_reaches_1_4_clients_once_the_hub_closes_it() {
+    let source = history_open_at_takeover();
+    let fixture = fixture_with_history(&source);
+    let root = crate::private_tempdir().expect("stage root");
+    publish_kept(&fixture, root.path(), "base", &source, None);
+    let env = paired(&fixture);
+    let mut existing = PhysicalClient::bootstrap(&env, &fixture).expect("served after the import");
+    let (hub, clock) = always_on_hub(&fixture, "always-on-inherited");
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+
+    let (p1, p2) = (HUB_ID_BASE + 40, HUB_ID_BASE + 41);
+    close_inherited_drive(&fixture, T + 4 * MINUTE, &[(p1, T + 2 * MINUTE), (p2, T + 4 * MINUTE)]);
+    clock.advance(10 * 60);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    assert!(hub.take_coverage_sealed(), "the inherited drive's close is sealed");
+    assert_eq!(handback(&fixture), published(PhysicalV3PublicationKind::Rotation));
+    for id in [701, 702, p1, p2] {
+        assert!(position_stored(&fixture, id), "position {id} was removed");
+    }
+    assert_eq!(existing.sync(&env, &fixture), "physical_changed_set");
+    assert!(existing.mirror.drives.contains_key(&70));
+    assert_eq!(existing.mirror.positions.get(&p1), Some(&(Some(70), T + 2 * MINUTE)));
+    assert_eq!(existing.mirror.positions.get(&p2), Some(&(Some(70), T + 4 * MINUTE)));
+    assert_eq!(existing.mirror.positions.get(&701).map(|position| position.0), Some(Some(70)));
+    let fresh = PhysicalClient::bootstrap(&paired(&fixture), &fixture).expect("new head served");
+    assert_eq!(fresh.mirror, existing.mirror);
+}
+
+/// H1 of the third always-on review, first path: an always-on build that
+/// recorded no era start collected a drive and stopped before sealing it, a
+/// collection window ran later, then always-on started again. The drive's
+/// position is outside coverage and older than the era mark; the handback
+/// publication must not remove it (provenance, not time, decides).
+#[test]
+fn always_on_handback_keeps_a_row_collected_before_the_era_mark() {
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    publish_kept(&fixture, root.path(), "base", &base_history(), None);
+    let env = paired(&fixture);
+    let mut existing = PhysicalClient::bootstrap(&env, &fixture).expect("served after the import");
+    let (d0, p0) = (HUB_ID_BASE + 5, HUB_ID_BASE + 6);
+    hub_rows(&fixture, &[(d0, T + 2 * MINUTE, T + 8 * MINUTE)], &[(p0, d0, T + 5 * MINUTE)]);
+    window(&fixture, 1, T + 10 * MINUTE, T + 20 * MINUTE);
+    let (hub, clock) = always_on_hub_at(&fixture, "always-on-pre-era", T + 30 * MINUTE);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+
+    let (d1, p1) = (HUB_ID_BASE + 50, HUB_ID_BASE + 51);
+    hub_rows(&fixture, &[(d1, T + 35 * MINUTE, T + 40 * MINUTE)], &[(p1, d1, T + 37 * MINUTE)]);
+    clock.advance(15 * 60);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    assert!(hub.take_coverage_sealed());
+    assert_eq!(handback(&fixture), published(PhysicalV3PublicationKind::Rotation));
+    assert!(position_stored(&fixture, p0), "the handback removed a row collected before the era mark");
+    assert!(stored(&fixture, "materialised_drives", "drive_id", d0));
+    assert_eq!(existing.sync(&env, &fixture), "physical_changed_set");
+    assert_eq!(existing.mirror.positions.get(&p1), Some(&(Some(d1), T + 37 * MINUTE)));
+}
+
+/// The third always-on review's acceptance: a full day of always-on
+/// collection after a take-over with a drive still open (inherited), with
+/// new drives every three hours, two charges, and a drive that lands between
+/// a seal and its publication. Every row the Hub collected stays in the
+/// store and reaches an existing 1.4 client (and a new one, identically) and
+/// the live-sync lineage; the source is never imported again.
+#[test]
+fn always_on_a_day_of_collection_reaches_clients_without_losing_a_row() {
+    let source = history_open_at_takeover();
+    let fixture = fixture_with_history(&source);
+    let root = crate::private_tempdir().expect("stage root");
+    publish_kept(&fixture, root.path(), "base", &source, None);
+    let env = paired(&fixture);
+    let mut phone = PhysicalClient::bootstrap(&env, &fixture).expect("served after the import");
+    let (hub, clock) = always_on_hub(&fixture, "always-on-day");
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+
+    let mut next_id = HUB_ID_BASE + 100;
+    let mut take = || {
+        next_id += 1;
+        next_id
+    };
+    let mut drives = vec![10, 70];
+    let mut positions = vec![701, 702];
+    let mut charges = Vec::new();
+    let mut samples = Vec::new();
+    let mut publications = 0;
+    for minute in 1..=24 * 60_i64 {
+        clock.advance(60);
+        let now = T + minute * MINUTE;
+        if minute == 4 {
+            let (a, b) = (take(), take());
+            close_inherited_drive(&fixture, now, &[(a, now - 2 * MINUTE), (b, now)]);
+            positions.extend([a, b]);
+        }
+        if minute % 180 == 60 {
+            let drive = take();
+            let rows: Vec<(i64, i64, i64)> =
+                (0..5).map(|step| (take(), drive, now - (20 - 5 * step) * MINUTE)).collect();
+            hub_rows(&fixture, &[(drive, now - 25 * MINUTE, now)], &rows);
+            drives.push(drive);
+            positions.extend(rows.iter().map(|row| row.0));
+        }
+        if minute == 650 || minute == 1300 {
+            let charge = take();
+            let rows: Vec<(i64, i64)> = (0..4).map(|step| (take(), now - (45 - 15 * step) * MINUTE)).collect();
+            hub_charge(&fixture, (charge, now - 60 * MINUTE, now), &rows);
+            charges.push(charge);
+            samples.extend(rows.iter().map(|row| row.0));
+        }
+        assert_eq!(hub.tick(), Ok(Phase::Open), "minute {minute}");
+        if hub.take_coverage_sealed() {
+            if minute == 420 {
+                // The next drive lands after the seal, before its publication.
+                let (drive, position) = (take(), take());
+                hub_rows(&fixture, &[(drive, now + 10_000, now + 40_000)], &[(position, drive, now + 20_000)]);
+                drives.push(drive);
+                positions.push(position);
+            }
+            let outcome = handback(&fixture);
+            assert!(
+                matches!(outcome, HandbackPhysicalOutcome::Published(_)),
+                "minute {minute}: {outcome:?}"
+            );
+            publications += 1;
+        }
+        if minute % 120 == 0 {
+            phone.sync(&env, &fixture);
+        }
+        if minute == 10 {
+            // The car is parked after the inherited drive: its Hub positions
+            // reach the phone with no later session to carry them (A).
+            assert_eq!(phone.sync(&env, &fixture), "physical_changed_set");
+            for id in &positions {
+                assert!(phone.mirror.positions.contains_key(id), "position {id} not served after the close");
+            }
+        }
+    }
+    assert!(publications >= 11, "every session was sealed and published: {publications}");
+    phone.sync(&env, &fixture);
+
+    for id in &drives {
+        assert!(stored(&fixture, "materialised_drives", "drive_id", *id), "drive {id} lost");
+        assert!(phone.mirror.drives.contains_key(id), "drive {id} never reached the 1.4 client");
+    }
+    for id in &positions {
+        assert!(position_stored(&fixture, *id), "position {id} lost");
+        assert!(phone.mirror.positions.contains_key(id), "position {id} never reached the 1.4 client");
+    }
+    for id in &charges {
+        assert!(stored(&fixture, "materialised_charges", "charge_id", *id), "charge {id} lost");
+        assert!(phone.mirror.charges.contains_key(id), "charge {id} never reached the 1.4 client");
+    }
+    for id in &samples {
+        assert!(stored(&fixture, "materialised_charge_samples", "sample_id", *id), "sample {id} lost");
+        assert!(phone.mirror.samples.contains_key(id), "sample {id} never reached the 1.4 client");
+    }
+    assert_eq!(phone.mirror.drives.get(&70).map(|drive| drive.1), Some(T + 4 * MINUTE), "the Hub's close");
+    let fresh = PhysicalClient::bootstrap(&paired(&fixture), &fixture).expect("new head served");
+    assert_eq!(fresh.mirror, phone.mirror, "a new phone gets the same day");
+    let live = client(&fixture);
+    for id in &drives[1..] {
+        assert!(live.drives.contains_key(id), "drive {id} missing from the live-sync lineage");
+    }
+    for id in &positions {
+        assert!(live.positions.contains_key(id), "position {id} missing from the live-sync lineage");
+    }
+    assert_eq!(handback(&fixture), HandbackPhysicalOutcome::Current, "nothing left to publish");
+    // The source is history up to the take-over: no import starts.
+    assert!(matches!(
+        fixture.store.begin_import_generation(fixture.binding.account_id, fixture.binding.vehicle_id, CAR, T + 24 * HOUR),
+        Err(crate::db::StoreError::AlwaysOnRecorder { .. })
+    ));
 }
