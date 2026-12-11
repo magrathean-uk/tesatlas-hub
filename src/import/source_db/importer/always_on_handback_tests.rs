@@ -695,6 +695,10 @@ fn always_on_a_history_only_start_hands_back_and_the_refresh_keeps_the_era() {
     );
     let (config, _) = crate::config::HubConfig::from_exact_bytes(text.as_bytes()).expect("history-only config");
     assert!(config.is_history_only());
+    // The start preflight admits the store with the Hub's login and its
+    // always-on state, as `serve` runs it before the hand-back.
+    crate::platform::start_preflight::preflight_history_only(&config)
+        .expect("the history-only start admits the always-on store");
     crate::test_log_capture::arm();
     let handed_back = crate::runtime::operator::authority::hand_back_always_on_at_start(&config);
     let journal = crate::test_log_capture::disarm();

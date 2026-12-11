@@ -27,6 +27,15 @@ fn history_only_config(fixture: &Fixture) -> crate::config::HubConfig {
     config
 }
 
+/// The history-only start as `serve` runs it, at `at_ms`: the start preflight
+/// admits the store that holds the Hub's own login and its always-on state,
+/// then the hand-back. Returns whether the store was the recorder.
+fn history_only_start(config: &crate::config::HubConfig, at_ms: i64) -> bool {
+    crate::platform::start_preflight::preflight_history_only(config)
+        .expect("the history-only start admits the always-on store");
+    crate::runtime::operator::authority::hand_back_always_on_at(config, at_ms)
+}
+
 /// An always-on service start with login claims, its clock at `at_ms`.
 fn always_on_service(
     fixture: &Fixture,
@@ -108,7 +117,7 @@ fn always_on_round_trip_never_covers_the_history_only_day() {
 
     // Day 1: the history-only start hands back; the refresh imports source
     // drive 11 (position 1101) recorded while the Hub did not record.
-    assert!(crate::runtime::operator::authority::hand_back_always_on_at(
+    assert!(history_only_start(
         &config,
         T + HOUR
     ));
@@ -166,7 +175,7 @@ fn always_on_round_trip_never_covers_the_history_only_day() {
     );
 
     // Day 2: hand back again; the refresh reads the same source.
-    assert!(crate::runtime::operator::authority::hand_back_always_on_at(
+    assert!(history_only_start(
         &config,
         T + 9 * HOUR
     ));
@@ -526,7 +535,7 @@ fn always_on_two_daily_cycles_keep_every_collected_and_imported_row_on_every_pho
         // 15:00: the owner starts the history-only Hub; the hand-back seals
         // the night's tail and ends the era there.
         assert!(
-            crate::runtime::operator::authority::hand_back_always_on_at(&config, base + 15 * HOUR),
+            history_only_start(&config, base + 15 * HOUR),
             "day {day}: the history-only start hands back"
         );
         assert_eq!(recorder(&fixture), None, "day {day}: handed back");
@@ -572,7 +581,7 @@ fn always_on_two_daily_cycles_keep_every_collected_and_imported_row_on_every_pho
     }
     // The third night ended the second cycle; its day's refresh reads the
     // same source and still withdraws nothing.
-    assert!(crate::runtime::operator::authority::hand_back_always_on_at(
+    assert!(history_only_start(
         &config,
         T + 2 * DAY + 15 * HOUR
     ));

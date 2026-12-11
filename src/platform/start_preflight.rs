@@ -14,6 +14,12 @@ use std::{
 /// Admit an explicit history-only installation without opening provider keys,
 /// resuming a window or touching collector settings. An empty installation may
 /// start on loopback so that onboarding can import its first vehicle.
+///
+/// A store that collected always-on (the owner's daily hand-back) is admitted
+/// with the Hub's own login, its keyring and its closed window files left in
+/// place and unread; an open window or a held grant is still refused. Any
+/// other store holding provider credentials, a keyring or window files is
+/// refused.
 pub fn preflight_history_only(config: &crate::config::HubConfig) -> io::Result<usize> {
     use crate::{
         auth::credential_envelope::CredentialSlot, collection::window::state::WindowStore,
@@ -50,37 +56,109 @@ pub fn preflight_history_only(config: &crate::config::HubConfig) -> io::Result<u
         crate::server::validate_tls_identity(tls)?;
     }
 
+    // The owner's daily hand-back (always-on by night, history-only by day, one
+    // store): a store that has collected always-on keeps the Hub's own login,
+    // its keyring and its closed window state across the history-only day, so
+    // the next always-on start collects again with the same login. Such a
+    // store carries the always-on era mark, which the service writes only once
+    // the store holds a login. Every other store keeps the refusals below.
+    let database = fs::symlink_metadata(config.database_path());
+    let store = if database.is_ok() {
+        Some(HubStore::open_read_only(&config.data_dir).map_err(io::Error::other)?)
+    } else {
+        None
+    };
+    let collected_always_on = match &store {
+        Some(_) => store_collected_always_on(&config.database_path())?,
+        None => false,
+    };
     let window = WindowStore::new(&window_dir(&config.data_dir));
     for path in [window.trust_path(), window.state_path(), window.ledger_path()] {
         match fs::symlink_metadata(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
+            Ok(_) if collected_always_on => {}
             Ok(_) => return Err(invalid("history-only Hub cannot hold collection permission")),
         }
+    }
+    if collected_always_on {
+        window_permits_no_collection(&window)?;
     }
     let keyring = config.data_dir.join("secrets").join(crate::auth::credential_keys::KEYRING_NAME);
     match fs::symlink_metadata(keyring) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
+        Ok(_) if collected_always_on => {}
         Ok(_) => return Err(invalid("history-only Hub cannot hold a provider credential keyring")),
     }
-    match fs::symlink_metadata(config.database_path()) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound && installation.is_none() => return Ok(0),
-        Err(error) => return Err(error),
-        Ok(_) => {}
-    }
-    let store = HubStore::open_read_only(&config.data_dir).map_err(io::Error::other)?;
+    let store = match (database, store) {
+        (_, Some(store)) => store,
+        (Err(error), None) if error.kind() == io::ErrorKind::NotFound && installation.is_none() => return Ok(0),
+        (Err(error), None) => return Err(error),
+        (Ok(_), None) => unreachable!("a present catalogue is opened above"),
+    };
     if let Some(installation) = installation
         && store.installation_id().map_err(io::Error::other)? != installation
     {
         return Err(invalid("history-only Hub catalogue does not match its installation"));
     }
-    for slot in [CredentialSlot::OwnerApi, CredentialSlot::FleetApi] {
-        if store.credential_pair_presence(slot).map_err(io::Error::other)?.is_some() {
-            return Err(invalid("history-only Hub cannot hold provider credentials"));
+    if !collected_always_on {
+        for slot in [CredentialSlot::OwnerApi, CredentialSlot::FleetApi] {
+            if store.credential_pair_presence(slot).map_err(io::Error::other)?.is_some() {
+                return Err(invalid("history-only Hub cannot hold provider credentials"));
+            }
         }
     }
     store.published_vehicles().map(|vehicles| vehicles.len()).map_err(io::Error::other)
+}
+
+/// Whether the catalogue at `database` has collected always-on: it carries the
+/// always-on era mark ([`crate::db::always_on_era_start`]), kept after every
+/// hand-back. Read-only; the mark is never written here.
+fn store_collected_always_on(database: &Path) -> io::Result<bool> {
+    let connection = rusqlite::Connection::open_with_flags(
+        database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(io::Error::other)?;
+    crate::db::always_on_era_start(&connection)
+        .map(|start| start.is_some())
+        .map_err(io::Error::other)
+}
+
+/// Largest window state file the history-only start reads.
+const WINDOW_STATE_MAX_BYTES: u64 = 1 << 20;
+
+/// A store that collected always-on may keep its window files across a
+/// history-only day, but never a window that permits collection: the state
+/// file, when present, must be a regular, readable `window-state/1` file of a
+/// Closed window with no grant and no drive grace.
+fn window_permits_no_collection(window: &crate::collection::window::state::WindowStore) -> io::Result<()> {
+    use crate::collection::window::state::{Phase, STATE_FORMAT, WindowState};
+    let refused = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "history-only Hub cannot start while a collection window is open or holds a grant",
+        )
+    };
+    let path = window.state_path();
+    let metadata = match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+        Ok(metadata) => metadata,
+    };
+    if !metadata.file_type().is_file() || metadata.len() > WINDOW_STATE_MAX_BYTES {
+        return Err(refused());
+    }
+    let state: WindowState = serde_json::from_slice(&fs::read(&path)?).map_err(|_| refused())?;
+    if state.format != STATE_FORMAT
+        || state.phase != Phase::Closed
+        || state.grant.is_some()
+        || state.drive_grace_until.is_some()
+    {
+        return Err(refused());
+    }
+    Ok(())
 }
 
 /// The leaf certificate of a history-only Hub's private LAN listener must carry
@@ -329,6 +407,85 @@ mod tests {
             backup: Default::default(),
         history: Default::default(),
         }
+    }
+
+    /// The owner's daily hand-back: a store that collected always-on keeps the
+    /// Hub's own login, its keyring and its closed window files across a
+    /// history-only start, which leaves them as they are; an open window, a
+    /// drive grace or an unreadable window state is still refused, and a store
+    /// that never collected always-on keeps every earlier refusal.
+    #[test]
+    fn history_only_start_admits_the_always_on_login_and_still_refuses_an_open_window() {
+        use super::preflight_history_only;
+        use crate::collection::window::state::{Phase, WindowState};
+        use std::{fs, os::unix::fs::DirBuilderExt as _};
+
+        let temporary = crate::private_tempdir().expect("temporary directory");
+        let data = temporary.path().join("data");
+        let store = HubStore::initialize(&data).expect("store");
+        crate::auth::credential_sign_in::seed_owner_pair_for_test(&data, "access-0001", "refresh-0001", None)
+            .expect("the Hub's own login");
+        let config: HubConfig = toml::from_str(&format!(
+            "data_dir = {data:?}\nbind = '127.0.0.1:18443'\n[collector.legacy_auth]\nenabled = false\n\
+             [import_source]\nmode = 'history-only'\n"
+        ))
+        .expect("history-only config");
+        assert!(config.is_history_only());
+        let refused = || preflight_history_only(&config).expect_err("refused").to_string();
+
+        // No always-on era: every earlier refusal holds.
+        assert!(refused().contains("provider credential keyring"), "{}", refused());
+        let window = crate::runtime::operator::window_dir(&data);
+        fs::DirBuilder::new().mode(0o700).create(&window).expect("window directory");
+        fs::write(window.join("trust.json"), b"synthetic retained trust").expect("trust");
+        assert!(refused().contains("collection permission"), "{}", refused());
+
+        // The store collected always-on: its login, keyring and closed window
+        // files stay, untouched.
+        let era = crate::db::begin_always_on_era(&store.open().expect("store"), 1_800_000_000_000).expect("era");
+        assert!(era.is_some(), "the always-on era is recorded");
+        fs::write(window.join("ledger.jsonl"), b"synthetic retained ledger\n").expect("ledger");
+        let closed = serde_json::to_vec(&WindowState::closed()).expect("closed state");
+        fs::write(window.join("state.json"), &closed).expect("state");
+        let keyring = data.join("secrets").join(crate::auth::credential_keys::KEYRING_NAME);
+        let kept = fs::read(&keyring).expect("keyring");
+        let pairs = || -> Option<String> {
+            store
+                .open()
+                .expect("store")
+                .query_row(
+                    "SELECT group_concat(quote(slot) || quote(generation) || quote(access_envelope) ||
+                         quote(refresh_envelope) || quote(next_refresh_at) || quote(written_at_ms), ';')
+                       FROM credential_pairs",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("credential pairs")
+        };
+        let before = pairs();
+        assert!(before.is_some(), "the login is stored");
+        assert_eq!(preflight_history_only(&config).expect("the always-on store starts history-only"), 0);
+        assert_eq!(fs::read(&keyring).expect("keyring"), kept, "the keyring is untouched");
+        assert_eq!(pairs(), before, "the login is untouched");
+
+        // A window that permits collection is still refused.
+        let mut open = WindowState::closed();
+        open.phase = Phase::Open;
+        let mut grace = WindowState::closed();
+        grace.drive_grace_until = Some(1_800_000_600);
+        for state in [
+            serde_json::to_vec(&open).expect("open"),
+            serde_json::to_vec(&grace).expect("grace"),
+            b"not a window state".to_vec(),
+        ] {
+            fs::write(window.join("state.json"), state).expect("state");
+            assert!(refused().contains("collection window is open"), "{}", refused());
+        }
+        fs::remove_file(window.join("state.json")).expect("no state");
+        fs::DirBuilder::new().mode(0o700).create(window.join("state.json")).expect("a folder in its place");
+        assert!(refused().contains("collection window is open"), "{}", refused());
+        fs::remove_dir(window.join("state.json")).expect("no state");
+        assert_eq!(preflight_history_only(&config).expect("no state file"), 0);
     }
 
     /// A never-configured Hub, before and after its empty store exists: idle
