@@ -692,10 +692,11 @@ pub fn store_holds_login(connection: &Connection) -> Result<bool, CoverageError>
 /// The owner's hand-back at `now_ms`: a Hub started on a configuration that
 /// does not collect always-on is no longer the recorder, so imports from the
 /// source run again under the window rules. It closes the always-on era at
-/// that instant: first the drives and charges the Hub closed since its last
-/// seal are sealed, each vehicle only up to just past its newest such row
-/// (the Hub did not record between its stop and this start), then a
-/// zero-length [`COVERAGE_SEALED_ALWAYS_ON_END`] row at the hand-back (never
+/// that instant: open drives and charges close at their last evidence, as
+/// at a window's handback. The final seal extends each vehicle's coverage
+/// to just past its newest materialised row (the Hub did not record
+/// between its stop and this start). A zero-length
+/// [`COVERAGE_SEALED_ALWAYS_ON_END`] row at the hand-back (never
 /// before a recorded close) moves every vehicle's frontier there. The era's
 /// coverage and start marks stay, so the seam still never removes a row the
 /// Hub collected. `None` when the store was not the recorder; else what the
@@ -707,10 +708,28 @@ pub fn end_always_on_recording(
     if always_on_recorder_since(connection)?.is_none() {
         return Ok(None);
     }
-    let report = seal_always_on_coverage_until(connection, None, &std::collections::BTreeMap::new())?;
     let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
-    if transaction.execute("DELETE FROM hub_metadata WHERE key = ?1", [ALWAYS_ON_RECORDER_KEY])? == 0 {
+    if always_on_recorder_since(&transaction)?.is_none() {
         return Ok(None);
+    }
+    let mut report = AlwaysOnSealReport::default();
+    if always_on_sealing_ready(&transaction)? {
+        close_open_sessions_at_handback(&transaction, &|_| now_ms)?;
+        for (vehicle, mark) in always_on_vehicle_marks(&transaction)? {
+            match plan_vehicle_seal(&transaction, &vehicle, None)? {
+                VehicleSealPlan::Nothing => {
+                    report.settled.insert(vehicle, mark);
+                }
+                VehicleSealPlan::Deferred => {}
+                VehicleSealPlan::Seal { since, until, complete } => {
+                    let seal = write_always_on_seal(&transaction, &vehicle, since, until)?;
+                    report.sealed.push(seal);
+                    if complete {
+                        report.settled.insert(vehicle, mark);
+                    }
+                }
+            }
+        }
     }
     if coverage_table_present(&transaction)? {
         let newest_close: Option<i64> = transaction.query_row(
@@ -727,6 +746,7 @@ pub fn end_always_on_recording(
             params![seq, COVERAGE_ALWAYS_ON_DIGEST, at_ms, COVERAGE_SEALED_ALWAYS_ON_END],
         )?;
     }
+    transaction.execute("DELETE FROM hub_metadata WHERE key = ?1", [ALWAYS_ON_RECORDER_KEY])?;
     transaction.commit()?;
     Ok(Some(report))
 }
@@ -1071,26 +1091,8 @@ pub fn seal_always_on_coverage(
     now_ms: i64,
     settled: &std::collections::BTreeMap<String, String>,
 ) -> Result<AlwaysOnSealReport, CoverageError> {
-    seal_always_on_coverage_until(connection, Some(now_ms), settled)
-}
-
-/// [`seal_always_on_coverage`]; with no `now_ms` each seal ends just past the
-/// vehicle's newest row (see [`plan_vehicle_seal`]).
-fn seal_always_on_coverage_until(
-    connection: &Connection,
-    now_ms: Option<i64>,
-    settled: &std::collections::BTreeMap<String, String>,
-) -> Result<AlwaysOnSealReport, CoverageError> {
     let mut report = AlwaysOnSealReport::default();
-    if !coverage_table_present(connection)? || always_on_era_start(connection)?.is_none() {
-        return Ok(report);
-    }
-    let open_window: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM collection_coverage WHERE closed_at_ms IS NULL)",
-        [],
-        |row| row.get(0),
-    )?;
-    if open_window {
+    if !always_on_sealing_ready(connection)? {
         return Ok(report);
     }
     let marks = always_on_vehicle_marks(connection)?;
@@ -1102,7 +1104,7 @@ fn seal_always_on_coverage_until(
                 report.settled.insert(vehicle.clone(), mark.clone());
                 continue;
             }
-            match plan_vehicle_seal(&snapshot, vehicle, now_ms)? {
+            match plan_vehicle_seal(&snapshot, vehicle, Some(now_ms))? {
                 VehicleSealPlan::Nothing => {
                     report.settled.insert(vehicle.clone(), mark.clone());
                 }
@@ -1131,40 +1133,59 @@ fn seal_always_on_coverage_until(
         if until_ms <= since {
             continue;
         }
-        let gaps: Vec<CoverageGap> = store_gaps_within(&transaction, since, until_ms, true)?
-            .into_iter()
-            .filter(|gap| gap.vehicle_id.as_deref().is_none_or(|id| id == vehicle))
-            .collect();
-        let gaps_json = serde_json::to_string(&gaps)
-            .map_err(|error| CoverageError::Malformed(error.to_string()))?;
-        let mut ends = serde_json::Map::new();
-        ends.insert(vehicle.clone(), Value::from(until_ms));
-        let seq = next_always_on_seq(&transaction)?;
-        transaction.execute(
-            "INSERT INTO collection_coverage
-                 (seq, grant_digest, opened_at_ms, closed_at_ms, gaps_json, vehicle_ends_json, sealed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                seq,
-                COVERAGE_ALWAYS_ON_DIGEST,
-                since,
-                until_ms,
-                gaps_json,
-                Value::Object(ends).to_string(),
-                COVERAGE_SEALED_HANDBACK
-            ],
-        )?;
+        report.sealed.push(write_always_on_seal(&transaction, &vehicle, since, until_ms)?);
         if complete && until_ms == until {
             report.settled.insert(vehicle.clone(), mark);
         }
-        report.sealed.push(AlwaysOnVehicleSeal {
-            vehicle_id: vehicle,
-            since_ms: since,
-            until_ms,
-        });
     }
     transaction.commit()?;
     Ok(report)
+}
+
+fn always_on_sealing_ready(connection: &Connection) -> Result<bool, CoverageError> {
+    if always_on_era_start(connection)?.is_none() {
+        return Ok(false);
+    }
+    Ok(connection.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM collection_coverage WHERE closed_at_ms IS NULL)",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+fn write_always_on_seal(
+    transaction: &Transaction<'_>,
+    vehicle: &str,
+    since_ms: i64,
+    until_ms: i64,
+) -> Result<AlwaysOnVehicleSeal, CoverageError> {
+    let gaps: Vec<CoverageGap> = store_gaps_within(transaction, since_ms, until_ms, true)?
+        .into_iter()
+        .filter(|gap| gap.vehicle_id.as_deref().is_none_or(|id| id == vehicle))
+        .collect();
+    let gaps_json = serde_json::to_string(&gaps)
+        .map_err(|error| CoverageError::Malformed(error.to_string()))?;
+    let ends_json = serde_json::json!({ vehicle: until_ms }).to_string();
+    let seq = next_always_on_seq(transaction)?;
+    transaction.execute(
+        "INSERT INTO collection_coverage
+             (seq, grant_digest, opened_at_ms, closed_at_ms, gaps_json, vehicle_ends_json, sealed)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            seq,
+            COVERAGE_ALWAYS_ON_DIGEST,
+            since_ms,
+            until_ms,
+            gaps_json,
+            ends_json,
+            COVERAGE_SEALED_HANDBACK
+        ],
+    )?;
+    Ok(AlwaysOnVehicleSeal {
+        vehicle_id: vehicle.to_owned(),
+        since_ms,
+        until_ms,
+    })
 }
 
 /// Merges `pieces` into sorted, disjoint, half-open intervals.

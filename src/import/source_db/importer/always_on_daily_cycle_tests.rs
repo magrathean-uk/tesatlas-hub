@@ -8,6 +8,7 @@
 //! Synthetic data only.
 
 use super::super::super::super::super::charges::{ChargeClient, charge_heads};
+use super::super::super::super::PhysicalMirror;
 use super::*;
 use std::path::Path;
 
@@ -494,6 +495,210 @@ fn source_day(history: &mut SourceDbHistory, day: i64, base: i64) -> Rows {
         charges: vec![charge],
         samples: vec![sample(1), sample(2)],
     }
+}
+
+/// The collector stops with two children still in the lifecycle's open rows.
+fn collect_open_tail(fixture: &Fixture, drive: bool, id: i64, start: i64, last: i64) {
+    use crate::lifecycle::{LifecycleDelta, OpenSessionState, VehiclePhase};
+
+    let mut state = OpenSessionState::new();
+    let mut delta = LifecycleDelta::default();
+    if drive {
+        state.phase = VehiclePhase::Driving;
+        state.open_drive = Some(
+            serde_json::from_value(serde_json::json!({
+                "id": id, "car_id": CAR, "start_date_ms": start, "position_count": 2,
+                "outside_temp_sum": 0.0, "outside_temp_count": 0,
+                "first_odometer": 1000.0, "last_odometer": 1004.0,
+                "last_position_date_ms": last, "last_folded_at_ms": last, "last_motion_at_ms": last,
+            }))
+            .unwrap(),
+        );
+        delta.open_drive_positions = vec![
+            crate::lifecycle::imported_position(&source_position(id + 1, Some(id), start)),
+            crate::lifecycle::imported_position(&source_position(id + 2, Some(id), last)),
+        ];
+    } else {
+        state.phase = VehiclePhase::Charging;
+        state.open_charge = Some(
+            serde_json::from_value(serde_json::json!({
+                "id": id, "car_id": CAR, "start_date_ms": start, "sample_count": 2,
+                "outside_temp_sum": 0.0, "outside_temp_count": 0,
+                "start_battery_level": 40, "last_sample_timestamp_ms": last,
+            }))
+            .unwrap(),
+        );
+        delta.open_charge_samples = [start, last]
+            .into_iter()
+            .enumerate()
+            .map(|(index, at)| {
+                crate::source_db_projection::project_charge_sample(&source_sample(
+                    id + 1 + index as i64,
+                    id,
+                    at,
+                ))
+            })
+            .collect();
+    }
+    fixture
+        .store
+        .commit_lifecycle_delta(&crate::db::LifecycleCommit {
+            vehicle_id: fixture.binding.vehicle_id,
+            car_id: CAR,
+            open_session_json: &state.encode().unwrap(),
+            last_observation_id: 0,
+            quarantined: false,
+            updated_at_ms: last,
+            delta: &delta,
+        })
+        .unwrap();
+}
+
+fn daily_cycle_with_open_tail(drive: bool) {
+    let mut source = base_history();
+    // The physical charge needs a position to reference, even when the
+    // collector has only recorded charge samples during this era.
+    source
+        .positions
+        .push(source_position(101, Some(10), T - 5 * HOUR));
+    let fixture = fixture_with_history(&source);
+    let root = crate::private_tempdir().expect("stage root");
+    let claims = crate::private_tempdir().expect("claims");
+    let config = history_only_config(&fixture);
+    publish_kept(&fixture, root.path(), "base", &source, None);
+    let env = paired(&fixture);
+    let mut phone = PhysicalClient::bootstrap(&env, &fixture).expect("1.4 base");
+    let mut expected = phone.mirror.clone();
+
+    take_over_login(&fixture);
+    let (hub, _) = always_on_service(&fixture, claims.path(), "open-tail", T - HOUR);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    assert!(recorder(&fixture).is_some());
+    let cutover = T + 15 * HOUR;
+    let start = cutover - 10 * MINUTE;
+    let last = cutover - 500;
+    let hub_id = HUB_ID_BASE + 400;
+    collect_open_tail(&fixture, drive, hub_id, start, last);
+    assert!(!covered(&fixture, last));
+    drop(hub);
+
+    assert!(history_only_start(&config, cutover));
+    assert_eq!(recorder(&fixture), None);
+    assert!(covered(&fixture, last), "the last Hub row is covered");
+    assert!(
+        !covered(&fixture, cutover),
+        "the history-only day begins here"
+    );
+    let open_rows: i64 = fixture
+        .store
+        .open()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM lifecycle_open_rows WHERE vehicle_id = ?1",
+            [fixture.binding.vehicle_id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(open_rows, 0, "the Hub children are materialised");
+    let publication = handback(&fixture);
+    assert!(
+        matches!(publication, HandbackPhysicalOutcome::Published(_)),
+        "{publication:?}"
+    );
+    assert!(
+        !history_only_start(&config, cutover + 1),
+        "the hand-back is idempotent"
+    );
+
+    let check_physical = |phone: &mut PhysicalClient, expected: &PhysicalMirror| {
+        phone.sync(&env, &fixture);
+        assert_eq!(&phone.mirror, expected, "existing 1.4 phone");
+        let fresh = PhysicalClient::bootstrap(&paired(&fixture), &fixture).expect("new 1.4 phone");
+        assert_eq!(&fresh.mirror, expected, "new 1.4 phone");
+    };
+    let check_refreshed = |phone: &mut PhysicalClient, expected: &PhysicalMirror| {
+        check_physical(phone, expected);
+        let lineage = client(&fixture);
+        assert_eq!(lineage.drives, expected.drives, "2.1 drives");
+        assert_eq!(lineage.positions, expected.positions, "2.1 positions");
+        let mut charges = ChargeClient::default();
+        for rows in charge_heads(&fixture.store, fixture.binding.vehicle_id) {
+            charges.apply(&rows);
+        }
+        assert_eq!(charges.charges, expected.charges, "2.1 charges");
+        assert_eq!(charges.samples, expected.samples, "2.1 samples");
+    };
+    if drive {
+        expected.drives.insert(hub_id, (start, last));
+        expected.positions.insert(hub_id + 1, (Some(hub_id), start));
+        expected.positions.insert(hub_id + 2, (Some(hub_id), last));
+    } else {
+        expected.charges.insert(hub_id, (start, Some(last)));
+        expected.samples.insert(hub_id + 1, (hub_id, start));
+        expected.samples.insert(hub_id + 2, (hub_id, last));
+    }
+    check_physical(&mut phone, &expected);
+
+    // The source takes up the same trip or plug-in. Its first reading
+    // repeats the Hub's last instant; its second is exactly at the cutover.
+    let source_id = 20;
+    let end = cutover + 10 * MINUTE;
+    if drive {
+        source.drives.push(source_drive(source_id, last, end));
+        source.positions.extend([
+            source_position(201, Some(source_id), last),
+            source_position(202, Some(source_id), cutover),
+            source_position(203, Some(source_id), end),
+        ]);
+        expected.drives.insert(source_id, (last, end));
+        expected.positions.insert(202, (Some(source_id), cutover));
+        expected.positions.insert(203, (Some(source_id), end));
+    } else {
+        source
+            .charging_processes
+            .push(source_process(source_id, last, end));
+        source.charges.extend([
+            source_sample(201, source_id, last),
+            source_sample(202, source_id, cutover),
+            source_sample(203, source_id, end),
+        ]);
+        expected.charges.insert(source_id, (last, Some(end)));
+        expected.samples.insert(202, (source_id, cutover));
+        expected.samples.insert(203, (source_id, end));
+    }
+    refresh(
+        &fixture,
+        root.path(),
+        "day",
+        &source,
+        T + 23 * HOUR - MINUTE,
+    );
+    check_refreshed(&mut phone, &expected);
+
+    // The next always-on era and an unchanged source refresh must keep
+    // both portions on the phones.
+    let (hub, _) = always_on_service(&fixture, claims.path(), "next-night", T + DAY - HOUR);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    drop(hub);
+    assert!(history_only_start(&config, cutover + DAY));
+    refresh(
+        &fixture,
+        root.path(),
+        "next-day",
+        &source,
+        T + DAY + 23 * HOUR - MINUTE,
+    );
+    check_refreshed(&mut phone, &expected);
+}
+
+#[test]
+fn always_on_daily_cycle_hands_back_an_open_drive() {
+    daily_cycle_with_open_tail(true);
+}
+
+#[test]
+fn always_on_daily_cycle_hands_back_an_open_charge() {
+    daily_cycle_with_open_tail(false);
 }
 
 /// The owner's pattern for two full days (DEC-050 fix round acceptance):
