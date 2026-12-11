@@ -553,19 +553,7 @@ fn always_on_recorder_wakes_a_waiting_1_7_phone_and_sends_a_1_4_phone_the_collec
     assert_eq!(recorder(), None, "no login yet");
 
     // The take-over stores the source's login (a synthetic owner pair).
-    fixture
-        .store
-        .open()
-        .unwrap()
-        .execute(
-            "INSERT INTO credential_pairs(account_id, slot, origin, refresh_owner, generation, access_envelope,
-                 refresh_envelope, refresh_present, refresh_fingerprint, expires_at, next_refresh_at, client_id,
-                 region, migrated, written_at_ms)
-             VALUES (1, 'owner_api', 'source_token', 'hub', ?1, zeroblob(68), zeroblob(68), 1, zeroblob(32),
-                 ?2, ?3, NULL, NULL, 0, ?3)",
-            params![Uuid::from_u128(0x7a).to_string(), T / 1000 + 8 * 3600, T / 1000],
-        )
-        .expect("taken-over login");
+    take_over_login(&fixture);
     clock.advance(10 * 60);
     assert_eq!(hub.tick(), Ok(Phase::Open));
     assert!(recorder().is_some(), "with the login the Hub is the recorder");
@@ -624,3 +612,120 @@ fn always_on_recorder_wakes_a_waiting_1_7_phone_and_sends_a_1_4_phone_the_collec
     assert_eq!(phone_1_4.mirror, phone_1_7.mirror);
     assert!(position_stored(&fixture, position), "the Hub's row is kept");
 }
+
+/// The take-over: the store holds the source's login (a synthetic owner pair).
+fn take_over_login(fixture: &Fixture) {
+    fixture
+        .store
+        .open()
+        .unwrap()
+        .execute(
+            "INSERT INTO credential_pairs(account_id, slot, origin, refresh_owner, generation, access_envelope,
+                 refresh_envelope, refresh_present, refresh_fingerprint, expires_at, next_refresh_at, client_id,
+                 region, migrated, written_at_ms)
+             VALUES (1, 'owner_api', 'source_token', 'hub', ?1, zeroblob(68), zeroblob(68), 1, zeroblob(32),
+                 ?2, ?3, NULL, NULL, 0, ?3)",
+            params![Uuid::from_u128(0x7a).to_string(), T / 1000 + 8 * 3600, T / 1000],
+        )
+        .expect("taken-over login");
+}
+
+/// The owner's daily hand-back (record overnight, history-only by day): the
+/// recorder's Hub is started again on a history-only configuration, with no
+/// `[collector]` and so no window controller. Its start hands the recording
+/// back, so the next history refresh imports the source again; the drives the
+/// Hub collected in the era, sealed and not yet sealed, stay in the store.
+#[test]
+fn always_on_a_history_only_start_hands_back_and_the_refresh_keeps_the_era() {
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    publish_kept(&fixture, root.path(), "base", &base_history(), None);
+    let claims = crate::private_tempdir().expect("claims");
+    let clock = Arc::new(ManualClock::new(T / 1000));
+    let data = fixture._temporary.path().to_path_buf();
+    let hub = WindowController::start_always_on_with_login_claims(
+        WindowConfig {
+            dir: data.join("window"),
+            claim_path: data.join("claim/host-claim.lock"),
+            host_id: "always-on-history-only".to_owned(),
+        },
+        WindowDeps {
+            clock: clock.clone(),
+            anchor: Arc::new(MemoryAnchor::new()),
+            probe: Arc::new(ManualProbe::new(0.0)),
+            gate: EgressGate::new(clock.clone()),
+            handback: Arc::new(NoHighWater),
+        },
+        Some(claims.path().join("home/.local/state/tesatlas-hub/logins")),
+    );
+    let recorder = || crate::db::always_on_recorder_since(&fixture.store.open().unwrap()).unwrap();
+    let refused = || {
+        matches!(
+            fixture.store.begin_import_generation(
+                fixture.binding.account_id,
+                fixture.binding.vehicle_id,
+                CAR,
+                T + 4 * HOUR
+            ),
+            Err(crate::db::StoreError::AlwaysOnRecorder { .. })
+        )
+    };
+    take_over_login(&fixture);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    assert!(recorder().is_some(), "with the login the Hub is the recorder");
+
+    // The Hub collects a drive and seals it, then a second drive it has not
+    // sealed when the owner stops it.
+    let (d1, p1) = (HUB_ID_BASE + 80, HUB_ID_BASE + 81);
+    hub_rows(&fixture, &[(d1, T + 15 * MINUTE, T + 40 * MINUTE)], &[(p1, d1, T + 25 * MINUTE)]);
+    clock.advance(45 * 60);
+    assert_eq!(hub.tick(), Ok(Phase::Open));
+    assert!(hub.take_coverage_sealed(), "the first drive is sealed");
+    assert_eq!(handback(&fixture), published(PhysicalV3PublicationKind::Rotation));
+    let (d2, p2) = (HUB_ID_BASE + 90, HUB_ID_BASE + 91);
+    hub_rows(&fixture, &[(d2, T + 50 * MINUTE, T + 70 * MINUTE)], &[(p2, d2, T + 60 * MINUTE)]);
+    drop(hub);
+    assert!(refused(), "stopped, the store is still the recorder");
+
+    // The hand-back: a history-only configuration, as the owner's VPS uses.
+    let text = format!(
+        "data_dir = '{}'\nbind = '127.0.0.1:8080'\n[collector.legacy_auth]\nenabled = false\n\
+         [import_source]\nmode = 'history-only'\n",
+        data.display()
+    );
+    let (config, _) = crate::config::HubConfig::from_exact_bytes(text.as_bytes()).expect("history-only config");
+    assert!(config.is_history_only());
+    crate::test_log_capture::arm();
+    let handed_back = crate::runtime::operator::authority::hand_back_always_on_at_start(&config);
+    let journal = crate::test_log_capture::disarm();
+    assert!(handed_back, "the history-only start hands the recording back");
+    assert!(journal.contains("always-on recording handed back"), "{journal}");
+    assert_eq!(recorder(), None, "handed back");
+    assert!(
+        crate::db::always_on_era_start(&fixture.store.open().unwrap()).unwrap().is_some(),
+        "the era mark stays"
+    );
+
+    // The next history refresh imports the source again, with a drive the
+    // source recorded after the hand-back, and keeps every row of the era.
+    let mut refreshed = base_history();
+    let mut later = refreshed.drives[0].clone();
+    later.id = 11;
+    later.start_date_ms = T + 3 * HOUR;
+    later.end_date_ms = Some(T + 3 * HOUR + 10 * MINUTE);
+    refreshed.drives.push(later);
+    import_drives(&fixture, root.path(), "refresh", &refreshed, T + 4 * HOUR);
+    assert!(stored(&fixture, "materialised_drives", "drive_id", 11), "the source is imported again");
+    for (drive, position) in [(d1, p1), (d2, p2)] {
+        assert!(stored(&fixture, "materialised_drives", "drive_id", drive), "Hub drive {drive} lost");
+        assert!(position_stored(&fixture, position), "Hub position {position} lost");
+    }
+    assert!(
+        !crate::runtime::operator::authority::hand_back_always_on_at_start(&config),
+        "nothing left to hand back"
+    );
+}
+
+// The owner's daily cycle (DEC-050 fix round of the hand-back).
+#[path = "always_on_daily_cycle_tests.rs"]
+mod daily_cycle;

@@ -593,6 +593,12 @@ pub const COVERAGE_ALWAYS_ON_DIGEST: &str = "always-on";
 /// began in this store (its era start): it covers nothing.
 pub const COVERAGE_SEALED_ALWAYS_ON_START: &str = "always-on-start";
 
+/// `sealed` of the zero-length row the owner's hand-back writes at its
+/// instant: the always-on era ends there. No seal of that era reaches past
+/// it, and the next always-on start begins a new era from its own start, so
+/// the rows imported while the Hub did not record are never covered.
+pub const COVERAGE_SEALED_ALWAYS_ON_END: &str = "always-on-end";
+
 /// The `hub_metadata` key that makes this store the recorder of its car(s):
 /// its value is where always-on collection began (ms). It is written the
 /// first time an always-on Hub holds its collection claim with a login in the
@@ -683,21 +689,46 @@ pub fn store_holds_login(connection: &Connection) -> Result<bool, CoverageError>
     Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM credential_pairs)", [], |row| row.get(0))?)
 }
 
-/// The owner's hand-back: a Hub started in windows mode is no longer the
-/// recorder, so imports from the source run again under the window rules.
-/// Returns whether the store was the recorder. The always-on coverage and
-/// era marks stay, so the seam still never removes a row from the era that
-/// lies outside closed coverage.
-pub fn end_always_on_recording(connection: &Connection) -> Result<bool, CoverageError> {
-    let present: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'hub_metadata')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !present {
-        return Ok(false);
+/// The owner's hand-back at `now_ms`: a Hub started on a configuration that
+/// does not collect always-on is no longer the recorder, so imports from the
+/// source run again under the window rules. It closes the always-on era at
+/// that instant: first the drives and charges the Hub closed since its last
+/// seal are sealed, each vehicle only up to just past its newest such row
+/// (the Hub did not record between its stop and this start), then a
+/// zero-length [`COVERAGE_SEALED_ALWAYS_ON_END`] row at the hand-back (never
+/// before a recorded close) moves every vehicle's frontier there. The era's
+/// coverage and start marks stay, so the seam still never removes a row the
+/// Hub collected. `None` when the store was not the recorder; else what the
+/// closing seal sealed.
+pub fn end_always_on_recording(
+    connection: &Connection,
+    now_ms: i64,
+) -> Result<Option<AlwaysOnSealReport>, CoverageError> {
+    if always_on_recorder_since(connection)?.is_none() {
+        return Ok(None);
     }
-    Ok(connection.execute("DELETE FROM hub_metadata WHERE key = ?1", [ALWAYS_ON_RECORDER_KEY])? > 0)
+    let report = seal_always_on_coverage_until(connection, None, &std::collections::BTreeMap::new())?;
+    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    if transaction.execute("DELETE FROM hub_metadata WHERE key = ?1", [ALWAYS_ON_RECORDER_KEY])? == 0 {
+        return Ok(None);
+    }
+    if coverage_table_present(&transaction)? {
+        let newest_close: Option<i64> = transaction.query_row(
+            "SELECT MAX(closed_at_ms) FROM collection_coverage",
+            [],
+            |row| row.get(0),
+        )?;
+        let at_ms = newest_close.map_or(now_ms, |closed| closed.max(now_ms));
+        let seq = next_always_on_seq(&transaction)?;
+        transaction.execute(
+            "INSERT INTO collection_coverage
+                 (seq, grant_digest, opened_at_ms, closed_at_ms, gaps_json, vehicle_ends_json, sealed)
+             VALUES (?1, ?2, ?3, ?3, '[]', NULL, ?4)",
+            params![seq, COVERAGE_ALWAYS_ON_DIGEST, at_ms, COVERAGE_SEALED_ALWAYS_ON_END],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(Some(report))
 }
 
 fn next_always_on_seq(connection: &Connection) -> Result<i64, CoverageError> {
@@ -712,7 +743,10 @@ fn next_always_on_seq(connection: &Connection) -> Result<i64, CoverageError> {
 
 /// Records that always-on collection runs from here on (H1 of the second
 /// always-on review), unless the store's newest coverage is already
-/// always-on's (a restart carries on from its last seal). The mark is a
+/// always-on's and the store is still its recorder (a restart carries on from
+/// its last seal). After a hand-back ([`end_always_on_recording`]) a new era
+/// begins, never before the hand-back, so the coverage of this era never
+/// reaches back over the rows imported in between. The mark is a
 /// zero-length closed row, so no vehicle's coverage or head digest moves. It
 /// starts at the earliest Hub-range row newer than every closed coverage row
 /// when that is before `now_ms` (an always-on build that recorded no start
@@ -725,20 +759,23 @@ pub fn begin_always_on_era(connection: &Connection, now_ms: i64) -> Result<Optio
         return Ok(None);
     }
     let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
-    let newest: Option<(String, i64)> = transaction
+    let newest: Option<(String, String, i64)> = transaction
         .query_row(
-            "SELECT grant_digest, closed_at_ms FROM collection_coverage
+            "SELECT grant_digest, sealed, closed_at_ms FROM collection_coverage
               WHERE closed_at_ms IS NOT NULL ORDER BY closed_at_ms DESC, seq DESC LIMIT 1",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    if newest
-        .as_ref()
-        .is_some_and(|(digest, _)| digest == COVERAGE_ALWAYS_ON_DIGEST)
+    // A store with the metadata table and no recorder key was handed back
+    // (an earlier build wrote no end mark): its era is over too.
+    let handed_back = hub_metadata_present(&transaction)? && always_on_recorder_since(&transaction)?.is_none();
+    if !handed_back
+        && newest.as_ref().is_some_and(|(digest, sealed, _)| {
+            digest == COVERAGE_ALWAYS_ON_DIGEST && sealed != COVERAGE_SEALED_ALWAYS_ON_END
+        })
     {
-        // A restart (or always-on again after a hand-back with no window
-        // since): the era goes on; the store is the recorder from its start.
+        // A restart: the era goes on; the store is the recorder from its start.
         let era: Option<i64> = transaction.query_row(
             "SELECT MAX(opened_at_ms) FROM collection_coverage WHERE grant_digest = ?1 AND sealed = ?2",
             params![COVERAGE_ALWAYS_ON_DIGEST, COVERAGE_SEALED_ALWAYS_ON_START],
@@ -750,7 +787,7 @@ pub fn begin_always_on_era(connection: &Connection, now_ms: i64) -> Result<Optio
         transaction.commit()?;
         return Ok(None);
     }
-    let newest_close = newest.map(|(_, closed)| closed);
+    let newest_close = newest.map(|(_, _, closed)| closed);
     let earliest = earliest_hub_row_moment(&transaction, newest_close)?;
     let start = earliest.map_or(now_ms, |earliest| earliest.min(now_ms));
     let start = newest_close.map_or(start, |closed| start.max(closed));
@@ -766,14 +803,13 @@ pub fn begin_always_on_era(connection: &Connection, now_ms: i64) -> Result<Optio
     Ok(Some(start))
 }
 
+fn hub_metadata_present(connection: &Connection) -> Result<bool, CoverageError> {
+    named_table_present(connection, "hub_metadata")
+}
+
 /// Makes the store the recorder from `since_ms` unless it already is.
 fn mark_recorder(connection: &Connection, since_ms: i64) -> Result<(), CoverageError> {
-    let present: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'hub_metadata')",
-        [],
-        |row| row.get(0),
-    )?;
-    if present {
+    if hub_metadata_present(connection)? {
         connection.execute(
             "INSERT OR IGNORE INTO hub_metadata(key, value) VALUES (?1, ?2)",
             params![ALWAYS_ON_RECORDER_KEY, since_ms.to_string()],
@@ -985,10 +1021,12 @@ enum VehicleSealPlan {
     Seal { since: i64, until: i64, complete: bool },
 }
 
+/// `now_ms` absent (the hand-back's closing seal): the seal ends just past
+/// the vehicle's newest row instead of at the clock.
 fn plan_vehicle_seal(
     transaction: &Transaction<'_>,
     vehicle: &str,
-    now_ms: i64,
+    now_ms: Option<i64>,
 ) -> Result<VehicleSealPlan, CoverageError> {
     let Some(since) = vehicle_coverage_frontier(transaction, vehicle)? else {
         return Ok(VehicleSealPlan::Nothing);
@@ -996,7 +1034,8 @@ fn plan_vehicle_seal(
     let Some(newest) = newest_closed_hub_moment(transaction, vehicle, since)? else {
         return Ok(VehicleSealPlan::Nothing);
     };
-    let target = now_ms.max(newest.saturating_add(1));
+    let past_newest = newest.saturating_add(1);
+    let target = now_ms.map_or(past_newest, |now| now.max(past_newest));
     let until = vehicle_open_session_ms(transaction, vehicle)?.map_or(target, |open| open.min(target));
     if until <= since {
         return Ok(VehicleSealPlan::Deferred);
@@ -1030,6 +1069,16 @@ fn plan_vehicle_seal(
 pub fn seal_always_on_coverage(
     connection: &Connection,
     now_ms: i64,
+    settled: &std::collections::BTreeMap<String, String>,
+) -> Result<AlwaysOnSealReport, CoverageError> {
+    seal_always_on_coverage_until(connection, Some(now_ms), settled)
+}
+
+/// [`seal_always_on_coverage`]; with no `now_ms` each seal ends just past the
+/// vehicle's newest row (see [`plan_vehicle_seal`]).
+fn seal_always_on_coverage_until(
+    connection: &Connection,
+    now_ms: Option<i64>,
     settled: &std::collections::BTreeMap<String, String>,
 ) -> Result<AlwaysOnSealReport, CoverageError> {
     let mut report = AlwaysOnSealReport::default();
@@ -1384,13 +1433,13 @@ mod always_on_recorder_tests {
 
         // Handed back: the window rules apply again, with the era cut by time
         // (a row from before the era start may be removed, one from it on not).
-        assert!(end_always_on_recording(&connection).unwrap());
         connection
             .execute(
                 "UPDATE collection_coverage SET opened_at_ms = ?1, closed_at_ms = ?1 WHERE sealed = ?2",
                 params![ERA, COVERAGE_SEALED_ALWAYS_ON_START],
             )
             .unwrap();
+        assert!(end_always_on_recording(&connection, ERA).unwrap().is_some());
         refuse_always_on_removals_in_transaction(&connection, &key, &removes_position)
             .expect("before the era, a handed-back store follows the window rules");
     }
