@@ -348,34 +348,40 @@ pub(crate) fn write_coverage_handback(dir: &Path, window: &WindowCoverage) -> bo
     written.is_ok()
 }
 
-/// The owner's hand-back (third always-on review): a Hub started on a
-/// configuration that does not collect always-on (collection windows, or a
-/// history-only Hub with no collector at all) is no longer the recorder of the
-/// store in `data_dir`, so imports from the source run again under the window
-/// rules. The always-on coverage and era marks stay. A store that cannot be
-/// opened keeps its state and is handed back at the next such start. Returns
-/// whether the store was the recorder.
-pub fn hand_back_always_on_recording(data_dir: &Path) -> bool {
+/// The owner's hand-back (third always-on review) at `now_ms`: a Hub started
+/// on a configuration that does not collect always-on (collection windows, or
+/// a history-only Hub with no collector at all) is no longer the recorder of
+/// the store in `data_dir`, so imports from the source run again under the
+/// window rules. The always-on era closes at that instant
+/// ([`end_always_on_recording`]): what the Hub closed since its last seal is
+/// sealed, nothing later ever is, and a later always-on start begins a new
+/// era. A store that cannot be opened keeps its state and is handed back at
+/// the next such start. `None` when the store was not the recorder; else
+/// what the closing seal sealed (its 1.4 heads are planned again when it
+/// sealed anything).
+pub fn hand_back_always_on_recording(data_dir: &Path, now_ms: i64) -> Option<AlwaysOnSealReport> {
     let ended = open_coverage_store(data_dir).and_then(|connection| match connection {
-        Some(connection) => end_always_on_recording(&connection),
-        None => Ok(false),
+        Some(connection) => end_always_on_recording(&connection, now_ms),
+        None => Ok(None),
     });
     match ended {
-        Ok(true) => {
+        Ok(Some(report)) => {
             tracing::info!(
+                at_ms = now_ms,
+                sealed = report.sealed.len(),
                 "always-on recording handed back: this Hub collects in windows again and its source \
                  database may be imported again"
             );
-            true
+            Some(report)
         }
-        Ok(false) => false,
+        Ok(None) => None,
         Err(error) => {
             tracing::warn!(
                 %error,
                 "always-on recording could not be handed back; the next start that does not collect \
                  always-on retries"
             );
-            false
+            None
         }
     }
 }
@@ -415,8 +421,8 @@ impl WindowController {
     /// The owner's hand-back at a windows-mode start: see
     /// [`hand_back_always_on_recording`].
     fn hand_back_always_on_recording(&self) {
-        if let Some(dir) = self.data_dir() {
-            hand_back_always_on_recording(&dir);
+        if let (Some(dir), Some(now_ms)) = (self.data_dir(), self.clock.wall().checked_mul(1000)) {
+            hand_back_always_on_recording(&dir, now_ms);
         }
     }
 

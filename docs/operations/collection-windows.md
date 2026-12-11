@@ -147,8 +147,12 @@ mode = "always_on"
   always-on ends the recording (logged as "always-on recording handed back");
   the rows the Hub collected stay, and
   an import never removes those recorded during always-on that lie outside
-  closed coverage. Give the login back to the source application before it
-  records again.
+  closed coverage. The hand-back closes the always-on period at that start:
+  what the Hub collected since its last seal is sealed up to its newest row,
+  and a later always-on start begins a new period from its own start, so
+  what the source records and the Hub imports in between stays the source's
+  and is never replaced by a later night's coverage. Give the login back to
+  the source application before it records again.
 - macOS refuses `mode = "always_on"` when it loads the configuration, and an
   always-on controller built on macOS never opens its gate; the Mac Hub keeps
   collection windows.

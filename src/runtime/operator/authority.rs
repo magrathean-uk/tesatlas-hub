@@ -102,11 +102,29 @@ pub fn start_service_authority(
 /// The owner's hand-back at service start: whenever the configured collection
 /// mode is not always-on, a history-only Hub's (no collector, so no window
 /// controller starts) included, the store stops being the always-on recorder
-/// and its history refresh imports the source again. Returns whether the
-/// store was the recorder.
+/// and its history refresh imports the source again. The always-on era closes
+/// at this start's wall clock. Returns whether the store was the recorder.
 pub fn hand_back_always_on_at_start(config: &crate::config::HubConfig) -> bool {
-    config.collector.mode != crate::config::CollectionMode::AlwaysOn
-        && crate::collection::window::hand_back_always_on_recording(&config.data_dir)
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX));
+    hand_back_always_on_at(config, now_ms)
+}
+
+/// [`hand_back_always_on_at_start`] at `now_ms`. When the hand-back sealed
+/// what the Hub collected after its last seal, the 1.4 heads that seal left
+/// refused are planned again at once, as after a window's handback.
+pub fn hand_back_always_on_at(config: &crate::config::HubConfig, now_ms: i64) -> bool {
+    if config.collector.mode == crate::config::CollectionMode::AlwaysOn {
+        return false;
+    }
+    let Some(report) = crate::collection::window::hand_back_always_on_recording(&config.data_dir, now_ms) else {
+        return false;
+    };
+    if !report.sealed.is_empty() {
+        publish_window_after_handback(&config.data_dir);
+    }
+    true
 }
 
 /// The time probe of always-on collection: it is never asked (the controller

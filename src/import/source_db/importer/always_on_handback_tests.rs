@@ -725,3 +725,7 @@ fn always_on_a_history_only_start_hands_back_and_the_refresh_keeps_the_era() {
         "nothing left to hand back"
     );
 }
+
+// The owner's daily cycle (DEC-050 fix round of the hand-back).
+#[path = "always_on_daily_cycle_tests.rs"]
+mod daily_cycle;
