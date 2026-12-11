@@ -713,7 +713,7 @@ thread_local! {
 #[cfg(test)]
 type HandbackTick = Box<dyn FnOnce()>;
 
-use crate::runtime::operator::authority::HandbackGateClock;
+use crate::runtime::operator::authority::{HandbackBuildStop, HandbackGateClock};
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
@@ -942,14 +942,12 @@ fn publish_vehicle_handback(
         };
 
         let kept = basis.kept.as_ref().expect("PREFLIGHT admitted a kept base");
-        let mut built = Some(build_vehicle_handback(
-            store,
-            cursor_key,
-            kept,
-            &basis,
-            &mut scratch,
-            now,
-        ));
+        let mut built = Some(clock.build(|| {
+            build_vehicle_handback(store, cursor_key, kept, &basis, &mut scratch, now)
+        }));
+        if clock.stopped() {
+            return Ok(wait_expired());
+        }
         #[cfg(test)]
         AFTER_HANDBACK_BUILD.with(|hook| {
             if let Some(hook) = hook.borrow_mut().as_mut() {
@@ -991,7 +989,8 @@ fn publish_vehicle_handback(
             )
         })();
 
-        if matches!(result, Ok(Some(HandbackPhysicalOutcome::Published(_))))
+        if !clock.stopped()
+            && matches!(result, Ok(Some(HandbackPhysicalOutcome::Published(_))))
             && let Some(Ok(HandbackBuildResult::Built(build))) = built.as_mut()
             && let Some(admission) = build.month_for.take()
         {
@@ -1050,6 +1049,11 @@ fn cleanup_handback_attempt(
     scratch: &mut HandbackScratch,
     sweep_names: bool,
 ) -> bool {
+    // The durable candidate already owns the scratch tree. The next start
+    // can remove it under the run and publication gates.
+    if clock.stopped() {
+        return false;
+    }
     let cleanup = (|| -> Result<bool, String> {
         scratch.discard().map_err(|error| error.to_string())?;
         let Some(gate) = clock.acquire(store).map_err(|error| error.to_string())? else {
@@ -1348,7 +1352,10 @@ fn open_archived_working_in_scratch(
             .create_new(true)
             .mode(0o600)
             .open(scratch.join(&name))?;
-        let count = std::io::copy(&mut file.take(archive.bytes.saturating_add(1)), &mut target)?;
+        let count = HandbackBuildStop::copy(
+            &mut file.take(archive.bytes.saturating_add(1)),
+            &mut target,
+        )?;
         if count != archive.bytes {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -1908,11 +1915,11 @@ fn prepare_month_of_served_head(
     let binding = &build.source.binding;
     let vehicle_id = binding.vehicle_id;
     let _phase = crate::physical_publication::HandbackPhase::start(vehicle_id, "prepared_month");
-    let result = (|| -> Result<(), String> {
+    let month = clock.build(|| -> Result<_, String> {
         if !scratch.created {
             scratch.create()?;
         }
-        let month = match &mut build.plan {
+        match &mut build.plan {
             HandbackPlan::Changed(changed) => build_selected_month(
                 store,
                 cursor_key,
@@ -1937,17 +1944,13 @@ fn prepare_month_of_served_head(
                 }
                 build_selected_month(store, cursor_key, stage, admission, now, &scratch.path)
             }
-            HandbackPlan::Supersede(_) => return Ok(()),
-        };
-        finish_prepared_month(
-            store,
-            cursor_key,
-            clock,
-            admission,
-            now,
-            month.map_err(|error| error.to_string()),
-        )
-    })();
+            HandbackPlan::Supersede(_) => return Ok(None),
+        }.map_err(|error| error.to_string())
+    });
+    if clock.stopped() {
+        return;
+    }
+    let result = finish_prepared_month(store, cursor_key, clock, admission, now, month);
     if let Err(reason) = result {
         tracing::warn!(%vehicle_id, %reason, "optional prepared month is unavailable; local map generation remains authoritative");
     }

@@ -131,7 +131,7 @@ const DEPENDENCIES: &[(&str, Coverage)] = &[
     ("crate::runtime::development_event_log", Coverage::Outside("development event log")),
     ("crate::runtime::history_rebuild", Coverage::Outside("when a rebuild runs, not what it publishes")),
     ("crate::runtime::history_refresh", Coverage::Outside("when a refresh runs, not what it publishes")),
-    ("crate::runtime::operator", Coverage::Outside("operator messages")),
+    ("crate::runtime::operator", Coverage::Outside("operator messages and cancellation of private handback work")),
     ("crate::runtime::name_test_support", Coverage::Outside("test support")),
     ("crate::server", Coverage::Outside("HTTP header names and routing")),
     ("crate::terrain", Coverage::Outside("a terrain tile identifier type")),
@@ -181,6 +181,13 @@ const LEDGER: &[Pin] = &[
             "main-1211 merge: the hand-back fix changed collection_coverage.rs only; an import-only store never holds the always-on recorder key, so the hand-back writes nothing there and its import projection is unchanged",
         ),
     },
+    Pin {
+        revision: 1,
+        sources: "b525a6961cc3c41916b56a870c1bbc668f29a8fb63a1593a085f678ad0ce5dcb",
+        decision: Decision::NoOutputChange(
+            "Shutdown only interrupts private service handback builds before admission; the committed import capture is retried with the same projection and publication rules.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -190,6 +197,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "0ca9444b3e04af5ddb0c230e61e38a898236c6a84e6f3581a76f80bfec5b8436",
     "1c2f77049d8e0328f362176618c79f1c75a269fc79004d6e518ba2db0c0a3d43",
     "b87ce304cba2c2cab97ad9f8d4bcca50d4c58863e9f701a501b390d45da3652f",
+    "db302dfee83a824ce404f5185f3e175e76441d9f316cceb817d4fffa7aab74fb",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

@@ -4,6 +4,8 @@
 
 use rusqlite::types::ValueRef;
 
+use crate::runtime::operator::authority::HandbackBuildStop;
+
 /// One verification (or stage write) a test observed on this thread
 /// (M08-T19): where it was made, of what (a pack's digest or a stage's
 /// path) and whether it passed.
@@ -125,11 +127,11 @@ fn decode_authenticated(
     let source = DigestingReader { inner: source.take(limit), hash: Sha256::new(), bytes: 0 };
     let mut decoder = zstd::stream::read::Decoder::new(source).map_err(ProjectionPackError::Decompress)?;
     let maximum = pack.uncompressed_bytes.checked_add(1).ok_or(ProjectionPackError::CapacityOverflow)?;
-    let decoded = io::copy(&mut (&mut decoder).take(maximum), output)
+    let decoded = HandbackBuildStop::copy(&mut (&mut decoder).take(maximum), output)
         .map_err(ProjectionPackError::Decompress)?;
     // The rest of the input, if any, is hashed too: the digest is of all of it.
     let mut source = decoder.finish().into_inner();
-    io::copy(&mut source, &mut io::sink()).map_err(ProjectionPackError::Decompress)?;
+    HandbackBuildStop::copy(&mut source, &mut io::sink()).map_err(ProjectionPackError::Decompress)?;
     let authentic = source.bytes == pack.compressed_bytes
         && Sha256Digest::from_bytes(source.hash.finalize().into()) == pack.sha256;
     #[cfg(test)]
@@ -204,10 +206,11 @@ pub(crate) fn open_verified_physical_pack_2_2(
     decode_authenticated(pack, file, &mut output)?;
     drop(output);
     verify_projection_sqlite_2_2_publication_identity(sqlite.path(), pack, manifest, binding)?;
-    let connection = Connection::open_with_flags(
+    let mut connection = Connection::open_with_flags(
         sqlite.path(),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     ).map_err(ProjectionPackError::OpenSqlite)?;
+    HandbackBuildStop::watch_sql(&mut connection).map_err(ProjectionPackError::ConfigureSqlite)?;
     connection.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA query_only = ON;")
         .map_err(ProjectionPackError::ConfigureSqlite)?;
     verify_physical_scan_layout(&connection, check == PackCheck::Full)?;

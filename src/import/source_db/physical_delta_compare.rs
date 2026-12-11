@@ -11,10 +11,30 @@ use tempfile::NamedTempFile;
 use thiserror::Error;
 
 use crate::protocol::{CursorKey, ProtocolLimits, SyncManifest};
+use crate::runtime::operator::authority::HandbackBuildStop;
 use crate::sync::hub_pack::{
     PackCheck, PhysicalTypedRow, ProjectionBinding, ProjectionPackError, available_bytes,
     ensure_private_staging_directory, scan_verified_physical_pack_2_2,
 };
+
+#[cfg(test)]
+type ComparisonProbe = Box<dyn FnOnce(&Connection) -> rusqlite::Result<()> + Send>;
+
+#[cfg(test)]
+static BEFORE_COMPARE: std::sync::Mutex<Vec<(uuid::Uuid, ComparisonProbe)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn before_compare(vehicle: uuid::Uuid, probe: ComparisonProbe) {
+    BEFORE_COMPARE.lock().expect("comparison probes").push((vehicle, probe));
+}
+
+#[cfg(test)]
+fn take_comparison_probe(vehicle: uuid::Uuid) -> Option<ComparisonProbe> {
+    let mut probes = BEFORE_COMPARE.lock().expect("comparison probes");
+    let index = probes.iter().position(|(id, _)| *id == vehicle)?;
+    Some(probes.swap_remove(index).1)
+}
 
 #[derive(Debug, Error)]
 pub(crate) enum PhysicalCompareError {
@@ -234,6 +254,11 @@ impl PhysicalDeltaComparison {
             .suffix(".sqlite")
             .tempfile_in(&staging)?;
         let mut connection = Connection::open(scratch.path())?;
+        HandbackBuildStop::watch_sql(&mut connection)?;
+        #[cfg(test)]
+        if let Some(probe) = take_comparison_probe(binding.vehicle_id) {
+            probe(&connection)?;
+        }
         connection.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
              PRAGMA temp_store=MEMORY; PRAGMA automatic_index=OFF;

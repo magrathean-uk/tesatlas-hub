@@ -2720,7 +2720,7 @@ fn split_handback(
     drop(gate);
     let lock = HandbackRunFile::open(_temporary.path()).expect("run lock");
     let run = lock.try_acquire().expect("try run lock").expect("run lock held");
-    let stop = std::sync::atomic::AtomicBool::new(false);
+    let stop = std::sync::Arc::default();
     let clock = HandbackGateClock::new(&stop);
     AFTER_HANDBACK_BUILD.with(|hook| hook.replace(Some(Box::new(on_build))));
     let result = publish_physical_handback(&store, &cursor_key, &run, &clock);
@@ -2923,7 +2923,7 @@ fn pg4_handback_kill_child() {
     let store = HubStore::open_existing(&data).expect("synthetic store");
     let lock = HandbackRunFile::open(&data).expect("run lock");
     let run = lock.try_acquire().unwrap().expect("run lock held");
-    let stop = std::sync::atomic::AtomicBool::new(false);
+    let stop = std::sync::Arc::default();
     let clock = HandbackGateClock::new(&stop);
     let outcome = publish_physical_handback(&store, &CursorKey::from_bytes([41; 32]), &run, &clock);
     panic!("expected a hard kill, got {outcome:?}");

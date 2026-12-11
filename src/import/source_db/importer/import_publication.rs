@@ -889,9 +889,14 @@ fn resume_import_publication_in_handback(
             )
         };
 
-        let mut built = scratch.create().and_then(|()| {
-            build_resumed_import(store, cursor_key, &intent, &basis, &scratch.path, now)
+        let mut built = clock.build(|| {
+            scratch.create().and_then(|()| {
+                build_resumed_import(store, cursor_key, &intent, &basis, &scratch.path, now)
+            })
         });
+        if clock.stopped() {
+            return Ok(stopped());
+        }
         if built.is_ok() {
             #[cfg(test)]
             AFTER_RESUME_BUILD.with(|hook| {
@@ -944,21 +949,19 @@ fn resume_import_publication_in_handback(
                 now,
             )
         })();
-        if let Ok(Some(ImportPublicationOutcome::Finished(Some(_)))) = result
+        if !clock.stopped()
+            && let Ok(Some(ImportPublicationOutcome::Finished(Some(_)))) = result
             && let Ok(build) = &mut built
             && let Ok(seam) = &mut build.seam
             && let Ok(physical) = &mut seam.physical
             && let Some(admission) = physical.month_for.take()
         {
-            let month = crate::sync::prepared_map::build_selected_month(
-                store,
-                cursor_key,
-                physical.working.stage_mut(),
-                &admission,
-                now,
-                &scratch.path,
-            );
-            if let Err(reason) = finish_prepared_month(
+            let month = clock.build(|| {
+                crate::sync::prepared_map::build_selected_month(
+                    store, cursor_key, physical.working.stage_mut(), &admission, now, &scratch.path,
+                )
+            });
+            if !clock.stopped() && let Err(reason) = finish_prepared_month(
                 store,
                 cursor_key,
                 clock,

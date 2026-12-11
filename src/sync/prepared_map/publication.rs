@@ -214,6 +214,7 @@ fn build_selected_month_with_limit(
         probe();
     }
     let mut scratch = Connection::open(scratch_file.path())?;
+    HandbackBuildStop::watch_sql(&mut scratch)?;
     indexed_month_positions(stage, &mut scratch, &ids, admission.selected_car_id)?;
     let output = compute_month(&scratch, &drives, rdp_evaluation_limit)?;
     drop(scratch);
