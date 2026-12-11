@@ -353,12 +353,12 @@ pub(crate) fn write_coverage_handback(dir: &Path, window: &WindowCoverage) -> bo
 /// a history-only Hub with no collector at all) is no longer the recorder of
 /// the store in `data_dir`, so imports from the source run again under the
 /// window rules. The always-on era closes at that instant
-/// ([`end_always_on_recording`]): what the Hub closed since its last seal is
-/// sealed, nothing later ever is, and a later always-on start begins a new
-/// era. A store that cannot be opened keeps its state and is handed back at
-/// the next such start. `None` when the store was not the recorder; else
-/// what the closing seal sealed (its 1.4 heads are planned again when it
-/// sealed anything).
+/// ([`end_always_on_recording`]): open sessions close at their last recorded
+/// evidence and the Hub seals the last of its rows. A later always-on start
+/// begins a new era. A store that cannot be opened keeps its state and is
+/// handed back at the next such start. `None` when the store was not the
+/// recorder; else what the closing seal sealed (its 1.4 heads are planned
+/// again when it sealed anything).
 pub fn hand_back_always_on_recording(data_dir: &Path, now_ms: i64) -> Option<AlwaysOnSealReport> {
     let ended = open_coverage_store(data_dir).and_then(|connection| match connection {
         Some(connection) => end_always_on_recording(&connection, now_ms),
