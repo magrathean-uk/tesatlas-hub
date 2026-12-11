@@ -1,0 +1,69 @@
+{
+  "scenario": "normal_day",
+  "steps": [
+    {
+      "cars": {
+        "101": {
+          "equals_fresh_import": true,
+          "existing_client": "bootstrap",
+          "head": {
+            "base_sequence": 1,
+            "chunk_count": 1,
+            "generation": 1,
+            "head_sequence": 1,
+            "mode": "full_snapshot",
+            "protocol": {
+              "major": 1,
+              "minor": 0
+            },
+            "schema": {
+              "major": 2,
+              "minor": 2
+            },
+            "total_rows": 134
+          },
+          "import_summary": {
+            "checkedFromMs": 1796110200000,
+            "checkedToMs": 1796167800000,
+            "routes": {
+              "legacy": {
+                "kept": 0,
+                "packed": 6,
+                "withheld": 0
+              },
+              "physical": {
+                "kept": 0,
+                "packed": 6,
+                "withheld": 0
+              }
+            }
+          },
+          "mirror": {
+            "addresses": 0,
+            "charges": 23,
+            "charging_processes": 2,
+            "drives": 4,
+            "geofences": 0,
+            "positions": 99,
+            "sha256": "6ff81f55dce496f99f48261fd4e5442bf42afbc9a3c87636a96a4009ce9cb512",
+            "states": 2,
+            "updates": 1
+          },
+          "outcome": "imported",
+          "read_model": {
+            "charge_samples": 23,
+            "charges": 2,
+            "drives": 4,
+            "positions": 0,
+            "route_drives": 0,
+            "route_positions": 0,
+            "sha256": "130200f0b8507210b28208d4a6f16651cc429dee2d77ef669c6837426f1e0e28",
+            "states": 0,
+            "updates": 0
+          }
+        }
+      },
+      "step": "normal_day/source.sql"
+    }
+  ]
+}

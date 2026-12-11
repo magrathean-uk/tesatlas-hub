@@ -1,0 +1,163 @@
+{
+  "scenario": "always_on",
+  "steps": [
+    {
+      "cars": {
+        "101": {
+          "equals_fresh_import": true,
+          "existing_client": "bootstrap",
+          "head": {
+            "base_sequence": 1,
+            "chunk_count": 1,
+            "generation": 1,
+            "head_sequence": 1,
+            "mode": "full_snapshot",
+            "protocol": {
+              "major": 1,
+              "minor": 0
+            },
+            "schema": {
+              "major": 2,
+              "minor": 2
+            },
+            "total_rows": 63
+          },
+          "import_summary": {
+            "checkedFromMs": 1796110200000,
+            "checkedToMs": 1796127000000,
+            "routes": {
+              "legacy": {
+                "kept": 0,
+                "packed": 2,
+                "withheld": 1
+              },
+              "physical": {
+                "kept": 0,
+                "packed": 3,
+                "withheld": 0
+              }
+            }
+          },
+          "mirror": {
+            "addresses": 0,
+            "charges": 7,
+            "charging_processes": 1,
+            "drives": 2,
+            "geofences": 0,
+            "positions": 47,
+            "sha256": "1744f03579cccc38c5544f5881dd95e89388efad68358ecd58f73664f63b21ec",
+            "states": 2,
+            "updates": 1
+          },
+          "outcome": "imported",
+          "read_model": {
+            "charge_samples": 7,
+            "charges": 1,
+            "drives": 1,
+            "positions": 0,
+            "route_drives": 0,
+            "route_positions": 0,
+            "sha256": "dcdc72043569ee3f15e102723756b6ec6760044bb261c209bab0ac97d4e6b337",
+            "states": 0,
+            "updates": 0
+          }
+        }
+      },
+      "step": "always_on/source.sql"
+    },
+    {
+      "cars": {
+        "101": {
+          "existing_client": "physical_changed_set",
+          "head": {
+            "base_sequence": 2,
+            "chunk_count": 1,
+            "generation": 1,
+            "head_sequence": 2,
+            "mode": "full_snapshot",
+            "protocol": {
+              "major": 1,
+              "minor": 0
+            },
+            "schema": {
+              "major": 2,
+              "minor": 2
+            },
+            "total_rows": 73
+          },
+          "mirror": {
+            "addresses": 0,
+            "charges": 10,
+            "charging_processes": 2,
+            "drives": 3,
+            "geofences": 0,
+            "positions": 52,
+            "sha256": "a51f762725bf18f0c0c7cee10461f6b1c4dc7eb5a04280654955411fa447df43",
+            "states": 2,
+            "updates": 1
+          },
+          "outcome": "handback Published(Rotation)",
+          "read_model": {
+            "charge_samples": 10,
+            "charges": 2,
+            "drives": 3,
+            "positions": 21,
+            "route_drives": 0,
+            "route_positions": 0,
+            "sha256": "13ee59a7c4583213a02820e42ae7cd27a0f8f4c1ddb2f82ac91e2bc429900ff4",
+            "states": 0,
+            "updates": 0
+          }
+        }
+      },
+      "step": "take-over, collection and seal"
+    },
+    {
+      "cars": {
+        "101": {
+          "existing_client": "no_op",
+          "head": {
+            "base_sequence": 2,
+            "chunk_count": 1,
+            "generation": 1,
+            "head_sequence": 2,
+            "mode": "full_snapshot",
+            "protocol": {
+              "major": 1,
+              "minor": 0
+            },
+            "schema": {
+              "major": 2,
+              "minor": 2
+            },
+            "total_rows": 73
+          },
+          "mirror": {
+            "addresses": 0,
+            "charges": 10,
+            "charging_processes": 2,
+            "drives": 3,
+            "geofences": 0,
+            "positions": 52,
+            "sha256": "a51f762725bf18f0c0c7cee10461f6b1c4dc7eb5a04280654955411fa447df43",
+            "states": 2,
+            "updates": 1
+          },
+          "outcome": "refused: this Hub records the car itself (always-on collection, recording since 1796128200000 ms): its source database is history up to the take-over and is not imported again; to import from the source, hand back first (stop the Hub, set [collector] mode = \"windows\", start it once, and give the login back to the source application)",
+          "read_model": {
+            "charge_samples": 10,
+            "charges": 2,
+            "drives": 3,
+            "positions": 21,
+            "route_drives": 0,
+            "route_positions": 0,
+            "sha256": "13ee59a7c4583213a02820e42ae7cd27a0f8f4c1ddb2f82ac91e2bc429900ff4",
+            "states": 0,
+            "updates": 0
+          }
+        }
+      },
+      "step": "source refresh while recording"
+    }
+  ]
+}

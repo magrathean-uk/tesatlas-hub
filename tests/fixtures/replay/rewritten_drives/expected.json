@@ -1,0 +1,165 @@
+{
+  "scenario": "rewritten_drives",
+  "steps": [
+    {
+      "cars": {
+        "101": {
+          "equals_fresh_import": true,
+          "existing_client": "bootstrap",
+          "head": {
+            "base_sequence": 1,
+            "chunk_count": 1,
+            "generation": 1,
+            "head_sequence": 1,
+            "mode": "full_snapshot",
+            "protocol": {
+              "major": 1,
+              "minor": 0
+            },
+            "schema": {
+              "major": 2,
+              "minor": 2
+            },
+            "total_rows": 82
+          },
+          "import_summary": {
+            "checkedFromMs": 1796110200000,
+            "checkedToMs": 1796133600000,
+            "routes": {
+              "legacy": {
+                "kept": 0,
+                "packed": 4,
+                "withheld": 0
+              },
+              "physical": {
+                "kept": 0,
+                "packed": 4,
+                "withheld": 0
+              }
+            }
+          },
+          "mirror": {
+            "addresses": 0,
+            "charges": 7,
+            "charging_processes": 1,
+            "drives": 3,
+            "geofences": 0,
+            "positions": 68,
+            "sha256": "18214f0f88ff4b763f545f2e6a6b9fb61499253292498f567a2960372eb590d0",
+            "states": 0,
+            "updates": 0
+          },
+          "outcome": "imported",
+          "read_model": {
+            "charge_samples": 7,
+            "charges": 1,
+            "drives": 3,
+            "positions": 0,
+            "route_drives": 0,
+            "route_positions": 0,
+            "sha256": "36eb3a4374124e6aacabd40f75bb9c3baaebf08dcbb8541343694a9af6ab2542",
+            "states": 0,
+            "updates": 0
+          }
+        }
+      },
+      "step": "rewritten_drives/source.sql"
+    },
+    {
+      "cars": {
+        "101": {
+          "equals_fresh_import": true,
+          "existing_client": "physical_changed_set",
+          "head": {
+            "base_sequence": 2,
+            "chunk_count": 1,
+            "generation": 1,
+            "head_sequence": 2,
+            "mode": "full_snapshot",
+            "protocol": {
+              "major": 1,
+              "minor": 0
+            },
+            "schema": {
+              "major": 2,
+              "minor": 2
+            },
+            "total_rows": 82
+          },
+          "mirror": {
+            "addresses": 0,
+            "charges": 7,
+            "charging_processes": 1,
+            "drives": 3,
+            "geofences": 0,
+            "positions": 68,
+            "sha256": "b1dfc11459c55a6319fc1093f7beffbd5e9f4b6f8243959b8055dd436a28d76b",
+            "states": 0,
+            "updates": 0
+          },
+          "outcome": "refreshed",
+          "read_model": {
+            "charge_samples": 7,
+            "charges": 1,
+            "drives": 3,
+            "positions": 0,
+            "route_drives": 3,
+            "route_positions": 68,
+            "sha256": "855fee27d97754060327dc4e86727888bdf894271c09ff3574eef21a354f62c0",
+            "states": 0,
+            "updates": 0
+          }
+        }
+      },
+      "step": "rewritten_drives/step-1.sql"
+    },
+    {
+      "cars": {
+        "101": {
+          "equals_fresh_import": true,
+          "existing_client": "physical_changed_set",
+          "head": {
+            "base_sequence": 3,
+            "chunk_count": 1,
+            "generation": 1,
+            "head_sequence": 3,
+            "mode": "full_snapshot",
+            "protocol": {
+              "major": 1,
+              "minor": 0
+            },
+            "schema": {
+              "major": 2,
+              "minor": 2
+            },
+            "total_rows": 81
+          },
+          "mirror": {
+            "addresses": 0,
+            "charges": 7,
+            "charging_processes": 1,
+            "drives": 2,
+            "geofences": 0,
+            "positions": 68,
+            "sha256": "0b1d365211daa25c12db7eeb4fd118ef8237b594f6b528601898f52238086e62",
+            "states": 0,
+            "updates": 0
+          },
+          "outcome": "refreshed",
+          "read_model": {
+            "charge_samples": 7,
+            "charges": 1,
+            "drives": 2,
+            "positions": 0,
+            "route_drives": 2,
+            "route_positions": 68,
+            "sha256": "ad7effad0045c3ab72723618cac3f007dffa52870fd00cc371353600db85d1fe",
+            "states": 0,
+            "updates": 0
+          }
+        }
+      },
+      "step": "rewritten_drives/step-2.sql"
+    }
+  ]
+}

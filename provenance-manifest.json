@@ -318,11 +318,14 @@
         "fixtures/history-recorder/two-car-advance.sql",
         "fixtures/history-recorder/two-car-advance-2.sql",
         "fixtures/history-recorder/scale.sql",
-        "fixtures/history-recorder/reader-role.sql"
+        "fixtures/history-recorder/reader-role.sql",
+        "tests/fixtures/replay/base.sql"
       ],
       "globs": [
         "fixtures/delta-v2/v1/packs/sha256/*.sqlite.zst",
-        "fixtures/source-corpus/v1/*.sql"
+        "fixtures/source-corpus/v1/*.sql",
+        "tests/fixtures/replay/*/*.sql",
+        "tests/fixtures/replay/*/expected.json"
       ],
       "exception": {
         "origin": "Repository test tooling and compatibility work produced deterministic, synthetic fixtures; the SQL fixture records the source database's schema shape and edge-case values, not a production vehicle dump.",

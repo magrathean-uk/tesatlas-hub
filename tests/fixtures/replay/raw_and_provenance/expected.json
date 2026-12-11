@@ -1,0 +1,117 @@
+{
+  "scenario": "raw_and_provenance",
+  "steps": [
+    {
+      "cars": {
+        "101": {
+          "equals_fresh_import": true,
+          "existing_client": "bootstrap",
+          "head": {
+            "base_sequence": 1,
+            "chunk_count": 1,
+            "generation": 1,
+            "head_sequence": 1,
+            "mode": "full_snapshot",
+            "protocol": {
+              "major": 1,
+              "minor": 0
+            },
+            "schema": {
+              "major": 2,
+              "minor": 2
+            },
+            "total_rows": 84
+          },
+          "import_summary": {
+            "checkedFromMs": 1796110200000,
+            "checkedToMs": 1796155800000,
+            "routes": {
+              "legacy": {
+                "kept": 0,
+                "packed": 3,
+                "withheld": 0
+              },
+              "physical": {
+                "kept": 0,
+                "packed": 3,
+                "withheld": 0
+              }
+            }
+          },
+          "mirror": {
+            "addresses": 2,
+            "charges": 13,
+            "charging_processes": 1,
+            "drives": 2,
+            "geofences": 1,
+            "positions": 62,
+            "sha256": "24a47a4d49c15856e10dedb90522c1178ab763268f3c4669cae500571014f5c3",
+            "states": 0,
+            "updates": 0
+          },
+          "outcome": "imported",
+          "read_model": {
+            "charge_samples": 13,
+            "charges": 1,
+            "drives": 2,
+            "positions": 0,
+            "route_drives": 0,
+            "route_positions": 0,
+            "sha256": "b89ab435a8339cbcf25d9fd31ad6c15f703b07acdb916661bdb7bc7f6044fd52",
+            "states": 0,
+            "updates": 0
+          }
+        }
+      },
+      "step": "raw_and_provenance/source.sql"
+    },
+    {
+      "cars": {
+        "101": {
+          "equals_fresh_import": true,
+          "existing_client": "physical_changed_set",
+          "head": {
+            "base_sequence": 2,
+            "chunk_count": 1,
+            "generation": 1,
+            "head_sequence": 2,
+            "mode": "full_snapshot",
+            "protocol": {
+              "major": 1,
+              "minor": 0
+            },
+            "schema": {
+              "major": 2,
+              "minor": 2
+            },
+            "total_rows": 84
+          },
+          "mirror": {
+            "addresses": 2,
+            "charges": 13,
+            "charging_processes": 1,
+            "drives": 2,
+            "geofences": 1,
+            "positions": 62,
+            "sha256": "4e89730f3488106a33bdde48ec3df9ff3dd0593d626d837e416a09b043ebdfd3",
+            "states": 0,
+            "updates": 0
+          },
+          "outcome": "refreshed",
+          "read_model": {
+            "charge_samples": 13,
+            "charges": 1,
+            "drives": 2,
+            "positions": 0,
+            "route_drives": 2,
+            "route_positions": 62,
+            "sha256": "c7beb144d9bff41640daaae724b361c6d5b1052fd292e4466f9ff7ee7e3a6257",
+            "states": 0,
+            "updates": 0
+          }
+        }
+      },
+      "step": "raw_and_provenance/step-1.sql"
+    }
+  ]
+}

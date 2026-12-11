@@ -1,0 +1,117 @@
+{
+  "scenario": "renumbered_ids",
+  "steps": [
+    {
+      "cars": {
+        "101": {
+          "equals_fresh_import": true,
+          "existing_client": "bootstrap",
+          "head": {
+            "base_sequence": 1,
+            "chunk_count": 1,
+            "generation": 1,
+            "head_sequence": 1,
+            "mode": "full_snapshot",
+            "protocol": {
+              "major": 1,
+              "minor": 0
+            },
+            "schema": {
+              "major": 2,
+              "minor": 2
+            },
+            "total_rows": 68
+          },
+          "import_summary": {
+            "checkedFromMs": 1796110200000,
+            "checkedToMs": 1796147400000,
+            "routes": {
+              "legacy": {
+                "kept": 0,
+                "packed": 3,
+                "withheld": 0
+              },
+              "physical": {
+                "kept": 0,
+                "packed": 3,
+                "withheld": 0
+              }
+            }
+          },
+          "mirror": {
+            "addresses": 0,
+            "charges": 7,
+            "charging_processes": 1,
+            "drives": 2,
+            "geofences": 0,
+            "positions": 52,
+            "sha256": "6e49008c32dc41960d3713ebcb14a2d0136e5005c262011d28118e80b5ea4223",
+            "states": 2,
+            "updates": 1
+          },
+          "outcome": "imported",
+          "read_model": {
+            "charge_samples": 7,
+            "charges": 1,
+            "drives": 2,
+            "positions": 0,
+            "route_drives": 0,
+            "route_positions": 0,
+            "sha256": "42629034ea473bcfad495df28ce03f1e14b6cde49eebf525701f4fdbfc82a94f",
+            "states": 0,
+            "updates": 0
+          }
+        }
+      },
+      "step": "renumbered_ids/source.sql"
+    },
+    {
+      "cars": {
+        "101": {
+          "equals_fresh_import": true,
+          "existing_client": "physical_changed_set",
+          "head": {
+            "base_sequence": 2,
+            "chunk_count": 1,
+            "generation": 1,
+            "head_sequence": 2,
+            "mode": "full_snapshot",
+            "protocol": {
+              "major": 1,
+              "minor": 0
+            },
+            "schema": {
+              "major": 2,
+              "minor": 2
+            },
+            "total_rows": 68
+          },
+          "mirror": {
+            "addresses": 0,
+            "charges": 7,
+            "charging_processes": 1,
+            "drives": 2,
+            "geofences": 0,
+            "positions": 52,
+            "sha256": "e4c159216f3197d9ff42a703431be6b8575efe9bb584e6ed971aadb37e31fd6b",
+            "states": 2,
+            "updates": 1
+          },
+          "outcome": "refreshed",
+          "read_model": {
+            "charge_samples": 7,
+            "charges": 1,
+            "drives": 2,
+            "positions": 0,
+            "route_drives": 2,
+            "route_positions": 52,
+            "sha256": "ae53a150004c05b6c38b9048257ecf4e4844a417e9180444d7245a29e1dac1fd",
+            "states": 0,
+            "updates": 0
+          }
+        }
+      },
+      "step": "renumbered_ids/step-1.sql"
+    }
+  ]
+}
