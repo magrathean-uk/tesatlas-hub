@@ -54,6 +54,14 @@ const TAIL_PROBE_SQL: &str = "SELECT
    LEFT JOIN LATERAL (SELECT c.id, c.end_date FROM public.charging_processes AS c
                        WHERE c.car_id = $2 ORDER BY c.id DESC LIMIT 1) AS process ON true";
 
+// Read the selected car's latest appended samples by primary key, including a
+// sample of an open charge that has yet to reach history.
+const RECORDER_OBSERVATION_SQL: &str = "SELECT
+    (EXTRACT(EPOCH FROM GREATEST(
+        (SELECT p.date FROM public.positions p WHERE p.car_id = $1 ORDER BY p.id DESC LIMIT 1),
+        (SELECT c.date FROM public.charges c WHERE c.charging_process_id = $2 ORDER BY c.id DESC LIMIT 1)
+    ) AT TIME ZONE 'UTC') * 1000)::bigint";
+
 /// Cumulative tuple counters of one table.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TailCounters {
@@ -224,6 +232,17 @@ impl TailProbe {
             newest_drive: session("drive_id", "drive_closed")?,
             newest_charging_process: session("process_id", "process_closed")?,
         })
+    }
+
+    /// Best-effort status evidence on the same read-only session. Its result
+    /// does not decide the history refresh verdict.
+    pub(crate) async fn recorder_observation(&self, snapshot: &TailSnapshot) -> Option<i64> {
+        let process = snapshot.newest_charging_process.and_then(|process| i32::try_from(process.id).ok());
+        let row = within_source_reply_deadline(
+            TAIL_PROBE_REPLY_DEADLINE,
+            self.session.client().query_one(RECORDER_OBSERVATION_SQL, &[&self.car_id, &process]),
+        ).await.ok()?;
+        row.try_get(0).ok().flatten()
     }
 
     pub async fn finish(self) {

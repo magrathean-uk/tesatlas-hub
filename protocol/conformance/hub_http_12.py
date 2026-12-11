@@ -425,6 +425,10 @@ def validate_raw(profile, kind, status, headers, raw, *, strict=True):
         return ['expected JSON content type']
     try:
         value = strict_json(raw)
+        if kind in ('current', 'ready') and shape in ('resource', 'ready', 'empty_or_ready'):
+            value, valid = hub_http.split_recorder_freshness(value)
+            if not valid:
+                return ['invalid recorder freshness']
         if shape == 'resource':
             validator = profile.reference_validator(profile.body_reference(kind), strict)
         elif shape in ('ready', 'empty_or_ready'):

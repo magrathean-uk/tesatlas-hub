@@ -606,6 +606,69 @@ impl HubStore {
             .transpose()
     }
 
+    /// Retain the latest observation seen by a source probe. This is
+    /// status evidence only. It does not move any import or lifecycle cursor.
+    pub(crate) fn record_source_recorder_observation(
+        &self,
+        vehicle_id: Uuid,
+        source_key: &str,
+        at_ms: i64,
+    ) -> Result<(), StoreError> {
+        validate_timestamp("source recorder observation", at_ms)?;
+        self.open()?
+            .execute(
+                "INSERT INTO hub_metadata(key, value)
+                 SELECT ?5 || ?1 || ':' || source_id, ?2 FROM source_identities
+                  WHERE source_kind = ?3 AND source_key = ?4
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                 WHERE CAST(excluded.value AS INTEGER) > CAST(hub_metadata.value AS INTEGER)",
+                params![
+                    vehicle_id.to_string(), at_ms.to_string(), IMPORT_SOURCE_KIND, source_key,
+                    RECORDER_OBSERVATION_PREFIX,
+                ],
+            )
+            .map_err(StoreError::Query)?;
+        Ok(())
+    }
+
+    pub(crate) fn recorder_last_wrote_ms(
+        &self,
+        source: crate::runtime::recorder_freshness::RecorderSource,
+        vehicle_id: Option<Uuid>,
+    ) -> Result<Option<i64>, StoreError> {
+        use crate::runtime::recorder_freshness::RecorderSource;
+        let mut connection = self.open_read_only_connection()?;
+        let transaction = connection.transaction().map_err(StoreError::Begin)?;
+        match source {
+            RecorderSource::HubCollector => transaction.query_row(
+                "SELECT MAX(o.observed_at_ms) FROM current_observations o
+                 JOIN vehicles v ON v.vehicle_id = o.vehicle_id
+                 WHERE v.retired_at_ms IS NULL AND (?1 IS NULL OR o.vehicle_id = ?1)
+                   AND o.record_type IN ('owner_api_vehicle_data_v1', 'fleet_api_vehicle_data_v1', 'tesla_stream_update_v1')",
+                [vehicle_id.map(|id| id.to_string())],
+                |row| row.get(0),
+            ).map_err(StoreError::Query),
+            RecorderSource::HistoryOnly => {
+                let saved = metadata_value_in(&transaction, "history_refresh_source")?
+                    .map(|value| serde_json::from_str::<crate::runtime::history_refresh::HistoryRefreshSource>(&value)
+                        .map_err(|_| StoreError::ImportGenerationConflict))
+                    .transpose()?;
+                let Some(saved) = saved else {
+                    return history_source_observation_in(&transaction, vehicle_id, None);
+                };
+                if vehicle_id.is_some_and(|id| id != saved.vehicle_id) {
+                    return history_source_observation_in(&transaction, vehicle_id, None);
+                }
+                let descriptor = SourceDescriptor::new(IMPORT_SOURCE_KIND, saved.source_key);
+                let Some(source) = find_source(&transaction, &descriptor)? else {
+                    return Ok(None);
+                };
+                history_source_observation_in(&transaction, Some(saved.vehicle_id), Some(source.source_id))
+            }
+            RecorderSource::Windows => history_source_observation_in(&transaction, vehicle_id, None),
+        }
+    }
+
     /// Published records and the pending marker come from one SQLite snapshot.
     #[cfg(unix)]
     pub fn history_freshness(
@@ -623,14 +686,13 @@ impl HubStore {
         let last_success_ms = state.as_ref().and_then(|state| state.last_success_ms);
         let freshness_ms = i64::try_from(FRESHNESS_INTERVAL.as_millis()).expect("short history interval");
         let (importing, observed, completed) = if let Some(binding) = binding {
-            let (importing, observed) = transaction.query_row(
+            let importing = transaction.query_row(
                 "SELECT EXISTS(SELECT 1 FROM import_generations
-                    WHERE vehicle_id = ?1 AND car_id = ?2 AND status = 'staging'),
-                    (SELECT MAX(max_timestamp_ms) FROM lifecycle_source_watermarks
-                        WHERE vehicle_id = ?1 AND source_id = ?3)",
-                params![binding.vehicle_id.to_string(), binding.selected_car_id, binding.account_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                    WHERE vehicle_id = ?1 AND car_id = ?2 AND status = 'staging')",
+                params![binding.vehicle_id.to_string(), binding.selected_car_id],
+                |row| row.get(0),
             ).map_err(StoreError::Query)?;
+            let observed = history_source_observation_in(&transaction, Some(binding.vehicle_id), Some(binding.account_id))?;
             // The incremental history view (H6 P2) may show newer sessions
             // than the last import revision.
             let completed = match history_refresh_view_completed_dates_in(&transaction, binding.vehicle_id)? {
@@ -949,6 +1011,42 @@ impl HubStore {
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
         Ok(true)
     }
+}
+
+// Each key ends with the vehicle and source UUIDs, separated by a colon.
+const RECORDER_OBSERVATION_PREFIX: &str = "recorder_source_observation:";
+
+fn history_source_observation_in(
+    connection: &Connection,
+    vehicle_id: Option<Uuid>,
+    source_id: Option<Uuid>,
+) -> Result<Option<i64>, StoreError> {
+    connection.query_row(
+        "WITH observations AS (
+             SELECT vehicle_id, source_id, max_timestamp_ms AS at_ms FROM lifecycle_source_watermarks
+             UNION ALL
+             SELECT vehicle_id, source_id, observed_at_ms FROM current_observations
+              WHERE record_type = ?4
+             UNION ALL
+             SELECT substr(key, length(?5) + 1, 36), substr(key, length(?5) + 38),
+                    CAST(value AS INTEGER)
+               FROM hub_metadata WHERE key GLOB (?5 || '*')
+         )
+         SELECT MAX(o.at_ms) FROM observations o
+           JOIN sources s ON s.source_id = o.source_id
+           JOIN vehicles v ON v.vehicle_id = o.vehicle_id
+          WHERE v.retired_at_ms IS NULL AND s.source_kind = ?3
+            AND (?1 IS NULL OR o.vehicle_id = ?1)
+            AND (?2 IS NULL OR o.source_id = ?2)",
+        params![
+            vehicle_id.map(|id| id.to_string()),
+            source_id.map(|id| id.to_string()),
+            IMPORT_SOURCE_KIND,
+            crate::collection::source_db_current::SOURCE_DB_POSITION_RECORD_TYPE,
+            RECORDER_OBSERVATION_PREFIX,
+        ],
+        |row| row.get(0),
+    ).map_err(StoreError::Query)
 }
 
 /// The committed checkpoint of the vehicle's published import revision and

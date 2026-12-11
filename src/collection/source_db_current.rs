@@ -27,14 +27,18 @@ pub(crate) const SOURCE_DB_POSITION_RECORD_TYPE: &str = "source_db_position_v1";
 const MAX_AGE_MS: i64 = 300_000;
 const POLL_SECONDS: u64 = 30;
 
+fn valid_source_time(sample: &SourceDbCurrentPosition, now_ms: i64) -> bool {
+    sample.observed_at_ms >= 0
+        && sample.observed_at_ms <= now_ms
+        && sample.observed_at_ms <= sample.source_now_ms
+        && sample.source_now_ms.saturating_sub(now_ms).unsigned_abs() <= 120_000
+}
+
 fn observation(sample: &SourceDbCurrentPosition, now_ms: i64) -> Option<serde_json::Value> {
     if sample.position_id <= 0
         || sample.car_id <= 0
-        || sample.observed_at_ms < 0
-        || sample.observed_at_ms > now_ms
-        || sample.observed_at_ms > sample.source_now_ms
+        || !valid_source_time(sample, now_ms)
         || now_ms.saturating_sub(sample.observed_at_ms) > MAX_AGE_MS
-        || sample.source_now_ms.saturating_sub(now_ms).unsigned_abs() > 120_000
     {
         return None;
     }
@@ -160,6 +164,13 @@ async fn poll(
         .try_into()
         .map_err(|_| ())?;
     let Some(payload) = observation(&sample, now_ms) else {
+        // This sample can describe when the recorder last wrote even if it
+        // is too old for, or supplies no fields to, the live current view.
+        if sample.position_id > 0 && valid_source_time(&sample, now_ms) {
+            admission.assert_sensitive_access().map_err(|_| ())?;
+            store.record_source_recorder_observation(config.vehicle_id, &config.source_key, sample.observed_at_ms)
+                .map_err(|_| ())?;
+        }
         return Ok(false);
     };
     admission.assert_sensitive_access().map_err(|_| ())?;

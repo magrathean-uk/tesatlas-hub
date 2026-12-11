@@ -60,7 +60,8 @@ fn start_history_service_refresh(
     let exclusion = maintenance.clone();
     let probe_watcher = saved.source().ok().and_then(|source| {
         let password = read_migration_postgres_password(&saved.password_file).ok()?;
-        Some(TailWatcher::new(source, password, saved.car_id, limits))
+        Some(TailWatcher::new(source, password, saved.car_id, limits)
+            .with_recorder_status(store.clone(), &saved))
     });
     let probing = probe_watcher.map(|probe| {
         let store = store.clone();
