@@ -99,7 +99,7 @@ async fn refresh_if_source_unchanged(
     notes: &mut HistoryRefreshNotes,
 ) -> Result<Option<SourceDbImportReport>, SourceDbImportError> {
     // A history the bounded full path can still read publishes every layer,
-    // the App's packs included; only a larger one takes the incremental view.
+    // the App's packs included. A larger change or history takes the view.
     Ok(refresh_from_checkpoint(
         store, source, password, request, vehicle_id, limits, limits.maximum_rows, scope, notes,
     )
@@ -190,7 +190,13 @@ async fn refresh_from_checkpoint(
                 duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 "history refresh found source changes"
             );
-            if current.history_rows() <= full_path_rows {
+            // Even a short history can outgrow the archive's range budget.
+            // Compare against the actual archive, which may trail the view.
+            if current.history_rows() <= full_path_rows
+                && store.history_position_checkpoint(&binding)?.is_some_and(|committed| {
+                    current.reusable_change_count(&committed).is_some()
+                })
+            {
                 None
             } else {
                 read_history_view_change(
@@ -315,7 +321,8 @@ async fn refresh_from_checkpoint(
 /// checkpoint's exported snapshot. `None` takes the full path: the change is
 /// out of bounds, touches what the read model cannot take incrementally (a
 /// geofence, which every session and the published geofences show), the
-/// vehicle's read model holds Hub rows, or the source read failed.
+/// vehicle has a repair layer, or the source read failed. Ownership at a
+/// hand-back is checked on the expanded subset inside the view commit.
 #[allow(clippy::too_many_arguments)]
 async fn read_history_view_change(
     store: &HubStore,

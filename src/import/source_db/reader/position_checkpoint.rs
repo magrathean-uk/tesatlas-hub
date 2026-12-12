@@ -8,6 +8,10 @@ const POSITION_CHECKPOINT_WIDTH: i32 = 256;
 const MAX_POSITION_CHECKPOINT_RANGES: usize = 131_072;
 const MAX_POSITION_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CHANGED_POSITION_RANGES: usize = 64;
+// A view refresh checks at most 32,768 position IDs for changed prefixes.
+// Session, route and sample budgets apply independently. Keep the smaller
+// archive-reuse and charge budgets: neither needs to grow for long drives.
+const MAX_VIEW_POSITION_RANGES: usize = 128;
 // One checkpoint statement digests at most this many ranges (262,144 primary
 // keys), so its cost no longer grows with the selected car's whole history.
 const POSITION_CHECKPOINT_WINDOW_RANGES: i32 = 1024;
@@ -130,7 +134,7 @@ impl SourceDbRefreshChanges {
 
     /// Whether the changed ranges are few enough for the incremental path.
     pub(crate) fn within_incremental_bounds(&self) -> bool {
-        self.position_ranges <= MAX_CHANGED_POSITION_RANGES && self.charge_ranges <= MAX_CHANGED_POSITION_RANGES
+        self.position_ranges <= MAX_VIEW_POSITION_RANGES && self.charge_ranges <= MAX_CHANGED_POSITION_RANGES
     }
 
     /// Whether a position ID lies in a changed position range.
@@ -1201,6 +1205,48 @@ fn refresh_basis_checkpoint(ranges: usize, charge_ranges: usize) -> SourceDbPosi
                 .collect(),
         }),
     }
+}
+
+/// A large history with three drives appended across many 256-ID ranges.
+#[cfg(test)]
+pub(crate) fn handback_checkpoints(old: usize, added: usize) -> (SourceDbPositionCheckpoint, SourceDbPositionCheckpoint) {
+    let mut current = refresh_basis_checkpoint(3, 0);
+    current.ranges = (0..old + added).map(|index| SourceDbPositionRange {
+        first_id: i32::try_from(index + 1).unwrap() * POSITION_CHECKPOINT_WIDTH,
+        count: 256,
+        digest: crate::protocol::Sha256Digest::from_bytes([1; 32]),
+        parents: if index < old { vec![] } else { vec![1000 + i32::try_from((index - old) * 3 / added).unwrap()] },
+    }).collect();
+    let mut stored = current.clone();
+    stored.ranges.truncate(old);
+    let prior = stored.basis.as_mut().unwrap();
+    prior.drives.clear();
+    prior.addresses.pop();
+    for table in &mut prior.tables {
+        if [SourceTable::Addresses.name(), SourceTable::States.name()].contains(&table.table.as_str()) {
+            table.digest = crate::protocol::Sha256Digest::from_bytes([0; 32]);
+        }
+    }
+    (stored, current)
+}
+
+#[cfg(test)]
+#[test]
+fn handback_view_budget_handles_long_drives_but_bounds_large_changes() {
+    for added in [65, 76, 99, 128, 129, 4096] {
+        let (prior, current) = handback_checkpoints(55_220 - 13 - added, added);
+        assert_eq!(current.basis_rows(), 55_220);
+        assert!(current.history_rows() > 250_000);
+        let changes = current.refresh_changes(&prior).unwrap();
+        assert_eq!((changes.position_ranges, changes.charge_ranges, changes.tables.len()), (added, 0, 2));
+        assert_eq!(changes.drives, [1000, 1001, 1002]);
+        assert!(changes.charging_processes.is_empty());
+        assert_eq!(changes.addresses, [3]);
+        assert_eq!(changes.within_incremental_bounds(), added <= 128);
+        assert_eq!(current.reusable_change_count(&prior), None, "archive reuse keeps its own cap");
+    }
+    let charges = SourceDbRefreshChanges { charge_ranges: 65, ..Default::default() };
+    assert!(!charges.within_incremental_bounds());
 }
 
 #[cfg(test)]

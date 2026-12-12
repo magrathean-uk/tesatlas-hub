@@ -181,6 +181,13 @@ const LEDGER: &[Pin] = &[
             "main-1211 merge: the hand-back fix changed collection_coverage.rs only; an import-only store never holds the always-on recorder key, so the hand-back writes nothing there and its import projection is unchanged",
         ),
     },
+    Pin {
+        revision: 1,
+        sources: "3dd14cd88918d62a860c9ab830dbc38d890023c1862acc0a913618fe102ac8a9",
+        decision: Decision::NoOutputChange(
+            "Only bounded refresh admission and timing change. The same source rows use the same projection, session ownership rules, full import and pack writers.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -190,6 +197,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "0ca9444b3e04af5ddb0c230e61e38a898236c6a84e6f3581a76f80bfec5b8436",
     "1c2f77049d8e0328f362176618c79f1c75a269fc79004d6e518ba2db0c0a3d43",
     "b87ce304cba2c2cab97ad9f8d4bcca50d4c58863e9f701a501b390d45da3652f",
+    "2158f59440fb8bab69c2de60691d40f1f5c77904e58be5717016f50ec6519db9",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

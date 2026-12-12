@@ -152,6 +152,10 @@ fn start_history_service_refresh(
                         .await
                 }
             };
+            let wait_for_rebuild = |next_attempt_ms: i64| {
+                let now = current_epoch_ms().unwrap_or(0);
+                std::time::Duration::from_millis(u64::try_from(next_attempt_ms.saturating_sub(now)).unwrap_or(0))
+            };
             let mut retry_after = None;
             let mut changed = false;
             let mut unexplained_edit = false;
@@ -204,25 +208,36 @@ fn start_history_service_refresh(
                                     )
                                 })
                                 .await;
-                            if matches!(carried, PackCatchUpOutcome::Rebuild(RebuildOutcome::Succeeded))
-                                && let Some(overlay) = overlay.as_ref()
-                            {
-                                // The fold published a new head: bind the overlay to it.
-                                overlay_catch_up(overlay, &store, &data_dir, &saved, limits).await;
-                            }
-                            if let PackCatchUpOutcome::Rebuild(RebuildOutcome::Interrupted) = carried {
-                                // Stopped, or yielded to a backup: it was
-                                // recorded as interrupted and runs again at
-                                // once, in the turn after the backup's. The
-                                // refresh that led here succeeded: record it.
-                                record_refresh_result(&store, outcome, None);
-                                let retry_after = (!stop.is_cancelled()).then_some(EARLIEST_REBUILD_RETRY);
-                                return HistoryRefreshTurn {
-                                    outcome: HistoryRefreshOutcome::NeedsAttention,
-                                    retry_after,
-                                    changed,
-                                    unexplained_edit: false,
-                                };
+                            // The source may stay quiet until the next integrity
+                            // sweep even when the App still needs a fresh head.
+                            match &carried {
+                                PackCatchUpOutcome::Rebuild(RebuildOutcome::Deferred { next_attempt_ms }) => {
+                                    retry_after = Some(wait_for_rebuild(*next_attempt_ms));
+                                }
+                                PackCatchUpOutcome::Rebuild(RebuildOutcome::Failed(_)) => {
+                                    retry_after = Some(rebuilder.policy().interval);
+                                }
+                                PackCatchUpOutcome::Rebuild(RebuildOutcome::Succeeded) => {
+                                    changed = true;
+                                    if let Some(overlay) = overlay.as_ref() {
+                                        overlay_catch_up(overlay, &store, &data_dir, &saved, limits).await;
+                                    }
+                                }
+                                PackCatchUpOutcome::Rebuild(RebuildOutcome::Interrupted) => {
+                                    // Stopped, or yielded to a backup: it was
+                                    // recorded as interrupted and runs again at
+                                    // once, in the turn after the backup's. The
+                                    // refresh that led here succeeded: record it.
+                                    record_refresh_result(&store, outcome, None);
+                                    let retry_after = (!stop.is_cancelled()).then_some(EARLIEST_REBUILD_RETRY);
+                                    return HistoryRefreshTurn {
+                                        outcome: HistoryRefreshOutcome::NeedsAttention,
+                                        retry_after,
+                                        changed,
+                                        unexplained_edit: false,
+                                    };
+                                }
+                                _ => {}
                             }
                         } else {
                             rebuilder.note_waiting(RebuildWaiting::NoPairedApp);
@@ -261,12 +276,11 @@ fn start_history_service_refresh(
                                 return HistoryRefreshTurn::from(HistoryRefreshOutcome::NeedsAttention);
                             }
                             RebuildOutcome::Deferred { next_attempt_ms } => {
-                                let now = current_epoch_ms().unwrap_or(0);
-                                let wait_ms = u64::try_from(next_attempt_ms.saturating_sub(now)).unwrap_or(0);
-                                retry_after = Some(std::time::Duration::from_millis(wait_ms));
+                                let wait = wait_for_rebuild(next_attempt_ms);
+                                retry_after = Some(wait);
                                 tracing::info!(
                                     next_attempt_ms,
-                                    wait_s = wait_ms / 1_000,
+                                    wait_s = wait.as_secs(),
                                     "history rebuild deferred to its next scheduled time"
                                 );
                                 (outcome, Some(reason))

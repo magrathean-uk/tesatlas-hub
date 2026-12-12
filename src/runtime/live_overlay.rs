@@ -591,12 +591,13 @@ impl LiveOverlay {
             // still have rows waiting for their step.
             return Self::unless_unsignable(&store, vehicle_id, commitment_unknown, nothing(binding.selected_car_id));
         };
-        // A session at or below the head's own highest ID belongs to the head.
+        // A session at or below the head's highest source ID belongs to the head.
         // One the view removed is a deletion, one whose rows it wrote an edit:
         // a step can carry neither. One it only re-read (it shares a source
         // checkpoint range with a new session) and wrote unchanged is neither.
-        let head_drive = store.head_max_id(vehicle_id, "drives")?;
-        let head_charge = store.head_max_id(vehicle_id, "charging_processes")?;
+        let (head_drive, head_charge) = store.source_session_bounds(vehicle_id, || {
+            HeadSeed::from_head_packs(&admission.manifest, &binding, hub.packs_dir())
+        })?;
         if sessions.removed_drive_ids.iter().any(|id| *id <= head_drive)
             || sessions.removed_charge_ids.iter().any(|id| *id <= head_charge)
         {

@@ -29,9 +29,8 @@ async fn backfill_drive_routes(
     let Ok(selected_car_id) = selected_car_id(request) else {
         return 0;
     };
-    match store.history_view_refresh_refusal(vehicle_id) {
-        Ok(None) => (),
-        _ => return 0,
+    if !matches!(store.can_backfill_drive_routes(vehicle_id), Ok(true)) {
+        return 0;
     }
     match store.drive_ids_missing_route(vehicle_id, 1) {
         Ok(missing) if !missing.is_empty() => (),

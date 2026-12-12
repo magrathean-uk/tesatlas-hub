@@ -158,18 +158,20 @@ fn history_refresh_basis_in(
     }))
 }
 
-/// Why the vehicle's read model may not take an incremental view refresh:
-/// the Hub's own collection is part of it (the import seam decides those
-/// rows), or a drive repair layer reshapes its drives.
+/// A repair layer reshapes the drives. Closed collection windows, on the
+/// other hand, need only exclude changes that touch the import seam.
 fn history_view_refresh_refusal_in(connection: &Connection, vehicle_id: Uuid) -> Result<Option<&'static str>, StoreError> {
-    let vehicle_key = vehicle_id.to_string();
-    if import_seam_present_in_connection(connection, &vehicle_key)? {
-        return Ok(Some("import_seam"));
-    }
+    refuse_while_recording(connection)?;
     if drive_repair_layer_in(connection, vehicle_id)?.is_some() {
         return Ok(Some("drive_repair_layer"));
     }
     Ok(None)
+}
+
+// Backfill has no checkpoint or session change set to check against the seam.
+fn can_backfill_drive_routes_in(connection: &Connection, vehicle_id: Uuid) -> Result<bool, StoreError> {
+    Ok(history_view_refresh_refusal_in(connection, vehicle_id)?.is_none()
+        && !import_seam_present_in_connection(connection, &vehicle_id.to_string())?)
 }
 
 /// One incremental view refresh: the sessions it re-projected and the source
@@ -194,6 +196,97 @@ pub(crate) struct HistoryViewCommit<'a> {
     /// Named drives whose own positions the source checkpoint says changed
     /// (not only rows appended next to them), ascending.
     pub(crate) positions_changed: &'a [i64],
+}
+
+/// Only the full import may decide ownership. Check the expanded change
+/// (including address references and removals) against the same catalogue
+/// snapshot that will receive it. Never load the Hub's position history.
+fn history_view_touches_seam(connection: &Connection, commit: &HistoryViewCommit<'_>) -> Result<bool, StoreError> {
+    use crate::import::source_db::seam::HubCoverage;
+
+    let key = commit.vehicle_id.to_string();
+    if !import_seam_present_in_connection(connection, &key)? {
+        return Ok(false);
+    }
+    let Ok(coverage) = HubCoverage::for_store(connection, &key) else {
+        return Ok(true); // an open window or unreadable coverage
+    };
+    if !commit.unrouted.is_empty()
+        || commit.routes.iter().flat_map(|(_, route)| route).any(|position| coverage.contains(position.date_ms))
+        || commit.charge_samples.iter().any(|sample| coverage.contains(sample.timestamp_ms))
+    {
+        return Ok(true);
+    }
+    for (entity, ids) in [
+        (SourceDbProjectionStateEntity::Drive, commit.drive_ids),
+        (SourceDbProjectionStateEntity::Charge, commit.charge_ids),
+    ] {
+        if ids.is_empty() {
+            continue;
+        }
+        let drive = entity == SourceDbProjectionStateEntity::Drive;
+        let affected = |id: i64| ids.binary_search(&id).is_ok();
+        let links = seam_links_in_connection(connection, &key, if drive { "drive" } else { "charge" })?;
+        if links.iter().any(|(&loser, &winner)| affected(loser) || affected(winner)) {
+            return Ok(true);
+        }
+
+        // Sweep old and new extents together. A changed session may join a
+        // Hub session through another source session. Half-open intervals
+        // allow an append starting exactly at the end of a seal.
+        let mut spans: Vec<_> = coverage.intervals().iter().map(|&(a, b)| (a, b, true, false)).collect();
+        let mut add = |id, start: i64, end: Option<i64>, protected| {
+            spans.push((start, end.unwrap_or(start).max(start).saturating_add(1), protected, affected(id)));
+        };
+        let (sql, open) = if drive {
+            for row in commit.drives {
+                add(row.id, row.start_date_ms, Some(row.end_date_ms), false);
+            }
+            ("SELECT drive_id, json_extract(drive_json, '$.start_date_ms'), json_extract(drive_json, '$.end_date_ms'),
+                     drive_id IN (SELECT drive_id FROM materialised_positions
+                                   WHERE vehicle_id = ?1 AND position_id >= ?2 AND drive_id IS NOT NULL)
+                FROM materialised_drives WHERE vehicle_id = ?1",
+             import_seam_open_drive_in_connection(connection, &key)?.map(|open| open.session))
+        } else {
+            for row in commit.charges {
+                add(row.id, row.start_date_ms, row.end_date_ms, false);
+            }
+            ("SELECT charge_id, json_extract(charge_json, '$.start_date_ms'), json_extract(charge_json, '$.end_date_ms'),
+                     charge_id IN (SELECT charge_id FROM materialised_charge_samples
+                                    WHERE vehicle_id = ?1 AND sample_id >= ?2)
+                FROM materialised_charges WHERE vehicle_id = ?1",
+             import_seam_owned_open_charge_in_connection(connection, &key)?.map(|open| open.session))
+        };
+        if let Some(open) = open {
+            add(open.id, open.start_ms, open.end_ms, true);
+        }
+        let imported = durable_prior_imported_ids_in_connection(connection, &key, entity)?;
+        let mut statement = connection.prepare_cached(sql).map_err(StoreError::Query)?;
+        let mut rows = statement.query(params![key, hub_ids::HUB_ID_BASE]).map_err(StoreError::Query)?;
+        while let Some(row) = rows.next().map_err(StoreError::Query)? {
+            let id = row.get(0).map_err(StoreError::Query)?;
+            let Some(start) = row.get(1).map_err(StoreError::Query)? else { return Ok(true); };
+            let end = row.get(2).map_err(StoreError::Query)?;
+            let hub_child: bool = row.get(3).map_err(StoreError::Query)?;
+            let protected = hub_ids::is_hub_id(id) || !imported.contains(&id) || hub_child || links.contains_key(&id);
+            add(id, start, end, protected);
+        }
+        spans.sort_unstable();
+        let (mut until, mut hub, mut changed) = (i64::MIN, false, false);
+        for (start, end, protected, touched) in spans {
+            if start >= until {
+                hub = false;
+                changed = false;
+            }
+            until = until.max(end);
+            hub |= protected;
+            changed |= touched;
+            if hub && changed {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Read-model rows one incremental view refresh wrote or removed.
@@ -253,6 +346,10 @@ impl HubStore {
         history_view_refresh_refusal_in(&connection, vehicle_id)
     }
 
+    pub(crate) fn can_backfill_drive_routes(&self, vehicle_id: Uuid) -> Result<bool, StoreError> {
+        can_backfill_drive_routes_in(&self.open_read_only_connection()?, vehicle_id)
+    }
+
     /// Write one incremental view refresh in a single catalogue transaction:
     /// the car, every affected drive and charge (written, or removed when it no
     /// longer projects), the samples of every affected charge, and the new
@@ -296,6 +393,11 @@ impl HubStore {
         }
         if let Some(reason) = history_view_refresh_refusal_in(&transaction, vehicle_id)? {
             return Ok(Err(HistoryViewRefused::Refused(reason)));
+        }
+        if coverage_unreconciled_in(&transaction, &self.database_path).unwrap_or(true)
+            || history_view_touches_seam(&transaction, &commit)?
+        {
+            return Ok(Err(HistoryViewRefused::Refused("import_seam")));
         }
         let mut writes = HistoryViewWrites::default();
         let mut changed = HistoryViewChanged::default();
@@ -853,7 +955,7 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        if history_view_refresh_refusal_in(&transaction, vehicle_id)?.is_some() {
+        if !can_backfill_drive_routes_in(&transaction, vehicle_id)? {
             return Ok(0);
         }
         let written = put_drive_routes_in(&transaction, &vehicle_key, routes, false)?;
