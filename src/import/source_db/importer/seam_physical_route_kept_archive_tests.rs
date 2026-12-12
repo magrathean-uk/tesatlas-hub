@@ -443,7 +443,7 @@ fn handback_kept_archive_legacy_conversion_crash_points() {
         .try_acquire()
         .expect("try run lock")
         .expect("run lock held");
-    let stop = std::sync::atomic::AtomicBool::new(false);
+    let stop = std::sync::Arc::default();
     let clock = HandbackGateClock::new(&stop);
     crash_at("conversion-pair-written", || {
         let _ = publish_physical_handback(&store, &cursor_key, &run, &clock);

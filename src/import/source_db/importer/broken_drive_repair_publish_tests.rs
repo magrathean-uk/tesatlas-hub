@@ -664,7 +664,7 @@ fn pg4_layer_activated_during_build_rejects_the_old_basis() {
     drop(gate);
     let lock = HandbackRunFile::open(store.database_path().parent().unwrap()).expect("run lock");
     let run = lock.try_acquire().unwrap().expect("lock held");
-    let stop = std::sync::atomic::AtomicBool::new(false);
+    let stop = std::sync::Arc::default();
     let clock = HandbackGateClock::new(&stop);
     let competing = store.clone();
     let expected_layer = layer.clone();

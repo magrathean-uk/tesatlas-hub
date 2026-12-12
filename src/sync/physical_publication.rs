@@ -20,6 +20,7 @@ use crate::{
         write_staged_physical_updates_snapshot_v3_with_limits,
     },
     protocol::{CursorKey, ProtocolLimits, SequenceRange, Sha256Digest},
+    runtime::operator::authority::HandbackBuildStop,
     source_db_stage::{SourceDbStage, SourceDbStageError, SourceDbStageFormat},
 };
 
@@ -639,6 +640,8 @@ pub(crate) fn build_handback_head(
     scratch: &std::path::Path,
     now_ms: i64,
 ) -> Result<BuiltHandbackHead, SourceDbPhysicalPublicationError> {
+    use SourceDbPhysicalPublicationError::BuildStopped;
+    HandbackBuildStop::check().map_err(BuildStopped)?;
     if stage.format()? != SourceDbStageFormat::PhysicalV3 {
         return Err(SourceDbPhysicalPublicationError::WrongStageFormat);
     }
@@ -647,6 +650,7 @@ pub(crate) fn build_handback_head(
     let stage_digest = stage.sealed_content_digest()?;
     let snapshot_id = physical_v3_snapshot_id(stage_digest, &binding);
     drop(digest_phase);
+    HandbackBuildStop::check().map_err(BuildStopped)?;
     let state_phase = HandbackPhase::start(vehicle_id, "state");
     let state = store.physical_v3_publication_state_for_vehicle_at(vehicle_id, now_ms)?;
     drop(state_phase);
@@ -697,7 +701,8 @@ pub(crate) fn build_handback_head(
     )?;
     full.verify_handback_packs()?;
     drop(pack_phase);
-    let delta = prior.as_ref().and_then(|prior| {
+    HandbackBuildStop::check().map_err(BuildStopped)?;
+    let delta = if let Some(prior) = &prior {
         let _phase = HandbackPhase::start(vehicle_id, "delta");
         let built = (|| {
             // The delta reader uses one directory for both heads. Copy
@@ -706,6 +711,7 @@ pub(crate) fn build_handback_head(
             for pack in &prior.manifest.chunks {
                 use std::io::Read;
                 use std::os::unix::fs::OpenOptionsExt;
+                HandbackBuildStop::check()?;
                 let path = format!("sha256/{}.sqlite.zst", pack.sha256);
                 let candidate = scratch.join(&path);
                 if candidate.is_file() {
@@ -724,7 +730,9 @@ pub(crate) fn build_handback_head(
                 }
                 let mut file = std::fs::OpenOptions::new()
                     .create_new(true).write(true).mode(0o600).open(candidate)?;
-                let copied = std::io::copy(&mut source.take(pack.compressed_bytes + 1), &mut file)?;
+                let copied = HandbackBuildStop::copy(
+                    &mut source.take(pack.compressed_bytes + 1), &mut file,
+                )?;
                 if copied != pack.compressed_bytes {
                     return Err(std::io::Error::other("prior pack size changed during comparison").into());
                 }
@@ -736,6 +744,7 @@ pub(crate) fn build_handback_head(
                 prior, &target, &full.binding, cursor_key, stage_digest, scratch, minimum_free,
             )
         })();
+        HandbackBuildStop::check().map_err(BuildStopped)?;
         match built {
             Ok(delta) => Some(Box::new(delta)),
             Err(error) => {
@@ -743,7 +752,9 @@ pub(crate) fn build_handback_head(
                 None
             }
         }
-    });
+    } else {
+        None
+    };
     let prior_sequence = prior.as_ref().map(|prior| prior.head_sequence);
     Ok(BuiltHandbackHead {
         snapshot_id,
@@ -1001,6 +1012,8 @@ pub(crate) fn physical_v3_snapshot_id(stage_digest: Sha256Digest, binding: &Proj
 
 #[derive(Debug, Error)]
 pub enum SourceDbPhysicalPublicationError {
+    #[error("physical publication build stopped: {0}")]
+    BuildStopped(#[source] std::io::Error),
     #[error("physical V3 publication requires a sealed physical-v3 stage")]
     WrongStageFormat,
     #[error("physical V3 publication sequence is exhausted")]
@@ -1056,6 +1069,7 @@ mod n1_src_sync_physical_publication_rs_display_tests {
     fn every_reachable_error_display_omits_the_source_project_name() {
         fn check_source_db_physical_publication_error(error: SourceDbPhysicalPublicationError) {
             match &error {
+                SourceDbPhysicalPublicationError::BuildStopped(..) => (),
                 SourceDbPhysicalPublicationError::WrongStageFormat => (),
                 SourceDbPhysicalPublicationError::SequenceExhausted => (),
                 SourceDbPhysicalPublicationError::DifferentBlockedRotation => (),
@@ -1069,6 +1083,9 @@ mod n1_src_sync_physical_publication_rs_display_tests {
             }
             assert_name_free(&error);
         }
+        check_source_db_physical_publication_error(SourceDbPhysicalPublicationError::BuildStopped(
+            std::io::Error::other("handback build stopped"),
+        ));
         check_source_db_physical_publication_error(
             SourceDbPhysicalPublicationError::WrongStageFormat,
         );

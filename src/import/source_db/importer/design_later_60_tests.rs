@@ -147,6 +147,123 @@ fn assert_routes_agree(fixture: &Fixture, at: &str) {
     assert_eq!(physical.mirror.drives, lineage.drives, "{at}: both routes hold one history");
 }
 
+#[test]
+fn shutdown_budget_cancels_import_finalising_delta_and_start_resumes_it() {
+    use crate::{
+        collection::window::{
+            CollectorSlot, EgressGate, ManualClock, ManualProbe, MemoryAnchor, NoHighWater,
+            WindowConfig, WindowController, WindowDeps,
+        },
+        import::source_db::physical_delta_compare::before_compare,
+        runtime::{
+            operator::authority::{SupervisorThread, publish_window_after_handback},
+            shutdown::{ShutdownBudget, SystemMonotonic},
+        },
+    };
+    use std::{
+        io::Write,
+        os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+        sync::{Arc, mpsc},
+        time::Duration,
+    };
+
+    #[derive(Clone)]
+    struct IdleCollector;
+
+    impl CollectorSlot for IdleCollector {
+        fn start(&mut self, _: i64) -> Result<(), String> {
+            panic!("the closed window keeps the collector idle")
+        }
+
+        fn is_running(&mut self) -> bool {
+            false
+        }
+
+        fn stop(&mut self) {}
+
+        fn release_lease(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    publish_physical(&fixture, history_stage(root.path(), "base", &base_history()), None)
+        .expect("base publication")
+        .expect("served base");
+    let (intent, stage, _) =
+        commit_captured_import(&fixture, root.path(), "successor", &successor_history(), T + 3 * HOUR);
+    drop(stage);
+    let vehicle = fixture.binding.vehicle_id;
+    let committed = fixture.store.import_publication_intent(vehicle)
+        .expect("read committed intent").expect("committed intent");
+    assert!(committed.committed && committed.run_id == intent.run_id);
+    let (fixture, ()) = with_gate_released(fixture, |store| {
+        let data = store.database_path().parent().expect("store root").to_owned();
+        let key = crate::legacy_owner_credentials::cursor_key_path(&data);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(key.parent().expect("secret directory"))
+            .expect("secrets");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(key)
+            .expect("fixture key")
+            .write_all(&[41; 32])
+            .expect("fixture key bytes");
+        let (entered, comparison) = mpsc::channel();
+        before_compare(vehicle, Box::new(move |connection| {
+            entered.send(connection.get_interrupt_handle()).expect("delta entered");
+            connection.query_row(
+                "WITH RECURSIVE work(n) AS
+                   (VALUES(0) UNION ALL SELECT n+1 FROM work WHERE n<1000000000)
+                 SELECT sum(n) FROM work",
+                [],
+                |_| Ok(()),
+            )
+        }));
+        let clock = Arc::new(ManualClock::new(T / 1000));
+        let (controller, _) = WindowController::start(
+            WindowConfig {
+                dir: data.join("window"),
+                claim_path: data.join("claim"),
+                host_id: "shutdown-test".into(),
+            },
+            WindowDeps {
+                gate: EgressGate::new(clock.clone()),
+                clock,
+                anchor: Arc::new(MemoryAnchor::new()),
+                probe: Arc::new(ManualProbe::new(0.0)),
+                handback: Arc::new(NoHighWater),
+            },
+        );
+        let supervisor = SupervisorThread::spawn(Arc::new(controller), IdleCollector)
+            .expect("service supervisor");
+        let interrupt = comparison.recv_timeout(Duration::from_secs(15)).expect("delta BUILD");
+        let budget = ShutdownBudget::new(
+            Arc::new(SystemMonotonic::default()),
+            Duration::from_secs(2),
+            Duration::ZERO,
+        );
+        supervisor.stopper()(&budget);
+        if let Err(timeout) = supervisor.stop_within(&budget) {
+            interrupt.interrupt();
+            panic!("{timeout}");
+        }
+        assert_eq!(store.import_publication_intent(vehicle).expect("saved intent"), Some(committed));
+        assert_eq!(store.physical_v3_current_head_served(vehicle).expect("head"), Some(false));
+        assert!(store.has_handback_candidates().expect("restart owns scratch"));
+        publish_window_after_handback(&data);
+        assert!(store.import_publication_intent(vehicle).expect("lookup").is_none());
+        assert!(!store.has_handback_candidates().expect("cleanup"));
+    });
+    assert_routes_agree(&fixture, "after the restart");
+    assert_eq!(client(&fixture).drives.len(), 4);
+}
+
 /// A history-only replacement stages both successors while its predecessor
 /// remains live. A fault at the actual catalogue commit leaves both routes
 /// on that predecessor, including after reopening the store.
@@ -423,7 +540,7 @@ fn resume_from_service(store: &HubStore, key: &CursorKey) -> Vec<(Uuid, ImportPu
         .sweep_dead_handback_candidates(&run, &gate, handback_clock_ms().expect("clock"))
         .expect("startup recovery");
     drop(gate);
-    let stop = std::sync::atomic::AtomicBool::new(false);
+    let stop = std::sync::Arc::default();
     let clock = HandbackGateClock::new(&stop);
     resume_import_publications_in_handback(store, key, &run, &clock).expect("resume")
 }

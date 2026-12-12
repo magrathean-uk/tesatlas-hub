@@ -177,6 +177,82 @@ fn assert_refused(output: &Output, code: &str, arguments: &[&str]) {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn shutdown_budget_serving_without_pending_publications_exits_cleanly() {
+    use std::time::Instant;
+    use tesatlas_hub::runtime::shutdown::{SHUTDOWN_TOTAL, TEARDOWN_RESERVE};
+
+    tesatlas_hub::crypto::install_default_provider();
+    let client = reqwest::Client::builder().no_proxy().build().expect("HTTP client");
+    for mode in ["always_on", "windows"] {
+        let hub = Hub::new();
+        let address = TcpListener::bind("127.0.0.1:0")
+            .expect("loopback port")
+            .local_addr()
+            .expect("address");
+        let config = format!(
+            "data_dir = {:?}\nbind = \"{address}\"\n[collector]\nmode = {mode:?}\ninterval_seconds = 0\n\
+             [collector.legacy_auth]\nenabled = false\n[geocoder]\nenabled = false\n[terrain]\nenabled = false\n",
+            hub.data(),
+        );
+        fs::write(hub.path("config.toml"), config).expect("config");
+        let log = hub.path("serve.log");
+        let output = fs::File::create(&log).expect("serve log");
+        let mut serve = Command::new(BIN)
+            .arg("--config")
+            .arg(hub.path("config.toml"))
+            .arg("serve")
+            .env_clear()
+            .env("HOME", hub.path("home"))
+            .env("TMPDIR", hub.tmp.path())
+            .env("RUST_LOG", "info")
+            .stdin(Stdio::null())
+            .stdout(output.try_clone().expect("log"))
+            .stderr(output)
+            .spawn()
+            .expect("serve");
+        let checked = async {
+            let started = Instant::now();
+            loop {
+                if let Some(status) = serve.try_wait().map_err(|e| e.to_string())? {
+                    return Err(format!("serve exited during startup with {status}"));
+                }
+                if client.get(format!("http://{address}/healthz"))
+                    .timeout(Duration::from_millis(250))
+                    .send().await.is_ok_and(|reply| reply.status().is_success())
+                {
+                    break;
+                }
+                if started.elapsed() >= Duration::from_secs(15) {
+                    return Err("serve never became healthy".to_owned());
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let pid = rustix::process::Pid::from_raw(serve.id() as i32).expect("serve PID");
+            let stopped = Instant::now();
+            rustix::process::kill_process(pid, rustix::process::Signal::TERM)
+                .map_err(|e| e.to_string())?;
+            loop {
+                if let Some(status) = serve.try_wait().map_err(|e| e.to_string())? {
+                    return if status.success() { Ok(()) } else { Err(format!("serve exited with {status}")) };
+                }
+                if stopped.elapsed() >= SHUTDOWN_TOTAL - TEARDOWN_RESERVE {
+                    return Err("serve did not stop within the work budget".to_owned());
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }.await;
+        if checked.is_err() {
+            let _ = serve.kill();
+            let _ = serve.wait();
+        }
+        let log = fs::read_to_string(log).expect("serve log");
+        assert!(checked.is_ok(), "{mode}: {checked:?}\n{log}");
+        assert!(log.contains("Hub serve stopped cleanly"), "{mode}: {log}");
+    }
+}
+
 const TOKENS: &[u8] = br#"{"accessToken":"access-0001","refreshToken":"refresh-0001"}"#;
 
 #[test]

@@ -16,6 +16,8 @@ use std::{
 use rusqlite::{Connection, OpenFlags};
 use uuid::Uuid;
 
+use crate::runtime::operator::authority::HandbackBuildStop;
+
 use super::{
     PrivateDirectory, STAGE_FILE_EXTENSION, STAGING_DIRECTORY, SourceDbStage, SourceDbStageError,
     SourceDbStageFormat, SourceDbStageLimits, SourceDbStageState, StageFileIdentity, available_bytes, configure_writable_connection,
@@ -89,6 +91,7 @@ impl SourceDbStage {
             let mut buffer = vec![0_u8; COPY_BLOCK_BYTES];
             let mut offset = 0_u64;
             loop {
+                HandbackBuildStop::check().map_err(SourceDbStageError::Durability)?;
                 let read = source
                     .read_at(&mut buffer, offset)
                     .map_err(SourceDbStageError::Durability)?;
@@ -138,10 +141,11 @@ impl SourceDbStage {
         limits: SourceDbStageLimits,
     ) -> Result<Self, SourceDbStageError> {
         let opened = (|| -> Result<(Connection, SourceDbStageFormat), SourceDbStageError> {
-            let connection = Connection::open_with_flags(
+            let mut connection = Connection::open_with_flags(
                 &path,
                 OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
             )?;
+            HandbackBuildStop::watch_sql(&mut connection)?;
             verify_stage_path_identity(&staging_dir, &file_name, &path, file_identity)?;
             configure_writable_connection(&connection, limits)?;
             let format = read_stage_format(&connection)?;

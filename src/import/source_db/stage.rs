@@ -1134,10 +1134,12 @@ fn open_read_only_sqlite_from_descriptor(
         "file:/dev/fd/{}?mode=ro&immutable=1",
         descriptor.as_raw_fd()
     );
-    Connection::open_with_flags(
+    let mut connection = Connection::open_with_flags(
         uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )
+    )?;
+    crate::runtime::operator::authority::HandbackBuildStop::watch_sql(&mut connection)?;
+    Ok(connection)
 }
 
 fn initialise_schema(

@@ -1237,6 +1237,8 @@ fn sha256_open_file_hex(file: &mut fs::File) -> Result<String, StoreError> {
     let mut digest = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     loop {
+        crate::runtime::operator::authority::HandbackBuildStop::check()
+            .map_err(StoreError::ReadBackupPack)?;
         let read = file.read(&mut buffer).map_err(StoreError::ReadBackupPack)?;
         if read == 0 {
             return Ok(hex::encode(digest.finalize()));

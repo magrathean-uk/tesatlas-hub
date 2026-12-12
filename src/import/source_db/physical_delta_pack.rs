@@ -24,6 +24,7 @@ use crate::{
     },
     manifest_signing::ManifestSigning,
     protocol::{CursorKey, Sha256Digest},
+    runtime::operator::authority::HandbackBuildStop,
 };
 
 const DELTA_SQL: &str = include_str!("physical_delta_pack_v1.sql");
@@ -352,6 +353,7 @@ pub(crate) fn prepare_changed_set_with_chunk_target(
         db.prepare("SELECT table_name,id FROM changed_raw WHERE removed=1 ORDER BY table_name,id")?;
     let mut tombstone_rows = tombstones.query([])?;
     while let Some(row) = tombstone_rows.next()? {
+        HandbackBuildStop::check()?;
         output.connection.execute(
             "INSERT INTO tombstones VALUES (?1,?2)",
             params![row.get::<_, String>(0)?, row.get::<_, i64>(1)?],
@@ -575,6 +577,7 @@ fn copy_target_context(
                 .join(",");
             let insert_sql = format!("INSERT INTO {table} VALUES ({placeholders})");
             while let Some(row) = ids.next()? {
+                HandbackBuildStop::check()?;
                 let id: i64 = row.get(0)?;
                 let role = if row.get::<_, i64>(1)? == 0 {
                     "context"
@@ -629,7 +632,7 @@ fn publish_pack(
     {
         let source_file = fs::File::open(source)?;
         let mut encoder = zstd::stream::write::Encoder::new(compressed.as_file_mut(), 4)?;
-        io::copy(&mut source_file.take(MAX_DECODED + 1), &mut encoder)?;
+        HandbackBuildStop::copy(&mut source_file.take(MAX_DECODED + 1), &mut encoder)?;
         encoder.finish()?;
     }
     compressed.as_file().sync_all()?;

@@ -26,6 +26,7 @@ use time::{OffsetDateTime, Time};
 use uuid::Uuid;
 
 use crate::import::source_db::physical_delta_pack::verified_immutable_pack;
+use crate::runtime::operator::authority::HandbackBuildStop;
 
 use crate::{
     db::{HubStore, PendingPhysicalV3Admission, StoreError, StoredPack, VehicleScope},
@@ -171,6 +172,7 @@ fn indexed_month_positions(
     let mut after = 0;
     let mut accepted = 0_u64;
     loop {
+        HandbackBuildStop::check()?;
         let page = stage.page::<SourceDbPositionPhysicalV2_2>(
             SourceDbStageTable::Positions,
             after,
@@ -238,9 +240,10 @@ fn compute_month(
     rdp_evaluation_limit: u64,
 ) -> PreparedResult<TileOutput> {
     let cancelled = AtomicBool::new(false);
+    let handback_stop = HandbackBuildStop::signal();
     let mut failure: Option<Box<dyn Error + Send + Sync>> = None;
     let output = generate_tile_payload_v1_from_pages_with_rdp_limit(
-        &cancelled,
+        handback_stop.as_deref().unwrap_or(&cancelled),
         None,
         rdp_evaluation_limit,
         |consume| {

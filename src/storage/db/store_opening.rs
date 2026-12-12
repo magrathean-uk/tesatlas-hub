@@ -670,7 +670,7 @@ impl HubStore {
         // An absent path falls through to SQLite's read-only open, which refuses
         // it without creating the catalogue or a coordination file.
         let _ = admit_catalogue_paths(&self.database_path)?;
-        let connection = if self.immutable_snapshot.is_some() {
+        let mut connection = if self.immutable_snapshot.is_some() {
             let path = immutable_catalogue_path(&self.database_path)
                 .map_err(StoreError::ResolveCataloguePath)?;
             let mut uri = url::Url::from_file_path(&path)
@@ -692,6 +692,8 @@ impl HubStore {
             .map_err(StoreError::Open)?
         };
         configure_read_only(&connection)?;
+        crate::runtime::operator::authority::HandbackBuildStop::watch_sql(&mut connection)
+            .map_err(StoreError::Configure)?;
         Ok(connection)
     }
 

@@ -955,12 +955,12 @@ const HANDBACK_GATE_BUDGET: Duration = Duration::from_secs(600);
 const HANDBACK_GATE_RETRY: Duration = Duration::from_millis(250);
 
 pub(crate) struct HandbackGateClock<'a> {
-    stop: &'a AtomicBool,
+    stop: &'a Arc<AtomicBool>,
     held: std::cell::Cell<Duration>,
 }
 
 impl<'a> HandbackGateClock<'a> {
-    pub(crate) fn new(stop: &'a AtomicBool) -> Self {
+    pub(crate) fn new(stop: &'a Arc<AtomicBool>) -> Self {
         Self {
             stop,
             held: std::cell::Cell::new(Duration::ZERO),
@@ -969,6 +969,11 @@ impl<'a> HandbackGateClock<'a> {
 
     pub(crate) fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn build<T>(&self, build: impl FnOnce() -> T) -> T {
+        let _stop = HandbackBuildStop::enter(self.stop);
+        build()
     }
 
     pub(crate) fn held_ms(&self) -> u64 {
@@ -1005,6 +1010,70 @@ impl<'a> HandbackGateClock<'a> {
     }
 }
 
+thread_local! {
+    static HANDBACK_BUILD_STOP: std::cell::RefCell<Option<Arc<AtomicBool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Cancellation is scoped to the private build on this thread. The shared
+/// builders also serve direct imports and FINAL, where they run to completion.
+pub(crate) struct HandbackBuildStop(Option<Arc<AtomicBool>>);
+
+impl HandbackBuildStop {
+    fn enter(stop: &Arc<AtomicBool>) -> Self {
+        Self(HANDBACK_BUILD_STOP.with(|slot| slot.replace(Some(Arc::clone(stop)))))
+    }
+
+    fn requested() -> bool {
+        HANDBACK_BUILD_STOP.with(|slot| {
+            slot.borrow().as_ref().is_some_and(|stop| stop.load(Ordering::Relaxed))
+        })
+    }
+
+    pub(crate) fn signal() -> Option<Arc<AtomicBool>> {
+        HANDBACK_BUILD_STOP.with(|slot| slot.borrow().clone())
+    }
+
+    pub(crate) fn check() -> std::io::Result<()> {
+        if Self::requested() {
+            // Read::read and io::copy retry Interrupted.
+            return Err(std::io::Error::other("handback build stopped"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn watch_sql(connection: &mut rusqlite::Connection) -> rusqlite::Result<()> {
+        if HANDBACK_BUILD_STOP.with(|slot| slot.borrow().is_some()) {
+            connection.progress_handler(4096, Some(Self::requested))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn copy(
+        source: &mut impl std::io::Read,
+        target: &mut impl std::io::Write,
+    ) -> std::io::Result<u64> {
+        struct CheckedReader<R>(R);
+        impl<R: std::io::Read> std::io::Read for CheckedReader<R> {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                HandbackBuildStop::check()?;
+                self.0.read(buffer)
+            }
+        }
+        if HANDBACK_BUILD_STOP.with(|slot| slot.borrow().is_some()) {
+            std::io::copy(&mut CheckedReader(source), target)
+        } else {
+            std::io::copy(source, target)
+        }
+    }
+}
+
+impl Drop for HandbackBuildStop {
+    fn drop(&mut self) {
+        HANDBACK_BUILD_STOP.with(|slot| slot.replace(self.0.take()));
+    }
+}
+
 pub(crate) struct TimedHandbackGate<'a> {
     gate: Option<crate::db::PublicationGate>,
     start: std::time::Instant,
@@ -1036,7 +1105,7 @@ impl Drop for TimedHandbackGate<'_> {
 /// same gate, each due request for a fresh compatibility base (issue #106)
 /// is then attempted.
 pub fn publish_window_after_handback(data_dir: &Path) {
-    publish_window_after_handback_until(data_dir, &AtomicBool::new(false));
+    publish_window_after_handback_until(data_dir, &Arc::default());
 }
 
 /// What [`publish_window_after_handback_until`] reports: whether its passes
@@ -1046,12 +1115,15 @@ pub fn publish_window_after_handback(data_dir: &Path) {
 /// review), so the supervisor runs the publication again later.
 pub(crate) type PublicationOutcome = Arc<Mutex<Option<bool>>>;
 
-/// [`publish_window_after_handback`], ending a fresh-base build early once
+/// [`publish_window_after_handback`], ending private builds early once
 /// `stop` is set (the supervisor sets it when the service stops). `None`
 /// when no pass ran here: the request went to the thread holding the run
 /// lock, which reports its own passes (H2 residual of the third always-on
 /// review: a coalesced request must not report a success it never ran).
-fn publish_window_after_handback_until(data_dir: &Path, stop: &AtomicBool) -> Option<bool> {
+fn publish_window_after_handback_until(
+    data_dir: &Path,
+    stop: &Arc<AtomicBool>,
+) -> Option<bool> {
     let present = |path: PathBuf| std::fs::symlink_metadata(path).is_ok();
     if !present(data_dir.join("hub.sqlite")) {
         return Some(true);
@@ -1112,7 +1184,7 @@ fn run_handback_requests(
 
 /// One publication pass; `false` when it did not complete (see
 /// [`PublicationOutcome`]).
-fn publish_handback_once(data_dir: &Path, stop: &AtomicBool, run: &HandbackRunGuard<'_>) -> bool {
+fn publish_handback_once(data_dir: &Path, stop: &Arc<AtomicBool>, run: &HandbackRunGuard<'_>) -> bool {
     let present = |path: PathBuf| std::fs::symlink_metadata(path).is_ok();
     let key_present = present(crate::legacy_owner_credentials::cursor_key_path(data_dir));
     let store = match crate::db::HubStore::open_existing(data_dir) {
@@ -1179,6 +1251,7 @@ fn publish_handback_once(data_dir: &Path, stop: &AtomicBool, run: &HandbackRunGu
                 run,
                 &clock,
             ) {
+                _ if clock.stopped() => return true,
                 Ok(outcomes) => {
                     for (vehicle_id, outcome) in outcomes {
                         tracing::info!(%vehicle_id, ?outcome, "handback publication of the 1.4 head");
@@ -1270,7 +1343,7 @@ mod pg3_tests {
         let home = crate::private_tempdir().expect("private test store");
         let store = HubStore::initialize(home.path()).expect("initialise");
         let gate = store.try_acquire_publication_gate().expect("competing gate");
-        let stop = AtomicBool::new(false);
+        let stop = Arc::default();
         let clock = HandbackGateClock::new(&stop);
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -1295,7 +1368,7 @@ mod pg3_tests {
         let home = crate::private_tempdir().expect("private test store");
         std::fs::write(home.path().join("hub.sqlite"), b"not a database").expect("broken store");
         assert_eq!(
-            publish_window_after_handback_until(home.path(), &AtomicBool::new(false)),
+            publish_window_after_handback_until(home.path(), &Arc::default()),
             Some(false)
         );
         let stop = Arc::new(AtomicBool::new(false));
@@ -1395,7 +1468,7 @@ mod pg3_tests {
         let lock = HandbackRunFile::open(home.path()).expect("run lock");
         let held = lock.try_acquire().expect("try lock").expect("run lock held");
         assert_eq!(
-            publish_window_after_handback_until(home.path(), &AtomicBool::new(false)),
+            publish_window_after_handback_until(home.path(), &Arc::default()),
             None,
             "no pass ran here: the holder runs the rerun"
         );
@@ -1415,7 +1488,7 @@ mod pg3_tests {
         );
         drop(held);
         assert_eq!(
-            publish_window_after_handback_until(home.path(), &AtomicBool::new(false)),
+            publish_window_after_handback_until(home.path(), &Arc::default()),
             Some(true),
             "with the lock free the pass runs here and reports"
         );
@@ -1552,6 +1625,9 @@ fn spawn_handback_publication(
     stop: &Arc<AtomicBool>,
     outcome: &PublicationOutcome,
 ) {
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
     let Some(data_dir) = data_dir else {
         return;
     };
@@ -1669,6 +1745,7 @@ pub struct SupervisorThread {
     /// Gives the collector's slot the service's stop deadline from the requesting
     /// thread, at once (review REV-CX-RECHECK-SSA, finding 1).
     stop_slot_within: StopSlotWithin,
+    publication_stop: Arc<AtomicBool>,
 }
 
 /// A stop of the collector's slot by a deadline, callable from any thread.
@@ -1704,13 +1781,15 @@ impl SupervisorThread {
                 .stop_within(deadline);
         });
         let (sender, receiver) = mpsc::channel();
+        let publication_stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&publication_stop);
         let thread = std::thread::Builder::new()
             .name("hub-window-supervisor".to_owned())
             .spawn(move || {
                 // Once at service start: a handback whose publication did not
                 // finish is planned again (M03-T22).
                 let mut publications = Vec::new();
-                let publication_stop = Arc::new(AtomicBool::new(false));
+                let publication_stop = worker_stop;
                 let mut retry = PublicationRetry::new();
                 spawn_handback_publication(
                     controller.data_dir(),
@@ -1795,8 +1874,7 @@ impl SupervisorThread {
                     }
                 };
                 drop(supervisor);
-                // A fresh-base build in a publication thread ends at its next
-                // pack, so the join below stays inside the shutdown budget.
+                // Also cover a supervisor whose channel closed on its own.
                 publication_stop.store(true, Ordering::Relaxed);
                 let collector_stopped = stop_for_shutdown(&mut shutdown_slot, collector_deadline);
                 if !collector_stopped {
@@ -1812,6 +1890,7 @@ impl SupervisorThread {
             sender,
             thread: Some(thread),
             stop_slot_within,
+            publication_stop,
         })
     }
 
@@ -1845,8 +1924,10 @@ impl SupervisorThread {
     pub fn stopper(&self) -> Box<dyn Fn(&crate::runtime::shutdown::ShutdownBudget) + Send + Sync> {
         let sender = Mutex::new(self.sender.clone());
         let stop_slot_within = Arc::clone(&self.stop_slot_within);
+        let publication_stop = Arc::clone(&self.publication_stop);
         Box::new(move |budget| {
             let collector_wait = budget.remaining_for_work().min(COLLECTOR_STOP_WAIT);
+            publication_stop.store(true, Ordering::Relaxed);
             let deadline = std::time::Instant::now() + collector_wait;
             stop_slot_within(deadline);
             if let Ok(sender) = sender.lock() {
@@ -1875,6 +1956,7 @@ impl SupervisorThread {
     ) -> Result<(), crate::runtime::shutdown::ShutdownTimedOut> {
         use crate::runtime::shutdown::join_within;
         let collector_wait = budget.remaining_for_work().min(COLLECTOR_STOP_WAIT);
+        self.publication_stop.store(true, Ordering::Relaxed);
         let deadline = std::time::Instant::now() + collector_wait;
         (self.stop_slot_within)(deadline);
         let _ = self.sender.send(Signal::Stop(deadline));
@@ -1903,6 +1985,7 @@ impl SupervisorThread {
     }
 
     fn shutdown(&mut self) {
+        self.publication_stop.store(true, Ordering::Relaxed);
         let _ = self
             .sender
             .send(Signal::Stop(std::time::Instant::now() + COLLECTOR_STOP_WAIT));
@@ -2581,7 +2664,7 @@ mod lineage_rebase_tests {
         // No cursor key: the thread cannot build a base, so it asks again
         // later instead of at every supervisor step.
         let before = wall_clock_ms();
-        publish_window_after_handback_until(temporary.path(), &AtomicBool::new(false));
+        publish_window_after_handback_until(temporary.path(), &Arc::default());
         let store = crate::db::HubStore::open_existing(temporary.path()).expect("store");
         let request = store
             .v2_lineage_rebase_request(vehicle_id)
