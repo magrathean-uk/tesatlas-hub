@@ -188,6 +188,13 @@ const LEDGER: &[Pin] = &[
             "Shutdown only interrupts private service handback builds before admission; the committed import capture is retried with the same projection and publication rules.",
         ),
     },
+    Pin {
+        revision: 1,
+        sources: "aa502e787e03448a1e1c56693cba42e50fecc357bd92177b90ee0b8e2c3af044",
+        decision: Decision::NoOutputChange(
+            "Store schema 85 keeps the exact I11 checkpoint key. Other schemas invalidate reuse, with no change to decoding, projection or published history.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -198,6 +205,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "1c2f77049d8e0328f362176618c79f1c75a269fc79004d6e518ba2db0c0a3d43",
     "b87ce304cba2c2cab97ad9f8d4bcca50d4c58863e9f701a501b390d45da3652f",
     "db302dfee83a824ce404f5185f3e175e76441d9f316cceb817d4fffa7aab74fb",
+    "dc8febffa157cce5ede92993861c04c911218a5e7dbcc3d79a1b9cc20460d40d",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
