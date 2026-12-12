@@ -757,6 +757,107 @@ mod tests {
         assert!(!is_known_code("too many changes") && !is_known_code("/home/alice") && !is_known_code(""));
     }
 
+    #[cfg(feature = "sentry")]
+    mod log_text {
+        use super::*;
+        use std::io::{self, Write};
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        #[derive(Clone, Default)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+
+        impl Capture {
+            fn text(&self) -> String {
+                String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+            }
+        }
+
+        impl Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().write(bytes)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl sentry::Transport for Capture {
+            fn send_envelope(&self, envelope: sentry::Envelope) {
+                envelope.to_writer(&mut *self.0.lock().unwrap()).unwrap();
+            }
+        }
+
+        fn assert_log_text_stays_local(text: &str, private_fragments: &[&str]) {
+            let logs = Capture::default();
+            let wire = Capture::default();
+            let mut options = client::options("http://synthetic@127.0.0.1/1", "test".into()).unwrap();
+            let transport = Arc::new(client::FixedShapeTransport(Arc::new(wire.clone())));
+            options.transport = Some(Arc::new(transport));
+            let hub = Arc::new(sentry::Hub::new(Some(Arc::new(sentry::Client::from(options))), Arc::default()));
+            let writer = logs.clone();
+            let subscriber = with_reporting(
+                tracing_subscriber::registry()
+                    .with(tracing_subscriber::fmt::layer().with_writer(move || writer.clone())),
+            );
+            sentry::Hub::run(hub, || {
+                tracing::subscriber::with_default(subscriber, || {
+                    tracing::warn!(reason = "too_many_changes", error = %text, "{text}");
+                    tracing::error!(packs = 7u64, error = %text, "{text}");
+                });
+            });
+
+            assert!(logs.text().contains(text), "local log lost {text:?}");
+            let wire = wire.text();
+            assert!(wire.contains("\"packs\":7"), "error event missing: {wire}");
+            assert!(wire.contains("\"reason\":\"too_many_changes\""), "warning breadcrumb missing: {wire}");
+            assert!(!wire.contains(text), "free text reached the wire: {wire}");
+            for fragment in private_fragments {
+                assert!(!wire.contains(fragment), "{fragment:?} reached the wire: {wire}");
+            }
+        }
+
+        #[test]
+        fn password_with_spaced_equals_stays_local() {
+            assert_log_text_stays_local("connect with password = SpacedEqualsCanary", &["SpacedEqualsCanary"]);
+        }
+
+        #[test]
+        fn password_without_separator_stays_local() {
+            assert_log_text_stays_local("connect with password BarePasswordCanary", &["BarePasswordCanary"]);
+        }
+
+        #[test]
+        fn hyphenated_api_key_header_stays_local() {
+            assert_log_text_stays_local("sent x-api-key: ApiKeyCanary", &["ApiKeyCanary"]);
+        }
+
+        #[test]
+        fn credentials_without_url_scheme_stay_local() {
+            assert_log_text_stays_local("connect to UserCanary:PasswordCanary@192.0.2.10", &[
+                "UserCanary", "PasswordCanary", "192.0.2.10",
+            ]);
+        }
+
+        #[test]
+        fn ip_with_port_and_path_stays_local() {
+            assert_log_text_stays_local("request to 198.51.100.20:54329/PathCanary", &[
+                "198.51.100.20", "54329", "PathCanary",
+            ]);
+        }
+
+        #[test]
+        fn ipv6_with_zone_id_stays_local() {
+            assert_log_text_stays_local("bind fe80::1%en0", &["fe80::1", "%en0"]);
+        }
+
+        #[test]
+        fn ordinary_log_text_stays_verbatim_in_local_output() {
+            assert_log_text_stays_local("history refresh needs attention", &[]);
+        }
+    }
+
     /// Whatever reaches the transport without the Hub's own record behind it
     /// leaves nothing: a direct transaction with spans, an SDK event with
     /// canaries in every field the reviewer named (11 December 2026), and a
@@ -766,11 +867,22 @@ mod tests {
     #[test]
     fn the_transport_drops_what_the_hub_did_not_build() {
         use sentry::protocol::{
-            Breadcrumb, Context, Envelope, Event, Exception, Frame, MonitorCheckIn, MonitorCheckInStatus, MonitorConfig,
-            MonitorIntervalUnit, MonitorSchedule, OsContext, RuntimeContext, Span, Stacktrace, TraceContext, Transaction,
-            Uuid, Value,
+            Breadcrumb, Context, DynamicSamplingContext, Envelope, EnvelopeHeaders, Event, Exception, Frame,
+            MonitorCheckIn, MonitorCheckInStatus, MonitorConfig, MonitorIntervalUnit, MonitorSchedule, OsContext,
+            RuntimeContext, Span, Stacktrace, TraceContext, Transaction, Uuid, Value,
+        };
+        let trace = TraceContext {
+            op: Some("TraceOpCanary".into()),
+            description: Some("TraceDescriptionCanary".into()),
+            data: [
+                ("error".to_owned(), Value::from("RootSpanDataCanary")),
+                ("code.file.path".to_owned(), Value::from("/home/synthetic/BuildPathCanary/src/runtime.rs")),
+            ]
+            .into(),
+            ..TraceContext::default()
         };
         let mut transaction = Transaction { name: Some("TxNameCanary".into()), ..Transaction::default() };
+        transaction.contexts.insert("trace".into(), trace.clone().into());
         transaction.spans.push(Span {
             op: Some("SpanOpCanary".into()),
             description: Some("SpanDescriptionCanary".into()),
@@ -793,14 +905,7 @@ mod tests {
             ..Exception::default()
         });
         event.extra.insert("R3ExtraKeyCanary:packs".into(), 7.into());
-        event.contexts.insert(
-            "trace".into(),
-            Context::Trace(Box::new(TraceContext {
-                op: Some("TraceOpCanary".into()),
-                description: Some("TraceDescriptionCanary".into()),
-                ..TraceContext::default()
-            })),
-        );
+        event.contexts.insert("trace".into(), trace.into());
         event.contexts.insert(
             "os".into(),
             Context::Os(Box::new(OsContext {
@@ -838,7 +943,8 @@ mod tests {
             duration: Some(1.5),
             monitor_config: Some(config.clone()),
         };
-        let mut envelope = Envelope::new();
+        let dsc = DynamicSamplingContext::new().with_transaction("SamplingContextCanary".into());
+        let mut envelope = Envelope::new().with_headers(EnvelopeHeaders::new().with_trace(dsc));
         envelope.add_item(transaction);
         envelope.add_item(event);
         envelope.add_item(check_in("SlugCanary"));
@@ -849,6 +955,7 @@ mod tests {
         let wire = String::from_utf8(wire).unwrap();
         assert_eq!(fixed.items().count(), 1, "{wire}");
         assert!(wire.contains("\"hub-heartbeat\""), "{wire}");
+        assert!(!wire.contains("\"trace\""), "a trace header reached the wire: {wire}");
         assert!(!wire.contains("Canary"), "a canary reached the wire: {wire}");
     }
 
@@ -870,7 +977,8 @@ mod tests {
     #[test]
     fn the_outbound_envelope_holds_no_recorder_or_owner_value() {
         use sentry::protocol::{
-            Breadcrumb, Context, Envelope, Event, Exception, OsContext, RuntimeContext, Span, Transaction, Value,
+            Breadcrumb, Context, Envelope, Event, Exception, OsContext, RuntimeContext, Span, TraceContext, Transaction,
+            Value,
         };
         use std::io::{BufRead as _, BufReader, Read as _, Write as _};
         use std::sync::{Arc, Mutex};
@@ -892,6 +1000,9 @@ mod tests {
             "SpanUnquotedCanary",
             "SpanQuotedCanary",
             "SpanErrorCanary",
+            "EventTraceDescriptionCanary",
+            "EventRootSpanDataCanary",
+            "EventBuildPathCanary",
             "ReasonTextCanary",
             "Rust Tracing Fields",
             // Round 3: runtime span identities, SDK events, contexts and extra keys.
@@ -1012,6 +1123,15 @@ mod tests {
                         ..Breadcrumb::default()
                     });
                     event.contexts.insert("ProcessorContextCanary".into(), Context::Other(Default::default()));
+                    event.contexts.insert("trace".into(), TraceContext {
+                        description: Some("EventTraceDescriptionCanary".into()),
+                        data: [
+                            ("error".to_owned(), Value::from("EventRootSpanDataCanary")),
+                            ("code.file.path".to_owned(), Value::from("/home/synthetic/EventBuildPathCanary/src/runtime.rs")),
+                        ]
+                        .into(),
+                        ..TraceContext::default()
+                    }.into());
                     event.extra.insert("ProcessorExtraCanary:packs".into(), 9.into());
                     Some(event)
                 });
@@ -1127,6 +1247,7 @@ mod tests {
             "\"user\"",
             "\"sdk\"",
             "\"abs_path\"",
+            "\"code.file.path\"",
             "\"instruction_addr\"",
             "/home/",
             "/Users/",
