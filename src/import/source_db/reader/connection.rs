@@ -150,10 +150,25 @@ impl ExportedSnapshotLease {
     }
 }
 
-pub(crate) async fn connect_source(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceConnectionKind {
+    Reader,
+    Takeover,
+}
+
+async fn connect_source(
     source: &ReadOnlySource,
     password: &SourceDbPassword,
     limits: SourceDbReadLimits,
+) -> Result<(Client, tokio::task::JoinHandle<()>), SourceDbReaderError> {
+    connect_source_for(source, password, limits, SourceConnectionKind::Reader).await
+}
+
+pub(crate) async fn connect_source_for(
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    limits: SourceDbReadLimits,
+    kind: SourceConnectionKind,
 ) -> Result<(Client, tokio::task::JoinHandle<()>), SourceDbReaderError> {
     if !postgres_source_queries_allowed() {
         return Err(SourceDbReaderError::SourceQueriesForbiddenAfterHandoff);
@@ -175,7 +190,7 @@ pub(crate) async fn connect_source(
             return Err(SourceDbReaderError::ConnectTimedOut);
         }
 
-        match source_transport(source, &addresses) {
+        match source_transport(source, &addresses, kind) {
             SourceTransport::PlaintextLoopback => {
                 connect_source_without_tls(source, user, password, connection_limits, &addresses)
                     .await
@@ -374,8 +389,7 @@ fn verified_source_tls() -> Result<MakeRustlsConnect, SourceDbReaderError> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SourceTransport {
-    /// Preserve the previous literal-loopback-only plaintext behavior for
-    /// callers that do not require the restricted history reader role.
+    /// Other readers retain literal-loopback-only plaintext.
     PlaintextLoopback,
     /// TLS is required on every resolved destination, including a mixed DNS
     /// answer set with both private and public addresses.
@@ -388,10 +402,13 @@ enum SourceTransport {
 fn source_transport(
     source: &ReadOnlySource,
     addresses: &[std::net::SocketAddr],
+    kind: SourceConnectionKind,
 ) -> SourceTransport {
+    // Take-over shares history's transport rules, but needs a separate
+    // database role. Privilege checks stay in admit_source_connection.
     if source.requires_verified_tls() {
         SourceTransport::VerifiedTls
-    } else if !source.verifies_history_role() {
+    } else if kind != SourceConnectionKind::Takeover && !source.verifies_history_role() {
         if source.is_loopback() {
             SourceTransport::PlaintextLoopback
         } else {

@@ -161,6 +161,10 @@ until you can establish the outcome; do not infer that no refresh was sent.
 
 ### Command-line take-over
 
+Use the source application's database role for take-over. The
+[history reader's TLS rules](#read-only-history-mirror) also apply here,
+including the optional `?sslmode=verify-full` setting.
+
 `take-over-source-token --source <password-free PostgreSQL URL>
 --accept-source-stopped` is separate from `migrate`. Import history first to
 set up the car. With no car, the command refuses with `history_import_required`

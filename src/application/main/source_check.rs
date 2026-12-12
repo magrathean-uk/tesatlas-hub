@@ -287,6 +287,10 @@ fn print_source_check_failure(
 }
 
 #[cfg(unix)]
+const SOURCE_UNAVAILABLE_HINT: &str =
+    "Check the password-free PostgreSQL URL, read-only database credentials, network, and TLS trust, then retry.";
+
+#[cfg(unix)]
 fn source_check_failure_details(
     error: &SourceDbReaderError,
 ) -> (&'static str, &'static str, Option<i64>, &'static str) {
@@ -342,7 +346,7 @@ fn source_check_failure_details(
             "unavailable",
             "source_unavailable",
             None,
-            "Check the password-free PostgreSQL URL, read-only database credentials, network, and TLS trust, then retry.",
+            SOURCE_UNAVAILABLE_HINT,
         ),
     }
 }
