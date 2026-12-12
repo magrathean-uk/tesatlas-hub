@@ -261,14 +261,17 @@ pub(super) async fn stream_pack(
 }
 
 pub(super) fn open_admitted_physical_pack(path: &FsPath) -> std::io::Result<tokio::fs::File> {
+    open_admitted_physical_pack_file(path).map(tokio::fs::File::from_std)
+}
+
+pub(super) fn open_admitted_physical_pack_file(path: &FsPath) -> std::io::Result<fs::File> {
     let descriptor = open(
         path,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
         Mode::empty(),
     )
     .map_err(|_| std::io::Error::other("admitted physical pack cannot be safely opened"))?;
-    let file: fs::File = descriptor.into();
-    Ok(tokio::fs::File::from_std(file))
+    Ok(descriptor.into())
 }
 
 pub(super) async fn read_verified_physical_pack(

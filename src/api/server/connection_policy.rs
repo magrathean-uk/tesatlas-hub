@@ -79,6 +79,7 @@ where
                     inner,
                     _permit: permit,
                     initial_deadline: Box::pin(tokio::time::sleep(READ_DEADLINE)),
+                    write_deadline: None,
                     matched_preface_bytes: 0,
                     detected: false,
                 },
@@ -92,6 +93,7 @@ pub(super) struct ConnectionIo<I> {
     inner: I,
     _permit: OwnedSemaphorePermit,
     initial_deadline: Pin<Box<Sleep>>,
+    write_deadline: Option<Pin<Box<Sleep>>>,
     matched_preface_bytes: usize,
     detected: bool,
 }
@@ -127,20 +129,51 @@ impl<I: AsyncRead + Unpin> AsyncRead for ConnectionIo<I> {
     }
 }
 
+impl<I> ConnectionIo<I> {
+    // Hyper may hold a frame without polling its body again. Bound the
+    // blocked write itself, across both write methods and spurious wakes.
+    fn write_progress(
+        &mut self,
+        cx: &mut Context<'_>,
+        result: Poll<io::Result<usize>>,
+    ) -> Poll<io::Result<usize>> {
+        match result {
+            Poll::Pending => {
+                let deadline = self.write_deadline.get_or_insert_with(|| {
+                    Box::pin(tokio::time::sleep(super::PACK_STREAM_IDLE_TIMEOUT))
+                });
+                if deadline.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "listener write stalled",
+                    )));
+                }
+            }
+            Poll::Ready(Ok(n)) if n > 0 => self.write_deadline = None,
+            _ => {}
+        }
+        result
+    }
+}
+
 impl<I: AsyncWrite + Unpin> AsyncWrite for ConnectionIo<I> {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().inner).poll_write(cx, bytes)
+        let this = self.get_mut();
+        let result = Pin::new(&mut this.inner).poll_write(cx, bytes);
+        this.write_progress(cx, result)
     }
     fn poll_write_vectored(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         bytes: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().inner).poll_write_vectored(cx, bytes)
+        let this = self.get_mut();
+        let result = Pin::new(&mut this.inner).poll_write_vectored(cx, bytes);
+        this.write_progress(cx, result)
     }
     fn is_write_vectored(&self) -> bool {
         self.inner.is_write_vectored()
