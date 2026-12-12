@@ -161,6 +161,20 @@ until you can establish the outcome; do not infer that no refresh was sent.
 
 ### Command-line take-over
 
+Use the source application's database role for take-over. Unlike the
+[history reader](#read-only-history-mirror), this role may have write access.
+For a remote database, use a trusted certificate and add `?sslmode=verify-full`
+to the source URL, or use an SSH tunnel and connect to `127.0.0.1`. Hub skips
+the PostgreSQL TLS probe on literal loopback addresses such as `127.0.0.1`
+and `::1` unless you request `verify-full`.
+
+Other connections require verified TLS by default. If PostgreSQL has TLS
+disabled, `--allow-plaintext-source` permits an unencrypted connection only
+when every resolved address is private or loopback and PostgreSQL declines
+TLS. Use it only on a trusted network. Someone on the network could fake
+that refusal and obtain the database password. The flag never overrides
+`verify-full`, a certificate error or a failed TLS handshake.
+
 `take-over-source-token --source <password-free PostgreSQL URL>
 --accept-source-stopped` is separate from `migrate`. Import history first to
 set up the car. With no car, the command refuses with `history_import_required`

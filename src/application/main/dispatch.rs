@@ -1764,8 +1764,8 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     // above and takes the data-directory lifetime lock itself, so it is
     // refused while the Hub service runs.
     #[cfg(unix)]
-    if let Command::TakeOverSourceToken { source, .. } = &cli.command {
-        let report = source_takeover::run_take_over(&config_path, source).await?;
+    if let Command::TakeOverSourceToken { source, allow_plaintext_source, .. } = &cli.command {
+        let report = source_takeover::run_take_over(&config_path, source, *allow_plaintext_source).await?;
         println!("{}", serde_json::to_string(&report)?);
         return Ok(());
     }

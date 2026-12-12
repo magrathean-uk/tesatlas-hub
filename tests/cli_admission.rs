@@ -882,6 +882,87 @@ mod source_takeover {
         assert_eq!(hub.endpoint.connections(), 0);
     }
 
+    #[test]
+    fn source_takeover_help_names_the_private_plaintext_opt_in() {
+        let output = Hub::new().run(&["take-over-source-token", "--help"], &[]);
+        assert!(output.status.success());
+        for phrase in ["--allow-plaintext-source", "sslmode=verify-full", "SSH tunnel"] {
+            assert!(stdout(&output).contains(phrase), "{}", stdout(&output));
+        }
+    }
+
+    #[tokio::test]
+    async fn source_takeover_requires_opt_in_before_plaintext_startup_on_a_private_hostname() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        const SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
+        for (opt_in, option, reply) in [
+            (false, "", b'N'),
+            (true, "", b'N'),
+            (true, "", b'S'),
+            (true, "?sslmode=verify-full", b'N'),
+        ] {
+            let (hub, _) = hub_with_car();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            // A hostname resolves privately but does not get the literal SSH tunnel exception.
+            let url = format!("postgresql://reader@localhost:{port}/sourcedb{option}");
+            let mut command = tokio::task::spawn_blocking(move || {
+                let mut args = vec!["take-over-source-token", "--source", &url, "--accept-source-stopped"];
+                if opt_in {
+                    args.push("--allow-plaintext-source");
+                }
+                hub.run(&args, &input())
+            });
+            let mut headers = Vec::new();
+            let output = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    tokio::select! {
+                        result = &mut command => break result.unwrap(),
+                        accepted = listener.accept() => {
+                            let (mut socket, _) = accepted.unwrap();
+                            let mut header = [0; 8];
+                            socket.read_exact(&mut header).await.unwrap();
+                            headers.push(header);
+                            if headers.len() == 1 {
+                                assert_eq!(header, SSL_REQUEST);
+                                socket.write_all(&[reply]).await.unwrap();
+                                assert_eq!(socket.read(&mut header).await.unwrap(), 0);
+                            }
+                        }
+                    }
+                }
+            }).await.expect("take-over finishes after the stub closes");
+            // Stop before authentication. Only an opted-in N permits protocol 3.0 startup.
+            assert_refused(&output, "source_token_read_failed", &["take-over-source-token"]);
+            assert_secret_free(&output);
+            if opt_in && option.is_empty() {
+                assert_eq!(headers.len(), 2);
+                if reply == b'N' {
+                    assert_eq!(&headers[1][4..], &[0, 3, 0, 0]);
+                } else {
+                    assert_eq!(headers[1], SSL_REQUEST);
+                }
+            } else {
+                assert_eq!(headers, [SSL_REQUEST]);
+                assert!(stderr(&output).contains("sslmode=verify-full"));
+                assert!(stderr(&output).contains("SSH tunnel"));
+            }
+        }
+    }
+
+    #[test]
+    fn source_takeover_uses_the_history_sslmode_refusal_before_connecting() {
+        let (hub, source) = hub_with_store();
+        let url = format!("{}?sslmode=disable", source_url(&source));
+        let output = take_over(&hub, &url, &input(), None);
+        assert_refused(&output, "source_url_invalid", &["--source"]);
+        let error = tesatlas_hub::source_db_connection::ReadOnlySource::parse(&url).unwrap_err();
+        assert!(stderr(&output).contains(&error.to_string()));
+        assert_secret_free(&output);
+        assert_eq!(source.connections(), 0);
+    }
+
     /// Standard input carries exactly postgresPassword and encryptionKey: a
     /// key naming a token is refused `source_credential_disabled`, any other
     /// shape `setup_input_invalid`, before the source is contacted, the store

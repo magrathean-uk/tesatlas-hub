@@ -14,8 +14,8 @@ use crate::{
     credentials::{OwnerTokens, SourceDbPassword},
     import::source_db::{
         reader::{
-            SourceDbReadLimits, SourceDbSnapshotSession, SourceReadBudget, connect_source,
-            prepare_read_only_snapshot, query_bounded,
+            SourceConnectionKind, SourceDbReadLimits, SourceDbSnapshotSession, SourceReadBudget,
+            connect_source_for, prepare_read_only_snapshot, query_bounded,
         },
         source::ReadOnlySource,
     },
@@ -47,10 +47,25 @@ pub async fn read_source_token_row(
     encryption_key: &Zeroizing<Vec<u8>>,
     limits: SourceDbReadLimits,
 ) -> Result<OwnerTokens, SourceTokenRowError> {
+    read_source_token_row_with_transport(source, password, encryption_key, limits, false).await
+}
+
+/// As [`read_source_token_row`], with an explicit opt-in for private
+/// destinations that decline TLS. A verify-full URL always takes precedence.
+pub async fn read_source_token_row_with_transport(
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    encryption_key: &Zeroizing<Vec<u8>>,
+    limits: SourceDbReadLimits,
+    allow_private_plaintext: bool,
+) -> Result<OwnerTokens, SourceTokenRowError> {
     limits
         .validate()
         .map_err(|_| SourceTokenRowError::ReadFailed)?;
-    let (client, task) = connect_source(source, password, limits)
+    let kind = SourceConnectionKind::Takeover {
+        allow_private_plaintext,
+    };
+    let (client, task) = connect_source_for(source, password, limits, kind)
         .await
         .map_err(|_| SourceTokenRowError::ReadFailed)?;
     read_snapshot(
@@ -729,6 +744,79 @@ mod tests {
                 b"synthetic-postgres-password",
             ] {
                 assert!(!rendered.contains(std::str::from_utf8(marker).unwrap()));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn source_token_row_skips_loopback_ssl_probe_unless_requested_while_history_probes() {
+        use crate::source_db_reader::check_source_history_compatibility;
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        const SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
+        let password = SourceDbPassword::from_bytes(b"fixture-password").unwrap();
+        let key = Zeroizing::new(SYNTHETIC_KEY.to_vec());
+        let limits = SourceDbReadLimits::default();
+        for history in [false, true] {
+            for (option, reply) in [("", b'N'), ("", b'S'), ("?sslmode=verify-full", b'N')] {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = listener.local_addr().unwrap();
+                let source =
+                    ReadOnlySource::parse(&format!("postgresql://reader@{address}/db{option}"))
+                        .unwrap();
+                let server = async {
+                    let (mut probe, _) = listener.accept().await.unwrap();
+                    let mut header = [0; 8];
+                    probe.read_exact(&mut header).await.unwrap();
+                    if !history && option.is_empty() {
+                        // Even a server that would answer S must receive a
+                        // direct startup packet through the SSH tunnel.
+                        if header == SSL_REQUEST {
+                            probe.write_all(&[reply]).await.unwrap();
+                        }
+                        assert_eq!(&header[4..], &[0, 3, 0, 0]);
+                        return;
+                    }
+                    assert_eq!(header, SSL_REQUEST);
+                    probe.write_all(&[reply]).await.unwrap();
+                    drop(probe);
+                    // Strict mode must stop on N. Otherwise the probe is
+                    // followed by a new connection for PostgreSQL startup.
+                    if option.is_empty() {
+                        let (mut startup, _) = listener.accept().await.unwrap();
+                        startup.read_exact(&mut header).await.unwrap();
+                        if reply == b'S' {
+                            assert_eq!(header, SSL_REQUEST);
+                        } else {
+                            assert_eq!(&header[4..], &[0, 3, 0, 0]); // protocol 3.0
+                        }
+                    }
+                };
+                let read = async {
+                    if history {
+                        let source = source.require_history_role();
+                        assert!(
+                            check_source_history_compatibility(&source, &password, 1, limits)
+                                .await
+                                .is_err()
+                        );
+                    } else {
+                        assert_eq!(
+                            read_source_token_row(&source, &password, &key, limits)
+                                .await
+                                .unwrap_err(),
+                            SourceTokenRowError::ReadFailed
+                        );
+                    }
+                };
+                // The stub ends before authentication. Any extra retry
+                // (including plaintext after a failed TLS handshake) stalls.
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    tokio::join!(server, read);
+                })
+                .await
+                .expect("both readers stop at the expected handshake");
             }
         }
     }
