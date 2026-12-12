@@ -194,6 +194,13 @@ const LEDGER: &[Pin] = &[
         sources: "d02e18b4ccef2b095033a2685df43ee88f8b62b41d2ee96e136b6269099cd6dd",
         decision: Decision::Bumped,
     },
+    Pin {
+        revision: 2,
+        sources: "66fc2461f24b7822818cc794cf01959912ebc752a7eefd4db6846dbf8ec761e4",
+        decision: Decision::NoOutputChange(
+            "Isolating a failed lifecycle close only admits imports that were previously blocked. Successful closes, coverage for those vehicles and the projection of the same stored rows are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -205,6 +212,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "b87ce304cba2c2cab97ad9f8d4bcca50d4c58863e9f701a501b390d45da3652f",
     "db302dfee83a824ce404f5185f3e175e76441d9f316cceb817d4fffa7aab74fb",
     "add785b627597d4fb3777cba01cfbcf2652cc02343269339f20678b7093736c0",
+    "6bd71c20e6c452cd792d501a4d0adcb06cd3af4ce1dbd4cd9c38c2b389a9f452",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
