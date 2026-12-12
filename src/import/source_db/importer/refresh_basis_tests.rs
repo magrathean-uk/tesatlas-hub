@@ -145,11 +145,13 @@ async fn history_refresh_reads_only_the_checkpoint_while_the_source_is_unchanged
 // restarted store refreshes from the checkpoint alone, publishes nothing and
 // serves the same heads, so a phone has nothing to fetch. A basis stored
 // under another projection revision (a deliberate bump) is no comparable
-// basis: one full pass publishes a new head and a basis of the current
-// revision, and the next refresh is checkpoint-only again.
+// basis: one full pass commits the current revision, then refreshes
+// are checkpoint-only again.
 #[tokio::test]
 #[ignore = "needs the disposable two-car PostgreSQL fixture"]
 async fn an_upgrade_without_new_data_keeps_the_basis_and_a_projection_bump_rebuilds_once() {
+    use crate::source_db_reader::{HISTORY_PROJECTION_REVISION, projector_revision_for};
+
     async fn refresh(
         store: &HubStore,
         source: &ReadOnlySource,
@@ -210,7 +212,7 @@ async fn an_upgrade_without_new_data_keeps_the_basis_and_a_projection_bump_rebui
     let before = published(&store);
     assert_eq!(
         before.2.basis_projector(),
-        Some(crate::source_db_reader::projector_revision_for(crate::source_db_reader::HISTORY_PROJECTION_REVISION).as_str())
+        Some(projector_revision_for(HISTORY_PROJECTION_REVISION).as_str())
     );
 
     // The upgrade: the Hub stops and a new build opens the same data. The
@@ -232,7 +234,7 @@ async fn an_upgrade_without_new_data_keeps_the_basis_and_a_projection_bump_rebui
         .query_row("SELECT value FROM hub_metadata WHERE key = ?1", [&key], |row| row.get(0))
         .expect("committed checkpoint");
     let mut committed: serde_json::Value = serde_json::from_str(&value).expect("checkpoint JSON");
-    let earlier = crate::source_db_reader::projector_revision_for(crate::source_db_reader::HISTORY_PROJECTION_REVISION - 1);
+    let earlier = projector_revision_for(HISTORY_PROJECTION_REVISION - 1);
     committed["checkpoint"]["basis"]["projector"] = serde_json::Value::String(earlier.clone());
     raw.execute("UPDATE hub_metadata SET value = ?1 WHERE key = ?2", [committed.to_string(), key])
         .expect("store the earlier revision");
@@ -279,6 +281,8 @@ async fn an_upgrade_without_new_data_keeps_the_basis_and_a_projection_bump_rebui
 #[tokio::test]
 #[ignore = "needs the disposable two-car PostgreSQL fixture"]
 async fn a_projection_revision_never_publishes_positions_the_earlier_decoder_staged() {
+    use crate::source_db_reader::{HISTORY_PROJECTION_REVISION, projector_revision_for};
+
     struct EarlierDecoder;
     impl Drop for EarlierDecoder {
         fn drop(&mut self) {
@@ -369,10 +373,10 @@ async fn a_projection_revision_never_publishes_positions_the_earlier_decoder_sta
     let current = committed["checkpoint"]["basis"]["projector"].clone();
     assert_eq!(
         current.as_str(),
-        Some(crate::source_db_reader::projector_revision_for(crate::source_db_reader::HISTORY_PROJECTION_REVISION).as_str())
+        Some(projector_revision_for(HISTORY_PROJECTION_REVISION).as_str())
     );
     committed["checkpoint"]["basis"]["projector"] = serde_json::Value::String(
-        crate::source_db_reader::projector_revision_for(crate::source_db_reader::HISTORY_PROJECTION_REVISION - 1),
+        projector_revision_for(HISTORY_PROJECTION_REVISION - 1),
     );
     raw.execute("UPDATE hub_metadata SET value = ?1 WHERE key = ?2", [committed.to_string(), key])
         .expect("store the earlier revision");

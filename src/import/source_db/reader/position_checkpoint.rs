@@ -42,8 +42,8 @@ const REFRESH_BASIS_VERSION: u16 = 2;
 /// records the decision: a bump, or a reviewed same-output reason.
 pub(crate) const HISTORY_PROJECTION_REVISION: u32 = 1;
 
-/// The projector revision a basis records: the projection revision and the
-/// basis layout, never the build's version or source commit.
+/// The key records only the projection revision and basis layout. The
+/// recorder schema has its own fingerprint. Hub migrations follow I11.
 fn projector_revision() -> String {
     projector_revision_for(HISTORY_PROJECTION_REVISION)
 }
@@ -1479,26 +1479,21 @@ fn session_digest_statements_page_by_id() {
     }
 }
 
-/// I11: the revision a basis records follows the deliberate projection
-/// revision only. Two builds of the same projection (another version string,
-/// another source commit) record the same basis, so an upgrade with no new
-/// data compares as unchanged; a bumped projection revision cannot be
-/// compared, and the caller runs the full pass.
+/// I11: a change of build alone keeps the checkpoint and the kept archive.
 #[cfg(test)]
 #[test]
 fn the_projector_revision_follows_the_projection_revision_not_the_build() {
-    assert_eq!(projector_revision(), format!("projection-{HISTORY_PROJECTION_REVISION}/refresh-basis-2"));
     assert!(!projector_revision().contains(env!("CARGO_PKG_VERSION")), "no version string");
     if let Some(commit) = crate::source_commit() {
         assert!(!projector_revision().contains(commit), "no source commit");
     }
-    assert_eq!(refresh_basis_checkpoint(5, 1).basis.unwrap().projector, projector_revision());
-
-    // The basis an earlier build of the same projection stored is the one
-    // this build reads: nothing changed, nothing to rebuild.
-    let stored = refresh_basis_checkpoint(5, 1);
+    // Pin the earlier build's key independently of the current formatter.
+    let mut checkpoint = serde_json::to_value(refresh_basis_checkpoint(5, 1)).unwrap();
+    checkpoint["basis"]["projector"] = format!("projection-{HISTORY_PROJECTION_REVISION}/refresh-basis-2").into();
+    let stored: SourceDbPositionCheckpoint = serde_json::from_value(checkpoint).unwrap();
     let upgraded = refresh_basis_checkpoint(5, 1);
     assert!(upgraded.refresh_changes(&stored).expect("comparable after an upgrade").is_empty());
+    assert_eq!(upgraded.reusable_change_count(&stored), Some(0));
 
     // A deliberate bump (either way) is no comparable basis: one full pass.
     for other in [HISTORY_PROJECTION_REVISION + 1, HISTORY_PROJECTION_REVISION - 1] {
@@ -1513,6 +1508,7 @@ fn the_projector_revision_follows_the_projection_revision_not_the_build() {
     let mut before = stored.clone();
     before.basis.as_mut().unwrap().projector = format!("2026.36.2/{}/refresh-basis-2", "a".repeat(40));
     assert_eq!(stored.refresh_changes(&before), None);
+    assert_eq!(stored.reusable_change_count(&before), None);
 }
 
 #[cfg(test)]
