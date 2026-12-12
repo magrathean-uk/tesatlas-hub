@@ -2,8 +2,8 @@
 
 //! Pack delivery fixtures and measurements for the first-sync path: a
 //! many-chunk physical head of synthetic packs served through the paired
-//! router. The measurement tests are ignored; run them in a release build:
-//! `cargo test --release --lib pack_delivery_measure -- --ignored --nocapture`.
+//! router. Run the ignored measurements with an optimised test profile:
+//! `cargo test --config profile.test.opt-level=2 --lib pack_delivery_measure -- --ignored --nocapture`.
 
 use super::*;
 use crate::{
@@ -253,7 +253,11 @@ async fn body_len(response: Response) -> usize {
 }
 
 async fn body(response: Response) -> Vec<u8> {
-    response.into_body().collect().await.unwrap().to_bytes().to_vec()
+    // Copy each frame as it arrives, like a writer that has consumed it.
+    // collect() would retain every frame permit until the end of the body.
+    let (bytes, failed) = drain_until_error(response).await;
+    assert!(!failed, "body delivery failed");
+    bytes
 }
 
 /// Where one pack request spends its time: each catalogue call of the pack
@@ -542,6 +546,85 @@ async fn a_bundle_holds_exactly_one_stream_slot_until_it_ends() {
     assert!(state.pack_streams_by_device.lock().unwrap().is_empty());
 }
 
+async fn assert_bundle_slots_released(state: &AppState) {
+    let all = u32::try_from(MAX_ACTIVE_PACK_STREAMS).unwrap();
+    let _permits = tokio::time::timeout(
+        Duration::from_secs(2),
+        state.pack_stream_slots.acquire_many(all),
+    )
+    .await
+    .expect("bundle producer stopped")
+    .unwrap();
+    assert!(state.pack_streams_by_device.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_slow_bundle_writer_holds_at_most_the_frame_budget() {
+    let head = bulk_head(12, 1);
+    let state = paired_app_state(&head);
+    let app = router_for_state(state.clone(), CorsPolicy::default());
+    let phone = pair_phone(&head.store, "phone");
+    let uri = bundle_uri(head.vehicle_id, head.manifest_id, None);
+    let mut body = app.oneshot(authorised_get(&uri, &phone.bearer)).await.unwrap().into_body();
+    let mut pending = Vec::new();
+    for _ in 0..pack_bundle::BUNDLE_FRAMES_IN_FLIGHT {
+        let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        // Even an unwritten tail keeps its whole allocation alive.
+        pending.push(frame.slice(1..));
+    }
+    assert!(tokio::time::timeout(Duration::from_millis(50), body.frame()).await.is_err());
+    let reads = || state.pack_cache.hashed.load(Ordering::SeqCst);
+    assert_eq!(reads(), pending.len(), "no extra pack read behind a full window");
+    pending.pop();
+    let next = body.frame().await.unwrap().unwrap();
+    assert_eq!(reads(), pack_bundle::BUNDLE_FRAMES_IN_FLIGHT + 1);
+    drop(body);
+    drop(pending);
+    assert_eq!(state.pack_stream_slots.available_permits(), MAX_ACTIVE_PACK_STREAMS - 1);
+    assert_eq!(state.pack_streams_by_device.lock().unwrap()[&phone.device_id], 1);
+    drop(next);
+    assert_bundle_slots_released(&state).await;
+}
+
+#[tokio::test]
+async fn a_disconnect_during_the_last_bundle_write_frees_both_slots() {
+    use hyper_util::{rt::TokioIo, service::TowerToHyperService};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let head = bulk_head(1, 1_000);
+    let state = paired_app_state(&head);
+    let app = router_for_state(state.clone(), CorsPolicy::default());
+    let phone = pair_phone(&head.store, "phone");
+    let uri = bundle_uri(head.vehicle_id, head.manifest_id, None);
+    let (mut client, io) = tokio::io::duplex(512);
+    let mut server = configure_http_server(axum_server::bind(SocketAddr::from(([127, 0, 0, 1], 1))));
+    let connection = server.http_builder().serve_connection_with_upgrades(
+        TokioIo::new(io),
+        TowerToHyperService::new(app),
+    );
+    let disconnect = async move {
+        let request = format!(
+            "GET {uri} HTTP/1.1\r\nHost: fixture\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+            phone.bearer
+        );
+        client.write_all(request.as_bytes()).await.unwrap();
+        // The only frame has left the producer but cannot fit in the pipe.
+        let mut prefix = [0; 1024];
+        client.read_exact(&mut prefix).await.unwrap();
+        assert!(prefix.starts_with(b"HTTP/1.1 200 OK"));
+        assert_eq!(state.pack_stream_slots.available_permits(), MAX_ACTIVE_PACK_STREAMS - 1);
+        assert_eq!(state.pack_streams_by_device.lock().unwrap()[&phone.device_id], 1);
+        drop(client);
+        assert_bundle_slots_released(&state).await;
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (served, ()) = tokio::join!(connection, disconnect);
+        assert!(served.is_err(), "the write was interrupted");
+    })
+    .await
+    .expect("disconnect closes the connection");
+}
+
 fn pack_file(head: &BulkHead, digest: Sha256Digest) -> std::path::PathBuf {
     head.store.packs_dir().join("sha256").join(format!("{digest}.sqlite.zst"))
 }
@@ -566,7 +649,8 @@ async fn drain_until_error(response: Response) -> (Vec<u8>, bool) {
 #[tokio::test]
 async fn a_damaged_pack_ends_the_bundle_after_the_frames_before_it() {
     let head = bulk_head(6, 1);
-    let app = paired_router(head.store.clone(), &head.key);
+    let state = paired_app_state(&head);
+    let app = router_for_state(state.clone(), CorsPolicy::default());
     let phone = pair_phone(&head.store, "phone");
     let path = pack_file(&head, head.digests[3]);
     let mut bytes = fs::read(&path).unwrap();
@@ -599,12 +683,14 @@ async fn a_damaged_pack_ends_the_bundle_after_the_frames_before_it() {
         .unwrap();
     let (received, failed) = drain_until_error(resumed).await;
     assert!(failed && received.is_empty());
+    assert_bundle_slots_released(&state).await;
 }
 
 #[tokio::test]
 async fn a_grant_removed_mid_bundle_stops_the_delivery() {
     let head = bulk_head(40, 1);
-    let app = paired_router(head.store.clone(), &head.key);
+    let state = paired_app_state(&head);
+    let app = router_for_state(state.clone(), CorsPolicy::default());
     let phone = pair_phone(&head.store, "phone");
     let response = app
         .clone()
@@ -637,6 +723,8 @@ async fn a_grant_removed_mid_bundle_stops_the_delivery() {
         }
     }
     assert!(failed && received < declared, "delivery stopped after the de-grant");
+    drop(first);
+    assert_bundle_slots_released(&state).await;
 }
 
 #[tokio::test]
