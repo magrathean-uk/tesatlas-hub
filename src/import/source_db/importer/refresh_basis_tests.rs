@@ -143,13 +143,17 @@ async fn history_refresh_reads_only_the_checkpoint_while_the_source_is_unchanged
 
 // I11: a Hub upgrade with no new source data keeps the stored basis. The
 // restarted store refreshes from the checkpoint alone, publishes nothing and
-// serves the same heads, so a phone has nothing to fetch. A basis stored
-// under another projection revision (a deliberate bump) is no comparable
-// basis: one full pass publishes a new head and a basis of the current
-// revision, and the next refresh is checkpoint-only again.
+// serves the same heads, so a phone has nothing to fetch. Another projection
+// revision or store schema needs one full pass to publish the current basis.
+// The next refresh is checkpoint-only again.
 #[tokio::test]
 #[ignore = "needs the disposable two-car PostgreSQL fixture"]
 async fn an_upgrade_without_new_data_keeps_the_basis_and_a_projection_bump_rebuilds_once() {
+    use crate::{
+        db::SCHEMA_VERSION,
+        source_db_reader::{HISTORY_PROJECTION_REVISION, projector_revision_for},
+    };
+
     async fn refresh(
         store: &HubStore,
         source: &ReadOnlySource,
@@ -210,7 +214,7 @@ async fn an_upgrade_without_new_data_keeps_the_basis_and_a_projection_bump_rebui
     let before = published(&store);
     assert_eq!(
         before.2.basis_projector(),
-        Some(crate::source_db_reader::projector_revision_for(crate::source_db_reader::HISTORY_PROJECTION_REVISION).as_str())
+        Some(projector_revision_for(HISTORY_PROJECTION_REVISION, SCHEMA_VERSION).as_str())
     );
 
     // The upgrade: the Hub stops and a new build opens the same data. The
@@ -225,46 +229,48 @@ async fn an_upgrade_without_new_data_keeps_the_basis_and_a_projection_bump_rebui
     assert!(!notes.basis_changed, "the stored basis is comparable after the upgrade");
     assert_eq!(published(&store), before, "same heads: a phone fetches nothing");
 
-    // A basis stored under an earlier projection revision: one full pass.
-    let key = format!("history_position_checkpoint:{vehicle}");
-    let raw = rusqlite::Connection::open(store.database_path()).expect("raw catalogue");
-    let value: String = raw
-        .query_row("SELECT value FROM hub_metadata WHERE key = ?1", [&key], |row| row.get(0))
-        .expect("committed checkpoint");
-    let mut committed: serde_json::Value = serde_json::from_str(&value).expect("checkpoint JSON");
-    let earlier = crate::source_db_reader::projector_revision_for(crate::source_db_reader::HISTORY_PROJECTION_REVISION - 1);
-    committed["checkpoint"]["basis"]["projector"] = serde_json::Value::String(earlier.clone());
-    raw.execute("UPDATE hub_metadata SET value = ?1 WHERE key = ?2", [committed.to_string(), key])
-        .expect("store the earlier revision");
-    drop(raw);
-    assert_eq!(published(&store).2.basis_projector(), Some(earlier.as_str()));
-    // The bounded refresh may not reuse positions staged under another
-    // revision, so it refuses with BasisChanged, which the runtime answers
-    // with an immediate rebuild: the full import pipeline.
-    let (refused, notes) = refresh(&store, &source, &password, &cursor_key, &request, vehicle, limits).await;
-    assert!(notes.basis_changed, "another projection revision is no comparable basis");
-    assert!(
-        matches!(
-            refused,
-            Err(SourceDbImportError::Direct(SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::BasisChanged)))
-        ),
-        "{refused:?}"
-    );
-    import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
-        &store, &source, &password, &cursor_key, &request, limits, Default::default(),
-    )
-    .await
-    .expect("the rebuild");
-    // Neither the source nor the decoder changed, so the rebuild may find the
-    // legacy history unchanged (heads are checked with a changed decoder in
-    // a_projection_revision_never_publishes_positions_the_earlier_decoder_staged).
-    // What proves it ran and committed is the basis: the current revision again.
-    let rebuilt = published(&store);
-    assert_eq!(rebuilt.2.basis_projector(), before.2.basis_projector(), "the rebuild committed the current revision");
-    let (report, notes) = refresh(&store, &source, &password, &cursor_key, &request, vehicle, limits).await;
-    let report = report.expect("history refresh at the current revision");
-    assert!(report.skipped && !notes.basis_changed, "checkpoint-only again");
-    assert_eq!(published(&store), rebuilt);
+    for earlier in [
+        projector_revision_for(HISTORY_PROJECTION_REVISION - 1, SCHEMA_VERSION),
+        projector_revision_for(HISTORY_PROJECTION_REVISION, SCHEMA_VERSION - 1),
+    ] {
+        let key = format!("history_position_checkpoint:{vehicle}");
+        let raw = rusqlite::Connection::open(store.database_path()).expect("raw catalogue");
+        let value: String = raw
+            .query_row("SELECT value FROM hub_metadata WHERE key = ?1", [&key], |row| row.get(0))
+            .expect("committed checkpoint");
+        let mut committed: serde_json::Value = serde_json::from_str(&value).expect("checkpoint JSON");
+        committed["checkpoint"]["basis"]["projector"] = serde_json::Value::String(earlier.clone());
+        raw.execute("UPDATE hub_metadata SET value = ?1 WHERE key = ?2", [committed.to_string(), key])
+            .expect("store the earlier revision");
+        drop(raw);
+        assert_eq!(published(&store).2.basis_projector(), Some(earlier.as_str()));
+        // The bounded refresh may not reuse positions staged under another
+        // revision or schema. The runtime answers BasisChanged with a rebuild.
+        let (refused, notes) = refresh(&store, &source, &password, &cursor_key, &request, vehicle, limits).await;
+        assert!(notes.basis_changed, "{earlier} is no comparable basis");
+        assert!(
+            matches!(
+                refused,
+                Err(SourceDbImportError::Direct(SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::BasisChanged)))
+            ),
+            "{refused:?}"
+        );
+        import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+            &store, &source, &password, &cursor_key, &request, limits, Default::default(),
+        )
+        .await
+        .expect("the rebuild");
+        // Neither the source nor the decoder changed, so the rebuild may find the
+        // legacy history unchanged (heads are checked with a changed decoder in
+        // a_projection_revision_never_publishes_positions_the_earlier_decoder_staged).
+        // What proves it ran and committed is the basis: the current revision again.
+        let rebuilt = published(&store);
+        assert_eq!(rebuilt.2.basis_projector(), before.2.basis_projector(), "the rebuild committed the current revision");
+        let (report, notes) = refresh(&store, &source, &password, &cursor_key, &request, vehicle, limits).await;
+        let report = report.expect("history refresh at the current revision");
+        assert!(report.skipped && !notes.basis_changed, "checkpoint-only again");
+        assert_eq!(published(&store), rebuilt);
+    }
 }
 
 // I11 fix round: a deliberate projection revision must not take its positions
@@ -279,6 +285,11 @@ async fn an_upgrade_without_new_data_keeps_the_basis_and_a_projection_bump_rebui
 #[tokio::test]
 #[ignore = "needs the disposable two-car PostgreSQL fixture"]
 async fn a_projection_revision_never_publishes_positions_the_earlier_decoder_staged() {
+    use crate::{
+        db::SCHEMA_VERSION,
+        source_db_reader::{HISTORY_PROJECTION_REVISION, projector_revision_for},
+    };
+
     struct EarlierDecoder;
     impl Drop for EarlierDecoder {
         fn drop(&mut self) {
@@ -369,10 +380,10 @@ async fn a_projection_revision_never_publishes_positions_the_earlier_decoder_sta
     let current = committed["checkpoint"]["basis"]["projector"].clone();
     assert_eq!(
         current.as_str(),
-        Some(crate::source_db_reader::projector_revision_for(crate::source_db_reader::HISTORY_PROJECTION_REVISION).as_str())
+        Some(projector_revision_for(HISTORY_PROJECTION_REVISION, SCHEMA_VERSION).as_str())
     );
     committed["checkpoint"]["basis"]["projector"] = serde_json::Value::String(
-        crate::source_db_reader::projector_revision_for(crate::source_db_reader::HISTORY_PROJECTION_REVISION - 1),
+        projector_revision_for(HISTORY_PROJECTION_REVISION - 1, SCHEMA_VERSION),
     );
     raw.execute("UPDATE hub_metadata SET value = ?1 WHERE key = ?2", [committed.to_string(), key])
         .expect("store the earlier revision");

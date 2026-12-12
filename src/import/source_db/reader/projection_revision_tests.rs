@@ -181,6 +181,13 @@ const LEDGER: &[Pin] = &[
             "main-1211 merge: the hand-back fix changed collection_coverage.rs only; an import-only store never holds the always-on recorder key, so the hand-back writes nothing there and its import projection is unchanged",
         ),
     },
+    Pin {
+        revision: 1,
+        sources: "4bc7a2aa1680e2ee26392d3379ff1b993db4260fc3a145e40e39d4ff48bd82e0",
+        decision: Decision::NoOutputChange(
+            "Store schema 85 keeps the exact I11 checkpoint key. Other schemas invalidate reuse, with no change to decoding, projection or published history.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -190,6 +197,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "0ca9444b3e04af5ddb0c230e61e38a898236c6a84e6f3581a76f80bfec5b8436",
     "1c2f77049d8e0328f362176618c79f1c75a269fc79004d6e518ba2db0c0a3d43",
     "b87ce304cba2c2cab97ad9f8d4bcca50d4c58863e9f701a501b390d45da3652f",
+    "1adc5077b1ffc032d43dd6313fa1328e94fe947d74d9e4705073b9495d4edd49",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
