@@ -277,7 +277,10 @@ full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the 
 
 - **Pacing.** At most one rebuild runs at a time, and the next starts no sooner
   than `full_rebuild_interval_minutes` after the last one ended, whether it
-  succeeded or failed. A refusal inside the interval waits for it, except
+  succeeded or failed. The first failure waits one interval. Each further
+  failure doubles the wait up to six hours, always respecting a longer
+  configured interval. A successful rebuild resets the wait. Deferring a
+  rebuild leaves its deadline in place. The exceptions are
   `basis_changed` (and `no_stored_checkpoint`): the first refresh after an upgrade
   to a build with another history projection revision (or after a source schema
   change) finds that the stored basis cannot be compared, reports `basis_changed`

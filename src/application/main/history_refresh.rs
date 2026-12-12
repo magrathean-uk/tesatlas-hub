@@ -214,8 +214,8 @@ fn start_history_service_refresh(
                                 PackCatchUpOutcome::Rebuild(RebuildOutcome::Deferred { next_attempt_ms }) => {
                                     retry_after = Some(wait_for_rebuild(*next_attempt_ms));
                                 }
-                                PackCatchUpOutcome::Rebuild(RebuildOutcome::Failed(_)) => {
-                                    retry_after = Some(rebuilder.policy().interval);
+                                PackCatchUpOutcome::Rebuild(RebuildOutcome::Failed { retry_after: wait, .. }) => {
+                                    retry_after = Some(*wait);
                                 }
                                 PackCatchUpOutcome::Rebuild(RebuildOutcome::Succeeded) => {
                                     changed = true;
@@ -271,7 +271,7 @@ fn start_history_service_refresh(
                                 changed = true;
                                 (HistoryRefreshOutcome::Current, None)
                             }
-                            RebuildOutcome::Failed(failure) => (failure.outcome, Some(failure.reason)),
+                            RebuildOutcome::Failed { failure, .. } => (failure.outcome, Some(failure.reason)),
                             RebuildOutcome::Interrupted => {
                                 return HistoryRefreshTurn::from(HistoryRefreshOutcome::NeedsAttention);
                             }
