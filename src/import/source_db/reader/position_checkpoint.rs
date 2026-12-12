@@ -44,7 +44,7 @@ const REFRESH_BASIS_VERSION: u16 = 2;
 /// `reader/projection_revision_tests.rs`) fails on any change to the sources
 /// that shape published or physically captured history until a ledger entry
 /// records the decision: a bump, or a reviewed same-output reason.
-pub(crate) const HISTORY_PROJECTION_REVISION: u32 = 1;
+pub(crate) const HISTORY_PROJECTION_REVISION: u32 = 2;
 
 /// The key records only the projection revision and basis layout. The
 /// recorder schema has its own fingerprint. Hub migrations follow I11.

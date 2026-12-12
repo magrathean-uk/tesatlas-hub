@@ -257,6 +257,19 @@ const LEDGER: &[Pin] = &[
             "Only the choice of refresh path changes for short histories. The projection, ownership rules and full import writers for the same source rows are unchanged.",
         ),
     },
+    Pin {
+        revision: 1,
+        sources: "bc255aaec6d0f0721e04bf1052bda49771f018b4eb350fb23ba3f79cb458684e",
+        decision: Decision::NoOutputChange(
+            "Isolating a failed lifecycle close only admits imports that were previously blocked. Successful closes, coverage for those vehicles and the projection of the same stored rows are unchanged.",
+        ),
+    },
+    // An open session sealed at hand-back excludes the repeated source child.
+    Pin {
+        revision: 2,
+        sources: "8e8f64bead26c4f8fe4ab91a9536a33eebc8256e9a37d905492d50eebf7ad3e5",
+        decision: Decision::Bumped,
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -276,6 +289,8 @@ const LEDGER_CHAIN: &[&str] = &[
     "d0077432480ab046e7dfef30891884e6ab96935e0b1b421a46ef1b92ccbeaefa",
     "c65fb14723a85e0b703d23dae64afb28dac97599b06415e18568d23325604788",
     "6234574d066ad465c99a51d78a3e161cc6d8084532e1c7d8deaa074ded2397a6",
+    "be4139a5a7c6abafef1d67f74bbd5ee825ead7eb7a6b41909e3d32debd0d0473",
+    "e361be21af8dd027fd2e2d04cab89de40962c1ab2538651b2ecb21cf7d40b6e2",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

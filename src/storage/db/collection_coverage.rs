@@ -273,7 +273,11 @@ pub fn record_coverage_handback(
             ],
         )?;
     }
-    close_open_sessions_at_handback(&transaction, &|_| window.closed_at_ms)?;
+    close_open_sessions_at_handback(
+        &transaction,
+        &|_| window.closed_at_ms,
+        HandbackPolicy::Window,
+    )?;
     transaction.commit()?;
     Ok(true)
 }
@@ -334,21 +338,30 @@ fn handback_vehicle_ends(
     Ok(ends)
 }
 
-/// Closes, at their last evidence, the drives and charges the lifecycle still
-/// holds open when coverage is handed back (M03-T20). The Hub collects no more
-/// after a handback, so a session left open would never reach the
-/// materialised tables, sync or the packs. For each vehicle with an open drive
-/// or charge, one `handback` Hub event dated `at_ms(vehicle)` is stored and
-/// applied through the ordinary intake, as the collector stores its `no_data`
-/// event, so the close is replayable. The drive ends at its last fold and the
-/// charge at its newest sample, never at the handback; their open children are
-/// materialised under them with their sync upserts. A vehicle with nothing
-/// open gets no event. Returns how many vehicles were closed.
+#[derive(Debug, Error)]
+enum HandbackCloseError {
+    #[error("{0}")]
+    Decode(crate::lifecycle::LifecycleError),
+    #[error("{0}")]
+    Lifecycle(#[from] crate::lifecycle::LifecycleError),
+    #[error("{1}")]
+    Store(&'static str, StoreError),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HandbackPolicy {
+    Window,
+    AlwaysOn,
+}
+
+/// Window and restore hand-backs require the whole close to succeed. An
+/// always-on hand-back must release the recorder even if one vehicle cannot
+/// replay its observations. Return those vehicles so their seals defer too.
 fn close_open_sessions_at_handback(
     transaction: &Transaction<'_>,
     at_ms: &dyn Fn(&str) -> i64,
-) -> Result<usize, CoverageError> {
-    let lifecycle = |error: &dyn std::fmt::Display| CoverageError::Lifecycle(error.to_string());
+    policy: HandbackPolicy,
+) -> Result<HashSet<String>, CoverageError> {
     let vehicles: Vec<(String, String)> = {
         let mut statement = transaction.prepare(
             "SELECT state.vehicle_id, vehicles.source_id
@@ -360,90 +373,126 @@ fn close_open_sessions_at_handback(
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?
     };
-    let mut closed = 0;
+    let mut deferred = HashSet::new();
     for (vehicle, source) in vehicles {
         let (Ok(vehicle_id), Ok(source_id)) = (vehicle.parse::<Uuid>(), source.parse::<Uuid>())
         else {
             continue;
         };
-        let Some(record) = load_lifecycle_state_in_transaction(transaction, vehicle_id)
-            .map_err(|error| lifecycle(&error))?
-        else {
-            continue;
-        };
-        let Ok(mut state) = crate::lifecycle::OpenSessionState::decode(&record.open_session_json)
-        else {
-            continue;
-        };
-        if state.open_drive.is_none() && state.open_charge.is_none() {
-            continue;
+        if policy == HandbackPolicy::Window {
+            match close_vehicle_at_handback(transaction, vehicle_id, source_id, at_ms(&vehicle)) {
+                // As before, a window leaves an undecodable session alone.
+                Ok(()) | Err(HandbackCloseError::Decode(_)) => continue,
+                Err(error) => return Err(CoverageError::Lifecycle(error.to_string())),
+            }
         }
-        let at = at_ms(&vehicle);
-        append_observation_in_transaction(
-            transaction,
-            &ObservationInput {
-                source_id,
-                vehicle_id,
-                observed_at_ms: at,
-                payload: serde_json::json!({
-                    "record_type": "hub_lifecycle_event_v1",
-                    "event": crate::lifecycle::HUB_EVENT_HANDBACK,
-                }),
-            },
-            at,
-        )
-        .map_err(|error| lifecycle(&error))?;
-        // The ordinary intake: every stored observation after the cursor.
-        let observations = observations_after_id_in_transaction(
-            transaction,
-            vehicle_id,
-            state.last_observation_id,
-            MAX_OBSERVATION_QUERY_LIMIT,
-        )
-        .map_err(|error| lifecycle(&error))?;
-        let mut delta = crate::lifecycle::LifecycleDelta::default();
-        let mut quarantined = record.quarantined;
-        for observation in observations {
-            let sample = crate::lifecycle::LifecycleSample {
-                observation_id: observation.observation_id,
-                observed_at_ms: observation.observed_at_ms,
-                vehicle_state: observation_vehicle_state(&observation.payload),
-                payload: observation.payload,
+
+        // Roll back the synthetic event and any partial materialisation together.
+        // A savepoint failure still aborts the outer coverage transaction.
+        transaction.execute_batch("SAVEPOINT handback_vehicle")?;
+        if let Err(error) =
+            close_vehicle_at_handback(transaction, vehicle_id, source_id, at_ms(&vehicle))
+        {
+            transaction.execute_batch("ROLLBACK TO handback_vehicle")?;
+            let kind = match error {
+                HandbackCloseError::Decode(error) | HandbackCloseError::Lifecycle(error) => {
+                    format!("{error:?}")
+                }
+                HandbackCloseError::Store(operation, _) => operation.to_owned(),
             };
-            let step = crate::lifecycle::apply_sample_with_offline_drive_timeout(
-                state,
-                record.car_id,
-                &sample,
-                crate::lifecycle::DEFAULT_OFFLINE_DRIVE_TIMEOUT,
-            )
-            .map_err(|error| lifecycle(&error))?;
-            state = step.state;
-            quarantined |= step.quarantined;
-            crate::lifecycle::merge_step_delta(&mut delta, step.delta);
+            tracing::warn!(
+                %vehicle_id,
+                error_kind = %kind,
+                "always-on hand-back deferred the vehicle's open session and seal"
+            );
+            deferred.insert(vehicle);
         }
-        if let Some(open) = state.open_drive.as_mut() {
-            open.positions.clear();
-        }
-        if let Some(open) = state.open_charge.as_mut() {
-            open.samples.clear();
-        }
-        let encoded = state.encode().map_err(|error| lifecycle(&error))?;
-        HubStore::commit_lifecycle_delta_in_transaction(
-            transaction,
-            &LifecycleCommit {
-                vehicle_id,
-                car_id: record.car_id,
-                open_session_json: &encoded,
-                last_observation_id: state.last_observation_id,
-                quarantined,
-                updated_at_ms: at.max(record.updated_at_ms),
-                delta: &delta,
-            },
-        )
-        .map_err(|error| lifecycle(&error))?;
-        closed += 1;
+        transaction.execute_batch("RELEASE handback_vehicle")?;
     }
-    Ok(closed)
+    Ok(deferred)
+}
+
+/// Store and apply a replayable handback event only for an open drive or
+/// charge. The drive ends at its last fold and the charge at its newest
+/// sample, never at the handback itself (M03-T20).
+fn close_vehicle_at_handback(
+    transaction: &Transaction<'_>,
+    vehicle_id: Uuid,
+    source_id: Uuid,
+    at: i64,
+) -> Result<(), HandbackCloseError> {
+    let Some(record) = load_lifecycle_state_in_transaction(transaction, vehicle_id)
+        .map_err(|error| HandbackCloseError::Store("LoadLifecycleState", error))?
+    else {
+        return Ok(());
+    };
+    let mut state = crate::lifecycle::OpenSessionState::decode(&record.open_session_json)
+        .map_err(HandbackCloseError::Decode)?;
+    if state.open_drive.is_none() && state.open_charge.is_none() {
+        return Ok(());
+    }
+    append_observation_in_transaction(
+        transaction,
+        &ObservationInput {
+            source_id,
+            vehicle_id,
+            observed_at_ms: at,
+            payload: serde_json::json!({
+                "record_type": "hub_lifecycle_event_v1",
+                "event": crate::lifecycle::HUB_EVENT_HANDBACK,
+            }),
+        },
+        at,
+    )
+    .map_err(|error| HandbackCloseError::Store("AppendObservation", error))?;
+    // The ordinary intake: every stored observation after the cursor.
+    let observations = observations_after_id_in_transaction(
+        transaction,
+        vehicle_id,
+        state.last_observation_id,
+        MAX_OBSERVATION_QUERY_LIMIT,
+    )
+    .map_err(|error| HandbackCloseError::Store("ReadObservations", error))?;
+    let mut delta = crate::lifecycle::LifecycleDelta::default();
+    let mut quarantined = record.quarantined;
+    for observation in observations {
+        let sample = crate::lifecycle::LifecycleSample {
+            observation_id: observation.observation_id,
+            observed_at_ms: observation.observed_at_ms,
+            vehicle_state: observation_vehicle_state(&observation.payload),
+            payload: observation.payload,
+        };
+        let step = crate::lifecycle::apply_sample_with_offline_drive_timeout(
+            state,
+            record.car_id,
+            &sample,
+            crate::lifecycle::DEFAULT_OFFLINE_DRIVE_TIMEOUT,
+        )?;
+        state = step.state;
+        quarantined |= step.quarantined;
+        crate::lifecycle::merge_step_delta(&mut delta, step.delta);
+    }
+    if let Some(open) = state.open_drive.as_mut() {
+        open.positions.clear();
+    }
+    if let Some(open) = state.open_charge.as_mut() {
+        open.samples.clear();
+    }
+    let encoded = state.encode()?;
+    HubStore::commit_lifecycle_delta_in_transaction(
+        transaction,
+        &LifecycleCommit {
+            vehicle_id,
+            car_id: record.car_id,
+            open_session_json: &encoded,
+            last_observation_id: state.last_observation_id,
+            quarantined,
+            updated_at_ms: at.max(record.updated_at_ms),
+            delta: &delta,
+        },
+    )
+    .map_err(|error| HandbackCloseError::Store("CommitLifecycleDelta", error))?;
+    Ok(())
 }
 
 /// The end of a restored window for `vehicle`: the instant after the latest
@@ -577,9 +626,11 @@ pub fn seal_restored_open_windows(
     if running.is_none()
         && let Some((ends, closed_ms)) = last_ends
     {
-        close_open_sessions_at_handback(&transaction, &|vehicle| {
-            ends.get(vehicle).and_then(Value::as_i64).unwrap_or(closed_ms)
-        })?;
+        close_open_sessions_at_handback(
+            &transaction,
+            &|vehicle| ends.get(vehicle).and_then(Value::as_i64).unwrap_or(closed_ms),
+            HandbackPolicy::Window,
+        )?;
     }
     transaction.commit()?;
     Ok(sealed)
@@ -692,10 +743,13 @@ pub fn store_holds_login(connection: &Connection) -> Result<bool, CoverageError>
 /// The owner's hand-back at `now_ms`: a Hub started on a configuration that
 /// does not collect always-on is no longer the recorder, so imports from the
 /// source run again under the window rules. It closes the always-on era at
-/// that instant: first the drives and charges the Hub closed since its last
-/// seal are sealed, each vehicle only up to just past its newest such row
-/// (the Hub did not record between its stop and this start), then a
-/// zero-length [`COVERAGE_SEALED_ALWAYS_ON_END`] row at the hand-back (never
+/// that instant: open drives and charges close at their last evidence, as
+/// at a window's handback. If a vehicle's lifecycle cannot close, its session
+/// and seal are deferred without blocking the hand-back. For the other
+/// vehicles the final seal extends coverage
+/// to just past its newest materialised row (the Hub did not record
+/// between its stop and this start). A zero-length
+/// [`COVERAGE_SEALED_ALWAYS_ON_END`] row at the hand-back (never
 /// before a recorded close) moves every vehicle's frontier there. The era's
 /// coverage and start marks stay, so the seam still never removes a row the
 /// Hub collected. `None` when the store was not the recorder; else what the
@@ -707,10 +761,35 @@ pub fn end_always_on_recording(
     if always_on_recorder_since(connection)?.is_none() {
         return Ok(None);
     }
-    let report = seal_always_on_coverage_until(connection, None, &std::collections::BTreeMap::new())?;
     let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
-    if transaction.execute("DELETE FROM hub_metadata WHERE key = ?1", [ALWAYS_ON_RECORDER_KEY])? == 0 {
+    if always_on_recorder_since(&transaction)?.is_none() {
         return Ok(None);
+    }
+    let mut report = AlwaysOnSealReport::default();
+    if always_on_sealing_ready(&transaction)? {
+        let deferred = close_open_sessions_at_handback(
+            &transaction,
+            &|_| now_ms,
+            HandbackPolicy::AlwaysOn,
+        )?;
+        for (vehicle, mark) in always_on_vehicle_marks(&transaction)? {
+            if deferred.contains(&vehicle) {
+                continue;
+            }
+            match plan_vehicle_seal(&transaction, &vehicle, None)? {
+                VehicleSealPlan::Nothing => {
+                    report.settled.insert(vehicle, mark);
+                }
+                VehicleSealPlan::Deferred => {}
+                VehicleSealPlan::Seal { since, until, complete } => {
+                    let seal = write_always_on_seal(&transaction, &vehicle, since, until)?;
+                    report.sealed.push(seal);
+                    if complete {
+                        report.settled.insert(vehicle, mark);
+                    }
+                }
+            }
+        }
     }
     if coverage_table_present(&transaction)? {
         let newest_close: Option<i64> = transaction.query_row(
@@ -727,6 +806,7 @@ pub fn end_always_on_recording(
             params![seq, COVERAGE_ALWAYS_ON_DIGEST, at_ms, COVERAGE_SEALED_ALWAYS_ON_END],
         )?;
     }
+    transaction.execute("DELETE FROM hub_metadata WHERE key = ?1", [ALWAYS_ON_RECORDER_KEY])?;
     transaction.commit()?;
     Ok(Some(report))
 }
@@ -1071,26 +1151,8 @@ pub fn seal_always_on_coverage(
     now_ms: i64,
     settled: &std::collections::BTreeMap<String, String>,
 ) -> Result<AlwaysOnSealReport, CoverageError> {
-    seal_always_on_coverage_until(connection, Some(now_ms), settled)
-}
-
-/// [`seal_always_on_coverage`]; with no `now_ms` each seal ends just past the
-/// vehicle's newest row (see [`plan_vehicle_seal`]).
-fn seal_always_on_coverage_until(
-    connection: &Connection,
-    now_ms: Option<i64>,
-    settled: &std::collections::BTreeMap<String, String>,
-) -> Result<AlwaysOnSealReport, CoverageError> {
     let mut report = AlwaysOnSealReport::default();
-    if !coverage_table_present(connection)? || always_on_era_start(connection)?.is_none() {
-        return Ok(report);
-    }
-    let open_window: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM collection_coverage WHERE closed_at_ms IS NULL)",
-        [],
-        |row| row.get(0),
-    )?;
-    if open_window {
+    if !always_on_sealing_ready(connection)? {
         return Ok(report);
     }
     let marks = always_on_vehicle_marks(connection)?;
@@ -1102,7 +1164,7 @@ fn seal_always_on_coverage_until(
                 report.settled.insert(vehicle.clone(), mark.clone());
                 continue;
             }
-            match plan_vehicle_seal(&snapshot, vehicle, now_ms)? {
+            match plan_vehicle_seal(&snapshot, vehicle, Some(now_ms))? {
                 VehicleSealPlan::Nothing => {
                     report.settled.insert(vehicle.clone(), mark.clone());
                 }
@@ -1131,40 +1193,59 @@ fn seal_always_on_coverage_until(
         if until_ms <= since {
             continue;
         }
-        let gaps: Vec<CoverageGap> = store_gaps_within(&transaction, since, until_ms, true)?
-            .into_iter()
-            .filter(|gap| gap.vehicle_id.as_deref().is_none_or(|id| id == vehicle))
-            .collect();
-        let gaps_json = serde_json::to_string(&gaps)
-            .map_err(|error| CoverageError::Malformed(error.to_string()))?;
-        let mut ends = serde_json::Map::new();
-        ends.insert(vehicle.clone(), Value::from(until_ms));
-        let seq = next_always_on_seq(&transaction)?;
-        transaction.execute(
-            "INSERT INTO collection_coverage
-                 (seq, grant_digest, opened_at_ms, closed_at_ms, gaps_json, vehicle_ends_json, sealed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                seq,
-                COVERAGE_ALWAYS_ON_DIGEST,
-                since,
-                until_ms,
-                gaps_json,
-                Value::Object(ends).to_string(),
-                COVERAGE_SEALED_HANDBACK
-            ],
-        )?;
+        report.sealed.push(write_always_on_seal(&transaction, &vehicle, since, until_ms)?);
         if complete && until_ms == until {
             report.settled.insert(vehicle.clone(), mark);
         }
-        report.sealed.push(AlwaysOnVehicleSeal {
-            vehicle_id: vehicle,
-            since_ms: since,
-            until_ms,
-        });
     }
     transaction.commit()?;
     Ok(report)
+}
+
+fn always_on_sealing_ready(connection: &Connection) -> Result<bool, CoverageError> {
+    if always_on_era_start(connection)?.is_none() {
+        return Ok(false);
+    }
+    Ok(connection.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM collection_coverage WHERE closed_at_ms IS NULL)",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+fn write_always_on_seal(
+    transaction: &Transaction<'_>,
+    vehicle: &str,
+    since_ms: i64,
+    until_ms: i64,
+) -> Result<AlwaysOnVehicleSeal, CoverageError> {
+    let gaps: Vec<CoverageGap> = store_gaps_within(transaction, since_ms, until_ms, true)?
+        .into_iter()
+        .filter(|gap| gap.vehicle_id.as_deref().is_none_or(|id| id == vehicle))
+        .collect();
+    let gaps_json = serde_json::to_string(&gaps)
+        .map_err(|error| CoverageError::Malformed(error.to_string()))?;
+    let ends_json = serde_json::json!({ vehicle: until_ms }).to_string();
+    let seq = next_always_on_seq(transaction)?;
+    transaction.execute(
+        "INSERT INTO collection_coverage
+             (seq, grant_digest, opened_at_ms, closed_at_ms, gaps_json, vehicle_ends_json, sealed)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            seq,
+            COVERAGE_ALWAYS_ON_DIGEST,
+            since_ms,
+            until_ms,
+            gaps_json,
+            ends_json,
+            COVERAGE_SEALED_HANDBACK
+        ],
+    )?;
+    Ok(AlwaysOnVehicleSeal {
+        vehicle_id: vehicle.to_owned(),
+        since_ms,
+        until_ms,
+    })
 }
 
 /// Merges `pieces` into sorted, disjoint, half-open intervals.

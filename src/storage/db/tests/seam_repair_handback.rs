@@ -442,3 +442,91 @@ fn seam_repair_handback_a_window_still_open_closes_nothing() {
     ));
     unchanged("a refused publication");
 }
+
+#[test]
+fn always_on_handback_defers_only_the_vehicle_with_an_unappliable_observation() {
+    let (dir, store, healthy, binding, _) = seam_store();
+    let source = binding.account_id;
+    let blocked = store
+        .register_vehicle(&VehicleDescriptor::new(source, "blocked-drive"), SEAM_T)
+        .unwrap();
+    let connection = store.open().unwrap();
+    begin_always_on_era(&connection, SEAM_T).unwrap();
+    let start = SEAM_T + SEAM_MINUTE;
+    let car = binding.selected_car_id;
+    let samples = seam_repair_hub_samples(OPEN_CHARGE, start, 3);
+    seam_repair_collect_open_charge(&store, &healthy, car, OPEN_CHARGE, start, &samples);
+
+    // The next driving observation needs a position id. The handback event
+    // alone would close this drive successfully without allocating one.
+    let drive = crate::lifecycle::drive_tests::moving(1, start, 4);
+    let mut step = crate::lifecycle::apply_samples(
+        crate::lifecycle::OpenSessionState::new(),
+        car + 1,
+        &drive[..3],
+    )
+    .unwrap();
+    step.state.next_position_id = hub_ids::HUB_ID_MAX + 1;
+    store
+        .commit_lifecycle_delta(&LifecycleCommit {
+            vehicle_id: blocked.vehicle_id,
+            car_id: car + 1,
+            open_session_json: &step.state.encode().unwrap(),
+            last_observation_id: step.state.last_observation_id,
+            quarantined: step.quarantined,
+            updated_at_ms: drive[2].observed_at_ms,
+            delta: &step.delta,
+        })
+        .unwrap();
+    let before = seam_repair_handback_lifecycle(&store, &blocked).0;
+    let open_rows = seam_repair_open_rows(&store, &blocked);
+    assert!(!open_rows.is_empty());
+    let at = drive[3].observed_at_ms;
+    let pending = store
+        .append_observation(
+            &ObservationInput {
+                source_id: source,
+                vehicle_id: blocked.vehicle_id,
+                observed_at_ms: at,
+                payload: drive[3].payload.clone(),
+            },
+            at,
+        )
+        .unwrap()
+        .observation;
+    assert!(pending.observation_id > before.last_observation_id);
+
+    let log = dir.path().join("handback.log");
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(Mutex::new(File::create(&log).unwrap()))
+        .finish();
+    let end = at + SEAM_MINUTE;
+    let report = tracing::subscriber::with_default(subscriber, || {
+        end_always_on_recording(&connection, end).unwrap().unwrap()
+    });
+    let warnings = fs::read_to_string(log).unwrap();
+    assert_eq!(warnings.matches("WARN").count(), 1, "{warnings}");
+    assert!(warnings.contains(&blocked.vehicle_id.to_string()), "{warnings}");
+    assert!(warnings.contains("IdentifierExhausted"), "{warnings}");
+
+    assert_eq!(report.sealed.len(), 1);
+    assert_eq!(report.sealed[0].vehicle_id, healthy.vehicle_id.to_string());
+    assert_eq!(report.sealed[0].until_ms, start + 2 * SEAM_MINUTE + 1);
+    assert!(seam_repair_open_rows(&store, &healthy).is_empty());
+    assert_eq!(seam_repair_stored_samples(&store, &healthy).len(), 3);
+    assert!(!report.settled.contains_key(&blocked.vehicle_id.to_string()));
+    assert_eq!(seam_repair_handback_lifecycle(&store, &blocked).0, before);
+    assert_eq!(seam_repair_open_rows(&store, &blocked), open_rows);
+    assert_eq!(
+        store.observations_after_id_for_vehicle(blocked.vehicle_id, before.last_observation_id, 10).unwrap(),
+        vec![pending],
+        "the failed close left no synthetic event"
+    );
+    assert_eq!(always_on_recorder_since(&connection).unwrap(), None);
+    assert_eq!(vehicle_coverage_frontier(&connection, &blocked.vehicle_id.to_string()).unwrap(), Some(end));
+    assert!(end_always_on_recording(&connection, end + 1).unwrap().is_none());
+    store.begin_import_generation(source, healthy.vehicle_id, car, end + 2).expect("imports resume");
+}
