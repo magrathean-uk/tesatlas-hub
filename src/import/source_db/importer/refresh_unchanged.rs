@@ -246,19 +246,17 @@ async fn refresh_from_checkpoint(
                 // again. (A failure here only leaves the route as it was.)
                 if !changes.drives.is_empty() {
                     match store.acquire_publication_gate().await {
-                        Ok(gate) => {
-                            if let Err(error) = store.discard_drive_routes(&gate, vehicle_id, &changes.drives) {
-                                tracing::warn!(%error, "history refresh could not drop changed drive routes");
-                            }
-                        }
+                        Ok(gate) => discard_changed_routes(store, &gate, vehicle_id, &changes.drives),
                         Err(error) => tracing::warn!(%error, "history refresh could not drop changed drive routes"),
                     }
                 }
                 return Ok(None);
             };
             let gate = store.acquire_publication_gate().await?;
-            let committed = store.commit_history_view_refresh(
+            let committed = commit_history_view_change(
+                store,
                 &gate,
+                &changes.drives,
                 crate::db::HistoryViewCommit {
                     vehicle_id,
                     compared: &stored,
@@ -315,6 +313,29 @@ async fn refresh_from_checkpoint(
             Ok(None)
         }
     }
+}
+
+fn discard_changed_routes(store: &HubStore, gate: &PublicationGate, vehicle_id: Uuid, drives: &[i64]) {
+    if let Err(error) = store.discard_drive_routes(gate, vehicle_id, drives) {
+        tracing::warn!(%error, "history refresh could not drop changed drive routes");
+    }
+}
+
+/// A seam refusal sends the change to the same full path as a refused
+/// subset read. Drop only the checkpoint's changed routes under the gate
+/// we already hold. A moved basis belongs to a newer publication.
+pub(crate) fn commit_history_view_change(
+    store: &HubStore,
+    gate: &PublicationGate,
+    changed_drives: &[i64],
+    commit: crate::db::HistoryViewCommit<'_>,
+) -> Result<Result<crate::db::HistoryViewWrites, crate::db::HistoryViewRefused>, StoreError> {
+    let vehicle_id = commit.vehicle_id;
+    let result = store.commit_history_view_refresh(gate, commit)?;
+    if matches!(result, Err(crate::db::HistoryViewRefused::Refused("import_seam"))) && !changed_drives.is_empty() {
+        discard_changed_routes(store, gate, vehicle_id, changed_drives);
+    }
+    Ok(result)
 }
 
 /// Read and re-project the sessions a bounded change affects, on the

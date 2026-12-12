@@ -2812,7 +2812,7 @@ fn handback_view_commits_three_source_drives_beside_the_hubs_own_drive() {
     }).collect();
     let gate = store.try_acquire_publication_gate().unwrap();
     let apply = |drives: &[ProjectionDrive], routes: &[DriveRoute]| {
-        store.commit_history_view_refresh(&gate, HistoryViewCommit {
+        crate::source_db_import::commit_history_view_change(&store, &gate, &changes.drives, HistoryViewCommit {
             vehicle_id, compared: &compared, current: &current, car: &car,
             drive_ids: &changes.drives, drives, charge_ids: &[], charges: &[], charge_samples: &[],
             routes, unrouted: &[], positions_changed: &changes.drives,
@@ -2843,6 +2843,19 @@ fn handback_view_commits_three_source_drives_beside_the_hubs_own_drive() {
     assert_eq!(store.history_refresh_basis(vehicle_id).unwrap().unwrap().1, current);
     assert_eq!(store.live_overlay_sessions(vehicle_id).unwrap().unwrap().changed_drive_ids, changes.drives);
     assert_eq!(apply(&drives, &routes), Err(HistoryViewRefused::BasisMoved));
+    assert_eq!(store.drive_route_totals(vehicle_id).unwrap(), (3, 3), "a moved basis keeps the new routes");
+
+    // An edit now crosses the seam. Until the full import, only its old
+    // route must disappear, even when the subset also read adjacent drives.
+    let edit = HistoryViewCommit {
+        vehicle_id, compared: &current, current: &compared, car: &car,
+        drive_ids: &changes.drives, drives: &clash, charge_ids: &[], charges: &[], charge_samples: &[],
+        routes: &routes, unrouted: &[], positions_changed: &[1001],
+    };
+    assert_eq!(crate::source_db_import::commit_history_view_change(&store, &gate, &[1001], edit).unwrap(), refused);
+    assert_eq!(store.drive_route_totals(vehicle_id).unwrap(), (2, 2));
+    assert!(store.public_drive_positions_page(vehicle_id, 1001, 0, i64::MAX, None, 10).unwrap().is_empty());
+    assert_eq!(store.history_refresh_basis(vehicle_id).unwrap().unwrap().1, current);
 }
 
 #[test]

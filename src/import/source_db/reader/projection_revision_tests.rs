@@ -195,6 +195,13 @@ const LEDGER: &[Pin] = &[
             "Only bounded refresh admission and timing change. The same source rows use the same projection, session ownership rules, full import and pack writers.",
         ),
     },
+    Pin {
+        revision: 1,
+        sources: "a160d1e79aaa9673cc63901224a1cc2fd96830ae84821e7c2717f1d628e10cee",
+        decision: Decision::NoOutputChange(
+            "A refused incremental view drops stale cached routes before falling back. The full import reads the same source rows and writes the same history and packs.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -206,6 +213,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "b87ce304cba2c2cab97ad9f8d4bcca50d4c58863e9f701a501b390d45da3652f",
     "db302dfee83a824ce404f5185f3e175e76441d9f316cceb817d4fffa7aab74fb",
     "7ac27d2c6252d78120bed37eada6255671f4141a403380d77717f3024dee8273",
+    "7f4b9351b814e039c193e4005f14b6bb623ab1fd25d66a274eb4507943aa2af7",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
