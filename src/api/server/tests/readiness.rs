@@ -153,35 +153,40 @@ async fn recorder_freshness_uses_source_observations_without_changing_readiness_
 
     let mut config = local_plain_server_config(temporary.path().to_owned(), "127.0.0.1:0".parse().unwrap());
     config.import_source.mode = ImportSourceMode::HistoryOnly;
-    let legacy_state = AppState::new(store.clone(), false, false, false, None, None, None, None)
+    let phone = pack_delivery::pair_phone(&store, "current reader");
+    let legacy_state = AppState::new(store.clone(), false, true, false, None, None, None, None)
         .with_summary_now_ms(Some(NOW_MS + 1));
     let legacy_app = router_for_state(legacy_state.clone(), CorsPolicy::default());
-    let state = legacy_state.with_history_only(config.is_history_only()).with_recorder_source(&config);
-    let app = router_for_state(state.clone(), CorsPolicy::default());
-    step_clock(&state, NOW_MS);
-    let (_, _, boundary) = ready_response(&app).await;
+    let state = legacy_state.with_history_only(true).with_recorder_source(&config);
+    let app = router_for_state(state, CorsPolicy::default());
+    let reading = |now| {
+        serde_json::to_value(RecorderFreshness::for_config(&store, &config, now).expect("recorder")).unwrap()
+    };
+    let boundary = reading(NOW_MS);
     assert_eq!(boundary["recorderLastWroteMs"], old);
     assert_eq!(boundary["recorderStale"], false, "the threshold itself is fresh");
 
-    step_clock(&state, NOW_MS + 1);
-    let (status, _, stale) = ready_response(&app).await;
-    assert_eq!(status, StatusCode::OK, "{stale}");
+    let (status, _, ready) = ready_response(&app).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ready, serde_json::json!({"status": "ready"}));
+    let stale = reading(NOW_MS + 1);
     assert_eq!(stale, serde_json::json!({
-        "status": "ready",
         "recorderLastWroteMs": old,
         "recorderStale": true,
         "recorderStatusReason": "recorder_stale",
     }));
     let uri = format!("/v1/vehicles/{}/current", saved.vehicle_id);
-    let (status, _, current) = b3_c6_c1::get_bytes(&app, &uri).await;
-    let (legacy_status, _, legacy) = b3_c6_c1::get_bytes(&legacy_app, &uri).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(status, legacy_status);
-    let mut current: serde_json::Value = serde_json::from_slice(&current).expect("current JSON");
+    assert_eq!(b3_c6_c1::get_bytes(&app, &uri).await.0, StatusCode::UNAUTHORIZED);
+    let request = || pack_delivery::authorised_get(&uri, &phone.bearer);
+    let current = app.clone().oneshot(request()).await.unwrap();
+    let legacy = legacy_app.oneshot(request()).await.unwrap();
+    assert_eq!(current.status(), StatusCode::OK);
+    assert_eq!(current.status(), legacy.status());
+    let mut current = response_json(current).await;
     for key in ["recorderLastWroteMs", "recorderStale", "recorderStatusReason"] {
         assert_eq!(current.as_object_mut().unwrap().remove(key).as_ref(), stale.get(key));
     }
-    assert_eq!(current, serde_json::from_slice::<serde_json::Value>(&legacy).expect("legacy current JSON"));
+    assert_eq!(current, response_json(legacy).await);
 
     let events = RecorderEvents::default();
     let mut monitor = RecorderMonitor::default();
@@ -198,10 +203,8 @@ async fn recorder_freshness_uses_source_observations_without_changing_readiness_
     // The tail reader saw a write while the read model had nothing to publish.
     store.record_source_recorder_observation(saved.vehicle_id, &saved.source_key, NOW_MS)
         .expect("record fresh source evidence");
-    let (status, _, fresh) = ready_response(&app).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(fresh, serde_json::json!({
-        "status": "ready",
+    assert_eq!(ready_response(&app).await.2, ready);
+    assert_eq!(reading(NOW_MS + 1), serde_json::json!({
         "recorderLastWroteMs": NOW_MS,
         "recorderStale": false,
         "recorderStatusReason": null,
@@ -210,8 +213,8 @@ async fn recorder_freshness_uses_source_observations_without_changing_readiness_
     assert_eq!(*events.0.lock().unwrap(), [tracing::Level::WARN, tracing::Level::INFO]);
 }
 
-#[tokio::test]
-async fn recorder_freshness_always_on_uses_only_its_own_stored_samples() {
+#[test]
+fn recorder_freshness_always_on_uses_only_its_own_stored_samples() {
     use crate::{
         config::CollectionMode,
         db::IMPORT_SOURCE_KIND,
@@ -244,14 +247,11 @@ async fn recorder_freshness_always_on_uses_only_its_own_stored_samples() {
 
     for (mode, last, stale) in [(CollectionMode::Windows, NOW_MS, false), (CollectionMode::AlwaysOn, old, true)] {
         config.collector.mode = mode;
-        let state = AppState::new(store.clone(), false, false, false, None, None, None, None)
-            .with_recorder_source(&config);
-        step_clock(&state, NOW_MS);
-        let app = router_for_state(state, CorsPolicy::default());
-        let (status, _, ready) = ready_response(&app).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(ready["recorderLastWroteMs"], last);
-        assert_eq!(ready["recorderStale"], stale);
+        let reading = crate::runtime::recorder_freshness::RecorderFreshness::for_config(&store, &config, NOW_MS)
+            .expect("recorder");
+        let fields = serde_json::to_value(reading).unwrap();
+        assert_eq!(fields["recorderLastWroteMs"], last);
+        assert_eq!(fields["recorderStale"], stale);
     }
 }
 

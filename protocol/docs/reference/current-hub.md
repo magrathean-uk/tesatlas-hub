@@ -639,7 +639,8 @@ validate_resource "$private_dir/current.json" "$private_dir/current.headers" cur
 `/healthz` reports process health and the product `version`. `/readyz` reports
 whether the Hub can serve the published surface; a ready Hub does not promise
 that a vehicle has a recent observation. Configured Hubs add the optional
-fields below to `/readyz` and the authenticated `current` response. The CLI
+fields below only to the authenticated, vehicle-scoped `current` response.
+The public `/readyz` body contains only `status` and any `reason`. The CLI
 `status` groups these fields under `recorderFreshness`.
 
 - `recorderLastWroteMs` is the newest observation in Unix epoch milliseconds,

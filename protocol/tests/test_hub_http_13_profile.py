@@ -509,7 +509,7 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual([route for route in profile['routes'] if route['kind'] == 'ready'], [route for route in base_profile['routes'] if route['kind'] == 'ready'])
         self.assertEqual(profile['routes'][2]['path'], '/readyz')
 
-    def test_recorder_freshness_is_additive_to_ready_and_current(self):
+    def test_recorder_freshness_is_accepted_only_on_current(self):
         from conformance import hub_http_12
 
         headers = {'content-type': 'application/json', 'cache-control': 'no-store'}
@@ -522,6 +522,9 @@ class ReadinessTests(unittest.TestCase):
                     old = load(f'examples/{kind}.json', root)
                     self.assertEqual(validator.validate_raw(profile, kind, 200, headers, json.dumps(old).encode()), [])
                     extended = {**old, **fields}
+                    if kind == 'ready':
+                        self.assertTrue(validator.validate_raw(profile, kind, 200, headers, json.dumps(extended).encode()))
+                        continue
                     # Older clients validate the known fields of this same frozen schema.
                     legacy_schema = profile.reference_validator(profile.body_reference(kind), False)
                     self.assertTrue(legacy_schema.is_valid(extended))

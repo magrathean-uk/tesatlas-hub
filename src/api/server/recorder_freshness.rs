@@ -11,10 +11,10 @@ impl AppState {
 
     pub(super) async fn recorder_freshness(
         &self,
-        vehicle_id: Option<Uuid>,
+        vehicle_id: Uuid,
         now_ms: i64,
     ) -> Option<RecorderFreshness> {
-        read_recorder_freshness(self.store.clone(), self.recorder_source?, vehicle_id, now_ms).await
+        read_recorder_freshness(self.store.clone(), self.recorder_source?, Some(vehicle_id), now_ms).await
     }
 }
 
@@ -42,15 +42,6 @@ pub(super) async fn watch_recorder_freshness(store: Arc<HubStore>, source: Recor
             monitor.observe(freshness);
         }
     }
-}
-
-#[derive(Serialize)]
-pub(super) struct Ready<'a> {
-    pub(super) status: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) reason: Option<&'a str>,
-    #[serde(flatten)]
-    pub(super) recorder: Option<RecorderFreshness>,
 }
 
 #[derive(Serialize)]

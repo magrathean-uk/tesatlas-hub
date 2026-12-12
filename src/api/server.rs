@@ -65,7 +65,7 @@ mod discovery;
 mod summary_clock;
 #[path = "server/recorder_freshness.rs"]
 mod recorder_freshness;
-use recorder_freshness::{CurrentResponse, Ready, watch_recorder_freshness};
+use recorder_freshness::{CurrentResponse, watch_recorder_freshness};
 #[cfg(unix)]
 pub use summary_clock::serve_for_admitted_user;
 #[cfg(all(test, unix))]
@@ -1546,14 +1546,10 @@ async fn ready(State(state): State<AppState>) -> impl IntoResponse {
         Some(Ok(())) => (StatusCode::OK, "ready", None),
         Some(Err(reason)) => (StatusCode::SERVICE_UNAVAILABLE, "not_ready", Some(reason.code())),
     };
-    let recorder = match state.readiness_now_ms() {
-        Ok(now) => state.recorder_freshness(None, now).await,
-        Err(_) => None,
-    };
     let mut response = (
         code,
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-        Json(Ready { status, reason, recorder }),
+        Json(Ready { status, reason }),
     ).into_response();
     if state.history_only {
         // The readiness reason list is closed. Signal an empty history in the
@@ -1711,7 +1707,7 @@ async fn current_vehicle(State(state): State<AppState>, uri: Uri, headers: Heade
         [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
         Json(CurrentResponse {
             summary,
-            recorder: state.recorder_freshness(Some(vehicle_id), now_ms).await,
+            recorder: state.recorder_freshness(vehicle_id, now_ms).await,
         }),
     )
         .into_response()
@@ -2795,6 +2791,13 @@ where
 struct Health<'a> {
     status: &'a str,
     version: &'a str,
+}
+
+#[derive(Serialize)]
+struct Ready<'a> {
+    status: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
 }
 
 #[derive(Serialize)]
