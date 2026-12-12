@@ -144,7 +144,7 @@ pub(crate) fn reader_refusal(error: SourceTokenRowError) -> OperatorRefusal {
         SourceTokenRowError::TooLarge => "the source's stored Tesla login is larger than the Hub accepts",
         SourceTokenRowError::KeyMismatch => "the encryption key does not open the source's stored Tesla login; check the key, or sign in with Tesla in the Hub instead",
         SourceTokenRowError::Invalid => "the source's stored login is not a Tesla Owner login the Hub can use; sign in with Tesla in the Hub instead",
-        SourceTokenRowError::ReadFailed => "the source database could not be read",
+        SourceTokenRowError::ReadFailed => super::SOURCE_UNAVAILABLE_HINT,
     };
     OperatorRefusal::new(error.code(), message)
 }
@@ -213,9 +213,8 @@ pub(crate) fn already_taken_over_report(
 /// Runs the verb once its import admission is held (see the module notes).
 pub(crate) async fn run_take_over(config_path: &Path, source: &str) -> Result<TakeoverReport, Box<dyn std::error::Error>> {
     let config = HubConfig::load(config_path)?;
-    let source = ReadOnlySource::parse(source).map_err(|_| {
-        OperatorRefusal::new(SOURCE_URL_INVALID, "the source must be a password-free postgres URL naming one host and one database")
-    })?;
+    let source = ReadOnlySource::parse(source)
+        .map_err(|error| OperatorRefusal::new(SOURCE_URL_INVALID, error.to_string()))?;
     with_takeover_admission(&config.data_dir, |admission| {
         run_admitted_takeover(&config, &source, admission)
     })
@@ -268,7 +267,9 @@ async fn run_admitted_takeover(
     let store = HubStore::initialize(&config.data_dir)?;
     let entry = open_command_credential_vault(store.clone(), admission, &config.data_dir)
         .map_err(vault_refusal)?;
-    let tokens = read_tokens(source, &input).await.map_err(reader_refusal)?;
+    let tokens = read_tokens(source, &input, config.import_source.read_limits()?)
+        .await
+        .map_err(reader_refusal)?;
     drop(input);
     let store_for_status = store.clone();
     let mut checkpoint = CatalogueCheckpointGuard::new(store);
@@ -300,12 +301,16 @@ async fn run_admitted_takeover(
 
 /// The source pair: from the Hub's own read-only source connection, or, in a
 /// test build whose test names one, from the test's double in its place.
-async fn read_tokens(source: &ReadOnlySource, input: &TakeoverInput) -> Result<OwnerTokens, SourceTokenRowError> {
+async fn read_tokens(
+    source: &ReadOnlySource,
+    input: &TakeoverInput,
+    limits: SourceDbReadLimits,
+) -> Result<OwnerTokens, SourceTokenRowError> {
     #[cfg(feature = "journey-doubles")]
     if let Some(double) = double::read() {
         return double;
     }
-    read_source_token_row(source, &input.password, &input.encryption_key, SourceDbReadLimits::default()).await
+    read_source_token_row(source, &input.password, &input.encryption_key, limits).await
 }
 
 /// The source reader's test double (test builds only, see

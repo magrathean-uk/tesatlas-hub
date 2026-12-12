@@ -882,6 +882,18 @@ mod source_takeover {
         assert_eq!(hub.endpoint.connections(), 0);
     }
 
+    #[test]
+    fn source_takeover_uses_the_history_sslmode_refusal_before_connecting() {
+        let (hub, source) = hub_with_store();
+        let url = format!("{}?sslmode=disable", source_url(&source));
+        let output = take_over(&hub, &url, &input(), None);
+        assert_refused(&output, "source_url_invalid", &["--source"]);
+        let error = tesatlas_hub::source_db_connection::ReadOnlySource::parse(&url).unwrap_err();
+        assert!(stderr(&output).contains(&error.to_string()));
+        assert_secret_free(&output);
+        assert_eq!(source.connections(), 0);
+    }
+
     /// Standard input carries exactly postgresPassword and encryptionKey: a
     /// key naming a token is refused `source_credential_disabled`, any other
     /// shape `setup_input_invalid`, before the source is contacted, the store

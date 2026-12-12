@@ -90,8 +90,20 @@ fn source_credential_disabled_snapshot_has_no_credential_field(value: &serde_jso
 #[test]
 fn postgres_transport_allows_ssl_off_only_for_private_destinations() {
     let address = |host: std::net::IpAddr| std::net::SocketAddr::new(host, 5432);
-    let private = ReadOnlySource::parse("postgresql://reader@db.home/db").unwrap();
-    let history_private = private.clone().require_history_role();
+    let check_both = |url: &str, addresses: &[std::net::SocketAddr], expected: SourceTransport| {
+        let source = ReadOnlySource::parse(url).unwrap();
+        let history = source.clone().require_history_role();
+        assert_eq!(
+            source_transport(&history, addresses, SourceConnectionKind::Reader),
+            expected,
+            "history {url} {addresses:?}"
+        );
+        assert_eq!(
+            source_transport(&source, addresses, SourceConnectionKind::Takeover),
+            expected,
+            "take-over {url} {addresses:?}"
+        );
+    };
     let home_network = [
         address("192.168.1.20".parse().unwrap()),
         address("10.0.0.8".parse().unwrap()),
@@ -99,66 +111,56 @@ fn postgres_transport_allows_ssl_off_only_for_private_destinations() {
         address("fe80::1".parse().unwrap()),
         address("::ffff:192.168.1.20".parse().unwrap()),
     ];
-    assert_eq!(
-        source_transport(&history_private, &home_network),
-        SourceTransport::PrivateNetworkMayUsePlaintext
+    let host = "postgresql://reader@db.home/db";
+    let loopback = "postgresql://reader@127.0.0.1/db";
+    let local = [address("127.0.0.1".parse().unwrap())];
+    let public = address("203.0.113.9".parse().unwrap());
+    check_both(
+        host,
+        &home_network,
+        SourceTransport::PrivateNetworkMayUsePlaintext,
+    );
+    check_both(
+        loopback,
+        &local,
+        SourceTransport::PrivateNetworkMayUsePlaintext,
+    );
+    check_both(host, &[public], SourceTransport::VerifiedTls);
+    check_both(
+        host,
+        &[home_network[0], public],
+        SourceTransport::VerifiedTls,
+    );
+    check_both(
+        host,
+        &[address("100.64.0.8".parse().unwrap())],
+        SourceTransport::VerifiedTls,
+    );
+    check_both(host, &[], SourceTransport::VerifiedTls);
+    check_both(
+        "postgresql://reader@192.168.1.20/db?sslmode=verify-full",
+        &home_network[..1],
+        SourceTransport::VerifiedTls,
+    );
+    check_both(
+        "postgresql://reader@127.0.0.1/db?sslmode=verify-full",
+        &local,
+        SourceTransport::VerifiedTls,
     );
 
-    let loopback = ReadOnlySource::parse("postgresql://reader@127.0.0.1/db").unwrap();
+    let other_reader = |url: &str, addresses: &[std::net::SocketAddr]| {
+        source_transport(
+            &ReadOnlySource::parse(url).unwrap(),
+            addresses,
+            SourceConnectionKind::Reader,
+        )
+    };
     assert_eq!(
-        source_transport(&loopback, &[address("127.0.0.1".parse().unwrap())]),
+        other_reader(loopback, &local),
         SourceTransport::PlaintextLoopback
     );
     assert_eq!(
-        source_transport(
-            &loopback.clone().require_history_role(),
-            &[address("127.0.0.1".parse().unwrap())]
-        ),
-        SourceTransport::PrivateNetworkMayUsePlaintext
-    );
-    assert_eq!(
-        source_transport(&private, &home_network),
-        SourceTransport::VerifiedTls,
-        "non-history callers retain their remote TLS requirement"
-    );
-
-    let public = ReadOnlySource::parse("postgresql://reader@db.example/db").unwrap();
-    assert_eq!(
-        source_transport(
-            &public.clone().require_history_role(),
-            &[address("203.0.113.9".parse().unwrap())]
-        ),
-        SourceTransport::VerifiedTls
-    );
-    assert_eq!(
-        source_transport(
-            &history_private,
-            &[
-                address("192.168.1.20".parse().unwrap()),
-                address("203.0.113.9".parse().unwrap()),
-            ]
-        ),
-        SourceTransport::VerifiedTls,
-        "a mixed public/private DNS answer set stays strict"
-    );
-    assert_eq!(
-        source_transport(&history_private, &[address("100.64.0.8".parse().unwrap())]),
-        SourceTransport::VerifiedTls,
-        "shared carrier address space is not treated as a home LAN"
-    );
-    assert_eq!(
-        source_transport(&history_private, &[]),
-        SourceTransport::VerifiedTls,
-        "an empty destination set does not grant plaintext"
-    );
-
-    let strict =
-        ReadOnlySource::parse("postgresql://reader@192.168.1.20/db?sslmode=verify-full").unwrap();
-    assert_eq!(
-        source_transport(
-            &strict.require_history_role(),
-            &[address("192.168.1.20".parse().unwrap())]
-        ),
+        other_reader(host, &home_network),
         SourceTransport::VerifiedTls
     );
 }

@@ -65,9 +65,17 @@ the persisted Tesla account credentials. It stays stopped across logins until
 | Command | Purpose |
 |---|---|
 | `source-check` | Read-only source application compatibility and inventory check. |
-| `migrate` | Read-only source history and credential transfer. |
+| `migrate` | Import history from a read-only source connection. |
+| `take-over-source-token` | [Transfer the stored login](../releases/migration.md#command-line-take-over) after importing history and stopping the source application. |
 | `observation-watermark` | Capture a durable cutover watermark. |
 | `verify-observation` | Prove a newer observation was committed. |
+
+`take-over-source-token` uses the same PostgreSQL transport as history-only
+imports and refreshes. Hub verifies TLS when offered. It connects in clear
+only if PostgreSQL declines TLS and every resolved address is loopback or
+private. Any public address requires verified TLS. Add `?sslmode=verify-full`
+to `--source` to require it on private networks too. TLS failures never
+trigger a clear connection.
 
 Import checks read the source schema and report whether this Hub recognises it.
 The schema cannot establish the release of the running source application. After
