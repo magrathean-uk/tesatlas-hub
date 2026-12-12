@@ -187,6 +187,39 @@ impl Hub {
     }
 }
 
+#[test]
+fn history_only_migration_refuses_an_active_always_on_era() {
+    use tesatlas_hub::db::{HubStore, always_on_era_start, always_on_recorder_since, begin_always_on_era};
+
+    let hub = Hub::new("127.0.0.1:8080", None);
+    let data = hub.root.path().join("hub");
+    HubStore::initialize(&data).expect("catalogue");
+    let catalogue = rusqlite::Connection::open(data.join("hub.sqlite")).expect("catalogue");
+    let since = 1_800_000_000_000;
+    assert_eq!(begin_always_on_era(&catalogue, since).expect("start era"), Some(since));
+    let password = hub.root.path().join("missing-password");
+
+    let output = hub.output(&[
+        "migrate",
+        "--history-only",
+        "--online-snapshot",
+        "--accept-schema-evidence",
+        "--source",
+        "postgresql://reader@127.0.0.1:1/history",
+        "--car-id",
+        "1",
+        "--postgres-password-file",
+        password.to_str().expect("UTF-8"),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("this Hub records the car itself"), "{stderr}");
+    assert!(stderr.contains("hand back first"), "{stderr}");
+    assert_eq!(always_on_recorder_since(&catalogue).expect("recorder"), Some(since));
+    assert_eq!(always_on_era_start(&catalogue).expect("era start"), Some(since));
+    assert!(!data.join("imports").exists(), "migration did not stage anything");
+}
+
 struct Served {
     child: Child,
     log_path: PathBuf,
