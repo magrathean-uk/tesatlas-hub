@@ -232,21 +232,23 @@ source schema and the Hub version. Each automatic refresh reads this
 checkpoint first and compares it with the one stored with the published
 history. When they match, the refresh ends `current` having read only the
 checkpoint rows, however long the history is; the comparison may take up to
-15 minutes, after which the refresh reports `refresh_timed_out` and retries. Any difference, an edited
-old row included, is applied in one of two ways. A history of at most 250,000
-source rows takes the full path, which republishes everything, the Hub App's
-sync included. A longer history re-reads only the drives and charging
-processes the change touches (every session in a changed 256-ID range, those
-that start, end or charge at a position in one, and those showing a changed
-address) from the same source snapshot, and writes them with the car to the
-read model behind the JSON API in one step, so a new drive or charge appears
-there once; the Hub App receives it with the next full history import. A
-change to a geofence, to more than 64 ranges or more than 1,024 sessions, or
-a vehicle whose read model holds the Hub's own collection or a drive repair,
-takes the full path, which reports `history_too_large` above 250,000 source
-rows. A history imported by an earlier Hub version has no stored checkpoint of
-this kind, or one in an older format; run its history import once more to
-record one.
+15 minutes, after which the refresh reports `refresh_timed_out` and retries. An edit to an old row also counts as a change.
+
+A history of at most 250,000 source rows normally takes the full path and
+republishes everything, including the App's sync packs. For a larger history
+or a change beyond the archive's range budget, the Hub can read only the
+affected sessions from the same snapshot. It includes sessions in a changed
+256-ID range, sessions that refer to a position there and sessions that use
+a changed address. The JSON view and checkpoint advance together.
+
+The incremental view admits up to 128 position ranges, 64 charge sample
+ranges, 1,024 drives and 1,024 charging processes. After a hand-back, an
+unrelated drive or charge can still refresh. A change that touches Hub
+recordings, their coverage or a recorded ownership decision needs the full
+import. So do a geofence change, a drive repair layer or a change beyond
+the limits. The bounded full read reports `history_too_large` above
+250,000 source rows. The checkpoint row count measures summaries and does
+not give the source row count.
 
 ### Background full rebuild
 
@@ -255,25 +257,21 @@ A history-only Hub that the bounded refresh cannot catch up (`history_too_large`
 history in the background through the same pipeline as `migrate --history-only`,
 so new drives and charges appear without an operator. The previous history stays
 served, and `/readyz` stays ready, until the rebuild succeeds and publishes the
-new one atomically with its checkpoint and basis. An unchanged source never
-rebuilds.
+new one atomically with its checkpoint and basis.
 
-The incremental refresh of a long history updates the JSON read model only; the
-App's sync packs stay at the last full import. While the read model is ahead of
-them (`sync_packs_behind` in the log), the same rate-limited rebuild runs, and
-its publication brings the packs up and ends the lag, but only while at least one
-App device is paired and not revoked or expired: nothing reads the packs
-otherwise, and a long history would pay a full import every interval. While none
-is paired `historyFreshness.rebuild` shows `deferred` with `waitingFor`
-`no_paired_app`, and the rebuild starts at the next refresh after a device
-pairs. A refusal (`history_too_large` and the others above) rebuilds with or
-without a paired device. The refresh itself stays `current`: a deferred or
-failed rebuild shows only in `historyFreshness.rebuild`.
+Paired Apps using live sync can receive new sessions from the incremental
+view without waiting for new packs. The Hub rebuilds for a paired reader
+that needs a new physical head, including one that cannot use live sync.
+If the rebuild is deferred, the Hub checks again when it is due even on
+a quiet source. While no App is paired, `historyFreshness.rebuild` shows
+`deferred` with `waitingFor` set to `no_paired_app` if the view is ahead.
+A refusal such as `history_too_large` rebuilds with or without a paired
+device.
 
 ```toml
 [import_source]
 full_rebuild = true                   # default; false leaves the manual import
-full_rebuild_interval_minutes = 360   # default 360, from 30 to 10080
+full_rebuild_interval_minutes = 30    # default 30, from 30 to 10080
 full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the import lanes
 ```
 

@@ -17,7 +17,7 @@ use super::{
     row::{LiveRow, LiveValue, static_table, table_schema},
 };
 use crate::{
-    db::SyncMutation,
+    db::{SyncMutation, hub_ids::HUB_ID_BASE},
     runtime::history_rebuild::{FoldCause, OverlayState},
     hub_pack::{
         PHYSICAL_TABLES_2_2, PackCheck, ProjectionBinding, ProjectionCar, ProjectionCarSettings,
@@ -141,6 +141,16 @@ pub(crate) struct HeadSeed {
 
 const CONTEXT_TABLES: [&str; 5] = ["global_settings", "car_settings", "cars", "addresses", "geofences"];
 
+// Only recorder sessions are overlaid. A head after hand-back may contain
+// Hub sessions above every ID the recorder will ever allocate.
+pub(super) fn overlay_table_max(connection: &Connection, table: &'static str) -> rusqlite::Result<Option<i64>> {
+    if matches!(table, "drives" | "charging_processes") {
+        connection.query_row(&format!("SELECT MAX(id) FROM {table} WHERE id < ?1"), [HUB_ID_BASE], |row| row.get(0))
+    } else {
+        connection.query_row(&format!("SELECT MAX(id) FROM {table}"), [], |row| row.get(0))
+    }
+}
+
 impl HeadSeed {
     pub(crate) fn from_rows(rows: Vec<LiveRow>, max_ids: BTreeMap<&'static str, i64>) -> Self {
         Self { rows, max_ids }
@@ -162,9 +172,7 @@ impl HeadSeed {
                 .map_err(|error| LiveStoreError::Pack(error.to_string()))?;
             let connection = verified.connection();
             for table in PHYSICAL_TABLES_2_2 {
-                let top: Option<i64> =
-                    connection.query_row(&format!("SELECT MAX(id) FROM {table}"), [], |row| row.get(0))?;
-                if let Some(top) = top {
+                if let Some(top) = overlay_table_max(connection, table)? {
                     let entry = max_ids.entry(table).or_insert(top);
                     *entry = (*entry).max(top);
                 }
@@ -555,11 +563,35 @@ impl LiveStore {
         Ok(head_max.get(table).copied().unwrap_or(0).max(live.unwrap_or(0)))
     }
 
-    /// The highest id the active head itself holds for a table.
+    /// The upper bound used by the active head for this table.
+    #[cfg(test)]
     pub(crate) fn head_max_id(&self, vehicle_id: Uuid, table: &'static str) -> Result<i64, LiveStoreError> {
         let head_max: BTreeMap<String, i64> =
             serde_json::from_str(&head_max_ids(&self.connection, vehicle_id)?).map_err(LiveStoreError::Json)?;
         Ok(head_max.get(table).copied().unwrap_or(0))
+    }
+
+    /// Repair the cached maxima of an already bound mixed head once, from
+    /// its verified packs. Leave the head, signed steps and journal intact.
+    pub(crate) fn source_session_bounds(
+        &self,
+        vehicle_id: Uuid,
+        reseed: impl FnOnce() -> Result<HeadSeed, LiveStoreError>,
+    ) -> Result<(i64, i64), LiveStoreError> {
+        let mut maxima: BTreeMap<String, i64> =
+            serde_json::from_str(&head_max_ids(&self.connection, vehicle_id)?).map_err(LiveStoreError::Json)?;
+        let sessions = ["drives", "charging_processes"];
+        if sessions.iter().any(|table| maxima.get(*table).is_some_and(|id| *id >= HUB_ID_BASE)) {
+            let seed = reseed()?;
+            for table in sessions {
+                maxima.insert(table.to_owned(), seed.max_ids.get(table).copied().unwrap_or(0));
+            }
+            self.connection.execute(
+                "UPDATE live_heads SET max_ids_json = ?2 WHERE vehicle_id = ?1",
+                params![vehicle_id.to_string(), serde_json::to_string(&maxima).map_err(LiveStoreError::Json)?],
+            )?;
+        }
+        Ok((maxima.get("drives").copied().unwrap_or(0), maxima.get("charging_processes").copied().unwrap_or(0)))
     }
 
     /// Whether the overlay holds a live row.
@@ -1092,13 +1124,13 @@ impl ApplyWork {
             }
         }
         for (_, drive) in &drives {
-            if drive.id <= self.head_max("drives") {
+            if drive.id >= HUB_ID_BASE || drive.id <= self.head_max("drives") {
                 return Ok(Some(RotationReason::HeadRootEdit));
             }
             self.batch_drives.insert(drive.id);
         }
         for (_, charge) in &charges {
-            if charge.id <= self.head_max("charging_processes") {
+            if charge.id >= HUB_ID_BASE || charge.id <= self.head_max("charging_processes") {
                 return Ok(Some(RotationReason::HeadRootEdit));
             }
             if charge.end_date_ms.is_some() {
@@ -1108,7 +1140,7 @@ impl ApplyWork {
         // Children first, so a root sees all of its children.
         for (revision, position) in &positions {
             if let Some(drive_id) = position.drive_id {
-                if drive_id <= self.head_max("drives") {
+                if drive_id >= HUB_ID_BASE || drive_id <= self.head_max("drives") {
                     return Ok(Some(RotationReason::HeadRootEdit));
                 }
                 let known = self.batch_drives.contains(&drive_id)
@@ -1124,7 +1156,7 @@ impl ApplyWork {
             self.upsert(tx, &key, &row, *revision, position.drive_id)?;
         }
         for (revision, sample) in &samples {
-            if sample.charge_process_id <= self.head_max("charging_processes") {
+            if sample.charge_process_id >= HUB_ID_BASE || sample.charge_process_id <= self.head_max("charging_processes") {
                 return Ok(Some(RotationReason::HeadRootEdit));
             }
             let known = self.batch_charges.contains(&sample.charge_process_id)

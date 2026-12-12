@@ -31,8 +31,10 @@ use tokio_util::sync::CancellationToken;
 use super::history_refresh::{ATTENTION_RETRY, HistoryRefreshOutcome, HistoryRefreshReason};
 use crate::{db::HubStore, source_db_progress::SourceDbMigrationPhase};
 
-pub const DEFAULT_REBUILD_INTERVAL_MINUTES: u64 = 6 * 60;
 pub const MINIMUM_REBUILD_INTERVAL_MINUTES: u64 = 30;
+// A refusal should cost at most one normal attention interval by default.
+// The quiet period starts at completion, even for a very long rebuild.
+pub const DEFAULT_REBUILD_INTERVAL_MINUTES: u64 = MINIMUM_REBUILD_INTERVAL_MINUTES;
 pub const MAXIMUM_REBUILD_INTERVAL_MINUTES: u64 = 7 * 24 * 60;
 /// How often a running rebuild writes its progress where `status` reads it
 /// and logs one line.
@@ -1634,7 +1636,7 @@ mod tests {
         let policy = config.full_rebuild_policy().expect("defaults");
         assert_eq!(
             (policy.enabled, policy.interval, policy.parallel_copy_lanes),
-            (true, Duration::from_secs(6 * 3600), 2)
+            (true, ATTENTION_RETRY, 2)
         );
         for (minutes, valid) in [(29, false), (30, true), (10_080, true), (10_081, false), (0, false)] {
             config.full_rebuild_interval_minutes = minutes;
