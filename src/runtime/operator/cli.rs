@@ -558,6 +558,10 @@ pub enum Command {
         /// Password-free PostgreSQL URL of the stopped source database.
         #[arg(long)]
         source: String,
+        /// Allow plaintext on a trusted private network if PostgreSQL declines TLS.
+        /// Prefer ?sslmode=verify-full or an SSH tunnel to a literal loopback address.
+        #[arg(long)]
+        allow_plaintext_source: bool,
         /// Confirm that the source application is stopped and stays stopped: after the
         /// Hub's first refresh its stored login no longer works.
         #[arg(long, required = true)]

@@ -153,7 +153,7 @@ impl ExportedSnapshotLease {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SourceConnectionKind {
     Reader,
-    Takeover,
+    Takeover { allow_private_plaintext: bool },
 }
 
 async fn connect_source(
@@ -405,12 +405,22 @@ fn source_transport(
     kind: SourceConnectionKind,
 ) -> SourceTransport {
     if source.requires_verified_tls() {
-        SourceTransport::VerifiedTls
-    } else if source.is_loopback() && !source.verifies_history_role() {
+        return SourceTransport::VerifiedTls;
+    }
+    if source.is_loopback() && !source.verifies_history_role() {
         // The guided import and take-over both use a local SSH forward.
         // The remote certificate need not name the loopback address.
-        SourceTransport::PlaintextLoopback
-    } else if (kind == SourceConnectionKind::Reader && !source.verifies_history_role())
+        return SourceTransport::PlaintextLoopback;
+    }
+    // The source application's role can have write access. Never accept
+    // a remote refusal of TLS for that role without explicit consent.
+    let allow_private_plaintext = match kind {
+        SourceConnectionKind::Takeover {
+            allow_private_plaintext,
+        } if !source.is_loopback() => allow_private_plaintext,
+        _ => source.verifies_history_role(),
+    };
+    if !allow_private_plaintext
         || addresses.is_empty()
         || !addresses
             .iter()

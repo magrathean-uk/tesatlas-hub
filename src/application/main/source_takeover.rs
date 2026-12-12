@@ -43,7 +43,7 @@ use std::{
 
 use serde::Deserialize;
 use tesatlas_hub::{
-    auth::source_token_row::{SourceTokenRowError, read_source_token_row},
+    auth::source_token_row::{SourceTokenRowError, read_source_token_row_with_transport},
     config::HubConfig,
     credentials::{OwnerTokens, SourceDbPassword},
     db::HubStore,
@@ -144,7 +144,7 @@ pub(crate) fn reader_refusal(error: SourceTokenRowError) -> OperatorRefusal {
         SourceTokenRowError::TooLarge => "the source's stored Tesla login is larger than the Hub accepts",
         SourceTokenRowError::KeyMismatch => "the encryption key does not open the source's stored Tesla login; check the key, or sign in with Tesla in the Hub instead",
         SourceTokenRowError::Invalid => "the source's stored login is not a Tesla Owner login the Hub can use; sign in with Tesla in the Hub instead",
-        SourceTokenRowError::ReadFailed => super::SOURCE_UNAVAILABLE_HINT,
+        SourceTokenRowError::ReadFailed => "could not read the source login. Check the source application's database credentials and connection. Remote take-over requires verified TLS by default. Use ?sslmode=verify-full with a trusted certificate or an SSH tunnel to 127.0.0.1",
     };
     OperatorRefusal::new(error.code(), message)
 }
@@ -211,12 +211,16 @@ pub(crate) fn already_taken_over_report(
 }
 
 /// Runs the verb once its import admission is held (see the module notes).
-pub(crate) async fn run_take_over(config_path: &Path, source: &str) -> Result<TakeoverReport, Box<dyn std::error::Error>> {
+pub(crate) async fn run_take_over(
+    config_path: &Path,
+    source: &str,
+    allow_plaintext_source: bool,
+) -> Result<TakeoverReport, Box<dyn std::error::Error>> {
     let config = HubConfig::load(config_path)?;
     let source = ReadOnlySource::parse(source)
         .map_err(|error| OperatorRefusal::new(SOURCE_URL_INVALID, error.to_string()))?;
     with_takeover_admission(&config.data_dir, |admission| {
-        run_admitted_takeover(&config, &source, admission)
+        run_admitted_takeover(&config, &source, allow_plaintext_source, admission)
     })
     .await
 }
@@ -245,6 +249,7 @@ where
 async fn run_admitted_takeover(
     config: &HubConfig,
     source: &ReadOnlySource,
+    allow_plaintext_source: bool,
     admission: std::sync::Arc<AdmittedUserHub>,
 ) -> Result<TakeoverReport, Box<dyn std::error::Error>> {
     let input = parse_input(&read_input(std::io::stdin().lock())?)?;
@@ -267,7 +272,7 @@ async fn run_admitted_takeover(
     let store = HubStore::initialize(&config.data_dir)?;
     let entry = open_command_credential_vault(store.clone(), admission, &config.data_dir)
         .map_err(vault_refusal)?;
-    let tokens = read_tokens(source, &input, config.import_source.read_limits()?)
+    let tokens = read_tokens(source, &input, config.import_source.read_limits()?, allow_plaintext_source)
         .await
         .map_err(reader_refusal)?;
     drop(input);
@@ -305,12 +310,15 @@ async fn read_tokens(
     source: &ReadOnlySource,
     input: &TakeoverInput,
     limits: SourceDbReadLimits,
+    allow_plaintext_source: bool,
 ) -> Result<OwnerTokens, SourceTokenRowError> {
     #[cfg(feature = "journey-doubles")]
     if let Some(double) = double::read() {
         return double;
     }
-    read_source_token_row(source, &input.password, &input.encryption_key, limits).await
+    read_source_token_row_with_transport(
+        source, &input.password, &input.encryption_key, limits, allow_plaintext_source,
+    ).await
 }
 
 /// The source reader's test double (test builds only, see

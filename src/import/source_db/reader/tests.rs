@@ -90,6 +90,12 @@ fn source_credential_disabled_snapshot_has_no_credential_field(value: &serde_jso
 #[test]
 fn postgres_transport_allows_ssl_off_only_for_private_destinations() {
     let address = |host: std::net::IpAddr| std::net::SocketAddr::new(host, 5432);
+    let takeover = SourceConnectionKind::Takeover {
+        allow_private_plaintext: false,
+    };
+    let opted_in = SourceConnectionKind::Takeover {
+        allow_private_plaintext: true,
+    };
     let check_both = |url: &str, addresses: &[std::net::SocketAddr], expected: SourceTransport| {
         let source = ReadOnlySource::parse(url).unwrap();
         let history = source.clone().require_history_role();
@@ -99,9 +105,14 @@ fn postgres_transport_allows_ssl_off_only_for_private_destinations() {
             "history {url} {addresses:?}"
         );
         assert_eq!(
-            source_transport(&source, addresses, SourceConnectionKind::Takeover),
+            source_transport(&source, addresses, opted_in),
             expected,
-            "take-over {url} {addresses:?}"
+            "opted-in take-over {url} {addresses:?}"
+        );
+        assert_eq!(
+            source_transport(&source, addresses, takeover),
+            SourceTransport::VerifiedTls,
+            "default take-over {url} {addresses:?}"
         );
     };
     let home_network = [
@@ -121,12 +132,14 @@ fn postgres_transport_allows_ssl_off_only_for_private_destinations() {
         SourceTransport::PrivateNetworkMayUsePlaintext,
     );
     let tunnel = ReadOnlySource::parse(loopback).unwrap();
-    assert_eq!(
-        source_transport(&tunnel, &local, SourceConnectionKind::Takeover),
-        SourceTransport::PlaintextLoopback
-    );
+    for kind in [takeover, opted_in] {
+        assert_eq!(
+            source_transport(&tunnel, &local, kind),
+            SourceTransport::PlaintextLoopback
+        );
+    }
     let history = tunnel.require_history_role();
-    for kind in [SourceConnectionKind::Reader, SourceConnectionKind::Takeover] {
+    for kind in [SourceConnectionKind::Reader, takeover, opted_in] {
         assert_eq!(
             source_transport(&history, &local, kind),
             SourceTransport::PrivateNetworkMayUsePlaintext

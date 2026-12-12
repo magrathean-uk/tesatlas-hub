@@ -47,13 +47,27 @@ pub async fn read_source_token_row(
     encryption_key: &Zeroizing<Vec<u8>>,
     limits: SourceDbReadLimits,
 ) -> Result<OwnerTokens, SourceTokenRowError> {
+    read_source_token_row_with_transport(source, password, encryption_key, limits, false).await
+}
+
+/// As [`read_source_token_row`], with an explicit opt-in for private
+/// destinations that decline TLS. A verify-full URL always takes precedence.
+pub async fn read_source_token_row_with_transport(
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    encryption_key: &Zeroizing<Vec<u8>>,
+    limits: SourceDbReadLimits,
+    allow_private_plaintext: bool,
+) -> Result<OwnerTokens, SourceTokenRowError> {
     limits
         .validate()
         .map_err(|_| SourceTokenRowError::ReadFailed)?;
-    let (client, task) =
-        connect_source_for(source, password, limits, SourceConnectionKind::Takeover)
-            .await
-            .map_err(|_| SourceTokenRowError::ReadFailed)?;
+    let kind = SourceConnectionKind::Takeover {
+        allow_private_plaintext,
+    };
+    let (client, task) = connect_source_for(source, password, limits, kind)
+        .await
+        .map_err(|_| SourceTokenRowError::ReadFailed)?;
     read_snapshot(
         PostgresSnapshot {
             session: SourceDbSnapshotSession::new(client, task),
