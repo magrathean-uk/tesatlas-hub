@@ -269,6 +269,42 @@ fn status(directory: &Path, config: &HubConfig, now_ms: i64) -> serde_json::Valu
 }
 
 #[test]
+fn status_reports_recorder_freshness_alongside_history_refresh() {
+    use tesatlas_hub::{
+        config::ImportSourceMode,
+        db::{IMPORT_SOURCE_KIND, SourceDescriptor, VehicleDescriptor},
+        runtime::recorder_freshness::RECORDER_STALE_AFTER_MS,
+        source_db_projection::{SourceDbOpenSession, SourceDbWatermark, SourceDbWatermarks},
+    };
+    let (temporary, store) = private_hub();
+    let mut config = load(temporary.path(), "history.toml", "interval_seconds = 0");
+    config.import_source.mode = ImportSourceMode::HistoryOnly;
+    let source = store.register_source(&SourceDescriptor::new(IMPORT_SOURCE_KIND, "test-recorder"), NOW_MS)
+        .expect("source");
+    let vehicle = store.register_vehicle(&VehicleDescriptor::new(source.source_id, "1"), NOW_MS)
+        .expect("vehicle");
+    let old = NOW_MS - RECORDER_STALE_AFTER_MS - 1;
+    store.seed_imported_open_session(source.source_id, vehicle.vehicle_id, 1, &SourceDbOpenSession {
+        car_id: 1,
+        watermarks: SourceDbWatermarks {
+            positions: SourceDbWatermark { max_id: Some(1), max_timestamp_ms: Some(old) },
+            ..Default::default()
+        },
+        ..Default::default()
+    }, NOW_MS).expect("source watermark");
+    store.record_history_refresh_source(None, NOW_MS).expect("successful refresh");
+
+    let report = status(temporary.path(), &config, NOW_MS);
+    assert_eq!(report["ready"], true);
+    assert_eq!(report["historyFreshness"]["stale"], false);
+    assert_eq!(report["recorderFreshness"], serde_json::json!({
+        "recorderLastWroteMs": old,
+        "recorderStale": true,
+        "recorderStatusReason": "no_new_data",
+    }));
+}
+
+#[test]
 fn status_readiness_snapshot_preserves_attention_and_lease_timing() {
     let (temporary, store) = private_hub();
     let config = load(temporary.path(), "on.toml", "interval_seconds = 300");

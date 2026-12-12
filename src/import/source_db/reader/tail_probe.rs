@@ -54,6 +54,23 @@ const TAIL_PROBE_SQL: &str = "SELECT
    LEFT JOIN LATERAL (SELECT c.id, c.end_date FROM public.charging_processes AS c
                        WHERE c.car_id = $2 ORDER BY c.id DESC LIMIT 1) AS process ON true";
 
+// Limit each global primary-key tail before filtering for the selected car.
+// A parked car must not make a probe walk every newer row of another car.
+// A miss leaves the last observation and the import watermark in force.
+const RECORDER_OBSERVATION_SQL: &str = "WITH
+    positions_tail AS (
+        SELECT id, car_id, date FROM public.positions ORDER BY id DESC LIMIT 128
+    ),
+    charges_tail AS (
+        SELECT id, charging_process_id, date FROM public.charges ORDER BY id DESC LIMIT 128
+    ),
+    observed AS (
+        SELECT (SELECT date FROM positions_tail WHERE car_id = $1 ORDER BY id DESC LIMIT 1) AS position_date,
+               (SELECT date FROM charges_tail WHERE charging_process_id = $2 ORDER BY id DESC LIMIT 1) AS charge_date
+    )
+    SELECT (EXTRACT(EPOCH FROM GREATEST(position_date, charge_date) AT TIME ZONE 'UTC') * 1000)::bigint
+    FROM observed";
+
 /// Cumulative tuple counters of one table.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TailCounters {
@@ -226,6 +243,17 @@ impl TailProbe {
         })
     }
 
+    /// Best-effort status evidence on the same read-only session. Its result
+    /// does not decide the history refresh verdict.
+    pub(crate) async fn recorder_observation(&self, snapshot: &TailSnapshot) -> Option<i64> {
+        let process = snapshot.newest_charging_process.and_then(|process| i32::try_from(process.id).ok());
+        let row = within_source_reply_deadline(
+            TAIL_PROBE_REPLY_DEADLINE,
+            self.session.client().query_one(RECORDER_OBSERVATION_SQL, &[&self.car_id, &process]),
+        ).await.ok()?;
+        row.try_get(0).ok().flatten()
+    }
+
     pub async fn finish(self) {
         let _ = self.session.finish().await;
     }
@@ -321,6 +349,28 @@ mod tail_probe_tests {
     fn bump(snapshot: &mut TailSnapshot, table: &str, f: impl FnOnce(&mut TailCounters)) {
         let index = TAIL_PROBE_TABLES.iter().position(|name| *name == table).unwrap();
         f(&mut snapshot.counters[index]);
+    }
+
+    #[test]
+    fn recorder_observation_bounds_both_tails_before_filtering() {
+        // Run the probe's actual row selection without PostgreSQL's epoch conversion.
+        let (selection, _) = RECORDER_OBSERVATION_SQL.split_once("SELECT (EXTRACT").unwrap();
+        let sql = format!("{selection}SELECT position_date, charge_date FROM observed");
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "ATTACH ':memory:' AS public;
+             CREATE TABLE public.positions (id INTEGER PRIMARY KEY, car_id INTEGER, date INTEGER);
+             CREATE TABLE public.charges (id INTEGER PRIMARY KEY, charging_process_id INTEGER, date INTEGER);
+             WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM ids WHERE i < 129)
+             INSERT INTO public.positions SELECT i, min(i, 3), i FROM ids;
+             INSERT INTO public.charges SELECT id, car_id + 10, date FROM public.positions;"
+        ).unwrap();
+        let read = |car: i16| -> (Option<i64>, Option<i64>) {
+            db.query_row(&sql, [car, car + 10], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
+        };
+        assert_eq!(read(1), (None, None), "129th newest is outside the probe");
+        assert_eq!(read(2), (Some(2), Some(2)), "128th newest is still visible");
+        assert_eq!(read(3), (Some(129), Some(129)));
     }
 
     #[test]

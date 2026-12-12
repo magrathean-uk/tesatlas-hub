@@ -345,6 +345,47 @@ async fn the_watcher_reconnects_after_the_recorder_drops_its_session_and_keeps_t
     assert_eq!(steps.last(), Some(&ProbeStep::Verdict(TailVerdict::Unchanged)), "{steps:?}");
 }
 
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn recorder_freshness_advances_when_the_probe_sees_a_new_open_drive_sample() {
+    use crate::runtime::{
+        history_refresh::{HistoryRefreshSource, ProbeStep, RecorderProbe, TailWatcher},
+        recorder_freshness::RecorderSource,
+    };
+    use crate::source_db_reader::TailVerdict;
+
+    let fixture = view_fixture("tail-recorder-freshness").await;
+    let saved = HistoryRefreshSource {
+        source_url: std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL"),
+        source_key: fixture.request.source_key.clone(),
+        vehicle_id: fixture.vehicle,
+        car_id: 101,
+        password_file: fixture._root.path().join("fixture-password-file"),
+    };
+    fixture.store.record_history_refresh_source(Some(&saved), fixture.request.imported_at_ms)
+        .expect("save recorder selection");
+    let observed = || fixture.store.recorder_observation(RecorderSource::HistoryOnly, None)
+        .expect("recorder freshness").1.expect("source timestamp");
+    let mut watcher = TailWatcher::new(fixture.source.clone(), fixture.password.clone(), 101, view_refresh_limits())
+        .with_recorder_status(fixture.store.clone(), &saved);
+    assert_eq!(watcher.probe().await, ProbeStep::Verdict(TailVerdict::Unchanged));
+    let before = observed();
+
+    fixture.change(
+        "one new open-drive sample",
+        "INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+         VALUES (300000001, 101, 1102, timestamp '2027-01-15 10:00:00', -38.0, -15.0, 125.0)",
+    ).await;
+    let expected: i64 = fixture.owner.query_one(
+        "SELECT (EXTRACT(EPOCH FROM date AT TIME ZONE 'UTC') * 1000)::bigint
+           FROM public.positions WHERE id = 300000001",
+        &[],
+    ).await.expect("fixture observation").get(0);
+    assert_eq!(watcher.probe().await, ProbeStep::Verdict(TailVerdict::Unchanged));
+    assert!(expected > before);
+    assert_eq!(observed(), expected);
+}
+
 /// End to end through the real loop: a closed drive of 3,000 positions and a
 /// charge reach the read model within one probe interval plus 2 s.
 #[tokio::test]

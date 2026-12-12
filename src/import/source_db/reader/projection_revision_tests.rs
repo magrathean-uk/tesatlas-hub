@@ -136,6 +136,7 @@ const DEPENDENCIES: &[(&str, Coverage)] = &[
     ("crate::runtime::development_event_log", Coverage::Outside("development event log")),
     ("crate::runtime::history_rebuild", Coverage::Outside("when a rebuild runs, not what it publishes")),
     ("crate::runtime::history_refresh", Coverage::Outside("when a refresh runs, not what it publishes")),
+    ("crate::runtime::recorder_freshness", Coverage::Outside("recorder status and event reporting")),
     ("crate::runtime::operator", Coverage::Outside("operator messages and cancellation of private handback work")),
     ("crate::runtime::name_test_support", Coverage::Outside("test support")),
     ("crate::server", Coverage::Outside("HTTP header names and routing")),
@@ -207,6 +208,34 @@ const LEDGER: &[Pin] = &[
             "The projector retains the schema 85 key across store migrations. Only refresh and archive reuse eligibility change. Capture, decoding and published rows are unchanged.",
         ),
     },
+    Pin {
+        revision: 1,
+        sources: "b77a0781e3946cf6d7b31264ed27580312b5f14e3bd492e6238c1317aa5c7d84",
+        decision: Decision::NoOutputChange(
+            "I8 records and reads source observation times for recorder status only; the probe verdict, import rows, projection and pack bytes are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 1,
+        sources: "ee1d9ee3671f8617d8c5df392c8252c3cfd3a3cf88c64080b31affc1bab086de",
+        decision: Decision::NoOutputChange(
+            "Recorder status reads the existing takeover mark and observation clocks in one read-only snapshot. Import capture, watermarks and published history are untouched.",
+        ),
+    },
+    Pin {
+        revision: 1,
+        sources: "d353e2a3a82eafd688d230ba271ab6f34aaba6811b88095836bc33f63fe81258",
+        decision: Decision::NoOutputChange(
+            "Only the best-effort recorder status SELECT is bounded. It supplies no rows to import, changes no tail verdict and does not shape captured or published history.",
+        ),
+    },
+    Pin {
+        revision: 1,
+        sources: "7578e840d41ce629a35ea7c800694159c4574f265c6200242d4342a50ef2e968",
+        decision: Decision::NoOutputChange(
+            "Discovery and recorder ownership are read only to report liveness. Neither changes stored observations, import selection, projection nor publication.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -219,6 +248,10 @@ const LEDGER_CHAIN: &[&str] = &[
     "db302dfee83a824ce404f5185f3e175e76441d9f316cceb817d4fffa7aab74fb",
     "dc8febffa157cce5ede92993861c04c911218a5e7dbcc3d79a1b9cc20460d40d",
     "ef17383be492bf187f28b9e8d2d59859b9e2dd30bf5b6a4fb4db9b8ff4a4dffe",
+    "2f2efd55a30ca4967c1477cd9a903b72dfebb27c7513172391762c255751b924",
+    "886de47c5439dee2bba00e486137c25ff38a12479ba05b9893cb90c0bb6a0ca6",
+    "4a6282d199920a79b58ef0b9129c41c1a0f5ad0d9e8abd28cce223b3343b8087",
+    "60749569d00a1cf089e7d36fc89de5f8393ca30502f9571eab9ca21826873ed6",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

@@ -171,6 +171,9 @@ fn build_status_report(
     if let Some(violation) = cadence_violation {
         report["collectorCadenceError"] = serde_json::to_value(violation.report())?;
     }
+    report["recorderFreshness"] = serde_json::to_value(
+        tesatlas_hub::runtime::recorder_freshness::RecorderFreshness::for_config(store, config, now_ms)?,
+    )?;
     #[cfg(unix)]
     if config.is_history_only() {
         let selected = store.history_refresh_source().ok().flatten()

@@ -68,6 +68,276 @@ async fn ready_response(app: &Router) -> (StatusCode, axum::http::HeaderMap, ser
     (status, headers, body)
 }
 
+#[tokio::test]
+async fn recorder_freshness_uses_source_observations_without_changing_readiness_or_current_fields() {
+    use crate::{
+        config::ImportSourceMode,
+        runtime::{
+            history_refresh::HistoryRefreshSource,
+            recorder_freshness::{RECORDER_STALE_AFTER_MS, RecorderFreshness, RecorderMonitor},
+        },
+        source_db_projection::{SourceDbOpenSession, SourceDbWatermark, SourceDbWatermarks},
+    };
+    use tracing_subscriber::{Layer, layer::SubscriberExt};
+
+    #[derive(Clone, Default)]
+    struct RecorderEvents(Arc<Mutex<Vec<tracing::Level>>>);
+
+    impl<S: tracing::Subscriber> Layer<S> for RecorderEvents {
+        fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+            if event.metadata().target() == "recorder.freshness" {
+                self.0.lock().unwrap().push(*event.metadata().level());
+            }
+        }
+    }
+
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let source_key = "recorder-freshness";
+    let imported = publish_history(
+        &store,
+        &CursorKey::from_bytes([54; 32]),
+        &SourceDbImportRequest {
+            new_import_source: false,
+            source_key: source_key.to_owned(),
+            scope: SourceDbImportScope::Selected(101),
+            imported_at_ms: NOW_MS,
+        },
+        &SourceDbHistory {
+            cars: vec![SourceDbCar {
+                id: 101,
+                eid: 101,
+                vid: None,
+                vin: None,
+                name: None,
+                model: None,
+                trim_badging: None,
+                marketing_name: None,
+                exterior_color: None,
+                wheel_type: None,
+                spoiler_type: None,
+                efficiency_wh_per_km: None,
+                settings: Default::default(),
+            }],
+            drives: vec![],
+            positions: vec![],
+            charging_processes: vec![],
+            charges: vec![],
+            addresses: vec![],
+            geofences: vec![],
+            states: vec![],
+            updates: vec![],
+        },
+    ).expect("publish the fixture history");
+    let saved = HistoryRefreshSource {
+        source_url: "postgresql://reader@127.0.0.1/source_fixture".to_owned(),
+        source_key: source_key.to_owned(),
+        vehicle_id: imported.vehicle_id,
+        car_id: 101,
+        password_file: temporary.path().join("source-password"),
+    };
+    let old = NOW_MS - RECORDER_STALE_AFTER_MS;
+    store.seed_imported_open_session(
+        imported.source_id, saved.vehicle_id, saved.car_id,
+        &SourceDbOpenSession {
+            car_id: saved.car_id,
+            watermarks: SourceDbWatermarks {
+                positions: SourceDbWatermark { max_id: Some(100), max_timestamp_ms: Some(old) },
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        NOW_MS,
+    ).expect("import the source watermark");
+    store.record_history_refresh_source(Some(&saved), NOW_MS).expect("save source");
+
+    let mut config = local_plain_server_config(temporary.path().to_owned(), "127.0.0.1:0".parse().unwrap());
+    config.import_source.mode = ImportSourceMode::HistoryOnly;
+    let phone = pack_delivery::pair_phone(&store, "current reader");
+    let legacy_state = AppState::new(store.clone(), false, true, false, None, None, None, None)
+        .with_summary_now_ms(Some(NOW_MS + 1));
+    let legacy_app = router_for_state(legacy_state.clone(), CorsPolicy::default());
+    let state = legacy_state.with_history_only(true).with_recorder_source(&config);
+    let app = router_for_state(state, CorsPolicy::default());
+    let reading = |now| {
+        serde_json::to_value(RecorderFreshness::for_config(&store, &config, now).expect("recorder")).unwrap()
+    };
+    let boundary = reading(NOW_MS);
+    assert_eq!(boundary["recorderLastWroteMs"], old);
+    assert_eq!(boundary["recorderStale"], false, "the threshold itself is fresh");
+
+    let (status, _, ready) = ready_response(&app).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ready, serde_json::json!({"status": "ready"}));
+    let stale = reading(NOW_MS + 1);
+    assert_eq!(stale, serde_json::json!({
+        "recorderLastWroteMs": old,
+        "recorderStale": true,
+        "recorderStatusReason": "no_new_data",
+    }));
+    let uri = format!("/v1/vehicles/{}/current", saved.vehicle_id);
+    assert_eq!(b3_c6_c1::get_bytes(&app, &uri).await.0, StatusCode::UNAUTHORIZED);
+    let request = || pack_delivery::authorised_get(&uri, &phone.bearer);
+    let current = app.clone().oneshot(request()).await.unwrap();
+    let legacy = legacy_app.oneshot(request()).await.unwrap();
+    assert_eq!(current.status(), StatusCode::OK);
+    assert_eq!(current.status(), legacy.status());
+    let mut current = response_json(current).await;
+    for key in ["recorderLastWroteMs", "recorderStale", "recorderStatusReason"] {
+        assert_eq!(current.as_object_mut().unwrap().remove(key).as_ref(), stale.get(key));
+    }
+    assert_eq!(current, response_json(legacy).await);
+
+    let events = RecorderEvents::default();
+    let mut monitor = RecorderMonitor::default();
+    let observe = |monitor: &mut RecorderMonitor| {
+        let reading = RecorderFreshness::for_config(&store, &config, NOW_MS + 1).expect("recorder");
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(events.clone()), || {
+            monitor.observe(reading);
+            monitor.observe(reading);
+        });
+    };
+    observe(&mut monitor);
+    assert_eq!(*events.0.lock().unwrap(), [tracing::Level::INFO]);
+
+    // The tail reader saw a write while the read model had nothing to publish.
+    store.record_source_recorder_observation(saved.vehicle_id, &saved.source_key, NOW_MS)
+        .expect("record fresh source evidence");
+    assert_eq!(ready_response(&app).await.2, ready);
+    assert_eq!(reading(NOW_MS + 1), serde_json::json!({
+        "recorderLastWroteMs": NOW_MS,
+        "recorderStale": false,
+        "recorderStatusReason": null,
+    }));
+    observe(&mut monitor);
+    assert_eq!(*events.0.lock().unwrap(), [tracing::Level::INFO, tracing::Level::INFO]);
+}
+
+#[test]
+fn recorder_freshness_always_on_uses_only_its_own_stored_samples() {
+    use crate::{
+        config::CollectionMode,
+        db::IMPORT_SOURCE_KIND,
+        runtime::recorder_freshness::RECORDER_STALE_AFTER_MS,
+    };
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let mut config = local_plain_server_config(temporary.path().to_owned(), "127.0.0.1:0".parse().unwrap());
+    let external = store.register_source(&SourceDescriptor::new(IMPORT_SOURCE_KIND, "outside"), NOW_MS)
+        .expect("external source");
+    let imported = store.register_vehicle(&VehicleDescriptor::new(external.source_id, "123"), NOW_MS)
+        .expect("imported vehicle");
+    store.record_source_db_current(&ObservationInput {
+        source_id: external.source_id,
+        vehicle_id: imported.vehicle_id,
+        observed_at_ms: NOW_MS,
+        payload: serde_json::json!({"record_type": "source_db_position_v1", "battery_level": 50}),
+    }, NOW_MS + 1).expect("external current sample");
+    let own = store.register_source(&SourceDescriptor::new("owner_api_compat", "local_installation_v1"), NOW_MS)
+        .expect("Hub collector");
+    let collected = store.register_vehicle(&VehicleDescriptor::new(own.source_id, "456"), NOW_MS)
+        .expect("collected vehicle");
+    let old = NOW_MS - RECORDER_STALE_AFTER_MS - 1;
+    store.append_observation(&ObservationInput {
+        source_id: own.source_id,
+        vehicle_id: collected.vehicle_id,
+        observed_at_ms: old,
+        payload: serde_json::json!({"record_type": "owner_api_vehicle_data_v1", "source_vehicle_state": "online"}),
+    }, NOW_MS).expect("Hub collector sample");
+
+    for (mode, last, stale) in [(CollectionMode::Windows, NOW_MS, false), (CollectionMode::AlwaysOn, old, true)] {
+        config.collector.mode = mode;
+        let reading = crate::runtime::recorder_freshness::RecorderFreshness::for_config(&store, &config, NOW_MS)
+            .expect("recorder");
+        let fields = serde_json::to_value(reading).unwrap();
+        assert_eq!(fields["recorderLastWroteMs"], last);
+        assert_eq!(fields["recorderStale"], stale);
+        if stale {
+            assert_eq!(fields["recorderStatusReason"], "recorder_stale");
+        }
+    }
+    for (kind, at) in [("owner_api_discovery_v1", NOW_MS - 1), ("fleet_api_discovery_v1", NOW_MS)] {
+        store.append_observation(&ObservationInput {
+            source_id: own.source_id,
+            vehicle_id: collected.vehicle_id,
+            observed_at_ms: at,
+            payload: serde_json::json!({"record_type": kind, "state": "asleep"}),
+        }, NOW_MS).expect("discovery poll");
+        let reading = crate::runtime::recorder_freshness::RecorderFreshness::for_config(&store, &config, NOW_MS)
+            .expect("recorder");
+        assert_eq!(serde_json::to_value(reading).unwrap(), serde_json::json!({
+            "recorderLastWroteMs": at,
+            "recorderStale": false,
+            "recorderStatusReason": null,
+        }));
+    }
+}
+
+#[test]
+fn recorder_freshness_keeps_the_hub_clock_across_history_only_restarts() {
+    use crate::{
+        config::{CollectionMode, ImportSourceMode},
+        runtime::recorder_freshness::RecorderFreshness,
+        db::IMPORT_SOURCE_KIND,
+        source_db_projection::{SourceDbOpenSession, SourceDbWatermark, SourceDbWatermarks},
+    };
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let mut config = local_plain_server_config(temporary.path().to_owned(), "127.0.0.1:0".parse().unwrap());
+    config.import_source.mode = ImportSourceMode::HistoryOnly;
+    let source = store.register_source(&SourceDescriptor::new(IMPORT_SOURCE_KIND, "recorder"), NOW_MS)
+        .expect("source");
+    let vehicle = store.register_vehicle(&VehicleDescriptor::new(source.source_id, "1"), NOW_MS)
+        .expect("vehicle");
+    let take_over = NOW_MS - 30 * 24 * 3_600_000;
+    store.seed_imported_open_session(source.source_id, vehicle.vehicle_id, 1, &SourceDbOpenSession {
+        car_id: 1,
+        watermarks: SourceDbWatermarks {
+            positions: SourceDbWatermark { max_id: Some(1), max_timestamp_ms: Some(take_over) },
+            ..Default::default()
+        },
+        ..Default::default()
+    }, NOW_MS).expect("source watermark");
+    let own = store.register_source(&SourceDescriptor::new("owner_api_compat", "local_installation_v1"), NOW_MS)
+        .expect("Hub collector");
+    let collected = store.register_vehicle(&VehicleDescriptor::new(own.source_id, "456"), NOW_MS)
+        .expect("collected vehicle");
+    let night = NOW_MS - 600_000;
+    store.append_observation(&ObservationInput {
+        source_id: own.source_id,
+        vehicle_id: collected.vehicle_id,
+        observed_at_ms: night,
+        payload: serde_json::json!({"record_type": "owner_api_vehicle_data_v1", "source_vehicle_state": "online"}),
+    }, NOW_MS).expect("Hub collector sample");
+    store.open().expect("open").execute(
+        "INSERT INTO hub_metadata(key, value) VALUES (?1, ?2)",
+        [crate::db::ALWAYS_ON_RECORDER_KEY, &take_over.to_string()],
+    ).expect("always-on recorder mark");
+
+    let reading = |config: &HubConfig, vehicle_id| {
+        serde_json::to_value(RecorderFreshness::read(&store, config.into(), vehicle_id, NOW_MS).unwrap()).unwrap()
+    };
+    let day = reading(&config, None);
+    assert_eq!(day["recorderLastWroteMs"], night);
+    assert_eq!(day["recorderStale"], false);
+    assert_eq!(day["recorderStatusReason"], serde_json::Value::Null);
+    // The global status may combine two vehicles. A current read cannot.
+    let imported = reading(&config, Some(vehicle.vehicle_id));
+    assert_eq!(imported["recorderLastWroteMs"], take_over);
+    assert_eq!(imported["recorderStatusReason"], "recorder_stale");
+    assert_eq!(reading(&config, Some(collected.vehicle_id)), day);
+
+    config.import_source.mode = ImportSourceMode::CollectorCapable;
+    for mode in [CollectionMode::Windows, CollectionMode::AlwaysOn] {
+        config.collector.mode = mode;
+        assert_eq!(reading(&config, None), day);
+    }
+    store.record_source_recorder_observation(vehicle.vehicle_id, "recorder", NOW_MS)
+        .expect("newer source evidence");
+    assert_eq!(reading(&config, None)["recorderLastWroteMs"], NOW_MS);
+    assert_eq!(reading(&config, Some(collected.vehicle_id)), day);
+}
+
 /// The supported 1.2.0 bodies and the headers every answer carries.
 fn assert_strict_12(
     status: StatusCode,
