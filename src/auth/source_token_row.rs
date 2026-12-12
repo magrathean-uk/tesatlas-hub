@@ -735,7 +735,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn source_token_row_and_history_negotiate_the_same_postgres_transport() {
+    async fn source_token_row_skips_loopback_ssl_probe_unless_requested_while_history_probes() {
         use crate::source_db_reader::check_source_history_compatibility;
         use std::time::Duration;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -755,6 +755,15 @@ mod tests {
                     let (mut probe, _) = listener.accept().await.unwrap();
                     let mut header = [0; 8];
                     probe.read_exact(&mut header).await.unwrap();
+                    if !history && option.is_empty() {
+                        // Even a server that would answer S must receive a
+                        // direct startup packet through the SSH tunnel.
+                        if header == SSL_REQUEST {
+                            probe.write_all(&[reply]).await.unwrap();
+                        }
+                        assert_eq!(&header[4..], &[0, 3, 0, 0]);
+                        return;
+                    }
                     assert_eq!(header, SSL_REQUEST);
                     probe.write_all(&[reply]).await.unwrap();
                     drop(probe);

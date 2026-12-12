@@ -389,7 +389,7 @@ fn verified_source_tls() -> Result<MakeRustlsConnect, SourceDbReaderError> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SourceTransport {
-    /// Other readers retain literal-loopback-only plaintext.
+    /// A literal loopback address, including the guided SSH tunnel.
     PlaintextLoopback,
     /// TLS is required on every resolved destination, including a mixed DNS
     /// answer set with both private and public addresses.
@@ -404,17 +404,14 @@ fn source_transport(
     addresses: &[std::net::SocketAddr],
     kind: SourceConnectionKind,
 ) -> SourceTransport {
-    // Take-over shares history's transport rules, but needs a separate
-    // database role. Privilege checks stay in admit_source_connection.
     if source.requires_verified_tls() {
         SourceTransport::VerifiedTls
-    } else if kind != SourceConnectionKind::Takeover && !source.verifies_history_role() {
-        if source.is_loopback() {
-            SourceTransport::PlaintextLoopback
-        } else {
-            SourceTransport::VerifiedTls
-        }
-    } else if addresses.is_empty()
+    } else if source.is_loopback() && !source.verifies_history_role() {
+        // The guided import and take-over both use a local SSH forward.
+        // The remote certificate need not name the loopback address.
+        SourceTransport::PlaintextLoopback
+    } else if (kind == SourceConnectionKind::Reader && !source.verifies_history_role())
+        || addresses.is_empty()
         || !addresses
             .iter()
             .all(|address| is_private_source_address(address.ip()))

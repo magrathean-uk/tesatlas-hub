@@ -120,11 +120,18 @@ fn postgres_transport_allows_ssl_off_only_for_private_destinations() {
         &home_network,
         SourceTransport::PrivateNetworkMayUsePlaintext,
     );
-    check_both(
-        loopback,
-        &local,
-        SourceTransport::PrivateNetworkMayUsePlaintext,
+    let tunnel = ReadOnlySource::parse(loopback).unwrap();
+    assert_eq!(
+        source_transport(&tunnel, &local, SourceConnectionKind::Takeover),
+        SourceTransport::PlaintextLoopback
     );
+    let history = tunnel.require_history_role();
+    for kind in [SourceConnectionKind::Reader, SourceConnectionKind::Takeover] {
+        assert_eq!(
+            source_transport(&history, &local, kind),
+            SourceTransport::PrivateNetworkMayUsePlaintext
+        );
+    }
     check_both(host, &[public], SourceTransport::VerifiedTls);
     check_both(
         host,
