@@ -98,8 +98,8 @@ async fn refresh_if_source_unchanged(
     scope: HistoryRefreshScope,
     notes: &mut HistoryRefreshNotes,
 ) -> Result<Option<SourceDbImportReport>, SourceDbImportError> {
-    // A history the bounded full path can still read publishes every layer,
-    // the App's packs included. A larger change or history takes the view.
+    // Prefer publishing every layer, including the App's packs, whenever
+    // the bounded full path can handle the history.
     Ok(refresh_from_checkpoint(
         store, source, password, request, vehicle_id, limits, limits.maximum_rows, scope, notes,
     )
@@ -107,8 +107,24 @@ async fn refresh_if_source_unchanged(
         .map(|(report, _)| report))
 }
 
-/// `full_path_rows`: a changed history of at most this many source rows is
-/// left to the full path, which also publishes the App's layers.
+/// Ordinary short histories publish the App's packs on the full path.
+/// Only at an import seam can a short history need the view because
+/// the archive trails too far behind the current checkpoint.
+pub(crate) fn use_history_view(
+    store: &HubStore,
+    binding: &ProjectionBinding,
+    current: &crate::source_db_reader::SourceDbPositionCheckpoint,
+    full_path_rows: usize,
+) -> Result<bool, StoreError> {
+    if current.history_rows() > full_path_rows {
+        return Ok(true);
+    }
+    Ok(store.import_seam_present(binding.vehicle_id)?
+        && store.history_position_checkpoint(binding)?.is_none_or(|committed| {
+            current.reusable_change_count(&committed).is_none()
+        }))
+}
+
 /// `basis_changed` is set when `None` means that no comparable basis exists
 /// (none stored, or another basis or projector revision), as opposed to a
 /// change the bounded refresh could not take.
@@ -190,19 +206,13 @@ async fn refresh_from_checkpoint(
                 duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 "history refresh found source changes"
             );
-            // Even a short history can outgrow the archive's range budget.
-            // Compare against the actual archive, which may trail the view.
-            if current.history_rows() <= full_path_rows
-                && store.history_position_checkpoint(&binding)?.is_some_and(|committed| {
-                    current.reusable_change_count(&committed).is_some()
-                })
-            {
-                None
-            } else {
+            if use_history_view(store, &binding, &current, full_path_rows)? {
                 read_history_view_change(
                     store, source, password, &lease, selected_car_id, selected_car_id_i16, limits, vehicle_id, changes,
                 )
                 .await
+            } else {
+                None
             }
         }
         _ => None,

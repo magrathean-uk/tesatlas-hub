@@ -202,6 +202,13 @@ const LEDGER: &[Pin] = &[
             "A refused incremental view drops stale cached routes before falling back. The full import reads the same source rows and writes the same history and packs.",
         ),
     },
+    Pin {
+        revision: 1,
+        sources: "4ac1e803a951f3a888656efdfd491c208f90c0192d3e85d5e4a4337a419778a4",
+        decision: Decision::NoOutputChange(
+            "Only the choice of refresh path changes for short histories. The projection, ownership rules and full import writers for the same source rows are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -214,6 +221,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "db302dfee83a824ce404f5185f3e175e76441d9f316cceb817d4fffa7aab74fb",
     "7ac27d2c6252d78120bed37eada6255671f4141a403380d77717f3024dee8273",
     "7f4b9351b814e039c193e4005f14b6bb623ab1fd25d66a274eb4507943aa2af7",
+    "7f2b5399f2e4d0022bfb79b7c89c04d25a6faf552f70bd8e1ca4ab42272e9eda",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

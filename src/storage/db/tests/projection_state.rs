@@ -2760,6 +2760,46 @@ fn legacy_v2_binding_recovery_fails_closed_on_manifest_pack_identity_conflict() 
     assert_eq!(bindings, 0, "failed recovery must roll back atomically");
 }
 
+fn record_handback_checkpoint(
+    connection: &Connection,
+    binding: ProjectionBinding,
+    checkpoint: crate::source_db_reader::SourceDbPositionCheckpoint,
+) {
+    let vehicle_id = binding.vehicle_id;
+    let generation = Uuid::from_u128(51);
+    let run_id = Uuid::from_u128(52);
+    let kept = PhysicalV3Kept {
+        stage: "stage".into(), source: "source".into(),
+        archive: Some(PhysicalV3KeptArchive {
+            generation, format: 1, digest: "00".repeat(32), bytes: 100, decoded_bytes: 200,
+        }),
+    };
+    put_physical_v3_import_revision_in(connection, vehicle_id, &PhysicalV3ImportRevision {
+        run_id, kept: Some(generation), head: Some(Uuid::from_u128(53)), completed_dates: None,
+    }).unwrap();
+    put_metadata_in(connection, &physical_v3_kept_key(vehicle_id), &serde_json::to_string(&kept).unwrap()).unwrap();
+    let recorded = CommittedHistoryPositionCheckpoint { run_id, binding, kept, checkpoint };
+    put_metadata_in(connection, &history_position_checkpoint_key(vehicle_id), &serde_json::to_string(&recorded).unwrap()).unwrap();
+}
+
+#[test]
+fn handback_view_only_diverts_a_short_history_at_a_seam_without_archive_reuse() {
+    use crate::source_db_import::use_history_view;
+
+    let (_root, store, _vehicle, binding, _car) = seam_store();
+    let (prior, current) = crate::source_db_reader::handback_checkpoints(10, 65);
+    let (_, reusable) = crate::source_db_reader::handback_checkpoints(10, 64);
+    assert!(current.history_rows() < 250_000);
+    assert!(use_history_view(&store, &binding, &current, current.history_rows() - 1).unwrap());
+    assert!(!use_history_view(&store, &binding, &current, 250_000).unwrap(), "no archive, no seam");
+
+    record_handback_checkpoint(&store.open().unwrap(), binding.clone(), prior);
+    assert!(!use_history_view(&store, &binding, &current, 250_000).unwrap(), "65 ranges, no seam");
+    seam_window(&store, 1, 100_000, Some(200_000));
+    assert!(use_history_view(&store, &binding, &current, 250_000).unwrap(), "65 ranges after hand-back");
+    assert!(!use_history_view(&store, &binding, &reusable, 250_000).unwrap(), "64 ranges still fit");
+}
+
 #[test]
 fn handback_view_commits_three_source_drives_beside_the_hubs_own_drive() {
     use crate::db::hub_ids::HUB_ID_BASE;
@@ -2773,21 +2813,7 @@ fn handback_view_commits_three_source_drives_beside_the_hubs_own_drive() {
     assert!(current.history_rows() > 250_000 && changes.within_incremental_bounds());
     assert_eq!(changes.drives, [1000, 1001, 1002]);
 
-    // Give the published base a committed checkpoint and matching kept generation.
-    let generation = Uuid::from_u128(51);
-    let run_id = Uuid::from_u128(52);
-    let kept = PhysicalV3Kept {
-        stage: "stage".into(), source: "source".into(),
-        archive: Some(PhysicalV3KeptArchive {
-            generation, format: 1, digest: "00".repeat(32), bytes: 100, decoded_bytes: 200,
-        }),
-    };
-    put_physical_v3_import_revision_in(&connection, vehicle_id, &PhysicalV3ImportRevision {
-        run_id, kept: Some(generation), head: Some(Uuid::from_u128(53)), completed_dates: None,
-    }).unwrap();
-    put_metadata_in(&connection, &physical_v3_kept_key(vehicle_id), &serde_json::to_string(&kept).unwrap()).unwrap();
-    let recorded = CommittedHistoryPositionCheckpoint { run_id, binding, kept, checkpoint: compared.clone() };
-    put_metadata_in(&connection, &history_position_checkpoint_key(vehicle_id), &serde_json::to_string(&recorded).unwrap()).unwrap();
+    record_handback_checkpoint(&connection, binding, compared.clone());
 
     begin_always_on_era(&connection, 1_000_000).unwrap();
     let hub = seam_drive(HUB_ID_BASE, car.id, 1_010_000, 1_300_000);
