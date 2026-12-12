@@ -532,6 +532,12 @@ fn missing_parents_of_a_staging_directory_are_private_under_umask_022() {
                 folder.display(),
             );
         }
+        // The full refresh also needs to open these folders as a capture stage.
+        let _stage = crate::source_db_stage::SourceDbStage::create_physical_v3(
+            &imports,
+            crate::source_db_stage::SourceDbStageLimits::default(),
+        )
+        .expect("capture stage reuses the private imports directory");
         let nested = temporary.path().join("packs").join("sha256");
         create_private_directories(&nested).expect("private ancestors");
         for folder in [temporary.path().join("packs"), nested] {
