@@ -220,6 +220,64 @@ fn history_only_migration_refuses_an_active_always_on_era() {
     assert!(!data.join("imports").exists(), "migration did not stage anything");
 }
 
+#[tokio::test]
+async fn history_only_serve_hands_back_before_the_first_refresh() {
+    use tesatlas_hub::{
+        db::{HubStore, always_on_era_start, always_on_recorder_since, begin_always_on_era},
+        legacy_owner_credentials::load_or_create_cursor_key,
+        runtime::history_refresh::{HistoryRefreshOutcome, HistoryRefreshSource},
+    };
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve port");
+    let address = listener.local_addr().expect("address");
+    let hub = Hub::new(&address.to_string(), None);
+    let data = hub.root.path().join("hub");
+    let store = HubStore::initialize(&data).expect("catalogue");
+    load_or_create_cursor_key(&data).expect("cursor key");
+    let password = hub.root.path().join("password");
+    fs::write(&password, "synthetic-password\n").expect("password");
+    fs::set_permissions(&password, fs::Permissions::from_mode(0o600)).expect("private password");
+    store
+        .record_history_refresh_source(
+            Some(&HistoryRefreshSource {
+                source_url: "postgresql://reader@127.0.0.1:1/history".to_owned(),
+                source_key: "history".to_owned(),
+                vehicle_id: uuid::Uuid::new_v4(),
+                car_id: 1,
+                password_file: password,
+            }),
+            1,
+        )
+        .expect("saved source");
+    let catalogue = rusqlite::Connection::open(data.join("hub.sqlite")).expect("catalogue");
+    let since = 1_700_000_000_000;
+    assert_eq!(begin_always_on_era(&catalogue, since).expect("start era"), Some(since));
+    assert_eq!(always_on_recorder_since(&catalogue).expect("recorder"), Some(since));
+
+    drop(listener);
+    let mut served = hub.serve();
+    tesatlas_hub::crypto::install_default_provider();
+    let client = reqwest::Client::builder().no_proxy().build().expect("client");
+    served.wait_healthy(&client, &format!("http://{address}")).await;
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let state = store.history_refresh_state().expect("refresh state").expect("saved state");
+            if state.outcome != HistoryRefreshOutcome::Current {
+                break state.outcome;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("first refresh did not run: {}", served.log()));
+    // The closed source port is reached only after the recorder guard clears.
+    assert_eq!(outcome, HistoryRefreshOutcome::SourceUnavailable, "{}", served.log());
+    served.stop().await;
+    assert_eq!(always_on_recorder_since(&catalogue).expect("recorder"), None);
+    assert_eq!(always_on_era_start(&catalogue).expect("era start"), Some(since));
+    assert!(!data.join("window").exists(), "history-only starts no window authority");
+}
+
 struct Served {
     child: Child,
     log_path: PathBuf,
