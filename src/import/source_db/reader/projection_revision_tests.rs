@@ -203,6 +203,13 @@ const LEDGER: &[Pin] = &[
             "Recorder status reads the existing takeover mark and observation clocks in one read-only snapshot. Import capture, watermarks and published history are untouched.",
         ),
     },
+    Pin {
+        revision: 1,
+        sources: "9e89ef04364c4b4b480e4f856f345b64c323c92ebac9ac6fd9c6fe59a52fbb32",
+        decision: Decision::NoOutputChange(
+            "Only the best-effort recorder status SELECT is bounded. It supplies no rows to import, changes no tail verdict and does not shape captured or published history.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -215,6 +222,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "db302dfee83a824ce404f5185f3e175e76441d9f316cceb817d4fffa7aab74fb",
     "6fd464affb119dc7773dc9ed91e6020194205fe1d34796426d99911f50d79be0",
     "b36a1c8c11509f01a17b902c8c8b8361f6942a77b78640024e1075282f2ecee0",
+    "919291b8fdc2640d307c8a4d95dfd9cb1d1bbbf59d339e88db22ff82dbeb9397",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
