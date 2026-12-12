@@ -631,11 +631,11 @@ impl HubStore {
         Ok(())
     }
 
-    pub(crate) fn recorder_last_wrote_ms(
+    pub(crate) fn recorder_observation(
         &self,
         source: crate::runtime::recorder_freshness::RecorderSource,
         vehicle_id: Option<Uuid>,
-    ) -> Result<Option<i64>, StoreError> {
+    ) -> Result<(crate::runtime::recorder_freshness::RecorderSource, Option<i64>), StoreError> {
         use crate::runtime::recorder_freshness::RecorderSource;
         let mut connection = self.open_read_only_connection()?;
         let transaction = connection.transaction().map_err(StoreError::Begin)?;
@@ -644,29 +644,28 @@ impl HubStore {
         if metadata_value_in(&transaction, ALWAYS_ON_RECORDER_KEY)?.is_some() {
             let own = hub_recorder_observation_in(&transaction, vehicle_id)?;
             let imported = history_source_observation_in(&transaction, vehicle_id, None)?;
-            return Ok(own.max(imported));
+            return Ok((RecorderSource::HubCollector, own.max(imported)));
         }
-        match source {
-            RecorderSource::HubCollector => hub_recorder_observation_in(&transaction, vehicle_id),
+        let last = match source {
+            RecorderSource::HubCollector => hub_recorder_observation_in(&transaction, vehicle_id)?,
             RecorderSource::HistoryOnly => {
                 let saved = metadata_value_in(&transaction, "history_refresh_source")?
                     .map(|value| serde_json::from_str::<crate::runtime::history_refresh::HistoryRefreshSource>(&value)
                         .map_err(|_| StoreError::ImportGenerationConflict))
                     .transpose()?;
-                let Some(saved) = saved else {
-                    return history_source_observation_in(&transaction, vehicle_id, None);
-                };
-                if vehicle_id.is_some_and(|id| id != saved.vehicle_id) {
-                    return history_source_observation_in(&transaction, vehicle_id, None);
+                if let Some(saved) = saved.filter(|saved| vehicle_id.is_none_or(|id| id == saved.vehicle_id)) {
+                    let descriptor = SourceDescriptor::new(IMPORT_SOURCE_KIND, saved.source_key);
+                    match find_source(&transaction, &descriptor)? {
+                        Some(source) => history_source_observation_in(&transaction, Some(saved.vehicle_id), Some(source.source_id))?,
+                        None => None,
+                    }
+                } else {
+                    history_source_observation_in(&transaction, vehicle_id, None)?
                 }
-                let descriptor = SourceDescriptor::new(IMPORT_SOURCE_KIND, saved.source_key);
-                let Some(source) = find_source(&transaction, &descriptor)? else {
-                    return Ok(None);
-                };
-                history_source_observation_in(&transaction, Some(saved.vehicle_id), Some(source.source_id))
             }
-            RecorderSource::Windows => history_source_observation_in(&transaction, vehicle_id, None),
-        }
+            RecorderSource::Windows => history_source_observation_in(&transaction, vehicle_id, None)?,
+        };
+        Ok((source, last))
     }
 
     /// Published records and the pending marker come from one SQLite snapshot.
@@ -1021,7 +1020,8 @@ fn hub_recorder_observation_in(connection: &Connection, vehicle_id: Option<Uuid>
         "SELECT MAX(o.observed_at_ms) FROM current_observations o
          JOIN vehicles v ON v.vehicle_id = o.vehicle_id
          WHERE v.retired_at_ms IS NULL AND (?1 IS NULL OR o.vehicle_id = ?1)
-           AND o.record_type IN ('owner_api_vehicle_data_v1', 'fleet_api_vehicle_data_v1', 'tesla_stream_update_v1')",
+           AND o.record_type IN ('owner_api_vehicle_data_v1', 'fleet_api_vehicle_data_v1', 'tesla_stream_update_v1',
+                                 'owner_api_discovery_v1', 'fleet_api_discovery_v1')",
         [vehicle_id.map(|id| id.to_string())],
         |row| row.get(0),
     ).map_err(StoreError::Query)

@@ -173,7 +173,7 @@ async fn recorder_freshness_uses_source_observations_without_changing_readiness_
     assert_eq!(stale, serde_json::json!({
         "recorderLastWroteMs": old,
         "recorderStale": true,
-        "recorderStatusReason": "recorder_stale",
+        "recorderStatusReason": "no_new_data",
     }));
     let uri = format!("/v1/vehicles/{}/current", saved.vehicle_id);
     assert_eq!(b3_c6_c1::get_bytes(&app, &uri).await.0, StatusCode::UNAUTHORIZED);
@@ -198,7 +198,7 @@ async fn recorder_freshness_uses_source_observations_without_changing_readiness_
         });
     };
     observe(&mut monitor);
-    assert_eq!(*events.0.lock().unwrap(), [tracing::Level::WARN]);
+    assert_eq!(*events.0.lock().unwrap(), [tracing::Level::INFO]);
 
     // The tail reader saw a write while the read model had nothing to publish.
     store.record_source_recorder_observation(saved.vehicle_id, &saved.source_key, NOW_MS)
@@ -210,7 +210,7 @@ async fn recorder_freshness_uses_source_observations_without_changing_readiness_
         "recorderStatusReason": null,
     }));
     observe(&mut monitor);
-    assert_eq!(*events.0.lock().unwrap(), [tracing::Level::WARN, tracing::Level::INFO]);
+    assert_eq!(*events.0.lock().unwrap(), [tracing::Level::INFO, tracing::Level::INFO]);
 }
 
 #[test]
@@ -252,6 +252,24 @@ fn recorder_freshness_always_on_uses_only_its_own_stored_samples() {
         let fields = serde_json::to_value(reading).unwrap();
         assert_eq!(fields["recorderLastWroteMs"], last);
         assert_eq!(fields["recorderStale"], stale);
+        if stale {
+            assert_eq!(fields["recorderStatusReason"], "recorder_stale");
+        }
+    }
+    for (kind, at) in [("owner_api_discovery_v1", NOW_MS - 1), ("fleet_api_discovery_v1", NOW_MS)] {
+        store.append_observation(&ObservationInput {
+            source_id: own.source_id,
+            vehicle_id: collected.vehicle_id,
+            observed_at_ms: at,
+            payload: serde_json::json!({"record_type": kind, "state": "asleep"}),
+        }, NOW_MS).expect("discovery poll");
+        let reading = crate::runtime::recorder_freshness::RecorderFreshness::for_config(&store, &config, NOW_MS)
+            .expect("recorder");
+        assert_eq!(serde_json::to_value(reading).unwrap(), serde_json::json!({
+            "recorderLastWroteMs": at,
+            "recorderStale": false,
+            "recorderStatusReason": null,
+        }));
     }
 }
 
@@ -304,7 +322,9 @@ fn recorder_freshness_keeps_the_hub_clock_across_history_only_restarts() {
     assert_eq!(day["recorderStale"], false);
     assert_eq!(day["recorderStatusReason"], serde_json::Value::Null);
     // The global status may combine two vehicles. A current read cannot.
-    assert_eq!(reading(&config, Some(vehicle.vehicle_id))["recorderLastWroteMs"], take_over);
+    let imported = reading(&config, Some(vehicle.vehicle_id));
+    assert_eq!(imported["recorderLastWroteMs"], take_over);
+    assert_eq!(imported["recorderStatusReason"], "recorder_stale");
     assert_eq!(reading(&config, Some(collected.vehicle_id)), day);
 
     config.import_source.mode = ImportSourceMode::CollectorCapable;

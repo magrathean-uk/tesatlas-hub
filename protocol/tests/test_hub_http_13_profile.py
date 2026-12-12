@@ -529,6 +529,8 @@ class ReadinessTests(unittest.TestCase):
                     legacy_schema = profile.reference_validator(profile.body_reference(kind), False)
                     self.assertTrue(legacy_schema.is_valid(extended))
                     self.assertEqual(validator.validate_raw(profile, kind, 200, headers, json.dumps(extended).encode()), [])
+                    extended['recorderStatusReason'] = 'no_new_data'
+                    self.assertEqual(validator.validate_raw(profile, kind, 200, headers, json.dumps(extended).encode()), [])
                     extended['recorderStale'] = False
                     self.assertEqual(validator.validate_raw(profile, kind, 200, headers, json.dumps(extended).encode()),
                                      ['invalid recorder freshness'])

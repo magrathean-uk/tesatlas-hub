@@ -70,7 +70,7 @@ def split_recorder_freshness(value):
         valid = not stale and reason == 'recorder_observation_unavailable'
     else:
         valid = (type(at) is int and 0 <= at <= 2**63 - 1
-                 and reason == ('recorder_stale' if stale else None))
+                 and (reason in ('recorder_stale', 'no_new_data') if stale else reason is None))
     return {key: field for key, field in value.items() if key not in keys}, valid
 
 def read_private(path):

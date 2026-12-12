@@ -300,7 +300,7 @@ fn status_reports_recorder_freshness_alongside_history_refresh() {
     assert_eq!(report["recorderFreshness"], serde_json::json!({
         "recorderLastWroteMs": old,
         "recorderStale": true,
-        "recorderStatusReason": "recorder_stale",
+        "recorderStatusReason": "no_new_data",
     }));
 }
 

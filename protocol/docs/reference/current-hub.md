@@ -647,14 +647,15 @@ The public `/readyz` body contains only `status` and any `reason`. The CLI
   or `null` when unavailable. While the store retains the always-on recorder
   mark, the newest Hub sample or source observation wins across restarts in
   any mode. Otherwise, always-on uses Hub samples and history-only or windows
-  uses external observations. The `current` response covers only the requested
-  vehicle.
+  uses external observations. Hub samples include discovery polls, even when
+  the vehicle is asleep. The `current` response covers only the requested vehicle.
 - `recorderStale` is true when the timestamp is known and over two hours old.
-  A stale recorder leaves the Hub's readiness result unchanged.
-- `recorderStatusReason` is `recorder_stale` when stale,
-  `recorder_observation_unavailable` without an observation, and `null` when
-  fresh. The running Hub logs a warning on entry to stale and an informational
-  message on recovery.
+  This leaves the Hub's readiness result unchanged.
+- `recorderStatusReason` is `null` when fresh and
+  `recorder_observation_unavailable` without an observation. After two hours
+  it is `recorder_stale` when the Hub is the recorder or `no_new_data` for an
+  external recorder. An external recorder can be healthy while a parked car
+  produces no data. The Hub logs the transition and recovery once each.
 
 A `current` response can contain
 `null` for unavailable or unknown values. Preserve `null` and numeric zero as

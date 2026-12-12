@@ -8,7 +8,7 @@ use crate::{
     db::{HubStore, StoreError},
 };
 
-/// A recorder is stale only when its last known write is over two hours old.
+/// A known observation is stale once it is over two hours old.
 pub const RECORDER_STALE_AFTER_MS: i64 = 2 * 60 * 60 * 1_000;
 
 #[derive(Clone, Copy)]
@@ -50,10 +50,13 @@ impl RecorderFreshness {
         vehicle_id: Option<Uuid>,
         now_ms: i64,
     ) -> Result<Self, StoreError> {
-        let last = store.recorder_last_wrote_ms(source, vehicle_id)?;
+        let (recorder, last) = store.recorder_observation(source, vehicle_id)?;
         let stale = last.is_some_and(|at| now_ms.saturating_sub(at) > RECORDER_STALE_AFTER_MS);
         let reason = if stale {
-            Some("recorder_stale")
+            Some(match recorder {
+                RecorderSource::HubCollector => "recorder_stale",
+                RecorderSource::HistoryOnly | RecorderSource::Windows => "no_new_data",
+            })
         } else if last.is_none() {
             Some("recorder_observation_unavailable")
         } else {
@@ -81,10 +84,12 @@ impl RecorderMonitor {
             return;
         }
         self.stale = freshness.recorder_stale;
-        if self.stale {
+        if freshness.recorder_status_reason == Some("no_new_data") {
+            tracing::info!(target: "recorder.freshness", recorder_last_wrote_ms = at, "no new data from external recorder");
+        } else if self.stale {
             tracing::warn!(target: "recorder.freshness", recorder_last_wrote_ms = at, "recorder is stale");
         } else {
-            tracing::info!(target: "recorder.freshness", recorder_last_wrote_ms = at, "recorder is fresh again");
+            tracing::info!(target: "recorder.freshness", recorder_last_wrote_ms = at, "recorder data is fresh again");
         }
     }
 }

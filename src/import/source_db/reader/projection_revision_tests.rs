@@ -210,6 +210,13 @@ const LEDGER: &[Pin] = &[
             "Only the best-effort recorder status SELECT is bounded. It supplies no rows to import, changes no tail verdict and does not shape captured or published history.",
         ),
     },
+    Pin {
+        revision: 1,
+        sources: "bd50ea48762f65b10a5f6cedf438cb55c8659fe79d40091071a2632f7af8a2c5",
+        decision: Decision::NoOutputChange(
+            "Discovery and recorder ownership are read only to report liveness. Neither changes stored observations, import selection, projection nor publication.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -223,6 +230,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "6fd464affb119dc7773dc9ed91e6020194205fe1d34796426d99911f50d79be0",
     "b36a1c8c11509f01a17b902c8c8b8361f6942a77b78640024e1075282f2ecee0",
     "919291b8fdc2640d307c8a4d95dfd9cb1d1bbbf59d339e88db22ff82dbeb9397",
+    "131a8c65d6dc0cec99fc92916f86d49456b7b02831b3bfe420f877fb05d03830",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
