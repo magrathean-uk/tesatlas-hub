@@ -74,11 +74,12 @@ the Fleet slot, source writes and Tesla sends outside a window remain refused.
 
 Status distinguishes `none_sent` (source login untouched), `attempt_recorded`
 (refresh in progress, keep the source stopped until the outcome is known),
-`completed` (Hub holds the login and the source copy no longer works) and
-`sign_in_required` (sign in again in Hub). Only `none_sent` allows a return to
-the source's stored login after signing out in Hub; the other states require
-a new sign-in in the source application. Unknown progress is not proof that
-no refresh was sent.
+`completed` (Hub holds the login and the source copy may stop working) and
+`sign_in_required` (sign in again in Hub). In our tests, the source application
+kept refreshing its own copy after Hub refreshed. Only `none_sent` allows a
+return to the source's stored login after signing out in Hub; the other states
+require a new sign-in in the source application. Unknown progress is not proof
+that no refresh was sent.
 
 After an interrupted take-over, the app resumes without re-importing and
 checks durable credential status. Reconnecting repeats the stop check. A
