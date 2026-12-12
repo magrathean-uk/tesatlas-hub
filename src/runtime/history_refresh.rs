@@ -634,7 +634,13 @@ async fn refresh_loop<P, Run, Attempt, Ended>(
             if is_retry {
                 tokio::time::sleep(OFFLINE_RETRY).await;
             } else if outcome == HistoryRefreshOutcome::Current {
-                tokio::time::sleep_until(last_sweep + sweep_interval).await;
+                // The view can be current while a paired reader still needs
+                // a new physical head. Wake for it even on a quiet recorder.
+                let sweep = last_sweep + sweep_interval;
+                let due = ended.retry_after.map_or(sweep, |wait| {
+                    sweep.min(tokio::time::Instant::now() + wait.max(EARLIEST_REBUILD_RETRY).min(sweep_interval))
+                });
+                tokio::time::sleep_until(due).await;
             } else if outcome == HistoryRefreshOutcome::NeedsAttention {
                 let wait = ended
                     .retry_after
@@ -1054,6 +1060,34 @@ mod probe_tests {
             settle().await;
             left -= step;
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quiet_recorder_wakes_for_deferred_packs_before_the_next_sweep() {
+        let (seen, mut attempts) = mpsc::unbounded_channel();
+        let probing = Probing {
+            probe: Script::default(),
+            interval: PROBE,
+            sweep_interval: SWEEP,
+            vehicle_id: Uuid::from_u128(7),
+            verified: Box::new(|| {}),
+        };
+        let runner = HistoryRefresh::start_probing(MaintenanceExclusion::default(), probing, move |_, mode| {
+            seen.send(mode).unwrap();
+            std::future::ready(HistoryRefreshTurn {
+                outcome: HistoryRefreshOutcome::Current,
+                retry_after: Some(Duration::from_secs(120)),
+                changed: false,
+                unexplained_edit: false,
+            })
+        });
+        assert_eq!(attempts.recv().await, Some(RefreshMode::Sweep));
+        settle().await;
+        advance(Duration::from_secs(119)).await;
+        assert!(attempts.try_recv().is_err());
+        advance(Duration::from_secs(1)).await;
+        assert_eq!(attempts.try_recv().unwrap(), RefreshMode::Sweep);
+        runner.request_stop();
     }
 
     #[tokio::test(start_paused = true)]

@@ -236,6 +236,27 @@ const LEDGER: &[Pin] = &[
             "Discovery and recorder ownership are read only to report liveness. Neither changes stored observations, import selection, projection nor publication.",
         ),
     },
+    Pin {
+        revision: 1,
+        sources: "aa847e34aae80a8d82b22d5ba77983245cf20ad3caa011a51d831e0cb38ba12f",
+        decision: Decision::NoOutputChange(
+            "Only bounded refresh admission and timing change. The same source rows use the same projection, session ownership rules, full import and pack writers.",
+        ),
+    },
+    Pin {
+        revision: 1,
+        sources: "a4c0a638f8dbc1cacbbb9d7c6b2a81e71d8006f771d32a5c812d3f3d72e29530",
+        decision: Decision::NoOutputChange(
+            "A refused incremental view drops stale cached routes before falling back. The full import reads the same source rows and writes the same history and packs.",
+        ),
+    },
+    Pin {
+        revision: 1,
+        sources: "c2a54864f42f57614a63f4a5510e6bd6596be33869d0dcaaa058d53dbd6850b0",
+        decision: Decision::NoOutputChange(
+            "Only the choice of refresh path changes for short histories. The projection, ownership rules and full import writers for the same source rows are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -252,6 +273,9 @@ const LEDGER_CHAIN: &[&str] = &[
     "886de47c5439dee2bba00e486137c25ff38a12479ba05b9893cb90c0bb6a0ca6",
     "4a6282d199920a79b58ef0b9129c41c1a0f5ad0d9e8abd28cce223b3343b8087",
     "60749569d00a1cf089e7d36fc89de5f8393ca30502f9571eab9ca21826873ed6",
+    "d0077432480ab046e7dfef30891884e6ab96935e0b1b421a46ef1b92ccbeaefa",
+    "c65fb14723a85e0b703d23dae64afb28dac97599b06415e18568d23325604788",
+    "6234574d066ad465c99a51d78a3e161cc6d8084532e1c7d8deaa074ded2397a6",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

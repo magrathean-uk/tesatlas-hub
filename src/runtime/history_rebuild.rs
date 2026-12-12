@@ -9,7 +9,7 @@
 //! pipeline in the background instead: at most once per configured interval,
 //! at low CPU and I/O priority, the published view served throughout and
 //! replaced atomically only when the rebuild succeeds. A failure keeps the
-//! view, names its reason, and waits for the next interval.
+//! view, names its reason, and backs off until a rebuild succeeds.
 //!
 //! One rebuild runs at a time because it runs inside the refresh loop's own
 //! turn: refusals that arrive while it runs, or inside the interval, coalesce
@@ -31,8 +31,10 @@ use tokio_util::sync::CancellationToken;
 use super::history_refresh::{ATTENTION_RETRY, HistoryRefreshOutcome, HistoryRefreshReason};
 use crate::{db::HubStore, source_db_progress::SourceDbMigrationPhase};
 
-pub const DEFAULT_REBUILD_INTERVAL_MINUTES: u64 = 6 * 60;
 pub const MINIMUM_REBUILD_INTERVAL_MINUTES: u64 = 30;
+// A refusal should cost at most one normal attention interval by default.
+// The quiet period starts at completion, even for a very long rebuild.
+pub const DEFAULT_REBUILD_INTERVAL_MINUTES: u64 = MINIMUM_REBUILD_INTERVAL_MINUTES;
 pub const MAXIMUM_REBUILD_INTERVAL_MINUTES: u64 = 7 * 24 * 60;
 /// How often a running rebuild writes its progress where `status` reads it
 /// and logs one line.
@@ -40,6 +42,8 @@ pub const PROGRESS_INTERVAL: Duration = Duration::from_secs(15);
 /// Progress older than this is not shown as running: the Hub that wrote it
 /// stopped without finishing.
 const PROGRESS_STALE_MS: i64 = 5 * 60 * 1_000;
+
+const FAILURE_BACKOFF_CAP: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// When and how hard a background rebuild may run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +115,10 @@ pub struct HistoryRebuildState {
     /// ended without a stop); any recorded finish resets it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unclean_ends: u32,
+    /// Failed rebuilds since the last success. A deferral or interruption
+    /// does not spend an attempt.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub consecutive_failures: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -136,6 +144,15 @@ pub struct HistoryRebuildStatus {
     pub last_result: Option<RebuildResult>,
     pub last_finished_ms: Option<i64>,
     pub last_reason: Option<HistoryRefreshReason>,
+}
+
+impl RebuildPolicy {
+    fn retry_interval(self, failures: u32) -> Duration {
+        // The first failure waits one interval. Never shorten a longer
+        // configured interval, even when the back-off reaches its cap.
+        let doublings = failures.saturating_sub(1).min(31);
+        self.interval.saturating_mul(1 << doublings).min(FAILURE_BACKOFF_CAP).max(self.interval)
+    }
 }
 
 impl HistoryRebuildState {
@@ -188,7 +205,7 @@ pub enum RebuildDecision {
     Defer { next_attempt_ms: i64 },
 }
 
-/// Run unless the last rebuild ended less than one interval ago. An
+/// Use the interval including any failure back-off since the last success. An
 /// interrupted rebuild, or none yet, runs at once. A clock set back cannot
 /// hold a rebuild off for longer than one interval. `no_comparable_basis`
 /// (the refusal is that the stored basis cannot be compared with the source)
@@ -251,7 +268,7 @@ pub enum RebuildOutcome {
     /// Not before `next_attempt_ms` (Unix milliseconds).
     Deferred { next_attempt_ms: i64 },
     Succeeded,
-    Failed(RebuildFailure),
+    Failed { failure: RebuildFailure, retry_after: Duration },
     Interrupted,
 }
 
@@ -417,12 +434,11 @@ impl HistoryRebuilder {
     /// it so `status` stops showing it. A clean stop is recorded by the run
     /// itself, so a record still `running` here is an unclean end (a kill, an
     /// out-of-memory exit, a power loss). The first resumes at once; from the
-    /// second in a row the normal interval applies and the reason is
+    /// second in a row the failure back-off applies and the reason is
     /// `rebuild_crashed`, so a rebuild that kills its process cannot restart
     /// itself in a loop.
     pub fn recover_after_restart(&self) {
         let now = (self.clock)();
-        let interval_ms = i64::try_from(self.policy.interval.as_millis()).unwrap_or(i64::MAX);
         let mut unclean = None;
         let result = self.store.update_history_rebuild_state(|state| {
             if state.running.take().is_none() {
@@ -431,7 +447,10 @@ impl HistoryRebuilder {
             state.unclean_ends = state.unclean_ends.saturating_add(1);
             unclean = Some(state.unclean_ends);
             state.last = Some(if state.unclean_ends >= 2 {
-                state.next_attempt_ms = Some(now.saturating_add(interval_ms));
+                state.consecutive_failures = state.consecutive_failures.saturating_add(1);
+                let wait = self.policy.retry_interval(state.consecutive_failures);
+                let wait_ms = i64::try_from(wait.as_millis()).unwrap_or(i64::MAX);
+                state.next_attempt_ms = Some(now.saturating_add(wait_ms));
                 RebuildFinished {
                     finished_ms: now,
                     result: RebuildResult::Failed,
@@ -588,8 +607,9 @@ impl HistoryRebuilder {
                 return RebuildOutcome::Deferred { next_attempt_ms };
             }
         };
+        let interval = self.policy.retry_interval(state.consecutive_failures);
         if let RebuildDecision::Defer { next_attempt_ms } =
-            decide(self.policy.interval, now, state.last.as_ref(), refusal.rebuilds_at_once())
+            decide(interval, now, state.last.as_ref(), refusal.rebuilds_at_once())
         {
             if (state.next_attempt_ms != Some(next_attempt_ms) || state.waiting.is_some())
                 && self
@@ -641,6 +661,12 @@ impl HistoryRebuilder {
             }
         };
         let finished_ms = (self.clock)();
+        let failures = match &run {
+            RebuildRun::Succeeded => 0,
+            RebuildRun::Failed(_) => state.consecutive_failures.saturating_add(1),
+            RebuildRun::Interrupted => state.consecutive_failures,
+        };
+        let retry_after = self.policy.retry_interval(failures);
         let (result, reason, next) = match &run {
             // A success keeps the at-once cause it ran for, so `decide` can
             // tell a chain of at-once rebuilds from a first one.
@@ -650,7 +676,7 @@ impl HistoryRebuilder {
             RebuildRun::Failed(failure) => (
                 RebuildResult::Failed,
                 Some(failure.reason),
-                Some(finished_ms.saturating_add(interval_ms)),
+                Some(finished_ms.saturating_add(i64::try_from(retry_after.as_millis()).unwrap_or(i64::MAX))),
             ),
             RebuildRun::Interrupted => (RebuildResult::Interrupted, None, None),
         };
@@ -660,6 +686,7 @@ impl HistoryRebuilder {
                 state.running = None;
                 state.last = Some(RebuildFinished { finished_ms, result, reason });
                 state.next_attempt_ms = next;
+                state.consecutive_failures = failures;
                 // It ended by its own account (success, failure or a stop):
                 // not an unclean end.
                 state.unclean_ends = 0;
@@ -682,7 +709,7 @@ impl HistoryRebuilder {
                     next_attempt_ms = next,
                     "history rebuild failed; the previous history stays published"
                 );
-                RebuildOutcome::Failed(failure)
+                RebuildOutcome::Failed { failure, retry_after }
             }
             RebuildRun::Interrupted => {
                 tracing::info!(elapsed_s, "history rebuild interrupted; the previous history stays published and it resumes at the next start");
@@ -1140,7 +1167,7 @@ mod tests {
                 counted(&runs, || failed(HistoryRefreshReason::InsufficientFreeSpace)),
             )
             .await;
-        assert!(matches!(first, RebuildOutcome::Failed(_)), "{first:?}");
+        assert!(matches!(first, RebuildOutcome::Failed { .. }), "{first:?}");
         clock.store(START + 60_000, Ordering::SeqCst);
         let again = rebuilder
             .consider(HistoryRefreshReason::BasisChanged, &stop, counted(&runs, || RebuildRun::Succeeded))
@@ -1321,7 +1348,7 @@ mod tests {
             )
             .await;
         assert!(
-            matches!(&outcome, RebuildOutcome::Failed(f) if f.reason == HistoryRefreshReason::InsufficientFreeSpace),
+            matches!(&outcome, RebuildOutcome::Failed { failure, .. } if failure.reason == HistoryRefreshReason::InsufficientFreeSpace),
             "{outcome:?}"
         );
         assert_eq!(store.history_refresh_state().unwrap(), view_before, "the rebuild never touches the refresh record");
@@ -1350,6 +1377,55 @@ mod tests {
             .await;
         assert!(matches!(again, RebuildOutcome::Succeeded), "{again:?}");
         assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_pack_rebuilds_back_off_across_restarts_until_success() {
+        let (initial, clock, store, _data) = rebuilder(true);
+        let policy = initial.policy();
+        let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+        let mut now = START;
+        for minutes in [30, 60, 120, 240, 360, 360] {
+            let read = Arc::clone(&clock);
+            let fresh = HistoryRebuilder::new(store.clone(), policy, move || read.load(Ordering::SeqCst));
+            fresh.recover_after_restart();
+            let outcome = fresh
+                .catch_up_sync_packs(
+                    OverlayState::Unavailable,
+                    false,
+                    &stop,
+                    counted(&runs, || failed(HistoryRefreshReason::InsufficientFreeSpace)),
+                )
+                .await;
+            let wait = Duration::from_secs(minutes * 60);
+            assert!(matches!(outcome, PackCatchUpOutcome::Rebuild(RebuildOutcome::Failed { retry_after, .. })
+                if retry_after == wait), "{outcome:?}");
+            now += i64::try_from(wait.as_millis()).unwrap();
+            assert_eq!(store.history_rebuild_state().unwrap().next_attempt_ms, Some(now));
+            clock.store(now - 1, Ordering::SeqCst);
+            let early = fresh
+                .consider(HistoryRefreshReason::BasisChanged, &stop, counted(&runs, || RebuildRun::Succeeded))
+                .await;
+            assert!(matches!(early, RebuildOutcome::Deferred { next_attempt_ms } if next_attempt_ms == now));
+            clock.store(now, Ordering::SeqCst);
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 6);
+        let success = initial
+            .consider(HistoryRefreshReason::HistoryTooLarge, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(success, RebuildOutcome::Succeeded));
+        assert_eq!(store.history_rebuild_state().unwrap().consecutive_failures, 0);
+        clock.store(now + INTERVAL_MS, Ordering::SeqCst);
+        let next = initial
+            .consider(
+                HistoryRefreshReason::HistoryTooLarge,
+                &stop,
+                counted(&runs, || failed(HistoryRefreshReason::InsufficientFreeSpace)),
+            )
+            .await;
+        assert!(matches!(next, RebuildOutcome::Failed { retry_after, .. } if retry_after == policy.interval));
+        let longer = RebuildPolicy { interval: Duration::from_secs(8 * 3600), ..policy };
+        assert_eq!(longer.retry_interval(u32::MAX), longer.interval);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1634,7 +1710,7 @@ mod tests {
         let policy = config.full_rebuild_policy().expect("defaults");
         assert_eq!(
             (policy.enabled, policy.interval, policy.parallel_copy_lanes),
-            (true, Duration::from_secs(6 * 3600), 2)
+            (true, ATTENTION_RETRY, 2)
         );
         for (minutes, valid) in [(29, false), (30, true), (10_080, true), (10_081, false), (0, false)] {
             config.full_rebuild_interval_minutes = minutes;

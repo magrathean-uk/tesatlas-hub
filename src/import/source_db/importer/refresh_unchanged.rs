@@ -98,8 +98,8 @@ async fn refresh_if_source_unchanged(
     scope: HistoryRefreshScope,
     notes: &mut HistoryRefreshNotes,
 ) -> Result<Option<SourceDbImportReport>, SourceDbImportError> {
-    // A history the bounded full path can still read publishes every layer,
-    // the App's packs included; only a larger one takes the incremental view.
+    // Prefer publishing every layer, including the App's packs, whenever
+    // the bounded full path can handle the history.
     Ok(refresh_from_checkpoint(
         store, source, password, request, vehicle_id, limits, limits.maximum_rows, scope, notes,
     )
@@ -107,8 +107,24 @@ async fn refresh_if_source_unchanged(
         .map(|(report, _)| report))
 }
 
-/// `full_path_rows`: a changed history of at most this many source rows is
-/// left to the full path, which also publishes the App's layers.
+/// Ordinary short histories publish the App's packs on the full path.
+/// Only at an import seam can a short history need the view because
+/// the archive trails too far behind the current checkpoint.
+pub(crate) fn use_history_view(
+    store: &HubStore,
+    binding: &ProjectionBinding,
+    current: &crate::source_db_reader::SourceDbPositionCheckpoint,
+    full_path_rows: usize,
+) -> Result<bool, StoreError> {
+    if current.history_rows() > full_path_rows {
+        return Ok(true);
+    }
+    Ok(store.import_seam_present(binding.vehicle_id)?
+        && store.history_position_checkpoint(binding)?.is_none_or(|committed| {
+            current.reusable_change_count(&committed).is_none()
+        }))
+}
+
 /// `basis_changed` is set when `None` means that no comparable basis exists
 /// (none stored, or another basis or projector revision), as opposed to a
 /// change the bounded refresh could not take.
@@ -190,13 +206,13 @@ async fn refresh_from_checkpoint(
                 duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 "history refresh found source changes"
             );
-            if current.history_rows() <= full_path_rows {
-                None
-            } else {
+            if use_history_view(store, &binding, &current, full_path_rows)? {
                 read_history_view_change(
                     store, source, password, &lease, selected_car_id, selected_car_id_i16, limits, vehicle_id, changes,
                 )
                 .await
+            } else {
+                None
             }
         }
         _ => None,
@@ -240,19 +256,17 @@ async fn refresh_from_checkpoint(
                 // again. (A failure here only leaves the route as it was.)
                 if !changes.drives.is_empty() {
                     match store.acquire_publication_gate().await {
-                        Ok(gate) => {
-                            if let Err(error) = store.discard_drive_routes(&gate, vehicle_id, &changes.drives) {
-                                tracing::warn!(%error, "history refresh could not drop changed drive routes");
-                            }
-                        }
+                        Ok(gate) => discard_changed_routes(store, &gate, vehicle_id, &changes.drives),
                         Err(error) => tracing::warn!(%error, "history refresh could not drop changed drive routes"),
                     }
                 }
                 return Ok(None);
             };
             let gate = store.acquire_publication_gate().await?;
-            let committed = store.commit_history_view_refresh(
+            let committed = commit_history_view_change(
+                store,
                 &gate,
+                &changes.drives,
                 crate::db::HistoryViewCommit {
                     vehicle_id,
                     compared: &stored,
@@ -311,11 +325,35 @@ async fn refresh_from_checkpoint(
     }
 }
 
+fn discard_changed_routes(store: &HubStore, gate: &PublicationGate, vehicle_id: Uuid, drives: &[i64]) {
+    if let Err(error) = store.discard_drive_routes(gate, vehicle_id, drives) {
+        tracing::warn!(%error, "history refresh could not drop changed drive routes");
+    }
+}
+
+/// A seam refusal sends the change to the same full path as a refused
+/// subset read. Drop only the checkpoint's changed routes under the gate
+/// we already hold. A moved basis belongs to a newer publication.
+pub(crate) fn commit_history_view_change(
+    store: &HubStore,
+    gate: &PublicationGate,
+    changed_drives: &[i64],
+    commit: crate::db::HistoryViewCommit<'_>,
+) -> Result<Result<crate::db::HistoryViewWrites, crate::db::HistoryViewRefused>, StoreError> {
+    let vehicle_id = commit.vehicle_id;
+    let result = store.commit_history_view_refresh(gate, commit)?;
+    if matches!(result, Err(crate::db::HistoryViewRefused::Refused("import_seam"))) && !changed_drives.is_empty() {
+        discard_changed_routes(store, gate, vehicle_id, changed_drives);
+    }
+    Ok(result)
+}
+
 /// Read and re-project the sessions a bounded change affects, on the
 /// checkpoint's exported snapshot. `None` takes the full path: the change is
 /// out of bounds, touches what the read model cannot take incrementally (a
 /// geofence, which every session and the published geofences show), the
-/// vehicle's read model holds Hub rows, or the source read failed.
+/// vehicle has a repair layer, or the source read failed. Ownership at a
+/// hand-back is checked on the expanded subset inside the view commit.
 #[allow(clippy::too_many_arguments)]
 async fn read_history_view_change(
     store: &HubStore,

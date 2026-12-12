@@ -2759,3 +2759,165 @@ fn legacy_v2_binding_recovery_fails_closed_on_manifest_pack_identity_conflict() 
         .expect("binding count");
     assert_eq!(bindings, 0, "failed recovery must roll back atomically");
 }
+
+fn record_handback_checkpoint(
+    connection: &Connection,
+    binding: ProjectionBinding,
+    checkpoint: crate::source_db_reader::SourceDbPositionCheckpoint,
+) {
+    let vehicle_id = binding.vehicle_id;
+    let generation = Uuid::from_u128(51);
+    let run_id = Uuid::from_u128(52);
+    let kept = PhysicalV3Kept {
+        stage: "stage".into(), source: "source".into(),
+        archive: Some(PhysicalV3KeptArchive {
+            generation, format: 1, digest: "00".repeat(32), bytes: 100, decoded_bytes: 200,
+        }),
+    };
+    put_physical_v3_import_revision_in(connection, vehicle_id, &PhysicalV3ImportRevision {
+        run_id, kept: Some(generation), head: Some(Uuid::from_u128(53)), completed_dates: None,
+    }).unwrap();
+    put_metadata_in(connection, &physical_v3_kept_key(vehicle_id), &serde_json::to_string(&kept).unwrap()).unwrap();
+    let recorded = CommittedHistoryPositionCheckpoint { run_id, binding, kept, checkpoint };
+    put_metadata_in(connection, &history_position_checkpoint_key(vehicle_id), &serde_json::to_string(&recorded).unwrap()).unwrap();
+}
+
+#[test]
+fn handback_view_only_diverts_a_short_history_at_a_seam_without_archive_reuse() {
+    use crate::source_db_import::use_history_view;
+
+    let (_root, store, _vehicle, binding, _car) = seam_store();
+    let (prior, current) = crate::source_db_reader::handback_checkpoints(10, 65);
+    let (_, reusable) = crate::source_db_reader::handback_checkpoints(10, 64);
+    assert!(current.history_rows() < 250_000);
+    assert!(use_history_view(&store, &binding, &current, current.history_rows() - 1).unwrap());
+    assert!(!use_history_view(&store, &binding, &current, 250_000).unwrap(), "no archive, no seam");
+
+    record_handback_checkpoint(&store.open().unwrap(), binding.clone(), prior);
+    assert!(!use_history_view(&store, &binding, &current, 250_000).unwrap(), "65 ranges, no seam");
+    seam_window(&store, 1, 100_000, Some(200_000));
+    assert!(use_history_view(&store, &binding, &current, 250_000).unwrap(), "65 ranges after hand-back");
+    assert!(!use_history_view(&store, &binding, &reusable, 250_000).unwrap(), "64 ranges still fit");
+}
+
+#[test]
+fn handback_view_commits_three_source_drives_beside_the_hubs_own_drive() {
+    use crate::db::hub_ids::HUB_ID_BASE;
+
+    let (_root, store, vehicle, binding, car) = seam_store();
+    let vehicle_id = vehicle.vehicle_id;
+    let key = vehicle_id.to_string();
+    let connection = store.open().unwrap();
+    let (compared, current) = crate::source_db_reader::handback_checkpoints(1000, 76);
+    let changes = current.refresh_changes(&compared).unwrap();
+    assert!(current.history_rows() > 250_000 && changes.within_incremental_bounds());
+    assert_eq!(changes.drives, [1000, 1001, 1002]);
+
+    record_handback_checkpoint(&connection, binding, compared.clone());
+
+    begin_always_on_era(&connection, 1_000_000).unwrap();
+    let hub = seam_drive(HUB_ID_BASE, car.id, 1_010_000, 1_300_000);
+    seam_hub_drive(&store, &vehicle, &hub);
+    seam_hub_position(&store, &vehicle, car.id, HUB_ID_BASE, Some(hub.id), 1_100_000);
+    let seal = end_always_on_recording(&connection, 1_300_001).unwrap().unwrap();
+    assert_eq!(seal.sealed.len(), 1);
+    assert!(store.import_seam_present(vehicle_id).unwrap());
+    assert!(!store.can_backfill_drive_routes(vehicle_id).unwrap());
+    assert_eq!(store.history_view_refresh_refusal(vehicle_id).unwrap(), None);
+    let before = seam_stored_positions(&store, &vehicle);
+
+    let drives = [
+        seam_drive(1000, car.id, 100_000, 300_000),
+        seam_drive(1001, car.id, 1_300_001, 1_500_000),
+        seam_drive(1002, car.id, 1_510_000, 1_900_000),
+    ];
+    let mut routes: Vec<_> = drives.iter().map(|drive| {
+        let mut p = route_position(drive.id + 10, drive.id, drive.start_date_ms);
+        p.car_id = car.id;
+        (drive.id, vec![p])
+    }).collect();
+    let gate = store.try_acquire_publication_gate().unwrap();
+    let apply = |drives: &[ProjectionDrive], routes: &[DriveRoute]| {
+        crate::source_db_import::commit_history_view_change(&store, &gate, &changes.drives, HistoryViewCommit {
+            vehicle_id, compared: &compared, current: &current, car: &car,
+            drive_ids: &changes.drives, drives, charge_ids: &[], charges: &[], charge_samples: &[],
+            routes, unrouted: &[], positions_changed: &changes.drives,
+        }).unwrap()
+    };
+    let refused = Err(HistoryViewRefused::Refused("import_seam"));
+    let mut clash = drives.clone();
+    clash[1].start_date_ms = 1_100_000;
+    assert_eq!(apply(&clash, &routes), refused);
+    routes[1].1[0].date_ms = 1_200_000;
+    assert_eq!(apply(&drives, &routes), refused, "covered child");
+    routes[1].1[0].date_ms = drives[1].start_date_ms;
+    connection.execute(
+        "INSERT INTO import_seam_links(vehicle_id, entity, loser_id, winner_id, decided_seq)
+         VALUES (?1, 'drive', 1002, ?2, 1)", params![key, hub.id],
+    ).unwrap();
+    assert_eq!(apply(&drives, &routes), refused, "recorded loser");
+    connection.execute("DELETE FROM import_seam_links WHERE vehicle_id = ?1", [&key]).unwrap();
+    assert_eq!(store.history_refresh_basis(vehicle_id).unwrap().unwrap().1, compared);
+    assert_eq!(seam_stored_drives(&store, &vehicle).len(), 1);
+
+    let writes = apply(&drives, &routes).unwrap();
+    assert_eq!((writes.drives_written, writes.routes_written), (3, 3));
+    assert_eq!(seam_stored_positions(&store, &vehicle), before);
+    let stored = seam_stored_drives(&store, &vehicle);
+    assert_eq!(stored.len(), 4);
+    assert_eq!(stored[3], (hub.id, hub.start_date_ms, hub.end_date_ms));
+    assert_eq!(store.history_refresh_basis(vehicle_id).unwrap().unwrap().1, current);
+    assert_eq!(store.live_overlay_sessions(vehicle_id).unwrap().unwrap().changed_drive_ids, changes.drives);
+    assert_eq!(apply(&drives, &routes), Err(HistoryViewRefused::BasisMoved));
+    assert_eq!(store.drive_route_totals(vehicle_id).unwrap(), (3, 3), "a moved basis keeps the new routes");
+
+    // An edit now crosses the seam. Until the full import, only its old
+    // route must disappear, even when the subset also read adjacent drives.
+    let edit = HistoryViewCommit {
+        vehicle_id, compared: &current, current: &compared, car: &car,
+        drive_ids: &changes.drives, drives: &clash, charge_ids: &[], charges: &[], charge_samples: &[],
+        routes: &routes, unrouted: &[], positions_changed: &[1001],
+    };
+    assert_eq!(crate::source_db_import::commit_history_view_change(&store, &gate, &[1001], edit).unwrap(), refused);
+    assert_eq!(store.drive_route_totals(vehicle_id).unwrap(), (2, 2));
+    assert!(store.public_drive_positions_page(vehicle_id, 1001, 0, i64::MAX, None, 10).unwrap().is_empty());
+    assert_eq!(store.history_refresh_basis(vehicle_id).unwrap().unwrap().1, current);
+}
+
+#[test]
+fn handback_view_checks_removed_sessions_and_source_charges_extended_by_the_hub() {
+    use crate::db::hub_ids::HUB_ID_BASE;
+
+    let (_root, store, vehicle, binding, car) = seam_store();
+    let vehicle_id = vehicle.vehicle_id;
+    let key = vehicle_id.to_string();
+    let connection = store.open().unwrap();
+    let (compared, current) = crate::source_db_reader::handback_checkpoints(1, 3);
+    seam_window(&store, 1, 1_000_000, Some(1_300_000));
+    let charge = seam_repair_store::seam_repair_charge(6, car.id, 2_000_000, 2_500_000);
+    let mut change = HistoryViewCommit {
+        vehicle_id, compared: &compared, current: &current, car: &car, drive_ids: &[], drives: &[],
+        charge_ids: &[6], charges: std::slice::from_ref(&charge), charge_samples: &[],
+        routes: &[], unrouted: &[], positions_changed: &[],
+    };
+    assert!(!history_view_touches_seam(&connection, &change).unwrap());
+    connection.execute(
+        "INSERT INTO materialised_charges(vehicle_id, charge_id, car_id, charge_json)
+         VALUES (?1, 6, ?2, ?3)",
+        params![key, car.id, serde_json::to_string(&charge).unwrap()],
+    ).unwrap();
+    // Even a known source ID can now hold children the Hub collected.
+    let view = HistoryRefreshView {
+        binding, checkpoint: compared.clone(), superseded: false,
+        drives: vec![], charges: vec![6], completed_dates: None, revision: None, changed: None,
+    };
+    put_metadata_in(&connection, &history_refresh_view_key(&key), &serde_json::to_string(&view).unwrap()).unwrap();
+    assert!(!history_view_touches_seam(&connection, &change).unwrap());
+    connection.execute(
+        "INSERT INTO materialised_charge_samples(vehicle_id, sample_id, charge_id, sample_json)
+         VALUES (?1, ?2, 6, '{}')", params![key, HUB_ID_BASE],
+    ).unwrap();
+    assert!(history_view_touches_seam(&connection, &change).unwrap());
+    change.charges = &[];
+    assert!(history_view_touches_seam(&connection, &change).unwrap());
+}

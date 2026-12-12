@@ -1153,3 +1153,48 @@ fn a_new_charge_at_a_position_below_the_head_maximum_sends_the_recorder_row() {
     let step = fx.step();
     verify_like_app(&step, &fx).unwrap();
 }
+
+#[test]
+fn handback_overlay_uses_source_session_bounds_even_on_a_previously_bound_head() {
+    use crate::db::hub_ids::HUB_ID_BASE;
+    use super::store::overlay_table_max;
+
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE drives(id INTEGER PRIMARY KEY);
+                      CREATE TABLE charging_processes(id INTEGER PRIMARY KEY);
+                      INSERT INTO drives VALUES (1000)").unwrap();
+    for table in ["drives", "charging_processes"] {
+        db.execute(&format!("INSERT INTO {table} VALUES (?1)"), [HUB_ID_BASE]).unwrap();
+    }
+    let mut fx = Fx::new();
+    let mut old = fx.seed.clone();
+    old.max_ids.insert("drives", HUB_ID_BASE);
+    old.max_ids.insert("charging_processes", HUB_ID_BASE);
+    fx.head = head_identity(2);
+    fx.store.rotate_head(fx.vehicle, &fx.head, &old, 0, T0).unwrap();
+    let repaired = fx.store.source_session_bounds(fx.vehicle, || {
+        let mut seed = HeadSeed::default();
+        for table in ["drives", "charging_processes"] {
+            if let Some(id) = overlay_table_max(&db, table)? {
+                seed.max_ids.insert(table, id);
+            }
+        }
+        Ok(seed)
+    }).unwrap();
+    assert_eq!(repaired, (1000, 0));
+    fx.store = LiveStore::open(&fx.dir.path().join("live.sqlite")).unwrap();
+    assert_eq!(fx.store.source_session_bounds(fx.vehicle, || panic!("already repaired")).unwrap(), repaired);
+
+    let (_, drives) = fx.drive(12, T0, ("Home, 1 High Street", "Work, Station Road"), true);
+    let (_, charges) = fx.charge(3, T0 + 60_000, "Home, 1 High Street", true);
+    assert!(matches!(fx.apply(&drives), ApplyOutcome::Applied { .. }));
+    assert!(matches!(fx.apply(&charges), ApplyOutcome::Applied { .. }));
+    let mut step = fx.step();
+    assert_eq!(step.impacted_roots, 2);
+    verify_like_app(&step, &fx).unwrap();
+    fx.store.commit_step(&mut step, T0 + 300_000).unwrap();
+
+    fx.next_drive = 999;
+    let (_, edit) = fx.drive(2, T0, ("Home, 1 High Street", "Work, Station Road"), true);
+    assert_eq!(fx.apply(&edit), ApplyOutcome::NeedsRotation(RotationReason::HeadRootEdit));
+}
