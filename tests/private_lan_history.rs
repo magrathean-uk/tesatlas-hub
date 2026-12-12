@@ -549,3 +549,22 @@ fn history_only_serve_refuses_every_other_listener() {
     let output = identity.output(&["preflight"]);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
+
+#[test]
+fn history_only_loopback_tls_requires_the_bind_ip_and_port_at_config_load() {
+    use tesatlas_hub::config::{ConfigError, HubConfig};
+
+    let hub = Hub::new("127.0.0.1:8443", None);
+    let certificate = hub.root.path().join("cert.pem");
+    let key = hub.root.path().join("key.pem");
+    for url in ["https://127.0.0.2:8443/", "https://127.0.0.1:8444/"] {
+        hub.write_config("127.0.0.1:8443", Some((&certificate, &key, url)));
+        let error = HubConfig::load(&hub.config).expect_err("mismatched TLS URL");
+        assert!(matches!(error, ConfigError::HistoryLoopbackUrlMismatch), "{url}: {error}");
+    }
+    hub.write_config(
+        "127.0.0.1:8443",
+        Some((&certificate, &key, "https://127.0.0.1:8443/")),
+    );
+    HubConfig::load(&hub.config).expect("matching TLS URL loads before certificate files are opened");
+}
