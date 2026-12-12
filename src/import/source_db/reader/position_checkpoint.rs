@@ -23,7 +23,7 @@ pub(crate) struct SourceDbPositionCheckpoint {
     basis: Option<SourceDbRefreshBasis>,
 }
 
-// A refresh compares the whole basis, so a store or source schema migration or a
+// A refresh compares the whole basis, so a source schema migration or a
 // deliberate projection revision forces one full pass even when no row
 // changed. A Hub upgrade alone does not.
 const REFRESH_BASIS_VERSION: u16 = 2;
@@ -33,29 +33,23 @@ const REFRESH_BASIS_VERSION: u16 = 2;
 /// Bump it on purpose, in the change itself, when that output can differ:
 /// projection or decoding fixes, new or changed published fields, a changed
 /// session rule. Every Hub whose stored basis names another revision then
-/// runs one full pass. With the same schemas and layout, a build that leaves
-/// it alone keeps the stored basis, so an upgrade with no new source data
-/// neither rebuilds the history nor moves a published head.
+/// runs one full pass. A build that leaves it alone (a new version, a new
+/// commit, a change elsewhere) keeps the stored basis, so an upgrade with no
+/// new source data neither rebuilds the history nor moves a published head.
 /// `the_history_sources_are_pinned_to_the_projection_revision` (in
 /// `reader/projection_revision_tests.rs`) fails on any change to the sources
 /// that shape published or physically captured history until a ledger entry
 /// records the decision: a bump, or a reviewed same-output reason.
 pub(crate) const HISTORY_PROJECTION_REVISION: u32 = 1;
 
-/// The projector revision a basis records: the projection revision, basis
-/// layout and Hub store schema. The recorder schema has its own fingerprint.
+/// The key records only the projection revision and basis layout. The
+/// recorder schema has its own fingerprint. Hub migrations follow I11.
 fn projector_revision() -> String {
-    projector_revision_for(HISTORY_PROJECTION_REVISION, crate::db::SCHEMA_VERSION)
+    projector_revision_for(HISTORY_PROJECTION_REVISION)
 }
 
-pub(crate) fn projector_revision_for(projection_revision: u32, store_schema: i32) -> String {
-    let revision = format!("projection-{projection_revision}/refresh-basis-{REFRESH_BASIS_VERSION}");
-    // I11 introduced this exact key on schema 85. Keep its bytes for that
-    // schema alone, so both refresh and archive reuse can use strict equality.
-    match store_schema {
-        85 => revision,
-        _ => format!("{revision}/store-{store_schema}"),
-    }
+pub(crate) fn projector_revision_for(projection_revision: u32) -> String {
+    format!("projection-{projection_revision}/refresh-basis-{REFRESH_BASIS_VERSION}")
 }
 
 /// The rest of the source a history projection depends on: the charge
@@ -1318,19 +1312,17 @@ fn refresh_changes_name_the_sessions_each_change_affects() {
 #[cfg(test)]
 #[test]
 fn an_archive_of_another_projection_revision_is_never_reused() {
-    use crate::db::SCHEMA_VERSION;
-
     let stored = refresh_basis_checkpoint(70, 2);
     let current = refresh_basis_checkpoint(70, 2);
     assert!(current.same_projection(&stored));
     assert_eq!(current.reusable_change_count(&stored), Some(0), "the same projection reuses the archive");
     let mut earlier = stored.clone();
-    earlier.basis.as_mut().unwrap().projector = projector_revision_for(HISTORY_PROJECTION_REVISION - 1, SCHEMA_VERSION);
+    earlier.basis.as_mut().unwrap().projector = projector_revision_for(HISTORY_PROJECTION_REVISION - 1);
     assert_eq!(current.bounded_change_count(&earlier), Some(0), "the raw ranges alone still match");
     assert!(!current.same_projection(&earlier));
     assert_eq!(current.reusable_change_count(&earlier), None, "another projection revision captures afresh");
     let mut later = stored.clone();
-    later.basis.as_mut().unwrap().projector = projector_revision_for(HISTORY_PROJECTION_REVISION + 1, SCHEMA_VERSION);
+    later.basis.as_mut().unwrap().projector = projector_revision_for(HISTORY_PROJECTION_REVISION + 1);
     assert_eq!(current.reusable_change_count(&later), None);
     let mut schema = stored.clone();
     schema.basis.as_mut().unwrap().schema = "another-schema".to_owned();
@@ -1491,19 +1483,13 @@ fn session_digest_statements_page_by_id() {
 #[cfg(test)]
 #[test]
 fn the_projector_revision_follows_the_projection_revision_not_the_build() {
-    use crate::db::SCHEMA_VERSION;
-
     assert!(!projector_revision().contains(env!("CARGO_PKG_VERSION")), "no version string");
     if let Some(commit) = crate::source_commit() {
         assert!(!projector_revision().contains(commit), "no source commit");
     }
     // Pin the earlier build's key independently of the current formatter.
     let mut checkpoint = serde_json::to_value(refresh_basis_checkpoint(5, 1)).unwrap();
-    let mut key = format!("projection-{HISTORY_PROJECTION_REVISION}/refresh-basis-2");
-    if SCHEMA_VERSION != 85 {
-        key.push_str(&format!("/store-{SCHEMA_VERSION}"));
-    }
-    checkpoint["basis"]["projector"] = key.into();
+    checkpoint["basis"]["projector"] = format!("projection-{HISTORY_PROJECTION_REVISION}/refresh-basis-2").into();
     let stored: SourceDbPositionCheckpoint = serde_json::from_value(checkpoint).unwrap();
     let upgraded = refresh_basis_checkpoint(5, 1);
     assert!(upgraded.refresh_changes(&stored).expect("comparable after an upgrade").is_empty());
@@ -1512,7 +1498,7 @@ fn the_projector_revision_follows_the_projection_revision_not_the_build() {
     // A deliberate bump (either way) is no comparable basis: one full pass.
     for other in [HISTORY_PROJECTION_REVISION + 1, HISTORY_PROJECTION_REVISION - 1] {
         let mut bumped = stored.clone();
-        bumped.basis.as_mut().unwrap().projector = projector_revision_for(other, SCHEMA_VERSION);
+        bumped.basis.as_mut().unwrap().projector = projector_revision_for(other);
         assert_eq!(bumped.refresh_changes(&stored), None, "{other}");
         assert_eq!(stored.refresh_changes(&bumped), None, "{other}");
     }
@@ -1523,26 +1509,6 @@ fn the_projector_revision_follows_the_projection_revision_not_the_build() {
     before.basis.as_mut().unwrap().projector = format!("2026.36.2/{}/refresh-basis-2", "a".repeat(40));
     assert_eq!(stored.refresh_changes(&before), None);
     assert_eq!(stored.reusable_change_count(&before), None);
-}
-
-#[cfg(test)]
-#[test]
-fn a_store_schema_change_invalidates_the_refresh_basis_and_the_archive() {
-    let checkpoint = |schema| {
-        let mut checkpoint = refresh_basis_checkpoint(5, 1);
-        checkpoint.basis.as_mut().unwrap().projector = projector_revision_for(1, schema);
-        checkpoint
-    };
-    assert_eq!(checkpoint(85).basis_projector(), Some("projection-1/refresh-basis-2"));
-    for (old, new) in [(85, 86), (86, 87)] {
-        let stored = checkpoint(old);
-        let upgraded = checkpoint(new);
-        assert_eq!(upgraded.bounded_change_count(&stored), Some(0), "the source rows match");
-        assert_eq!(upgraded.refresh_changes(&stored), None);
-        assert_eq!(upgraded.reusable_change_count(&stored), None);
-        assert_eq!(stored.refresh_changes(&upgraded), None);
-        assert_eq!(stored.reusable_change_count(&upgraded), None);
-    }
 }
 
 #[cfg(test)]

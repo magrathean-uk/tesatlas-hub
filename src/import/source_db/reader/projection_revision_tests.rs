@@ -6,6 +6,11 @@
 //! record a decision in [`LEDGER`]: a bump (every Hub then rebuilds once), or
 //! a reviewed reason why the published history cannot differ.
 //!
+//! This is also the rule for Hub store schema bumps. A migration that
+//! can change captured or published history must bump
+//! `HISTORY_PROJECTION_REVISION` in the same change. A reviewed
+//! `NoOutputChange` migration keeps the revision and the stored basis.
+//!
 //! The guarded set is derived, not hand-picked: every non-test `.rs` and
 //! `.sql` file under [`GUARDED_ROOTS`], less the reviewed [`EXCLUDED`]
 //! entries. A new module under a root is covered on arrival. Every `crate::`
@@ -195,6 +200,13 @@ const LEDGER: &[Pin] = &[
             "Store schema 85 keeps the exact I11 checkpoint key. Other schemas invalidate reuse, with no change to decoding, projection or published history.",
         ),
     },
+    Pin {
+        revision: 1,
+        sources: "16dcefb1eb5bf292b43089ba44e270933e092f86fb7ee2818162783a00bc7629",
+        decision: Decision::NoOutputChange(
+            "The projector retains the schema 85 key across store migrations. Only refresh and archive reuse eligibility change. Capture, decoding and published rows are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -206,6 +218,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "b87ce304cba2c2cab97ad9f8d4bcca50d4c58863e9f701a501b390d45da3652f",
     "db302dfee83a824ce404f5185f3e175e76441d9f316cceb817d4fffa7aab74fb",
     "dc8febffa157cce5ede92993861c04c911218a5e7dbcc3d79a1b9cc20460d40d",
+    "ef17383be492bf187f28b9e8d2d59859b9e2dd30bf5b6a4fb4db9b8ff4a4dffe",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
@@ -511,6 +524,7 @@ fn an_edit_to_physical_capture_or_a_history_writer_changes_the_guarded_digest() 
         "src/import/source_db/stage/kept_archive.rs",
         "src/import/source_db/importer/import_publication.rs",
         "src/import/source_db/physical_delta_pack_v1.sql",
+        "src/storage/db/migrations.rs",
         "src/storage/db/import_finalization/materialisation.rs",
         "src/storage/db/physical_v3_admission.rs",
         "src/sync/hub_pack/writer.rs",
@@ -635,6 +649,49 @@ fn check_rules(ledger: &[Pin], revision: u32, digest: &str) -> Result<(), String
 
 fn leak(text: String) -> &'static str {
     text.leak()
+}
+
+#[test]
+fn a_store_schema_bump_with_no_output_change_keeps_the_refresh_basis_and_archive() {
+    use super::{projector_revision_for, refresh_basis_checkpoint};
+    use crate::db::SCHEMA_VERSION;
+
+    // Model the schema bump in the guard without changing the running store.
+    let bumped = leak(sources_digest(&|relative, text| {
+        if relative == "src/storage/db.rs" {
+            text.replace(
+                &format!("const SCHEMA_VERSION: i32 = {SCHEMA_VERSION};"),
+                &format!("const SCHEMA_VERSION: i32 = {};", SCHEMA_VERSION + 1),
+            )
+        } else {
+            text
+        }
+    }));
+    let revision = HISTORY_PROJECTION_REVISION;
+    assert!(check_ledger(LEDGER, LEDGER_CHAIN, revision, bumped).is_err(), "a schema bump needs a decision");
+    let after_migration = |pin: Pin| {
+        let mut ledger = LEDGER.to_vec();
+        ledger.push(pin);
+        assert_eq!(check_rules(&ledger, pin.revision, bumped), Ok(()));
+        let mut checkpoint = refresh_basis_checkpoint(5, 1);
+        checkpoint.basis.as_mut().unwrap().projector = projector_revision_for(pin.revision);
+        checkpoint
+    };
+
+    assert_eq!(projector_revision_for(1), "projection-1/refresh-basis-2", "schema 85 key");
+    let stored = refresh_basis_checkpoint(5, 1);
+    let unchanged = after_migration(Pin {
+        revision,
+        sources: bumped,
+        decision: Decision::NoOutputChange("Only the store version changed. No captured or published row changed."),
+    });
+    assert_eq!(unchanged, stored);
+    assert!(unchanged.refresh_changes(&stored).unwrap().is_empty());
+    assert_eq!(unchanged.reusable_change_count(&stored), Some(0));
+
+    let changed = after_migration(Pin { revision: revision + 1, sources: bumped, decision: Decision::Bumped });
+    assert_eq!(changed.refresh_changes(&stored), None);
+    assert_eq!(changed.reusable_change_count(&stored), None);
 }
 
 /// Refreshing the pin alone is refused: a new state of the sources needs a
