@@ -187,6 +187,97 @@ impl Hub {
     }
 }
 
+#[test]
+fn history_only_migration_refuses_an_active_always_on_era() {
+    use tesatlas_hub::db::{HubStore, always_on_era_start, always_on_recorder_since, begin_always_on_era};
+
+    let hub = Hub::new("127.0.0.1:8080", None);
+    let data = hub.root.path().join("hub");
+    HubStore::initialize(&data).expect("catalogue");
+    let catalogue = rusqlite::Connection::open(data.join("hub.sqlite")).expect("catalogue");
+    let since = 1_800_000_000_000;
+    assert_eq!(begin_always_on_era(&catalogue, since).expect("start era"), Some(since));
+    let password = hub.root.path().join("missing-password");
+
+    let output = hub.output(&[
+        "migrate",
+        "--history-only",
+        "--online-snapshot",
+        "--accept-schema-evidence",
+        "--source",
+        "postgresql://reader@127.0.0.1:1/history",
+        "--car-id",
+        "1",
+        "--postgres-password-file",
+        password.to_str().expect("UTF-8"),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("this Hub records the car itself"), "{stderr}");
+    assert!(stderr.contains("hand back first"), "{stderr}");
+    assert_eq!(always_on_recorder_since(&catalogue).expect("recorder"), Some(since));
+    assert_eq!(always_on_era_start(&catalogue).expect("era start"), Some(since));
+    assert!(!data.join("imports").exists(), "migration did not stage anything");
+}
+
+#[tokio::test]
+async fn history_only_serve_hands_back_before_the_first_refresh() {
+    use tesatlas_hub::{
+        db::{HubStore, always_on_era_start, always_on_recorder_since, begin_always_on_era},
+        legacy_owner_credentials::load_or_create_cursor_key,
+        runtime::history_refresh::{HistoryRefreshOutcome, HistoryRefreshSource},
+    };
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve port");
+    let address = listener.local_addr().expect("address");
+    let hub = Hub::new(&address.to_string(), None);
+    let data = hub.root.path().join("hub");
+    let store = HubStore::initialize(&data).expect("catalogue");
+    load_or_create_cursor_key(&data).expect("cursor key");
+    let password = hub.root.path().join("password");
+    fs::write(&password, "synthetic-password\n").expect("password");
+    fs::set_permissions(&password, fs::Permissions::from_mode(0o600)).expect("private password");
+    store
+        .record_history_refresh_source(
+            Some(&HistoryRefreshSource {
+                source_url: "postgresql://reader@127.0.0.1:1/history".to_owned(),
+                source_key: "history".to_owned(),
+                vehicle_id: uuid::Uuid::new_v4(),
+                car_id: 1,
+                password_file: password,
+            }),
+            1,
+        )
+        .expect("saved source");
+    let catalogue = rusqlite::Connection::open(data.join("hub.sqlite")).expect("catalogue");
+    let since = 1_700_000_000_000;
+    assert_eq!(begin_always_on_era(&catalogue, since).expect("start era"), Some(since));
+    assert_eq!(always_on_recorder_since(&catalogue).expect("recorder"), Some(since));
+
+    drop(listener);
+    let mut served = hub.serve();
+    tesatlas_hub::crypto::install_default_provider();
+    let client = reqwest::Client::builder().no_proxy().build().expect("client");
+    served.wait_healthy(&client, &format!("http://{address}")).await;
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let state = store.history_refresh_state().expect("refresh state").expect("saved state");
+            if state.outcome != HistoryRefreshOutcome::Current {
+                break state.outcome;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("first refresh did not run: {}", served.log()));
+    // The closed source port is reached only after the recorder guard clears.
+    assert_eq!(outcome, HistoryRefreshOutcome::SourceUnavailable, "{}", served.log());
+    served.stop().await;
+    assert_eq!(always_on_recorder_since(&catalogue).expect("recorder"), None);
+    assert_eq!(always_on_era_start(&catalogue).expect("era start"), Some(since));
+    assert!(!data.join("window").exists(), "history-only starts no window authority");
+}
+
 struct Served {
     child: Child,
     log_path: PathBuf,
@@ -457,4 +548,23 @@ fn history_only_serve_refuses_every_other_listener() {
     // Loopback stays the default and is served.
     let output = identity.output(&["preflight"]);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn history_only_loopback_tls_requires_the_bind_ip_and_port_at_config_load() {
+    use tesatlas_hub::config::{ConfigError, HubConfig};
+
+    let hub = Hub::new("127.0.0.1:8443", None);
+    let certificate = hub.root.path().join("cert.pem");
+    let key = hub.root.path().join("key.pem");
+    for url in ["https://127.0.0.2:8443/", "https://127.0.0.1:8444/"] {
+        hub.write_config("127.0.0.1:8443", Some((&certificate, &key, url)));
+        let error = HubConfig::load(&hub.config).expect_err("mismatched TLS URL");
+        assert!(matches!(error, ConfigError::HistoryLoopbackUrlMismatch), "{url}: {error}");
+    }
+    hub.write_config(
+        "127.0.0.1:8443",
+        Some((&certificate, &key, "https://127.0.0.1:8443/")),
+    );
+    HubConfig::load(&hub.config).expect("matching TLS URL loads before certificate files are opened");
 }

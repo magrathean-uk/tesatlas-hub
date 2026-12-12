@@ -2522,8 +2522,8 @@ impl HubConfig {
     /// exactly one RFC1918 IPv4 address (10/8, 172.16/12, 192.168/16) served over
     /// TLS whose `public_url` is that address and port in canonical form. A
     /// wildcard, IPv6 beyond loopback, CGNAT, link-local or public address is
-    /// refused, as is a private address without TLS. A loopback listener keeps its
-    /// own rules, checked at start ([`crate::platform::start_preflight`]).
+    /// refused, as is a private address without TLS. Loopback TLS also
+    /// requires a URL with the exact bind address and port.
     fn validate_history_listener(&self) -> Result<(), ConfigError> {
         let ip = match self.bind.ip() {
             address if address.is_unspecified() => return Err(ConfigError::HistoryListenerWildcard),

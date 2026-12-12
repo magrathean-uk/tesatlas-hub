@@ -32,28 +32,15 @@ pub fn preflight_history_only(config: &crate::config::HubConfig) -> io::Result<u
     }
     config.validate().map_err(io::Error::other)?;
     let installation = setup_marker::read(&config.data_dir).map_err(io::Error::other)?;
-    if let Some(tls) = &config.tls
-        && let std::net::IpAddr::V4(ip) = config.bind.ip()
-        && !ip.is_loopback()
-    {
-        // `validate` admitted exactly one RFC1918 address with its canonical URL;
-        // the leaf the phone pins must also name that address.
+    if let Some(tls) = &config.tls {
         crate::server::validate_tls_identity(tls)?;
-        history_lan_certificate_names(tls, ip)?;
-    } else if let Some(tls) = &config.tls {
-        let public_url = url::Url::parse(&tls.public_url)
-            .map_err(|_| invalid("history-only Hub TLS public URL is invalid"))?;
-        if public_url.scheme() != "https"
-            || !public_url.host().is_some_and(|host| match host {
-                url::Host::Ipv4(ip) => ip.is_loopback(),
-                url::Host::Ipv6(ip) => ip.is_loopback(),
-                url::Host::Domain(_) => false,
-            })
-            || public_url.port_or_known_default() != Some(config.bind.port())
+        if let std::net::IpAddr::V4(ip) = config.bind.ip()
+            && !ip.is_loopback()
         {
-            return Err(invalid("history-only Hub TLS requires its loopback HTTPS identity"));
+            // Config validation matched the LAN URL to the bind; the leaf
+            // the phone pins must also name that address.
+            history_lan_certificate_names(tls, ip)?;
         }
-        crate::server::validate_tls_identity(tls)?;
     }
 
     // The owner's daily hand-back (always-on by night, history-only by day, one
