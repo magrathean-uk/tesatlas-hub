@@ -320,19 +320,20 @@ async fn produce_frames(
     slots: &Arc<(tokio::sync::OwnedSemaphorePermit, PackDeviceSlot)>,
 ) {
     let budget = Arc::new(tokio::sync::Semaphore::new(BUNDLE_FRAMES_IN_FLIGHT));
-    let started = Instant::now();
+    let deadline = tokio::time::Instant::now() + BUNDLE_MAX_DURATION;
     let mut reads = tokio::task::JoinSet::new();
     for chunk in chunks {
         // Reserve before allocating. Dequeuing a frame for authorisation or
         // handing it to HTTP must not let the reader allocate a replacement.
-        let Ok(Ok(permit)) = tokio::time::timeout(
-            PACK_STREAM_IDLE_TIMEOUT,
-            Arc::clone(&budget).acquire_owned(),
-        )
-        .await else {
+        // A single frame can take longer than the idle timeout to drain.
+        // ConnectionIo observes write progress. Only the overall production
+        // deadline applies while waiting for a frame to be released.
+        let Ok(Ok(permit)) =
+            tokio::time::timeout_at(deadline, Arc::clone(&budget).acquire_owned()).await
+        else {
             return;
         };
-        let frame = if started.elapsed() > BUNDLE_MAX_DURATION {
+        let frame = if tokio::time::Instant::now() >= deadline {
             Err(std::io::Error::other("the bundle reached its time limit"))
         } else {
             let digest = chunk.digest;

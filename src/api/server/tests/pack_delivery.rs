@@ -625,6 +625,84 @@ async fn a_disconnect_during_the_last_bundle_write_frees_both_slots() {
     .expect("disconnect closes the connection");
 }
 
+#[tokio::test]
+async fn a_stalled_http_reader_releases_both_bundle_slots_by_the_idle_deadline() {
+    exercise_bundle_reader(false).await;
+}
+
+#[tokio::test]
+async fn a_slow_http_reader_can_take_longer_than_the_idle_deadline_per_frame() {
+    exercise_bundle_reader(true).await;
+}
+
+async fn exercise_bundle_reader(keep_reading: bool) {
+    use axum_server::accept::Accept;
+    use hyper_util::{rt::TokioIo, service::TowerToHyperService};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let head = bulk_head(12, 200);
+    let state = paired_app_state(&head);
+    let app = router_for_state(state.clone(), CorsPolicy::default());
+    let phone = pair_phone(&head.store, "phone");
+    let uri = bundle_uri(head.vehicle_id, head.manifest_id, None);
+    let (mut client, io) = tokio::io::duplex(512);
+    let mut server = configure_http_server(axum_server::bind(SocketAddr::from(([127, 0, 0, 1], 1))));
+    // Keep hyper's write buffer smaller than the frame window so even this
+    // small fixture blocks the writer before it can poll the body to EOF.
+    server.http_builder().http1().max_buf_size(8192);
+    let (io, app) = server.get_ref().accept(io, app).await.unwrap();
+    let connection = server.http_builder().serve_connection_with_upgrades(
+        TokioIo::new(io),
+        TowerToHyperService::new(app),
+    );
+    let reader = async {
+        let request = format!(
+            "GET {uri} HTTP/1.1\r\nHost: fixture\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+            phone.bearer
+        );
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut response = vec![0; 256];
+        client.read_exact(&mut response).await.unwrap();
+        assert!(response.starts_with(b"HTTP/1.1 200 OK"));
+        while state.pack_cache.hashed.load(Ordering::SeqCst) < pack_bundle::BUNDLE_FRAMES_IN_FLIGHT {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(state.pack_stream_slots.available_permits(), MAX_ACTIVE_PACK_STREAMS - 1);
+        assert_eq!(state.pack_streams_by_device.lock().unwrap()[&phone.device_id], 1);
+        tokio::time::pause();
+        if keep_reading {
+            // Drain part of the first frame over 1.5 idle intervals. No
+            // frame permit is returned yet, but every read allows a write.
+            for _ in 0..3 {
+                tokio::time::sleep(PACK_STREAM_IDLE_TIMEOUT / 2).await;
+                let mut part = [0; 512];
+                client.read_exact(&mut part).await.unwrap();
+                response.extend_from_slice(&part);
+            }
+            tokio::time::resume();
+            client.read_to_end(&mut response).await.unwrap();
+            let start = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+            let frames = parse_frames(&response[start..]);
+            assert_eq!(frames.len(), head.digests.len());
+            for ((_, _, bytes), digest) in frames.iter().zip(&head.digests) {
+                assert_eq!(Sha256Digest::of_bytes(bytes), *digest);
+            }
+        } else {
+            // Leave the peer open. Only the server can break the stall.
+            tokio::time::sleep(PACK_STREAM_IDLE_TIMEOUT + Duration::from_millis(100)).await;
+            assert_eq!(state.pack_stream_slots.available_permits(), MAX_ACTIVE_PACK_STREAMS);
+            assert!(state.pack_streams_by_device.lock().unwrap().is_empty());
+        }
+    };
+    let (served, ()) = tokio::time::timeout(PACK_STREAM_IDLE_TIMEOUT * 2, async {
+        tokio::join!(connection, reader)
+    })
+    .await
+    .expect("bounded bundle exchange");
+    assert_eq!(served.is_ok(), keep_reading);
+    assert_bundle_slots_released(&state).await;
+}
+
 fn pack_file(head: &BulkHead, digest: Sha256Digest) -> std::path::PathBuf {
     head.store.packs_dir().join("sha256").join(format!("{digest}.sqlite.zst"))
 }
