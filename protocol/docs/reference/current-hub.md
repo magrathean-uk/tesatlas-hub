@@ -644,9 +644,11 @@ The public `/readyz` body contains only `status` and any `reason`. The CLI
 `status` groups these fields under `recorderFreshness`.
 
 - `recorderLastWroteMs` is the newest observation in Unix epoch milliseconds,
-  or `null` when unavailable. History-only and windows Hubs use external
-  recorder observations. An always-on Hub uses its own stored telemetry
-  samples. The `current` response reports the requested vehicle's timestamp.
+  or `null` when unavailable. While the store retains the always-on recorder
+  mark, the newest Hub sample or source observation wins across restarts in
+  any mode. Otherwise, always-on uses Hub samples and history-only or windows
+  uses external observations. The `current` response covers only the requested
+  vehicle.
 - `recorderStale` is true when the timestamp is known and over two hours old.
   A stale recorder leaves the Hub's readiness result unchanged.
 - `recorderStatusReason` is `recorder_stale` when stale,

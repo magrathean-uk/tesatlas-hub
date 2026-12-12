@@ -196,6 +196,13 @@ const LEDGER: &[Pin] = &[
             "I8 records and reads source observation times for recorder status only; the probe verdict, import rows, projection and pack bytes are unchanged.",
         ),
     },
+    Pin {
+        revision: 1,
+        sources: "03b5b5a2feb535888d4c74f57f24ad85b18062a1b9941584cdc276765949b91b",
+        decision: Decision::NoOutputChange(
+            "Recorder status reads the existing takeover mark and observation clocks in one read-only snapshot. Import capture, watermarks and published history are untouched.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -207,6 +214,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "b87ce304cba2c2cab97ad9f8d4bcca50d4c58863e9f701a501b390d45da3652f",
     "db302dfee83a824ce404f5185f3e175e76441d9f316cceb817d4fffa7aab74fb",
     "6fd464affb119dc7773dc9ed91e6020194205fe1d34796426d99911f50d79be0",
+    "b36a1c8c11509f01a17b902c8c8b8361f6942a77b78640024e1075282f2ecee0",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

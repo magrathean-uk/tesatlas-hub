@@ -255,6 +255,69 @@ fn recorder_freshness_always_on_uses_only_its_own_stored_samples() {
     }
 }
 
+#[test]
+fn recorder_freshness_keeps_the_hub_clock_across_history_only_restarts() {
+    use crate::{
+        config::{CollectionMode, ImportSourceMode},
+        runtime::recorder_freshness::RecorderFreshness,
+        db::IMPORT_SOURCE_KIND,
+        source_db_projection::{SourceDbOpenSession, SourceDbWatermark, SourceDbWatermarks},
+    };
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let mut config = local_plain_server_config(temporary.path().to_owned(), "127.0.0.1:0".parse().unwrap());
+    config.import_source.mode = ImportSourceMode::HistoryOnly;
+    let source = store.register_source(&SourceDescriptor::new(IMPORT_SOURCE_KIND, "recorder"), NOW_MS)
+        .expect("source");
+    let vehicle = store.register_vehicle(&VehicleDescriptor::new(source.source_id, "1"), NOW_MS)
+        .expect("vehicle");
+    let take_over = NOW_MS - 30 * 24 * 3_600_000;
+    store.seed_imported_open_session(source.source_id, vehicle.vehicle_id, 1, &SourceDbOpenSession {
+        car_id: 1,
+        watermarks: SourceDbWatermarks {
+            positions: SourceDbWatermark { max_id: Some(1), max_timestamp_ms: Some(take_over) },
+            ..Default::default()
+        },
+        ..Default::default()
+    }, NOW_MS).expect("source watermark");
+    let own = store.register_source(&SourceDescriptor::new("owner_api_compat", "local_installation_v1"), NOW_MS)
+        .expect("Hub collector");
+    let collected = store.register_vehicle(&VehicleDescriptor::new(own.source_id, "456"), NOW_MS)
+        .expect("collected vehicle");
+    let night = NOW_MS - 600_000;
+    store.append_observation(&ObservationInput {
+        source_id: own.source_id,
+        vehicle_id: collected.vehicle_id,
+        observed_at_ms: night,
+        payload: serde_json::json!({"record_type": "owner_api_vehicle_data_v1", "source_vehicle_state": "online"}),
+    }, NOW_MS).expect("Hub collector sample");
+    store.open().expect("open").execute(
+        "INSERT INTO hub_metadata(key, value) VALUES (?1, ?2)",
+        [crate::db::ALWAYS_ON_RECORDER_KEY, &take_over.to_string()],
+    ).expect("always-on recorder mark");
+
+    let reading = |config: &HubConfig, vehicle_id| {
+        serde_json::to_value(RecorderFreshness::read(&store, config.into(), vehicle_id, NOW_MS).unwrap()).unwrap()
+    };
+    let day = reading(&config, None);
+    assert_eq!(day["recorderLastWroteMs"], night);
+    assert_eq!(day["recorderStale"], false);
+    assert_eq!(day["recorderStatusReason"], serde_json::Value::Null);
+    // The global status may combine two vehicles. A current read cannot.
+    assert_eq!(reading(&config, Some(vehicle.vehicle_id))["recorderLastWroteMs"], take_over);
+    assert_eq!(reading(&config, Some(collected.vehicle_id)), day);
+
+    config.import_source.mode = ImportSourceMode::CollectorCapable;
+    for mode in [CollectionMode::Windows, CollectionMode::AlwaysOn] {
+        config.collector.mode = mode;
+        assert_eq!(reading(&config, None), day);
+    }
+    store.record_source_recorder_observation(vehicle.vehicle_id, "recorder", NOW_MS)
+        .expect("newer source evidence");
+    assert_eq!(reading(&config, None)["recorderLastWroteMs"], NOW_MS);
+    assert_eq!(reading(&config, Some(collected.vehicle_id)), day);
+}
+
 /// The supported 1.2.0 bodies and the headers every answer carries.
 fn assert_strict_12(
     status: StatusCode,

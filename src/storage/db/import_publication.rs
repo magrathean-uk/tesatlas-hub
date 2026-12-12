@@ -639,15 +639,15 @@ impl HubStore {
         use crate::runtime::recorder_freshness::RecorderSource;
         let mut connection = self.open_read_only_connection()?;
         let transaction = connection.transaction().map_err(StoreError::Begin)?;
+        // A history-only restart does not hand recording back to the source.
+        // Read the mark and both clocks from the same vehicle-scoped snapshot.
+        if metadata_value_in(&transaction, ALWAYS_ON_RECORDER_KEY)?.is_some() {
+            let own = hub_recorder_observation_in(&transaction, vehicle_id)?;
+            let imported = history_source_observation_in(&transaction, vehicle_id, None)?;
+            return Ok(own.max(imported));
+        }
         match source {
-            RecorderSource::HubCollector => transaction.query_row(
-                "SELECT MAX(o.observed_at_ms) FROM current_observations o
-                 JOIN vehicles v ON v.vehicle_id = o.vehicle_id
-                 WHERE v.retired_at_ms IS NULL AND (?1 IS NULL OR o.vehicle_id = ?1)
-                   AND o.record_type IN ('owner_api_vehicle_data_v1', 'fleet_api_vehicle_data_v1', 'tesla_stream_update_v1')",
-                [vehicle_id.map(|id| id.to_string())],
-                |row| row.get(0),
-            ).map_err(StoreError::Query),
+            RecorderSource::HubCollector => hub_recorder_observation_in(&transaction, vehicle_id),
             RecorderSource::HistoryOnly => {
                 let saved = metadata_value_in(&transaction, "history_refresh_source")?
                     .map(|value| serde_json::from_str::<crate::runtime::history_refresh::HistoryRefreshSource>(&value)
@@ -1015,6 +1015,17 @@ impl HubStore {
 
 // Each key ends with the vehicle and source UUIDs, separated by a colon.
 const RECORDER_OBSERVATION_PREFIX: &str = "recorder_source_observation:";
+
+fn hub_recorder_observation_in(connection: &Connection, vehicle_id: Option<Uuid>) -> Result<Option<i64>, StoreError> {
+    connection.query_row(
+        "SELECT MAX(o.observed_at_ms) FROM current_observations o
+         JOIN vehicles v ON v.vehicle_id = o.vehicle_id
+         WHERE v.retired_at_ms IS NULL AND (?1 IS NULL OR o.vehicle_id = ?1)
+           AND o.record_type IN ('owner_api_vehicle_data_v1', 'fleet_api_vehicle_data_v1', 'tesla_stream_update_v1')",
+        [vehicle_id.map(|id| id.to_string())],
+        |row| row.get(0),
+    ).map_err(StoreError::Query)
+}
 
 fn history_source_observation_in(
     connection: &Connection,
