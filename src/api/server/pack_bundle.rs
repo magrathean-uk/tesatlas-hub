@@ -281,7 +281,7 @@ fn bundle_body(
         tokio::select! {
             biased;
             _ = sender.closed() => {}
-            () = produce_frames(&sender, &chunks, &cache, &slots) => {}
+            () = produce_frames(&sender, chunks, &cache, &slots) => {}
         }
     });
     Body::from_stream(stream::unfold(
@@ -315,12 +315,13 @@ fn bundle_body(
 
 async fn produce_frames(
     sender: &tokio::sync::mpsc::Sender<std::io::Result<Bytes>>,
-    chunks: &[BundleChunk],
-    cache: &PackServeCache,
+    chunks: Vec<BundleChunk>,
+    cache: &Arc<PackServeCache>,
     slots: &Arc<(tokio::sync::OwnedSemaphorePermit, PackDeviceSlot)>,
 ) {
     let budget = Arc::new(tokio::sync::Semaphore::new(BUNDLE_FRAMES_IN_FLIGHT));
     let started = Instant::now();
+    let mut reads = tokio::task::JoinSet::new();
     for chunk in chunks {
         // Reserve before allocating. Dequeuing a frame for authorisation or
         // handing it to HTTP must not let the reader allocate a replacement.
@@ -334,14 +335,30 @@ async fn produce_frames(
         let frame = if started.elapsed() > BUNDLE_MAX_DURATION {
             Err(std::io::Error::other("the bundle reached its time limit"))
         } else {
-            match tokio::time::timeout(PACK_STREAM_IDLE_TIMEOUT, read_frame(chunk, cache)).await {
-                Ok(Ok(bytes)) => Ok(Bytes::from_owner(BundleFrame {
+            let digest = chunk.digest;
+            let cache = Arc::clone(cache);
+            let slots = Arc::clone(slots);
+            // Dispatch the whole read once. A filesystem call still running
+            // after cancellation keeps the same permits as a delivered frame.
+            reads.spawn_blocking(move || {
+                let bytes = read_frame(&chunk, &cache)?;
+                Ok(Bytes::from_owner(BundleFrame {
                     bytes,
-                    _slots: Arc::clone(slots),
+                    _slots: slots,
                     _frame: permit,
-                })),
+                }))
+            });
+            let read = async {
+                reads
+                    .join_next()
+                    .await
+                    .expect("one pending frame read")
+                    .map_err(std::io::Error::other)?
+            };
+            match tokio::time::timeout(PACK_STREAM_IDLE_TIMEOUT, read).await {
+                Ok(Ok(frame)) => Ok(frame),
                 Ok(Err(error)) => {
-                    tracing::error!(%error, digest = %chunk.digest, "cannot read a pack for a bundle");
+                    tracing::error!(%error, %digest, "cannot read a pack for a bundle");
                     Err(error)
                 }
                 Err(_) => Err(std::io::Error::other("reading a pack timed out")),
@@ -360,12 +377,12 @@ async fn produce_frames(
 /// opened without following links and checked against the catalogue's size
 /// and the pack's digest (the digest check is skipped for a file already
 /// checked, see `PackFileIdentity`).
-async fn read_frame(chunk: &BundleChunk, cache: &PackServeCache) -> std::io::Result<Vec<u8>> {
+fn read_frame(chunk: &BundleChunk, cache: &PackServeCache) -> std::io::Result<Vec<u8>> {
     if !(1..=MAX_ADMITTED_PHYSICAL_PACK_BYTES).contains(&chunk.bytes) {
         return Err(std::io::Error::other("pack size is outside the profile"));
     }
-    let file = pack_stream::open_admitted_physical_pack(&chunk.path)?;
-    let metadata = file.metadata().await?;
+    let mut file = pack_stream::open_admitted_physical_pack_file(&chunk.path)?;
+    let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() != chunk.bytes {
         return Err(std::io::Error::other(
             "pack file does not match its catalogue entry",
@@ -374,15 +391,17 @@ async fn read_frame(chunk: &BundleChunk, cache: &PackServeCache) -> std::io::Res
     let identity = pack_stream::PackFileIdentity::of(&metadata);
     let length = usize::try_from(chunk.bytes)
         .map_err(|_| std::io::Error::other("pack is too large"))?;
-    // Include the extra byte used to detect a file growing during the read.
-    let mut frame = Vec::with_capacity(FRAME_HEADER_BYTES + length + 1);
+    let mut frame = Vec::with_capacity(FRAME_HEADER_BYTES + length);
     frame.extend_from_slice(&chunk.ordinal.to_be_bytes());
     frame.extend_from_slice(&chunk.bytes.to_be_bytes());
     frame.extend_from_slice(chunk.digest.as_bytes());
-    let mut bounded = tokio::io::AsyncReadExt::take(file, chunk.bytes + 1);
-    tokio::io::AsyncReadExt::read_to_end(&mut bounded, &mut frame).await?;
-    if frame.len() != FRAME_HEADER_BYTES + length {
-        return Err(std::io::Error::other("pack file changed while it was read"));
+    frame.resize(FRAME_HEADER_BYTES + length, 0);
+    file.read_exact(&mut frame[FRAME_HEADER_BYTES..])?;
+    // Probe for growth without reserving more payload memory.
+    match file.read_exact(&mut [0]) {
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {}
+        Err(error) => return Err(error),
+        Ok(()) => return Err(std::io::Error::other("pack file changed while it was read")),
     }
     if !cache.is_verified(chunk.digest, identity) {
         cache.note_hashed();
@@ -392,10 +411,8 @@ async fn read_frame(chunk: &BundleChunk, cache: &PackServeCache) -> std::io::Res
             ));
         }
         // Remembered only when the file is still the one that was stat-ed.
-        if bounded
-            .into_inner()
+        if file
             .metadata()
-            .await
             .is_ok_and(|after| pack_stream::PackFileIdentity::of(&after) == identity)
         {
             cache.remember(chunk.digest, identity);
