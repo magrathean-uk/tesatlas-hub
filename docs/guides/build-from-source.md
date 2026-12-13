@@ -216,7 +216,6 @@ scripts/build-deb.sh \
   --legal-bundle "$HUB_BUILD/dependency-legal" \
   --version "$HUB_VERSION" --architecture "$HUB_ARCH" \
   --source-commit "$HUB_SOURCE_COMMIT" \
-  --commit-count "$(git rev-list --count "$HUB_SOURCE_COMMIT")" \
   --output "$HUB_BUILD/tesatlas-hub_${HUB_VERSION}_${HUB_ARCH}.deb"
 ```
 

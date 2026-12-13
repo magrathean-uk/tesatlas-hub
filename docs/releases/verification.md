@@ -25,7 +25,6 @@ scripts/build-deb.sh \
   --version 2026.36.2 \
   --architecture "$(dpkg --print-architecture)" \
   --source-commit "$HUB_SOURCE_COMMIT" \
-  --commit-count "$(git rev-list --count "$HUB_SOURCE_COMMIT")" \
   --output "dist/tesatlas-hub_2026.36.2_$(dpkg --print-architecture).deb"
 sha256sum "dist/tesatlas-hub_2026.36.2_$(dpkg --print-architecture).deb"
 dpkg-deb --field \
