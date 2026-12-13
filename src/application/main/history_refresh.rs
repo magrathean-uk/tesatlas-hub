@@ -373,13 +373,13 @@ async fn rebuild_selected_history(
 ) -> tesatlas_hub::runtime::history_rebuild::RebuildRun {
     use tesatlas_hub::runtime::{
         history_rebuild::{
-            LowPriorityRun, RebuildFailure, RebuildRun, RebuildSizing, check_free_space,
-            footprint_bytes, required_free_bytes, run_at_low_priority,
+            LowPriorityRun, RebuildFailure, RebuildRun, RebuildSizing, footprint_bytes,
+            rebuild_space_preflight, run_at_low_priority,
         },
         history_refresh::{HistoryRefreshOutcome, HistoryRefreshReason},
     };
     let failure = |outcome, reason, error: String| {
-        RebuildRun::Failed(RebuildFailure { outcome, reason, error })
+        RebuildRun::Failed(RebuildFailure { outcome, reason, error, free_space: None })
     };
     let attention = |reason, error: String| failure(HistoryRefreshOutcome::NeedsAttention, reason, error);
 
@@ -388,31 +388,40 @@ async fn rebuild_selected_history(
         let store = store.clone();
         let vehicle_id = saved.vehicle_id;
         let minimum = limits.minimum_free_bytes;
+        let maximum_stage = limits.maximum_stage_bytes;
         tokio::task::spawn_blocking(move || {
             let sizing = match store.history_rebuild_source_rows(vehicle_id) {
                 Ok(Some(rows)) => RebuildSizing::SourceRows(rows),
                 _ => RebuildSizing::Footprint(footprint_bytes(&data_dir)),
             };
-            let required = required_free_bytes(sizing, minimum);
-            check_free_space(&data_dir, required).map(|available| (sizing, required, available))
+            rebuild_space_preflight(&data_dir, sizing, maximum_stage, minimum)
+                .map(|(need, available)| (sizing, need, available))
         })
         .await
     };
     match preflight {
-        Ok(Ok((sizing, required, available))) => tracing::info!(
+        Ok(Ok((sizing, need, available))) => tracing::info!(
             ?sizing,
-            required_free_bytes = required,
+            required_free_bytes = need.required_bytes(),
+            staging_bytes = need.staging_bytes,
+            snapshot_bytes = need.snapshot_bytes,
             available_free_bytes = available,
             "history rebuild free-space preflight passed"
         ),
-        Ok(Err(short)) => {
-            return attention(
-                HistoryRefreshReason::InsufficientFreeSpace,
-                format!(
-                    "the rebuild needs {} bytes free on the data volume and {} are available",
-                    short.required, short.available
-                ),
+        Ok(Err(refusal)) => {
+            tracing::warn!(
+                required_free_bytes = refusal.required_bytes,
+                staging_bytes = refusal.staging_bytes,
+                snapshot_bytes = refusal.snapshot_bytes,
+                available_free_bytes = refusal.available_bytes,
+                "history rebuild refused at start: not enough free space for its peak"
             );
+            return RebuildRun::Failed(RebuildFailure {
+                outcome: HistoryRefreshOutcome::NeedsAttention,
+                reason: HistoryRefreshReason::InsufficientFreeSpace,
+                error: refusal.message(),
+                free_space: Some(refusal),
+            });
         }
         Err(_) => return attention(HistoryRefreshReason::ImportFailed, "free-space preflight stopped".to_owned()),
     }
