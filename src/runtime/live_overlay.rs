@@ -164,13 +164,25 @@ pub(crate) enum LiveAnswer {
     Unrecorded,
     /// The base is a head that is not the one to serve: signed 409.
     RebaseHeadChanged,
-    /// Live service is paused for a rotation, or the base is ahead of the
-    /// store: a transient failure.
+    /// Live service is paused for a rotation that puts the head's own steps
+    /// in doubt (a regression or a commitment the Hub cannot stand behind),
+    /// or the base is ahead of the store: a transient failure.
     Paused,
     /// The base is current: a signed no-op at this live sequence.
     NoOp { live_sequence: u64 },
     /// The next step.
     Step(Box<JournalEntry>),
+}
+
+/// Whether a pending rotation (its stored reason) pauses live service for the
+/// head to serve. A regression (`live_regression`, the profile's rotation)
+/// and a head whose steps carry a commitment the Hub cannot stand behind
+/// (`commitment_repair`, `commitment_unknown`) pause it until the new head is
+/// published. Every other reason is a change a step cannot carry: it waits
+/// for the fold, while the head and the steps already signed for it stay
+/// valid and are served.
+fn rotation_pauses_live_service(reason: &str) -> bool {
+    matches!(reason, "live_regression" | "commitment_repair" | "commitment_unknown")
 }
 
 /// The base a request names, and the head the Hub serves now.
@@ -886,7 +898,14 @@ impl LiveOverlay {
                 _ => LiveAnswer::Unrecorded,
             });
         }
-        if serving.is_some() && store.rotation_requested(query.vehicle_id)?.is_some() {
+        // A fold for a change a step cannot carry leaves the head's signed
+        // steps intact, and no step is signed while it waits: the head keeps
+        // being served (a no-op or its next step) until the rebuild publishes
+        // the new one, as the 1.4 route serves it meanwhile. Only a head whose
+        // own steps are in doubt pauses.
+        if serving.is_some()
+            && store.rotation_requested(query.vehicle_id)?.as_deref().is_some_and(rotation_pauses_live_service)
+        {
             return Ok(LiveAnswer::Paused);
         }
         if query.base_live_sequence > high_water {

@@ -92,8 +92,9 @@ async fn an_append_sharing_a_checkpoint_range_with_head_sessions_is_published_li
 
 /// Review H-5: a head drive deleted in the recorder, its rows alone in their
 /// checkpoint range and no other session changed. The refresh removes it
-/// from the read model; the overlay asks for a fold and pauses live service
-/// (it used to go on serving a head that still shows the drive).
+/// from the read model; the overlay asks for a fold (it used to go on
+/// publishing steps against a head that still shows the drive) and serves the
+/// published head until the fold publishes the new one.
 #[tokio::test]
 #[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
 async fn a_head_drive_deleted_in_the_recorder_folds_the_overlay() {
@@ -144,7 +145,9 @@ async fn a_head_drive_deleted_in_the_recorder_folds_the_overlay() {
             current: &head,
         })
         .expect("resolve");
-    assert_eq!(answer, LiveAnswer::Paused, "a 1.5 App is not told the head is current");
+    // The fold is a rebuild: until it publishes, the App is served the
+    // published head, as a 1.4 reader is.
+    assert_eq!(answer, LiveAnswer::NoOp { live_sequence: 0 }, "the published head stays served until the fold");
 
     // The fold publishes a head without the drive and the overlay serves again.
     Box::pin(full_import_now(&fixture)).await;

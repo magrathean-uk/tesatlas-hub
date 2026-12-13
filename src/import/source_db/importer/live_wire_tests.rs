@@ -755,7 +755,7 @@ async fn a_live_drive_and_charge_follow_later_recorder_edits_and_equal_a_full_pu
 }
 
 /// A live drive and charge deleted in the recorder: the overlay asks for a
-/// fold and pauses live service; the fold publishes a head without them, which
+/// fold and keeps serving the head until it is published; the fold publishes a head without them, which
 /// the App rebases to (a delete of rows it holds), and the other live drive is
 /// in it.
 #[tokio::test]
@@ -809,7 +809,8 @@ async fn a_live_drive_deleted_in_the_recorder_reaches_the_app_as_a_fold_without_
             })
             .expect("resolve")
     };
-    assert_eq!(query(&head, app_live), LiveAnswer::Paused, "live service waits for the fold");
+    // The fold waits for the rebuild; the published head stays served.
+    assert_eq!(query(&head, app_live), LiveAnswer::NoOp { live_sequence: app_live }, "the head stays served until the fold");
 
     // The fold: a full import publishes a new head; the overlay binds to it.
     Box::pin(import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(

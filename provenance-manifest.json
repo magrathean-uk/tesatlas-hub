@@ -607,6 +607,7 @@
         "src/api/server/tests/catalogue.rs",
         "src/api/server/tests/fleet_listener.rs",
         "src/api/server/tests/hub_sync.rs",
+        "src/api/server/tests/live_rebuild.rs",
         "src/api/server/tests/loopback_access.rs",
         "tools/interop/__init__.py"
       ]
