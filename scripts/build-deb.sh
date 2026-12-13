@@ -133,13 +133,16 @@ require_hub_source_commit "$binary" "$source_commit" || {
 # The Debian version carries the build's identity, so dpkg can tell two builds
 # of one product version apart and a rollback is a real downgrade:
 #   <upstream>-1+build<N>.<commit as letters>[.<flavour>]
-# N is the number of first-parent commits up to the source commit: it orders
-# builds on one branch whatever the builder's clock says, and a child commit
-# always sorts above its parent. The commit tells builds with one count apart;
-# its first 12 hex digits are written as the letters a..p (0 is a, f is p)
-# because dpkg compares a run of digits as a number, so 01a0 and 001a would be
-# equal, while letters compare as written and keep the hash order. A flavour
-# names a build with optional features compiled in (for example `sentry`, error
+# N is the number of commits reachable from the source commit, all parents
+# (`git rev-list --count`). A merge commit has more ancestors than either of its
+# parents, so on main, which is never rewritten, every build sorts above the
+# builds of the commits it contains whatever the builder's clock says. Release
+# packages are built from main; a build from any other branch is a test build
+# and its order against builds of other branches is not promised. The whole
+# commit follows the count, written as the letters a..p (0 is a, f is p) because
+# dpkg compares a run of digits as a number, so 01a0 and 001a would be equal,
+# while letters compare as written and keep the hash order. A flavour names a
+# build with optional features compiled in (for example `sentry`, error
 # reporting); it is letters only for the same reason and never shares a version
 # with the stock build of the same commit. See packaging/README.md.
 case "$flavour" in
@@ -151,24 +154,31 @@ if [ -n "$flavour" ] && { [ "$flavour_ok" != 1 ] || [ "${#flavour}" -gt 16 ]; };
     exit 65
 fi
 # In a git checkout that holds the source commit, the count is read from its
-# history and a caller's number that disagrees is refused. Without git history
-# (a source archive, a shallow clone) the caller states it.
+# history and a caller's number that disagrees is refused. A shallow checkout
+# holds a truncated history and would give a smaller count than the real one, so
+# it is refused unless the caller states the count. Without git history (a
+# source archive) the caller states it too.
 git_count=
-if [ -e "$root/.git" ] && command -v git >/dev/null 2>&1 \
-    && [ "$(git -C "$root" rev-parse --is-shallow-repository 2>/dev/null)" = false ] \
-    && git -C "$root" rev-parse --verify --quiet "$source_commit^{commit}" >/dev/null 2>&1; then
-    git_count=$(git -C "$root" rev-list --first-parent --count "$source_commit" 2>/dev/null) || git_count=
+if [ -e "$root/.git" ] && command -v git >/dev/null 2>&1; then
+    if [ "$(git -C "$root" rev-parse --is-shallow-repository 2>/dev/null)" != false ]; then
+        if [ -z "$commit_count" ]; then
+            echo "this is a shallow git checkout: its history is cut short, so the commit count would be wrong. Run 'git fetch --unshallow' (or 'git fetch --depth=2147483647') and build again, or pass --commit-count N from a full clone" >&2
+            exit 65
+        fi
+    elif git -C "$root" rev-parse --verify --quiet "$source_commit^{commit}" >/dev/null 2>&1; then
+        git_count=$(git -C "$root" rev-list --count "$source_commit" 2>/dev/null) || git_count=
+    fi
 fi
 if [ -n "$git_count" ]; then
     if [ -n "$commit_count" ] && [ "$commit_count" != "$git_count" ]; then
-        echo "commit count does not match the history of $source_commit ($git_count first-parent commits)" >&2
+        echo "commit count does not match the history of $source_commit ($git_count commits)" >&2
         exit 65
     fi
     commit_count=$git_count
 fi
 is_one_line "$commit_count" && printf '%s\n' "$commit_count" | grep -Eq '^[1-9][0-9]{0,8}$' \
-    || { echo "commit count must be the number of first-parent commits up to the source commit (a positive number without leading zeros, 9 digits at most); pass --commit-count when git history is unavailable" >&2; exit 65; }
-commit_code=$(printf '%s' "$source_commit" | cut -c 1-12 | tr '0123456789abcdef' 'abcdefghijklmnop')
+    || { echo "commit count must be the number of commits reachable from the source commit (a positive number without leading zeros, 9 digits at most); pass --commit-count when git history is unavailable" >&2; exit 65; }
+commit_code=$(printf '%s' "$source_commit" | tr '0123456789abcdef' 'abcdefghijklmnop')
 build_identity="build$commit_count.$commit_code"
 [ -z "$flavour" ] || build_identity="$build_identity.$flavour"
 case "$version" in

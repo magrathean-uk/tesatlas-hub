@@ -1378,7 +1378,7 @@ fi
 run_package good_amd64 amd64 || fail 'valid amd64 ELF rejected'
 grep -Eq '^strip --strip-unneeded .*/usr/bin/tesatlas-hub$' "$strip_log" \
     || fail 'the packaged amd64 binary was not stripped with the native strip'
-grep -Fqx "Version: 1.0.0-1+build735.abcdefghijkl" "$captured_control" \
+grep -Fqx "Version: 1.0.0-1+build735.abcdefghijklmnopabcdefghijklmnopabcdefgh" "$captured_control" \
     || fail 'stable semver was not mapped to a Debian revision with the build identity'
 grep -Fqx 'Depends: adduser, ca-certificates, systemd (>= 254), libc6 (>= 2.38), libgcc-s1 (>= 3.0)' \
     "$captured_control" || fail 'amd64 shared-library dependencies missing from control'
@@ -1394,11 +1394,11 @@ run_package good_arm64_static arm64 || fail 'valid static arm64 ELF rejected'
 grep -Fqx 'Depends: adduser, ca-certificates, systemd (>= 254)' "$captured_control" \
     || fail 'static arm64 package gained shared-library dependencies'
 run_package good_amd64 amd64 good 1.0.0-beta.1 || fail 'valid prerelease rejected'
-grep -Fqx "Version: 1.0.0~beta.1-1+build735.abcdefghijkl" "$captured_control" \
+grep -Fqx "Version: 1.0.0~beta.1-1+build735.abcdefghijklmnopabcdefghijklmnopabcdefgh" "$captured_control" \
     || fail 'prerelease does not sort before the stable Debian package'
 
-# Build identity: the Debian version orders builds by the first-parent commit
-# count of the build's branch (never by the caller's clock) and two different
+# Build identity: the Debian version orders builds by the commit's
+# ancestor count (never by the caller's clock) and two different
 # builds never compare equal under dpkg, whatever digits the hash holds.
 build_version() {
     build_count=$1
@@ -1439,8 +1439,8 @@ version_a_again=$(build_version 700 "$commit_a") || fail 'build A again was refu
 version_a_sentry=$(build_version 700 "$commit_a" sentry) || fail 'sentry build was refused'
 # Hex digit h of the commit becomes the letter at position h of a..p, so the
 # hash never holds a digit run for dpkg to compare as a number.
-[ "$version_a" = "1.0.0-1+build700.kkkkkkkkkkkk" ] || fail "build A version is $version_a"
-[ "$version_a_sentry" = "1.0.0-1+build700.kkkkkkkkkkkk.sentry" ] \
+[ "$version_a" = "1.0.0-1+build700.kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk" ] || fail "build A version is $version_a"
+[ "$version_a_sentry" = "1.0.0-1+build700.kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk.sentry" ] \
     || fail "sentry build version is $version_a_sentry"
 [ "$version_a" = "$version_a_again" ] || fail 'one build identity gave two Debian versions'
 [ "$version_a" != "$version_b" ] || fail 'two builds share one Debian version'
@@ -1466,7 +1466,7 @@ if command -v dpkg >/dev/null 2>&1; then
         || fail 'an earlier build does not sort below a later one'
     dpkg --compare-versions "$version_a_sentry" gt "$version_a" \
         || fail 'a flavour build does not sort above its stock build'
-    dpkg --compare-versions "$version_a" gt 1.0.0~beta.1-1+build701.llllllllllll \
+    dpkg --compare-versions "$version_a" gt 1.0.0~beta.1-1+build701.llllllllllllllllllllllllllllllllllllllll \
         || fail 'a prerelease sorts above the stable build'
     # The first build of the new scheme sorts above the last one without it.
     dpkg --compare-versions "$version_a" gt 1.0.0-1 \
@@ -1481,6 +1481,17 @@ if command -v dpkg >/dev/null 2>&1; then
     fi
     dpkg --compare-versions "$version_digits_two" lt "$version_digits_one" \
         || fail 'hash order is not kept for hashes that differ in a digit run'
+    # Two commits that share their first 12 hex digits and the count are still
+    # two builds: the whole commit is in the version.
+    version_prefix_one=$(build_version 700 aaaaaaaaaaaabbbbbbbbbbbbbbbbbbbbbbbbbbbb) \
+        || fail 'same-prefix build one was refused'
+    version_prefix_two=$(build_version 700 aaaaaaaaaaaacccccccccccccccccccccccccccc) \
+        || fail 'same-prefix build two was refused'
+    if dpkg --compare-versions "$version_prefix_one" eq "$version_prefix_two"; then
+        fail 'two commits with one 12-hex prefix and one count compare equal under dpkg'
+    fi
+    dpkg --compare-versions "$version_prefix_two" gt "$version_prefix_one" \
+        || fail 'hash order is not kept for commits that share a 12-hex prefix'
     # No two of these distinct builds are equal, and the order is the commit order.
     previous_version=
     for pairwise_prefix in 000000000000 000000000001 000000000010 000000010000 001000000000 \
@@ -1541,7 +1552,7 @@ for multiline_field in version commit; do
     [ "$multiline_status" -eq 65 ] || fail "a multiline $multiline_field exited $multiline_status, expected 65"
     [ ! -e "$test_root/multiline.deb" ] || fail "a multiline $multiline_field produced a package"
 done
-# In a git checkout the count comes from the first-parent history of the source
+# In a git checkout the count comes from the ancestor count of the source
 # commit; a caller-supplied count that disagrees is refused.
 if command -v git >/dev/null 2>&1; then
     git_fixture_run() {
@@ -1556,16 +1567,55 @@ if command -v git >/dev/null 2>&1; then
     git_fixture_run merge -q --no-ff -m merge side
     git_head=$(git -C "$package_fixture" rev-parse HEAD)
     [ "$(git -C "$package_fixture" rev-list --count HEAD)" = 4 ] || fail 'git fixture history is not what the test expects'
+    # The count is every ancestor, not the first-parent chain: a merge commit is
+    # always above both its parents, so a build of it is an upgrade from a build
+    # of either parent.
     git_count=$(build_version '' "$git_head") || fail 'a build in a git checkout without a count was refused'
-    git_code=$(printf '%s' "$git_head" | cut -c 1-12 | tr '0123456789abcdef' 'abcdefghijklmnop')
-    [ "$git_count" = "1.0.0-1+build3.$git_code" ] \
-        || fail "the git first-parent count was not used: $git_count"
-    build_version 3 "$git_head" >/dev/null || fail 'the correct commit count was refused in a git checkout'
+    git_code=$(printf '%s' "$git_head" | tr '0123456789abcdef' 'abcdefghijklmnop')
+    [ "$git_count" = "1.0.0-1+build4.$git_code" ] \
+        || fail "the git ancestor count was not used: $git_count"
+    build_version 4 "$git_head" >/dev/null || fail 'the correct commit count was refused in a git checkout'
     wrong_count_status=0
-    build_version 4 "$git_head" >/dev/null || wrong_count_status=$?
+    build_version 3 "$git_head" >/dev/null || wrong_count_status=$?
     [ "$wrong_count_status" -eq 65 ] || fail "a wrong commit count exited $wrong_count_status, expected 65"
     grep -Fq 'commit count does not match' "$test_root/build-version-output" \
         || fail 'a wrong commit count has no stable diagnostic'
+    # A branch of three commits, a commit on main, then a real merge: the first
+    # parent chain of the merge is shorter than the branch tip, the ancestor
+    # count is not.
+    git_fixture_run checkout -q -b feature
+    git_fixture_run commit -q --allow-empty -m feature-1
+    git_fixture_run commit -q --allow-empty -m feature-2
+    git_fixture_run commit -q --allow-empty -m feature-3
+    git_feature_tip=$(git -C "$package_fixture" rev-parse HEAD)
+    git_fixture_run checkout -q main
+    git_fixture_run commit -q --allow-empty -m third
+    git_fixture_run merge -q --no-ff -m merge-feature feature
+    git_merge_head=$(git -C "$package_fixture" rev-parse HEAD)
+    version_feature_tip=$(build_version '' "$git_feature_tip") || fail 'the branch tip build was refused'
+    version_merge_head=$(build_version '' "$git_merge_head") || fail 'the merge build was refused'
+    case "$version_merge_head" in
+        1.0.0-1+build9.*) : ;;
+        *) fail "the merge build does not carry its ancestor count: $version_merge_head" ;;
+    esac
+    if command -v dpkg >/dev/null 2>&1; then
+        dpkg --compare-versions "$version_merge_head" gt "$version_feature_tip" \
+            || fail 'a merge commit built after its branch tip sorts below it'
+    fi
+    # A shallow checkout cannot tell the count: it is refused unless the caller
+    # states the count, and the message says how to fetch the history.
+    printf '%s\n' "$git_merge_head" >"$package_fixture/.git/shallow"
+    shallow_status=0
+    build_version '' "$git_merge_head" >/dev/null || shallow_status=$?
+    [ "$shallow_status" -eq 65 ] || fail "a shallow checkout without a count exited $shallow_status, expected 65"
+    grep -Fq 'shallow' "$test_root/build-version-output" || fail 'a shallow checkout has no diagnostic'
+    grep -Fq 'git fetch --unshallow' "$test_root/build-version-output" \
+        || fail 'the shallow diagnostic does not say how to fetch the history'
+    version_shallow_stated=$(build_version 9 "$git_merge_head") \
+        || fail 'a shallow checkout with a stated count was refused'
+    [ "$version_shallow_stated" = "$version_merge_head" ] \
+        || fail "a stated count in a shallow checkout changed the version: $version_shallow_stated"
+    rm -f "$package_fixture/.git/shallow"
     rm -rf "$package_fixture/.git"
 fi
 if (

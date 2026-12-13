@@ -11,26 +11,31 @@ and apt can tell two builds apart and a rollback is a real downgrade:
 
 ```text
 <upstream>-1+build<N>.<commit as letters>[.<flavour>]
-2026.36.2-1+build736.abcdefghijkl
-2026.36.2-1+build736.abcdefghijkl.sentry
+2026.36.2-1+build736.abcdefghijklmnopabcdefghijklmnopabcdefgh
+2026.36.2-1+build736.abcdefghijklmnopabcdefghijklmnopabcdefgh.sentry
 ```
 
 - `<upstream>` is the binary's own version (`tesatlas-hub --version`). A
   prerelease `1.0.0-beta.1` becomes `1.0.0~beta.1` and sorts before `1.0.0`.
-- `<N>` is the number of first-parent commits up to the source commit
-  (`git rev-list --first-parent --count <commit>`). It orders builds on one
-  branch whatever the builder's clock says: a child commit always sorts above
-  its parent, so a later build is an upgrade and an earlier one a downgrade.
-  The builder reads it from git when the checkout holds the commit and refuses
-  a `--commit-count` that disagrees; without git history (a source archive, a
-  shallow clone) pass `--commit-count N`. `SOURCE_DATE_EPOCH` is still required
-  for reproducible file times but no longer enters the version.
-- The first 12 hex characters of `--source-commit` tell two builds with one count
-  apart. They are written as the letters `a` to `p` (`0` is `a`, `f` is `p`),
-  because dpkg compares a run of digits as a number, so hashes `01a0...` and
-  `001a...` would be equal. Letters compare as written, so no two distinct
-  hashes are equal and their order follows the hash. The binary already refuses
-  a mismatching commit.
+- `<N>` is the number of commits reachable from the source commit, through all
+  parents (`git rev-list --count <commit>`). A merge commit has more ancestors
+  than either parent, so on `main`, which is never rewritten, a later build is
+  always an upgrade and an earlier one a downgrade, whatever the builder's
+  clock says. **Release packages are built from `main`.** A build from any other
+  branch is a test build: its order against builds of other branches (or of
+  `main` after a rebase) is not promised. The builder reads `N` from git when
+  the checkout holds the commit and refuses a `--commit-count` that disagrees.
+  It refuses a shallow checkout, whose history is cut short, unless
+  `--commit-count N` is given: run `git fetch --unshallow` first (a source
+  archive has no history, so it takes `--commit-count N` from a full clone).
+  `SOURCE_DATE_EPOCH` is still required for reproducible file times but does not
+  enter the version.
+- The whole `--source-commit` (40 hex characters) follows the count, so two
+  commits with one count never share a version. It is written as the letters `a`
+  to `p` (`0` is `a`, `f` is `p`), because dpkg compares a run of digits as a
+  number, so hashes `01a0...` and `001a...` would be equal. Letters compare as
+  written, so no two distinct commits are equal and their order follows the
+  hash. The binary already refuses a mismatching commit.
 - `--flavour NAME` (1 to 16 lowercase letters, no digits, for the same reason)
   names a build with optional features compiled in. The only flavour today is
   `sentry`, the `sentry` cargo feature (opt-in error reporting). A flavour build
@@ -46,9 +51,12 @@ Consequences:
 
 - `apt install ./new.deb` upgrades and `apt install --allow-downgrades ./old.deb`
   (or `dpkg -i ./old.deb`) rolls back, without `--reinstall`.
-- A rollback keeps `/var/lib/tesatlas-hub`. It works while both builds use the
-  same data schema; an older schema build refuses newer data and leaves it
-  untouched (see `docs/releases/upgrade.md`).
+- A rollback keeps `/var/lib/tesatlas-hub`. A build from the first one that
+  reads the newer history refresh row downgrades in place while both builds use
+  the same data schema; an older build must not be installed over the newer
+  data, and you restore the backup you made before upgrading instead. A build
+  with an older data schema refuses newer data and leaves it untouched (see
+  `docs/releases/upgrade.md` for the first tolerant build and the steps).
 - `dpkg -s tesatlas-hub` names the exact build; `tesatlas-hub source` names its
   commit.
 

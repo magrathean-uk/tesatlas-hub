@@ -216,16 +216,18 @@ scripts/build-deb.sh \
   --legal-bundle "$HUB_BUILD/dependency-legal" \
   --version "$HUB_VERSION" --architecture "$HUB_ARCH" \
   --source-commit "$HUB_SOURCE_COMMIT" \
-  --commit-count "$(git rev-list --first-parent --count "$HUB_SOURCE_COMMIT")" \
+  --commit-count "$(git rev-list --count "$HUB_SOURCE_COMMIT")" \
   --output "$HUB_BUILD/tesatlas-hub_${HUB_VERSION}_${HUB_ARCH}.deb"
 ```
 
 The Debian version carries the build identity
-(`<version>-1+build<N>.<commit as letters>`), where `N` is the number of first-parent
-commits up to the source commit (`git rev-list --first-parent --count "$HUB_SOURCE_COMMIT"`),
-so versions follow commit order whatever the builder's clock says. The builder reads
-`N` from git when it can and refuses a `--commit-count` that disagrees; pass it when
-building from a source archive or a shallow clone. `SOURCE_DATE_EPOCH` is still set to the
+(`<version>-1+build<N>.<commit as letters>`), where `N` is the number of commits
+reachable from the source commit, all parents (`git rev-list --count "$HUB_SOURCE_COMMIT"`),
+so versions on `main` follow commit order whatever the builder's clock says. Build release
+packages from `main`; a build from another branch is a test build whose order is not
+promised. The builder reads `N` from git when it can and refuses a `--commit-count` that
+disagrees. It refuses a shallow clone: run `git fetch --unshallow` first, or pass the
+count from a full clone (`--commit-count N`, as for a source archive). `SOURCE_DATE_EPOCH` is still set to the
 commit time (`git show -s --format=%ct "$HUB_SOURCE_COMMIT"`) for reproducible file times.
 A build with optional cargo features passes `--flavour NAME` (letters only, for example
 `sentry` for `--features sentry`). The scheme is in [packaging/README.md](../../packaging/README.md).
