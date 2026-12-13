@@ -1,0 +1,485 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! hub-sync-v1@1.8.0 through the paired router: a client that selects the
+//! profile gets the stable manifest of the head and its chunks (per digest
+//! and in a bundle); every other request reads what it read before; an
+//! unknown selector gets the empty no-store `406`; and a rebuilt head reuses
+//! the stable chunks of the months it did not change.
+
+use super::pack_delivery::{Phone, authorised_get, body as bundle_body, pack_path, pair_phone};
+use super::*;
+use crate::{
+    hub_pack::{ProjectionFixedNumericV2_2, ProjectionFloat64BitsV2_2},
+    source_db_stage::{SourceDbStage, SourceDbStageLimits, SourceDbStageTable},
+    sync::physical_fragments::tests::{
+        physical_drive, physical_position, registered_admission_binding, seed_roots, seed_updates,
+    },
+    sync::physical_publication::{TEST_STABLE_CHUNKS, publish_sealed_physical_v3_stage},
+};
+
+const STABLE: &str = "hub-sync-v1@1.8.0";
+
+/// Builds stable chunks on this thread while it lives.
+struct StableChunksOn;
+
+impl StableChunksOn {
+    fn new() -> Self {
+        TEST_STABLE_CHUNKS.with(|cell| cell.set(Some(true)));
+        Self
+    }
+}
+
+impl Drop for StableChunksOn {
+    fn drop(&mut self) {
+        TEST_STABLE_CHUNKS.with(|cell| cell.set(None));
+    }
+}
+
+/// A synthetic history of whole UTC months from 2024-01: drives and the
+/// positions they own. `revised_month` re-projects one month's positions
+/// (another battery level), and `extra_day` adds the rows of one more day in
+/// the last month.
+#[derive(Clone, Copy)]
+struct History {
+    months: i64,
+    positions_per_month: i64,
+    drives_per_month: i64,
+    revised_month: Option<i64>,
+    extra_day: bool,
+}
+
+const PG_EPOCH_UNIX_DAYS: i64 = 10_957;
+const MICROS_PER_DAY: i64 = 86_400_000_000;
+
+fn unix_days(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+fn pg_us(index: i64, day: i64, second: i64) -> i64 {
+    let (year, month) = (2024 + index / 12, index % 12 + 1);
+    (unix_days(year, month, day) - PG_EPOCH_UNIX_DAYS) * MICROS_PER_DAY + second * 1_000_000
+}
+
+fn position(id: i64, drive_id: i64, date_pg_us: i64, level: i64) -> crate::source_db_projection::SourceDbPositionPhysicalV2_2 {
+    let mut position = physical_position();
+    position.id = i32::try_from(id).expect("position id");
+    position.drive_id = Some(i32::try_from(drive_id).expect("drive id"));
+    position.date_pg_us = date_pg_us;
+    position.latitude_e6 = ProjectionFixedNumericV2_2::Finite(51_000_000 + (id * 7_919) % 400_000);
+    position.longitude_e6 = ProjectionFixedNumericV2_2::Finite(-1_000_000 + (id * 104_729) % 900_000);
+    position.odometer = Some(ProjectionFloat64BitsV2_2((10_000.0 + id as f64 * 0.137).to_bits()));
+    position.battery_level = Some(i16::try_from(level % 100).expect("level"));
+    position
+}
+
+fn history_stage(root: &std::path::Path, name: &str, history: History) -> SourceDbStage {
+    let mut stage = SourceDbStage::create_physical_v3(
+        root.join(name),
+        SourceDbStageLimits {
+            max_rows: 1_000_000,
+            max_stage_bytes: 1024 * 1024 * 1024,
+            minimum_free_bytes: 0,
+        },
+    )
+    .expect("physical stage");
+    seed_roots(&mut stage);
+    let mut drives = Vec::new();
+    let mut positions = Vec::new();
+    for index in 0..history.months {
+        let revised = i64::from(history.revised_month == Some(index));
+        for n in 0..history.drives_per_month {
+            let id = index * history.drives_per_month + n + 1;
+            let mut drive = physical_drive();
+            drive.id = i32::try_from(id).expect("drive id");
+            drive.start_date_pg_us = pg_us(index, 1 + n % 25, 100 + n);
+            drive.end_date_pg_us = Some(drive.start_date_pg_us + 600_000_000);
+            drive.start_position_id = None;
+            drives.push((id, drive));
+        }
+        for n in 0..history.positions_per_month {
+            let id = index * history.positions_per_month + n + 1;
+            let drive_id = index * history.drives_per_month + n % history.drives_per_month + 1;
+            positions.push((id, position(id, drive_id, pg_us(index, 1 + n % 25, n % 80_000), n + revised)));
+        }
+    }
+    if history.extra_day {
+        let last = history.months - 1;
+        let drive_id = history.months * history.drives_per_month + 1;
+        let mut drive = physical_drive();
+        drive.id = i32::try_from(drive_id).expect("drive id");
+        drive.start_date_pg_us = pg_us(last, 27, 10);
+        drive.end_date_pg_us = Some(drive.start_date_pg_us + 600_000_000);
+        drive.start_position_id = None;
+        drives.push((drive_id, drive));
+        for n in 0..90 {
+            let id = history.months * history.positions_per_month + n + 1;
+            positions.push((id, position(id, drive_id, pg_us(last, 27, 20 + n), n)));
+        }
+    }
+    for page in positions.chunks(2_000) {
+        stage
+            .insert_page_parallel(SourceDbStageTable::Positions, page.iter().cloned())
+            .expect("positions");
+    }
+    stage
+        .insert_page_parallel(SourceDbStageTable::Drives, drives)
+        .expect("drives");
+    seed_updates(&mut stage, &[1]);
+    stage.seal().expect("sealed stage");
+    stage
+}
+
+struct Hub {
+    store: HubStore,
+    key: CursorKey,
+    app: Router,
+    phone: Phone,
+    vehicle_id: Uuid,
+    binding: crate::hub_pack::ProjectionBinding,
+    temp: tempfile::TempDir,
+}
+
+fn hub() -> Hub {
+    let temp = crate::private_tempdir().expect("private test root");
+    let store = HubStore::initialize(temp.path().join("store")).expect("store");
+    let key = CursorKey::from_bytes([0x18; 32]);
+    let binding = registered_admission_binding(&store);
+    let app = paired_router(store.clone(), &key);
+    let phone = pair_phone(&store, "phone");
+    Hub {
+        vehicle_id: binding.vehicle_id,
+        store,
+        key,
+        app,
+        phone,
+        binding,
+        temp,
+    }
+}
+
+impl Hub {
+    async fn publish(&self, name: &str, history: History) -> crate::db::PendingPhysicalV3Admission {
+        let stage = history_stage(self.temp.path(), name, history);
+        publish_sealed_physical_v3_stage(&self.store, &self.key, self.binding.clone(), stage)
+            .await
+            .expect("published head")
+            .admission
+    }
+
+    async fn manifest(&self, headers: &[(&str, &str)]) -> Response {
+        let mut request = Request::builder()
+            .uri(format!("/v1/vehicles/{}/sync/manifest", self.vehicle_id))
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.phone.bearer));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        self.app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn selected(&self, profile: &str) -> Response {
+        self.manifest(&[(SYNC_PROFILE_HEADER, profile), (SUPPORTED_SCHEMAS_HEADER, "2.1,2.2")])
+            .await
+    }
+
+    async fn get(&self, uri: &str) -> Response {
+        self.app
+            .clone()
+            .oneshot(authorised_get(uri, &self.phone.bearer))
+            .await
+            .unwrap()
+    }
+}
+
+async fn bytes_of(response: Response) -> Vec<u8> {
+    response.into_body().collect().await.unwrap().to_bytes().to_vec()
+}
+
+/// `(digest, compressed_bytes)` of each chunk of a signed manifest.
+fn chunk_list(manifest: &serde_json::Value) -> Vec<(Sha256Digest, u64)> {
+    manifest["chunks"]
+        .as_array()
+        .expect("chunks")
+        .iter()
+        .enumerate()
+        .map(|(index, chunk)| {
+            assert_eq!(chunk["chunk_index"], index, "chunks are numbered from 0 without gaps");
+            let pack = &chunk["pack"];
+            let digest: Sha256Digest = pack["sha256"].as_str().unwrap().parse().unwrap();
+            assert_eq!(pack["object_name"], format!("{digest}.sqlite.zst"));
+            (digest, pack["compressed_bytes"].as_u64().unwrap())
+        })
+        .collect()
+}
+
+/// The `hub_pack_metadata` keys and values of a compressed pack.
+fn pack_metadata(compressed: &[u8], scratch: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    let decoded = zstd::stream::decode_all(compressed).expect("zstd pack");
+    let path = scratch.join(format!("{}.sqlite", Sha256Digest::of_bytes(compressed)));
+    std::fs::write(&path, decoded).expect("decoded pack");
+    let connection = rusqlite::Connection::open(&path).expect("pack database");
+    let mut statement = connection
+        .prepare("SELECT key, value FROM hub_pack_metadata")
+        .expect("metadata");
+    statement
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .expect("metadata rows")
+        .map(|row| row.expect("metadata row"))
+        .collect()
+}
+
+/// Frames of a bundle body: (chunk index, digest).
+fn bundle_digests(mut bytes: &[u8]) -> Vec<(u32, Sha256Digest)> {
+    let mut frames = Vec::new();
+    while !bytes.is_empty() {
+        let index = u32::from_be_bytes(bytes[0..4].try_into().unwrap());
+        let length = usize::try_from(u64::from_be_bytes(bytes[4..12].try_into().unwrap())).unwrap();
+        let digest = Sha256Digest::of_bytes(&bytes[44..44 + length]);
+        assert_eq!(digest.as_bytes(), &bytes[12..44], "a frame carries the digest of its pack");
+        frames.push((index, digest));
+        bytes = &bytes[44 + length..];
+    }
+    frames
+}
+
+const SMALL: History = History {
+    months: 6,
+    positions_per_month: 300,
+    drives_per_month: 6,
+    revised_month: None,
+    extra_day: false,
+};
+
+#[tokio::test]
+async fn a_1_8_client_gets_the_stable_manifest_and_its_chunks() {
+    let _stable = StableChunksOn::new();
+    let hub = hub();
+    let head = hub.publish("head", SMALL).await;
+    let signing = ManifestSigning::from_cursor_key(&hub.key);
+    let head_bound = signing.signed_physical_manifest_document(&head).unwrap();
+
+    let response = hub.selected(STABLE).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let stable_raw = bytes_of(response).await;
+    let stable: serde_json::Value = serde_json::from_slice(&stable_raw).unwrap();
+    let bound: serde_json::Value = serde_json::from_slice(&head_bound).unwrap();
+    // The same head: identity members are the head-bound manifest's.
+    for member in ["manifest_id", "receipt_id", "vehicle_id", "kind", "schema_version", "sequence"] {
+        assert_eq!(stable[member], bound[member], "{member}");
+    }
+    let signature = &stable["signature"];
+    assert_eq!(signature["key_id"], signing.key_id());
+    let mut payload = stable.clone();
+    payload.as_object_mut().unwrap().remove("signature");
+    assert_eq!(
+        signature["signed_payload_sha256"],
+        Sha256Digest::of_bytes(&serde_jcs::to_vec(&payload).unwrap()).to_string()
+    );
+
+    // One chunk per month and table group, none of them a head-bound pack.
+    let chunks = chunk_list(&stable);
+    let bound_chunks = chunk_list(&bound);
+    assert!(chunks.len() >= SMALL.months as usize, "{} chunks", chunks.len());
+    assert!(chunks.iter().all(|chunk| !bound_chunks.contains(chunk)));
+    let scratch = hub.temp.path().join("decoded");
+    std::fs::create_dir_all(&scratch).unwrap();
+    for (digest, bytes) in &chunks {
+        let response = hub.get(&pack_path(*digest)).await;
+        assert_eq!(response.status(), StatusCode::OK, "stable chunk {digest}");
+        let pack = bytes_of(response).await;
+        assert_eq!(pack.len() as u64, *bytes);
+        assert_eq!(Sha256Digest::of_bytes(&pack), *digest);
+        let metadata = pack_metadata(&pack, &scratch);
+        assert_eq!(metadata["chunk_scope"], "stable_v1");
+        assert_eq!(metadata["publication_scope"], "hub_sync_v1_8_physical_stable");
+        for key in ["snapshot_id", "ordinal", "base_sequence", "head_sequence"] {
+            assert!(!metadata.contains_key(key), "{key} must not be in a stable chunk");
+        }
+        assert_eq!(metadata["vehicle_id"], hub.vehicle_id.to_string());
+    }
+
+    // The bundle of the manifest follows the stable manifest the device holds.
+    let bundle_uri = format!("/v1/vehicles/{}/sync/bundle?manifest_id={}", hub.vehicle_id, head.snapshot_id);
+    let response = hub.get(&bundle_uri).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let frames = bundle_digests(&bundle_body(response).await);
+    assert_eq!(
+        frames,
+        chunks.iter().enumerate().map(|(index, (digest, _))| (index as u32, *digest)).collect::<Vec<_>>()
+    );
+    // After a head-bound manifest of the same head, the bundle streams its packs.
+    assert_eq!(hub.selected(hub_sync_v1::HUB_SYNC_PROFILE_14).await.status(), StatusCode::OK);
+    let frames = bundle_digests(&bundle_body(hub.get(&bundle_uri).await).await);
+    assert_eq!(
+        frames,
+        bound_chunks.iter().enumerate().map(|(index, (digest, _))| (index as u32, *digest)).collect::<Vec<_>>()
+    );
+    // And the stable one again after another stable manifest.
+    assert_eq!(hub.selected(STABLE).await.status(), StatusCode::OK);
+    let frames = bundle_digests(&bundle_body(hub.get(&bundle_uri).await).await);
+    assert_eq!(frames.len(), chunks.len());
+    assert_eq!(frames[0].1, chunks[0].0);
+
+    // Reclaim keeps every stable chunk of the served head.
+    hub.store.reclaim_storage().expect("reclaim");
+    for (digest, _) in &chunks {
+        assert_eq!(hub.get(&pack_path(*digest)).await.status(), StatusCode::OK, "{digest} survives reclaim");
+    }
+}
+
+#[tokio::test]
+async fn clients_that_do_not_select_1_8_read_what_they_read_before() {
+    let _stable = StableChunksOn::new();
+    let hub = hub();
+    let head = hub.publish("head", SMALL).await;
+    let signing = ManifestSigning::from_cursor_key(&hub.key);
+    let head_bound = signing.signed_physical_manifest_document(&head).unwrap();
+    let stable_digests: Vec<_> = hub
+        .store
+        .physical_v3_stable_chunks(hub.vehicle_id, head.snapshot_id)
+        .unwrap()
+        .expect("the head has stable chunks")
+        .iter()
+        .map(|chunk| chunk.sha256.to_string())
+        .collect();
+
+    // 1.3 and 1.4 selections: exactly the signed head-bound document.
+    for profile in [HUB_SYNC_PROFILE_ID, hub_sync_v1::HUB_SYNC_PROFILE_14] {
+        let response = hub.selected(profile).await;
+        assert_eq!(response.status(), StatusCode::OK, "{profile}");
+        assert_eq!(bytes_of(response).await, head_bound, "{profile}");
+    }
+    // No selector: the legacy answer, naming no stable chunk.
+    let plain = hub.manifest(&[]).await;
+    let plain_status = plain.status();
+    let plain = String::from_utf8(bytes_of(plain).await).unwrap();
+    assert!(stable_digests.iter().all(|digest| !plain.contains(digest.as_str())));
+    let schema_only = hub.manifest(&[(SUPPORTED_SCHEMAS_HEADER, "2.1,2.2")]).await;
+    assert_eq!(schema_only.status(), plain_status);
+    let schema_only = String::from_utf8(bytes_of(schema_only).await).unwrap();
+    assert!(stable_digests.iter().all(|digest| !schema_only.contains(digest.as_str())));
+}
+
+#[tokio::test]
+async fn an_unknown_or_malformed_selector_gets_the_empty_no_store_406() {
+    let _stable = StableChunksOn::new();
+    let hub = hub();
+    hub.publish("head", SMALL).await;
+    let refusals: [&[(&str, &str)]; 5] = [
+        &[(SYNC_PROFILE_HEADER, "hub-sync-v1@1.9.0"), (SUPPORTED_SCHEMAS_HEADER, "2.1,2.2")],
+        &[(SYNC_PROFILE_HEADER, "hub-sync-v1@1.8.1"), (SUPPORTED_SCHEMAS_HEADER, "2.1,2.2")],
+        &[(SYNC_PROFILE_HEADER, STABLE)],
+        &[(SYNC_PROFILE_HEADER, STABLE), (SUPPORTED_SCHEMAS_HEADER, "2.2")],
+        &[(SYNC_PROFILE_HEADER, STABLE), (SYNC_PROFILE_HEADER, STABLE), (SUPPORTED_SCHEMAS_HEADER, "2.1,2.2")],
+    ];
+    for headers in refusals {
+        // The same answer every time: a client falls back, it never retries.
+        for _ in 0..3 {
+            let response = hub.manifest(headers).await;
+            assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE, "{headers:?}");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store", "{headers:?}");
+            assert!(response.headers().get(header::RETRY_AFTER).is_none(), "{headers:?}");
+            assert!(bytes_of(response).await.is_empty(), "{headers:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_head_without_stable_chunks_refuses_1_8_and_keeps_1_4() {
+    // Stable chunks off: a head published before this release.
+    let hub = hub();
+    let head = hub.publish("head", SMALL).await;
+    assert!(hub.store.physical_v3_stable_chunks(hub.vehicle_id, head.snapshot_id).unwrap().is_none());
+    let response = hub.selected(STABLE).await;
+    assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(bytes_of(response).await.is_empty());
+    // The fallback selector the client used before still answers.
+    assert_eq!(hub.selected(hub_sync_v1::HUB_SYNC_PROFILE_14).await.status(), StatusCode::OK);
+}
+
+/// Bytes of `after` whose digest `before` already named, and all bytes of `after`.
+fn reused(before: &[(Sha256Digest, u64)], after: &[(Sha256Digest, u64)]) -> (u64, u64) {
+    let held: std::collections::HashSet<_> = before.iter().map(|(digest, _)| *digest).collect();
+    let total = after.iter().map(|(_, bytes)| bytes).sum();
+    let reused = after.iter().filter(|(digest, _)| held.contains(digest)).map(|(_, bytes)| bytes).sum();
+    (reused, total)
+}
+
+#[tokio::test]
+async fn a_revision_rebuild_reuses_the_stable_chunks_of_unchanged_months() {
+    let _stable = StableChunksOn::new();
+    let hub = hub();
+    let history = History {
+        months: 36,
+        positions_per_month: 2_000,
+        drives_per_month: 20,
+        revised_month: None,
+        extra_day: false,
+    };
+    let first = hub.publish("first", history).await;
+    let stable_first = chunk_list(&serde_json::from_slice(&bytes_of(hub.selected(STABLE).await).await).unwrap());
+    let signing = ManifestSigning::from_cursor_key(&hub.key);
+    let bound_first =
+        chunk_list(&serde_json::from_slice(&signing.signed_physical_manifest_document(&first).unwrap()).unwrap());
+
+    // The projection revision is bumped: the whole history is projected again
+    // into a fresh stage, and one more day of rows has arrived meanwhile.
+    let second = hub
+        .publish("rebuilt", History { extra_day: true, ..history })
+        .await;
+    assert_ne!(second.snapshot_id, first.snapshot_id);
+    assert!(second.head_sequence > first.head_sequence);
+    let response = hub.selected(STABLE).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let stable_second: serde_json::Value = serde_json::from_slice(&bytes_of(response).await).unwrap();
+    assert_eq!(stable_second["manifest_id"], second.snapshot_id.to_string());
+    let stable_second = chunk_list(&stable_second);
+    let bound_second =
+        chunk_list(&serde_json::from_slice(&signing.signed_physical_manifest_document(&second).unwrap()).unwrap());
+
+    let (stable_reused, stable_total) = reused(&stable_first, &stable_second);
+    let (bound_reused, bound_total) = reused(&bound_first, &bound_second);
+    let percent = stable_reused as f64 * 100.0 / stable_total as f64;
+    eprintln!(
+        "revision rebuild: stable {} chunks, reuses {stable_reused} of {stable_total} bytes ({percent:.2} %); head-bound {} chunks, reuses {bound_reused} of {bound_total} bytes",
+        stable_second.len(),
+        bound_second.len(),
+    );
+    assert_eq!(bound_reused, 0, "a head-bound pack is never the pack of the next head");
+    assert!(percent >= 95.0, "stable chunks reuse {percent:.2} % of the bytes");
+
+    // A revision that changed the rows of one month changes only its chunks.
+    let third = hub
+        .publish("revised", History { extra_day: true, revised_month: Some(10), ..history })
+        .await;
+    assert_ne!(third.snapshot_id, second.snapshot_id);
+    let stable_third = chunk_list(&serde_json::from_slice(&bytes_of(hub.selected(STABLE).await).await).unwrap());
+    let (third_reused, third_total) = reused(&stable_second, &stable_third);
+    let changed = stable_third.iter().filter(|chunk| !stable_second.contains(chunk)).count();
+    eprintln!(
+        "one revised month: reuses {third_reused} of {third_total} bytes ({:.2} %), {changed} chunks changed",
+        third_reused as f64 * 100.0 / third_total as f64
+    );
+    assert!((1..=2).contains(&changed), "{changed} chunks changed");
+
+    // The device that was offered a chunk of an earlier head still fetches it
+    // under its lease after the rotation.
+    let gone = stable_first
+        .iter()
+        .find(|chunk| !stable_third.contains(chunk))
+        .expect("a chunk of the first head left");
+    assert_eq!(hub.get(&pack_path(gone.0)).await.status(), StatusCode::OK);
+    // Another device that was never offered it does not.
+    let other = pair_phone(&hub.store, "other");
+    let response = hub.app.clone().oneshot(authorised_get(&pack_path(gone.0), &other.bearer)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}

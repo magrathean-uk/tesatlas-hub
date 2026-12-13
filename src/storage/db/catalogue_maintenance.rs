@@ -51,6 +51,9 @@ fn referenced_pack_rows_with(
     rows.extend(prepared_map_pack_rows(connection, retired_expiry_cutoff_ms)?);
     rows.extend(physical_delta_pack_rows(connection, retired_expiry_cutoff_ms)?);
     rows.extend(pack_offer_rows(connection, retired_expiry_cutoff_ms)?);
+    // hub-sync-v1@1.8.0: the stable chunks of a vehicle's current and
+    // publishing heads.
+    rows.extend(stable_chunk_pack_rows(connection)?);
     let retired_rows = {
         let mut statement = connection
             .prepare(
@@ -310,6 +313,7 @@ fn pack_storage_classes(
     for (class, sql) in [
         (PackStorageClass::CurrentHead, "SELECT sha256 FROM pending_physical_v3_packs"),
         (PackStorageClass::CurrentHead, "SELECT sha256 FROM sync_packs"),
+        (PackStorageClass::CurrentHead, "SELECT sha256 FROM physical_v3_stable_chunks"),
         (PackStorageClass::FrozenBase, ""),
         (PackStorageClass::RetainedPriorHead, "SELECT sha256 FROM retained_physical_v3_packs"),
         (PackStorageClass::RetainedPriorHead, "SELECT pack_digest FROM sync_retired_lineage_packs"),
@@ -327,6 +331,9 @@ fn pack_storage_classes(
             continue;
         }
         if !leases && sql.contains("device_pack_offers") {
+            continue;
+        }
+        if sql.contains("physical_v3_stable_chunks") && !physical_v3_stable_chunks_present(connection)? {
             continue;
         }
         let digests = connection

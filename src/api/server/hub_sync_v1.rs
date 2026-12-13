@@ -11,6 +11,9 @@ const MAX_PROFILE_PACK_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_I_JSON_INTEGER: u64 = 9_007_199_254_740_991;
 pub(super) const HUB_SYNC_PROFILE_14: &str = "hub-sync-v1@1.4.0";
 pub(super) const HUB_SYNC_PROFILE_15: &str = "hub-sync-v1@1.5.0";
+/// Stable chunks: the bootstrap manifest of the same head, cut into
+/// month-keyed packs that name no head. Selected for the manifest only.
+pub(super) const HUB_SYNC_PROFILE_18: &str = "hub-sync-v1@1.8.0";
 pub(super) const PHYSICAL_DELTA_FORMAT: &str = "teslatlas-physical-v3-delta-v1"; // rename:keep (the App switches in lockstep, DEC-160)
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,6 +223,7 @@ pub(super) enum BootstrapSelection {
     Selected,
     Selected14,
     Selected15,
+    Selected18,
     Unsupported,
 }
 
@@ -239,6 +243,10 @@ pub(super) fn bootstrap_selection(headers: &HeaderMap) -> BootstrapSelection {
         && has_exact_single_header(headers, SUPPORTED_SCHEMAS_HEADER, b"2.1,2.2")
     {
         BootstrapSelection::Selected15
+    } else if has_exact_single_header(headers, SYNC_PROFILE_HEADER, HUB_SYNC_PROFILE_18.as_bytes())
+        && has_exact_single_header(headers, SUPPORTED_SCHEMAS_HEADER, b"2.1,2.2")
+    {
+        BootstrapSelection::Selected18
     } else {
         BootstrapSelection::Unsupported
     }
@@ -286,6 +294,7 @@ pub(super) async fn bootstrap_manifest(
                     Ok(false) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
                     Err(response) => return response,
                 }
+                record_head_bound_bootstrap(state, scope, vehicle_id);
                 return signed_control_response(
                     StatusCode::OK,
                     &Manifest22Payload {
@@ -317,6 +326,117 @@ pub(super) async fn bootstrap_manifest(
     state
         .sync_control_response(move |state| bootstrap_lineage_manifest(&state, vehicle_id))
         .await
+}
+
+/// A later bundle of this device for the head follows the head-bound
+/// manifest it was just given (hub-sync-v1@1.8.0 shares the manifest id).
+fn record_head_bound_bootstrap(state: &AppState, scope: VehicleScope, vehicle_id: Uuid) {
+    if let VehicleScope::Device(device_id) = scope {
+        state.pack_cache.stable_bootstraps.record_head_bound(device_id, vehicle_id);
+    }
+}
+
+/// A chunk of a vehicle's served physical head for the pack route: a
+/// head-bound pack, or a stable chunk of its hub-sync-v1@1.8.0 manifest.
+pub(super) fn current_physical_pack(
+    state: &AppState,
+    digest: Sha256Digest,
+    scope: VehicleScope,
+) -> Result<Option<crate::db::StoredPack>, crate::db::StoreError> {
+    let heads = Some(&state.pack_cache.heads);
+    match state.store.pending_physical_v3_pack_for_digest_with(digest, scope, heads)? {
+        Some(pack) => Ok(Some(pack)),
+        None => state.store.stable_physical_v3_pack_for_digest(digest, scope, heads),
+    }
+}
+
+/// The hub-sync-v1@1.8.0 bootstrap: the signed schema 2.2 manifest of the
+/// vehicle's public physical head, naming its stable chunks instead of its
+/// head-bound packs. Every member but `chunks` is the 1.3/1.4 manifest's. A
+/// head with no stable chunks (published before this release, or its stable
+/// build failed), a vehicle with no public physical head and a Hub without a
+/// signing key all answer with the empty `406` of an unserved selector, so a
+/// client falls back to the selector it used before, once.
+pub(super) fn bootstrap_manifest_stable(
+    state: &AppState,
+    scope: VehicleScope,
+    vehicle_id: Uuid,
+) -> Response {
+    let Some(signing) = state.manifest_signing.as_deref() else {
+        tracing::error!(%vehicle_id, "manifest signing key is unavailable");
+        return unavailable_bootstrap_manifest();
+    };
+    let mut reselected = false;
+    loop {
+        let admission = match state
+            .store
+            .pending_physical_v3_control_admission_for_vehicle(vehicle_id)
+        {
+            Ok(Some(admission)) if crate::db::physical_v3_admission_is_public(&admission) => admission,
+            Ok(_) => return unavailable_bootstrap_manifest(),
+            Err(error) => {
+                tracing::error!(%error, %vehicle_id, "cannot load admitted physical bootstrap");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        };
+        let chunks = match state
+            .store
+            .physical_v3_stable_chunks(vehicle_id, admission.snapshot_id)
+        {
+            Ok(Some(chunks)) => chunks,
+            Ok(None) => return unavailable_bootstrap_manifest(),
+            Err(error) => {
+                tracing::error!(%error, %vehicle_id, "cannot load the stable chunks of the head");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        };
+        match record_pack_offers(
+            state,
+            scope,
+            vehicle_id,
+            &admission.receipt_id,
+            chunks
+                .iter()
+                .map(|chunk| (chunk.sha256, crate::db::PackOfferKind::Physical)),
+        ) {
+            Ok(true) => {}
+            Ok(false) if !reselected => {
+                reselected = true;
+                continue;
+            }
+            Ok(false) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            Err(response) => return response,
+        }
+        if let VehicleScope::Device(device_id) = scope {
+            state
+                .pack_cache
+                .stable_bootstraps
+                .record(device_id, vehicle_id, admission.snapshot_id);
+        }
+        return signed_control_response(
+            StatusCode::OK,
+            &Manifest22Payload {
+                manifest_id: admission.snapshot_id.to_string(),
+                receipt_id: admission.receipt_id,
+                vehicle_id,
+                kind: "snapshot",
+                schema_version: "2.2",
+                sequence: admission.head_sequence,
+                chunks: chunks
+                    .iter()
+                    .map(|chunk| WireChunk {
+                        chunk_index: chunk.ordinal,
+                        pack: WirePack {
+                            object_name: format!("{}.sqlite.zst", chunk.sha256),
+                            sha256: chunk.sha256.to_string(),
+                            compressed_bytes: chunk.compressed_bytes,
+                        },
+                    })
+                    .collect(),
+            },
+            signing,
+        );
+    }
 }
 
 /// The schema-2.1 bootstrap answer for a vehicle with no admitted physical
@@ -976,6 +1096,7 @@ pub(super) fn bootstrap_manifest_live(state: &AppState, scope: VehicleScope, veh
             Ok(false) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
             Err(response) => return response,
         }
+        record_head_bound_bootstrap(state, scope, vehicle_id);
         return match signing.signed_physical_manifest_document_live(&admission) {
             Ok(bytes) => bounded_control_json_bytes(StatusCode::OK, bytes, false)
                 .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response()),

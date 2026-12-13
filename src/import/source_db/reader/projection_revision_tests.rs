@@ -291,6 +291,13 @@ const LEDGER: &[Pin] = &[
             "Refresh bases add recorder enum digests by value beside the legacy ones and record them on an unchanged refresh. Only change detection moves; capture, decoding, projection and published rows for the same source rows are unchanged.",
         ),
     },
+    Pin {
+        revision: 2,
+        sources: "f038429d6159a83a8f411fbc952e85e0391e3246486ce1bd9481788e12959922",
+        decision: Decision::NoOutputChange(
+            "Physical heads also get hub-sync-v1@1.8.0 stable chunks, a second representation catalogued beside the head-bound packs. Head-bound packs, manifests, digests and published rows for the same source rows are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -315,6 +322,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "2a932e8ed7bdd78ae22c415528a4c74e029c3a93654e5788064ea55e62423efd",
     "bc14fb6647dc88375baeb41556c2a473d9f715df5702365b68bce737bd83a518",
     "f8d8f2a34ce33099dac9bbcea7555c63d0e5601e47640f0468d55a3838957e0a",
+    "870e5b02a3e1eb98a22d12053d8872a88c9c04c83412426bdc14995cea9afba1",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

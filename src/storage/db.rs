@@ -1523,6 +1523,7 @@ include!("db/history_view_refresh.rs");
 include!("db/live_overlay_input.rs");
 include!("db/history_rebuild.rs");
 include!("db/pack_offers.rs");
+include!("db/stable_chunks.rs");
 include!("db/frozen_physical_base.rs");
 include!("db/live_sync.rs");
 include!("db/import_finalization.rs");

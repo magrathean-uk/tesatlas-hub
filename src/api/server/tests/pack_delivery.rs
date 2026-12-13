@@ -252,7 +252,7 @@ async fn body_len(response: Response) -> usize {
     body(response).await.len()
 }
 
-async fn body(response: Response) -> Vec<u8> {
+pub(super) async fn body(response: Response) -> Vec<u8> {
     // Copy each frame as it arrives, like a writer that has consumed it.
     // collect() would retain every frame permit until the end of the body.
     let (bytes, failed) = drain_until_error(response).await;

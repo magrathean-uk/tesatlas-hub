@@ -56,6 +56,9 @@ pub(super) struct PackServeCache {
     settle_seconds: i64,
     /// The served physical heads, loaded once per catalogue state.
     pub(super) heads: crate::db::ServedHeadCache,
+    /// Which bootstrap manifest (stable or head-bound) each device was last
+    /// given, for the bundle route (hub-sync-v1@1.8.0).
+    pub(super) stable_bootstraps: super::pack_bundle::StableBootstraps,
     /// Packs read and hashed, for tests that prove a check is not repeated.
     #[cfg(test)]
     pub(super) hashed: std::sync::atomic::AtomicUsize,
@@ -73,6 +76,7 @@ impl PackServeCache {
             verified: Mutex::new(HashMap::new()),
             settle_seconds,
             heads: crate::db::ServedHeadCache::default(),
+            stable_bootstraps: super::pack_bundle::StableBootstraps::default(),
             #[cfg(test)]
             hashed: std::sync::atomic::AtomicUsize::new(0),
         }

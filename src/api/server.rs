@@ -1973,6 +1973,7 @@ async fn manifest(
             return hub_sync_v1::bootstrap_manifest(&state, scope, vehicle_id, true).await;
         }
         hub_sync_v1::BootstrapSelection::Selected15 => return hub_sync_v1::bootstrap_manifest_live(&state, scope, vehicle_id),
+        hub_sync_v1::BootstrapSelection::Selected18 => return hub_sync_v1::bootstrap_manifest_stable(&state, scope, vehicle_id),
         hub_sync_v1::BootstrapSelection::Unsupported => {
             return hub_sync_v1::unavailable_bootstrap_manifest();
         }
@@ -2327,10 +2328,10 @@ async fn pack(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Re
     let mut leased = false;
     let (stored, verify_digest) = match state.store.pack_for_digest_in_scope(digest, scope) {
         Ok(Some(pack)) => (pack, false),
-        Ok(None) => match state.store.pending_physical_v3_pack_for_digest_with(
+        Ok(None) => match hub_sync_v1::current_physical_pack(
+            &state,
             digest,
             scope,
-            Some(&state.pack_cache.heads),
         ) {
             Ok(Some(pack)) => (pack, true),
             Ok(None) => {

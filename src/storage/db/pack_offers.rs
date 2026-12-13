@@ -145,12 +145,21 @@ impl PackOfferKind {
     /// a prepared month built from it.
     fn catalogued_sql(self) -> &'static str {
         match self {
+            // A head-bound chunk of the head, or a stable chunk of its
+            // hub-sync-v1@1.8.0 manifest.
             Self::Physical => {
-                "SELECT pack.compressed_bytes FROM pending_physical_v3_packs AS pack
-                   JOIN pending_physical_v3_admissions AS head
-                     ON head.snapshot_id = pack.snapshot_id
-                  WHERE pack.sha256 = ?1 AND head.vehicle_id = ?2 AND head.receipt_id = ?3
-                  LIMIT 1"
+                "SELECT compressed_bytes FROM (
+                     SELECT pack.compressed_bytes FROM pending_physical_v3_packs AS pack
+                       JOIN pending_physical_v3_admissions AS head
+                         ON head.snapshot_id = pack.snapshot_id
+                      WHERE pack.sha256 = ?1 AND head.vehicle_id = ?2 AND head.receipt_id = ?3
+                     UNION ALL
+                     SELECT stable.compressed_bytes FROM physical_v3_stable_chunks AS stable
+                       JOIN pending_physical_v3_admissions AS head
+                         ON head.snapshot_id = stable.snapshot_id
+                        AND head.vehicle_id = stable.vehicle_id
+                      WHERE stable.sha256 = ?1 AND head.vehicle_id = ?2 AND head.receipt_id = ?3
+                 ) LIMIT 1"
             }
             Self::Delta => {
                 "SELECT pack.compressed_bytes FROM physical_v3_delta_packs AS pack

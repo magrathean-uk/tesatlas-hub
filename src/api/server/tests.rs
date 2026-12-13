@@ -66,6 +66,9 @@ mod pack_delivery;
 #[path = "tests/live_wait.rs"]
 mod live_wait_tests;
 
+#[path = "tests/stable_chunks.rs"]
+mod stable_chunks;
+
 #[path = "tests/receiver.rs"]
 mod receiver;
 
