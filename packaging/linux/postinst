@@ -370,15 +370,34 @@ fi
 
 install -d -o tesatlas -g tesatlas -m 0700 "$data_dir"
 # The capture area for imports is private from the first install, not whatever
-# the umask of the first import leaves. An existing folder is brought to the
-# same owner and mode; a link or a file in its place is refused.
-if [ -e "$data_dir/imports" ] || [ -L "$data_dir/imports" ]; then
-    [ -d "$data_dir/imports" ] && [ ! -L "$data_dir/imports" ] || {
-        echo "Tesatlas Hub imports folder is not a plain directory: $data_dir/imports" >&2
-        exit 1
-    }
-fi
-install -d -o tesatlas -g tesatlas -m 0700 "$data_dir/imports"
+# the umask of the first import leaves. tesatlas owns the folder that holds it
+# and can replace it with a link at any moment, so root never runs a command that
+# follows a link in there: the folder is made and tightened as tesatlas, so a
+# swap can only reach what that account could already change, and root's one
+# step (the owner, with -h so a link is never followed) cannot be redirected.
+# Something other than a plain directory is left as it is with a warning, and the
+# package carries on: this step must not stop an upgrade after preinst has
+# stopped the Hub and dpkg has unpacked the new build. The Hub's own start checks
+# decide whether such a folder is usable.
+ensure_imports_folder() {
+    imports_dir=$data_dir/imports
+    if [ -L "$imports_dir" ] || { [ -e "$imports_dir" ] && [ ! -d "$imports_dir" ]; }; then
+        echo "warning: Tesatlas Hub imports folder is not a plain directory: $imports_dir; left as it is" >&2
+        return 0
+    fi
+    if [ ! -e "$imports_dir" ]; then
+        "$runuser_binary" -u tesatlas -- mkdir -m 0700 -- "$imports_dir" 2>/dev/null || true
+    fi
+    if [ -L "$imports_dir" ] || [ ! -d "$imports_dir" ]; then
+        echo "warning: Tesatlas Hub imports folder is not a plain directory: $imports_dir; left as it is" >&2
+        return 0
+    fi
+    chown -h tesatlas:tesatlas "$imports_dir" 2>/dev/null || true
+    "$runuser_binary" -u tesatlas -- chmod 0700 -- "$imports_dir" 2>/dev/null \
+        || echo "warning: could not set Tesatlas Hub imports folder to 0700: $imports_dir" >&2
+    return 0
+}
+ensure_imports_folder
 remove_stale_library_folder
 install -d -o root -g tesatlas -m 0750 /etc/tesatlas-hub
 if [ -e "$config_file" ] || [ -L "$config_file" ]; then

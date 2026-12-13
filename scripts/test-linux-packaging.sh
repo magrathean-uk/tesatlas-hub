@@ -139,6 +139,7 @@ printf '%s\n' \
 chmod 0755 "$maintainer_bin/dpkg-maintscript-helper"
 export MAINTSCRIPT_LOG="$maintscript_log"
 export TEST_ROOT="$test_root"
+export TEST_REAL_PATH="$PATH"
 : > "$maintscript_log"
 printf '%s\n' \
     '#!/bin/sh' \
@@ -148,6 +149,10 @@ printf '%s\n' \
     '    for dir_argument; do :; done' \
     '    printf "%s\\n" "$*" >> "$TEST_ROOT/install-dirs.log"' \
     '    case "$dir_argument" in "$TEST_ROOT"/*) mkdir -p "$dir_argument" ;; esac' \
+    '    install_mode=' \
+    '    previous_argument=' \
+    '    for mode_argument; do [ "$previous_argument" = -m ] && install_mode=$mode_argument; previous_argument=$mode_argument; done' \
+    '    case "$dir_argument" in "$TEST_ROOT"/*) [ -z "$install_mode" ] || chmod "$install_mode" "$dir_argument" ;; esac' \
     '    exit 0' \
     '    ;;' \
     'esac' \
@@ -169,6 +174,8 @@ printf '%s\n' \
 chmod 0755 "$maintainer_bin/timeout"
 printf '%s\n' \
     '#!/bin/sh' \
+    '# The folder commands the package runs as the service account run for real.' \
+    'case "${4:-}" in mkdir|chmod) shift 3; PATH=$TEST_REAL_PATH; export PATH; exec "$@" ;; esac' \
     'printf "%s\\n" "$*" >> "$HUB_STATUS_LOG"' \
     'case " $* " in' \
     '  *" bootstrap "*)' \
@@ -314,19 +321,45 @@ require_log 'daemon-reload'
 if grep -Fqx 'restart tesatlas-hub.service' "$systemctl_log"; then
     fail 'inactive initial install restarted service'
 fi
-grep -Fqx -- "-d -o tesatlas -g tesatlas -m 0700 $test_root/data/imports" "$test_root/install-dirs.log" \
-    || fail 'a fresh install did not create the imports folder as tesatlas 0700'
+# The imports folder: root never runs a command that follows a link inside the
+# service account's folder. A fresh install makes it as tesatlas, 0700.
+imports_mode() {
+    ls -ld "$test_root/data/imports" | cut -c1-10
+}
+if grep -Fq imports "$test_root/install-dirs.log"; then
+    fail 'postinst ran install on the imports folder as root'
+fi
+[ -d "$test_root/data/imports" ] && [ ! -L "$test_root/data/imports" ] \
+    || fail 'a fresh install did not create the imports folder'
+[ "$(imports_mode)" = drwx------ ] || fail "a fresh install made imports $(imports_mode), expected 0700"
+# An existing folder that is too open is tightened to 0700.
+chmod 0755 "$test_root/data/imports"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
+    sh "$test_root/postinst" configure ''
+[ "$(imports_mode)" = drwx------ ] \
+    || fail "an existing imports folder was left $(imports_mode), expected 0700"
+# A link (or a file) in its place is warned about and left alone: the package
+# still configures, so a stopped Hub is not left stopped half way through an upgrade.
 mkdir -p "$test_root/imports-elsewhere"
-ln -s "$test_root/imports-elsewhere" "$test_root/data/imports-link-probe"
+chmod 0755 "$test_root/imports-elsewhere"
 rm -rf "$test_root/data/imports"
 ln -s "$test_root/imports-elsewhere" "$test_root/data/imports"
-if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
-    sh "$test_root/postinst" configure '' >"$test_root/imports-link-output" 2>&1; then
-    fail 'an imports link was accepted'
-fi
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
+    sh "$test_root/postinst" configure '' >"$test_root/imports-link-output" 2>&1 \
+    || fail 'an imports link made the install fail'
 grep -Fq 'imports folder is not a plain directory' "$test_root/imports-link-output" \
-    || fail 'an imports link has no stable diagnostic'
-rm -f "$test_root/data/imports" "$test_root/data/imports-link-probe"
+    || fail 'an imports link has no stable warning'
+[ -L "$test_root/data/imports" ] || fail 'the imports link was replaced'
+[ "$(ls -ld "$test_root/imports-elsewhere" | cut -c1-10)" = drwxr-xr-x ] \
+    || fail 'postinst changed the mode of the folder a link pointed at'
+rm -f "$test_root/data/imports"
+: > "$test_root/data/imports"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
+    sh "$test_root/postinst" configure '' >"$test_root/imports-file-output" 2>&1 \
+    || fail 'a file at imports made the install fail'
+grep -Fq 'imports folder is not a plain directory' "$test_root/imports-file-output" \
+    || fail 'a file at imports has no stable warning'
+rm -f "$test_root/data/imports"
 grep -Fqx '[geocoder]' "$config_file" || fail 'minimal config did not disable geocoder explicitly'
 grep -Fqx '[terrain]' "$config_file" || fail 'minimal config did not disable terrain explicitly'
 
@@ -382,6 +415,32 @@ PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub
 require_log 'reset-failed tesatlas-hub.service'
 require_log 'start tesatlas-hub.service'
 [ ! -e "$upgrade_backup" ] || fail 'failed-service recovery retained old payload'
+
+# A link at imports during an upgrade: preinst stopped the Hub and dpkg unpacked
+# the new build, so postinst must warn, finish configuring and start the Hub
+# again as it was recorded, not exit half configured with the service down.
+: > "$systemctl_log"
+printf '%s\n' old-binary > "$installed_binary"
+printf '%s\n' old-unit > "$installed_unit"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
+    sh "$test_root/preinst" upgrade 1.0.0
+printf '%s\n' new-binary > "$installed_binary"
+printf '%s\n' new-unit > "$installed_unit"
+rm -rf "$test_root/data/imports"
+ln -s "$test_root/imports-elsewhere" "$test_root/data/imports"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_READY=1 \
+    sh "$test_root/postinst" configure 1.0.0 >"$test_root/imports-link-upgrade-output" 2>&1 \
+    || fail 'an imports link failed the upgrade'
+grep -Fq 'imports folder is not a plain directory' "$test_root/imports-link-upgrade-output" \
+    || fail 'an imports link in an upgrade has no warning'
+require_log 'start tesatlas-hub.service'
+[ -L "$test_root/data/imports" ] || fail 'the imports link was replaced during the upgrade'
+[ ! -e "$upgrade_backup" ] || fail 'an imports link left the upgrade backup behind'
+[ ! -e "$maintainer_state" ] || fail 'an imports link left the recorded service state behind'
+assert_file_is "$installed_binary" new-binary 'an imports link rolled the new build back'
+rm -f "$test_root/data/imports"
 
 # The retired sidecars: no published package ever shipped them, so an upgrade
 # does not migrate or restore them. preinst refuses before it changes anything
@@ -1238,7 +1297,7 @@ not-an-epoch'; export SOURCE_DATE_EPOCH ;;
         FAKE_HUB_VERSION=1.0.0 FAKE_HUB_SOURCE_COMMIT=$source_commit \
             PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
             sh "$package_builder" --binary fake-binary --version 1.0.0 \
-            --source-commit "$source_commit" --architecture amd64 \
+            --source-commit "$source_commit" --commit-count 735 --architecture amd64 \
             --output "$bad_source_date_epoch_package" \
             --legal-bundle "$legal_bundle_base"
     ) >"$bad_source_date_epoch_output" 2>&1; then
@@ -1263,7 +1322,7 @@ run_package() {
         package_shlibdeps_mode=${3:-good}
         package_version=${4:-1.0.0}
         set -- --binary fake-binary --version "$package_version" \
-            --source-commit "$source_commit" \
+            --source-commit "$source_commit" --commit-count 735 \
             --architecture "$package_architecture" --output "$test_root/output.deb" \
             --legal-bundle "$legal_bundle_base"
         FAKE_HUB_VERSION=$package_version FAKE_HUB_SOURCE_COMMIT=$source_commit \
@@ -1287,7 +1346,7 @@ if (
     cd "$test_root"
     PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
         sh "$package_builder" --binary fake-binary-link \
-        --version 1.0.0 --source-commit "$source_commit" \
+        --version 1.0.0 --source-commit "$source_commit" --commit-count 735 \
         --architecture amd64 --output "$test_root/symlink.deb"
 ) >"$test_root/symlink-output" 2>&1; then
     fail 'symlinked binary accepted'
@@ -1302,7 +1361,7 @@ for retired_option in --command-proxy-binary --fleet-telemetry-binary \
         cd "$test_root"
         PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
             sh "$package_builder" --binary fake-binary \
-            --version 1.0.0 --source-commit "$source_commit" \
+            --version 1.0.0 --source-commit "$source_commit" --commit-count 735 \
             --architecture amd64 --output "$test_root/retired-option.deb" \
             --legal-bundle "$legal_bundle_base" "$retired_option" fake-binary
     ) >"$test_root/retired-option-output" 2>&1 || retired_status=$?
@@ -1319,7 +1378,7 @@ fi
 run_package good_amd64 amd64 || fail 'valid amd64 ELF rejected'
 grep -Eq '^strip --strip-unneeded .*/usr/bin/tesatlas-hub$' "$strip_log" \
     || fail 'the packaged amd64 binary was not stripped with the native strip'
-grep -Fqx "Version: 1.0.0-1+build${SOURCE_DATE_EPOCH}.g0123456789ab" "$captured_control" \
+grep -Fqx "Version: 1.0.0-1+build735.abcdefghijkl" "$captured_control" \
     || fail 'stable semver was not mapped to a Debian revision with the build identity'
 grep -Fqx 'Depends: adduser, ca-certificates, systemd (>= 254), libc6 (>= 2.38), libgcc-s1 (>= 3.0)' \
     "$captured_control" || fail 'amd64 shared-library dependencies missing from control'
@@ -1335,15 +1394,18 @@ run_package good_arm64_static arm64 || fail 'valid static arm64 ELF rejected'
 grep -Fqx 'Depends: adduser, ca-certificates, systemd (>= 254)' "$captured_control" \
     || fail 'static arm64 package gained shared-library dependencies'
 run_package good_amd64 amd64 good 1.0.0-beta.1 || fail 'valid prerelease rejected'
-grep -Fqx "Version: 1.0.0~beta.1-1+build${SOURCE_DATE_EPOCH}.g0123456789ab" "$captured_control" \
+grep -Fqx "Version: 1.0.0~beta.1-1+build735.abcdefghijkl" "$captured_control" \
     || fail 'prerelease does not sort before the stable Debian package'
 
-# Build identity: two builds of one product version get different Debian
-# versions that order by build time, and a flavour is named distinctly.
+# Build identity: the Debian version orders builds by the first-parent commit
+# count of the build's branch (never by the caller's clock) and two different
+# builds never compare equal under dpkg, whatever digits the hash holds.
 build_version() {
-    build_epoch=$1
+    build_count=$1
     build_commit=$2
     build_flavour=${3:-}
+    build_epoch=${4:-1789859251}
+    build_status=0
     (
         cd "$test_root"
         SOURCE_DATE_EPOCH=$build_epoch
@@ -1351,6 +1413,7 @@ build_version() {
         set -- --binary fake-binary --version 1.0.0 --source-commit "$build_commit" \
             --architecture amd64 --output "$test_root/build-version.deb" \
             --legal-bundle "$legal_bundle_base"
+        [ -z "$build_count" ] || set -- "$@" --commit-count "$build_count"
         [ -z "$build_flavour" ] || set -- "$@" --flavour "$build_flavour"
         FAKE_HUB_VERSION=1.0.0 FAKE_HUB_SOURCE_COMMIT=$build_commit \
             FAKE_ELF_MODE=good_amd64 FAKE_SHLIBDEPS_MODE=good \
@@ -1364,47 +1427,153 @@ build_version() {
             EXPECTED_HISTORY_EXAMPLE="$root/packaging/linux/config.history-only.example.toml" \
             STRIP_LOG="$strip_log" PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
             sh "$package_builder" "$@"
-    ) >"$test_root/build-version-output" 2>&1 || return 1
+    ) >"$test_root/build-version-output" 2>&1 || build_status=$?
+    [ "$build_status" -eq 0 ] || return "$build_status"
     sed -n 's/^Version: //p' "$captured_control"
 }
 commit_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 commit_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-version_a=$(build_version 1789859251 "$commit_a") || fail 'build A was refused'
-version_b=$(build_version 1789859999 "$commit_b") || fail 'build B was refused'
-version_a_again=$(build_version 1789859251 "$commit_a") || fail 'build A again was refused'
-version_a_sentry=$(build_version 1789859251 "$commit_a" sentry) || fail 'sentry build was refused'
-[ "$version_a" = "1.0.0-1+build1789859251.gaaaaaaaaaaaa" ] || fail "build A version is $version_a"
+version_a=$(build_version 700 "$commit_a") || fail 'build A was refused'
+version_b=$(build_version 701 "$commit_b") || fail 'build B was refused'
+version_a_again=$(build_version 700 "$commit_a") || fail 'build A again was refused'
+version_a_sentry=$(build_version 700 "$commit_a" sentry) || fail 'sentry build was refused'
+# Hex digit h of the commit becomes the letter at position h of a..p, so the
+# hash never holds a digit run for dpkg to compare as a number.
+[ "$version_a" = "1.0.0-1+build700.kkkkkkkkkkkk" ] || fail "build A version is $version_a"
+[ "$version_a_sentry" = "1.0.0-1+build700.kkkkkkkkkkkk.sentry" ] \
+    || fail "sentry build version is $version_a_sentry"
 [ "$version_a" = "$version_a_again" ] || fail 'one build identity gave two Debian versions'
 [ "$version_a" != "$version_b" ] || fail 'two builds share one Debian version'
-[ "$version_a_sentry" = "1.0.0-1+build1789859251.gaaaaaaaaaaaa.sentry" ] \
-    || fail "sentry build version is $version_a_sentry"
 [ "$version_a" != "$version_a_sentry" ] || fail 'a flavour build shares the stock version'
-# Builds from one second still differ by commit.
-version_same_second=$(build_version 1789859251 "$commit_b") || fail 'same-second build was refused'
-[ "$version_same_second" != "$version_a" ] || fail 'same-second builds share one Debian version'
+# The version does not depend on the caller's clock.
+version_a_other_clock=$(build_version 700 "$commit_a" '' 1000) || fail 'build A at another epoch was refused'
+[ "$version_a" = "$version_a_other_clock" ] || fail 'SOURCE_DATE_EPOCH changed the Debian version'
 if command -v dpkg >/dev/null 2>&1; then
+    # A child commit sorts above its parent under any caller epoch, and with a
+    # hash that sorts either way.
+    version_parent_high_hash=$(build_version 700 ffffffffffffffffffffffffffffffffffffffff '' 1789859251) \
+        || fail 'parent build was refused'
+    version_child_low_hash=$(build_version 701 0000000000000000000000000000000000000000 '' 1789859251) \
+        || fail 'child build was refused'
+    version_child_old_clock=$(build_version 701 "$commit_a" '' 1000) || fail 'child build at an old epoch was refused'
+    dpkg --compare-versions "$version_child_low_hash" gt "$version_parent_high_hash" \
+        || fail 'a child commit with a lower hash does not sort above its parent'
+    dpkg --compare-versions "$version_child_old_clock" gt "$version_parent_high_hash" \
+        || fail 'a lower caller epoch reversed the upgrade order'
     dpkg --compare-versions "$version_b" gt "$version_a" \
         || fail 'a later build does not sort above an earlier one'
     dpkg --compare-versions "$version_a" lt "$version_b" \
         || fail 'an earlier build does not sort below a later one'
     dpkg --compare-versions "$version_a_sentry" gt "$version_a" \
         || fail 'a flavour build does not sort above its stock build'
-    dpkg --compare-versions "$version_a" gt 1.0.0~beta.1-1+build1789859999.gbbbbbbbbbbbb \
+    dpkg --compare-versions "$version_a" gt 1.0.0~beta.1-1+build701.llllllllllll \
         || fail 'a prerelease sorts above the stable build'
+    # The first build of the new scheme sorts above the last one without it.
+    dpkg --compare-versions "$version_a" gt 1.0.0-1 \
+        || fail 'a build with an identity sorts below the plain package version'
+    # Distinct hashes whose digit runs would compare equal as numbers.
+    version_digits_one=$(build_version 700 01a002b0000c000000000000000000000000000c) \
+        || fail 'digit-run build one was refused'
+    version_digits_two=$(build_version 700 001a02b0000c000000000000000000000000000c) \
+        || fail 'digit-run build two was refused'
+    if dpkg --compare-versions "$version_digits_one" eq "$version_digits_two"; then
+        fail 'two distinct hashes compare equal under dpkg'
+    fi
+    dpkg --compare-versions "$version_digits_two" lt "$version_digits_one" \
+        || fail 'hash order is not kept for hashes that differ in a digit run'
+    # No two of these distinct builds are equal, and the order is the commit order.
+    previous_version=
+    for pairwise_prefix in 000000000000 000000000001 000000000010 000000010000 001000000000 \
+        010000000000 100000000000 900000000000 a00000000000 f00000000000; do
+        pairwise_hash=${pairwise_prefix}0000000000000000000000000000
+        pairwise_version=$(build_version 700 "$pairwise_hash") || fail "build $pairwise_hash was refused"
+        if [ -n "$previous_version" ]; then
+            dpkg --compare-versions "$pairwise_version" gt "$previous_version" \
+                || fail "hash $pairwise_hash does not sort above the one before it"
+        fi
+        previous_version=$pairwise_version
+    done
 fi
-for bad_flavour in Sentry 1sentry sentry-reporting 'error reporting' abcdefghijklmnopq; do
+# Same count, different hash: still two versions.
+version_same_count=$(build_version 700 "$commit_b") || fail 'same-count build was refused'
+[ "$version_same_count" != "$version_a" ] || fail 'same-count builds share one Debian version'
+# A flavour is letters only (a digit run would compare as a number) and one line.
+flavour_two_lines=$(printf 'sentry\n9')
+flavour_other_line=$(printf '9\nsentry')
+for bad_flavour in Sentry 1sentry sentry-reporting 'error reporting' abcdefghijklmnopq \
+    sentry01 sentry1 "$flavour_two_lines" "$flavour_other_line"; do
     bad_flavour_status=0
-    build_version 1789859251 "$commit_a" "$bad_flavour" >/dev/null || bad_flavour_status=$?
+    build_version 700 "$commit_a" "$bad_flavour" >/dev/null || bad_flavour_status=$?
     [ "$bad_flavour_status" -ne 0 ] || fail "flavour accepted: $bad_flavour"
     grep -Fq 'flavour must be' "$test_root/build-version-output" \
         || fail "flavour has no stable diagnostic: $bad_flavour"
 done
+# The count is a plain positive number, and is needed when git cannot give it.
+count_two_lines=$(printf '700\n701')
+for bad_count in 0 07 x700 -1 7000000000 "$count_two_lines"; do
+    bad_count_status=0
+    build_version "$bad_count" "$commit_a" >/dev/null || bad_count_status=$?
+    [ "$bad_count_status" -eq 65 ] || fail "commit count '$bad_count' exited $bad_count_status, expected 65"
+    grep -Fq 'commit count must be' "$test_root/build-version-output" \
+        || fail "commit count has no stable diagnostic: $bad_count"
+done
+bad_count_status=0
+build_version '' "$commit_a" >/dev/null || bad_count_status=$?
+[ "$bad_count_status" -eq 65 ] || fail "a missing commit count exited $bad_count_status, expected 65"
+grep -Fq 'commit count' "$test_root/build-version-output" || fail 'a missing commit count has no diagnostic'
+# Version and commit are one line each: a trailing line cannot pass the pattern.
+for multiline_field in version commit; do
+    multiline_status=0
+    (
+        cd "$test_root"
+        multiline_value=$(printf '1.0.0\nnot-a-version')
+        multiline_commit=$source_commit
+        if [ "$multiline_field" = commit ]; then
+            multiline_value=1.0.0
+            multiline_commit=$(printf '%s\nnot-a-commit' "$source_commit")
+        fi
+        FAKE_HUB_VERSION=1.0.0 FAKE_HUB_SOURCE_COMMIT=$source_commit \
+            PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
+            sh "$package_builder" --binary fake-binary --version "$multiline_value" \
+            --source-commit "$multiline_commit" --commit-count 700 --architecture amd64 \
+            --output "$test_root/multiline.deb" --legal-bundle "$legal_bundle_base"
+    ) >"$test_root/multiline-output" 2>&1 || multiline_status=$?
+    [ "$multiline_status" -eq 65 ] || fail "a multiline $multiline_field exited $multiline_status, expected 65"
+    [ ! -e "$test_root/multiline.deb" ] || fail "a multiline $multiline_field produced a package"
+done
+# In a git checkout the count comes from the first-parent history of the source
+# commit; a caller-supplied count that disagrees is refused.
+if command -v git >/dev/null 2>&1; then
+    git_fixture_run() {
+        git -C "$package_fixture" -c user.name=fixture -c user.email=fixture@example.invalid "$@"
+    }
+    git -C "$package_fixture" -c init.defaultBranch=main init -q
+    git_fixture_run commit -q --allow-empty -m first
+    git_fixture_run checkout -q -b side
+    git_fixture_run commit -q --allow-empty -m side
+    git_fixture_run checkout -q main
+    git_fixture_run commit -q --allow-empty -m second
+    git_fixture_run merge -q --no-ff -m merge side
+    git_head=$(git -C "$package_fixture" rev-parse HEAD)
+    [ "$(git -C "$package_fixture" rev-list --count HEAD)" = 4 ] || fail 'git fixture history is not what the test expects'
+    git_count=$(build_version '' "$git_head") || fail 'a build in a git checkout without a count was refused'
+    git_code=$(printf '%s' "$git_head" | cut -c 1-12 | tr '0123456789abcdef' 'abcdefghijklmnop')
+    [ "$git_count" = "1.0.0-1+build3.$git_code" ] \
+        || fail "the git first-parent count was not used: $git_count"
+    build_version 3 "$git_head" >/dev/null || fail 'the correct commit count was refused in a git checkout'
+    wrong_count_status=0
+    build_version 4 "$git_head" >/dev/null || wrong_count_status=$?
+    [ "$wrong_count_status" -eq 65 ] || fail "a wrong commit count exited $wrong_count_status, expected 65"
+    grep -Fq 'commit count does not match' "$test_root/build-version-output" \
+        || fail 'a wrong commit count has no stable diagnostic'
+    rm -rf "$package_fixture/.git"
+fi
 if (
     cd "$test_root"
     FAKE_HUB_VERSION=1.0.0-alpha.2 FAKE_HUB_SOURCE_COMMIT=$source_commit \
         PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
         sh "$package_builder" --binary fake-binary --version 1.0.0-beta.1 \
-        --source-commit "$source_commit" \
+        --source-commit "$source_commit" --commit-count 735 \
         --architecture amd64 --output "$test_root/version-mismatch.deb" \
         --legal-bundle "$legal_bundle_base"
 ) >"$test_root/version-mismatch-output" 2>&1; then
@@ -1418,7 +1587,7 @@ if (
     FAKE_HUB_VERSION=1.0.0 FAKE_HUB_SOURCE_COMMIT=ffffffffffffffffffffffffffffffffffffffff \
         PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
         sh "$package_builder" --binary fake-binary --version 1.0.0 \
-        --source-commit "$source_commit" --architecture amd64 \
+        --source-commit "$source_commit" --commit-count 735 --architecture amd64 \
         --output "$test_root/source-mismatch.deb" --legal-bundle "$legal_bundle_base"
 ) >"$test_root/source-mismatch-output" 2>&1; then
     fail 'mismatched Hub source identity accepted'
@@ -1433,7 +1602,7 @@ for noisy_version_variable in FAKE_HUB_EXTRA_NEWLINE FAKE_HUB_STDERR; do
             FAKE_HUB_SOURCE_COMMIT=$source_commit \
             PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
             sh "$package_builder" --binary fake-binary --version 1.0.0 \
-            --source-commit "$source_commit" \
+            --source-commit "$source_commit" --commit-count 735 \
             --architecture amd64 --output "$test_root/noisy-version.deb" \
             --legal-bundle "$legal_bundle_base"
     ) >"$test_root/noisy-version-output" 2>&1; then
@@ -1450,7 +1619,7 @@ missing_strip_status=0
     FAKE_HUB_VERSION=1.0.0 FAKE_HUB_SOURCE_COMMIT=$source_commit STRIP=tesatlas-no-such-strip \
         PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
         sh "$package_builder" --binary fake-binary --version 1.0.0 \
-        --source-commit "$source_commit" --architecture amd64 \
+        --source-commit "$source_commit" --commit-count 735 --architecture amd64 \
         --output "$test_root/missing-strip.deb" --legal-bundle "$legal_bundle_base"
 ) > "$test_root/missing-strip-output" 2>&1 || missing_strip_status=$?
 [ "$missing_strip_status" -eq 69 ] || fail "a missing strip tool exited $missing_strip_status, expected 69"

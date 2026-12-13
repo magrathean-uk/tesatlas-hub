@@ -25,6 +25,7 @@ scripts/build-deb.sh \
   --version 2026.36.2 \
   --architecture "$(dpkg --print-architecture)" \
   --source-commit "$HUB_SOURCE_COMMIT" \
+  --commit-count "$(git rev-list --first-parent --count "$HUB_SOURCE_COMMIT")" \
   --output "dist/tesatlas-hub_2026.36.2_$(dpkg --print-architecture).deb"
 sha256sum "dist/tesatlas-hub_2026.36.2_$(dpkg --print-architecture).deb"
 dpkg-deb --field \
@@ -33,7 +34,7 @@ dpkg-deb --field \
 ```
 
 The Debian metadata must report package `tesatlas-hub`, version
-`2026.36.2-1+build<SOURCE_DATE_EPOCH>.g<first 12 hex of the commit>` (a build with
+`2026.36.2-1+build<first-parent commit count>.<first 12 hex of the commit as letters a to p>` (a build with
 optional features, such as `--flavour sentry`, adds `.sentry`), and the selected
 architecture. The package ships only `tesatlas-hub`: it
 has no command-proxy or Fleet Telemetry sidecar. Its product-version source route does not replace the separately

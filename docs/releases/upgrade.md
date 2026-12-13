@@ -67,7 +67,7 @@ hub status
 
 The package keeps your configuration, the data is migrated forward by the new
 build, and the service restarts if it was running. Every build has its own
-Debian version (`2026.36.2-1+build<time>.g<commit>`, see
+Debian version (`2026.36.2-1+build<count>.<commit as letters>`, see
 [packaging/README.md](../../packaging/README.md)), so a later build is a
 normal upgrade and `--reinstall` is only for putting back the very same build.
 
@@ -187,8 +187,14 @@ Local apps are ad-hoc signed and unnotarised.
 
 Every build has its own Debian version (see
 [packaging/README.md](../../packaging/README.md)), so going back to
-an earlier build that uses the same data schema is a real downgrade. Keep the
-earlier package, stop nothing by hand, and run:
+an earlier build that uses the same data schema is a real downgrade. This is
+safe only to a build that reads the history refresh row the newer build writes
+(see the next section). The first such build is the one made from source commit
+`81431078` (`fix(history): read unknown stored refresh outcomes and reasons as
+unknown`) or any later one; `tesatlas-hub source` on the earlier package names
+its commit, and `git merge-base --is-ancestor 81431078 <that commit>` succeeds
+for a build that qualifies. To go back to one of those, keep the earlier package,
+stop nothing by hand, and run:
 
 ```sh
 apt install --allow-downgrades ./tesatlas-hub_<earlier-build>_"$(dpkg --print-architecture)".deb
@@ -197,16 +203,20 @@ apt install --allow-downgrades ./tesatlas-hub_<earlier-build>_"$(dpkg --print-ar
 (`dpkg -i` does the same.) The data folder is kept. The earlier build reads the
 data the later one wrote, including the stored refresh row, as long as the
 schema is the same. If the schema differs, the install is refused as described
-above and the data is untouched.
+above and the data is untouched. To go back to a build older than
+`81431078`, do not install it over the newer data: restore the backup you made
+before upgrading, as in the next section.
 
-### Going back to a build before the Linux core at the same schema
+### Going back to a build older than commit 81431078 at the same schema
 
-Builds from before the Linux core share schema 85 with this one, so nothing
-stops the package install, but they cannot read the history refresh row that
+Builds made before commit `81431078` (including every build from before the
+Linux core) share schema 85 with this one, so nothing stops the package install,
+but they cannot read the history refresh row that
 this build writes when a refresh needs attention (it now carries a `reason`).
 On such a build `hub status` can fail with an import generation conflict
 until its first refresh replaces the row, and a package health check that runs
-`status` can fail with it. This build and later ones ignore fields they do not
+`status` can fail with it, so an in-place downgrade can fail its own health
+check. This build and later ones ignore fields they do not
 know in that row and read an outcome or reason value they do not know as
 `unknown` in `status`, so neither a new field nor a new reason value makes the
 row unreadable. A change to the shape of an existing field is not covered. To go back,

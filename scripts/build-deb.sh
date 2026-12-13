@@ -3,7 +3,7 @@
 set -eu
 
 usage() {
-    echo "usage: SOURCE_DATE_EPOCH=UNIX_SECONDS $0 --binary PATH --version VERSION --source-commit 40_HEX --output PATH --legal-bundle PATH [--architecture amd64|arm64] [--flavour NAME]" >&2
+    echo "usage: SOURCE_DATE_EPOCH=UNIX_SECONDS $0 --binary PATH --version VERSION --source-commit 40_HEX --output PATH --legal-bundle PATH [--architecture amd64|arm64] [--commit-count N] [--flavour NAME]" >&2
     exit 64
 }
 
@@ -14,6 +14,7 @@ output=
 architecture=
 legal_bundle=
 flavour=
+commit_count=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --binary) [ "$#" -ge 2 ] || usage; binary=$2; shift 2 ;;
@@ -23,6 +24,7 @@ while [ "$#" -gt 0 ]; do
         --architecture) [ "$#" -ge 2 ] || usage; architecture=$2; shift 2 ;;
         --legal-bundle) [ "$#" -ge 2 ] || usage; legal_bundle=$2; shift 2 ;;
         --flavour) [ "$#" -ge 2 ] || usage; flavour=$2; shift 2 ;;
+        --commit-count) [ "$#" -ge 2 ] || usage; commit_count=$2; shift 2 ;;
         *) usage ;;
     esac
 done
@@ -104,9 +106,17 @@ verify_legal_bundle() {
 }
 verify_legal_bundle >/dev/null \
     || { echo "dependency legal bundle is invalid" >&2; exit 65; }
-printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
+# grep matches line by line, so a value with a second line would pass on any one
+# line: every field is checked as one line first.
+is_one_line() {
+    case $1 in
+        *'
+'*) return 1 ;;
+    esac
+}
+is_one_line "$version" && printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
     || { echo "version must be semver with an optional prerelease" >&2; exit 65; }
-printf '%s\n' "$source_commit" | grep -Eq '^[0-9a-f]{40}$' \
+is_one_line "$source_commit" && printf '%s\n' "$source_commit" | grep -Eq '^[0-9a-f]{40}$' \
     || { echo "source commit must be exactly 40 lowercase hexadecimal characters" >&2; exit 65; }
 [ -x "$binary" ] || {
     echo "binary must be executable" >&2
@@ -122,16 +132,44 @@ require_hub_source_commit "$binary" "$source_commit" || {
 }
 # The Debian version carries the build's identity, so dpkg can tell two builds
 # of one product version apart and a rollback is a real downgrade:
-#   <upstream>-1+build<SOURCE_DATE_EPOCH>.g<12 hex of the commit>[.<flavour>]
-# The epoch (the commit's time in a release build) orders builds; the commit
-# tells two builds of one second apart. A flavour names a build with optional
-# features compiled in (for example `sentry`, error reporting): it never shares
-# a version with the stock build of the same commit. See packaging/README.md.
-if [ -n "$flavour" ]; then
-    printf '%s\n' "$flavour" | grep -Eq '^[a-z][a-z0-9]{0,15}$' \
-        || { echo "flavour must be 1 to 16 lowercase letters or digits, starting with a letter" >&2; exit 65; }
+#   <upstream>-1+build<N>.<commit as letters>[.<flavour>]
+# N is the number of first-parent commits up to the source commit: it orders
+# builds on one branch whatever the builder's clock says, and a child commit
+# always sorts above its parent. The commit tells builds with one count apart;
+# its first 12 hex digits are written as the letters a..p (0 is a, f is p)
+# because dpkg compares a run of digits as a number, so 01a0 and 001a would be
+# equal, while letters compare as written and keep the hash order. A flavour
+# names a build with optional features compiled in (for example `sentry`, error
+# reporting); it is letters only for the same reason and never shares a version
+# with the stock build of the same commit. See packaging/README.md.
+case "$flavour" in
+    *[!a-z]*) flavour_ok=0 ;;
+    *) flavour_ok=1 ;;
+esac
+if [ -n "$flavour" ] && { [ "$flavour_ok" != 1 ] || [ "${#flavour}" -gt 16 ]; }; then
+    echo "flavour must be 1 to 16 lowercase letters (no digits)" >&2
+    exit 65
 fi
-build_identity="build${source_date_epoch}.g$(printf '%s' "$source_commit" | cut -c 1-12)"
+# In a git checkout that holds the source commit, the count is read from its
+# history and a caller's number that disagrees is refused. Without git history
+# (a source archive, a shallow clone) the caller states it.
+git_count=
+if [ -e "$root/.git" ] && command -v git >/dev/null 2>&1 \
+    && [ "$(git -C "$root" rev-parse --is-shallow-repository 2>/dev/null)" = false ] \
+    && git -C "$root" rev-parse --verify --quiet "$source_commit^{commit}" >/dev/null 2>&1; then
+    git_count=$(git -C "$root" rev-list --first-parent --count "$source_commit" 2>/dev/null) || git_count=
+fi
+if [ -n "$git_count" ]; then
+    if [ -n "$commit_count" ] && [ "$commit_count" != "$git_count" ]; then
+        echo "commit count does not match the history of $source_commit ($git_count first-parent commits)" >&2
+        exit 65
+    fi
+    commit_count=$git_count
+fi
+is_one_line "$commit_count" && printf '%s\n' "$commit_count" | grep -Eq '^[1-9][0-9]{0,8}$' \
+    || { echo "commit count must be the number of first-parent commits up to the source commit (a positive number without leading zeros, 9 digits at most); pass --commit-count when git history is unavailable" >&2; exit 65; }
+commit_code=$(printf '%s' "$source_commit" | cut -c 1-12 | tr '0123456789abcdef' 'abcdefghijklmnop')
+build_identity="build$commit_count.$commit_code"
 [ -z "$flavour" ] || build_identity="$build_identity.$flavour"
 case "$version" in
     *-*) debian_version=${version%%-*}\~${version#*-}-1+$build_identity ;;
