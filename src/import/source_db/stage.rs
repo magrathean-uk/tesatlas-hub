@@ -44,6 +44,11 @@ const MIN_STAGE_BYTES: u64 = 64 * 1024;
 const MAX_PAGE_SIZE: u32 = 10_000;
 
 const MAX_ENCODING_WORKERS: usize = 8;
+/// What one committed page may add to the stage file beyond twice its JSON
+/// payload: per-row key and accounting columns, the charge-sample index
+/// entry and the rollback journal's copies of the pages it touches.
+const PAGE_GROWTH_PER_ROW_BYTES: u64 = 128;
+const PAGE_GROWTH_SLACK_BYTES: u64 = 1024 * 1024;
 const DEFAULT_MINIMUM_FREE_BYTES: u64 = 512 * 1024 * 1024;
 const CHARGE_SAMPLES_PAGE_SQL: &str = "SELECT source_id, row_json
      FROM stage_rows INDEXED BY stage_charge_samples_by_process
@@ -163,8 +168,11 @@ impl SourceDbStageFormat {
 pub struct SourceDbStageLimits {
     pub max_rows: u64,
     pub max_stage_bytes: u64,
-    /// Free space left untouched after reserving this stage's declared cap.
-    /// This keeps a Pi or small VPS from filling its root volume mid-capture.
+    /// Free space left untouched by the stage. The stage is admitted with its
+    /// first allocation and the floor, and every page is admitted again with
+    /// the room it can take; the cap bounds the stage, it is not reserved up
+    /// front. This keeps a Pi or small VPS from filling its root volume
+    /// mid-capture without refusing a small capture whose cap is generous.
     pub minimum_free_bytes: u64,
 }
 
@@ -349,17 +357,12 @@ impl SourceDbStage {
         let imports_dir = imports_dir.as_ref();
         let imports_dir = ensure_private_directory(imports_dir)?;
         let staging_dir = ensure_private_child_directory(&imports_dir, STAGING_DIRECTORY)?;
-        let required_free_bytes = limits
-            .max_stage_bytes
+        // The first allocation and the floor; the stage's growth is admitted
+        // page by page, so a generous cap is not reserved for a small capture.
+        let required_free_bytes = MIN_STAGE_BYTES
             .checked_add(limits.minimum_free_bytes)
             .ok_or(SourceDbStageError::StageCapacityOverflow)?;
-        let available_free_bytes = available_bytes(&staging_dir.path)?;
-        if available_free_bytes < required_free_bytes {
-            return Err(SourceDbStageError::InsufficientFreeSpace {
-                required: required_free_bytes,
-                available: available_free_bytes,
-            });
-        }
+        ensure_stage_room(&staging_dir.path, required_free_bytes)?;
 
         let file_name = OsString::from(format!("{}.{}", Uuid::new_v4(), STAGE_FILE_EXTENSION));
         let path = staging_dir.path.join(&file_name);
@@ -545,6 +548,27 @@ impl SourceDbStage {
             payload_bytes,
             limits,
         })
+    }
+
+    /// The size of this stage's SQLite file.
+    fn file_bytes(&self) -> Result<u64, SourceDbStageError> {
+        let stat = fstat(&self.file_descriptor).map_err(|source| SourceDbStageError::SecureInspect {
+            path: self.path.clone(),
+            source,
+        })?;
+        u64::try_from(stat.st_size).map_err(|_| SourceDbStageError::InvalidStoredAccounting)
+    }
+
+    /// The capture bound the full projection snapshot built from this stage
+    /// is admitted with: the bytes the stage really holds (its SQLite file,
+    /// or its encoded payload when that is larger), within the cap it was
+    /// written under. See [`full_snapshot_capture_bytes`].
+    pub(crate) fn snapshot_capture_bytes(&self) -> Result<u64, SourceDbStageError> {
+        let stats = self.stats()?;
+        Ok(full_snapshot_capture_bytes(
+            self.file_bytes()?.max(stats.payload_bytes),
+            stats.limits,
+        ))
     }
 
     /// Hash the logical contents of one sealed stage independently of its
@@ -797,6 +821,16 @@ impl SourceDbStage {
                 maximum: stats.limits.max_stage_bytes,
             });
         }
+        // The page is admitted with the room it can take and the floor; the
+        // stage's cap is not reserved up front.
+        let page_growth = page_payload
+            .saturating_mul(2)
+            .saturating_add(page_rows.saturating_mul(PAGE_GROWTH_PER_ROW_BYTES))
+            .saturating_add(PAGE_GROWTH_SLACK_BYTES);
+        ensure_stage_room(
+            &self.directory.path,
+            page_growth.saturating_add(stats.limits.minimum_free_bytes),
+        )?;
 
         let transaction = self
             .connection
@@ -1721,6 +1755,38 @@ fn verify_stage_path_identity(
         return Err(SourceDbStageError::StagePathIdentityChanged(
             path.to_path_buf(),
         ));
+    }
+    Ok(())
+}
+
+/// The bytes the full projection snapshot built from a stage of
+/// `stage_bytes` reserves its admission for: the stage itself, bounded by the
+/// cap it was written under. The writer's admission
+/// (`ensure_full_snapshot_capacity_for_capture`) takes this as its capture
+/// bound, and the history rebuild's start check sizes the same admission
+/// from its estimate of the stage, so the two follow the history together.
+pub(crate) fn full_snapshot_capture_bytes(stage_bytes: u64, limits: SourceDbStageLimits) -> u64 {
+    stage_bytes.min(limits.max_stage_bytes)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Free bytes the stage's own admissions see in a test, in place of the
+    /// filesystem's.
+    pub(crate) static STAGE_AVAILABLE: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Refuse unless `required` bytes are free where the stage lives.
+fn ensure_stage_room(path: &Path, required: u64) -> Result<(), SourceDbStageError> {
+    let available = available_bytes(path)?;
+    #[cfg(test)]
+    let available = STAGE_AVAILABLE.with(|space| space.get().unwrap_or(available));
+    if available < required {
+        return Err(SourceDbStageError::InsufficientFreeSpace {
+            required,
+            available,
+        });
     }
     Ok(())
 }

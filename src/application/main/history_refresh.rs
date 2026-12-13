@@ -371,61 +371,48 @@ async fn rebuild_selected_history(
     progress: tesatlas_hub::runtime::history_rebuild::RebuildProgressSink,
     stop: tokio_util::sync::CancellationToken,
 ) -> tesatlas_hub::runtime::history_rebuild::RebuildRun {
-    use tesatlas_hub::runtime::{
-        history_rebuild::{
-            LowPriorityRun, RebuildFailure, RebuildRun, RebuildSizing, footprint_bytes,
-            rebuild_space_preflight, run_at_low_priority,
+    use tesatlas_hub::runtime::history_rebuild::{read_live_source_rows, run_after_start_preflight};
+
+    // The source's rows now: a stored checkpoint lags a source that grew. A
+    // source that does not answer leaves the checkpoint's count; the run
+    // itself then reports why it cannot read.
+    let credentials = saved.source().ok().zip(read_migration_postgres_password(&saved.password_file).ok());
+    let live_rows = match credentials {
+        Some((source, password)) => match read_live_source_rows(&source, &password, saved.car_id, limits).await {
+            Ok(rows) => Some(rows),
+            Err(error) => {
+                tracing::warn!(%error, "history rebuild could not count the source's rows; sizing from the checkpoint");
+                None
+            }
         },
+        None => None,
+    };
+    let preflight_store = store.clone();
+    let vehicle_id = saved.vehicle_id;
+    let minimum = limits.minimum_free_bytes;
+    run_after_start_preflight(preflight_store, vehicle_id, data_dir.clone(), live_rows, minimum, move || {
+        run_selected_history_pipeline(data_dir, store, saved, limits, progress, stop)
+    })
+    .await
+}
+
+/// The full import pipeline of [`rebuild_selected_history`], once its start
+/// check has passed.
+#[cfg(unix)]
+async fn run_selected_history_pipeline(
+    data_dir: PathBuf,
+    store: HubStore,
+    saved: std::sync::Arc<tesatlas_hub::runtime::history_refresh::HistoryRefreshSource>,
+    limits: tesatlas_hub::source_db_reader::SourceDbReadLimits,
+    progress: tesatlas_hub::runtime::history_rebuild::RebuildProgressSink,
+    stop: tokio_util::sync::CancellationToken,
+) -> tesatlas_hub::runtime::history_rebuild::RebuildRun {
+    use tesatlas_hub::runtime::{
+        history_rebuild::{LowPriorityRun, RebuildFailure, RebuildRun, run_at_low_priority},
         history_refresh::{HistoryRefreshOutcome, HistoryRefreshReason},
     };
-    let failure = |outcome, reason, error: String| {
-        RebuildRun::Failed(RebuildFailure { outcome, reason, error, free_space: None })
-    };
+    let failure = |outcome, reason, error: String| RebuildRun::Failed(RebuildFailure { outcome, reason, error });
     let attention = |reason, error: String| failure(HistoryRefreshOutcome::NeedsAttention, reason, error);
-
-    let preflight = {
-        let data_dir = data_dir.clone();
-        let store = store.clone();
-        let vehicle_id = saved.vehicle_id;
-        let minimum = limits.minimum_free_bytes;
-        let maximum_stage = limits.maximum_stage_bytes;
-        tokio::task::spawn_blocking(move || {
-            let sizing = match store.history_rebuild_source_rows(vehicle_id) {
-                Ok(Some(rows)) => RebuildSizing::SourceRows(rows),
-                _ => RebuildSizing::Footprint(footprint_bytes(&data_dir)),
-            };
-            rebuild_space_preflight(&data_dir, sizing, maximum_stage, minimum)
-                .map(|(need, available)| (sizing, need, available))
-        })
-        .await
-    };
-    match preflight {
-        Ok(Ok((sizing, need, available))) => tracing::info!(
-            ?sizing,
-            required_free_bytes = need.required_bytes(),
-            staging_bytes = need.staging_bytes,
-            snapshot_bytes = need.snapshot_bytes,
-            available_free_bytes = available,
-            "history rebuild free-space preflight passed"
-        ),
-        Ok(Err(refusal)) => {
-            tracing::warn!(
-                required_free_bytes = refusal.required_bytes,
-                staging_bytes = refusal.staging_bytes,
-                snapshot_bytes = refusal.snapshot_bytes,
-                available_free_bytes = refusal.available_bytes,
-                "history rebuild refused at start: not enough free space for its peak"
-            );
-            return RebuildRun::Failed(RebuildFailure {
-                outcome: HistoryRefreshOutcome::NeedsAttention,
-                reason: HistoryRefreshReason::InsufficientFreeSpace,
-                error: refusal.message(),
-                free_space: Some(refusal),
-            });
-        }
-        Err(_) => return attention(HistoryRefreshReason::ImportFailed, "free-space preflight stopped".to_owned()),
-    }
-
     let prepared = (|| -> Result<_, (HistoryRefreshReason, String)> {
         let source = saved
             .source()

@@ -270,6 +270,13 @@ const LEDGER: &[Pin] = &[
         sources: "8e8f64bead26c4f8fe4ab91a9536a33eebc8256e9a37d905492d50eebf7ad3e5",
         decision: Decision::Bumped,
     },
+    Pin {
+        revision: 2,
+        sources: "aafc9f7e0813c26a5ddfaf5482b374d670c58ecec11d1ca9a64aaa7c2665b462",
+        decision: Decision::NoOutputChange(
+            "Only free-space admission changes: a stage is admitted page by page instead of reserving its cap, and the full snapshot is admitted for the stage's real bytes. Rows, projection and pack contents are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -291,6 +298,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "6234574d066ad465c99a51d78a3e161cc6d8084532e1c7d8deaa074ded2397a6",
     "be4139a5a7c6abafef1d67f74bbd5ee825ead7eb7a6b41909e3d32debd0d0473",
     "e361be21af8dd027fd2e2d04cab89de40962c1ab2538651b2ecb21cf7d40b6e2",
+    "2a932e8ed7bdd78ae22c415528a4c74e029c3a93654e5788064ea55e62423efd",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

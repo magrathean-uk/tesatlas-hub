@@ -96,9 +96,6 @@ pub struct RebuildFinished {
     pub result: RebuildResult,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<HistoryRefreshReason>,
-    /// The figures of a start refused for want of room.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub free_space: Option<RebuildSpaceRefusal>,
 }
 
 /// What the store keeps of the background rebuild. Progress and pacing only,
@@ -147,10 +144,6 @@ pub struct HistoryRebuildStatus {
     pub last_result: Option<RebuildResult>,
     pub last_finished_ms: Option<i64>,
     pub last_reason: Option<HistoryRefreshReason>,
-    /// Required and available bytes (and their parts) when the last rebuild
-    /// was refused at its start for want of room.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_free_space: Option<RebuildSpaceRefusal>,
 }
 
 impl RebuildPolicy {
@@ -168,7 +161,6 @@ impl HistoryRebuildState {
             status.last_result = self.last.as_ref().map(|last| last.result);
             status.last_finished_ms = self.last.as_ref().map(|last| last.finished_ms);
             status.last_reason = self.last.as_ref().and_then(|last| last.reason);
-            status.last_free_space = self.last.as_ref().and_then(|last| last.free_space);
         };
         let mut status = HistoryRebuildStatus {
             state: HistoryRebuildPhase::Deferred,
@@ -182,7 +174,6 @@ impl HistoryRebuildState {
             last_result: None,
             last_finished_ms: None,
             last_reason: None,
-            last_free_space: None,
         };
         if let Some(running) = self
             .running
@@ -264,8 +255,6 @@ pub struct RebuildFailure {
     pub outcome: HistoryRefreshOutcome,
     pub reason: HistoryRefreshReason,
     pub error: String,
-    /// Set when the start-of-run preflight refused for want of room.
-    pub free_space: Option<RebuildSpaceRefusal>,
 }
 
 #[derive(Debug)]
@@ -466,10 +455,9 @@ impl HistoryRebuilder {
                     finished_ms: now,
                     result: RebuildResult::Failed,
                     reason: Some(HistoryRefreshReason::RebuildCrashed),
-                    free_space: None,
                 }
             } else {
-                RebuildFinished { finished_ms: now, result: RebuildResult::Interrupted, reason: None, free_space: None }
+                RebuildFinished { finished_ms: now, result: RebuildResult::Interrupted, reason: None }
             });
         });
         match (result, unclean) {
@@ -608,7 +596,6 @@ impl HistoryRebuilder {
                                     finished_ms: now,
                                     result: RebuildResult::Failed,
                                     reason: None,
-                                    free_space: None,
                                 }),
                                 ..HistoryRebuildState::default()
                             };
@@ -680,10 +667,6 @@ impl HistoryRebuilder {
             RebuildRun::Interrupted => state.consecutive_failures,
         };
         let retry_after = self.policy.retry_interval(failures);
-        let free_space = match &run {
-            RebuildRun::Failed(failure) => failure.free_space,
-            _ => None,
-        };
         let (result, reason, next) = match &run {
             // A success keeps the at-once cause it ran for, so `decide` can
             // tell a chain of at-once rebuilds from a first one.
@@ -701,7 +684,7 @@ impl HistoryRebuilder {
             .store
             .update_history_rebuild_state(|state| {
                 state.running = None;
-                state.last = Some(RebuildFinished { finished_ms, result, reason, free_space });
+                state.last = Some(RebuildFinished { finished_ms, result, reason });
                 state.next_attempt_ms = next;
                 state.consecutive_failures = failures;
                 // It ended by its own account (success, failure or a stop):
@@ -757,11 +740,44 @@ impl HistoryRebuilder {
 /// What the free-space preflight sizes a rebuild from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RebuildSizing {
-    /// The source rows the published history was built from (its stored
-    /// checkpoint counts them).
+    /// Source rows (the car's positions and charge samples): the larger of
+    /// the live source's count and the stored checkpoint's.
     SourceRows(u64),
-    /// The data directory's current bytes, when no checkpoint counts rows.
+    /// The data directory's current bytes, when neither counts rows.
     Footprint(u64),
+}
+
+impl RebuildSizing {
+    /// The larger of the live source's rows, read at the start, and the
+    /// stored checkpoint's: a checkpoint lags the source it was taken from,
+    /// so on its own it under-sizes a source that has grown since. The data
+    /// directory's footprint only when neither is known.
+    pub fn from_counts(
+        live_rows: Option<u64>,
+        checkpoint_rows: Option<u64>,
+        footprint: impl FnOnce() -> u64,
+    ) -> Self {
+        match live_rows.max(checkpoint_rows) {
+            Some(rows) => Self::SourceRows(rows),
+            None => Self::Footprint(footprint()),
+        }
+    }
+
+    fn staging_bytes(self) -> u64 {
+        match self {
+            Self::SourceRows(rows) => rows.saturating_mul(REBUILD_BYTES_PER_SOURCE_ROW),
+            Self::Footprint(bytes) => bytes.saturating_mul(REBUILD_FOOTPRINT_MULTIPLE),
+        }
+    }
+
+    /// The staged physical source the snapshot is built from. From a
+    /// footprint, the whole staging estimate, of which the stage is a part.
+    fn stage_bytes(self) -> u64 {
+        match self {
+            Self::SourceRows(rows) => rows.saturating_mul(PHYSICAL_STAGE_BYTES_PER_SOURCE_ROW),
+            Self::Footprint(_) => self.staging_bytes(),
+        }
+    }
 }
 
 /// Bytes the rebuild pipeline itself writes to the data volume per source
@@ -776,10 +792,17 @@ pub const REBUILD_BYTES_PER_SOURCE_ROW: u64 = 2_560;
 /// the same run (0.45 GB published, 9.36 GB peak), rounded up.
 pub const REBUILD_FOOTPRINT_MULTIPLE: u64 = 24;
 
+/// Bytes the staged physical source takes per source row, the measure the
+/// projection full snapshot's admission follows. Everything under the
+/// staging directory came to 9.7 GB at the finalising start of a rebuild of
+/// about 12.7 million source rows (765 bytes a row, December 2026); this is
+/// a third over that.
+pub const PHYSICAL_STAGE_BYTES_PER_SOURCE_ROW: u64 = 1_024;
+
 /// What a rebuild must find free on the data volume before it starts, in
 /// its parts. The projection full snapshot is admitted at the end of the
 /// run, while the pipeline's staging is still on the volume, and its
-/// admission reserves its own worst case on top of whatever the run already
+/// admission reserves its own room on top of whatever the run already
 /// holds. The start must therefore cover both together, or a run that
 /// passes the start fails hours later at the snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -801,47 +824,47 @@ impl RebuildSpaceNeed {
     }
 }
 
-/// The schema-2.2 projection full snapshot's admission, as the pack writer
-/// computes it (`ensure_full_snapshot_capacity_for_capture`) for a stage
-/// bounded by `maximum_stage_bytes`: twice the stage bound, capped at the
+/// The schema-2.2 projection full snapshot's admission without the floor,
+/// as the pack writer computes it (`ensure_full_snapshot_capacity_for_capture`)
+/// for a capture bound of `capture_bytes`: twice the capture, capped at the
 /// protocol's pack ceiling, plus one SQLite and one compressed pack in
-/// flight. The floor is added separately.
-pub fn projection_snapshot_admission_bytes(maximum_stage_bytes: u64) -> u64 {
+/// flight. The publication passes the bytes its sealed stage really holds
+/// (`SourceDbStage::snapshot_capture_bytes`); the start passes its estimate
+/// of that stage.
+pub fn projection_snapshot_admission_bytes(capture_bytes: u64) -> u64 {
     let limits = crate::protocol::ProtocolLimits::hub_sync_v1_1_3_schema_2_2();
     let ceiling = u64::try_from(limits.max_chunks)
         .unwrap_or(u64::MAX)
         .saturating_mul(limits.max_compressed_pack_bytes);
     ceiling
-        .min(maximum_stage_bytes.saturating_mul(2))
+        .min(capture_bytes.saturating_mul(2))
         .saturating_add(limits.max_uncompressed_pack_bytes.saturating_mul(2))
 }
 
-/// The peak a rebuild needs free at its start: the pipeline's own writes,
-/// sized from the source, and the projection full snapshot's admission,
-/// sized from the stage bound, with the import's floor once. Staging cannot
-/// be released before the snapshot: the snapshot is built from the staged
+/// The peak a rebuild needs free at its start: the pipeline's own writes and
+/// the projection full snapshot's admission for the stage it will hold, both
+/// sized from the source, with the import's floor once. Staging cannot be
+/// released before the snapshot: the snapshot is built from the staged
 /// physical source, the only stage the run still holds by then.
-pub fn rebuild_space_need(
-    sizing: RebuildSizing,
-    maximum_stage_bytes: u64,
-    minimum_free_bytes: u64,
-) -> RebuildSpaceNeed {
-    let staging_bytes = match sizing {
-        RebuildSizing::SourceRows(rows) => rows.saturating_mul(REBUILD_BYTES_PER_SOURCE_ROW),
-        RebuildSizing::Footprint(bytes) => bytes.saturating_mul(REBUILD_FOOTPRINT_MULTIPLE),
-    };
+///
+/// The stage estimate is not bounded by today's stage cap: a run that
+/// resumes builds its snapshot from a stage saved under its own run's cap,
+/// and the writer bounds the stage by that cap. The protocol ceiling bounds
+/// the admission either way.
+pub fn rebuild_space_need(sizing: RebuildSizing, minimum_free_bytes: u64) -> RebuildSpaceNeed {
     RebuildSpaceNeed {
-        staging_bytes,
-        snapshot_bytes: projection_snapshot_admission_bytes(maximum_stage_bytes),
+        staging_bytes: sizing.staging_bytes(),
+        snapshot_bytes: projection_snapshot_admission_bytes(sizing.stage_bytes()),
         minimum_free_bytes,
     }
 }
 
-/// A rebuild refused at its start for want of room, as `status` reports it
-/// under `historyFreshness.rebuild.lastFreeSpace`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// A rebuild refused at its start for want of room. Kept for the log and
+/// the failure text only: the stored rebuild record stays in the shape an
+/// earlier Hub reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RebuildSpaceRefusal {
+    pub sizing: RebuildSizing,
     pub required_bytes: u64,
     pub available_bytes: u64,
     /// The pipeline's own peak writes within `required_bytes`.
@@ -860,38 +883,142 @@ impl RebuildSpaceRefusal {
     }
 }
 
-/// The start-of-run preflight: `Ok((need, available))` when the volume
-/// holding `data_dir` has the whole peak free, `Err` naming both figures and
-/// the parts otherwise. A volume whose free space cannot be read is not
-/// refused.
-pub fn rebuild_space_preflight(
-    data_dir: &Path,
-    sizing: RebuildSizing,
-    maximum_stage_bytes: u64,
-    minimum_free_bytes: u64,
-) -> Result<(RebuildSpaceNeed, u64), RebuildSpaceRefusal> {
-    rebuild_space_preflight_with(available_bytes, data_dir, sizing, maximum_stage_bytes, minimum_free_bytes)
+/// The room a rebuild found at its start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RebuildStartRoom {
+    pub sizing: RebuildSizing,
+    pub need: RebuildSpaceNeed,
+    /// `u64::MAX` when the volume's free space could not be read.
+    pub available_bytes: u64,
 }
 
-fn rebuild_space_preflight_with(
-    probe: impl FnOnce(&Path) -> Option<u64>,
-    data_dir: &Path,
-    sizing: RebuildSizing,
-    maximum_stage_bytes: u64,
+/// The rebuild's start check, then `run` only if it passes, as the service
+/// runs a rebuild. The check is sized from the larger of `live_rows` (the
+/// source's rows read just before, when it answered) and the published
+/// history's stored checkpoint, else the data directory's footprint. It
+/// refuses, naming every figure in the log and the failure text, unless the
+/// volume holding `data_dir` has the whole peak free; a volume whose free
+/// space cannot be read is not refused.
+pub async fn run_after_start_preflight<Run, Fut>(
+    store: HubStore,
+    vehicle_id: uuid::Uuid,
+    data_dir: std::path::PathBuf,
+    live_rows: Option<u64>,
     minimum_free_bytes: u64,
-) -> Result<(RebuildSpaceNeed, u64), RebuildSpaceRefusal> {
-    let need = rebuild_space_need(sizing, maximum_stage_bytes, minimum_free_bytes);
+    run: Run,
+) -> RebuildRun
+where
+    Run: FnOnce() -> Fut,
+    Fut: Future<Output = RebuildRun>,
+{
+    run_after_start_preflight_with(available_bytes, store, vehicle_id, data_dir, live_rows, minimum_free_bytes, run)
+        .await
+}
+
+async fn run_after_start_preflight_with<Probe, Run, Fut>(
+    probe: Probe,
+    store: HubStore,
+    vehicle_id: uuid::Uuid,
+    data_dir: std::path::PathBuf,
+    live_rows: Option<u64>,
+    minimum_free_bytes: u64,
+    run: Run,
+) -> RebuildRun
+where
+    Probe: FnOnce(&Path) -> Option<u64> + Send + 'static,
+    Run: FnOnce() -> Fut,
+    Fut: Future<Output = RebuildRun>,
+{
+    let attention = |reason, error: String| {
+        RebuildRun::Failed(RebuildFailure { outcome: HistoryRefreshOutcome::NeedsAttention, reason, error })
+    };
+    let checked = tokio::task::spawn_blocking(move || {
+        rebuild_start_preflight(probe, &store, vehicle_id, &data_dir, live_rows, minimum_free_bytes)
+    })
+    .await;
+    match checked {
+        Ok(Ok(room)) => tracing::info!(
+            sizing = ?room.sizing,
+            required_free_bytes = room.need.required_bytes(),
+            staging_bytes = room.need.staging_bytes,
+            snapshot_bytes = room.need.snapshot_bytes,
+            available_free_bytes = room.available_bytes,
+            "history rebuild free-space preflight passed"
+        ),
+        Ok(Err(refusal)) => {
+            tracing::warn!(
+                sizing = ?refusal.sizing,
+                required_free_bytes = refusal.required_bytes,
+                staging_bytes = refusal.staging_bytes,
+                snapshot_bytes = refusal.snapshot_bytes,
+                available_free_bytes = refusal.available_bytes,
+                "history rebuild refused at start: not enough free space for its peak"
+            );
+            return attention(HistoryRefreshReason::InsufficientFreeSpace, refusal.message());
+        }
+        Err(_) => return attention(HistoryRefreshReason::ImportFailed, "free-space preflight stopped".to_owned()),
+    }
+    run().await
+}
+
+fn rebuild_start_preflight(
+    probe: impl FnOnce(&Path) -> Option<u64>,
+    store: &HubStore,
+    vehicle_id: uuid::Uuid,
+    data_dir: &Path,
+    live_rows: Option<u64>,
+    minimum_free_bytes: u64,
+) -> Result<RebuildStartRoom, RebuildSpaceRefusal> {
+    let checkpoint_rows = store.history_rebuild_source_rows(vehicle_id).ok().flatten();
+    let sizing = RebuildSizing::from_counts(live_rows, checkpoint_rows, || footprint_bytes(data_dir));
+    let need = rebuild_space_need(sizing, minimum_free_bytes);
     let required = need.required_bytes();
     match probe(data_dir) {
         Some(available) if available < required => Err(RebuildSpaceRefusal {
+            sizing,
             required_bytes: required,
             available_bytes: available,
             staging_bytes: need.staging_bytes,
             snapshot_bytes: need.snapshot_bytes,
         }),
-        Some(available) => Ok((need, available)),
-        None => Ok((need, u64::MAX)),
+        available => Ok(RebuildStartRoom { sizing, need, available_bytes: available.unwrap_or(u64::MAX) }),
     }
+}
+
+/// The car's source rows as the stored checkpoint counts them (positions
+/// and charge samples), from the live source.
+const LIVE_SOURCE_ROWS_SQL: &str = r#"
+SELECT
+  (SELECT COUNT(*) FROM "public"."positions" WHERE "car_id" = $1)
+  + (
+    SELECT COUNT(*)
+    FROM "public"."charges" AS "charge"
+    JOIN "public"."charging_processes" AS "process"
+      ON "process"."id" = "charge"."charging_process_id"
+    WHERE "process"."car_id" = $1
+  ) AS "rows"
+"#;
+
+/// Count the selected car's source rows on the live source in one read-only
+/// statement, for the start check: two index counts, seconds even at tens of
+/// millions of rows.
+pub async fn read_live_source_rows(
+    source: &crate::source_db_connection::ReadOnlySource,
+    password: &crate::credentials::SourceDbPassword,
+    selected_car_id: i64,
+    limits: crate::source_db_reader::SourceDbReadLimits,
+) -> Result<u64, crate::source_db_reader::SourceDbReaderError> {
+    use crate::source_db_reader::{open_snapshot_session, source_reply_deadline, within_source_reply_deadline};
+    let (session, car_id) = open_snapshot_session(source, password, selected_car_id, limits).await?;
+    let counted = within_source_reply_deadline(
+        source_reply_deadline(limits),
+        session.client().query_one(LIVE_SOURCE_ROWS_SQL, &[&car_id]),
+    )
+    .await;
+    let finished = session.finish().await;
+    let rows: i64 = counted?.try_get("rows")?;
+    finished?;
+    Ok(u64::try_from(rows).unwrap_or(0))
 }
 
 /// Bytes of the regular files under `directory`; unreadable entries count as
@@ -1058,7 +1185,6 @@ mod tests {
             outcome: HistoryRefreshOutcome::NeedsAttention,
             reason,
             error: "fixture".to_owned(),
-            free_space: None,
         })
     }
 
@@ -1145,7 +1271,7 @@ mod tests {
     #[test]
     fn the_schedule_runs_unless_the_last_rebuild_ended_inside_the_interval() {
         let interval = Duration::from_secs(30 * 60);
-        let done = |finished_ms, result| RebuildFinished { finished_ms, result, reason: None, free_space: None };
+        let done = |finished_ms, result| RebuildFinished { finished_ms, result, reason: None };
         assert_eq!(decide(interval, START, None, false), RebuildDecision::Run);
         let last = done(START, RebuildResult::Succeeded);
         assert_eq!(
@@ -1163,7 +1289,6 @@ mod tests {
             finished_ms: START,
             result: RebuildResult::Succeeded,
             reason: Some(HistoryRefreshReason::BasisChanged),
-            free_space: None,
         };
         assert!(
             matches!(decide(interval, START + 1, Some(&at_once), true), RebuildDecision::Defer { .. }),
@@ -1601,7 +1726,6 @@ mod tests {
                 finished_ms: START + 5_000,
                 result: RebuildResult::Interrupted,
                 reason: None,
-                free_space: None,
             })
         );
         assert_eq!(state.status(START + 6_000), None, "nothing is scheduled and nothing runs");
@@ -1796,46 +1920,48 @@ mod tests {
     }
 
     #[test]
-    fn the_free_space_need_follows_the_published_footprint() {
-        let staging = |sizing| rebuild_space_need(sizing, 0, 0).staging_bytes;
-        assert_eq!(staging(RebuildSizing::Footprint(0)), 0);
-        assert_eq!(staging(RebuildSizing::Footprint(10)), 10 * REBUILD_FOOTPRINT_MULTIPLE);
+    fn the_free_space_need_follows_the_source() {
+        let need = |sizing| rebuild_space_need(sizing, 0);
+        assert_eq!(need(RebuildSizing::Footprint(0)).staging_bytes, 0);
+        assert_eq!(need(RebuildSizing::Footprint(10)).staging_bytes, 10 * REBUILD_FOOTPRINT_MULTIPLE);
         // 3,913,566 rows measured 9.36 GB at the peak; the estimate covers it.
-        let estimate = staging(RebuildSizing::SourceRows(3_913_566));
+        let estimate = need(RebuildSizing::SourceRows(3_913_566)).staging_bytes;
         assert!((9_360_000_000..11_000_000_000).contains(&estimate), "{estimate}");
         // 12.6 million rows staged 20 GB live; the estimate covers it.
-        assert!(staging(RebuildSizing::SourceRows(12_639_700)) > 20_000_000_000);
-        let saturated = rebuild_space_need(RebuildSizing::SourceRows(u64::MAX), u64::MAX, 5);
-        assert_eq!(saturated.required_bytes(), u64::MAX);
+        assert!(need(RebuildSizing::SourceRows(12_639_700)).staging_bytes > 20_000_000_000);
+        // The snapshot term follows the estimated stage, not a cap: small for a
+        // small source, the protocol ceiling for a huge one.
+        let small = need(RebuildSizing::SourceRows(100_000));
+        assert_eq!(
+            small.snapshot_bytes,
+            projection_snapshot_admission_bytes(100_000 * PHYSICAL_STAGE_BYTES_PER_SOURCE_ROW)
+        );
+        assert!(small.snapshot_bytes < 1 << 30, "{}", small.snapshot_bytes);
+        assert_eq!(
+            need(RebuildSizing::SourceRows(1 << 40)).snapshot_bytes,
+            projection_snapshot_admission_bytes(u64::MAX)
+        );
+        assert_eq!(rebuild_space_need(RebuildSizing::SourceRows(u64::MAX), 5).required_bytes(), u64::MAX);
         let directory = crate::private_tempdir().unwrap();
         std::fs::create_dir(directory.path().join("packs")).unwrap();
         std::fs::write(directory.path().join("hub.sqlite"), [0_u8; 1_000]).unwrap();
         std::fs::write(directory.path().join("packs/one"), [0_u8; 234]).unwrap();
         assert_eq!(footprint_bytes(directory.path()), 1_234);
-        let (need, available) =
-            rebuild_space_preflight(directory.path(), RebuildSizing::Footprint(0), 0, 1).expect("one byte free");
-        assert_eq!(need.required_bytes(), 1 + projection_snapshot_admission_bytes(0));
-        assert!(available >= need.required_bytes());
-        let short = rebuild_space_preflight(directory.path(), RebuildSizing::SourceRows(u64::MAX), 0, 0)
-            .expect_err("no volume holds that");
-        assert_eq!(short.required_bytes, u64::MAX);
-        assert!(short.available_bytes < u64::MAX);
+        assert!(available_bytes(directory.path()).is_some());
     }
 
     /// What the schema-2.2 projection full snapshot's own admission requires
-    /// free, read from the writer itself: a floor no volume holds makes it
-    /// refuse and name its figure, and the floor is taken off again.
-    fn snapshot_admission_from_the_writer(max_stage_bytes: u64, minimum_free_bytes: u64) -> u64 {
+    /// free for a capture bound, read from the writer itself: a floor no
+    /// volume holds makes it refuse and name its figure, and the floor is
+    /// taken off again.
+    fn snapshot_admission_from_the_writer(capture_bytes: u64, minimum_free_bytes: u64) -> u64 {
         const UNREACHABLE_FLOOR: u64 = 1 << 50;
         let packs = crate::private_tempdir().expect("packs directory");
         let writer = crate::hub_pack::ProjectionPackWriter::with_limits(
             packs.path(),
             crate::protocol::ProtocolLimits::hub_sync_v1_1_3_schema_2_2(),
         );
-        match writer.ensure_full_snapshot_capacity_for_capture(
-            max_stage_bytes,
-            minimum_free_bytes + UNREACHABLE_FLOOR,
-        ) {
+        match writer.ensure_full_snapshot_capacity_for_capture(capture_bytes, minimum_free_bytes + UNREACHABLE_FLOOR) {
             Err(crate::hub_pack::ProjectionPackError::InsufficientFreeSpace { required, .. }) => {
                 required - UNREACHABLE_FLOOR - minimum_free_bytes
             }
@@ -1843,109 +1969,175 @@ mod tests {
         }
     }
 
-    /// The live failure, scaled to the figures it logged: 12,639,700 source
-    /// rows passed the start preflight (32.9 GB required, 42.5 GB free), the
-    /// run staged 20 GB, and the projection full snapshot's admission then
-    /// refused 2 h 25 min in, needing 30.8 GB with 30.5 GB left. The start
-    /// preflight must cover what the run holds at that admission plus the
-    /// admission's own need, so the same Hub is refused before it reads a row.
-    #[test]
-    fn the_preflight_covers_staging_plus_the_projection_snapshot_admission() {
-        let minimum = 512 << 20;
-        let max_stage = 16 << 30;
-        let snapshot = snapshot_admission_from_the_writer(max_stage, minimum);
-        assert_eq!(snapshot + minimum, 30_786_191_360, "the live refusal's figure");
-        let staged_at_snapshot: u64 = 20_000_000_000;
-        let live_available: u64 = 42_492_440_576;
-        let need = rebuild_space_need(RebuildSizing::SourceRows(12_639_700), max_stage, minimum);
-        assert_eq!(need.snapshot_bytes, snapshot);
-        let required = need.required_bytes();
-        assert!(
-            required >= staged_at_snapshot + snapshot + minimum,
-            "preflight requires {required}, the run needs {} at the snapshot",
-            staged_at_snapshot + snapshot + minimum
-        );
-        assert!(required > live_available, "the live Hub must be refused at start");
-        let refused = rebuild_space_preflight_with(
-            |_| Some(live_available),
-            Path::new("/unused"),
-            RebuildSizing::SourceRows(12_639_700),
-            max_stage,
-            minimum,
-        )
-        .expect_err("refused at start");
-        assert_eq!(
-            refused,
-            RebuildSpaceRefusal {
-                required_bytes: required,
-                available_bytes: live_available,
-                staging_bytes: need.staging_bytes,
-                snapshot_bytes: snapshot,
-            }
-        );
-        let message = refused.message();
-        for figure in [required, live_available, need.staging_bytes, snapshot] {
-            assert!(message.contains(&figure.to_string()), "{message}");
-        }
-    }
-
     /// The preflight's snapshot term is the pack writer's own admission for
-    /// every stage bound, below and above the protocol ceiling, so the two
+    /// every capture bound, below and above the protocol ceiling, so the two
     /// cannot drift apart unnoticed.
     #[test]
     fn the_snapshot_term_matches_the_writer_admission() {
-        for max_stage in [1 << 20, 384 << 20, 4 << 30, 14 << 30, 16 << 30, 64 << 30] {
+        for capture in [0, 1 << 20, 384 << 20, 4 << 30, 9_700_000_000, 14 << 30, 16 << 30, 64 << 30] {
             assert_eq!(
-                projection_snapshot_admission_bytes(max_stage),
-                snapshot_admission_from_the_writer(max_stage, 512 << 20),
-                "{max_stage}"
+                projection_snapshot_admission_bytes(capture),
+                snapshot_admission_from_the_writer(capture, 512 << 20),
+                "{capture}"
             );
         }
     }
 
-    /// Scaled run: a volume with room for the staging alone passes today's
-    /// staging-only figure but not the peak, and the refusal reaches the
-    /// stored record and `status` with both figures, before the run starts.
-    #[tokio::test(start_paused = true)]
-    async fn a_start_without_room_for_the_peak_is_refused_with_both_figures_in_status() {
-        let (rebuilder, _clock, store, data) = rebuilder(true);
-        let max_stage = 8 << 20;
-        let need = rebuild_space_need(RebuildSizing::SourceRows(4_000), max_stage, 1 << 20);
-        let available = need.staging_bytes + need.minimum_free_bytes + need.snapshot_bytes / 2;
-        let refusal = rebuild_space_preflight_with(
-            |_| Some(available),
-            data.path(),
-            RebuildSizing::SourceRows(4_000),
-            max_stage,
-            1 << 20,
-        )
-        .expect_err("staging fits, the snapshot does not");
-        let runs = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&runs);
-        let outcome = rebuilder
-            .consider(HistoryRefreshReason::HistoryTooLarge, &CancellationToken::new(), move |_, _| {
+    const FLOOR: u64 = 512 << 20;
+    const LIVE_AVAILABLE: u64 = 42_492_440_576;
+
+    /// The service's start check and run, with only the volume's free bytes
+    /// given; `runs` counts the runs it let start.
+    async fn start(
+        store: &HubStore,
+        data_dir: &Path,
+        live_rows: Option<u64>,
+        available: u64,
+        runs: &Arc<AtomicUsize>,
+    ) -> RebuildRun {
+        let counter = Arc::clone(runs);
+        run_after_start_preflight_with(
+            move |_| Some(available),
+            store.clone(),
+            uuid::Uuid::new_v4(),
+            data_dir.to_path_buf(),
+            live_rows,
+            FLOOR,
+            move || {
                 counter.fetch_add(1, Ordering::SeqCst);
-                std::future::ready(RebuildRun::Failed(RebuildFailure {
-                    outcome: HistoryRefreshOutcome::NeedsAttention,
-                    reason: HistoryRefreshReason::InsufficientFreeSpace,
-                    error: refusal.message(),
-                    free_space: Some(refusal),
-                }))
+                std::future::ready(RebuildRun::Succeeded)
+            },
+        )
+        .await
+    }
+
+    /// Finding: a stale checkpoint under-sized the start. The live failure
+    /// staged 12.6 million source rows from a source that had grown past its
+    /// checkpoint; a 1 million row checkpoint must not admit it. The start
+    /// sizes from the larger of the live source and the checkpoint, and
+    /// covers what the run holds at the snapshot (20 GB staged live) plus the
+    /// writer's admission for the real 9.7 GB stage.
+    #[tokio::test]
+    async fn a_source_grown_past_its_checkpoint_is_refused_at_start() {
+        assert_eq!(
+            RebuildSizing::from_counts(Some(12_639_700), Some(1_000_000), || unreachable!()),
+            RebuildSizing::SourceRows(12_639_700)
+        );
+        assert_eq!(
+            RebuildSizing::from_counts(Some(1_000), Some(12_639_700), || unreachable!()),
+            RebuildSizing::SourceRows(12_639_700)
+        );
+        assert_eq!(RebuildSizing::from_counts(None, Some(7), || unreachable!()), RebuildSizing::SourceRows(7));
+        assert_eq!(RebuildSizing::from_counts(None, None, || 5), RebuildSizing::Footprint(5));
+
+        let (_rebuilder, _clock, store, data) = rebuilder(true);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let run = start(&store, data.path(), Some(12_639_700), LIVE_AVAILABLE, &runs).await;
+        let RebuildRun::Failed(failure) = run else { panic!("the start was not refused: {run:?}") };
+        assert_eq!(failure.reason, HistoryRefreshReason::InsufficientFreeSpace);
+        assert_eq!(runs.load(Ordering::SeqCst), 0, "the run must not start");
+        let need = rebuild_space_need(RebuildSizing::SourceRows(12_639_700), FLOOR);
+        let at_the_snapshot = 20_000_000_000 + snapshot_admission_from_the_writer(9_700_000_000, FLOOR) + FLOOR;
+        assert!(need.required_bytes() >= at_the_snapshot, "{} < {at_the_snapshot}", need.required_bytes());
+        for figure in [need.required_bytes(), LIVE_AVAILABLE, need.staging_bytes, need.snapshot_bytes] {
+            assert!(failure.error.contains(&figure.to_string()), "{}", failure.error);
+        }
+    }
+
+    /// Finding: with no checkpoint, 24 times a 1 GiB data directory plus the
+    /// protocol ceiling asked 52.67 GiB, so a small rebuild that fits was
+    /// refused on every retry of a volume with 40 GiB free. Sized from the
+    /// live source, it starts.
+    #[tokio::test]
+    async fn a_small_rebuild_without_a_checkpoint_starts_beside_a_large_data_directory() {
+        let (_rebuilder, _clock, store, data) = rebuilder(true);
+        let large = std::fs::File::create(data.path().join("large.bin")).unwrap();
+        large.set_len(1 << 30).unwrap();
+        assert!(footprint_bytes(data.path()) >= 1 << 30);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let run = start(&store, data.path(), Some(1_000_000), 40 << 30, &runs).await;
+        assert!(matches!(run, RebuildRun::Succeeded), "{run:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        let need = rebuild_space_need(RebuildSizing::SourceRows(1_000_000), FLOOR);
+        assert!(need.required_bytes() < 6 << 30, "{}", need.required_bytes());
+    }
+
+    /// Finding: the start used today's stage cap while a resumed run builds
+    /// its snapshot from a stage saved under its own run's cap. The start's
+    /// snapshot term now follows the stage estimate whatever either cap is,
+    /// and covers the writer's admission for any stage within the estimate.
+    #[test]
+    fn the_start_covers_a_stage_saved_under_another_cap() {
+        let rows = 2_000_000;
+        let need = rebuild_space_need(RebuildSizing::SourceRows(rows), FLOOR);
+        let stage = rows * PHYSICAL_STAGE_BYTES_PER_SOURCE_ROW;
+        let limits = |cap| crate::source_db_stage::SourceDbStageLimits {
+            max_rows: u64::MAX,
+            max_stage_bytes: cap,
+            minimum_free_bytes: FLOOR,
+        };
+        for saved_cap in [1 << 30, 16 << 30, 64 << 30] {
+            for real in [stage / 4, stage] {
+                let capture = crate::source_db_stage::full_snapshot_capture_bytes(real, limits(saved_cap));
+                assert!(need.snapshot_bytes >= snapshot_admission_from_the_writer(capture, FLOOR), "{saved_cap} {real}");
+            }
+        }
+        assert!(need.snapshot_bytes < 5 << 30, "a small stage is not sized to the protocol ceiling");
+    }
+
+    /// Finding: the refusal's figures were stored inside the rebuild record,
+    /// which an earlier Hub reads with unknown fields denied, so a downgrade
+    /// lost the rebuild status and its retry pacing. Run through the service
+    /// start check, a refused start stores the record in the earlier shape,
+    /// names the reason in `status`, and never starts the run.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_start_is_stored_in_the_shape_an_earlier_hub_reads() {
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct EarlierFinished {
+            finished_ms: i64,
+            result: String,
+            #[serde(default)]
+            reason: Option<String>,
+        }
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct EarlierState {
+            #[serde(default)]
+            running: Option<serde_json::Value>,
+            #[serde(default)]
+            next_attempt_ms: Option<i64>,
+            #[serde(default)]
+            last: Option<EarlierFinished>,
+            #[serde(default)]
+            waiting: Option<String>,
+            #[serde(default)]
+            unclean_ends: u32,
+            #[serde(default)]
+            consecutive_failures: u32,
+        }
+        let (rebuilder, _clock, store, data) = rebuilder(true);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let (inner_store, inner_runs, dir) = (store.clone(), Arc::clone(&runs), data.path().to_path_buf());
+        let outcome = rebuilder
+            .consider(HistoryRefreshReason::HistoryTooLarge, &CancellationToken::new(), move |_, _| async move {
+                start(&inner_store, &dir, Some(4_000_000), 8 << 30, &inner_runs).await
             })
             .await;
         assert!(matches!(outcome, RebuildOutcome::Failed { .. }), "{outcome:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 0, "the run must not start");
         let state = store.history_rebuild_state().unwrap();
         let status = state.status(START).expect("a failed rebuild is scheduled again");
         assert_eq!(status.last_reason, Some(HistoryRefreshReason::InsufficientFreeSpace));
-        let json = serde_json::to_value(&status).unwrap();
-        assert_eq!(json["lastFreeSpace"]["requiredBytes"], need.required_bytes());
-        assert_eq!(json["lastFreeSpace"]["availableBytes"], available);
-        assert_eq!(json["lastFreeSpace"]["stagingBytes"], need.staging_bytes);
-        assert_eq!(json["lastFreeSpace"]["snapshotBytes"], need.snapshot_bytes);
-        // A record without the figures still reads, and shows none.
-        let plain: HistoryRebuildState =
-            serde_json::from_str(r#"{"last":{"finishedMs":1,"result":"failed"}}"#).unwrap();
-        assert_eq!(plain.last.unwrap().free_space, None);
+        let stored = serde_json::to_string(&state).unwrap();
+        let earlier: EarlierState = serde_json::from_str(&stored).expect("an earlier Hub reads the record");
+        let last = earlier.last.expect("the earlier Hub sees the last result");
+        assert_eq!(last.result, "failed");
+        assert_eq!(last.reason.as_deref(), Some("insufficient_free_space"));
+        assert_eq!(earlier.consecutive_failures, 1, "retry pacing survives a downgrade");
+        assert_eq!(earlier.next_attempt_ms, state.next_attempt_ms);
     }
 
     #[test]

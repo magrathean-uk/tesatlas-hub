@@ -39,7 +39,8 @@ impl SourceDbStage {
     /// Copies this sealed physical stage into a new private stage under
     /// `<imports_dir>/.staging`, byte for byte, and opens the copy writable
     /// and still sealed, so [`SourceDbStage::edit_sealed`] can plan it. The
-    /// copy needs the stage's own byte limit free on the target filesystem.
+    /// copy needs twice the stage's file (the copy and room for its edit),
+    /// within the stage's cap, free on the target filesystem.
     /// The copy's accounting is checked here, not its pages: a publication
     /// checks the database it reads after its last write (M08-T19).
     pub(crate) fn copy_sealed_into(
@@ -60,8 +61,13 @@ impl SourceDbStage {
         let limits = stats.limits;
         let imports_dir = ensure_private_directory(imports_dir.as_ref())?;
         let staging_dir = ensure_private_child_directory(&imports_dir, STAGING_DIRECTORY)?;
-        let required_free_bytes = limits
-            .max_stage_bytes
+        // The copy is byte for byte, and its edit may rewrite as much again
+        // (rows and journal), within the cap: the stage's own size, not the
+        // cap, so a small stage written under a generous cap still copies.
+        let file_bytes = self.file_bytes()?;
+        let required_free_bytes = file_bytes
+            .saturating_mul(2)
+            .min(limits.max_stage_bytes.max(file_bytes))
             .checked_add(limits.minimum_free_bytes)
             .ok_or(SourceDbStageError::StageCapacityOverflow)?;
         let available_free_bytes = available_bytes(&staging_dir.path)?;

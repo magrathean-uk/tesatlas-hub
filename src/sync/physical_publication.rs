@@ -941,8 +941,12 @@ fn build_full_candidate(
     let writer =
         ProjectionPackWriter::with_limits(packs_dir, ProtocolLimits::hub_sync_v1_1_3_schema_2_2())
             .with_minimum_free_bytes(stage_limits.minimum_free_bytes);
+    // The admission follows the history: the bytes the sealed stage really
+    // holds, within the cap it was written under, not the cap itself. The
+    // history rebuild's start check sizes the same admission from its
+    // estimate of this stage.
     writer.ensure_full_snapshot_capacity_for_capture(
-        stage_limits.max_stage_bytes,
+        stage.snapshot_capture_bytes()?,
         stage_limits.minimum_free_bytes,
     )?;
     #[cfg(test)]

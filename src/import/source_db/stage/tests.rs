@@ -1031,3 +1031,81 @@ mod erased_reference {
         }
     }
 }
+
+/// Review finding: a stage reserved its whole cap when it opened, so a small
+/// capture under a valid cap larger than the free space (64 GiB with 40 GiB
+/// free) was refused after the source had already been read. It opens with
+/// its first allocation and the floor; no volume holds this cap.
+#[test]
+fn a_small_capture_opens_under_a_cap_larger_than_the_volume() {
+    let temporary = tempdir().expect("temp dir");
+    let limits = SourceDbStageLimits {
+        max_rows: 10,
+        max_stage_bytes: 1 << 62,
+        minimum_free_bytes: 0,
+    };
+    let mut stage = SourceDbStage::create_physical_v3(private_imports(&temporary), limits)
+        .expect("a small capture opens under a generous cap");
+    let row = Row {
+        label: "small".into(),
+        ordinal: 1,
+    };
+    stage
+        .insert(SourceDbStageTable::Cars, 1, &row)
+        .expect("a page within the room");
+    let sealed = stage.seal().expect("seal");
+    assert_eq!(sealed.row_count, 1);
+    assert_eq!(sealed.limits.max_stage_bytes, 1 << 62);
+}
+
+/// The review's figures (a 64 GiB cap, 40 GiB free, a 512 MiB floor) open a
+/// stage; each page is then admitted with the room it takes and the floor,
+/// and a page the volume cannot take is refused without being written.
+#[test]
+fn every_stage_page_is_admitted_with_the_room_it_takes() {
+    struct Available;
+    impl Drop for Available {
+        fn drop(&mut self) {
+            STAGE_AVAILABLE.with(|space| space.set(None));
+        }
+    }
+    let _reset = Available;
+    let temporary = tempdir().expect("temp dir");
+    let floor = 512 << 20;
+    STAGE_AVAILABLE.with(|space| space.set(Some(40 << 30)));
+    let mut stage = SourceDbStage::create_physical_v3(
+        private_imports(&temporary),
+        SourceDbStageLimits {
+            max_rows: 10,
+            max_stage_bytes: 64 << 30,
+            minimum_free_bytes: floor,
+        },
+    )
+    .expect("a 64 GiB cap opens with 40 GiB free");
+    let row = |ordinal| Row {
+        label: "page".into(),
+        ordinal,
+    };
+    stage
+        .insert(SourceDbStageTable::Cars, 1, &row(1))
+        .expect("room for the page");
+    STAGE_AVAILABLE.with(|space| space.set(Some(floor + 1024)));
+    assert!(matches!(
+        stage.insert(SourceDbStageTable::Cars, 2, &row(2)),
+        Err(SourceDbStageError::InsufficientFreeSpace { required, available })
+            if required > floor && available == floor + 1024
+    ));
+    assert_eq!(stage.stats().expect("stats").row_count, 1, "the refused page is not written");
+    STAGE_AVAILABLE.with(|space| space.set(Some(floor + MIN_STAGE_BYTES - 1)));
+    assert!(matches!(
+        SourceDbStage::create_physical_v3(
+            temporary.path().join("second"),
+            SourceDbStageLimits {
+                max_rows: 10,
+                max_stage_bytes: 64 << 30,
+                minimum_free_bytes: floor,
+            },
+        ),
+        Err(SourceDbStageError::InsufficientFreeSpace { .. })
+    ));
+}

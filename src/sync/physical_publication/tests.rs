@@ -1354,3 +1354,63 @@ async fn stable_layout_rotation_reuses_the_packs_of_unchanged_months() {
     // Six unchanged months keep their pack; only the new month adds one.
     assert_eq!(shared_after_rotation(PhysicalPackLayout::Stable).await, (6, 7));
 }
+
+/// Review finding: the full snapshot's admission reserved for the cap its
+/// stage was written under, whatever the stage held, so a small stage saved
+/// under a 16 GiB cap needed 28.67 GiB free at the writer, past a start
+/// check sized with a lower cap. It now reserves for the bytes the sealed
+/// stage really holds, within that cap: the measure the rebuild's start
+/// check estimates.
+#[test]
+fn the_full_snapshot_admission_follows_the_stage_not_its_cap() {
+    const UNREACHABLE_FLOOR: u64 = 1 << 50;
+    let temporary = crate::private_tempdir().expect("private store root");
+    let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
+    let binding = registered_admission_binding(&store);
+    let mut stage = SourceDbStage::create_physical_v3(
+        temporary.path().join("saved"),
+        SourceDbStageLimits {
+            max_stage_bytes: 16 << 30,
+            ..stage_limits()
+        },
+    )
+    .expect("physical stage");
+    seed_roots(&mut stage);
+    seed_updates(&mut stage, &[10]);
+    stage.seal().expect("seal physical stage");
+    let path = stage.path().to_path_buf();
+    drop(stage);
+    // A floor no volume holds makes the writer's admission refuse and name
+    // its figure.
+    let connection = rusqlite::Connection::open(&path).expect("stage database");
+    connection
+        .execute(
+            "UPDATE stage_meta SET value = ?1 WHERE key = 'minimum_free_bytes'",
+            [UNREACHABLE_FLOOR.to_string()],
+        )
+        .expect("floor");
+    drop(connection);
+    let stage = SourceDbStage::open_sealed(&path).expect("saved stage");
+    let capture = stage.snapshot_capture_bytes().expect("capture bound");
+    assert!(capture < 1 << 20, "{capture}");
+    let error = build_full_candidate(
+        &stage,
+        store.packs_dir(),
+        binding,
+        Uuid::new_v4(),
+        1,
+        &CursorKey::from_bytes([0x41; 32]),
+        SourceDbPhysicalFragmentLimits::default(),
+    )
+    .expect_err("no volume holds the floor");
+    let SourceDbPhysicalPublicationError::Pack(ProjectionPackError::InsufficientFreeSpace { required, .. }) = error
+    else {
+        panic!("the admission did not refuse: {error:?}");
+    };
+    let admission = required - UNREACHABLE_FLOOR;
+    assert!(admission < 1 << 30, "a small stage saved under a 16 GiB cap reserved {admission}");
+    assert_eq!(
+        admission,
+        crate::runtime::history_rebuild::projection_snapshot_admission_bytes(capture)
+    );
+}
