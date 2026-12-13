@@ -30,6 +30,9 @@ It carries three distinct contract families with different identities:
   and self-revocation to the discovery, pairing, vehicle, current and drives reads.
   The earlier `1.0.0` and `1.1.0` profiles were retired and are no longer
   in this package.
+  The additive `hub-http-v1@1.4.0` minor adds `elevation_coverage` to drive
+  items for a request that selects it with `x-teslatlas-http-profile`; every
+  other request reads the `1.3.0` body.
 - Served Hub changes-since: `hub-sync-v1@1.4.0`, documented in
   [`docs/reference/hub-sync.md`](docs/reference/hub-sync.md). It defines
   schema 2.2 PhysicalV3 bootstrap checkpoints, bounded signed changed sets,
@@ -38,8 +41,10 @@ It carries three distinct contract families with different identities:
   and lineage 2.1 path and also defines
   signed prepared map months.
   The candidate `hub-sync-v1@1.5.0` adds a live overlay (`base_live_sequence`,
-  `live_sequence`, the `sync.live` capability) to a PhysicalV3 head; no Hub
-  serves it yet.
+  `live_sequence`, the `sync.live` capability) to a PhysicalV3 head; a Hub that
+  runs the overlay serves it. The candidates `1.6.0` (pack bundle), `1.7.0`
+  (live wait) and `1.8.0` (stable bootstrap chunks) are served to a client that
+  selects them; every other client reads what it read before.
 - `profiles/receiver-v1/1.0.0/`: the receiver envelope a self-hosted telemetry receiver posts to the Hub
 
 These are protocol profiles, not claims about a deployed Hub or SDK release.

@@ -38,8 +38,34 @@ most 16 MiB compressed and 256 MiB uncompressed. A valid change that cannot
 fit uses the signed `409` complete replacement; clients do not raise these
 limits locally.
 
+[`hub-sync-v1@1.8.0`](../../profiles/hub-sync-v1/1.8.0/) is a candidate the
+Hub serves for the bootstrap manifest only. A client selects it with
+`x-teslatlas-sync-profile: hub-sync-v1@1.8.0` and the same
+`x-teslatlas-supported-schemas: 2.1,2.2` companion header, each exactly once,
+and receives the signed schema 2.2 stable manifest of the vehicle's current
+head: the `manifest_id`, `receipt_id`, `sequence` and source binding of the
+head-bound manifest of that head, with a chunk list of stable chunks whose packs
+name no head, so a chunk of an unchanged month has the same digest in the next
+head. The stable chunks are fetched by digest from
+`GET /v1/packs/sha256/{object_name}` and through the 1.6 bundle route, which
+streams the chunks of the manifest the requesting device was last given for that
+head. Changes-since, the live overlay, the wait route and discovery are
+unchanged: a client that bootstrapped from a stable manifest fetches the 1.5
+manifest of the same head (or uses 1.4 changes-since from the head-bound
+manifest) for everything after the bootstrap, and the stable manifest digest is
+never a changes-since base. Every request that does not select 1.8.0 reads
+exactly what it read before. A Hub that has no stable chunks for the current
+head (a head published before it built them), no public physical head or no
+signing key answers the 1.8 selector with the empty `406` and
+`Cache-Control: no-store`, like an unserved selector, and so does any other
+`hub-sync-v1` value it does not serve (for example `hub-sync-v1@1.9.0`), a
+missing or different companion header, or a duplicate header. The `406` is the
+answer every time, never a retryable status: the client falls back once to the
+selector it used before and does not retry the refused one for that bootstrap.
+
 [`hub-sync-v1@1.5.0`](../../profiles/hub-sync-v1/1.5.0/) is a candidate that
-adds a live overlay to a PhysicalV3 head. No Hub serves it yet. A Hub lists the
+adds a live overlay to a PhysicalV3 head. A Hub that runs the live overlay
+serves it; any other Hub answers its selector with the empty `406`. A Hub lists the
 discovery capability `sync.live` if and only if it serves the overlay and the
 discovery profile it names defines that token; a Hub that does not serve the
 overlay answers the 1.5 selector with an empty `406`. `hub-http-v1@1.2.0` and
