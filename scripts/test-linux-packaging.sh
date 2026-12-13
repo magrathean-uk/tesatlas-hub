@@ -146,6 +146,7 @@ printf '%s\n' \
     'case " $* " in' \
     '  *" -d "*)' \
     '    for dir_argument; do :; done' \
+    '    printf "%s\\n" "$*" >> "$TEST_ROOT/install-dirs.log"' \
     '    case "$dir_argument" in "$TEST_ROOT"/*) mkdir -p "$dir_argument" ;; esac' \
     '    exit 0' \
     '    ;;' \
@@ -313,6 +314,19 @@ require_log 'daemon-reload'
 if grep -Fqx 'restart tesatlas-hub.service' "$systemctl_log"; then
     fail 'inactive initial install restarted service'
 fi
+grep -Fqx -- "-d -o tesatlas -g tesatlas -m 0700 $test_root/data/imports" "$test_root/install-dirs.log" \
+    || fail 'a fresh install did not create the imports folder as tesatlas 0700'
+mkdir -p "$test_root/imports-elsewhere"
+ln -s "$test_root/imports-elsewhere" "$test_root/data/imports-link-probe"
+rm -rf "$test_root/data/imports"
+ln -s "$test_root/imports-elsewhere" "$test_root/data/imports"
+if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
+    sh "$test_root/postinst" configure '' >"$test_root/imports-link-output" 2>&1; then
+    fail 'an imports link was accepted'
+fi
+grep -Fq 'imports folder is not a plain directory' "$test_root/imports-link-output" \
+    || fail 'an imports link has no stable diagnostic'
+rm -f "$test_root/data/imports" "$test_root/data/imports-link-probe"
 grep -Fqx '[geocoder]' "$config_file" || fail 'minimal config did not disable geocoder explicitly'
 grep -Fqx '[terrain]' "$config_file" || fail 'minimal config did not disable terrain explicitly'
 
@@ -1305,8 +1319,8 @@ fi
 run_package good_amd64 amd64 || fail 'valid amd64 ELF rejected'
 grep -Eq '^strip --strip-unneeded .*/usr/bin/tesatlas-hub$' "$strip_log" \
     || fail 'the packaged amd64 binary was not stripped with the native strip'
-grep -Fqx 'Version: 1.0.0-1' "$captured_control" \
-    || fail 'stable semver was not mapped to a Debian revision'
+grep -Fqx "Version: 1.0.0-1+build${SOURCE_DATE_EPOCH}.g0123456789ab" "$captured_control" \
+    || fail 'stable semver was not mapped to a Debian revision with the build identity'
 grep -Fqx 'Depends: adduser, ca-certificates, systemd (>= 254), libc6 (>= 2.38), libgcc-s1 (>= 3.0)' \
     "$captured_control" || fail 'amd64 shared-library dependencies missing from control'
 grep -Fqx 'Description: Self-hosted multi-car Tesla telemetry hub' "$captured_control" \
@@ -1321,8 +1335,70 @@ run_package good_arm64_static arm64 || fail 'valid static arm64 ELF rejected'
 grep -Fqx 'Depends: adduser, ca-certificates, systemd (>= 254)' "$captured_control" \
     || fail 'static arm64 package gained shared-library dependencies'
 run_package good_amd64 amd64 good 1.0.0-beta.1 || fail 'valid prerelease rejected'
-grep -Fqx 'Version: 1.0.0~beta.1-1' "$captured_control" \
+grep -Fqx "Version: 1.0.0~beta.1-1+build${SOURCE_DATE_EPOCH}.g0123456789ab" "$captured_control" \
     || fail 'prerelease does not sort before the stable Debian package'
+
+# Build identity: two builds of one product version get different Debian
+# versions that order by build time, and a flavour is named distinctly.
+build_version() {
+    build_epoch=$1
+    build_commit=$2
+    build_flavour=${3:-}
+    (
+        cd "$test_root"
+        SOURCE_DATE_EPOCH=$build_epoch
+        export SOURCE_DATE_EPOCH
+        set -- --binary fake-binary --version 1.0.0 --source-commit "$build_commit" \
+            --architecture amd64 --output "$test_root/build-version.deb" \
+            --legal-bundle "$legal_bundle_base"
+        [ -z "$build_flavour" ] || set -- "$@" --flavour "$build_flavour"
+        FAKE_HUB_VERSION=1.0.0 FAKE_HUB_SOURCE_COMMIT=$build_commit \
+            FAKE_ELF_MODE=good_amd64 FAKE_SHLIBDEPS_MODE=good \
+            CAPTURED_CONTROL="$captured_control" EXPECTED_LICENSE="$root/LICENSE" \
+            EXPECTED_NOTICE="$root/NOTICE" EXPECTED_THIRD_PARTY_NOTICES="$root/docs/legal/third-party-notices.md" \
+            EXPECTED_PROVENANCE="$root/docs/legal/provenance.md" \
+            EXPECTED_ADDITIONAL_TERMS="$root/docs/legal/additional-terms.md" \
+            EXPECTED_SOURCE_AVAILABILITY="$root/docs/legal/source-availability.md" \
+            EXPECTED_RELEASE_VERIFICATION="$root/docs/releases/verification.md" \
+            EXPECTED_LEGAL_BUNDLE="$legal_bundle_base" \
+            EXPECTED_HISTORY_EXAMPLE="$root/packaging/linux/config.history-only.example.toml" \
+            STRIP_LOG="$strip_log" PATH="$elf_bin:$PATH" TMPDIR="$test_root" \
+            sh "$package_builder" "$@"
+    ) >"$test_root/build-version-output" 2>&1 || return 1
+    sed -n 's/^Version: //p' "$captured_control"
+}
+commit_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+commit_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+version_a=$(build_version 1789859251 "$commit_a") || fail 'build A was refused'
+version_b=$(build_version 1789859999 "$commit_b") || fail 'build B was refused'
+version_a_again=$(build_version 1789859251 "$commit_a") || fail 'build A again was refused'
+version_a_sentry=$(build_version 1789859251 "$commit_a" sentry) || fail 'sentry build was refused'
+[ "$version_a" = "1.0.0-1+build1789859251.gaaaaaaaaaaaa" ] || fail "build A version is $version_a"
+[ "$version_a" = "$version_a_again" ] || fail 'one build identity gave two Debian versions'
+[ "$version_a" != "$version_b" ] || fail 'two builds share one Debian version'
+[ "$version_a_sentry" = "1.0.0-1+build1789859251.gaaaaaaaaaaaa.sentry" ] \
+    || fail "sentry build version is $version_a_sentry"
+[ "$version_a" != "$version_a_sentry" ] || fail 'a flavour build shares the stock version'
+# Builds from one second still differ by commit.
+version_same_second=$(build_version 1789859251 "$commit_b") || fail 'same-second build was refused'
+[ "$version_same_second" != "$version_a" ] || fail 'same-second builds share one Debian version'
+if command -v dpkg >/dev/null 2>&1; then
+    dpkg --compare-versions "$version_b" gt "$version_a" \
+        || fail 'a later build does not sort above an earlier one'
+    dpkg --compare-versions "$version_a" lt "$version_b" \
+        || fail 'an earlier build does not sort below a later one'
+    dpkg --compare-versions "$version_a_sentry" gt "$version_a" \
+        || fail 'a flavour build does not sort above its stock build'
+    dpkg --compare-versions "$version_a" gt 1.0.0~beta.1-1+build1789859999.gbbbbbbbbbbbb \
+        || fail 'a prerelease sorts above the stable build'
+fi
+for bad_flavour in Sentry 1sentry sentry-reporting 'error reporting' abcdefghijklmnopq; do
+    bad_flavour_status=0
+    build_version 1789859251 "$commit_a" "$bad_flavour" >/dev/null || bad_flavour_status=$?
+    [ "$bad_flavour_status" -ne 0 ] || fail "flavour accepted: $bad_flavour"
+    grep -Fq 'flavour must be' "$test_root/build-version-output" \
+        || fail "flavour has no stable diagnostic: $bad_flavour"
+done
 if (
     cd "$test_root"
     FAKE_HUB_VERSION=1.0.0-alpha.2 FAKE_HUB_SOURCE_COMMIT=$source_commit \

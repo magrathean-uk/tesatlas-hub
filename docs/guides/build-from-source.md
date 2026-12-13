@@ -208,6 +208,8 @@ TESATLAS_HUB_SOURCE_COMMIT="$HUB_SOURCE_COMMIT" \
   cargo build --locked --release --bin tesatlas-hub --target-dir "$HUB_BUILD/target"
 python3 scripts/legal-bundle.py --repo . --output-dir "$HUB_BUILD/dependency-legal"
 HUB_VERSION=$("$HUB_BUILD/target/release/tesatlas-hub" --version | awk '{print $2}')
+SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$HUB_SOURCE_COMMIT")
+export SOURCE_DATE_EPOCH
 HUB_ARCH=$(dpkg --print-architecture)
 scripts/build-deb.sh \
   --binary "$HUB_BUILD/target/release/tesatlas-hub" \
@@ -216,6 +218,12 @@ scripts/build-deb.sh \
   --source-commit "$HUB_SOURCE_COMMIT" \
   --output "$HUB_BUILD/tesatlas-hub_${HUB_VERSION}_${HUB_ARCH}.deb"
 ```
+
+The Debian version carries the build identity
+(`<version>-1+build<SOURCE_DATE_EPOCH>.g<12 hex of the commit>`), so `SOURCE_DATE_EPOCH`
+must be set to the commit time (`git show -s --format=%ct "$HUB_SOURCE_COMMIT"`) and
+a build with optional cargo features passes `--flavour NAME` (for example `sentry`
+for `--features sentry`). The scheme is in [packaging/README.md](../../packaging/README.md).
 
 The builder ships the binary stripped (`strip --strip-unneeded` on the packaged
 copy, after the version and source-identity checks, and again after stripping);

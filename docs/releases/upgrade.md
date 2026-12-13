@@ -66,9 +66,10 @@ hub status
 ```
 
 The package keeps your configuration, the data is migrated forward by the new
-build, and the service restarts if it was running. When the new package has the same
-version string as the one installed (a rebuilt local package), add
-`--reinstall` to the `apt install` line.
+build, and the service restarts if it was running. Every build has its own
+Debian version (`2026.36.2-1+build<time>.g<commit>`, see
+[packaging/README.md](../../packaging/README.md)), so a later build is a
+normal upgrade and `--reinstall` is only for putting back the very same build.
 
 A history-only Hub keeps its stored history basis across an upgrade unless the
 new build changes the history projection revision (its release notes say so).
@@ -181,6 +182,22 @@ installer-era or Rust-installed agent. It leaves the root-owned installer-era
 payload alone. Follow the [administrator cleanup](../guides/install-macos.md#installer-era-administrator-cleanup)
 only after all local users have replaced or removed their older agents.
 Local apps are ad-hoc signed and unnotarised.
+
+### Going back to an earlier build of the same schema
+
+Every build has its own Debian version (see
+[packaging/README.md](../../packaging/README.md)), so going back to
+an earlier build that uses the same data schema is a real downgrade. Keep the
+earlier package, stop nothing by hand, and run:
+
+```sh
+apt install --allow-downgrades ./tesatlas-hub_<earlier-build>_"$(dpkg --print-architecture)".deb
+```
+
+(`dpkg -i` does the same.) The data folder is kept. The earlier build reads the
+data the later one wrote, including the stored refresh row, as long as the
+schema is the same. If the schema differs, the install is refused as described
+above and the data is untouched.
 
 ### Going back to a build before the Linux core at the same schema
 

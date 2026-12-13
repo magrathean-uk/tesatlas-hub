@@ -304,6 +304,40 @@ fn status_reports_recorder_freshness_alongside_history_refresh() {
     }));
 }
 
+/// A downgrade to an earlier build of the same schema keeps its data, and its
+/// `status` must still read what a later build stored: a field it does not know
+/// in the refresh row, an outcome or reason it does not know, and a rebuild
+/// record that grew a field.
+#[test]
+fn status_reads_stored_rows_written_by_a_later_build() {
+    use tesatlas_hub::config::ImportSourceMode;
+    let (temporary, store) = private_hub();
+    let mut config = load(temporary.path(), "history.toml", "interval_seconds = 0");
+    config.import_source.mode = ImportSourceMode::HistoryOnly;
+    let write = |key: &str, value: &str| {
+        Connection::open(store.database_path())
+            .expect("raw connection")
+            .execute(
+                "INSERT INTO hub_metadata(key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )
+            .expect("stored row");
+    };
+    write(
+        "history_refresh_state",
+        r#"{"outcome":"needs_attention","lastSuccessMs":7,"reason":"some_future_reason","laterField":{"a":1}}"#,
+    );
+    write(
+        "history_rebuild_state",
+        r#"{"nextAttemptMs":1,"laterField":true}"#,
+    );
+    let report = status(temporary.path(), &config, NOW_MS);
+    assert_eq!(report["historyFreshness"]["outcome"], "needs_attention");
+    assert_eq!(report["historyFreshness"]["reason"], "unknown");
+    assert_eq!(report["historyFreshness"]["lastSuccessMs"], 7);
+}
+
 #[test]
 fn status_readiness_snapshot_preserves_attention_and_lease_timing() {
     let (temporary, store) = private_hub();

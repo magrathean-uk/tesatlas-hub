@@ -369,6 +369,16 @@ if ! getent passwd tesatlas >/dev/null 2>&1; then
 fi
 
 install -d -o tesatlas -g tesatlas -m 0700 "$data_dir"
+# The capture area for imports is private from the first install, not whatever
+# the umask of the first import leaves. An existing folder is brought to the
+# same owner and mode; a link or a file in its place is refused.
+if [ -e "$data_dir/imports" ] || [ -L "$data_dir/imports" ]; then
+    [ -d "$data_dir/imports" ] && [ ! -L "$data_dir/imports" ] || {
+        echo "Tesatlas Hub imports folder is not a plain directory: $data_dir/imports" >&2
+        exit 1
+    }
+fi
+install -d -o tesatlas -g tesatlas -m 0700 "$data_dir/imports"
 remove_stale_library_folder
 install -d -o root -g tesatlas -m 0750 /etc/tesatlas-hub
 if [ -e "$config_file" ] || [ -L "$config_file" ]; then

@@ -588,8 +588,8 @@ BACKUP_FILE=$backup_file"
 gr <<'EOF'
 cp /var/lib/tesatlas-hub/hub.sqlite /root/pkg/hub.sqlite.previous
 EOF
-# The upgrade block as written, with --reinstall because both builds carry the same version string.
-{ settings_script; echo 'cd /root/pkg/new'; need_block "$upgrade_guide" upgrade | sed 's|^apt install |apt install --reinstall |'; } > "$OUT/script-upgrade.sh"
+# The upgrade block as written: each build carries its own Debian version, so no --reinstall.
+{ settings_script; echo 'cd /root/pkg/new'; need_block "$upgrade_guide" upgrade; } > "$OUT/script-upgrade.sh"
 
 step "retired command proxy and Fleet Telemetry on the previous build: the upgrade is refused with the install intact, the printed commands clear them"
 # Plant what a source build that added the two services leaves: programs, units, owner-edited 0600
@@ -722,7 +722,7 @@ g 'sudo systemctl stop tesatlas-hub.service'
 older_before=$(g 'sudo sha256sum /var/lib/tesatlas-hub/hub.sqlite' | cut -d' ' -f1)
 gr <<'EOF' 2>&1 | tee "$OUT/older-over-newer.log"
 cd /root/pkg
-apt-get install -y --reinstall --allow-downgrades ./tesatlas-hub-previous.deb; echo "apt rc=$?"
+apt-get install -y --allow-downgrades ./tesatlas-hub-previous.deb; echo "apt rc=$?"
 echo "dpkg status: $(dpkg -s tesatlas-hub | grep '^Status:')"
 EOF
 yes_no "installing the older package over newer data fails" 'grep -q "apt rc=[1-9]" "$OUT/older-over-newer.log"' "apt rc"

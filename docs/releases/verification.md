@@ -33,7 +33,9 @@ dpkg-deb --field \
 ```
 
 The Debian metadata must report package `tesatlas-hub`, version
-`2026.36.2-1`, and the selected architecture. The package ships only `tesatlas-hub`: it
+`2026.36.2-1+build<SOURCE_DATE_EPOCH>.g<first 12 hex of the commit>` (a build with
+optional features, such as `--flavour sentry`, adds `.sentry`), and the selected
+architecture. The package ships only `tesatlas-hub`: it
 has no command-proxy or Fleet Telemetry sidecar. Its product-version source route does not replace the separately
 recorded exact source commit and source-export checksum.
 

@@ -3,7 +3,7 @@
 set -eu
 
 usage() {
-    echo "usage: SOURCE_DATE_EPOCH=UNIX_SECONDS $0 --binary PATH --version VERSION --source-commit 40_HEX --output PATH --legal-bundle PATH [--architecture amd64|arm64]" >&2
+    echo "usage: SOURCE_DATE_EPOCH=UNIX_SECONDS $0 --binary PATH --version VERSION --source-commit 40_HEX --output PATH --legal-bundle PATH [--architecture amd64|arm64] [--flavour NAME]" >&2
     exit 64
 }
 
@@ -13,6 +13,7 @@ source_commit=
 output=
 architecture=
 legal_bundle=
+flavour=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --binary) [ "$#" -ge 2 ] || usage; binary=$2; shift 2 ;;
@@ -21,6 +22,7 @@ while [ "$#" -gt 0 ]; do
         --output) [ "$#" -ge 2 ] || usage; output=$2; shift 2 ;;
         --architecture) [ "$#" -ge 2 ] || usage; architecture=$2; shift 2 ;;
         --legal-bundle) [ "$#" -ge 2 ] || usage; legal_bundle=$2; shift 2 ;;
+        --flavour) [ "$#" -ge 2 ] || usage; flavour=$2; shift 2 ;;
         *) usage ;;
     esac
 done
@@ -118,9 +120,22 @@ require_hub_source_commit "$binary" "$source_commit" || {
     echo "binary source identity does not match package source commit" >&2
     exit 65
 }
+# The Debian version carries the build's identity, so dpkg can tell two builds
+# of one product version apart and a rollback is a real downgrade:
+#   <upstream>-1+build<SOURCE_DATE_EPOCH>.g<12 hex of the commit>[.<flavour>]
+# The epoch (the commit's time in a release build) orders builds; the commit
+# tells two builds of one second apart. A flavour names a build with optional
+# features compiled in (for example `sentry`, error reporting): it never shares
+# a version with the stock build of the same commit. See packaging/README.md.
+if [ -n "$flavour" ]; then
+    printf '%s\n' "$flavour" | grep -Eq '^[a-z][a-z0-9]{0,15}$' \
+        || { echo "flavour must be 1 to 16 lowercase letters or digits, starting with a letter" >&2; exit 65; }
+fi
+build_identity="build${source_date_epoch}.g$(printf '%s' "$source_commit" | cut -c 1-12)"
+[ -z "$flavour" ] || build_identity="$build_identity.$flavour"
 case "$version" in
-    *-*) debian_version=${version%%-*}\~${version#*-}-1 ;;
-    *) debian_version=$version-1 ;;
+    *-*) debian_version=${version%%-*}\~${version#*-}-1+$build_identity ;;
+    *) debian_version=$version-1+$build_identity ;;
 esac
 elf_header_field() {
     elf_binary=$1
