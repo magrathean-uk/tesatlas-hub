@@ -384,6 +384,32 @@ impl ValueType {
         }
     }
 
+    /// Whether the recorder creates this type (one of its enums) rather than
+    /// PostgreSQL providing it. A built-in type keeps the same OID in every
+    /// cluster; a created type gets a new OID whenever it is created, so a
+    /// restore of the same rows changes it. Anything that must depend on row
+    /// values alone encodes these columns by value, not by type.
+    pub const fn is_recorder_type(self) -> bool {
+        match self {
+            Self::SmallInt
+            | Self::Integer
+            | Self::BigInt
+            | Self::Floating
+            | Self::Numeric
+            | Self::Boolean
+            | Self::Text
+            | Self::Varchar
+            | Self::Jsonb
+            | Self::Timestamp => false,
+            Self::StateStatus
+            | Self::BillingType
+            | Self::UnitOfLength
+            | Self::UnitOfTemperature
+            | Self::UnitOfPressure
+            | Self::PreferredRange => true,
+        }
+    }
+
     /// Canonical PostgreSQL `typname` used by synthetic probe tests.
     pub const fn canonical_udt(self) -> &'static str {
         match self {
@@ -982,13 +1008,14 @@ const PINNED_SOURCE_TABLES: &[PinnedSourceTable] = &[
     },
 ];
 
-/// The physical columns eligible for a row checkpoint. A source can have
-/// extra columns, but they are outside the reviewed reader contract.
-pub(crate) fn pinned_source_column_names(table: SourceTable) -> impl Iterator<Item = &'static str> {
+/// The physical columns eligible for a row checkpoint, with their types. A
+/// source can have extra columns, but they are outside the reviewed reader
+/// contract.
+pub(crate) fn pinned_source_columns(table: SourceTable) -> impl Iterator<Item = (&'static str, ValueType)> {
     PINNED_SOURCE_TABLES
         .iter()
         .filter(move |pinned| pinned.table == table)
-        .flat_map(|pinned| pinned.columns.iter().map(|column| column.name))
+        .flat_map(|pinned| pinned.columns.iter().map(|column| (column.name, column.value_type)))
 }
 
 /// A fully fixed, keyset-paginated source projection. `$1` is the exclusive
