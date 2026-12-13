@@ -32,22 +32,19 @@ pub(crate) struct SourceDbPositionCheckpoint {
 // changed. A Hub upgrade alone does not.
 const REFRESH_BASIS_VERSION: u16 = 2;
 
-// How a row is encoded before it is hashed. Encoding 1, the original (and
-// what a basis stored without the field used), hashes
+// How a row is encoded before it is hashed. Encoding 1, the original, hashes
 // `record_send(ROW(<pinned columns>))`. Those bytes carry each column's type
 // OID, and a restore of a recorder dump creates its enums afresh with new
-// OIDs, so identical rows digested differently and a restore of the same
-// data looked like a changed source. Encoding 2 casts every recorder enum
-// column to text first; every other pinned type is a PostgreSQL built-in,
-// whose OID is the same in every cluster, so a digest depends on row values
-// alone. Only the tables of `REFRESH_BASIS_TABLES` have enum columns: every
-// range and row digest is the same under both encodings.
+// OIDs, so identical rows digest differently and a restore of the same data
+// looks like a changed source. Encoding 2 casts every recorder enum column to
+// text first; every other pinned type is a PostgreSQL built-in, whose OID is
+// the same in every cluster, so a digest depends on row values alone. Only
+// the tables of `REFRESH_BASIS_TABLES` have enum columns: every range and row
+// digest is the same under both encodings. The basis keeps `tables` in
+// encoding 1 for every build that reads it, earlier ones included, and adds
+// `value_tables` in encoding 2 (see [`SourceDbRefreshBasis`]).
 const LEGACY_DIGEST_ENCODING: u16 = 1;
 const REFRESH_DIGEST_ENCODING: u16 = 2;
-
-fn legacy_digest_encoding() -> u16 {
-    LEGACY_DIGEST_ENCODING
-}
 
 /// The `record_send` expression a digest hashes for one row of `table`
 /// under `alias`, in `encoding`.
@@ -112,43 +109,37 @@ pub(crate) struct SourceDbRefreshBasis {
     /// address names the sessions that show it.
     #[serde(default)]
     addresses: Vec<SourceDbRowDigest>,
-    /// How rows were encoded for their digests; absent on a basis stored
-    /// before encoding 2 (see `REFRESH_DIGEST_ENCODING`).
-    #[serde(default = "legacy_digest_encoding")]
-    digest_encoding: u16,
-    /// The digests of the tables with recorder enum columns in the legacy
-    /// encoding, from the same snapshot: a basis stored in it is compared
-    /// with these, so the upgrade itself changes nothing (see
-    /// [`SourceDbPositionCheckpoint::refresh_changes`]).
+    /// The digests of the tables with recorder enum columns in the value
+    /// encoding (`REFRESH_DIGEST_ENCODING`), from the same snapshot as
+    /// `tables`, which stays in the legacy encoding: an earlier build ignores
+    /// this field and compares `tables` as it always did, so a downgrade
+    /// over an unchanged source reports no change either. Absent on a basis
+    /// stored by an earlier build.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    legacy_tables: Vec<SourceDbTableDigest>,
+    value_tables: Vec<SourceDbTableDigest>,
 }
 
 impl SourceDbRefreshBasis {
-    /// The current table digests in the encoding of `prior`: as read when
-    /// both share one; for a legacy `prior`, with each enum table's legacy
-    /// digest in place of its own. `None` when they cannot be compared.
-    fn tables_in_encoding_of(&self, prior: &Self) -> Option<std::borrow::Cow<'_, [SourceDbTableDigest]>> {
-        if self.digest_encoding == prior.digest_encoding {
-            return Some(std::borrow::Cow::Borrowed(&self.tables));
-        }
-        if self.digest_encoding != REFRESH_DIGEST_ENCODING || prior.digest_encoding != LEGACY_DIGEST_ENCODING {
+    /// The table digests by value: `tables` with each enum table's digest
+    /// replaced by its `value_tables` one. `None` when the basis lacks one
+    /// (stored by an earlier build).
+    fn tables_by_value(&self) -> Option<Vec<SourceDbTableDigest>> {
+        if self.value_tables.is_empty() {
             return None;
         }
         self.tables
             .iter()
             .map(|table| {
-                let encoded_by_value = REFRESH_BASIS_TABLES
+                let by_value = REFRESH_BASIS_TABLES
                     .iter()
                     .any(|(basis, _)| basis.name() == table.table && has_recorder_types(*basis));
-                if encoded_by_value {
-                    self.legacy_tables.iter().find(|legacy| legacy.table == table.table).cloned()
+                if by_value {
+                    self.value_tables.iter().find(|value| value.table == table.table).cloned()
                 } else {
                     Some(table.clone())
                 }
             })
-            .collect::<Option<Vec<_>>>()
-            .map(std::borrow::Cow::Owned)
+            .collect()
     }
 }
 
@@ -305,11 +296,36 @@ impl SourceDbPositionCheckpoint {
         find_range(&self.ranges, wanted.first_id).is_some_and(|range| range.same_rows(wanted))
     }
 
+    /// `self`, a stored checkpoint, with the table digests of `current`, a
+    /// fresh read that finds the source unchanged since it, when `self` lacks
+    /// the value digests (an earlier build stored it) or holds legacy digests
+    /// the same rows no longer have (a restore gave the enums new OIDs).
+    /// Recorded, it lets a restore right after an upgrade compare by value,
+    /// and keeps `tables` what an earlier build would read now. `None` when
+    /// there is nothing to record or the source changed.
+    pub(crate) fn with_table_digests_of(&self, current: &Self) -> Option<Self> {
+        let (Some(stored), Some(fresh)) = (&self.basis, &current.basis) else {
+            return None;
+        };
+        if fresh.value_tables.is_empty()
+            || (stored.tables == fresh.tables && stored.value_tables == fresh.value_tables)
+            || current.refresh_changes(self).is_none_or(|changes| !changes.is_empty())
+        {
+            return None;
+        }
+        let mut refreshed = self.clone();
+        let basis = refreshed.basis.as_mut().expect("stored basis");
+        basis.tables.clone_from(&fresh.tables);
+        basis.value_tables.clone_from(&fresh.value_tables);
+        Some(refreshed)
+    }
+
     /// The changes since `stored`, or `None` when the two cannot be
     /// compared: either side lacks a basis, or the checkpoint, basis,
     /// projector or schema revision differs (a full pass is then needed).
-    /// A `stored` basis of the legacy digest encoding is compared in that
-    /// encoding, so upgrading over it reports no change by itself.
+    /// The small tables are compared by value when both bases carry value
+    /// digests, else in the legacy encoding both always carry: upgrading
+    /// over a basis an earlier build stored reports no change by itself.
     pub(crate) fn refresh_changes(&self, stored: &Self) -> Option<SourceDbRefreshChanges> {
         let (Some(current), Some(prior)) = (&self.basis, &stored.basis) else {
             return None;
@@ -323,13 +339,15 @@ impl SourceDbPositionCheckpoint {
         {
             return None;
         }
-        let current_tables = current.tables_in_encoding_of(prior)?;
+        let (current_tables, prior_tables) = match (current.tables_by_value(), prior.tables_by_value()) {
+            (Some(current), Some(prior)) => (current, prior),
+            _ => (current.tables.clone(), prior.tables.clone()),
+        };
         let mut tables: Vec<String> = current_tables
             .iter()
-            .filter(|table| !prior.tables.contains(table))
+            .filter(|table| !prior_tables.contains(table))
             .chain(
-                prior
-                    .tables
+                prior_tables
                     .iter()
                     .filter(|table| !current_tables.iter().any(|current| current.table == table.table)),
             )
@@ -528,7 +546,7 @@ async fn capture_checkpoint_positions(
 }
 
 fn source_db_position_checkpoint_sql() -> String {
-    let row = digest_row_sql(SourceTable::Positions, "position", REFRESH_DIGEST_ENCODING);
+    let row = digest_row_sql(SourceTable::Positions, "position", LEGACY_DIGEST_ENCODING);
     format!(
         "SELECT position.id / {POSITION_CHECKPOINT_WIDTH} * {POSITION_CHECKPOINT_WIDTH} AS first_id,
                 count(*)::integer AS row_count,
@@ -550,7 +568,7 @@ fn source_db_position_checkpoint_sql() -> String {
 }
 
 fn source_db_charge_checkpoint_sql() -> String {
-    let row = digest_row_sql(SourceTable::Charges, "charge", REFRESH_DIGEST_ENCODING);
+    let row = digest_row_sql(SourceTable::Charges, "charge", LEGACY_DIGEST_ENCODING);
     format!(
         "SELECT charge.id / {POSITION_CHECKPOINT_WIDTH} * {POSITION_CHECKPOINT_WIDTH} AS first_id,
                 count(*)::integer AS row_count,
@@ -607,7 +625,7 @@ const REFRESH_BASIS_REFERENCED_ADDRESSES: &str = "t.id IN (
                    WHERE process.car_id = $1)";
 
 fn source_db_refresh_basis_rows_sql(table: SourceTable) -> String {
-    let row = digest_row_sql(table, "t", REFRESH_DIGEST_ENCODING);
+    let row = digest_row_sql(table, "t", LEGACY_DIGEST_ENCODING);
     let filter = match table {
         SourceTable::Addresses => REFRESH_BASIS_REFERENCED_ADDRESSES,
         _ => "t.car_id = $1",
@@ -624,8 +642,9 @@ fn source_db_refresh_basis_rows_sql(table: SourceTable) -> String {
 }
 
 /// One statement: per table the row count and the digest of its pinned
-/// columns in primary-key order, encoded as the range digests are, and for a
-/// table with recorder enum columns its legacy-encoding digest too.
+/// columns in primary-key order, encoded as the range digests are (the legacy
+/// encoding, the statement every earlier build ran), and for a table with
+/// recorder enum columns its value-encoding digest too.
 fn source_db_refresh_basis_tables_sql() -> String {
     let digest = |row: &str| {
         format!(
@@ -640,17 +659,17 @@ fn source_db_refresh_basis_tables_sql() -> String {
         .iter()
         .map(|(table, filter)| {
             let name = table.name();
-            let current = digest(&digest_row_sql(*table, "t", REFRESH_DIGEST_ENCODING));
-            let legacy = if has_recorder_types(*table) {
-                digest(&digest_row_sql(*table, "t", LEGACY_DIGEST_ENCODING))
+            let legacy = digest(&digest_row_sql(*table, "t", LEGACY_DIGEST_ENCODING));
+            let by_value = if has_recorder_types(*table) {
+                digest(&digest_row_sql(*table, "t", REFRESH_DIGEST_ENCODING))
             } else {
-                "NULL::bytea".to_owned()
+                "NULL::pg_catalog.bytea".to_owned()
             };
             format!(
                 "SELECT '{name}'::text AS table_name,
                         count(*)::bigint AS row_count,
-                        {current} AS digest,
-                        {legacy} AS legacy_digest
+                        {legacy} AS digest,
+                        {by_value} AS value_digest
                    FROM public.\"{name}\" AS t
                   WHERE {filter}"
             )
@@ -754,25 +773,25 @@ async fn read_refresh_basis_with(
         return Err(SourceDbReaderError::NonProgressingPage { table: TABLE });
     }
     let mut tables = Vec::with_capacity(rows.len());
-    let mut legacy_tables = Vec::new();
+    let mut value_tables = Vec::new();
     for (row, (expected, _)) in rows.iter().zip(REFRESH_BASIS_TABLES) {
         let table: String = row.try_get("table_name")?;
         let count = required_i64(row, TABLE, "row_count")?;
         let digest: &[u8] = row.try_get("digest")?;
-        let legacy: Option<&[u8]> = row.try_get("legacy_digest")?;
+        let by_value: Option<&[u8]> = row.try_get("value_digest")?;
         if table != expected.name()
             || count < 0
             || digest.len() != 32
-            || legacy.is_some() != has_recorder_types(expected)
-            || legacy.is_some_and(|legacy| legacy.len() != 32)
+            || by_value.is_some() != has_recorder_types(expected)
+            || by_value.is_some_and(|by_value| by_value.len() != 32)
         {
             return Err(SourceDbReaderError::NonProgressingPage { table: TABLE });
         }
         let sha256 = |digest: &[u8]| {
             crate::protocol::Sha256Digest::from_bytes(digest.try_into().expect("validated SHA-256 length"))
         };
-        if let Some(legacy) = legacy {
-            legacy_tables.push(SourceDbTableDigest { table: table.clone(), rows: count, digest: sha256(legacy) });
+        if let Some(by_value) = by_value {
+            value_tables.push(SourceDbTableDigest { table: table.clone(), rows: count, digest: sha256(by_value) });
         }
         tables.push(SourceDbTableDigest { table, rows: count, digest: sha256(digest) });
     }
@@ -828,8 +847,7 @@ async fn read_refresh_basis_with(
         drives,
         charging_processes,
         addresses,
-        digest_encoding: REFRESH_DIGEST_ENCODING,
-        legacy_tables,
+        value_tables,
     })
 }
 
@@ -1095,7 +1113,7 @@ async fn read_range_digests_in_windows(
 /// of its first `$4` rows by ID, as [`source_db_position_checkpoint_sql`]
 /// digests a range, and the drives of the rows after them.
 fn source_db_position_prefix_sql() -> String {
-    let row = digest_row_sql(SourceTable::Positions, "position", REFRESH_DIGEST_ENCODING);
+    let row = digest_row_sql(SourceTable::Positions, "position", LEGACY_DIGEST_ENCODING);
     format!(
         "WITH stored_window AS (
              SELECT position.*, pg_catalog.row_number() OVER (ORDER BY position.id) AS ordinal
@@ -1287,8 +1305,7 @@ fn refresh_basis_checkpoint(ranges: usize, charge_ranges: usize) -> SourceDbPosi
             addresses: (1..=3)
                 .map(|id| SourceDbRowDigest { id, digest: crate::protocol::Sha256Digest::from_bytes([4; 32]) })
                 .collect(),
-            digest_encoding: REFRESH_DIGEST_ENCODING,
-            legacy_tables: REFRESH_BASIS_TABLES
+            value_tables: REFRESH_BASIS_TABLES
                 .iter()
                 .filter(|(table, _)| has_recorder_types(*table))
                 .map(|(table, _)| SourceDbTableDigest {
@@ -1301,23 +1318,95 @@ fn refresh_basis_checkpoint(ranges: usize, charge_ranges: usize) -> SourceDbPosi
     }
 }
 
-/// What a build before digest encoding 2 stored for the same rows as
-/// `current`: the legacy digest of each enum table, and neither new field.
+/// What a build before the value digests stored for (or reads from) the
+/// same rows as `current`: the same `tables`, whose statement is unchanged,
+/// and no `value_tables`.
 #[cfg(test)]
-fn stored_by_a_legacy_build(current: &SourceDbPositionCheckpoint) -> SourceDbPositionCheckpoint {
-    let basis = current.basis.as_ref().expect("basis");
+fn stored_by_a_previous_build(current: &SourceDbPositionCheckpoint) -> SourceDbPositionCheckpoint {
     let mut value = serde_json::to_value(current).unwrap();
-    let stored = value["basis"].as_object_mut().unwrap();
-    assert!(stored.remove("digest_encoding").is_some() && stored.remove("legacy_tables").is_some());
-    let tables = basis
+    assert!(value["basis"].as_object_mut().unwrap().remove("value_tables").is_some());
+    let stored: SourceDbPositionCheckpoint = serde_json::from_value(value).unwrap();
+    assert!(stored.basis.as_ref().unwrap().value_tables.is_empty());
+    stored
+}
+
+/// The basis as the build before the value digests deserialised it: its
+/// fields, no `deny_unknown_fields`, and its own copy of `tables`.
+#[cfg(test)]
+#[derive(serde::Deserialize)]
+struct PreviousBuildCheckpoint {
+    version: u16,
+    ranges: Vec<SourceDbPositionRange>,
+    basis: PreviousBuildBasis,
+}
+
+#[cfg(test)]
+#[derive(serde::Deserialize)]
+struct PreviousBuildBasis {
+    version: u16,
+    projector: String,
+    schema: String,
+    charge_ranges: Vec<SourceDbPositionRange>,
+    tables: Vec<SourceDbTableDigest>,
+    drives: Vec<SourceDbRowDigest>,
+    charging_processes: Vec<SourceDbRowDigest>,
+    #[serde(default)]
+    addresses: Vec<SourceDbRowDigest>,
+}
+
+/// The tables the previous build names as changed when it reads `current`
+/// from the source and compares it with a `stored` basis this build wrote
+/// (its comparison: the same header, then `tables` as stored). `None` where
+/// it would not compare them at all.
+#[cfg(test)]
+fn previous_build_changed_tables(
+    current: &SourceDbPositionCheckpoint,
+    stored: &SourceDbPositionCheckpoint,
+) -> Option<Vec<String>> {
+    let read = |checkpoint: &SourceDbPositionCheckpoint| -> PreviousBuildCheckpoint {
+        serde_json::from_str(&serde_json::to_string(checkpoint).unwrap()).expect("the previous build reads it")
+    };
+    let (current, stored) = (read(&stored_by_a_previous_build(current)), read(stored));
+    let (now, prior) = (&current.basis, &stored.basis);
+    if current.version != stored.version
+        || now.version != prior.version
+        || now.projector != prior.projector
+        || now.schema != prior.schema
+    {
+        return None;
+    }
+    assert!(
+        current.ranges == stored.ranges
+            && now.charge_ranges == prior.charge_ranges
+            && now.drives == prior.drives
+            && now.charging_processes == prior.charging_processes
+            && now.addresses == prior.addresses,
+        "only the tables differ in these cases"
+    );
+    let mut tables: Vec<String> = now
         .tables
         .iter()
-        .map(|table| basis.legacy_tables.iter().find(|legacy| legacy.table == table.table).unwrap_or(table))
-        .collect::<Vec<_>>();
-    stored.insert("tables".to_owned(), serde_json::to_value(tables).unwrap());
-    let stored: SourceDbPositionCheckpoint = serde_json::from_value(value).unwrap();
-    assert_eq!(stored.basis.as_ref().unwrap().digest_encoding, LEGACY_DIGEST_ENCODING);
-    stored
+        .filter(|table| !prior.tables.contains(table))
+        .chain(prior.tables.iter().filter(|table| !now.tables.iter().any(|now| now.table == table.table)))
+        .map(|table| table.table.clone())
+        .collect();
+    tables.sort_unstable();
+    tables.dedup();
+    Some(tables)
+}
+
+/// `checkpoint` as read after a restore of the same rows: every enum table's
+/// legacy digest moves with the new enum OIDs, its value digest does not.
+#[cfg(test)]
+fn restored_with_new_enum_oids(checkpoint: &SourceDbPositionCheckpoint, marker: u8) -> SourceDbPositionCheckpoint {
+    let mut restored = checkpoint.clone();
+    let basis = restored.basis.as_mut().unwrap();
+    for table in &mut basis.tables {
+        if basis.value_tables.iter().any(|value| value.table == table.table) {
+            table.digest = crate::protocol::Sha256Digest::from_bytes([marker; 32]);
+        }
+    }
+    restored
 }
 
 /// The digest encoding casts the recorder enums, and nothing else, to text;
@@ -1366,9 +1455,20 @@ fn only_recorder_enum_columns_change_their_digest_encoding() {
         digest_row_sql(SourceTable::Settings, "t", REFRESH_DIGEST_ENCODING).matches("::pg_catalog.text").count(),
         4
     );
+    // `digest` keeps the legacy statement; the value digest is extra.
     let sql = source_db_refresh_basis_tables_sql();
-    assert_eq!(sql.matches("AS legacy_digest").count(), REFRESH_BASIS_TABLES.len());
-    assert_eq!(sql.matches("NULL::bytea AS legacy_digest").count(), REFRESH_BASIS_TABLES.len() - 3);
+    assert_eq!(sql.matches("AS value_digest").count(), REFRESH_BASIS_TABLES.len());
+    assert_eq!(sql.matches("NULL::pg_catalog.bytea AS value_digest").count(), REFRESH_BASIS_TABLES.len() - 3);
+    assert!(!sql.contains("NULL::bytea"), "{sql}");
+    for (table, _) in REFRESH_BASIS_TABLES.iter() {
+        let legacy = digest_row_sql(*table, "t", LEGACY_DIGEST_ENCODING);
+        let digest_column = sql
+            .split("UNION ALL")
+            .find(|part| part.contains(&format!("'{}'::text", table.name())))
+            .and_then(|part| part.split(" AS digest,").next().map(str::to_owned))
+            .unwrap();
+        assert!(digest_column.contains(&legacy), "{digest_column}");
+    }
     for sql in [
         source_db_position_checkpoint_sql(),
         source_db_charge_checkpoint_sql(),
@@ -1381,45 +1481,70 @@ fn only_recorder_enum_columns_change_their_digest_encoding() {
     }
 }
 
-/// A Hub upgraded over a basis of the legacy encoding compares the enum
-/// tables in that encoding: the upgrade alone is no change, and a real
-/// change is still named. Only a basis it cannot compare is a full pass.
+/// A downgrade: the previous build reads a basis this build wrote, ignores
+/// the value digests and compares `tables` as it always did. An unchanged
+/// source is unchanged; an edit is still named.
 #[cfg(test)]
 #[test]
-fn an_upgrade_over_a_legacy_basis_compares_in_the_legacy_encoding() {
-    let current = refresh_basis_checkpoint(5, 1);
-    let stored = stored_by_a_legacy_build(&current);
-    assert_ne!(stored.basis.as_ref().unwrap().tables, current.basis.as_ref().unwrap().tables);
-    assert_eq!(current.refresh_changes(&stored), Some(SourceDbRefreshChanges::default()));
-    assert_eq!(current.reusable_change_count(&stored), Some(0), "the archive stays reusable");
-
+fn a_previous_build_reads_this_builds_basis_of_an_unchanged_source_as_unchanged() {
+    let written = refresh_basis_checkpoint(5, 1);
+    assert_eq!(previous_build_changed_tables(&written, &written), Some(Vec::new()));
     let geofences = SourceTable::Geofences.name();
-    let mut edited = current.clone();
-    let basis = edited.basis.as_mut().unwrap();
-    for table in basis.tables.iter_mut().chain(basis.legacy_tables.iter_mut()) {
+    let mut edited = written.clone();
+    for table in &mut edited.basis.as_mut().unwrap().tables {
         if table.table == geofences {
             table.digest = crate::protocol::Sha256Digest::from_bytes([8; 32]);
         }
     }
-    assert_eq!(edited.refresh_changes(&stored).unwrap().tables, [geofences]);
-    let mut cars = current.clone();
+    assert_eq!(previous_build_changed_tables(&edited, &written), Some(vec![geofences.to_owned()]));
+}
+
+/// An upgrade over a basis the previous build stored compares `tables` (no
+/// change), and the refresh records the value digests once, so a restore of
+/// the same rows right after it compares by value and is no change either.
+/// A real edit is still named, and is not recorded by this path.
+#[cfg(test)]
+#[test]
+fn an_upgrade_records_the_value_digests_so_an_identical_restore_reads_no_change() {
+    let upgraded = refresh_basis_checkpoint(5, 1);
+    let stored = stored_by_a_previous_build(&upgraded);
+    assert_eq!(upgraded.refresh_changes(&stored), Some(SourceDbRefreshChanges::default()));
+    assert_eq!(upgraded.reusable_change_count(&stored), Some(0), "the archive stays reusable");
+    let recorded = stored.with_table_digests_of(&upgraded).expect("value digests to record");
+    assert_eq!(recorded, upgraded);
+    assert_eq!(recorded.with_table_digests_of(&upgraded), None, "recorded once");
+
+    let restored = restored_with_new_enum_oids(&upgraded, 9);
+    assert_eq!(restored.refresh_changes(&recorded), Some(SourceDbRefreshChanges::default()));
+    let tables = |changes: Option<SourceDbRefreshChanges>| changes.unwrap().tables;
+    assert_eq!(tables(restored.refresh_changes(&stored)), ["geofences", "settings", "states"], "unrecorded");
+    // The restore's legacy digests are recorded too: a downgrade after it
+    // also reads no change.
+    let after_restore = recorded.with_table_digests_of(&restored).expect("new legacy digests");
+    assert_eq!(previous_build_changed_tables(&restored, &after_restore), Some(Vec::new()));
+    assert_eq!(previous_build_changed_tables(&restored, &recorded).unwrap().len(), 3);
+
+    // An enum value edit moves both digests and is named by value.
+    let geofences = SourceTable::Geofences.name();
+    let mut edited = restored.clone();
+    let basis = edited.basis.as_mut().unwrap();
+    for table in basis.tables.iter_mut().chain(basis.value_tables.iter_mut()) {
+        if table.table == geofences {
+            table.digest = crate::protocol::Sha256Digest::from_bytes([8; 32]);
+        }
+    }
+    assert_eq!(tables(edited.refresh_changes(&after_restore)), [geofences]);
+    assert_eq!(tables(edited.refresh_changes(&stored)), ["geofences", "settings", "states"]);
+    assert_eq!(after_restore.with_table_digests_of(&edited), None, "a change is not recorded here");
+    let mut cars = upgraded.clone();
     cars.basis.as_mut().unwrap().tables[0].digest = crate::protocol::Sha256Digest::from_bytes([8; 32]);
-    assert_eq!(cars.refresh_changes(&stored).unwrap().tables, [SourceTable::Cars.name()]);
+    assert_eq!(tables(cars.refresh_changes(&recorded)), [SourceTable::Cars.name()]);
+    assert_eq!(tables(cars.refresh_changes(&stored)), [SourceTable::Cars.name()]);
 
-    // Without the legacy digests, or across an encoding it does not know,
-    // the basis is not comparable.
-    let mut bare = current.clone();
-    bare.basis.as_mut().unwrap().legacy_tables.clear();
-    assert_eq!(bare.refresh_changes(&stored), None);
-    assert_eq!(stored.refresh_changes(&current), None);
-    let mut later = current.clone();
-    later.basis.as_mut().unwrap().digest_encoding = REFRESH_DIGEST_ENCODING + 1;
-    assert_eq!(current.refresh_changes(&later), None);
-
-    // A basis of this encoding round-trips with it.
-    let json = serde_json::to_string(&current).unwrap();
-    assert!(json.contains("\"digest_encoding\":2") && json.contains("\"legacy_tables\""));
-    assert_eq!(serde_json::from_str::<SourceDbPositionCheckpoint>(&json).unwrap(), current);
+    // A basis of this build round-trips with its value digests.
+    let json = serde_json::to_string(&upgraded).unwrap();
+    assert!(json.contains("\"value_tables\""));
+    assert_eq!(serde_json::from_str::<SourceDbPositionCheckpoint>(&json).unwrap(), upgraded);
 }
 
 /// A large history with three drives appended across many 256-ID ranges.
@@ -1437,7 +1562,8 @@ pub(crate) fn handback_checkpoints(old: usize, added: usize) -> (SourceDbPositio
     let prior = stored.basis.as_mut().unwrap();
     prior.drives.clear();
     prior.addresses.pop();
-    for table in &mut prior.tables {
+    // A real edit moves a table's digest in both encodings.
+    for table in prior.tables.iter_mut().chain(prior.value_tables.iter_mut()) {
         if [SourceTable::Addresses.name(), SourceTable::States.name()].contains(&table.table.as_str()) {
             table.digest = crate::protocol::Sha256Digest::from_bytes([0; 32]);
         }
@@ -1517,6 +1643,8 @@ fn refresh_changes_name_the_sessions_each_change_affects() {
         parents: vec![1010],
     });
     basis.tables[3].rows += 1;
+    let states = REFRESH_BASIS_TABLES[3].0.name();
+    basis.value_tables.iter_mut().filter(|table| table.table == states).for_each(|table| table.rows += 1);
     assert_eq!(
         appended.refresh_changes(&stored),
         Some(SourceDbRefreshChanges {
@@ -2011,7 +2139,7 @@ async fn refresh_basis_names_the_sessions_a_source_edit_affects() {
 /// order, as a restore of a dump does: each type gets a new OID while every
 /// row keeps its value. Run as the fixture owner.
 #[cfg(test)]
-const RECREATE_SOURCE_ENUMS_SQL: &str = "BEGIN;
+pub(crate) const RECREATE_SOURCE_ENUMS_SQL: &str = "BEGIN;
 ALTER TABLE public.settings
     ALTER COLUMN unit_of_length TYPE text,
     ALTER COLUMN unit_of_temperature TYPE text,
@@ -2038,15 +2166,12 @@ ALTER TABLE public.geofences ALTER COLUMN billing_type TYPE public.billing_type
 ALTER TABLE public.states ALTER COLUMN state TYPE public.states_status USING state::public.states_status;
 COMMIT;";
 
-/// The live case of 13 Dec 2026: a restore of the same recorder data gives
-/// every enum a new OID. The basis must read the same rows as unchanged, and
-/// still name a real change of an enum value. Point
+/// The disposable two-car fixture of the tests below: a reader client as
+/// the Hub connects, and an owner client that edits it. Point
 /// TESATLAS_HUB_W07_TEST_SOURCE and TESATLAS_HUB_W07_TEST_SOCKET at a fresh
-/// disposable two-car fixture; the test edits it as the fixture owner.
+/// fixture for each test.
 #[cfg(test)]
-#[tokio::test]
-#[ignore = "needs the disposable two-car PostgreSQL fixture"]
-async fn a_restore_with_new_enum_oids_leaves_the_refresh_basis_unchanged() {
+async fn connect_enum_fixture() -> (Client, Client, [tokio::task::JoinHandle<Result<(), tokio_postgres::Error>>; 2]) {
     let url = std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL");
     let mut config: tokio_postgres::Config = url.parse().expect("credential-free fixture URL");
     assert_eq!(config.get_user(), Some("fixture_reader"));
@@ -2074,29 +2199,49 @@ async fn a_restore_with_new_enum_oids_leaves_the_refresh_basis_unchanged() {
         )
         .await
         .expect("enum-typed fixture rows");
+    (client, owner, [connection, owner_connection])
+}
+
+/// A checkpoint of car 101 in one snapshot, as a refresh reads it.
+#[cfg(test)]
+async fn read_enum_fixture(client: &Client) -> SourceDbPositionCheckpoint {
     let limits = SourceDbReadLimits::default();
-    let read = || async {
-        client.batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await.unwrap();
-        let mut checkpoint = read_position_ranges(&client, 101, limits).await.expect("position ranges");
-        checkpoint.basis = Some(read_refresh_basis(&client, 101, limits, "fixture").await.expect("basis"));
-        client.batch_execute("ROLLBACK").await.unwrap();
-        checkpoint
-    };
-    let enum_oid = || async {
-        owner
-            .query_one("SELECT 'public.billing_type'::regtype::oid", &[])
-            .await
-            .unwrap()
-            .get::<_, u32>(0)
-    };
-    let stored = read().await;
-    let before = enum_oid().await;
+    client.batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await.unwrap();
+    let mut checkpoint = read_position_ranges(client, 101, limits).await.expect("position ranges");
+    checkpoint.basis = Some(read_refresh_basis(client, 101, limits, "fixture").await.expect("basis"));
+    client.batch_execute("ROLLBACK").await.unwrap();
+    checkpoint
+}
+
+#[cfg(test)]
+async fn billing_type_oid(owner: &Client) -> u32 {
+    owner.query_one("SELECT 'public.billing_type'::regtype::oid", &[]).await.unwrap().get::<_, u32>(0)
+}
+
+/// A restore of the same recorder data gives every enum a new OID. The basis
+/// must read the same rows as unchanged, and still name a real change of an
+/// enum value.
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn a_restore_with_new_enum_oids_leaves_the_refresh_basis_unchanged() {
+    let (client, owner, connections) = connect_enum_fixture().await;
+    let stored = read_enum_fixture(&client).await;
+    let before = billing_type_oid(&owner).await;
     owner.batch_execute(RECREATE_SOURCE_ENUMS_SQL).await.expect("recreate the enums");
-    assert_ne!(enum_oid().await, before, "the restore gave the enum a new OID");
-    let restored = read().await;
-    // The legacy encoding is what earlier builds hashed: under it the very
-    // same rows digest differently once their enum OIDs change.
-    let legacy = |checkpoint: &SourceDbPositionCheckpoint| checkpoint.basis.as_ref().unwrap().legacy_tables.clone();
+    assert_ne!(billing_type_oid(&owner).await, before, "the restore gave the enum a new OID");
+    let restored = read_enum_fixture(&client).await;
+    // `tables` keeps the legacy encoding every earlier build hashed: under it
+    // the very same rows digest differently once their enum OIDs change.
+    let legacy = |checkpoint: &SourceDbPositionCheckpoint| {
+        let basis = checkpoint.basis.as_ref().unwrap();
+        basis
+            .tables
+            .iter()
+            .filter(|table| basis.value_tables.iter().any(|value| value.table == table.table))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
     let (before, after) = (legacy(&stored), legacy(&restored));
     assert_eq!(before.len(), 3);
     assert!(
@@ -2109,11 +2254,10 @@ async fn a_restore_with_new_enum_oids_leaves_the_refresh_basis_unchanged() {
         "the same rows under new enum OIDs are the same source"
     );
     let by_value = |checkpoint: &SourceDbPositionCheckpoint| {
-        let mut checkpoint = checkpoint.clone();
-        checkpoint.basis.as_mut().unwrap().legacy_tables.clear();
-        checkpoint
+        let basis = checkpoint.basis.as_ref().unwrap();
+        (basis.tables_by_value(), basis.value_tables.clone(), checkpoint.ranges.clone(), basis.drives.clone())
     };
-    assert_eq!(by_value(&restored), by_value(&stored), "every digest is the same after the restore");
+    assert_eq!(by_value(&restored), by_value(&stored), "every value digest is the same after the restore");
 
     // A real change of an enum value is still seen, per table.
     let mut stored = restored;
@@ -2123,70 +2267,58 @@ async fn a_restore_with_new_enum_oids_leaves_the_refresh_basis_unchanged() {
         ("UPDATE public.settings SET unit_of_length = 'mi'", "settings"),
     ] {
         owner.batch_execute(change).await.unwrap_or_else(|error| panic!("{change}: {error}"));
-        let current = read().await;
+        let current = read_enum_fixture(&client).await;
         let changes = current.refresh_changes(&stored).expect("comparable basis");
         assert_eq!(changes.tables, [table], "{change}");
+        assert_eq!(previous_build_changed_tables(&current, &stored), Some(vec![table.to_owned()]), "{change}");
         stored = current;
     }
-    drop(owner);
-    drop(client);
-    let _ = owner_connection.await;
-    let _ = connection.await;
+    drop((owner, client));
+    for connection in connections {
+        let _ = connection.await;
+    }
 }
 
-/// An upgrade reads a basis stored by a build of the legacy encoding: the
-/// unchanged source is still unchanged, and an enum edit is still named.
-/// Same fixture as [`a_restore_with_new_enum_oids_leaves_the_refresh_basis_unchanged`].
+/// An upgrade over a basis the previous build stored, then a restore of the
+/// same data before any source change: the refresh records the value digests
+/// on the upgrade, so the restore is no change; a downgrade over what this
+/// build stored is no change either, before and after the restore. An enum
+/// value edit is still named by both builds.
 #[cfg(test)]
 #[tokio::test]
 #[ignore = "needs the disposable two-car PostgreSQL fixture"]
-async fn a_hub_upgraded_over_a_legacy_basis_rebaselines_without_a_change() {
-    let url = std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL");
-    let mut config: tokio_postgres::Config = url.parse().expect("credential-free fixture URL");
-    assert_eq!(config.get_user(), Some("fixture_reader"));
-    config.password("fixture-password");
-    let (client, connection) = config.connect(tokio_postgres::NoTls).await.expect("fixture reader");
-    let connection = tokio::spawn(connection);
-    let port = config.get_ports().first().copied().expect("fixture port");
-    let (owner, owner_connection) = tokio_postgres::Config::new()
-        .host_path(std::env::var("TESATLAS_HUB_W07_TEST_SOCKET").expect("fixture owner socket"))
-        .port(port)
-        .dbname("source_fixture")
-        .user("fixture_owner")
-        .connect(tokio_postgres::NoTls)
-        .await
-        .expect("disposable fixture owner");
-    let owner_connection = tokio::spawn(owner_connection);
+async fn an_upgrade_then_an_identical_restore_or_a_downgrade_reads_no_change() {
+    let (client, owner, connections) = connect_enum_fixture().await;
+    let stored = stored_by_a_previous_build(&read_enum_fixture(&client).await);
+    let upgraded = read_enum_fixture(&client).await;
+    assert_eq!(upgraded.refresh_changes(&stored), Some(SourceDbRefreshChanges::default()));
+    let recorded = stored.with_table_digests_of(&upgraded).expect("the upgrade records the value digests");
+    // A downgrade now: the previous build reads what this build stored.
+    assert_eq!(previous_build_changed_tables(&read_enum_fixture(&client).await, &recorded), Some(Vec::new()));
+
+    let before = billing_type_oid(&owner).await;
+    owner.batch_execute(RECREATE_SOURCE_ENUMS_SQL).await.expect("recreate the enums");
+    assert_ne!(billing_type_oid(&owner).await, before, "the restore gave the enum a new OID");
+    let restored = read_enum_fixture(&client).await;
+    assert_eq!(restored.refresh_changes(&recorded), Some(SourceDbRefreshChanges::default()));
+    assert_eq!(
+        restored.refresh_changes(&stored).unwrap().tables,
+        ["geofences", "settings", "states"],
+        "without the recorded value digests the restore looks changed"
+    );
+    let after_restore = recorded.with_table_digests_of(&restored).expect("the restore's legacy digests");
+    assert_eq!(previous_build_changed_tables(&read_enum_fixture(&client).await, &after_restore), Some(Vec::new()));
+
     owner
-        .batch_execute(
-            "INSERT INTO public.geofences (id, name, latitude, longitude, radius, billing_type, inserted_at, updated_at)
-                  VALUES (9101, 'Synthetic yard', 51.400000, -0.200000, 40, 'per_minute', now(), now())
-             ON CONFLICT (id) DO NOTHING;",
-        )
-        .await
-        .expect("an enum-typed fixture row");
-    let limits = SourceDbReadLimits::default();
-    let read = || async {
-        client.batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await.unwrap();
-        let mut checkpoint = read_position_ranges(&client, 101, limits).await.expect("position ranges");
-        checkpoint.basis = Some(read_refresh_basis(&client, 101, limits, "fixture").await.expect("basis"));
-        client.batch_execute("ROLLBACK").await.unwrap();
-        checkpoint
-    };
-    let stored = stored_by_a_legacy_build(&read().await);
-    let current = read().await;
-    let geofences = |checkpoint: &SourceDbPositionCheckpoint| {
-        checkpoint.basis.as_ref().unwrap().tables.iter().find(|table| table.table == "geofences").unwrap().clone()
-    };
-    assert_ne!(geofences(&current).digest, geofences(&stored).digest, "the two encodings differ");
-    assert_eq!(current.refresh_changes(&stored), Some(SourceDbRefreshChanges::default()));
-    owner
-        .batch_execute("UPDATE public.geofences SET billing_type = 'per_kwh' WHERE id = 9101")
+        .batch_execute("UPDATE public.geofences SET billing_type = 'per_minute' WHERE id = 9001")
         .await
         .expect("edit the enum value");
-    assert_eq!(read().await.refresh_changes(&stored).unwrap().tables, ["geofences"]);
-    drop(owner);
-    drop(client);
-    let _ = owner_connection.await;
-    let _ = connection.await;
+    let edited = read_enum_fixture(&client).await;
+    assert_eq!(edited.refresh_changes(&after_restore).unwrap().tables, ["geofences"]);
+    assert_eq!(previous_build_changed_tables(&edited, &after_restore), Some(vec!["geofences".to_owned()]));
+    assert_eq!(after_restore.with_table_digests_of(&edited), None, "a change is not recorded here");
+    drop((owner, client));
+    for connection in connections {
+        let _ = connection.await;
+    }
 }

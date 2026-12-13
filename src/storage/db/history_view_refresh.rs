@@ -340,6 +340,51 @@ impl HubStore {
         history_refresh_basis_in(&transaction, vehicle_id)
     }
 
+    /// Replace the refresh basis `compared` (the record [`history_refresh_basis_in`]
+    /// read it from: the view's while it leads, else the committed one) with
+    /// `refreshed`, the same source with fresh table digests, while it is
+    /// still that basis. Nothing else changes: no view, lineage or published
+    /// row. Returns whether it was written.
+    pub(crate) fn record_history_refresh_table_digests(
+        &self,
+        _publication_gate: &PublicationGate,
+        vehicle_id: Uuid,
+        compared: &crate::source_db_reader::SourceDbPositionCheckpoint,
+        refreshed: &crate::source_db_reader::SourceDbPositionCheckpoint,
+    ) -> Result<bool, StoreError> {
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::Begin)?;
+        let Some((binding, basis)) = history_refresh_basis_in(&transaction, vehicle_id)? else {
+            return Ok(false);
+        };
+        if &basis != compared {
+            return Ok(false);
+        }
+        let vehicle_key = vehicle_id.to_string();
+        let (key, value) = match current_history_refresh_view_in(&transaction, &vehicle_key)? {
+            Some(mut view) if !view.superseded && view.binding == binding => {
+                view.checkpoint = refreshed.clone();
+                (history_refresh_view_key(&vehicle_key), serde_json::to_string(&view))
+            }
+            _ => {
+                let key = history_position_checkpoint_key(vehicle_id);
+                let Some(mut recorded) = metadata_value_in(&transaction, &key)?
+                    .and_then(|value| serde_json::from_str::<CommittedHistoryPositionCheckpoint>(&value).ok())
+                    .filter(|recorded| &recorded.checkpoint == compared)
+                else {
+                    return Ok(false);
+                };
+                recorded.checkpoint = refreshed.clone();
+                (key, serde_json::to_string(&recorded))
+            }
+        };
+        put_metadata_in(&transaction, &key, &value.map_err(StoreError::SerializeLifecycleRow)?)?;
+        transaction.commit().map_err(StoreError::LifecycleWrite)?;
+        Ok(true)
+    }
+
     /// See [`history_view_refresh_refusal_in`].
     pub(crate) fn history_view_refresh_refusal(&self, vehicle_id: Uuid) -> Result<Option<&'static str>, StoreError> {
         let connection = self.open_read_only_connection()?;

@@ -431,3 +431,138 @@ async fn a_projection_revision_never_publishes_positions_the_earlier_decoder_sta
     assert_eq!(heads(&store), rebuilt);
     assert_eq!(archived_odometers(&store), expected);
 }
+
+// A Hub upgraded over a basis the previous build stored (no value digests)
+// refreshes an unchanged source from the checkpoint alone and records the
+// value digests in that one refresh. A restore of the same recorder data
+// right after it, before any source change, gives every enum a new OID and is
+// still no change: nothing is captured or published and no whole-history pass
+// runs.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn an_upgrade_records_the_value_digests_so_an_identical_restore_refreshes_from_the_checkpoint() {
+    let source = ReadOnlySource::parse(
+        &std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL"),
+    )
+    .expect("credential-free fixture source")
+    .require_history_role();
+    let password = SourceDbPassword::from_bytes(b"fixture-password").expect("synthetic password");
+    let (owner, connection) = tokio_postgres::Config::new()
+        .host_path(Path::new(&std::env::var("TESATLAS_HUB_W07_TEST_SOCKET").expect("fixture owner socket")))
+        .port(source.port())
+        .dbname("source_fixture")
+        .user("fixture_owner")
+        .connect(tokio_postgres::NoTls)
+        .await
+        .expect("disposable fixture owner");
+    let owner_connection = tokio::spawn(connection);
+    // Every enum-typed basis table holds rows of the selected car.
+    owner
+        .batch_execute(
+            "INSERT INTO public.geofences (id, name, latitude, longitude, radius, billing_type, inserted_at, updated_at)
+                  VALUES (9001, 'Synthetic depot', 51.500000, -0.100000, 50, 'per_kwh', now(), now());
+             INSERT INTO public.states (id, state, start_date, end_date, car_id)
+                  VALUES (9001, 'online', '2026-01-01 08:00', '2026-01-01 09:00', 101),
+                         (9002, 'asleep', '2026-01-01 09:00', NULL, 101);",
+        )
+        .await
+        .expect("enum-typed fixture rows");
+    let root = crate::private_tempdir().expect("fixture data root");
+    let store = HubStore::initialize(root.path().join("hub")).expect("fresh store");
+    let cursor_key = CursorKey::from_bytes([136; 32]);
+    let request = SourceDbImportRequest {
+        new_import_source: false,
+        source_key: "value-digests".into(),
+        scope: SourceDbImportScope::Selected(101),
+        imported_at_ms: 1_800_000_000_000,
+    };
+    let limits = SourceDbReadLimits {
+        maximum_rows: 64,
+        maximum_stage_bytes: 16 * 1024 * 1024,
+        minimum_free_bytes: 0,
+        ..SourceDbReadLimits::default()
+    };
+    let vehicle = import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &store, &source, &password, &cursor_key, &request, limits, Default::default(),
+    )
+    .await
+    .expect("first selected history")
+    .import
+    .vehicle_id;
+    let key = format!("history_position_checkpoint:{vehicle}");
+    let raw = || rusqlite::Connection::open(store.database_path()).expect("raw catalogue");
+    let committed = || -> serde_json::Value {
+        let value: String = raw()
+            .query_row("SELECT value FROM hub_metadata WHERE key = ?1", [&key], |row| row.get(0))
+            .expect("committed checkpoint");
+        serde_json::from_str(&value).expect("checkpoint JSON")
+    };
+    // The previous build stored the same `tables` and no value digests.
+    let mut previous = committed();
+    let value_tables = previous["checkpoint"]["basis"]
+        .as_object_mut()
+        .expect("basis")
+        .remove("value_tables")
+        .expect("this build stores value digests");
+    assert_eq!(value_tables.as_array().map(Vec::len), Some(3));
+    raw()
+        .execute("UPDATE hub_metadata SET value = ?1 WHERE key = ?2", [previous.to_string(), key.clone()])
+        .expect("store the previous build's basis");
+    let heads = |store: &HubStore| {
+        (
+            store.v2_head(vehicle).expect("legacy lookup").expect("legacy head"),
+            store
+                .pending_physical_v3_control_admission_for_vehicle(vehicle)
+                .expect("physical lookup")
+                .expect("served physical head")
+                .snapshot_id,
+        )
+    };
+    let before = heads(&store);
+    let refresh = || async {
+        let mut notes = HistoryRefreshNotes::default();
+        let report = refresh_selected_history_scoped(
+            &store, &source, &password, &cursor_key, &request, vehicle, limits, HistoryRefreshScope::Full,
+            &mut notes, tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect("history refresh");
+        (report, notes)
+    };
+    let checkpoint_only = |(report, notes): (SourceDbImportReport, HistoryRefreshNotes), label: &str| {
+        assert!(report.skipped && !notes.basis_changed, "{label}: checkpoint only");
+        assert_eq!(report.projected_rows, 0, "{label}: nothing projected");
+        assert_eq!(report.projection, ProjectionReport::default(), "{label}: no capture");
+    };
+
+    checkpoint_only(refresh().await, "upgrade");
+    let recorded = committed();
+    assert_eq!(recorded["checkpoint"]["basis"]["value_tables"], value_tables, "the upgrade recorded them");
+    assert_eq!(recorded["checkpoint"]["basis"]["tables"], previous["checkpoint"]["basis"]["tables"]);
+    assert_eq!(heads(&store), before);
+
+    owner
+        .batch_execute(crate::source_db_reader::RECREATE_SOURCE_ENUMS_SQL)
+        .await
+        .expect("restore the same data with new enum OIDs");
+    checkpoint_only(refresh().await, "identical restore");
+    assert_eq!(heads(&store), before, "same heads: a phone fetches nothing");
+    // The restore's legacy digests are recorded too, for a downgrade.
+    let restored = committed();
+    assert_eq!(restored["checkpoint"]["basis"]["value_tables"], value_tables);
+    assert_ne!(restored["checkpoint"]["basis"]["tables"], previous["checkpoint"]["basis"]["tables"]);
+    checkpoint_only(refresh().await, "after the restore");
+    assert_eq!(committed(), restored, "recorded once");
+
+    // An enum value edit is still a change.
+    owner
+        .batch_execute("UPDATE public.geofences SET billing_type = 'per_minute' WHERE id = 9001")
+        .await
+        .expect("edit the enum value");
+    let (report, notes) = refresh().await;
+    // The full path re-projects the history (it may then find nothing new to
+    // publish, which `skipped` reports).
+    assert!(report.projected_rows > 0 && !notes.basis_changed, "the geofence edit takes the full path once");
+    drop(owner);
+    owner_connection.await.expect("fixture task").expect("fixture owner closed");
+}

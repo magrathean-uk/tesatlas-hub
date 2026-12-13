@@ -284,6 +284,13 @@ const LEDGER: &[Pin] = &[
             "Only free-space admission changes: each stage page is admitted with the journal and new pages its transaction can write. Rows, projection and pack contents are unchanged.",
         ),
     },
+    Pin {
+        revision: 2,
+        sources: "f158b2136b1228619a0ab34fee5684d2d4ff97c3f2957f73dc82b622c8388024",
+        decision: Decision::NoOutputChange(
+            "Refresh bases add recorder enum digests by value beside the legacy ones and record them on an unchanged refresh. Only change detection moves; capture, decoding, projection and published rows for the same source rows are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -307,6 +314,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "e361be21af8dd027fd2e2d04cab89de40962c1ab2538651b2ecb21cf7d40b6e2",
     "2a932e8ed7bdd78ae22c415528a4c74e029c3a93654e5788064ea55e62423efd",
     "bc14fb6647dc88375baeb41556c2a473d9f715df5702365b68bce737bd83a518",
+    "f8d8f2a34ce33099dac9bbcea7555c63d0e5601e47640f0468d55a3838957e0a",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

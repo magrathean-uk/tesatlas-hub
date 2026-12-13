@@ -246,6 +246,7 @@ async fn refresh_from_checkpoint(
                 duration_ms = duration_ms(),
                 "history refresh found the source unchanged; the published history is current"
             );
+            record_table_digests(store, vehicle_id, &stored, &current).await;
             Ok(Some((report(ProjectionReport::default(), 0, true)?, None)))
         }
         Some(changes) => {
@@ -322,6 +323,32 @@ async fn refresh_from_checkpoint(
             notes.basis_changed = true;
             Ok(None)
         }
+    }
+}
+
+/// An unchanged source whose stored basis lacks the value digests (an
+/// earlier build stored it) or holds legacy ones the rows no longer have (a
+/// restore gave the enums new OIDs) gets them recorded once, so the next
+/// restore of the same rows is no change either and a downgrade still reads
+/// `tables` as current. One small store write; nothing is rebuilt or
+/// published, and a failure leaves the basis as it was.
+async fn record_table_digests(
+    store: &HubStore,
+    vehicle_id: Uuid,
+    stored: &crate::source_db_reader::SourceDbPositionCheckpoint,
+    current: &crate::source_db_reader::SourceDbPositionCheckpoint,
+) {
+    let Some(refreshed) = stored.with_table_digests_of(current) else {
+        return;
+    };
+    let recorded = match store.acquire_publication_gate().await {
+        Ok(gate) => store.record_history_refresh_table_digests(&gate, vehicle_id, stored, &refreshed),
+        Err(error) => Err(error),
+    };
+    match recorded {
+        Ok(true) => tracing::info!("history refresh recorded the source's table digests by value"),
+        Ok(false) => tracing::info!("history refresh basis moved; its table digests are recorded by the next refresh"),
+        Err(error) => tracing::warn!(%error, "history refresh could not record the source's table digests"),
     }
 }
 
