@@ -44,11 +44,20 @@ const MIN_STAGE_BYTES: u64 = 64 * 1024;
 const MAX_PAGE_SIZE: u32 = 10_000;
 
 const MAX_ENCODING_WORKERS: usize = 8;
-/// What one committed page may add to the stage file beyond twice its JSON
-/// payload: per-row key and accounting columns, the charge-sample index
-/// entry and the rollback journal's copies of the pages it touches.
-const PAGE_GROWTH_PER_ROW_BYTES: u64 = 128;
-const PAGE_GROWTH_SLACK_BYTES: u64 = 1024 * 1024;
+/// The stage's SQLite page size (set when the stage is created).
+const STAGE_PAGE_BYTES: u64 = 4096;
+/// One rollback journal record: the page and its number and checksum.
+const STAGE_JOURNAL_RECORD_BYTES: u64 = STAGE_PAGE_BYTES + 8;
+/// Existing pages one inserted row can make SQLite journal in each B-tree it
+/// enters: the leaf, the up to two siblings a rebalance redistributes over,
+/// the parent and the grandparent.
+const STAGE_JOURNALED_PAGES_PER_ROW_PER_TREE: u64 = 5;
+/// New pages one inserted row can add to each B-tree it enters: a rebalance
+/// of three siblings yields at most five, and a row's overflow chain may end
+/// in a part-filled page.
+const STAGE_NEW_PAGES_PER_ROW_PER_TREE: u64 = 2;
+/// Page 1, the accounting rows, the freelist and the journal header.
+const STAGE_PAGE_WRITE_SLACK_BYTES: u64 = 1024 * 1024;
 const DEFAULT_MINIMUM_FREE_BYTES: u64 = 512 * 1024 * 1024;
 const CHARGE_SAMPLES_PAGE_SQL: &str = "SELECT source_id, row_json
      FROM stage_rows INDEXED BY stage_charge_samples_by_process
@@ -821,16 +830,21 @@ impl SourceDbStage {
                 maximum: stats.limits.max_stage_bytes,
             });
         }
-        // The page is admitted with the room it can take and the floor; the
-        // stage's cap is not reserved up front.
-        let page_growth = page_payload
-            .saturating_mul(2)
-            .saturating_add(page_rows.saturating_mul(PAGE_GROWTH_PER_ROW_BYTES))
-            .saturating_add(PAGE_GROWTH_SLACK_BYTES);
+        // The page is admitted with everything its transaction can write,
+        // new pages and the rollback journal of the existing pages it
+        // touches, and the floor; the stage's cap is not reserved up front.
+        let file_bytes = self.file_bytes()?;
+        let page_write = stage_page_write_bound(table, page_rows, page_payload, file_bytes);
         ensure_stage_room(
             &self.directory.path,
-            page_growth.saturating_add(stats.limits.minimum_free_bytes),
+            page_write.saturating_add(stats.limits.minimum_free_bytes),
         )?;
+        #[cfg(test)]
+        let journal_path = {
+            let mut journal = self.path.clone().into_os_string();
+            journal.push("-journal");
+            PathBuf::from(journal)
+        };
 
         let transaction = self
             .connection
@@ -860,9 +874,20 @@ impl SourceDbStage {
             crate::durability_fault::DurabilityFaultPoint::StagePageCommit,
         )
         .map_err(SourceDbStageError::Durability)?;
+        #[cfg(test)]
+        let journal_bytes = fs::metadata(&journal_path).map_or(0, |journal| journal.len());
         transaction
             .commit()
             .map_err(|error| map_write_error(error, stats.limits.max_stage_bytes))?;
+        #[cfg(test)]
+        STAGE_PAGE_WRITES.with(|writes| {
+            writes.borrow_mut().push(StagePageWrite {
+                admitted: page_write,
+                journal_bytes,
+                file_before: file_bytes,
+                file_after: self.file_bytes().unwrap_or(0),
+            });
+        });
         Ok(())
     }
 
@@ -1769,12 +1794,54 @@ pub(crate) fn full_snapshot_capture_bytes(stage_bytes: u64, limits: SourceDbStag
     stage_bytes.min(limits.max_stage_bytes)
 }
 
+/// The most one page's transaction can write to the stage's volume: twice
+/// its JSON payload (the rows and their overflow chains), the new pages
+/// every row can add to each B-tree it enters, and the rollback journal's
+/// copy of every existing page those rows can touch, which is never more
+/// than the whole file. Charge samples enter two B-trees (the rows and the
+/// charge-sample index), every other table one.
+fn stage_page_write_bound(
+    table: SourceDbStageTable,
+    rows: u64,
+    payload_bytes: u64,
+    file_bytes: u64,
+) -> u64 {
+    let trees = if table == SourceDbStageTable::Charges { 2 } else { 1 };
+    let row_trees = rows.saturating_mul(trees);
+    let new_pages = row_trees
+        .saturating_mul(STAGE_NEW_PAGES_PER_ROW_PER_TREE)
+        .saturating_mul(STAGE_PAGE_BYTES);
+    let journal = row_trees
+        .saturating_mul(STAGE_JOURNALED_PAGES_PER_ROW_PER_TREE)
+        .saturating_mul(STAGE_JOURNAL_RECORD_BYTES)
+        .min((file_bytes / STAGE_PAGE_BYTES).saturating_add(1).saturating_mul(STAGE_JOURNAL_RECORD_BYTES));
+    payload_bytes
+        .saturating_mul(2)
+        .saturating_add(new_pages)
+        .saturating_add(journal)
+        .saturating_add(STAGE_PAGE_WRITE_SLACK_BYTES)
+}
+
+/// One committed page as a test sees it: what it was admitted with, the
+/// rollback journal just before its commit and the file around it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StagePageWrite {
+    pub(crate) admitted: u64,
+    pub(crate) journal_bytes: u64,
+    pub(crate) file_before: u64,
+    pub(crate) file_after: u64,
+}
+
 #[cfg(test)]
 thread_local! {
     /// Free bytes the stage's own admissions see in a test, in place of the
     /// filesystem's.
     pub(crate) static STAGE_AVAILABLE: std::cell::Cell<Option<u64>> =
         const { std::cell::Cell::new(None) };
+    /// Every page this thread committed.
+    pub(crate) static STAGE_PAGE_WRITES: std::cell::RefCell<Vec<StagePageWrite>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Refuse unless `required` bytes are free where the stage lives.

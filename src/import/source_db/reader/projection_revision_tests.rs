@@ -277,6 +277,13 @@ const LEDGER: &[Pin] = &[
             "Only free-space admission changes: a stage is admitted page by page instead of reserving its cap, and the full snapshot is admitted for the stage's real bytes. Rows, projection and pack contents are unchanged.",
         ),
     },
+    Pin {
+        revision: 2,
+        sources: "44b0b5d937e74d969f6e2960a553550c28472d4bca25851f4bf20156e7f7569f",
+        decision: Decision::NoOutputChange(
+            "Only free-space admission changes: each stage page is admitted with the journal and new pages its transaction can write. Rows, projection and pack contents are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -299,6 +306,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "be4139a5a7c6abafef1d67f74bbd5ee825ead7eb7a6b41909e3d32debd0d0473",
     "e361be21af8dd027fd2e2d04cab89de40962c1ab2538651b2ecb21cf7d40b6e2",
     "2a932e8ed7bdd78ae22c415528a4c74e029c3a93654e5788064ea55e62423efd",
+    "bc14fb6647dc88375baeb41556c2a473d9f715df5702365b68bce737bd83a518",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

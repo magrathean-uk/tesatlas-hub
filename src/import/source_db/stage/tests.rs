@@ -1109,3 +1109,63 @@ fn every_stage_page_is_admitted_with_the_room_it_takes() {
         Err(SourceDbStageError::InsufficientFreeSpace { .. })
     ));
 }
+
+/// Finding: a charge page whose rows land all over the existing
+/// charge-sample index makes SQLite journal thousands of existing 4 KiB index
+/// pages in one transaction, far beyond an allowance of twice the payload
+/// plus a little per row, so the page could eat into the free-space floor.
+/// Every page's admission must cover what its transaction really writes: the
+/// rollback journal just before the commit plus the file's growth.
+#[test]
+fn a_charge_page_is_admitted_with_the_index_pages_it_journals() {
+    let temporary = tempdir().expect("temp dir");
+    let existing: i64 = 300_000;
+    let mut stage = SourceDbStage::create_physical_v3(
+        private_imports(&temporary),
+        SourceDbStageLimits {
+            max_rows: u64::MAX,
+            max_stage_bytes: 1 << 34,
+            minimum_free_bytes: 0,
+        },
+    )
+    .expect("stage");
+    let charge = |process: i64| ChargeRow {
+        charging_process_id: process,
+        label: String::new(),
+    };
+    // The index in process order, as a capture that read the charges in
+    // source order leaves it.
+    for start in (1..=existing).step_by(10_000) {
+        let page = (start..start + 10_000).map(|id| (id, charge(id)));
+        stage
+            .insert_page(SourceDbStageTable::Charges, page)
+            .expect("existing charges");
+    }
+    STAGE_PAGE_WRITES.with(|writes| writes.borrow_mut().clear());
+    // Appended rows (new source ids) whose processes are spread over the
+    // whole existing index: every row lands on another index leaf.
+    let scattered = 3_000_i64;
+    let page = (0..scattered).map(|n| (existing + 1 + n, charge(1 + n * (existing / scattered))));
+    stage
+        .insert_page(SourceDbStageTable::Charges, page)
+        .expect("scattered charges");
+    let write = STAGE_PAGE_WRITES.with(|writes| writes.borrow().last().copied().expect("the page was committed"));
+    let written = write.journal_bytes + write.file_after.saturating_sub(write.file_before);
+    assert!(
+        write.journal_bytes > 1000 * 4096,
+        "the page journals thousands of existing pages: {write:?}"
+    );
+    assert!(
+        write.admitted >= written,
+        "admitted {} for a page that wrote {written} ({write:?})",
+        write.admitted
+    );
+    // Rows in source order stay within their admission too.
+    STAGE_PAGE_WRITES.with(|writes| writes.borrow_mut().clear());
+    let page = (0..10_000_i64).map(|n| (existing + scattered + 1 + n, charge(existing + 1 + n)));
+    stage
+        .insert_page(SourceDbStageTable::Charges, page)
+        .expect("ordered charges");
+    let write = STAGE_PAGE_WRITES.with(|writes| writes.borrow().last().copied().expect("committed"));
+    assert!(write.admitted >= write.journal_bytes + write.file_after.saturating_sub(write.file_before));
+}

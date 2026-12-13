@@ -371,21 +371,16 @@ async fn rebuild_selected_history(
     progress: tesatlas_hub::runtime::history_rebuild::RebuildProgressSink,
     stop: tokio_util::sync::CancellationToken,
 ) -> tesatlas_hub::runtime::history_rebuild::RebuildRun {
-    use tesatlas_hub::runtime::history_rebuild::{read_live_source_rows, run_after_start_preflight};
+    use tesatlas_hub::runtime::history_rebuild::{LiveSourceRows, read_live_source_rows, run_after_start_preflight};
 
-    // The source's rows now: a stored checkpoint lags a source that grew. A
-    // source that does not answer leaves the checkpoint's count; the run
-    // itself then reports why it cannot read.
+    // The source's rows now: a stored checkpoint lags a source that grew. The
+    // read is short, stops with the rebuild, and falls back to the catalogue
+    // estimate; a source that answers neither leaves the checkpoint's count,
+    // and the run itself then reports why it cannot read.
     let credentials = saved.source().ok().zip(read_migration_postgres_password(&saved.password_file).ok());
     let live_rows = match credentials {
-        Some((source, password)) => match read_live_source_rows(&source, &password, saved.car_id, limits).await {
-            Ok(rows) => Some(rows),
-            Err(error) => {
-                tracing::warn!(%error, "history rebuild could not count the source's rows; sizing from the checkpoint");
-                None
-            }
-        },
-        None => None,
+        Some((source, password)) => read_live_source_rows(&source, &password, saved.car_id, limits, &stop).await,
+        None => LiveSourceRows::Unknown,
     };
     let preflight_store = store.clone();
     let vehicle_id = saved.vehicle_id;

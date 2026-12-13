@@ -763,19 +763,28 @@ impl RebuildSizing {
         }
     }
 
-    fn staging_bytes(self) -> u64 {
+    fn pipeline_bytes(self) -> u64 {
         match self {
             Self::SourceRows(rows) => rows.saturating_mul(REBUILD_BYTES_PER_SOURCE_ROW),
             Self::Footprint(bytes) => bytes.saturating_mul(REBUILD_FOOTPRINT_MULTIPLE),
         }
     }
 
+    /// What the run still holds when the snapshot is admitted. From a
+    /// footprint, the whole pipeline estimate.
+    fn held_at_snapshot_bytes(self) -> u64 {
+        match self {
+            Self::SourceRows(rows) => rows.saturating_mul(HELD_AT_SNAPSHOT_BYTES_PER_SOURCE_ROW),
+            Self::Footprint(_) => self.pipeline_bytes(),
+        }
+    }
+
     /// The staged physical source the snapshot is built from. From a
-    /// footprint, the whole staging estimate, of which the stage is a part.
+    /// footprint, the whole pipeline estimate, of which the stage is a part.
     fn stage_bytes(self) -> u64 {
         match self {
             Self::SourceRows(rows) => rows.saturating_mul(PHYSICAL_STAGE_BYTES_PER_SOURCE_ROW),
-            Self::Footprint(_) => self.staging_bytes(),
+            Self::Footprint(_) => self.pipeline_bytes(),
         }
     }
 }
@@ -783,32 +792,38 @@ impl RebuildSizing {
 /// Bytes the rebuild pipeline itself writes to the data volume per source
 /// row at its peak: the staged source, the projection state, the new packs
 /// and the catalogue rows beside the published history. Measured 9.36 GB at
-/// its peak for 3,913,566 rows (2.4 KiB each, 8 and 9 December 2026,
-/// scenario B), about 7% under this figure; a 12.6 million row rebuild
-/// staged 20 GB (1.6 KiB a row), well inside it.
+/// its peak for 3,913,566 rows (2,392 bytes a row, 8 and 9 December 2026,
+/// scenario B); this is 7% over that.
 pub const REBUILD_BYTES_PER_SOURCE_ROW: u64 = 2_560;
 
 /// The same peak as a multiple of the published data directory, measured on
 /// the same run (0.45 GB published, 9.36 GB peak), rounded up.
 pub const REBUILD_FOOTPRINT_MULTIPLE: u64 = 24;
 
+/// Bytes the run still holds on the data volume per source row when the
+/// projection full snapshot is admitted. A rebuild of 12,639,700 source rows
+/// (December 2026) found 42,492,440,576 bytes free at its start and
+/// 30,484,037,632 at the admission: 12.0 GB held, 950 bytes a row. This is
+/// 11% over that.
+pub const HELD_AT_SNAPSHOT_BYTES_PER_SOURCE_ROW: u64 = 1_056;
+
 /// Bytes the staged physical source takes per source row, the measure the
-/// projection full snapshot's admission follows. Everything under the
-/// staging directory came to 9.7 GB at the finalising start of a rebuild of
-/// about 12.7 million source rows (765 bytes a row, December 2026); this is
-/// a third over that.
-pub const PHYSICAL_STAGE_BYTES_PER_SOURCE_ROW: u64 = 1_024;
+/// projection full snapshot's admission follows. The staging directory held
+/// 9.7 GB at the finalising start of the same 12,639,700 row rebuild (767
+/// bytes a row); this is 10.5% over that.
+pub const PHYSICAL_STAGE_BYTES_PER_SOURCE_ROW: u64 = 848;
 
 /// What a rebuild must find free on the data volume before it starts, in
-/// its parts. The projection full snapshot is admitted at the end of the
-/// run, while the pipeline's staging is still on the volume, and its
-/// admission reserves its own room on top of whatever the run already
-/// holds. The start must therefore cover both together, or a run that
-/// passes the start fails hours later at the snapshot.
+/// its parts. The pipeline peaks while it stages; by the projection full
+/// snapshot it holds less, but the snapshot's admission then reserves its
+/// own room on top of what is held. The run needs the larger of the two,
+/// with the floor once, or a run that passes the start fails hours later.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RebuildSpaceNeed {
     /// The pipeline's own peak writes (staging, projection state, packs).
-    pub staging_bytes: u64,
+    pub pipeline_bytes: u64,
+    /// What the run still holds when the snapshot is admitted.
+    pub held_at_snapshot_bytes: u64,
     /// What the projection full snapshot's admission reserves, without the
     /// floor.
     pub snapshot_bytes: u64,
@@ -817,9 +832,14 @@ pub struct RebuildSpaceNeed {
 }
 
 impl RebuildSpaceNeed {
+    /// What the run needs at the snapshot: what it holds plus the admission.
+    pub fn at_snapshot_bytes(self) -> u64 {
+        self.held_at_snapshot_bytes.saturating_add(self.snapshot_bytes)
+    }
+
     pub fn required_bytes(self) -> u64 {
-        self.staging_bytes
-            .saturating_add(self.snapshot_bytes)
+        self.pipeline_bytes
+            .max(self.at_snapshot_bytes())
             .saturating_add(self.minimum_free_bytes)
     }
 }
@@ -841,11 +861,11 @@ pub fn projection_snapshot_admission_bytes(capture_bytes: u64) -> u64 {
         .saturating_add(limits.max_uncompressed_pack_bytes.saturating_mul(2))
 }
 
-/// The peak a rebuild needs free at its start: the pipeline's own writes and
-/// the projection full snapshot's admission for the stage it will hold, both
-/// sized from the source, with the import's floor once. Staging cannot be
-/// released before the snapshot: the snapshot is built from the staged
-/// physical source, the only stage the run still holds by then.
+/// The peak a rebuild needs free at its start: the larger of the pipeline's
+/// own peak and what it holds at the projection full snapshot plus that
+/// snapshot's admission for the stage it will hold, all sized from the
+/// source, with the import's floor once. Staging cannot be released before
+/// the snapshot: the snapshot is built from the staged physical source.
 ///
 /// The stage estimate is not bounded by today's stage cap: a run that
 /// resumes builds its snapshot from a stage saved under its own run's cap,
@@ -853,7 +873,8 @@ pub fn projection_snapshot_admission_bytes(capture_bytes: u64) -> u64 {
 /// the admission either way.
 pub fn rebuild_space_need(sizing: RebuildSizing, minimum_free_bytes: u64) -> RebuildSpaceNeed {
     RebuildSpaceNeed {
-        staging_bytes: sizing.staging_bytes(),
+        pipeline_bytes: sizing.pipeline_bytes(),
+        held_at_snapshot_bytes: sizing.held_at_snapshot_bytes(),
         snapshot_bytes: projection_snapshot_admission_bytes(sizing.stage_bytes()),
         minimum_free_bytes,
     }
@@ -865,20 +886,20 @@ pub fn rebuild_space_need(sizing: RebuildSizing, minimum_free_bytes: u64) -> Reb
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RebuildSpaceRefusal {
     pub sizing: RebuildSizing,
-    pub required_bytes: u64,
+    pub need: RebuildSpaceNeed,
     pub available_bytes: u64,
-    /// The pipeline's own peak writes within `required_bytes`.
-    pub staging_bytes: u64,
-    /// The projection full snapshot's admission within `required_bytes`.
-    pub snapshot_bytes: u64,
 }
 
 impl RebuildSpaceRefusal {
     /// The log and failure text, naming every figure.
     pub fn message(&self) -> String {
         format!(
-            "the rebuild needs {} bytes free on the data volume ({} for rebuild staging and {} for the projection full snapshot, with the free-space floor) and {} are available",
-            self.required_bytes, self.staging_bytes, self.snapshot_bytes, self.available_bytes
+            "the rebuild needs {} bytes free on the data volume (the larger of {} for its staging peak and {} held at the projection full snapshot plus {} for its admission, with the free-space floor) and {} are available",
+            self.need.required_bytes(),
+            self.need.pipeline_bytes,
+            self.need.held_at_snapshot_bytes,
+            self.need.snapshot_bytes,
+            self.available_bytes
         )
     }
 }
@@ -894,16 +915,17 @@ pub struct RebuildStartRoom {
 
 /// The rebuild's start check, then `run` only if it passes, as the service
 /// runs a rebuild. The check is sized from the larger of `live_rows` (the
-/// source's rows read just before, when it answered) and the published
-/// history's stored checkpoint, else the data directory's footprint. It
-/// refuses, naming every figure in the log and the failure text, unless the
-/// volume holding `data_dir` has the whole peak free; a volume whose free
-/// space cannot be read is not refused.
+/// source's rows read just before) and the published history's stored
+/// checkpoint, else the data directory's footprint. It refuses, naming every
+/// figure in the log and the failure text, unless the volume holding
+/// `data_dir` has the whole peak free; a volume whose free space cannot be
+/// read is not refused. A rebuild stopped while its rows were read is
+/// interrupted, not checked.
 pub async fn run_after_start_preflight<Run, Fut>(
     store: HubStore,
     vehicle_id: uuid::Uuid,
     data_dir: std::path::PathBuf,
-    live_rows: Option<u64>,
+    live_rows: LiveSourceRows,
     minimum_free_bytes: u64,
     run: Run,
 ) -> RebuildRun
@@ -920,7 +942,7 @@ async fn run_after_start_preflight_with<Probe, Run, Fut>(
     store: HubStore,
     vehicle_id: uuid::Uuid,
     data_dir: std::path::PathBuf,
-    live_rows: Option<u64>,
+    live_rows: LiveSourceRows,
     minimum_free_bytes: u64,
     run: Run,
 ) -> RebuildRun
@@ -932,6 +954,10 @@ where
     let attention = |reason, error: String| {
         RebuildRun::Failed(RebuildFailure { outcome: HistoryRefreshOutcome::NeedsAttention, reason, error })
     };
+    let live_rows = match live_rows {
+        LiveSourceRows::Stopped => return RebuildRun::Interrupted,
+        rows => rows.rows(),
+    };
     let checked = tokio::task::spawn_blocking(move || {
         rebuild_start_preflight(probe, &store, vehicle_id, &data_dir, live_rows, minimum_free_bytes)
     })
@@ -940,7 +966,8 @@ where
         Ok(Ok(room)) => tracing::info!(
             sizing = ?room.sizing,
             required_free_bytes = room.need.required_bytes(),
-            staging_bytes = room.need.staging_bytes,
+            pipeline_bytes = room.need.pipeline_bytes,
+            held_at_snapshot_bytes = room.need.held_at_snapshot_bytes,
             snapshot_bytes = room.need.snapshot_bytes,
             available_free_bytes = room.available_bytes,
             "history rebuild free-space preflight passed"
@@ -948,9 +975,10 @@ where
         Ok(Err(refusal)) => {
             tracing::warn!(
                 sizing = ?refusal.sizing,
-                required_free_bytes = refusal.required_bytes,
-                staging_bytes = refusal.staging_bytes,
-                snapshot_bytes = refusal.snapshot_bytes,
+                required_free_bytes = refusal.need.required_bytes(),
+                pipeline_bytes = refusal.need.pipeline_bytes,
+                held_at_snapshot_bytes = refusal.need.held_at_snapshot_bytes,
+                snapshot_bytes = refusal.need.snapshot_bytes,
                 available_free_bytes = refusal.available_bytes,
                 "history rebuild refused at start: not enough free space for its peak"
             );
@@ -972,53 +1000,165 @@ fn rebuild_start_preflight(
     let checkpoint_rows = store.history_rebuild_source_rows(vehicle_id).ok().flatten();
     let sizing = RebuildSizing::from_counts(live_rows, checkpoint_rows, || footprint_bytes(data_dir));
     let need = rebuild_space_need(sizing, minimum_free_bytes);
-    let required = need.required_bytes();
     match probe(data_dir) {
-        Some(available) if available < required => Err(RebuildSpaceRefusal {
-            sizing,
-            required_bytes: required,
-            available_bytes: available,
-            staging_bytes: need.staging_bytes,
-            snapshot_bytes: need.snapshot_bytes,
-        }),
+        Some(available) if available < need.required_bytes() => {
+            Err(RebuildSpaceRefusal { sizing, need, available_bytes: available })
+        }
         available => Ok(RebuildStartRoom { sizing, need, available_bytes: available.unwrap_or(u64::MAX) }),
     }
 }
 
-/// The car's source rows as the stored checkpoint counts them (positions
-/// and charge samples), from the live source.
-const LIVE_SOURCE_ROWS_SQL: &str = r#"
-SELECT
-  (SELECT COUNT(*) FROM "public"."positions" WHERE "car_id" = $1)
-  + (
-    SELECT COUNT(*)
-    FROM "public"."charges" AS "charge"
-    JOIN "public"."charging_processes" AS "process"
-      ON "process"."id" = "charge"."charging_process_id"
-    WHERE "process"."car_id" = $1
-  ) AS "rows"
-"#;
+/// The selected car's source rows as the start check read them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveSourceRows {
+    /// Counted exactly (positions and charge samples, the checkpoint's
+    /// measure).
+    Counted(u64),
+    /// The count did not finish in time; PostgreSQL's catalogue estimate of
+    /// the same two tables (every car's rows, so never under the car's).
+    Estimated(u64),
+    /// The source answered neither; the start falls back to the checkpoint.
+    Unknown,
+    /// The rebuild was stopped while the rows were read.
+    Stopped,
+}
 
-/// Count the selected car's source rows on the live source in one read-only
-/// statement, for the start check: two index counts, seconds even at tens of
-/// millions of rows.
+impl LiveSourceRows {
+    pub fn rows(self) -> Option<u64> {
+        match self {
+            Self::Counted(rows) | Self::Estimated(rows) => Some(rows),
+            Self::Unknown | Self::Stopped => None,
+        }
+    }
+}
+
+/// Server-side limit of the exact count. A count that takes longer leaves
+/// the catalogue estimate read just before it.
+pub const LIVE_COUNT_STATEMENT_TIMEOUT: Duration = Duration::from_secs(20);
+/// The whole read, connection included, ends within this.
+pub const LIVE_COUNT_BUDGET: Duration = Duration::from_secs(60);
+const LIVE_COUNT_REPLY_GRACE: Duration = Duration::from_secs(2);
+
+/// PostgreSQL's own estimate of the two counted tables, from the catalogue:
+/// no table scan. `reltuples` is negative before a table's first analyse.
+const LIVE_SOURCE_ROWS_ESTIMATE_SQL: &str = "SELECT \
+     (SELECT reltuples::bigint FROM pg_catalog.pg_class WHERE oid = pg_catalog.to_regclass('public.positions')) AS positions, \
+     (SELECT reltuples::bigint FROM pg_catalog.pg_class WHERE oid = pg_catalog.to_regclass('public.charges')) AS charges";
+
+/// The car's source rows as the stored checkpoint counts them (positions
+/// and charge samples). `car_id` is a validated `i16`, so it is written in.
+fn live_source_rows_sql(car_id: i16) -> String {
+    format!(
+        "SELECT \
+         (SELECT COUNT(*) FROM \"public\".\"positions\" WHERE \"car_id\" = {car_id}) \
+         + (SELECT COUNT(*) FROM \"public\".\"charges\" AS \"charge\" \
+            JOIN \"public\".\"charging_processes\" AS \"process\" \
+              ON \"process\".\"id\" = \"charge\".\"charging_process_id\" \
+            WHERE \"process\".\"car_id\" = {car_id}) AS \"rows\""
+    )
+}
+
+/// Read the selected car's source rows for the start check, in one
+/// read-only transaction: the catalogue estimate, then the exact count under
+/// a short statement timeout. The read stops at once when `stop` is
+/// cancelled (a backup or shutdown waiting on the rebuild), ends within
+/// [`LIVE_COUNT_BUDGET`], and returns the estimate when the count does not
+/// finish.
 pub async fn read_live_source_rows(
     source: &crate::source_db_connection::ReadOnlySource,
     password: &crate::credentials::SourceDbPassword,
     selected_car_id: i64,
     limits: crate::source_db_reader::SourceDbReadLimits,
-) -> Result<u64, crate::source_db_reader::SourceDbReaderError> {
-    use crate::source_db_reader::{open_snapshot_session, source_reply_deadline, within_source_reply_deadline};
-    let (session, car_id) = open_snapshot_session(source, password, selected_car_id, limits).await?;
-    let counted = within_source_reply_deadline(
-        source_reply_deadline(limits),
-        session.client().query_one(LIVE_SOURCE_ROWS_SQL, &[&car_id]),
+    stop: &CancellationToken,
+) -> LiveSourceRows {
+    read_live_source_rows_within(
+        source,
+        password,
+        selected_car_id,
+        limits,
+        stop,
+        LIVE_COUNT_STATEMENT_TIMEOUT,
+        LIVE_COUNT_BUDGET,
     )
-    .await;
-    let finished = session.finish().await;
-    let rows: i64 = counted?.try_get("rows")?;
-    finished?;
-    Ok(u64::try_from(rows).unwrap_or(0))
+    .await
+}
+
+async fn read_live_source_rows_within(
+    source: &crate::source_db_connection::ReadOnlySource,
+    password: &crate::credentials::SourceDbPassword,
+    selected_car_id: i64,
+    limits: crate::source_db_reader::SourceDbReadLimits,
+    stop: &CancellationToken,
+    statement_timeout: Duration,
+    budget: Duration,
+) -> LiveSourceRows {
+    use crate::source_db_reader::{
+        SourceConnectionKind, SourceDbReaderError, SourceDbSnapshotSession, connect_source_for,
+        within_source_reply_deadline,
+    };
+    let Some(car_id) = i16::try_from(selected_car_id).ok().filter(|id| *id > 0) else {
+        return LiveSourceRows::Unknown;
+    };
+    let mut estimate = None;
+    let mut session = None;
+    let read = async {
+        let mut connect_limits = limits;
+        connect_limits.connect_timeout = limits.connect_timeout.min(budget);
+        let (client, task) = connect_source_for(source, password, connect_limits, SourceConnectionKind::Reader).await?;
+        let client = &session.insert(SourceDbSnapshotSession::new(client, task)).client();
+        let reply = statement_timeout.saturating_add(LIVE_COUNT_REPLY_GRACE);
+        for sql in source.session_sql() {
+            within_source_reply_deadline(reply, client.batch_execute(sql)).await?;
+        }
+        let limit = format!("SET LOCAL statement_timeout = '{}ms'", statement_timeout.as_millis().max(1));
+        within_source_reply_deadline(reply, client.batch_execute(&limit)).await?;
+        let estimated = within_source_reply_deadline(reply, client.simple_query(LIVE_SOURCE_ROWS_ESTIMATE_SQL)).await?;
+        estimate = simple_row(&estimated).and_then(|row| {
+            let table = |name| row.get(name).and_then(|value| value.parse::<i64>().ok()).filter(|rows| *rows >= 0);
+            Some(u64::try_from(table("positions")?.saturating_add(table("charges")?)).unwrap_or(0))
+        });
+        let counted = within_source_reply_deadline(reply, client.simple_query(&live_source_rows_sql(car_id))).await?;
+        simple_row(&counted)
+            .and_then(|row| row.get("rows")?.parse::<u64>().ok())
+            .ok_or(SourceDbReaderError::InvalidSourceCount { column: "rows", count: -1 })
+    };
+    let counted = tokio::select! {
+        biased;
+        () = stop.cancelled() => return LiveSourceRows::Stopped,
+        read = tokio::time::timeout(budget, read) => read,
+    };
+    // A read that failed may have left the source mid-statement: its session
+    // is dropped (the connection closes and the server ends the statement),
+    // not rolled back over a peer that may not answer.
+    if let Some(session) = session.filter(|_| matches!(counted, Ok(Ok(_)))) {
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => return LiveSourceRows::Stopped,
+            _ = session.finish() => {}
+        }
+    }
+    let error = match counted {
+        Ok(Ok(rows)) => return LiveSourceRows::Counted(rows),
+        Ok(Err(error)) => error.to_string(),
+        Err(_) => "the read ran out of time".to_owned(),
+    };
+    match estimate {
+        Some(rows) => {
+            tracing::warn!(%error, rows, "history rebuild sized from the catalogue estimate: the exact count did not finish");
+            LiveSourceRows::Estimated(rows)
+        }
+        None => {
+            tracing::warn!(%error, "history rebuild could not read the source's rows; sizing from the checkpoint");
+            LiveSourceRows::Unknown
+        }
+    }
+}
+
+fn simple_row(messages: &[tokio_postgres::SimpleQueryMessage]) -> Option<&tokio_postgres::SimpleQueryRow> {
+    messages.iter().find_map(|message| match message {
+        tokio_postgres::SimpleQueryMessage::Row(row) => Some(row),
+        _ => None,
+    })
 }
 
 /// Bytes of the regular files under `directory`; unreadable entries count as
@@ -1922,13 +2062,14 @@ mod tests {
     #[test]
     fn the_free_space_need_follows_the_source() {
         let need = |sizing| rebuild_space_need(sizing, 0);
-        assert_eq!(need(RebuildSizing::Footprint(0)).staging_bytes, 0);
-        assert_eq!(need(RebuildSizing::Footprint(10)).staging_bytes, 10 * REBUILD_FOOTPRINT_MULTIPLE);
+        assert_eq!(need(RebuildSizing::Footprint(0)).pipeline_bytes, 0);
+        assert_eq!(need(RebuildSizing::Footprint(10)).pipeline_bytes, 10 * REBUILD_FOOTPRINT_MULTIPLE);
         // 3,913,566 rows measured 9.36 GB at the peak; the estimate covers it.
-        let estimate = need(RebuildSizing::SourceRows(3_913_566)).staging_bytes;
+        let estimate = need(RebuildSizing::SourceRows(3_913_566)).pipeline_bytes;
         assert!((9_360_000_000..11_000_000_000).contains(&estimate), "{estimate}");
-        // 12.6 million rows staged 20 GB live; the estimate covers it.
-        assert!(need(RebuildSizing::SourceRows(12_639_700)).staging_bytes > 20_000_000_000);
+        // 12.6 million rows held 12.0 GB at the snapshot live; the estimate
+        // covers it.
+        assert!(need(RebuildSizing::SourceRows(12_639_700)).held_at_snapshot_bytes > 12_008_402_944);
         // The snapshot term follows the estimated stage, not a cap: small for a
         // small source, the protocol ceiling for a huge one.
         let small = need(RebuildSizing::SourceRows(100_000));
@@ -1991,7 +2132,7 @@ mod tests {
     async fn start(
         store: &HubStore,
         data_dir: &Path,
-        live_rows: Option<u64>,
+        live_rows: LiveSourceRows,
         available: u64,
         runs: &Arc<AtomicUsize>,
     ) -> RebuildRun {
@@ -2011,12 +2152,18 @@ mod tests {
         .await
     }
 
+    /// What the measured 12,639,700 row rebuild needed at its snapshot: the
+    /// 12.0 GB it held (free fell from 42,492,440,576 to 30,484,037,632) plus
+    /// the writer's admission for its real 9.7 GB stage, with the floor.
+    fn measured_need_at_the_snapshot() -> u64 {
+        (LIVE_AVAILABLE - 30_484_037_632) + snapshot_admission_from_the_writer(9_700_000_000, FLOOR) + FLOOR
+    }
+
     /// Finding: a stale checkpoint under-sized the start. The live failure
     /// staged 12.6 million source rows from a source that had grown past its
-    /// checkpoint; a 1 million row checkpoint must not admit it. The start
-    /// sizes from the larger of the live source and the checkpoint, and
-    /// covers what the run holds at the snapshot (20 GB staged live) plus the
-    /// writer's admission for the real 9.7 GB stage.
+    /// checkpoint; a 1 million row checkpoint must not admit it on a volume
+    /// short of what the run needs. The start sizes from the larger of the
+    /// live source and the checkpoint.
     #[tokio::test]
     async fn a_source_grown_past_its_checkpoint_is_refused_at_start() {
         assert_eq!(
@@ -2032,16 +2179,64 @@ mod tests {
 
         let (_rebuilder, _clock, store, data) = rebuilder(true);
         let runs = Arc::new(AtomicUsize::new(0));
-        let run = start(&store, data.path(), Some(12_639_700), LIVE_AVAILABLE, &runs).await;
+        let short = 30_000_000_000;
+        assert!(rebuild_space_need(RebuildSizing::SourceRows(1_000_000), FLOOR).required_bytes() < short);
+        let run = start(&store, data.path(), LiveSourceRows::Counted(12_639_700), short, &runs).await;
         let RebuildRun::Failed(failure) = run else { panic!("the start was not refused: {run:?}") };
         assert_eq!(failure.reason, HistoryRefreshReason::InsufficientFreeSpace);
         assert_eq!(runs.load(Ordering::SeqCst), 0, "the run must not start");
         let need = rebuild_space_need(RebuildSizing::SourceRows(12_639_700), FLOOR);
-        let at_the_snapshot = 20_000_000_000 + snapshot_admission_from_the_writer(9_700_000_000, FLOOR) + FLOOR;
-        assert!(need.required_bytes() >= at_the_snapshot, "{} < {at_the_snapshot}", need.required_bytes());
-        for figure in [need.required_bytes(), LIVE_AVAILABLE, need.staging_bytes, need.snapshot_bytes] {
+        for figure in [
+            need.required_bytes(),
+            short,
+            need.pipeline_bytes,
+            need.held_at_snapshot_bytes,
+            need.snapshot_bytes,
+        ] {
             assert!(failure.error.contains(&figure.to_string()), "{}", failure.error);
         }
+    }
+
+    /// Finding: the start added the pipeline's whole staging peak to the
+    /// snapshot admission and asked about 59 GB while the measured run needed
+    /// about 32.5 GB through its snapshot. The start now asks for the larger
+    /// of the staging peak and what is held at the snapshot plus its
+    /// admission: at least the measured need, at most 15% over it, so the
+    /// live Hub (42.49 GB free) starts. A 1 million row source asks under
+    /// 4 GB. 15.84 million rows (the source's every table) would ask 44.7 GB:
+    /// at the measured rates alone that run needs 40.4 GB, inside 5% of the
+    /// volume, so the margin refuses it.
+    #[tokio::test]
+    async fn the_start_asks_for_what_the_measured_run_needed() {
+        let need = rebuild_space_need(RebuildSizing::SourceRows(12_639_700), FLOOR);
+        let measured = measured_need_at_the_snapshot();
+        assert!(need.required_bytes() >= measured, "{} < {measured}", need.required_bytes());
+        assert!(need.required_bytes() <= measured + measured * 15 / 100, "{need:?} against {measured}");
+        assert!(need.at_snapshot_bytes() > need.pipeline_bytes, "the snapshot sets this run's peak");
+
+        let (_rebuilder, _clock, store, data) = rebuilder(true);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let run = start(&store, data.path(), LiveSourceRows::Counted(12_639_700), LIVE_AVAILABLE, &runs).await;
+        assert!(matches!(run, RebuildRun::Succeeded), "{run:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        let small = rebuild_space_need(RebuildSizing::SourceRows(1_000_000), FLOOR).required_bytes();
+        assert!(small < 4_000_000_000, "{small}");
+        let every_table = rebuild_space_need(RebuildSizing::SourceRows(15_840_000), FLOOR);
+        assert!(every_table.required_bytes() > LIVE_AVAILABLE, "{every_table:?}");
+        let run = start(&store, data.path(), LiveSourceRows::Estimated(15_840_000), LIVE_AVAILABLE, &runs).await;
+        assert!(matches!(run, RebuildRun::Failed(_)), "{run:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "the refused run does not start");
+    }
+
+    /// A rebuild stopped while its rows were read neither checks nor runs.
+    #[tokio::test]
+    async fn a_rebuild_stopped_while_counting_does_not_start() {
+        let (_rebuilder, _clock, store, data) = rebuilder(true);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let run = start(&store, data.path(), LiveSourceRows::Stopped, LIVE_AVAILABLE, &runs).await;
+        assert!(matches!(run, RebuildRun::Interrupted), "{run:?}");
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
     }
 
     /// Finding: with no checkpoint, 24 times a 1 GiB data directory plus the
@@ -2055,7 +2250,7 @@ mod tests {
         large.set_len(1 << 30).unwrap();
         assert!(footprint_bytes(data.path()) >= 1 << 30);
         let runs = Arc::new(AtomicUsize::new(0));
-        let run = start(&store, data.path(), Some(1_000_000), 40 << 30, &runs).await;
+        let run = start(&store, data.path(), LiveSourceRows::Counted(1_000_000), 40 << 30, &runs).await;
         assert!(matches!(run, RebuildRun::Succeeded), "{run:?}");
         assert_eq!(runs.load(Ordering::SeqCst), 1);
         let need = rebuild_space_need(RebuildSizing::SourceRows(1_000_000), FLOOR);
@@ -2123,7 +2318,7 @@ mod tests {
         let (inner_store, inner_runs, dir) = (store.clone(), Arc::clone(&runs), data.path().to_path_buf());
         let outcome = rebuilder
             .consider(HistoryRefreshReason::HistoryTooLarge, &CancellationToken::new(), move |_, _| async move {
-                start(&inner_store, &dir, Some(4_000_000), 8 << 30, &inner_runs).await
+                start(&inner_store, &dir, LiveSourceRows::Counted(4_000_000), 8 << 30, &inner_runs).await
             })
             .await;
         assert!(matches!(outcome, RebuildOutcome::Failed { .. }), "{outcome:?}");
@@ -2231,6 +2426,153 @@ mod tests {
             started.elapsed() < Duration::from_secs(12),
             "the stop waited for the computation: {:?}",
             started.elapsed()
+        );
+    }
+
+    /// How the fake source answers the count.
+    #[derive(Clone, Copy)]
+    enum FakeCount {
+        /// Answers nothing after the connection is accepted.
+        Silent,
+        /// Answers the session, the limit and the estimate, never the count.
+        Stalls,
+        /// Answers everything; the count is this.
+        Answers(i64),
+    }
+
+    /// A loopback PostgreSQL stand-in speaking just enough of the simple
+    /// query protocol for the live count; it records every query it reads.
+    async fn fake_source(mode: FakeCount) -> (crate::source_db_connection::ReadOnlySource, Arc<Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        fn message(tag: u8, body: &[u8]) -> Vec<u8> {
+            let mut out = vec![tag];
+            out.extend_from_slice(&i32::try_from(body.len() + 4).unwrap().to_be_bytes());
+            out.extend_from_slice(body);
+            out
+        }
+        fn rows(columns: &[(&str, &str)]) -> Vec<u8> {
+            let mut description = i16::try_from(columns.len()).unwrap().to_be_bytes().to_vec();
+            let mut data = description.clone();
+            for (name, value) in columns {
+                description.extend_from_slice(name.as_bytes());
+                description.push(0);
+                description.extend_from_slice(&0_i32.to_be_bytes());
+                description.extend_from_slice(&0_i16.to_be_bytes());
+                description.extend_from_slice(&20_i32.to_be_bytes());
+                description.extend_from_slice(&8_i16.to_be_bytes());
+                description.extend_from_slice(&(-1_i32).to_be_bytes());
+                description.extend_from_slice(&0_i16.to_be_bytes());
+                data.extend_from_slice(&i32::try_from(value.len()).unwrap().to_be_bytes());
+                data.extend_from_slice(value.as_bytes());
+            }
+            [message(b'T', &description), message(b'D', &data), message(b'C', b"SELECT 1\0"), message(b'Z', b"T")]
+                .concat()
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let queries = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&queries);
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let length = socket.read_i32().await.unwrap();
+            let mut startup = vec![0; usize::try_from(length - 4).unwrap()];
+            socket.read_exact(&mut startup).await.unwrap();
+            socket.write_all(&[message(b'R', &0_i32.to_be_bytes()), message(b'Z', b"I")].concat()).await.unwrap();
+            loop {
+                let Ok(tag) = socket.read_u8().await else { return };
+                let length = socket.read_i32().await.unwrap();
+                let mut body = vec![0; usize::try_from(length - 4).unwrap()];
+                socket.read_exact(&mut body).await.unwrap();
+                if tag != b'Q' {
+                    return;
+                }
+                let query = String::from_utf8_lossy(&body).trim_end_matches('\0').to_owned();
+                seen.lock().unwrap().push(query.clone());
+                let reply = match mode {
+                    FakeCount::Silent => None,
+                    _ if query.contains("reltuples") => Some(rows(&[("positions", "15600000"), ("charges", "240000")])),
+                    FakeCount::Stalls if query.contains("COUNT(") => None,
+                    FakeCount::Answers(count) if query.contains("COUNT(") => {
+                        Some(rows(&[("rows", count.to_string().as_str())]))
+                    }
+                    _ => Some([message(b'C', b"SET\0"), message(b'Z', b"T")].concat()),
+                };
+                match reply {
+                    Some(reply) => socket.write_all(&reply).await.unwrap(),
+                    None => std::future::pending::<()>().await,
+                }
+            }
+        });
+        let source = crate::source_db_connection::ReadOnlySource::parse(&format!(
+            "postgresql://reader@127.0.0.1:{port}/sourcedb"
+        ))
+        .unwrap();
+        (source, queries)
+    }
+
+    async fn count_live(
+        source: &crate::source_db_connection::ReadOnlySource,
+        stop: &CancellationToken,
+        statement_timeout: Duration,
+    ) -> LiveSourceRows {
+        let password = crate::credentials::SourceDbPassword::from_bytes(b"fixture-password").unwrap();
+        let limits = crate::source_db_reader::SourceDbReadLimits {
+            connect_timeout: Duration::from_secs(2),
+            ..Default::default()
+        };
+        read_live_source_rows_within(source, &password, 1, limits, stop, statement_timeout, Duration::from_secs(10))
+            .await
+    }
+
+    /// Finding: the start's live count ignored the rebuild's cancellation and
+    /// ran under the two-hour COPY timeout, so a backup waiting for the
+    /// rebuild to stop could wait that long. Stopped while the source says
+    /// nothing, the count returns at once.
+    #[tokio::test]
+    async fn the_live_count_stops_with_the_rebuild() {
+        let (source, _) = fake_source(FakeCount::Silent).await;
+        let stop = CancellationToken::new();
+        let cancel = stop.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            cancel.cancel();
+        });
+        let started = std::time::Instant::now();
+        let counted =
+            tokio::time::timeout(Duration::from_secs(5), count_live(&source, &stop, LIVE_COUNT_STATEMENT_TIMEOUT))
+                .await
+                .expect("the count held up the stop");
+        assert_eq!(counted, LiveSourceRows::Stopped);
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    /// Finding: a count that does not finish fell back to the stale
+    /// checkpoint. The count runs under a short server-side statement
+    /// timeout and its own reply deadline, and a count that does not finish
+    /// leaves PostgreSQL's catalogue estimate (every car's positions and
+    /// charge samples, never under the car's own).
+    #[tokio::test]
+    async fn a_count_that_does_not_finish_sizes_from_the_catalogue_estimate() {
+        assert!(LIVE_COUNT_STATEMENT_TIMEOUT <= Duration::from_secs(30));
+        assert!(LIVE_COUNT_BUDGET <= Duration::from_secs(60));
+        let (source, queries) = fake_source(FakeCount::Stalls).await;
+        let stop = CancellationToken::new();
+        let started = std::time::Instant::now();
+        let counted = tokio::time::timeout(Duration::from_secs(8), count_live(&source, &stop, Duration::from_millis(300)))
+            .await
+            .expect("the count ended within its own deadline");
+        assert_eq!(counted, LiveSourceRows::Estimated(15_840_000));
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        let queries = queries.lock().unwrap().clone();
+        assert!(
+            queries.iter().any(|query| query == "SET LOCAL statement_timeout = '300ms'"),
+            "the server bounds the count too: {queries:?}"
+        );
+
+        let (source, _) = fake_source(FakeCount::Answers(12_639_700)).await;
+        assert_eq!(
+            count_live(&source, &stop, LIVE_COUNT_STATEMENT_TIMEOUT).await,
+            LiveSourceRows::Counted(12_639_700)
         );
     }
 }
