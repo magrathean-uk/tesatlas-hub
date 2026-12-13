@@ -38,7 +38,7 @@ use crate::{
     runtime::history_rebuild::{FoldCause, OverlayState},
     sync::physical_live::{
         ApplyOutcome, FoldBound, HeadSeed, JournalEntry, LiveHeadIdentity, LiveStepLimits, LiveStore,
-        LiveStoreError, PrepareOutcome, RotationReason, StepContext, exact_rows_by_key, exact_session_rows,
+        LiveStoreError, PrepareOutcome, RotationReason, RotationRoot, StepContext, exact_rows_by_key, exact_session_rows,
     },
 };
 
@@ -174,15 +174,43 @@ pub(crate) enum LiveAnswer {
     Step(Box<JournalEntry>),
 }
 
-/// Whether a pending rotation (its stored reason) pauses live service for the
-/// head to serve. A regression (`live_regression`, the profile's rotation)
-/// and a head whose steps carry a commitment the Hub cannot stand behind
-/// (`commitment_repair`, `commitment_unknown`) pause it until the new head is
-/// published. Every other reason is a change a step cannot carry: it waits
-/// for the fold, while the head and the steps already signed for it stay
-/// valid and are served.
-fn rotation_pauses_live_service(reason: &str) -> bool {
-    matches!(reason, "live_regression" | "commitment_repair" | "commitment_unknown")
+/// The head roots among `drives` and `charges` (at or below the head's
+/// highest source id of each), as a rotation names them.
+fn roots_at_or_below(drives: &[i64], head_drive: i64, charges: &[i64], head_charge: i64) -> Vec<RotationRoot> {
+    drives
+        .iter()
+        .filter(|id| **id <= head_drive)
+        .map(|id| ("drives", *id))
+        .chain(charges.iter().filter(|id| **id <= head_charge).map(|id| ("charging_processes", *id)))
+        .collect()
+}
+
+/// A refresh that keeps a fold says why and for how long: a rebuild that
+/// never publishes (a refusal, no room) leaves the published head served,
+/// and only this line shows it. Ids only, never row content.
+fn log_pending_fold(
+    store: &LiveStore,
+    vehicle_id: Uuid,
+    cause: FoldCause,
+    bound: &FoldBound,
+    now_ms: i64,
+) -> Result<(), LiveStoreError> {
+    match store.rotation_requested(vehicle_id)? {
+        Some(pending) => tracing::info!(
+            %vehicle_id,
+            ?cause,
+            reason = pending.stored.as_str(),
+            roots = pending.roots.as_str(),
+            pending_secs = pending.age_secs(now_ms),
+            pauses_live_service = pending.pauses_live_service(),
+            "live head fold pending"
+        ),
+        None => {
+            let due = store.fold_due(vehicle_id, bound)?;
+            tracing::info!(%vehicle_id, ?cause, bound = ?due, "live head fold pending");
+        }
+    }
+    Ok(())
 }
 
 /// The base a request names, and the head the Hub serves now.
@@ -585,7 +613,10 @@ impl LiveOverlay {
             store.request_rotation(vehicle_id, RotationReason::CommitmentUnknown)?;
         }
         match store.overlay_state(vehicle_id, &self.inner.bound)? {
-            OverlayState::FoldRequired(cause) => return Ok(Plan::Done(CatchUp::Fold(cause))),
+            OverlayState::FoldRequired(cause) => {
+                log_pending_fold(&store, vehicle_id, cause, &self.inner.bound, now_ms)?;
+                return Ok(Plan::Done(CatchUp::Fold(cause)));
+            }
             OverlayState::Unavailable => return Ok(Plan::Done(CatchUp::Unavailable)),
             OverlayState::Serving => {}
         }
@@ -610,16 +641,14 @@ impl LiveOverlay {
         let (head_drive, head_charge) = store.source_session_bounds(vehicle_id, || {
             HeadSeed::from_head_packs(&admission.manifest, &binding, hub.packs_dir())
         })?;
-        if sessions.removed_drive_ids.iter().any(|id| *id <= head_drive)
-            || sessions.removed_charge_ids.iter().any(|id| *id <= head_charge)
-        {
-            store.request_rotation(vehicle_id, RotationReason::Tombstone)?;
+        let removed = roots_at_or_below(&sessions.removed_drive_ids, head_drive, &sessions.removed_charge_ids, head_charge);
+        if !removed.is_empty() {
+            store.request_rotation_for(vehicle_id, RotationReason::Tombstone, &removed)?;
             return Ok(Plan::Done(CatchUp::Fold(FoldCause::UnpublishableChange)));
         }
-        if sessions.changed_drive_ids.iter().any(|id| *id <= head_drive)
-            || sessions.changed_charge_ids.iter().any(|id| *id <= head_charge)
-        {
-            store.request_rotation(vehicle_id, RotationReason::HeadRootEdit)?;
+        let edited = roots_at_or_below(&sessions.changed_drive_ids, head_drive, &sessions.changed_charge_ids, head_charge);
+        if !edited.is_empty() {
+            store.request_rotation_for(vehicle_id, RotationReason::HeadRootEdit, &edited)?;
             return Ok(Plan::Done(CatchUp::Fold(FoldCause::UnpublishableChange)));
         }
         // What the head holds unchanged is not the overlay's to publish.
@@ -634,10 +663,19 @@ impl LiveOverlay {
         let live_charges = store.live_ids(vehicle_id, "charging_processes")?;
         let listed_drives: BTreeSet<i64> = sessions.drives.iter().map(|(id, _)| *id).collect();
         let listed_charges: BTreeSet<i64> = sessions.charges.iter().map(|(id, _)| *id).collect();
-        if live_drives.iter().any(|id| *id > head_drive && !listed_drives.contains(id))
-            || live_charges.iter().any(|id| *id > head_charge && !listed_charges.contains(id))
-        {
-            store.request_rotation(vehicle_id, RotationReason::Tombstone)?;
+        let gone: Vec<RotationRoot> = live_drives
+            .iter()
+            .filter(|id| **id > head_drive && !listed_drives.contains(id))
+            .map(|id| ("drives", *id))
+            .chain(
+                live_charges
+                    .iter()
+                    .filter(|id| **id > head_charge && !listed_charges.contains(id))
+                    .map(|id| ("charging_processes", *id)),
+            )
+            .collect();
+        if !gone.is_empty() {
+            store.request_rotation_for(vehicle_id, RotationReason::Tombstone, &gone)?;
             return Ok(Plan::Done(CatchUp::Fold(FoldCause::UnpublishableChange)));
         }
         let mut samples_of: BTreeMap<i64, Vec<(i64, &str)>> = BTreeMap::new();
@@ -692,8 +730,15 @@ impl LiveOverlay {
                 continue;
             }
             let listed: BTreeSet<i64> = samples_of.get(charge).into_iter().flatten().map(|(id, _)| *id).collect();
-            if store.child_ids(vehicle_id, "charges", *charge)?.iter().any(|id| !listed.contains(id)) {
-                store.request_rotation(vehicle_id, RotationReason::Tombstone)?;
+            let gone: Vec<RotationRoot> = store
+                .child_ids(vehicle_id, "charges", *charge)?
+                .into_iter()
+                .filter(|id| !listed.contains(id))
+                .map(|id| ("charges", id))
+                .collect();
+            if !gone.is_empty() {
+                let gone: Vec<RotationRoot> = std::iter::once(("charging_processes", *charge)).chain(gone).collect();
+                store.request_rotation_for(vehicle_id, RotationReason::Tombstone, &gone)?;
                 return Ok(Plan::Done(CatchUp::Fold(FoldCause::UnpublishableChange)));
             }
         }
@@ -759,8 +804,15 @@ impl LiveOverlay {
                 .filter(|row| row.table == "positions" && row.int("drive_id") == Some(*drive_id))
                 .map(|row| row.id)
                 .collect();
-            if store.child_ids(vehicle_id, "positions", *drive_id)?.iter().any(|id| !route.contains(id)) {
-                store.request_rotation(vehicle_id, RotationReason::Tombstone)?;
+            let gone: Vec<RotationRoot> = store
+                .child_ids(vehicle_id, "positions", *drive_id)?
+                .into_iter()
+                .filter(|id| !route.contains(id))
+                .map(|id| ("positions", id))
+                .collect();
+            if !gone.is_empty() {
+                let gone: Vec<RotationRoot> = std::iter::once(("drives", *drive_id)).chain(gone).collect();
+                store.request_rotation_for(vehicle_id, RotationReason::Tombstone, &gone)?;
                 return Ok(CatchUp::Fold(FoldCause::UnpublishableChange));
             }
         }
@@ -789,7 +841,11 @@ impl LiveOverlay {
             }
             if !exact.contains_key(&("charges", *id)) {
                 if store.child_ids(vehicle_id, "charges", *charge)?.contains(id) {
-                    store.request_rotation(vehicle_id, RotationReason::Tombstone)?;
+                    store.request_rotation_for(
+                        vehicle_id,
+                        RotationReason::Tombstone,
+                        &[("charging_processes", *charge), ("charges", *id)],
+                    )?;
                     return Ok(CatchUp::Fold(FoldCause::UnpublishableChange));
                 }
                 left_out.insert((*charge, *id));
@@ -904,7 +960,7 @@ impl LiveOverlay {
         // the new one, as the 1.4 route serves it meanwhile. Only a head whose
         // own steps are in doubt pauses.
         if serving.is_some()
-            && store.rotation_requested(query.vehicle_id)?.as_deref().is_some_and(rotation_pauses_live_service)
+            && store.rotation_requested(query.vehicle_id)?.is_some_and(|pending| pending.pauses_live_service())
         {
             return Ok(LiveAnswer::Paused);
         }

@@ -47,5 +47,5 @@ pub(crate) use store::head_table_rows;
 #[allow(unused_imports)]
 pub(crate) use store::{
     ApplyOutcome, ExactRows, FoldBound, FoldReason, HeadSeed, JournalEntry, LiveHeadIdentity, LiveHeadState,
-    LiveStore, LiveStoreError, PendingSummary, RotationReason, exact_rows_by_key,
+    LiveStore, LiveStoreError, PendingRotation, PendingSummary, RotationReason, RotationRoot, exact_rows_by_key,
 };

@@ -158,3 +158,101 @@ async fn a_running_rebuild_keeps_serving_the_published_head_to_paired_apps() {
     stop.cancel();
     rebuild.await.expect("rebuild task");
 }
+
+/// A paired 1.5 App against one published head with the live overlay bound.
+struct LiveApp {
+    _temp: tempfile::TempDir,
+    app: Router,
+    overlay_dir: std::path::PathBuf,
+    vehicle_id: uuid::Uuid,
+    request: Box<dyn Fn(u64) -> Request<Body> + Send>,
+}
+
+impl LiveApp {
+    async fn bound() -> Self {
+        let temp = crate::private_tempdir().expect("private test root");
+        let store = HubStore::initialize(temp.path().join("store")).expect("store");
+        let key = CursorKey::from_bytes([0x5f; 32]);
+        let now = current_epoch_ms().expect("clock");
+        let gate = store.try_acquire_publication_gate().expect("gate");
+        let (binding, candidate) = crate::sync::physical_fragments::tests::
+            public_admission_candidate_fixture_for_source_and_sequence(
+                &temp.path().join("head"), &store, &key, 1, "pausing", 1);
+        let head = store.stage_pending_physical_v3_admission(&gate, candidate).expect("head");
+        drop(gate);
+        let vehicle_id = binding.vehicle_id;
+        let invitation = store.create_pairing("pausing", now - 1, i64::MAX).expect("invite");
+        let access = store
+            .claim_pairing(invitation.pairing_id, invitation.secret(), "client", now)
+            .expect("paired access");
+        let bearer = access.access_token.as_bearer().to_string();
+        let app = paired_router(store.clone(), &key);
+        let signing = ManifestSigning::from_cursor_key(&key);
+        let live_sha = Sha256Digest::of_bytes(&signing.signed_physical_manifest_document_live(&head).expect("live manifest"));
+        let source = serde_json::json!({"installation_id":binding.installation_id,"account_id":binding.account_id,
+            "vehicle_id":vehicle_id,"generation":binding.generation,"selected_car_id":binding.selected_car_id});
+        let (receipt_id, manifest_id, sequence) = (head.receipt_id.clone(), head.snapshot_id.to_string(), head.head_sequence);
+        let request = Box::new(move |base_live_sequence: u64| {
+            let payload = serde_json::json!({
+                "source": source,
+                "base_receipt_id":receipt_id,"base_manifest_id":manifest_id,
+                "base_manifest_sha256":live_sha.to_string(),"base_manifest_schema":"2.2",
+                "from_sequence":sequence,"base_live_sequence":base_live_sequence,
+                "schema_version_range":{"minimum":"2.2","maximum":"2.2"},
+                "accepted_changed_set_formats":[hub_sync_v1::PHYSICAL_DELTA_FORMAT],
+            });
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/vehicles/{vehicle_id}/sync/changes-since"))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+                .unwrap()
+        });
+        let overlay_dir = temp.path().join("overlay");
+        let overlay = LiveOverlay::open(&overlay_dir).expect("overlay");
+        crate::runtime::live_overlay::install(overlay.clone());
+        let bound = overlay.catch_up(&store, &key, vehicle_id, &NoRoutes, now).await.expect("catch-up");
+        assert!(matches!(bound, CatchUp::Serving { steps: 0, live_sequence: 0 }), "{bound:?}");
+        Self { _temp: temp, app, overlay_dir, vehicle_id, request }
+    }
+
+    fn sql(&self, statement: &str) {
+        rusqlite::Connection::open(self.overlay_dir.join("live.sqlite"))
+            .unwrap()
+            .execute(statement, [self.vehicle_id.to_string()])
+            .unwrap();
+    }
+
+    async fn status(&self, base_live_sequence: u64) -> StatusCode {
+        self.app.clone().oneshot((self.request)(base_live_sequence)).await.unwrap().status()
+    }
+}
+
+/// A regression found while a fold for a change a step cannot carry waits
+/// is still the rotation that pauses live service: every App waits for the
+/// new head, not only the one that regressed (profile 1.5.0: every request
+/// for the head to serve is answered the same way meanwhile).
+#[tokio::test]
+async fn a_regression_after_a_pending_head_root_edit_pauses_every_app() {
+    let _turn = LIVE_SLOT_TURN.lock().await;
+    let _slot = UninstallLiveOverlay;
+    let live = LiveApp::bound().await;
+    live.sql("UPDATE live_heads SET rotation_reason = 'head_root_edit' WHERE vehicle_id = ?1");
+    assert_eq!(live.status(0).await, StatusCode::OK, "a pending head-root edit keeps the head served");
+    // An App holds a live position the store lost (a lost journal tail).
+    live.sql("UPDATE live_heads SET high_water = 1 WHERE vehicle_id = ?1");
+    assert_eq!(live.status(1).await, StatusCode::SERVICE_UNAVAILABLE, "the regressed App waits");
+    assert_eq!(live.status(0).await, StatusCode::SERVICE_UNAVAILABLE, "and so does every other App");
+}
+
+/// A stored reason this build does not know (written by another build)
+/// pauses: live service fails closed.
+#[tokio::test]
+async fn an_unknown_rotation_reason_pauses_live_service() {
+    let _turn = LIVE_SLOT_TURN.lock().await;
+    let _slot = UninstallLiveOverlay;
+    let live = LiveApp::bound().await;
+    live.sql("UPDATE live_heads SET rotation_reason = 'a_reason_from_a_later_build' WHERE vehicle_id = ?1");
+    assert_eq!(live.status(0).await, StatusCode::SERVICE_UNAVAILABLE);
+}

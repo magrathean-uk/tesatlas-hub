@@ -993,7 +993,7 @@ fn the_overlay_state_tells_the_scheduler_when_to_fold() {
     tomb.operation = "tombstone".into();
     assert_eq!(fresh.apply(&[tomb]), ApplyOutcome::NeedsRotation(RotationReason::Tombstone));
     fresh.store = LiveStore::open(&fresh.dir.path().join("live.sqlite")).unwrap();
-    assert_eq!(fresh.store.rotation_requested(fresh.vehicle).unwrap().as_deref(), Some("tombstone"));
+    assert_eq!(fresh.store.rotation_requested(fresh.vehicle).unwrap().map(|pending| pending.stored).as_deref(), Some("tombstone"));
     assert_eq!(
         fresh.store.overlay_state(fresh.vehicle, &FoldBound::default()).unwrap(),
         OverlayState::FoldRequired(FoldCause::UnpublishableChange)
@@ -1197,4 +1197,102 @@ fn handback_overlay_uses_source_session_bounds_even_on_a_previously_bound_head()
     fx.next_drive = 999;
     let (_, edit) = fx.drive(2, T0, ("Home, 1 High Street", "Work, Station Road"), true);
     assert_eq!(fx.apply(&edit), ApplyOutcome::NeedsRotation(RotationReason::HeadRootEdit));
+}
+
+/// Every reason decides whether it pauses; one this build does not know
+/// pauses (fails closed).
+#[test]
+fn only_a_regression_or_a_doubtful_commitment_pauses_and_unknown_reasons_pause() {
+    use super::store::PendingRotation;
+    let pausing = [RotationReason::LiveRegression, RotationReason::CommitmentRepair, RotationReason::CommitmentUnknown];
+    for reason in [
+        RotationReason::Tombstone,
+        RotationReason::UnsupportedEntity,
+        RotationReason::HeadRootEdit,
+        RotationReason::OrphanChild,
+        RotationReason::MissingSeed,
+        RotationReason::RootTooLarge,
+        RotationReason::LiveRegression,
+        RotationReason::CommitmentRepair,
+        RotationReason::CommitmentUnknown,
+    ] {
+        assert_eq!(reason.pauses_live_service(), pausing.contains(&reason), "{reason:?}");
+        assert_eq!(RotationReason::parse(reason.as_str()), Some(reason));
+    }
+    let unknown = PendingRotation {
+        stored: "a_reason_from_a_later_build".into(),
+        reason: RotationReason::parse("a_reason_from_a_later_build"),
+        requested_at_ms: None,
+        roots: String::new(),
+    };
+    assert!(unknown.pauses_live_service());
+}
+
+/// The first request is kept, except that a pausing reason replaces one
+/// that does not; the fold's age runs from the first request, and the roots
+/// that forced it are recorded.
+#[test]
+fn a_pausing_rotation_replaces_a_pending_one_that_does_not_pause() {
+    let mut fx = Fx::new();
+    let mut tomb = fx.mutation("drive", 2_500, json!({}));
+    tomb.operation = "tombstone".into();
+    assert_eq!(fx.apply(&[tomb]), ApplyOutcome::NeedsRotation(RotationReason::Tombstone));
+    let first = fx.store.rotation_requested(fx.vehicle).unwrap().expect("pending");
+    assert_eq!(first.reason, Some(RotationReason::Tombstone));
+    assert_eq!(first.roots, "drives:2500");
+    let at = first.requested_at_ms.expect("requested at");
+    assert!(!first.pauses_live_service());
+
+    // A later change a step cannot carry keeps the first answer.
+    fx.store.request_rotation_for(fx.vehicle, RotationReason::HeadRootEdit, &[("drives", 7)]).unwrap();
+    assert_eq!(fx.store.rotation_requested(fx.vehicle).unwrap().unwrap(), first);
+
+    // A regression replaces it; the fold's age is kept.
+    fx.store.connection.execute("UPDATE live_heads SET rotation_requested_at_ms = ?1", [at - 60_000]).unwrap();
+    fx.store.request_rotation(fx.vehicle, RotationReason::LiveRegression).unwrap();
+    let paused = fx.store.rotation_requested(fx.vehicle).unwrap().unwrap();
+    assert_eq!(paused.reason, Some(RotationReason::LiveRegression));
+    assert!(paused.pauses_live_service());
+    assert_eq!(paused.requested_at_ms, Some(at - 60_000));
+    assert_eq!(paused.age_secs(at), Some(60));
+    assert_eq!(paused.roots, "");
+
+    // A pausing reason is never replaced, by any reason.
+    fx.store.request_rotation(fx.vehicle, RotationReason::CommitmentRepair).unwrap();
+    fx.store.request_rotation(fx.vehicle, RotationReason::Tombstone).unwrap();
+    assert_eq!(fx.store.rotation_requested(fx.vehicle).unwrap().unwrap(), paused);
+
+    // An unknown stored reason (another build's) is kept: it already pauses.
+    fx.store.connection.execute("UPDATE live_heads SET rotation_reason = 'a_reason_from_a_later_build'", []).unwrap();
+    fx.store.request_rotation(fx.vehicle, RotationReason::LiveRegression).unwrap();
+    assert_eq!(
+        fx.store.rotation_requested(fx.vehicle).unwrap().unwrap().stored,
+        "a_reason_from_a_later_build"
+    );
+}
+
+/// A store an earlier build created (no rotation time or roots) opens, and
+/// its pending rotation reads with an unknown age.
+#[test]
+fn a_store_without_the_rotation_detail_columns_is_upgraded_in_place() {
+    let fx = Fx::new();
+    let path = fx.dir.path().join("live.sqlite");
+    {
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(
+            "ALTER TABLE live_heads DROP COLUMN rotation_requested_at_ms;
+             ALTER TABLE live_heads DROP COLUMN rotation_roots;
+             UPDATE live_heads SET rotation_reason = 'head_root_edit';",
+        )
+        .unwrap();
+    }
+    let reopened = LiveStore::open(&path).unwrap();
+    let pending = reopened.rotation_requested(fx.vehicle).unwrap().expect("pending");
+    assert_eq!(pending.reason, Some(RotationReason::HeadRootEdit));
+    assert_eq!(pending.requested_at_ms, None);
+    assert_eq!(pending.age_secs(0), None);
+    reopened.request_rotation(fx.vehicle, RotationReason::LiveRegression).unwrap();
+    let paused = reopened.rotation_requested(fx.vehicle).unwrap().unwrap();
+    assert_eq!(paused.reason, Some(RotationReason::LiveRegression));
+    assert!(paused.requested_at_ms.is_some(), "an unknown age starts at the replacing request");
 }

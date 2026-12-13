@@ -58,7 +58,9 @@ CREATE TABLE IF NOT EXISTS live_heads (
     max_ids_json TEXT NOT NULL,
     next_address_id INTEGER NOT NULL,
     next_synth_position_id INTEGER NOT NULL,
-    rotation_reason TEXT
+    rotation_reason TEXT,
+    rotation_requested_at_ms INTEGER,
+    rotation_roots TEXT
 ) STRICT;
 CREATE TABLE IF NOT EXISTS live_head_ledger (
     vehicle_id TEXT NOT NULL,
@@ -291,6 +293,66 @@ pub(crate) enum RotationReason {
     CommitmentUnknown,
 }
 
+/// A root (physical table and id) whose change forced a rotation: the ids a
+/// diagnosis needs, never a row's content.
+pub(crate) type RotationRoot = (&'static str, i64);
+
+/// The rotation a head waits for, as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingRotation {
+    /// The stored reason as written.
+    pub stored: String,
+    /// The reason, or none when this build does not know it.
+    pub reason: Option<RotationReason>,
+    /// When the rotation was first requested; none for a request an earlier
+    /// build recorded.
+    pub requested_at_ms: Option<i64>,
+    /// The roots that forced it, as logged (may be empty).
+    pub roots: String,
+}
+
+impl PendingRotation {
+    /// Fails closed: a reason this build does not know pauses.
+    pub(crate) fn pauses_live_service(&self) -> bool {
+        self.reason.is_none_or(RotationReason::pauses_live_service)
+    }
+
+    /// How long the fold has waited, in seconds, when known.
+    pub(crate) fn age_secs(&self, now_ms: i64) -> Option<i64> {
+        self.requested_at_ms.map(|at| (now_ms - at).max(0) / 1000)
+    }
+}
+
+/// The most root ids a rotation records; the rest are counted.
+const MAX_LOGGED_ROOTS: usize = 16;
+
+fn format_roots(roots: &[RotationRoot]) -> String {
+    let mut out: Vec<String> = roots.iter().take(MAX_LOGGED_ROOTS).map(|(table, id)| format!("{table}:{id}")).collect();
+    if roots.len() > MAX_LOGGED_ROOTS {
+        out.push(format!("+{} more", roots.len() - MAX_LOGGED_ROOTS));
+    }
+    out.join(" ")
+}
+
+fn epoch_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// Adds the rotation's time and roots to a store an earlier build created.
+/// Additive nullable columns: an earlier build still opens the file.
+fn add_rotation_detail_columns(connection: &Connection) -> Result<(), LiveStoreError> {
+    let mut statement = connection.prepare("SELECT name FROM pragma_table_info('live_heads')")?;
+    let columns: BTreeSet<String> = statement.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+    for (column, kind) in [("rotation_requested_at_ms", "INTEGER"), ("rotation_roots", "TEXT")] {
+        if !columns.contains(column) {
+            connection.execute_batch(&format!("ALTER TABLE live_heads ADD COLUMN {column} {kind}"))?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ApplyOutcome {
     Applied { upserted: usize, applied_revision: i64 },
@@ -361,7 +423,44 @@ pub(super) struct StoredRow {
 }
 
 impl RotationReason {
-    fn as_str(self) -> &'static str {
+    const ALL: [Self; 9] = [
+        Self::Tombstone,
+        Self::UnsupportedEntity,
+        Self::HeadRootEdit,
+        Self::OrphanChild,
+        Self::MissingSeed,
+        Self::RootTooLarge,
+        Self::LiveRegression,
+        Self::CommitmentRepair,
+        Self::CommitmentUnknown,
+    ];
+
+    /// Whether a pending rotation for this reason pauses live service for the
+    /// head to serve. A regression (the profile's rotation) and a head whose
+    /// steps carry a commitment the Hub cannot stand behind pause it until the
+    /// new head is published. The other reasons are changes a step cannot
+    /// carry: they wait for the fold, while the head and the steps already
+    /// signed for it stay valid and are served. Exhaustive on purpose: a new
+    /// reason has to decide.
+    pub(crate) fn pauses_live_service(self) -> bool {
+        match self {
+            Self::LiveRegression | Self::CommitmentRepair | Self::CommitmentUnknown => true,
+            Self::Tombstone
+            | Self::UnsupportedEntity
+            | Self::HeadRootEdit
+            | Self::OrphanChild
+            | Self::MissingSeed
+            | Self::RootTooLarge => false,
+        }
+    }
+
+    /// The reason a stored value names; none for one this build does not know
+    /// (written by another build).
+    pub(crate) fn parse(stored: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|reason| reason.as_str() == stored)
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Tombstone => "tombstone",
             Self::UnsupportedEntity => "unsupported_entity",
@@ -385,6 +484,7 @@ impl LiveStore {
             return Err(LiveStoreError::Version);
         }
         connection.execute_batch(SCHEMA)?;
+        add_rotation_detail_columns(&connection)?;
         connection.pragma_update(None, "user_version", USER_VERSION)?;
         Ok(Self { connection })
     }
@@ -533,10 +633,10 @@ impl LiveStore {
         let max_ids: BTreeMap<String, i64> = serde_json::from_str(&head_max_ids(&tx, vehicle_id)?).map_err(LiveStoreError::Json)?;
         let mut work = ApplyWork::load(&tx, vehicle_id, max_ids)?;
         match work.run(&tx, vehicle_id, &fresh, exact)? {
-            Some(reason) => {
+            Some((reason, root)) => {
                 drop(work);
                 drop(tx); // nothing of the batch is kept
-                self.request_rotation(vehicle_id, reason)?;
+                self.request_rotation_for(vehicle_id, reason, &[root])?;
                 Ok(ApplyOutcome::NeedsRotation(reason))
             }
             None => {
@@ -676,23 +776,76 @@ impl LiveStore {
     /// Records that the head must be folded: the answer survives a restart
     /// and clears only when the head rotates.
     pub(crate) fn request_rotation(&self, vehicle_id: Uuid, reason: RotationReason) -> Result<(), LiveStoreError> {
-        self.connection.execute(
-            "UPDATE live_heads SET rotation_reason = COALESCE(rotation_reason, ?2) WHERE vehicle_id = ?1",
-            params![vehicle_id.to_string(), reason.as_str()],
+        self.request_rotation_for(vehicle_id, reason, &[])
+    }
+
+    /// As [`Self::request_rotation`], naming the roots whose change forced it.
+    /// The first request is kept, except that a reason that pauses live
+    /// service replaces one that does not: every request for the head is then
+    /// answered the same way until the new head is published. The time of the
+    /// first request is kept, so the age is the fold's.
+    pub(crate) fn request_rotation_for(
+        &self,
+        vehicle_id: Uuid,
+        reason: RotationReason,
+        roots: &[RotationRoot],
+    ) -> Result<(), LiveStoreError> {
+        let pending = self.rotation_requested(vehicle_id)?;
+        let replaces = match &pending {
+            None => true,
+            Some(pending) => reason.pauses_live_service() && !pending.pauses_live_service(),
+        };
+        if !replaces {
+            return Ok(());
+        }
+        let roots = format_roots(roots);
+        // Compare and set: only over the value read above.
+        let changed = self.connection.execute(
+            "UPDATE live_heads
+             SET rotation_reason = ?2,
+                 rotation_requested_at_ms = CASE WHEN rotation_reason IS NULL THEN ?4
+                                                 ELSE COALESCE(rotation_requested_at_ms, ?4) END,
+                 rotation_roots = ?5
+             WHERE vehicle_id = ?1 AND rotation_reason IS ?3",
+            params![
+                vehicle_id.to_string(),
+                reason.as_str(),
+                pending.as_ref().map(|pending| pending.stored.as_str()),
+                epoch_ms(),
+                roots
+            ],
         )?;
+        if changed == 1 {
+            tracing::info!(
+                %vehicle_id,
+                reason = reason.as_str(),
+                roots = roots.as_str(),
+                replaced = pending.as_ref().map_or("none", |pending| pending.stored.as_str()),
+                pauses_live_service = reason.pauses_live_service(),
+                "live head fold requested"
+            );
+        }
         Ok(())
     }
 
-    pub(crate) fn rotation_requested(&self, vehicle_id: Uuid) -> Result<Option<String>, LiveStoreError> {
+    pub(crate) fn rotation_requested(&self, vehicle_id: Uuid) -> Result<Option<PendingRotation>, LiveStoreError> {
         Ok(self
             .connection
             .query_row(
-                "SELECT rotation_reason FROM live_heads WHERE vehicle_id = ?1",
+                "SELECT rotation_reason, rotation_requested_at_ms, rotation_roots FROM live_heads
+                 WHERE vehicle_id = ?1 AND rotation_reason IS NOT NULL",
                 params![vehicle_id.to_string()],
-                |row| row.get(0),
+                |row| {
+                    let stored: String = row.get(0)?;
+                    Ok(PendingRotation {
+                        reason: RotationReason::parse(&stored),
+                        stored,
+                        requested_at_ms: row.get(1)?,
+                        roots: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    })
+                },
             )
-            .optional()?
-            .flatten())
+            .optional()?)
     }
 
     /// What the rebuild scheduler needs to know: no head, appends the overlay
@@ -1091,7 +1244,7 @@ impl ApplyWork {
         vehicle_id: Uuid,
         mutations: &[&SyncMutation],
         exact: &ExactRows,
-    ) -> Result<Option<RotationReason>, LiveStoreError> {
+    ) -> Result<Option<(RotationReason, RotationRoot)>, LiveStoreError> {
         let key = vehicle_id.to_string();
         // Parse everything first: a refusal must leave nothing stored.
         let mut positions = Vec::new();
@@ -1104,7 +1257,7 @@ impl ApplyWork {
         let mut settings = Vec::new();
         for mutation in mutations {
             if mutation.operation == "tombstone" {
-                return Ok(Some(RotationReason::Tombstone));
+                return Ok(Some((RotationReason::Tombstone, (entity_table(&mutation.entity), mutation.entity_id))));
             }
             if mutation.operation != "upsert" {
                 return Err(LiveStoreError::Value("a mutation has an unknown operation"));
@@ -1120,18 +1273,20 @@ impl ApplyWork {
                 "update" => updates.push((revision, parse::<ProjectionUpdate>(json)?)),
                 "car" => cars.push((revision, parse::<ProjectionCar>(json)?)),
                 "car_setting" => settings.push((revision, mutation.entity_id, parse::<ProjectionCarSettings>(json)?)),
-                _ => return Ok(Some(RotationReason::UnsupportedEntity)),
+                _ => {
+                    return Ok(Some((RotationReason::UnsupportedEntity, (entity_table(&mutation.entity), mutation.entity_id))));
+                }
             }
         }
         for (_, drive) in &drives {
             if drive.id >= HUB_ID_BASE || drive.id <= self.head_max("drives") {
-                return Ok(Some(RotationReason::HeadRootEdit));
+                return Ok(Some((RotationReason::HeadRootEdit, ("drives", drive.id))));
             }
             self.batch_drives.insert(drive.id);
         }
         for (_, charge) in &charges {
             if charge.id >= HUB_ID_BASE || charge.id <= self.head_max("charging_processes") {
-                return Ok(Some(RotationReason::HeadRootEdit));
+                return Ok(Some((RotationReason::HeadRootEdit, ("charging_processes", charge.id))));
             }
             if charge.end_date_ms.is_some() {
                 self.batch_charges.insert(charge.id);
@@ -1141,12 +1296,12 @@ impl ApplyWork {
         for (revision, position) in &positions {
             if let Some(drive_id) = position.drive_id {
                 if drive_id >= HUB_ID_BASE || drive_id <= self.head_max("drives") {
-                    return Ok(Some(RotationReason::HeadRootEdit));
+                    return Ok(Some((RotationReason::HeadRootEdit, ("drives", drive_id))));
                 }
                 let known = self.batch_drives.contains(&drive_id)
                     || stored_row(tx, vehicle_id, "drives", drive_id)?.is_some_and(|stored| stored.origin == 1);
                 if !known {
-                    return Ok(Some(RotationReason::OrphanChild));
+                    return Ok(Some((RotationReason::OrphanChild, ("drives", drive_id))));
                 }
             }
             let row = match exact.get(&("positions", position.id)) {
@@ -1157,13 +1312,13 @@ impl ApplyWork {
         }
         for (revision, sample) in &samples {
             if sample.charge_process_id >= HUB_ID_BASE || sample.charge_process_id <= self.head_max("charging_processes") {
-                return Ok(Some(RotationReason::HeadRootEdit));
+                return Ok(Some((RotationReason::HeadRootEdit, ("charging_processes", sample.charge_process_id))));
             }
             let known = self.batch_charges.contains(&sample.charge_process_id)
                 || stored_row(tx, vehicle_id, "charging_processes", sample.charge_process_id)?
                     .is_some_and(|stored| stored.origin == 1);
             if !known {
-                return Ok(Some(RotationReason::OrphanChild));
+                return Ok(Some((RotationReason::OrphanChild, ("charging_processes", sample.charge_process_id))));
             }
             let row = match exact.get(&("charges", sample.id)) {
                 Some(row) => row.clone(),
@@ -1276,19 +1431,19 @@ impl ApplyWork {
         }
         for (revision, car) in &cars {
             let Some(existing) = stored_row(tx, vehicle_id, "cars", car.id)? else {
-                return Ok(Some(RotationReason::MissingSeed));
+                return Ok(Some((RotationReason::MissingSeed, ("cars", car.id))));
             };
             self.upsert(tx, &key, &convert::merge_car(&existing.row, car)?, *revision, None)?;
         }
         for (revision, car_id, patch) in &settings {
             let Some(car) = stored_row(tx, vehicle_id, "cars", *car_id)? else {
-                return Ok(Some(RotationReason::MissingSeed));
+                return Ok(Some((RotationReason::MissingSeed, ("cars", *car_id))));
             };
             let Some(settings_id) = car.row.int("settings_id") else {
-                return Ok(Some(RotationReason::MissingSeed));
+                return Ok(Some((RotationReason::MissingSeed, ("cars", *car_id))));
             };
             let Some(existing) = stored_row(tx, vehicle_id, "car_settings", settings_id)? else {
-                return Ok(Some(RotationReason::MissingSeed));
+                return Ok(Some((RotationReason::MissingSeed, ("car_settings", settings_id))));
             };
             self.upsert(tx, &key, &convert::merge_car_settings(&existing.row, patch)?, *revision, None)?;
         }
@@ -1300,6 +1455,23 @@ impl ApplyWork {
             self.upsert(tx, &key, &row, revision, None)?;
         }
         Ok(None)
+    }
+}
+
+/// The physical table a read-model entity names, for a rotation's roots.
+fn entity_table(entity: &str) -> &'static str {
+    match entity {
+        "position" => "positions",
+        "drive" => "drives",
+        "charge" => "charging_processes",
+        "charge_sample" => "charges",
+        "state" => "states",
+        "update" => "updates",
+        "car" => "cars",
+        "car_setting" => "car_settings",
+        "address" => "addresses",
+        "geofence" => "geofences",
+        _ => "other",
     }
 }
 

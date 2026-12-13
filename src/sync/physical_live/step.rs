@@ -23,7 +23,7 @@ use uuid::Uuid;
 use super::{
     row::{DELTA_SQL, LiveRow, LiveValue, static_table},
     store::{
-        LiveHeadIdentity, LiveHeadState, LiveStore, LiveStoreError, RotationReason, StoredRow, children_of, head_of,
+        LiveHeadIdentity, LiveHeadState, LiveStore, LiveStoreError, RotationReason, RotationRoot, StoredRow, children_of, head_of,
         stored_row,
     },
 };
@@ -114,6 +114,11 @@ impl Drop for PreparedLiveStep {
     }
 }
 
+/// The physical table of a step's root kind.
+fn root_table(kind: &str) -> &'static str {
+    if kind == "drive" { "drives" } else { "charging_processes" }
+}
+
 pub(crate) enum PrepareOutcome {
     Nothing,
     Step(Box<PreparedLiveStep>),
@@ -188,11 +193,18 @@ impl LiveStore {
     /// cannot. Writes only the content-addressed packs, and the rotation
     /// request when the answer is `NeedsRotation`.
     pub(crate) fn prepare_step(&self, vehicle_id: Uuid, context: &StepContext<'_>) -> Result<PrepareOutcome, LiveStoreError> {
-        let outcome = self.prepare_step_inner(vehicle_id, context)?;
-        if let PrepareOutcome::NeedsRotation(reason) = &outcome {
-            self.request_rotation(vehicle_id, *reason)?;
-        }
-        Ok(outcome)
+        self.prepare_step_inner(vehicle_id, context)
+    }
+
+    /// Records the rotation and answers it.
+    fn needs_rotation(
+        &self,
+        vehicle_id: Uuid,
+        reason: RotationReason,
+        roots: &[RotationRoot],
+    ) -> Result<PrepareOutcome, LiveStoreError> {
+        self.request_rotation_for(vehicle_id, reason, roots)?;
+        Ok(PrepareOutcome::NeedsRotation(reason))
     }
 
     fn prepare_step_inner(&self, vehicle_id: Uuid, context: &StepContext<'_>) -> Result<PrepareOutcome, LiveStoreError> {
@@ -230,7 +242,7 @@ impl LiveStore {
             pending.iter().map(|stored| ((stored.row.table, stored.row.id), stored.live_revision)).collect();
         for id in &drive_roots {
             let Some(root) = stored_row(&self.connection, vehicle_id, "drives", *id)? else {
-                return Ok(PrepareOutcome::NeedsRotation(RotationReason::OrphanChild));
+                return self.needs_rotation(vehicle_id, RotationReason::OrphanChild, &[("drives", *id)]);
             };
             let children = children_of(&self.connection, vehicle_id, "positions", *id)?;
             let mut rows = vec![(root.row.clone(), is_pending(&root))];
@@ -254,7 +266,7 @@ impl LiveStore {
         }
         for id in &charge_roots {
             let Some(root) = stored_row(&self.connection, vehicle_id, "charging_processes", *id)? else {
-                return Ok(PrepareOutcome::NeedsRotation(RotationReason::OrphanChild));
+                return self.needs_rotation(vehicle_id, RotationReason::OrphanChild, &[("charging_processes", *id)]);
             };
             let children = children_of(&self.connection, vehicle_id, "charges", *id)?;
             let mut rows = vec![(root.row.clone(), is_pending(&root))];
@@ -288,7 +300,8 @@ impl LiveStore {
         for unit in units {
             let size = unit.rows.len();
             if size > limits.max_rows.min(MAX_ROWS) {
-                return Ok(PrepareOutcome::NeedsRotation(RotationReason::RootTooLarge));
+                let root: Vec<RotationRoot> = unit.root.map(|(kind, id, _, _)| (root_table(kind), id)).into_iter().collect();
+                return self.needs_rotation(vehicle_id, RotationReason::RootTooLarge, &root);
             }
             let is_root = usize::from(unit.root.is_some());
             if !selected.is_empty() && (rows_total + size > limits.max_rows || roots_total + is_root > limits.max_roots.min(MAX_ROOTS)) {
@@ -347,7 +360,8 @@ impl LiveStore {
             }
         }
         if rows.len() > MAX_ROWS {
-            return Ok(PrepareOutcome::NeedsRotation(RotationReason::RootTooLarge));
+            let roots: Vec<RotationRoot> = roots.iter().map(|(kind, id, _, _)| (root_table(kind), *id)).collect();
+            return self.needs_rotation(vehicle_id, RotationReason::RootTooLarge, &roots);
         }
 
         // Affected projected ids (all "recompute": a live step never deletes).
