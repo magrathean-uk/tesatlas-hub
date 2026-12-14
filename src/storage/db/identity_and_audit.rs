@@ -142,18 +142,24 @@ impl HubStore {
     /// Revoke one invitation. Deleting a missing row is deliberately success,
     /// making cleanup safe to retry after an uncertain terminal write.
     pub fn revoke_pairing(&self, pairing_id: Uuid) -> Result<(), StoreError> {
+        self.revoke_pairing_reporting(pairing_id).map(|_| ())
+    }
+
+    /// [`Self::revoke_pairing`] that says whether an unclaimed invitation was
+    /// there to cancel. A claimed, expired-and-swept or unknown id is `false`.
+    pub fn revoke_pairing_reporting(&self, pairing_id: Uuid) -> Result<bool, StoreError> {
         let mut connection = self.open()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        transaction
+        let removed = transaction
             .execute(
                 "DELETE FROM pairing_challenges WHERE pairing_id = ?1",
                 params![pairing_id.to_string()],
             )
             .map_err(StoreError::RevokePairing)?;
         transaction.commit().map_err(StoreError::RevokePairing)?;
-        Ok(())
+        Ok(removed > 0)
     }
 
     /// Consume one valid pairing challenge and return the device bearer token.

@@ -59,7 +59,87 @@ pub struct PairedDeviceListing {
     pub vehicles: Vec<Uuid>,
 }
 
+/// One unclaimed, unexpired pairing invitation, for `control paired-devices`.
+/// It holds the invitation id and label only: the secret and its digest never
+/// leave the store.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PendingPairingListing {
+    pub pairing_id: Uuid,
+    pub label: String,
+    pub created_at_ms: i64,
+    pub expires_at_ms: i64,
+    /// Whether the invitation grants every vehicle active at claim time.
+    pub all_vehicles: bool,
+    /// The vehicles a scoped invitation names, sorted; empty when it grants all.
+    pub vehicles: Vec<Uuid>,
+}
+
 impl HubStore {
+    /// Every invitation that can still be claimed at `now_ms` (not claimed,
+    /// not revoked, not expired), oldest first. Read in one read transaction.
+    pub fn list_pending_pairings(
+        &self,
+        now_ms: i64,
+    ) -> Result<Vec<PendingPairingListing>, StoreError> {
+        let connection = self.open_read_only_connection()?;
+        let connection = connection
+            .unchecked_transaction()
+            .map_err(StoreError::Query)?;
+        let mut statement = connection
+            .prepare(
+                "SELECT pairing_id, label, created_at_ms, expires_at_ms, all_vehicles
+                 FROM pairing_challenges WHERE expires_at_ms > ?1
+                 ORDER BY created_at_ms ASC, pairing_id ASC",
+            )
+            .map_err(StoreError::Query)?;
+        let rows = statement
+            .query_map(params![now_ms], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, bool>(4)?,
+                ))
+            })
+            .map_err(StoreError::Query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::Query)?;
+        let invalid = |error: uuid::Error| {
+            StoreError::Query(rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            ))
+        };
+        let mut vehicles_statement = connection
+            .prepare(
+                "SELECT vehicle_id FROM pairing_challenge_vehicles
+                 WHERE pairing_id = ?1 ORDER BY vehicle_id",
+            )
+            .map_err(StoreError::Query)?;
+        let mut pending = Vec::with_capacity(rows.len());
+        for (pairing_id, label, created_at_ms, expires_at_ms, all_vehicles) in rows {
+            let vehicles = vehicles_statement
+                .query_map(params![pairing_id], |row| row.get::<_, String>(0))
+                .map_err(StoreError::Query)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(StoreError::Query)?
+                .iter()
+                .map(|vehicle_id| Uuid::parse_str(vehicle_id).map_err(invalid))
+                .collect::<Result<Vec<_>, _>>()?;
+            pending.push(PendingPairingListing {
+                pairing_id: Uuid::parse_str(&pairing_id).map_err(invalid)?,
+                label,
+                created_at_ms,
+                expires_at_ms,
+                all_vehicles,
+                vehicles,
+            });
+        }
+        Ok(pending)
+    }
+
     /// Whether `vehicle_id` may be served in `scope` at `visibility`: one
     /// read-only query, never cached, so a de-grant or a retirement takes
     /// effect on the next request. The nil UUID is a well-formed id no vehicle

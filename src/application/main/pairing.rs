@@ -22,6 +22,9 @@ fn observation_command_error(
 /// invitation is stored.
 const MAX_PAIRING_LINK_BYTES: usize = 4 * 1024;
 
+/// The longest an invitation may stay claimable: 24 hours.
+const MAX_PAIRING_EXPIRY_SECONDS: u64 = 24 * 60 * 60;
+
 const MAX_TLS_CERTIFICATE_CHAIN_BYTES: usize = server::MAX_TLS_CERTIFICATE_CHAIN_BYTES;
 const MAX_TLS_PRIVATE_KEY_BYTES: usize = server::MAX_TLS_PRIVATE_KEY_BYTES;
 
@@ -31,6 +34,10 @@ enum PairingCommandError {
     Certificate(#[source] std::io::Error),
     #[error("pairing expiry is invalid")]
     InvalidExpiry,
+    #[error(
+        "--expires-in-seconds must be at most 86400 seconds (24 hours): a pairing link that stays valid longer is a standing credential; create a new invitation when you need one"
+    )]
+    ExpiryTooLong,
     #[error("pairing presentation cannot be constructed")]
     Presentation,
     #[error("pairing scope is invalid")]
@@ -79,6 +86,7 @@ async fn pair_with_configured_tls<W: Write>(
     scope: tesatlas_hub::db::PairingScope,
     writer: &mut W,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    validate_pairing_expiry(expires_in_seconds)?;
     let tls = tls.ok_or("device pairing requires configured TLS")?;
     let created_at_ms = current_epoch_ms()?;
     execute_pairing_at(
@@ -185,6 +193,17 @@ struct PairingJsonPresentation<'a> {
     pairing_uri: &'a str,
 }
 
+/// An invitation lives 1 second to 24 hours; a longer one is refused, not clamped.
+fn validate_pairing_expiry(expires_in_seconds: u64) -> Result<(), PairingCommandError> {
+    if expires_in_seconds == 0 {
+        Err(PairingCommandError::InvalidExpiry)
+    } else if expires_in_seconds > MAX_PAIRING_EXPIRY_SECONDS {
+        Err(PairingCommandError::ExpiryTooLong)
+    } else {
+        Ok(())
+    }
+}
+
 async fn execute_pairing_at<W: Write>(
     store: &HubStore,
     input: PairingCommandInput<'_>,
@@ -211,9 +230,7 @@ async fn execute_pairing_at<W: Write>(
                 "TLS identity cannot be validated",
             ))
         })?;
-    if input.expires_in_seconds == 0 {
-        return Err(PairingCommandError::InvalidExpiry);
-    }
+    validate_pairing_expiry(input.expires_in_seconds)?;
     let ttl_ms = input
         .expires_in_seconds
         .checked_mul(1_000)

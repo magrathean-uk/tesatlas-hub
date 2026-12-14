@@ -156,9 +156,10 @@ unset SOURCE_PASSWORD
 
   **PostgreSQL from the Debian or Ubuntu packages starts with `ssl = on` and a
   self-signed "snakeoil" certificate**, so a recorder you installed from them
-  does offer TLS, and this option fails at `source-check` with only
-  `source_unavailable` (the PostgreSQL log says `could not accept SSL
-  connection: unexpected eof`). For a recorder on a private network that you do
+  does offer TLS, and this option fails at `source-check` with
+  `source_unavailable` and guidance saying the source's TLS certificate was
+  rejected; `migrate` and the refresh log say the same (the PostgreSQL log says
+  `could not accept SSL connection: unexpected eof`). For a recorder on a private network that you do
   not want to give a certificate, turn TLS off on the server, then reload it
   (in a `postgresql.conf` or a file below its `conf.d/`; `SHOW ssl;` then
   answers `off`):
@@ -444,8 +445,8 @@ The link expires after 15 minutes. It carries the address and the certificate
 pin; the phone connects only to a Hub showing that certificate. Options:
 
 - `--expires-in-seconds N`: the lifetime, default 900. Any whole number of
-  seconds from 1 up is accepted and the Hub sets no upper limit, so keep it
-  short.
+  seconds from 1 to 86400 (24 hours) is accepted; a larger value is refused
+  and creates nothing. Keep it short.
 - `--label TEXT`: the name you see in the list below, 1 to 128 bytes without
   control characters (default `Tesatlas iPhone`).
 - Output: on a terminal the command prints a QR, then the link, the vehicles it
@@ -459,17 +460,21 @@ pin; the phone connects only to a Hub showing that certificate. Options:
 - The link, the QR and the JSON are secrets that grant one pairing until used
   or expired: do not log them or leave them on a shared screen.
 
-There is no command to cancel an invitation that nobody has claimed yet; it
-stays valid until it expires. A device that has paired can be revoked at once.
-List and revoke paired phones with:
+A device that has paired can be revoked at once, and an invitation that nobody
+has claimed yet can be cancelled. List and revoke with:
 
 ```sh
 hub control paired-devices
 hub control revoke-device <device id>
+hub control revoke-pairing <invitation id>
 ```
 
-`paired-devices` lists claimed devices only, so a pending invitation does not
-appear in it.
+`paired-devices` prints one JSON array: first the claimed devices, then every
+invitation that can still be claimed, marked `"status":"pending"` with its
+`pairing_id`, `label`, `created_at_ms`, `expires_at_ms` and the vehicles it
+grants. It never prints an invitation's secret or the link. `revoke-pairing`
+takes that `pairing_id`; the invitation can no longer be claimed, and an id that
+is not pending (already claimed, expired or revoked) is refused.
 
 If the address changes, or before the certificate expires (397 days), run the
 same `lan-tls` command with the new address and `--renew`, update `bind` and

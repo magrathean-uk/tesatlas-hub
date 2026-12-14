@@ -305,6 +305,13 @@ const LEDGER: &[Pin] = &[
             "The 1.8.0 stable chunks carry the root rows once, in a first roots chunk, and the zstd worker count is pinned at 4, whose output equals every other worker count. Head-bound packs, manifests, digests and published rows for the same source rows are unchanged.",
         ),
     },
+    Pin {
+        revision: 2,
+        sources: "81323b4ce3eb858a4889d7336baa49ed7cdd9464ca21e9c88d715b4d92bcdeb4",
+        decision: Decision::NoOutputChange(
+            "A rejected source TLS certificate now names itself in the connection error text and a reader error predicate. Only the displayed message moves; capture, decoding, projection and published rows for the same source rows are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -331,6 +338,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "f8d8f2a34ce33099dac9bbcea7555c63d0e5601e47640f0468d55a3838957e0a",
     "870e5b02a3e1eb98a22d12053d8872a88c9c04c83412426bdc14995cea9afba1",
     "4f7c2f266be422f9b204253114211fdfccfd99c075ae5ec4fb08431c147d8970",
+    "4f39c71df25b15a370406c7a049825168eabef46e46acb0184e5e2a51907ed11",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

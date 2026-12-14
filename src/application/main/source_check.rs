@@ -291,6 +291,10 @@ const SOURCE_UNAVAILABLE_HINT: &str =
     "Check the password-free PostgreSQL URL, read-only database credentials, network, and TLS trust, then retry.";
 
 #[cfg(unix)]
+const SOURCE_CERTIFICATE_REJECTED_GUIDANCE: &str =
+    "The source's TLS certificate was rejected (not trusted by this host, for example a self-signed certificate such as PostgreSQL's default \"snakeoil\" one, or issued for another name). The Hub never falls back to a clear connection. Install the certificate's CA in this host's trust store and use ?sslmode=verify-full, or turn ssl off on a private-network recorder; see \"Choose how the Hub reaches the database\" in the install guide, then retry.";
+
+#[cfg(unix)]
 fn source_check_failure_details(
     error: &SourceDbReaderError,
 ) -> (&'static str, &'static str, Option<i64>, &'static str) {
@@ -341,6 +345,12 @@ fn source_check_failure_details(
             "source_read_budget_exceeded",
             None,
             "The source database returned more rows or bytes than this Hub reads at once, so nothing was imported. Check that the source is an unmodified, supported source database, then retry.",
+        ),
+        _ if error.is_tls_certificate_rejection() => (
+            "unavailable",
+            "source_unavailable",
+            None,
+            SOURCE_CERTIFICATE_REJECTED_GUIDANCE,
         ),
         _ => (
             "unavailable",

@@ -180,11 +180,44 @@ fn control_target(
 }
 
 /// The `control paired-devices` document: every device with the vehicles it is
-/// granted. It never contains bearer material.
+/// granted, then every invitation that can still be claimed, each marked
+/// `"status":"pending"` and carrying no `device_id`. It never contains bearer
+/// or invitation secret material.
 fn paired_devices_json(store: &HubStore) -> Result<String, Box<dyn std::error::Error>> {
-    Ok(serde_json::to_string(
-        &store.list_paired_devices_with_vehicles()?,
-    )?)
+    paired_devices_json_at(store, current_epoch_ms()?)
+}
+
+fn paired_devices_json_at(
+    store: &HubStore,
+    now_ms: i64,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut entries = Vec::new();
+    for device in store.list_paired_devices_with_vehicles()? {
+        entries.push(serde_json::to_value(device)?);
+    }
+    for pending in store.list_pending_pairings(now_ms)? {
+        let mut entry = serde_json::to_value(pending)?;
+        entry["status"] = serde_json::Value::from("pending");
+        entries.push(entry);
+    }
+    Ok(serde_json::to_string(&entries)?)
+}
+
+/// `control revoke-pairing`: cancel one unclaimed invitation. An id that is
+/// not pending (claimed, expired and swept, already revoked or never issued)
+/// is refused, so a mistyped id is not reported as a success.
+fn revoke_pairing_json(
+    store: &HubStore,
+    invitation_id: uuid::Uuid,
+) -> Result<String, Box<dyn std::error::Error>> {
+    if !store.revoke_pairing_reporting(invitation_id)? {
+        return Err(
+            "no pending pairing invitation has that id (it may be claimed, expired or already \
+             revoked); `control paired-devices` lists the pending ones"
+                .into(),
+        );
+    }
+    Ok(serde_json::json!({"status": "revoked", "pairingId": invitation_id}).to_string())
 }
 
 /// Recognise retired action spellings and their confirmation flags so clients
@@ -545,6 +578,10 @@ async fn run_control(
             );
             return Ok(());
         }
+        ControlCommand::RevokePairing { invitation_id } => {
+            println!("{}", revoke_pairing_json(&store, *invitation_id)?);
+            return Ok(());
+        }
         ControlCommand::SignOut | ControlCommand::RotateCredentialKey => unreachable!("credential control returned before store opening"),
         _ => {}
     }
@@ -553,6 +590,7 @@ async fn run_control(
         ControlCommand::PairedDevices
         | ControlCommand::Pair { .. }
         | ControlCommand::RevokeDevice { .. }
+        | ControlCommand::RevokePairing { .. }
         | ControlCommand::SignOut
         | ControlCommand::RotateCredentialKey => {
             unreachable!("global controls returned before vehicle selection")

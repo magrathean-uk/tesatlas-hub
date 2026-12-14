@@ -58,7 +58,7 @@ the persisted Tesla account credentials. It stays stopped across logins until
 | `restore-data` | Restore data into a new directory without credentials. |
 | `export-recovery-credentials` | Export keys into a separately encrypted recovery file. |
 | `restore-recovery-credentials` | Restore that key export into a matching data restore. |
-| `pair` | Create a short-lived, single-use device pairing invitation (stop the Hub first; use `control pair` while it runs). On a terminal it prints a QR of the link above the link itself. `--vehicle UUID` (repeatable) grants only those vehicles, `--all-vehicles` or no flag grants every vehicle active when the invitation is claimed. `--no-qr` prints the link only; `--qr` prints the QR even when output is piped. |
+| `pair` | Create a short-lived (at most 24 hours), single-use device pairing invitation (stop the Hub first; use `control pair` while it runs). On a terminal it prints a QR of the link above the link itself. `--vehicle UUID` (repeatable) grants only those vehicles, `--all-vehicles` or no flag grants every vehicle active when the invitation is claimed. `--no-qr` prints the link only; `--qr` prints the QR even when output is piped. |
 
 ## Migration and interoperability
 
@@ -80,8 +80,8 @@ configuration is history-only (the Debian route), `source-check` and `migrate`
 read with the restricted history role and always probe, even on `127.0.0.1`. If
 the server offers TLS they verify its certificate against the system trust store
 and never fall back to a clear connection, so a PostgreSQL started with
-`ssl = on` and a self-signed certificate fails with `source_unavailable` until
-you turn `ssl` off or trust its certificate; see
+`ssl = on` and a self-signed certificate fails with `source_unavailable` (its
+guidance says the certificate was rejected) until you turn `ssl` off or trust its certificate; see
 [Choose how the Hub reaches the database](install-debian.md#choose-how-the-hub-reaches-the-database).
 
 Only on a trusted private network, `--allow-plaintext-source` permits
@@ -122,7 +122,11 @@ usage errors (exit 2).
 Every paired device reads only the vehicles it is granted. `control pair`
 creates an invitation while the Hub is serving (it takes short SQLite
 transactions and no instance lock, like `paired-devices` and `revoke-device`),
-and `control paired-devices` lists each device with its granted vehicle ids.
+and `control paired-devices` lists each device with its granted vehicle ids,
+followed by the invitations nobody has claimed yet (marked `"status":"pending"`,
+never with their secret). `control revoke-pairing <invitation id>` cancels one
+of those, so it can no longer be claimed. `--expires-in-seconds` accepts 1 to
+86400 seconds (24 hours); a larger value is refused.
 
 ```sh
 # One car only; repeat --vehicle for more. Unknown or retired ids are refused.

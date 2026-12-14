@@ -151,7 +151,9 @@ pub fn parse_charge_cost_mode(value: &str) -> Result<ChargeCostModeChoice, Strin
 
 #[derive(Debug, Subcommand)]
 pub enum ControlCommand {
-    /// List paired devices and the vehicles each may read, without exposing bearer material.
+    /// List paired devices and the vehicles each may read, then the pending
+    /// (unclaimed, unexpired) invitations marked `"status":"pending"`, without
+    /// exposing bearer or invitation secrets.
     #[command(name = "paired-devices")]
     PairedDevices,
     /// Print one short-lived, single-use device pairing link (and, on a terminal, its QR) while the Hub is running.
@@ -159,7 +161,8 @@ pub enum ControlCommand {
         /// Human label shown only to the Hub owner, such as "Bolyki iPhone".
         #[arg(long, default_value = "Tesatlas iPhone")]
         label: String,
-        /// Lifetime before the invitation becomes unusable.
+        /// Lifetime before the invitation becomes unusable, 1 to 86400
+        /// seconds (24 hours).
         #[arg(long, default_value_t = 900)]
         expires_in_seconds: u64,
         /// Print the secret-bearing machine-readable payload for explicit debugging.
@@ -177,6 +180,10 @@ pub enum ControlCommand {
     /// Revoke one paired device bearer immediately.
     #[command(name = "revoke-device")]
     RevokeDevice { device_id: uuid::Uuid },
+    /// Cancel one pending pairing invitation so it can no longer be claimed
+    /// (the invitation id is the `pairing_id` that `paired-devices` lists).
+    #[command(name = "revoke-pairing")]
+    RevokePairing { invitation_id: uuid::Uuid },
     /// Show or update the selected car's collection settings.
     Settings {
         #[arg(long)]
@@ -610,7 +617,8 @@ pub enum Command {
         /// Human label shown only to the Hub owner, such as "Bolyki iPhone".
         #[arg(long, default_value = "Tesatlas iPhone")]
         label: String,
-        /// Lifetime before the invitation becomes unusable.
+        /// Lifetime before the invitation becomes unusable, 1 to 86400
+        /// seconds (24 hours).
         #[arg(long, default_value_t = 900)]
         expires_in_seconds: u64,
         /// Print the secret-bearing machine-readable payload for explicit debugging.

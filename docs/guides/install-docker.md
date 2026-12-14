@@ -360,8 +360,9 @@ fails with `Address already in use` while the Hub holds its fixed address).
 
 A refused connection never falls back to clear text, and the two commands name
 it differently: `source-check` prints `"reasonCode":"source_unavailable"` with
-`"status":"unavailable"` and guidance to check TLS trust, `migrate` prints
-`history source default: error performing TLS handshake`. Both are what you get
+`"status":"unavailable"` and, for a rejected certificate, guidance that says so;
+`migrate` prints `history source default: error performing TLS handshake`
+followed by the same cause. Both are what you get
 for an unknown CA, a different CA, a certificate that lacks the host name, and
 a plain URL against a server that has turned TLS on, so check those four first.
 

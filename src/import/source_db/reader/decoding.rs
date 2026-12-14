@@ -507,6 +507,41 @@ pub enum SourceDbReaderError {
     Postgres(tokio_postgres::Error),
 }
 
+impl SourceDbReaderError {
+    /// Whether the connection failed because the source's TLS certificate did
+    /// not verify (an unknown issuer, such as a self-signed "snakeoil"
+    /// certificate, a name that does not match, an expired certificate).
+    pub fn is_tls_certificate_rejection(&self) -> bool {
+        matches!(self, Self::Postgres(error) if rejected_certificate(error))
+    }
+}
+
+/// Walk the driver error's causes for the rustls certificate verdict. The
+/// handshake error is an `io::Error` wrapping it, and `io::Error::source`
+/// skips its wrapped error, so that one is read with `get_ref`.
+pub(crate) fn rejected_certificate(error: &tokio_postgres::Error) -> bool {
+    let mut cause = std::error::Error::source(error);
+    while let Some(current) = cause {
+        let verdict = current
+            .downcast_ref::<rustls::Error>()
+            .or_else(|| {
+                current
+                    .downcast_ref::<std::io::Error>()
+                    .and_then(std::io::Error::get_ref)
+                    .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+            });
+        if matches!(verdict, Some(rustls::Error::InvalidCertificate(_))) {
+            return true;
+        }
+        cause = current.source();
+    }
+    false
+}
+
+/// Appended to a certificate rejection wherever it is shown, so `source-check`,
+/// `migrate` and the refresh log all name the cause.
+const SOURCE_CERTIFICATE_REJECTED_HINT: &str = "the source's TLS certificate was rejected: the Hub verifies it against the system trust store and never falls back to a clear connection. Trust the certificate's CA on this host and use ?sslmode=verify-full, or turn ssl off on a private-network recorder; see \"Choose how the Hub reaches the database\" in the install guide";
+
 impl From<tokio_postgres::Error> for SourceDbReaderError {
     fn from(error: tokio_postgres::Error) -> Self {
         Self::Postgres(error)
@@ -528,6 +563,9 @@ impl std::fmt::Display for PostgresFailure<'_> {
                 "Source database refused the request (SQLSTATE {})",
                 code.code()
             ),
+            None if rejected_certificate(self.0) => {
+                write!(formatter, "{} ({SOURCE_CERTIFICATE_REJECTED_HINT})", self.0)
+            }
             None => write!(formatter, "{}", self.0),
         }
     }

@@ -73,6 +73,8 @@ mod collector_cli_tests;
 mod fleet_cli_tests;
 #[path = "pairing_scope_tests.rs"]
 mod pairing_scope_tests;
+#[path = "pairing_followups_tests.rs"]
+mod pairing_followups_tests;
 #[path = "readiness_cli_tests.rs"]
 mod readiness_cli_tests;
 
