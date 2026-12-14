@@ -349,6 +349,20 @@ async fn settle() {
         tokio::task::yield_now().await;
     }
 }
+/// Wait, in real time and without moving the paused clock, until `condition` holds, for
+/// at most 60 s. A pass the worker makes after an `advance` needs the blocking pool and
+/// the file system, so a fixed number of yields does not bound it on a busy host; the
+/// assertion that follows still states the claim and reports the mismatch on a timeout.
+async fn settle_until(condition: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        settle().await;
+        if condition() || std::time::Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
 async fn advance(ms: u64) {
     tokio::time::advance(Duration::from_millis(ms)).await;
     settle().await;
@@ -628,6 +642,7 @@ async fn c9_st38_disabled() {
     assert_eq!(w.status.borrow().state, TerrainWorkerPhase::Disabled);
     w.start().unwrap();
     tidy_observed_labelled("c9_st38_disabled", &mut rx, &s, 0, true, NOW).await;
+    settle_until(|| w.status.borrow().tidy_complete).await;
     assert!(w.status.borrow().tidy_complete);
     assert_eq!(version(&c), before);
     assert_eq!(source.count(), 0);
@@ -743,6 +758,7 @@ async fn c9_st60_cadence() {
     settle().await;
     drain(&mut rx);
     advance(1_999).await;
+    settle_until(|| source.count() == 1).await;
     assert_eq!(source.count(), 1);
     advance(1).await;
     seen_labelled(
@@ -752,6 +768,7 @@ async fn c9_st60_cadence() {
         TerrainWorkerPhase::Idle,
     )
     .await;
+    settle_until(|| source.count() == 2).await;
     assert_eq!(source.count(), 2);
     w.shutdown(false).await.unwrap();
     // C9 ST60 (f): an expired Open value is eligible at its deadline.
@@ -889,6 +906,7 @@ async fn c9_st61_wake() {
     .await;
     advance(10_000).await;
     assert!(drain(&mut rx).is_empty());
+    settle_until(|| source.count() == 1).await;
     assert_eq!(source.count(), 1);
     w.shutdown(false).await.unwrap();
 }
@@ -937,6 +955,7 @@ async fn c9_st66_status() {
         TerrainWorkerPhase::WaitingForAccess,
     )
     .await;
+    settle_until(|| source.count() == 1).await;
     assert_eq!(source.count(), 1);
     w.shutdown(false).await.unwrap();
     // C9 ST66: runtime phase reflects a breaker deferral at its active deadline.
@@ -1082,6 +1101,7 @@ async fn c9_st70_disabled_tidy() {
     );
     start(&mut w).await;
     tidy_observed_labelled("c9_st70_disabled_tidy", &mut ready, &s, 0, true, NOW).await;
+    settle_until(|| w.status.borrow().tidy_complete).await;
     assert!(w.status.borrow().tidy_complete);
     assert_eq!(w.status.borrow().state, TerrainWorkerPhase::Disabled);
     assert_eq!(version(&c), before);
@@ -1149,6 +1169,7 @@ async fn c9_st70_disabled_tidy() {
         )
         .await;
         assert_eq!(s.terrain_tidy_progress().unwrap().cleared, 1200);
+        settle_until(|| w.status.borrow().tidy_complete).await;
         assert!(w.status.borrow().tidy_complete);
         assert_eq!(source.count(), 0);
         assert_eq!(
@@ -1188,11 +1209,14 @@ async fn c9_st70_disabled_tidy() {
                 TerrainWorkerPhase::Idle,
             )
             .await;
+            settle_until(|| source.count() == 1).await;
             assert_eq!(source.count(), 1);
+            settle_until(|| w.status.borrow().filled_since_start == 10).await;
             assert_eq!(w.status.borrow().filled_since_start, 10);
         } else {
             assert_eq!(source.count(), 0);
             assert_eq!(source.network.load(Ordering::SeqCst), 0);
+            settle_until(|| w.status.borrow().last_pass_at_ms == Some(NOW + 2_000)).await;
             assert_eq!(
                 w.status.borrow().last_pass_at_ms,
                 Some(NOW + 2_000),
@@ -1275,6 +1299,7 @@ async fn c9_st74_disabled_rearm() {
         assert!(drain(&mut rx).is_empty());
         advance(1).await;
         settle().await;
+        settle_until(|| w.status.borrow().last_pass_at_ms == Some(NOW + at as i64)).await;
         assert_eq!(
             w.status.borrow().last_pass_at_ms,
             Some(NOW + at as i64),
@@ -1445,6 +1470,7 @@ async fn c9_worker_local_deferral() {
         );
         advance(1).await;
         at += delay as i64;
+        settle_until(|| w.status.borrow().last_pass_at_ms == Some(at)).await;
         assert_eq!(
             w.status.borrow().last_pass_at_ms,
             Some(at),
@@ -1469,6 +1495,7 @@ async fn c9_worker_local_deferral() {
         TerrainWorkerPhase::Idle,
     )
     .await;
+    settle_until(|| source.count() == 1).await;
     assert_eq!(source.count(), 1);
     seed(&s, v, vec![point(2, 2, 20.5, None)]);
     source.pending.store(true, Ordering::SeqCst);
@@ -1485,6 +1512,7 @@ async fn c9_worker_local_deferral() {
     advance(1_999).await;
     assert!(drain(&mut rx).is_empty());
     advance(1).await;
+    settle_until(|| w.status.borrow().last_pass_at_ms == Some(at + 2_000)).await;
     assert_eq!(
         w.status.borrow().last_pass_at_ms,
         Some(at + 2_000),
@@ -1526,6 +1554,7 @@ async fn c9_worker_open_without_deferred_group() {
     advance(299_999).await;
     assert!(drain(&mut rx).is_empty());
     advance(1).await;
+    settle_until(|| w.status.borrow().last_pass_at_ms == Some(NOW + 300_000)).await;
     assert_eq!(
         w.status.borrow().last_pass_at_ms,
         Some(NOW + 300_000),
@@ -1971,6 +2000,7 @@ async fn c9_worker_continuation_after_pass_end() {
         drain(&mut rx).is_empty(),
         "continuation is measured from completion"
     );
+    settle_until(|| source.count() == 1).await;
     assert_eq!(source.count(), 1);
     advance(1).await;
     seen_labelled(
@@ -1980,6 +2010,7 @@ async fn c9_worker_continuation_after_pass_end() {
         TerrainWorkerPhase::Idle,
     )
     .await;
+    settle_until(|| source.count() == 2).await;
     assert_eq!(source.count(), 2);
     w.shutdown(false).await.unwrap();
 }
@@ -2204,6 +2235,7 @@ async fn c9_worker_open_breaker_full_batch() {
     )
     .await;
     advance(297_999).await;
+    settle_until(|| w.status.borrow().last_pass_at_ms == Some(NOW + 2_000)).await;
     assert_eq!(
         w.status.borrow().last_pass_at_ms,
         Some(NOW + 2_000),
@@ -2212,6 +2244,7 @@ async fn c9_worker_open_breaker_full_batch() {
     assert_eq!(w.status.borrow().state, phase);
     assert!(drain(&mut rx).is_empty());
     advance(1).await;
+    settle_until(|| w.status.borrow().last_pass_at_ms == Some(NOW + 300_000)).await;
     assert_eq!(w.status.borrow().last_pass_at_ms, Some(NOW + 300_000));
     assert!(
         drain(&mut rx)
@@ -2260,6 +2293,7 @@ async fn c9_worker_open_breaker_due_retries() {
     .await;
     assert_eq!(st.retries_due, 251);
     advance(299_999).await;
+    settle_until(|| w.status.borrow().last_pass_at_ms == Some(NOW)).await;
     assert_eq!(
         w.status.borrow().last_pass_at_ms,
         Some(NOW),
@@ -2268,6 +2302,7 @@ async fn c9_worker_open_breaker_due_retries() {
     assert_eq!(w.status.borrow().state, phase);
     assert!(drain(&mut rx).is_empty());
     advance(1).await;
+    settle_until(|| w.status.borrow().last_pass_at_ms == Some(NOW + 300_000)).await;
     assert_eq!(w.status.borrow().last_pass_at_ms, Some(NOW + 300_000));
     w.shutdown(false).await.unwrap();
 }
@@ -2337,6 +2372,7 @@ async fn c9_worker_expired_breaker_deferral() {
     advance(299_999).await;
     w.wake.try_send(()).unwrap();
     settle().await;
+    settle_until(|| w.status.borrow().last_pass_at_ms == Some(NOW + 299_999)).await;
     assert_eq!(w.status.borrow().last_pass_at_ms, Some(NOW + 299_999));
     advance(2).await;
     let st = seen_labelled(
@@ -2351,6 +2387,7 @@ async fn c9_worker_expired_breaker_deferral() {
     advance(9_997).await;
     assert!(drain(&mut rx).is_empty());
     advance(1).await;
+    settle_until(|| w.status.borrow().last_pass_at_ms == Some(NOW + 309_999)).await;
     assert_eq!(
         w.status.borrow().last_pass_at_ms,
         Some(NOW + 309_999),
@@ -2393,6 +2430,7 @@ async fn disabled_condition(test: &str, code: &str) {
     assert!(drain(&mut rx).is_empty());
     advance(1).await;
     tidy_observed_labelled(test, &mut rx, &s, 1000, false, NOW + 300_000).await;
+    settle_until(|| w.status.borrow().last_pass_at_ms == Some(NOW + 300_000)).await;
     assert_eq!(w.status.borrow().last_pass_at_ms, Some(NOW + 300_000));
     assert_eq!(w.status.borrow().last_error_code, None);
     assert_eq!(w.status.borrow().state, TerrainWorkerPhase::Disabled);
@@ -2429,6 +2467,7 @@ async fn c9_worker_disabled_refused_access() {
         );
         start(&mut w).await;
         settle().await;
+        settle_until(|| w.status.borrow().last_pass_at_ms == Some(NOW)).await;
         assert_eq!(w.status.borrow().last_pass_at_ms, Some(NOW));
         assert_eq!(w.status.borrow().state, TerrainWorkerPhase::Disabled);
         assert_eq!(w.status.borrow().last_error_code, None);
@@ -2456,6 +2495,7 @@ async fn c9_worker_disabled_refused_access() {
             NOW + delay as i64,
         )
         .await;
+        settle_until(|| w.status.borrow().last_pass_at_ms == Some(NOW + delay as i64)).await;
         assert_eq!(w.status.borrow().last_pass_at_ms, Some(NOW + delay as i64));
         assert_eq!(w.status.borrow().state, TerrainWorkerPhase::Disabled);
         assert_eq!(source.count(), 0);
@@ -2494,12 +2534,15 @@ async fn c9_worker_full_local_continuation() {
     )
     .await;
     settle().await;
+    settle_until(|| w.status.borrow().filled_since_start == 1).await;
     assert_eq!(w.status.borrow().filled_since_start, 1);
+    settle_until(|| source.count() == 1).await;
     assert_eq!(source.count(), 1);
     drain(&mut rx);
     advance(1_999).await;
     assert!(drain(&mut rx).is_empty());
     advance(1).await;
+    settle_until(|| w.status.borrow().last_pass_at_ms == Some(NOW + 2_000)).await;
     assert_eq!(
         w.status.borrow().last_pass_at_ms,
         Some(NOW + 2_000),
@@ -2545,6 +2588,7 @@ async fn c9_worker_full_local_no_progress_backoff() {
             "C9 R13: no progress uses local backoff"
         );
         advance(1).await;
+        settle_until(|| w.status.borrow().last_pass_at_ms == Some(NOW + at as i64)).await;
         assert_eq!(w.status.borrow().last_pass_at_ms, Some(NOW + at as i64));
         settle().await;
         drain(&mut rx);
@@ -2683,11 +2727,16 @@ async fn c9_worker_rearmed_tidy_with_open_breaker() {
     advance(1_999).await;
     assert!(drain(&mut rx).is_empty());
     advance(1).await;
+    settle_until(|| w.status.borrow().last_pass_at_ms == Some(NOW + 12_000)).await;
     assert_eq!(
         w.status.borrow().last_pass_at_ms,
         Some(NOW + 12_000),
         "C9 R59: pending tidy continues at two seconds through an open breaker"
     );
+    settle_until(|| {
+        s.terrain_tidy_progress().unwrap().completed_at_ms.is_some()
+    })
+    .await;
     assert!(s.terrain_tidy_progress().unwrap().completed_at_ms.is_some());
     w.shutdown(false).await.unwrap();
 }
