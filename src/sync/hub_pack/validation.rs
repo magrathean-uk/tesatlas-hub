@@ -198,9 +198,29 @@ fn validate_request(
 /// scope and the charge-to-extant-process source query boundary are checked in
 /// Rust; V3 SQLite deliberately carries no local source FKs or normalized
 /// compatibility rows.
+/// The strict check of any pack that is not a stable chunk: all three root
+/// rows present.
+#[cfg(test)]
 fn validate_request_v2_2(
     request: &ProjectionPackRequestV2_2<'_>,
     limits: ProtocolLimits,
+) -> Result<u64, ProjectionPackError> {
+    validate_request_v2_2_for_purpose(request, limits, ProjectionPackPurposeV2_2::DraftLocal)
+}
+
+/// Whether a schema 2.2 snapshot holds none of the three root rows. Only a
+/// stable month chunk may: the stable layout carries the roots once, in its
+/// roots chunk.
+fn snapshot_v2_2_is_rootless(snapshot: &ProjectionSnapshotV2_2) -> bool {
+    snapshot.global_settings.is_empty()
+        && snapshot.cars.is_empty()
+        && snapshot.car_settings.is_empty()
+}
+
+fn validate_request_v2_2_for_purpose(
+    request: &ProjectionPackRequestV2_2<'_>,
+    limits: ProtocolLimits,
+    purpose: ProjectionPackPurposeV2_2,
 ) -> Result<u64, ProjectionPackError> {
     if request.pack_id.is_nil() || request.snapshot_id.is_nil() {
         return Err(invalid("pack and snapshot IDs must not be nil"));
@@ -214,6 +234,16 @@ fn validate_request_v2_2(
     if row_count > limits.max_rows_per_pack {
         return Err(ProjectionPackError::TooManyRows);
     }
+    if !(purpose.is_stable_chunk() && snapshot_v2_2_is_rootless(snapshot)) {
+        validate_roots_v2_2(request)?;
+    }
+    validate_payload_v2_2(request)?;
+    Ok(row_count)
+}
+
+/// The three root rows: exactly one of each, bound to the selected car.
+fn validate_roots_v2_2(request: &ProjectionPackRequestV2_2<'_>) -> Result<(), ProjectionPackError> {
+    let snapshot = request.snapshot;
     if snapshot.global_settings.len() != 1 {
         return Err(invalid(
             "schema 2.2 physical snapshot must contain exactly one global_settings row",
@@ -287,6 +317,14 @@ fn validate_request_v2_2(
             "car.settings_id does not match the selected car_settings.id",
         ));
     }
+    Ok(())
+}
+
+/// Every row other than the roots.
+fn validate_payload_v2_2(
+    request: &ProjectionPackRequestV2_2<'_>,
+) -> Result<(), ProjectionPackError> {
+    let snapshot = request.snapshot;
 
     let mut drive_ids = HashSet::with_capacity(snapshot.drives.len());
     let mut referenced_address_ids = HashSet::new();
@@ -678,7 +716,7 @@ fn validate_request_v2_2(
     }
     validate_states_v2_2(&snapshot.states, request.binding.selected_car_id)?;
     validate_updates_v2_2(&snapshot.updates, request.binding.selected_car_id)?;
-    Ok(row_count)
+    Ok(())
 }
 
 /// Schema 2.0 predates standalone position history and stores `power` as an

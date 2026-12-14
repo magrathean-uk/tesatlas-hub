@@ -83,7 +83,8 @@ pub struct StagedPhysicalProjectionV3 {
     pub manifest: SyncManifest,
     pub binding: ProjectionBinding,
     /// Unique rows in the sealed source stage. The signed internal manifest
-    /// separately counts transport rows, including roots repeated per chunk.
+    /// separately counts transport rows, including the roots every head-bound
+    /// chunk repeats.
     pub logical_source_rows: u64,
     cleanup_on_drop: bool,
     handback_packs_verified: bool,
@@ -478,7 +479,12 @@ struct PhysicalRoots {
 }
 
 struct PhysicalChunkAccumulator {
-    roots: PhysicalRoots,
+    /// The root rows every chunk of the head-bound layout repeats, or `None`
+    /// for a stable month chunk, which holds no root row: the stable layout
+    /// carries them once, in its roots chunk. The row margins below still
+    /// reserve the three root rows, so a root-less chunk is cut a little
+    /// early but never late.
+    roots: Option<PhysicalRoots>,
     snapshot: ProjectionSnapshotV2_2,
     payload_rows: u64,
     projected_json_bytes: u64,
@@ -489,12 +495,26 @@ impl PhysicalChunkAccumulator {
         roots: PhysicalRoots,
         limits: SourceDbPhysicalFragmentLimits,
     ) -> Result<Self, SourceDbPhysicalFragmentError> {
-        let projected_json_bytes = root_serialized_bytes(&roots)?;
+        Self::with_roots(Some(roots), limits)
+    }
+
+    /// A chunk that holds no root row (a stable month chunk).
+    fn without_roots(
+        limits: SourceDbPhysicalFragmentLimits,
+    ) -> Result<Self, SourceDbPhysicalFragmentError> {
+        Self::with_roots(None, limits)
+    }
+
+    fn with_roots(
+        roots: Option<PhysicalRoots>,
+        limits: SourceDbPhysicalFragmentLimits,
+    ) -> Result<Self, SourceDbPhysicalFragmentError> {
+        let projected_json_bytes = optional_root_serialized_bytes(roots.as_ref())?;
         if projected_json_bytes > limits.max_projected_json_bytes {
             return Err(SourceDbPhysicalFragmentError::RootRowsExceedTarget);
         }
         Ok(Self {
-            snapshot: snapshot_with_roots(&roots),
+            snapshot: snapshot_with_roots(roots.as_ref()),
             roots,
             payload_rows: 0,
             projected_json_bytes,
@@ -599,19 +619,25 @@ impl PhysicalChunkAccumulator {
 
     fn take_snapshot(&mut self) -> Result<ProjectionSnapshotV2_2, SourceDbPhysicalFragmentError> {
         self.payload_rows = 0;
-        self.projected_json_bytes = root_serialized_bytes(&self.roots)?;
+        self.projected_json_bytes = optional_root_serialized_bytes(self.roots.as_ref())?;
         Ok(mem::replace(
             &mut self.snapshot,
-            snapshot_with_roots(&self.roots),
+            snapshot_with_roots(self.roots.as_ref()),
         ))
     }
 }
 
-fn snapshot_with_roots(roots: &PhysicalRoots) -> ProjectionSnapshotV2_2 {
+fn snapshot_with_roots(roots: Option<&PhysicalRoots>) -> ProjectionSnapshotV2_2 {
     ProjectionSnapshotV2_2 {
-        global_settings: vec![roots.global_settings.clone()],
-        cars: vec![roots.car.clone()],
-        car_settings: vec![roots.car_settings.clone()],
+        global_settings: roots
+            .map(|roots| vec![roots.global_settings.clone()])
+            .unwrap_or_default(),
+        cars: roots
+            .map(|roots| vec![roots.car.clone()])
+            .unwrap_or_default(),
+        car_settings: roots
+            .map(|roots| vec![roots.car_settings.clone()])
+            .unwrap_or_default(),
         addresses: Vec::new(),
         geofences: Vec::new(),
         drives: Vec::new(),
@@ -1218,6 +1244,12 @@ fn root_serialized_bytes(roots: &PhysicalRoots) -> Result<u64, SourceDbPhysicalF
         .checked_add(car)
         .and_then(|value| value.checked_add(car_settings))
         .ok_or(SourceDbPhysicalFragmentError::AccountingOverflow)
+}
+
+fn optional_root_serialized_bytes(
+    roots: Option<&PhysicalRoots>,
+) -> Result<u64, SourceDbPhysicalFragmentError> {
+    roots.map_or(Ok(0), root_serialized_bytes)
 }
 
 fn cleanup_chunks(chunks: &mut Vec<BuiltProjectionPack>) {

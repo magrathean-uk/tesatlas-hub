@@ -321,7 +321,7 @@ impl ProjectionPackWriter {
         request: &ProjectionPackRequestV2_2<'_>,
         purpose: ProjectionPackPurposeV2_2,
     ) -> Result<BuiltProjectionPack, ProjectionPackError> {
-        let row_count = validate_request_v2_2(request, self.limits)?;
+        let row_count = validate_request_v2_2_for_purpose(request, self.limits, purpose)?;
         self.ensure_free_bytes(
             self.transient_write_bytes()?
                 .checked_add(self.minimum_free_bytes)

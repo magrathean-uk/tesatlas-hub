@@ -46,7 +46,9 @@ and receives the signed schema 2.2 stable manifest of the vehicle's current
 head: the `manifest_id`, `receipt_id`, `sequence` and source binding of the
 head-bound manifest of that head, with a chunk list of stable chunks whose packs
 name no head, so a chunk of an unchanged month has the same digest in the next
-head. The stable chunks are fetched by digest from
+head. The three root rows (global settings, car, car settings) are in one roots
+chunk, always the first, and in no month chunk, so a car or settings change
+rewrites the roots chunk only. The stable chunks are fetched by digest from
 `GET /v1/packs/sha256/{object_name}` and through the 1.6 bundle route, which
 streams the chunks of the manifest the requesting device was last given for that
 head. Changes-since, the live overlay, the wait route and discovery are

@@ -513,7 +513,7 @@ fn verify_projection_sqlite_2_2(
     if u64::try_from(encoded_row_count).ok() != Some(row_count) {
         return Err(invalid("schema 2.2 row_count does not match SQLite rows"));
     }
-    ensure_foreign_keys_clean(&connection)?;
+    ensure_foreign_keys_clean_v2_2(&connection, rootless_stable_chunk_v2_2(request, purpose))?;
     let integrity: String = connection
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
         .map_err(ProjectionPackError::IntegrityCheck)?;
@@ -715,6 +715,45 @@ fn verify_projection_table_ddl(
         .map_err(ProjectionPackError::IntegrityCheck)?;
     if normalize_sqlite_ddl(&actual_sql) != normalize_sqlite_ddl(expected_sql) {
         return Err(invalid(format!("schema 2.2 {table} DDL is invalid")));
+    }
+    Ok(())
+}
+
+/// A stable chunk with none of the three root rows: a stable month chunk.
+fn rootless_stable_chunk_v2_2(
+    request: &ProjectionPackRequestV2_2<'_>,
+    purpose: ProjectionPackPurposeV2_2,
+) -> bool {
+    purpose.is_stable_chunk() && snapshot_v2_2_is_rootless(request.snapshot)
+}
+
+/// The schema 2.2 foreign-key check. A root-less stable chunk may hold
+/// states and updates whose car lives in the roots chunk of the same
+/// manifest, so only references to `cars` are excused there, and only when
+/// the chunk holds no car at all; every other dangling reference is refused.
+fn ensure_foreign_keys_clean_v2_2(
+    connection: &Connection,
+    rootless: bool,
+) -> Result<(), ProjectionPackError> {
+    if !rootless {
+        return ensure_foreign_keys_clean(connection);
+    }
+    let cars: i64 = connection
+        .query_row("SELECT COUNT(*) FROM cars", [], |row| row.get(0))
+        .map_err(ProjectionPackError::IntegrityCheck)?;
+    if cars != 0 {
+        return Err(ProjectionPackError::IntegrityFailure);
+    }
+    let mut statement = connection
+        .prepare("PRAGMA foreign_key_check")
+        .map_err(ProjectionPackError::IntegrityCheck)?;
+    let parents = statement
+        .query_map([], |row| row.get::<_, String>(2))
+        .map_err(ProjectionPackError::IntegrityCheck)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(ProjectionPackError::IntegrityCheck)?;
+    if parents.iter().any(|parent| parent != "cars") {
+        return Err(ProjectionPackError::IntegrityFailure);
     }
     Ok(())
 }

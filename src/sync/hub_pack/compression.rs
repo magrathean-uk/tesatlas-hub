@@ -144,21 +144,14 @@ fn compress_file(
     source_path: &Path,
     destination_path: &Path,
 ) -> Result<(Sha256Digest, u64), ProjectionPackError> {
-    compress_file_with_workers(source_path, destination_path, compression_worker_count())
+    compress_file_with_workers(source_path, destination_path, COMPRESSION_WORKERS)
 }
 
-const MAX_COMPRESSION_WORKERS: usize = 4;
-
-fn compression_worker_count() -> u32 {
-    let available = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1);
-    compression_worker_count_for(available)
-}
-
-fn compression_worker_count_for(available: usize) -> u32 {
-    available.clamp(1, MAX_COMPRESSION_WORKERS) as u32
-}
+/// The zstd worker count of every pack, fixed rather than taken from the
+/// host's core count: a stable chunk is reused across heads and hosts only
+/// while the same rows give the same bytes, so the frame writer's settings
+/// must not depend on the machine that runs it.
+const COMPRESSION_WORKERS: u32 = 4;
 
 pub(crate) fn compress_file_with_workers(
     source_path: &Path,

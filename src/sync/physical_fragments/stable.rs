@@ -15,7 +15,10 @@
 //!   same size caps as the head-bound writer, so appending rows changes only
 //!   the last part of that group and its month;
 //! - the manifest lists chunks in (month, table group, part) order, which
-//!   keeps the first-referrer ownership of addresses and geofences valid.
+//!   keeps the first-referrer ownership of addresses and geofences valid;
+//! - the three root rows (global settings, car, car settings) live in one
+//!   roots chunk, first in the manifest, and in no month chunk, so a car or
+//!   settings update changes that one small chunk only.
 //!
 //! Table groups: drives (with the addresses and geofences they own),
 //! charging processes (with their charges), positions, states and updates.
@@ -78,7 +81,7 @@ fn civil_month(unix_days: i64) -> (i64, u8) {
 /// The table groups of a month, in manifest order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Stream {
-    /// Root rows only: a stage with no month rows at all.
+    /// The three root rows, and nothing else: always the first chunk.
     Roots,
     Drives,
     Charging,
@@ -215,7 +218,6 @@ impl MonthlyStream {
     fn push<T: Serialize>(
         &mut self,
         flusher: &mut StableFlusher<'_>,
-        roots: &PhysicalRoots,
         limits: SourceDbPhysicalFragmentLimits,
         month: Month,
         row: T,
@@ -225,7 +227,7 @@ impl MonthlyStream {
         let accumulator = match self.open.entry(month) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(PhysicalChunkAccumulator::new(roots.clone(), limits)?)
+                entry.insert(PhysicalChunkAccumulator::without_roots(limits)?)
             }
         };
         if accumulator.needs_flush(bytes, limits)? {
@@ -356,7 +358,13 @@ fn stream_stable_groups(
     )?;
     dated.sort_by_key(|(key, _)| *key);
 
-    let mut accumulator = PhysicalChunkAccumulator::new(roots.clone(), limits)?;
+    // The roots chunk comes first in manifest order and carries the three
+    // root rows once for the whole head; no month chunk repeats them.
+    let mut root_chunk = PhysicalChunkAccumulator::new(roots.clone(), limits)?;
+    flusher.group = (ROOTS_MONTH, Stream::Roots);
+    flusher.flush(&mut root_chunk)?;
+
+    let mut accumulator = PhysicalChunkAccumulator::without_roots(limits)?;
     let mut emitted_address_ids = HashSet::with_capacity(relation_preflight.address_count);
     let mut emitted_geofence_ids = HashSet::with_capacity(relation_preflight.geofence_count);
     let mut current: Option<(Month, Stream)> = None;
@@ -410,16 +418,9 @@ fn stream_stable_groups(
                 return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
             }
             let month = Month::of_pg_us(row.value.date_pg_us);
-            positions.push(
-                flusher,
-                roots,
-                limits,
-                month,
-                row.value.into(),
-                |snapshot, row| {
-                    snapshot.positions.push(row);
-                },
-            )
+            positions.push(flusher, limits, month, row.value.into(), |snapshot, row| {
+                snapshot.positions.push(row);
+            })
         },
     )?;
     positions.finish(flusher)?;
@@ -431,16 +432,9 @@ fn stream_stable_groups(
             return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
         }
         let month = Month::of_pg_us(row.value.start_date_pg_us);
-        states.push(
-            flusher,
-            roots,
-            limits,
-            month,
-            row.value.into(),
-            |snapshot, row| {
-                snapshot.states.push(row);
-            },
-        )
+        states.push(flusher, limits, month, row.value.into(), |snapshot, row| {
+            snapshot.states.push(row);
+        })
     })?;
     states.finish(flusher)?;
 
@@ -451,24 +445,10 @@ fn stream_stable_groups(
             return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
         }
         let month = Month::of_pg_us(row.value.start_date_pg_us);
-        updates.push(
-            flusher,
-            roots,
-            limits,
-            month,
-            row.value.into(),
-            |snapshot, row| {
-                snapshot.updates.push(row);
-            },
-        )
+        updates.push(flusher, limits, month, row.value.into(), |snapshot, row| {
+            snapshot.updates.push(row);
+        })
     })?;
     updates.finish(flusher)?;
-
-    if flusher.built.is_empty() {
-        // A stage with root rows only still needs one chunk to carry them.
-        let mut empty = PhysicalChunkAccumulator::new(roots.clone(), limits)?;
-        flusher.group = (ROOTS_MONTH, Stream::Roots);
-        flusher.flush(&mut empty)?;
-    }
     Ok(())
 }

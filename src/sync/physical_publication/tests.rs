@@ -1351,8 +1351,9 @@ async fn stable_layout_rotation_reuses_the_packs_of_unchanged_months() {
         (shared, second.admission.manifest.chunks.len())
     };
     assert_eq!(shared_after_rotation(PhysicalPackLayout::HeadBound).await.0, 0);
-    // Six unchanged months keep their pack; only the new month adds one.
-    assert_eq!(shared_after_rotation(PhysicalPackLayout::Stable).await, (6, 7));
+    // The roots chunk and six unchanged months keep their pack; only the new
+    // month adds one.
+    assert_eq!(shared_after_rotation(PhysicalPackLayout::Stable).await, (7, 8));
 }
 
 /// Review finding: the full snapshot's admission reserved for the cap its

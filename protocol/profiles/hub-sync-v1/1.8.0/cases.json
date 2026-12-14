@@ -79,7 +79,7 @@
     },
     {
       "id": "stable18-pack-id-roots",
-      "description": "pack_id of the single chunk of a stage that has root rows only",
+      "description": "pack_id of the roots chunk, the first chunk of every stable manifest",
       "vehicle_id": "33333333-3333-4333-8333-333333333333",
       "name": "teslatlas-hub/schema-2.2/stable-chunk/roots/roots/0",
       "pack_id": "cf9dd154-2e30-5b49-b4ab-c767eb508c19"

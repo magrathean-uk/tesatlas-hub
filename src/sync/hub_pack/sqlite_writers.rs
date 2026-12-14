@@ -419,6 +419,15 @@ fn write_projection_sqlite_2_2(
         .execute_batch(THP2_2_CHARGES_SQLITE_DDL)
         .map_err(ProjectionPackError::CreateSchema)?;
 
+    let rootless = rootless_stable_chunk_v2_2(request, purpose);
+    if rootless {
+        // A stable month chunk holds no car row, so its states and updates
+        // name a car another chunk of the same manifest carries. The check
+        // after commit still refuses every other dangling reference.
+        connection
+            .execute_batch("PRAGMA foreign_keys = OFF;")
+            .map_err(ProjectionPackError::ConfigureSqlite)?;
+    }
     let transaction = connection
         .unchecked_transaction()
         .map_err(ProjectionPackError::BeginTransaction)?;
@@ -437,7 +446,7 @@ fn write_projection_sqlite_2_2(
     crate::durability_fault::check(crate::durability_fault::DurabilityFaultPoint::PackSqliteCommit)
         .map_err(ProjectionPackError::Durability)?;
     transaction.commit().map_err(ProjectionPackError::Commit)?;
-    ensure_foreign_keys_clean(&connection)?;
+    ensure_foreign_keys_clean_v2_2(&connection, rootless)?;
     connection
         .execute_batch("PRAGMA optimize; VACUUM;")
         .map_err(ProjectionPackError::FinalizeSqlite)?;

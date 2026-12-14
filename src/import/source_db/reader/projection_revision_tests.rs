@@ -298,6 +298,13 @@ const LEDGER: &[Pin] = &[
             "Physical heads also get hub-sync-v1@1.8.0 stable chunks, a second representation catalogued beside the head-bound packs. Head-bound packs, manifests, digests and published rows for the same source rows are unchanged.",
         ),
     },
+    Pin {
+        revision: 2,
+        sources: "ee11f3f59c90fb674af166fc0044c21172582dcd3e328e80fcb028ca6f7120d6",
+        decision: Decision::NoOutputChange(
+            "The 1.8.0 stable chunks carry the root rows once, in a first roots chunk, and the zstd worker count is pinned at 4, whose output equals every other worker count. Head-bound packs, manifests, digests and published rows for the same source rows are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -323,6 +330,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "bc14fb6647dc88375baeb41556c2a473d9f715df5702365b68bce737bd83a518",
     "f8d8f2a34ce33099dac9bbcea7555c63d0e5601e47640f0468d55a3838957e0a",
     "870e5b02a3e1eb98a22d12053d8872a88c9c04c83412426bdc14995cea9afba1",
+    "4f7c2f266be422f9b204253114211fdfccfd99c075ae5ec4fb08431c147d8970",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

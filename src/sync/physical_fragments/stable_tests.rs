@@ -11,13 +11,79 @@ use tempfile::tempdir;
 use super::*;
 use crate::{
     hub_pack::{ProjectionFixedNumericV2_2, ProjectionStateStatusV2_2},
+    source_db_projection::{
+        SourceDbCarPhysicalV2_2, SourceDbCarSettingsPhysicalV2_2, SourceDbSettingsPhysicalV2_2,
+    },
     source_db_stage::SourceDbStageLimits,
     storage::db::HubStore,
     sync::physical_fragments::tests::{
         binding, decode_pack, physical_address, physical_charge, physical_charging_process,
-        physical_drive, physical_geofence, physical_position, seed_roots,
+        physical_drive, physical_geofence, physical_position,
     },
 };
+
+/// The selected car's three root rows (car 1), with the car and the global
+/// settings last updated at `updated_at_pg_us`.
+fn seed_roots_at(stage: &mut SourceDbStage, updated_at_pg_us: i64) {
+    use crate::hub_pack::{
+        ProjectionPreferredRangeV2_2, ProjectionUnitOfLengthV2_2, ProjectionUnitOfPressureV2_2,
+        ProjectionUnitOfTemperatureV2_2,
+    };
+    let settings = SourceDbSettingsPhysicalV2_2 {
+        id: 1,
+        unit_of_length: ProjectionUnitOfLengthV2_2::Kilometers,
+        unit_of_temperature: ProjectionUnitOfTemperatureV2_2::Celsius,
+        unit_of_pressure: ProjectionUnitOfPressureV2_2::Bar,
+        preferred_range: ProjectionPreferredRangeV2_2::Rated,
+        base_url: None,
+        grafana_url: None,
+        language: "en".into(),
+        theme_mode: "system".into(),
+        inserted_at_pg_us: 0,
+        updated_at_pg_us,
+    };
+    let car_settings = SourceDbCarSettingsPhysicalV2_2 {
+        id: 9,
+        suspend_min: 21,
+        suspend_after_idle_min: 15,
+        req_not_unlocked: false,
+        free_supercharging: false,
+        use_streaming_api: true,
+        enabled: true,
+        lfp_battery: false,
+    };
+    let car = SourceDbCarPhysicalV2_2 {
+        id: 1,
+        eid: 100,
+        vid: 200,
+        vin: Some("physical-vin".into()),
+        name: Some("physical-car".into()),
+        model: Some("3".into()),
+        efficiency: Some(0.153),
+        trim_badging: None,
+        marketing_name: None,
+        exterior_color: None,
+        wheel_type: None,
+        spoiler_type: None,
+        display_priority: 1,
+        inserted_at_pg_us: 0,
+        updated_at_pg_us,
+        settings_id: car_settings.id,
+    };
+    stage
+        .insert(SourceDbStageTable::GlobalSettings, settings.id, &settings)
+        .expect("settings root");
+    stage
+        .insert(
+            SourceDbStageTable::CarSettings,
+            car_settings.id,
+            &car_settings,
+        )
+        .expect("car settings root");
+    stage
+        .insert(SourceDbStageTable::Cars, i64::from(car.id), &car)
+        .expect("car root");
+}
 
 /// Days from 1970-01-01 to a proleptic Gregorian date.
 fn unix_days(year: i64, month: i64, day: i64) -> i64 {
@@ -78,6 +144,8 @@ struct History {
     drives_per_month: i64,
     /// Rows of one more day appended in the last month.
     extra_day: bool,
+    /// `updated_at` of the car and settings root rows.
+    roots_updated_at_pg_us: i64,
 }
 
 const FIRST_YEAR: i64 = 2025;
@@ -90,7 +158,7 @@ fn month_of_index(index: i64) -> (i64, i64) {
 }
 
 fn insert_history(stage: &mut SourceDbStage, history: &History) {
-    seed_roots(stage);
+    seed_roots_at(stage, history.roots_updated_at_pg_us);
     for id in 1..=5 {
         stage
             .insert(
@@ -317,6 +385,7 @@ fn the_same_rows_give_identical_pack_digests_under_any_head() {
         positions_per_month: 2_500,
         drives_per_month: 6,
         extra_day: false,
+        roots_updated_at_pg_us: 0,
     };
     let stage = sealed_history(temporary.path(), "stage", &history);
     let mut first = build(&stage, &store, Uuid::from_u128(0xa1), 1);
@@ -370,6 +439,7 @@ fn one_new_day_changes_only_the_packs_of_its_month() {
         positions_per_month: 2_500,
         drives_per_month: 20,
         extra_day: false,
+        roots_updated_at_pg_us: 0,
     };
     let after = History {
         extra_day: true,
@@ -440,6 +510,7 @@ fn pack_bytes_do_not_depend_on_the_compression_worker_count() {
         positions_per_month: 2_500,
         drives_per_month: 6,
         extra_day: false,
+        roots_updated_at_pg_us: 0,
     };
     let stage = sealed_history(temporary.path(), "stage", &history);
     let candidate = build(&stage, &store, Uuid::from_u128(0xd1), 1);
@@ -450,7 +521,7 @@ fn pack_bytes_do_not_depend_on_the_compression_worker_count() {
         .expect("a chunk");
     let decoded = temporary.path().join("largest.sqlite");
     decode_pack(chunk, &decoded);
-    for workers in [1, 2, 4] {
+    for workers in [1, 2, 3, 4, 8] {
         let out = temporary.path().join(format!("workers-{workers}.zst"));
         File::create(&out).expect("destination");
         let (digest, bytes) =
@@ -474,6 +545,7 @@ fn stable_heads_admit_and_rotate_through_the_catalogue_sharing_packs() {
         positions_per_month: 2_500,
         drives_per_month: 6,
         extra_day: false,
+        roots_updated_at_pg_us: 0,
     };
     let after = History {
         extra_day: true,
@@ -596,4 +668,133 @@ fn published_vectors_match_the_profile_cases() {
         stable_pack_id(vehicle, ROOTS_MONTH, Stream::Roots, 0).to_string(),
         "cf9dd154-2e30-5b49-b4ab-c767eb508c19"
     );
+}
+
+/// Root rows (global settings, car, car settings) and all other rows of one
+/// decoded chunk.
+fn root_and_other_rows(chunk: &BuiltProjectionPack, decoded: &std::path::Path) -> (i64, i64) {
+    decode_pack(chunk, decoded);
+    let connection = Connection::open(decoded).expect("decoded pack");
+    let count = |sql: &str| -> i64 { connection.query_row(sql, [], |row| row.get(0)).expect(sql) };
+    let roots = count(
+        "SELECT (SELECT COUNT(*) FROM global_settings) + (SELECT COUNT(*) FROM cars)
+         + (SELECT COUNT(*) FROM car_settings)",
+    );
+    let others = count(
+        "SELECT (SELECT COUNT(*) FROM addresses) + (SELECT COUNT(*) FROM geofences)
+         + (SELECT COUNT(*) FROM drives) + (SELECT COUNT(*) FROM positions)
+         + (SELECT COUNT(*) FROM charging_processes) + (SELECT COUNT(*) FROM charges)
+         + (SELECT COUNT(*) FROM states) + (SELECT COUNT(*) FROM updates)",
+    );
+    (roots, others)
+}
+
+#[test]
+fn a_car_or_settings_change_reuses_every_month_chunk() {
+    let temporary = tempdir().expect("temp dir");
+    let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
+    let before = History {
+        months: 6,
+        positions_per_month: 2_500,
+        drives_per_month: 6,
+        extra_day: false,
+        roots_updated_at_pg_us: 0,
+    };
+    // The car and the settings were updated a day later; no other row moved.
+    let after = History {
+        roots_updated_at_pg_us: 86_400_000_000,
+        ..before
+    };
+    let head_one = build(
+        &sealed_history(temporary.path(), "before", &before),
+        &store,
+        Uuid::from_u128(0xf1),
+        1,
+    );
+    let mut head_two = build(
+        &sealed_history(temporary.path(), "after", &after),
+        &store,
+        Uuid::from_u128(0xf2),
+        2,
+    );
+    let roots_id = stable_pack_id(binding().vehicle_id, ROOTS_MONTH, Stream::Roots, 0);
+    let old: HashSet<String> = digests(&head_one)
+        .into_iter()
+        .map(|(_, sha, _)| sha)
+        .collect();
+    let new = digests(&head_two);
+    let month_chunks: Vec<&(Uuid, String, u64)> =
+        new.iter().filter(|(id, _, _)| *id != roots_id).collect();
+    let reused = month_chunks
+        .iter()
+        .filter(|(_, sha, _)| old.contains(sha))
+        .count();
+    eprintln!(
+        "car and settings change: head two reuses {reused} of {} month chunks",
+        month_chunks.len()
+    );
+    assert!(
+        month_chunks.len() >= 6 * 4,
+        "{} month chunks",
+        month_chunks.len()
+    );
+    assert_eq!(reused, month_chunks.len(), "every month chunk is reused");
+
+    // The one changed chunk is the roots chunk, first in manifest order.
+    assert_eq!(new.len(), head_one.chunks.len());
+    assert_eq!(head_one.chunks[0].metadata.pack_id, roots_id);
+    assert_eq!(head_two.chunks[0].metadata.pack_id, roots_id);
+    assert!(
+        !old.contains(&new[0].1),
+        "the roots chunk carries the change"
+    );
+
+    // The roots chunk holds the three root rows and nothing else; no other
+    // chunk holds a root row.
+    for (index, chunk) in head_two.chunks.iter().enumerate() {
+        let (roots, others) = root_and_other_rows(
+            chunk,
+            &temporary.path().join(format!("chunk-{index}.sqlite")),
+        );
+        if index == 0 {
+            assert_eq!((roots, others), (3, 0), "roots chunk");
+        } else {
+            assert_eq!(roots, 0, "chunk {index} repeats root rows");
+            assert!(others > 0, "chunk {index} is empty");
+        }
+    }
+    head_two
+        .verify_handback_packs()
+        .expect("root-less stable chunks pass the Hub's purpose check");
+}
+
+#[test]
+fn the_same_rows_give_the_same_digests_in_separate_runs() {
+    let history = History {
+        months: 3,
+        positions_per_month: 2_500,
+        drives_per_month: 6,
+        extra_day: false,
+        roots_updated_at_pg_us: 0,
+    };
+    // Two independent runs: separate stages, stores and pack directories.
+    let runs: Vec<Vec<(Uuid, String, u64)>> = [0xa7_u128, 0xb8]
+        .into_iter()
+        .map(|snapshot| {
+            let temporary = tempdir().expect("temp dir");
+            let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
+            let stage = sealed_history(temporary.path(), "stage", &history);
+            let candidate = build(&stage, &store, Uuid::from_u128(snapshot), snapshot as u64);
+            assert!(
+                candidate
+                    .chunks
+                    .iter()
+                    .all(|chunk| chunk.may_remove_unpublished_file()),
+                "each run writes its own packs"
+            );
+            digests(&candidate)
+        })
+        .collect();
+    assert_eq!(runs[0], runs[1]);
+    assert!(runs[0].len() > 3 * 4);
 }

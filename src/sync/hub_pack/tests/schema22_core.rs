@@ -523,14 +523,9 @@ fn writes_a_checked_typed_projection_pack() {
 }
 
 #[test]
-fn compression_uses_bounded_parallel_workers_and_is_deterministic() {
-    assert_eq!(compression_worker_count_for(0), 1);
-    assert_eq!(compression_worker_count_for(1), 1);
-    assert_eq!(compression_worker_count_for(2), 2);
-    assert_eq!(
-        compression_worker_count_for(64),
-        MAX_COMPRESSION_WORKERS as u32
-    );
+fn compression_uses_pinned_parallel_workers_and_is_deterministic() {
+    // The worker count is a constant, never the host's core count.
+    assert_eq!(COMPRESSION_WORKERS, 4);
 
     let temporary = crate::private_tempdir().unwrap();
     let source = temporary.path().join("source.bin");
@@ -544,10 +539,20 @@ fn compression_uses_bounded_parallel_workers_and_is_deterministic() {
     File::create(&first).unwrap();
     File::create(&second).unwrap();
 
-    let first_digest = compress_file_with_workers(&source, &first, 2).unwrap();
-    let second_digest = compress_file_with_workers(&source, &second, 2).unwrap();
+    let first_digest = compress_file(&source, &first).unwrap();
+    let second_digest = compress_file(&source, &second).unwrap();
     assert_eq!(first_digest, second_digest);
-    assert_eq!(fs::read(first).unwrap(), fs::read(second).unwrap());
+    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
+    // Same bytes under any worker count of the multithreaded frame writer.
+    for workers in [1, 2, 3, 8] {
+        let other = temporary.path().join(format!("workers-{workers}.zst"));
+        File::create(&other).unwrap();
+        assert_eq!(
+            compress_file_with_workers(&source, &other, workers).unwrap(),
+            first_digest,
+            "{workers} workers"
+        );
+    }
 }
 
 #[test]
