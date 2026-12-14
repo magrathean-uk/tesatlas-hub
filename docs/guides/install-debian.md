@@ -245,12 +245,17 @@ If the car was charging or driving when the import read the recorder, that
 session is still open in the snapshot. The import carries on and does not list
 the open session as completed history. A drive that was open is counted in
 `skippedOpenDrives`, which also counts old drives the recorder never closed, so
-a non-zero number is normal. When the recorder records the session's end, the
-Hub's next refresh adds it (see [How it stays current](#how-it-stays-current)).
-If the Hub finds it cannot apply that change in place, it reads the whole
-history again in the background while it keeps serving the previous one;
-`hub status` shows `historyFreshness.importing` as `true` until that finishes.
-This is expected after a first import during a charge, not a fault.
+a non-zero number is normal. The history the Hub publishes to the App leaves
+that open session out, and when the recorder records its end, the Hub's next
+refresh sends it to the App as a new session in place (see
+[How it stays current](#how-it-stays-current)), without reading the whole
+history again. This applies to the newest drive or charge only, and only while
+it started at most seven days before the newest drive, charge, state or update
+the recorder holds. Any other open session, such as a drive the recorder never
+closed, is published as it stands; if the recorder later closes it, the Hub
+reads the whole history again in the background while it keeps serving the
+previous one, and `hub status` shows `historyFreshness.importing` as `true`
+until that finishes.
 
 ## Start and check
 

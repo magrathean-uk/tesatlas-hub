@@ -7,7 +7,10 @@
 //! Selected-car address and geofence rows are owned by their first deterministic
 //! referrer so every emitted relation satisfies the V3 same-pack boundary.
 
-use std::{collections::HashSet, mem};
+use std::{
+    collections::{BTreeSet, HashSet},
+    mem,
+};
 
 use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
@@ -39,6 +42,12 @@ pub use stable::{
 };
 
 const STAGE_PAGE_ROWS: u32 = 10_000;
+/// How far an open drive or charge may start before the newest instant the
+/// stage holds and still be withheld from the head: seven days, in
+/// PostgreSQL microseconds. A real drive or charge (a slow charge of a large
+/// battery included) ends well inside it; one open longer is a session the
+/// recorder never closed, and the head carries it as it stands.
+pub(crate) const OPEN_SESSION_CUTOFF_PG_US: i64 = 7 * 24 * 3_600 * 1_000_000;
 const CHARGE_STAGE_PAGE_ROWS: u32 = 512;
 const DEFAULT_MAX_ROWS_PER_CHUNK: u64 = 50_000;
 const DEFAULT_MAX_PROJECTED_JSON_BYTES: u64 = 8 * 1024 * 1024;
@@ -203,6 +212,7 @@ fn write_staged_physical_updates_snapshot_v3_inner(
         roots,
         relations: relation_preflight,
         logical_source_rows,
+        withheld,
     } = preflight_physical_stage(stage, &binding, snapshot_id, sequence, limits)?;
 
     let mut accumulator = PhysicalChunkAccumulator::new(roots, limits)?;
@@ -221,6 +231,7 @@ fn write_staged_physical_updates_snapshot_v3_inner(
         stage,
         &binding,
         limits,
+        &withheld,
         &mut accumulator,
         &mut emitted_address_ids,
         &mut emitted_geofence_ids,
@@ -238,6 +249,9 @@ fn write_staged_physical_updates_snapshot_v3_inner(
             require_source_id(row.source_id, i64::from(row.value.id), "positions")?;
             if i64::from(row.value.car_id) != binding.selected_car_id {
                 return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
+            }
+            if withheld.holds_position_of(&row.value) {
+                return Ok(());
             }
             let projected = row.value.into();
             let projected_bytes = serialized_bytes(&projected)?;
@@ -258,6 +272,7 @@ fn write_staged_physical_updates_snapshot_v3_inner(
         stage,
         &binding,
         limits,
+        &withheld,
         &mut accumulator,
         &mut emitted_address_ids,
         &mut emitted_geofence_ids,
@@ -413,6 +428,131 @@ struct PhysicalStagePreflight {
     roots: PhysicalRoots,
     relations: RelationPreflight,
     logical_source_rows: u64,
+    withheld: WithheldOpenSessions,
+}
+
+/// The open sessions a head leaves out: the recorder is still writing them,
+/// so a head that held one would see its next row as an edit of a session it
+/// holds, which only a whole-history rebuild can carry. Left out, a session
+/// reaches the App when it closes, as a new live root above the head.
+///
+/// A drive (or charging process) is withheld, with its positions (or its
+/// charges) and the address and geofence rows only it names, when it is
+/// open, has the highest source ID of its table, no other drive or charging
+/// process starts after it, and it starts at most
+/// [`OPEN_SESSION_CUTOFF_PG_US`] before the newest start or end of any
+/// drive, charging process, state or update the stage holds. Every other
+/// open session (one the recorder never closed) is published as it stands,
+/// so it never holds later history back. A drive that names the position of
+/// a published charging process is published too, so the head never names a
+/// position it lacks. The rule reads only the stage, so the same stage
+/// always yields the same head.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WithheldOpenSessions {
+    pub(crate) drives: BTreeSet<i32>,
+    pub(crate) charging_processes: BTreeSet<i32>,
+}
+
+impl WithheldOpenSessions {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.drives.is_empty() && self.charging_processes.is_empty()
+    }
+
+    fn holds_position_of(&self, position: &SourceDbPositionPhysicalV2_2) -> bool {
+        position.drive_id.is_some_and(|drive| self.drives.contains(&drive))
+    }
+}
+
+/// One drive or charging process, as the withholding rule reads it.
+#[derive(Debug, Clone, Copy)]
+struct SessionSpan {
+    id: i32,
+    start_pg_us: i64,
+    open: bool,
+}
+
+/// Works out which open sessions of `stage` a head leaves out (see
+/// [`WithheldOpenSessions`]). Reads the small tables only: drives, charging
+/// processes, states and updates, and the position of each charging process.
+pub(crate) fn withheld_open_sessions(
+    stage: &SourceDbStage,
+) -> Result<WithheldOpenSessions, SourceDbPhysicalFragmentError> {
+    use crate::db::hub_ids::HUB_ID_BASE;
+    let mut newest = i64::MIN;
+    let mut seen = |start: i64, end: Option<i64>| newest = newest.max(start).max(end.unwrap_or(i64::MIN));
+    let mut drives = Vec::new();
+    for_each_page::<SourceDbDrivePhysicalV2_2, _>(stage, SourceDbStageTable::Drives, |row| {
+        seen(row.value.start_date_pg_us, row.value.end_date_pg_us);
+        drives.push(SessionSpan {
+            id: row.value.id,
+            start_pg_us: row.value.start_date_pg_us,
+            open: row.value.end_date_pg_us.is_none(),
+        });
+        Ok(())
+    })?;
+    let mut processes = Vec::new();
+    let mut process_positions = Vec::new();
+    for_each_page::<SourceDbChargingProcessPhysicalV2_2, _>(
+        stage,
+        SourceDbStageTable::ChargingProcesses,
+        |row| {
+            seen(row.value.start_date_pg_us, row.value.end_date_pg_us);
+            processes.push(SessionSpan {
+                id: row.value.id,
+                start_pg_us: row.value.start_date_pg_us,
+                open: row.value.end_date_pg_us.is_none(),
+            });
+            process_positions.push((row.value.id, row.value.position_id));
+            Ok(())
+        },
+    )?;
+    for_each_page::<SourceDbStatePhysicalV2_2, _>(stage, SourceDbStageTable::States, |row| {
+        seen(row.value.start_date_pg_us, row.value.end_date_pg_us);
+        Ok(())
+    })?;
+    for_each_page::<SourceDbUpdatePhysicalV2_2, _>(stage, SourceDbStageTable::Updates, |row| {
+        seen(row.value.start_date_pg_us, row.value.end_date_pg_us);
+        Ok(())
+    })?;
+    let newest = newest;
+    let newest_source = |sessions: &[SessionSpan]| {
+        sessions
+            .iter()
+            .filter(|session| i64::from(session.id) < HUB_ID_BASE)
+            .max_by_key(|session| session.id)
+            .copied()
+    };
+    let withheld = |candidate: Option<SessionSpan>, own: &[SessionSpan], other: &[SessionSpan]| {
+        let candidate = candidate.filter(|session| session.open)?;
+        let later = own
+            .iter()
+            .filter(|session| session.id != candidate.id)
+            .chain(other)
+            .any(|session| session.start_pg_us > candidate.start_pg_us);
+        let recent = candidate.start_pg_us >= newest.saturating_sub(OPEN_SESSION_CUTOFF_PG_US);
+        (!later && recent).then_some(candidate.id)
+    };
+    let mut result = WithheldOpenSessions {
+        drives: withheld(newest_source(&drives), &drives, &processes).into_iter().collect(),
+        charging_processes: withheld(newest_source(&processes), &processes, &drives)
+            .into_iter()
+            .collect(),
+    };
+    if !result.drives.is_empty() {
+        for (process, position_id) in &process_positions {
+            if result.charging_processes.contains(process) {
+                continue;
+            }
+            if let Some(position) = stage
+                .get::<SourceDbPositionPhysicalV2_2>(SourceDbStageTable::Positions, i64::from(*position_id))?
+                && result.holds_position_of(&position)
+            {
+                result.drives.clear();
+                break;
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// The checks both layouts share before any chunk is written: the request,
@@ -458,9 +598,11 @@ fn preflight_physical_stage(
     }
 
     preflight_charges(stage, binding.selected_car_id)?;
-    let relation_preflight = preflight_relations(stage, binding.selected_car_id)?;
+    let withheld = withheld_open_sessions(stage)?;
+    let relation_preflight = preflight_relations(stage, binding.selected_car_id, &withheld)?;
 
     Ok(PhysicalStagePreflight {
+        withheld,
         roots: PhysicalRoots {
             global_settings: settings.value.into(),
             car: car.value.into(),
@@ -749,14 +891,23 @@ struct RelationPreflight {
 fn preflight_relations(
     stage: &SourceDbStage,
     selected_car_id: i64,
+    withheld: &WithheldOpenSessions,
 ) -> Result<RelationPreflight, SourceDbPhysicalFragmentError> {
     let mut referenced_address_ids = HashSet::new();
     let mut referenced_geofence_ids = HashSet::new();
+    // Rows only a withheld session names stay out of the head with it.
+    let mut withheld_address_ids = HashSet::new();
+    let mut withheld_geofence_ids = HashSet::new();
     for_each_page::<SourceDbDrivePhysicalV2_2, _>(stage, SourceDbStageTable::Drives, |row| {
         require_source_id(row.source_id, i64::from(row.value.id), "drives")?;
         if i64::from(row.value.car_id) != selected_car_id {
             return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
         }
+        let (referenced_address_ids, referenced_geofence_ids) = if withheld.drives.contains(&row.value.id) {
+            (&mut withheld_address_ids, &mut withheld_geofence_ids)
+        } else {
+            (&mut referenced_address_ids, &mut referenced_geofence_ids)
+        };
         referenced_address_ids.extend(
             [row.value.start_address_id, row.value.end_address_id]
                 .into_iter()
@@ -779,6 +930,12 @@ fn preflight_relations(
             if i64::from(row.value.car_id) != selected_car_id {
                 return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
             }
+            let (referenced_address_ids, referenced_geofence_ids) =
+                if withheld.charging_processes.contains(&row.value.id) {
+                    (&mut withheld_address_ids, &mut withheld_geofence_ids)
+                } else {
+                    (&mut referenced_address_ids, &mut referenced_geofence_ids)
+                };
             referenced_address_ids.extend(row.value.address_id.map(i64::from));
             referenced_geofence_ids.extend(row.value.geofence_id.map(i64::from));
             Ok(())
@@ -789,6 +946,9 @@ fn preflight_relations(
     for_each_page::<SourceDbAddressPhysicalV2_2, _>(stage, SourceDbStageTable::Addresses, |row| {
         require_source_id(row.source_id, i64::from(row.value.id), "addresses")?;
         if !referenced_address_ids.contains(&row.source_id) {
+            if withheld_address_ids.contains(&row.source_id) {
+                return Ok(());
+            }
             return Err(SourceDbPhysicalFragmentError::UnreferencedRelation {
                 table: "addresses",
                 source_id: row.source_id,
@@ -806,6 +966,9 @@ fn preflight_relations(
         |row| {
             require_source_id(row.source_id, i64::from(row.value.id), "geofences")?;
             if !referenced_geofence_ids.contains(&row.source_id) {
+                if withheld_geofence_ids.contains(&row.source_id) {
+                    return Ok(());
+                }
                 return Err(SourceDbPhysicalFragmentError::UnreferencedRelation {
                     table: "geofences",
                     source_id: row.source_id,
@@ -901,16 +1064,21 @@ fn append_parent_relations(
     accumulator.add_payload_group(rows, relations.serialized_bytes)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stream_drives(
     stage: &SourceDbStage,
     binding: &ProjectionBinding,
     limits: SourceDbPhysicalFragmentLimits,
+    withheld: &WithheldOpenSessions,
     accumulator: &mut PhysicalChunkAccumulator,
     emitted_address_ids: &mut HashSet<i32>,
     emitted_geofence_ids: &mut HashSet<i32>,
     flusher: &mut dyn ChunkFlush,
 ) -> Result<(), SourceDbPhysicalFragmentError> {
     for_each_page::<SourceDbDrivePhysicalV2_2, _>(stage, SourceDbStageTable::Drives, |row| {
+        if withheld.drives.contains(&row.value.id) {
+            return Ok(());
+        }
         emit_drive(
             stage,
             binding,
@@ -1002,10 +1170,12 @@ fn preflight_charges(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stream_charging_processes(
     stage: &SourceDbStage,
     binding: &ProjectionBinding,
     limits: SourceDbPhysicalFragmentLimits,
+    withheld: &WithheldOpenSessions,
     accumulator: &mut PhysicalChunkAccumulator,
     emitted_address_ids: &mut HashSet<i32>,
     emitted_geofence_ids: &mut HashSet<i32>,
@@ -1015,6 +1185,9 @@ fn stream_charging_processes(
         stage,
         SourceDbStageTable::ChargingProcesses,
         |row| {
+            if withheld.charging_processes.contains(&row.value.id) {
+                return Ok(());
+            }
             emit_charging_process(
                 stage,
                 binding,
@@ -1331,6 +1504,10 @@ pub enum SourceDbPhysicalFragmentError {
 #[cfg(test)]
 #[path = "physical_fragments/tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "physical_fragments/open_session_tests.rs"]
+mod open_session_tests;
 
 #[cfg(test)]
 mod n1_src_sync_physical_fragments_rs_display_tests {

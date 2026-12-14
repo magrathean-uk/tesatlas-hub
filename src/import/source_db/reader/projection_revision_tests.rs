@@ -312,6 +312,14 @@ const LEDGER: &[Pin] = &[
             "A rejected source TLS certificate now names itself in the connection error text and a reader error predicate. Only the displayed message moves; capture, decoding, projection and published rows for the same source rows are unchanged.",
         ),
     },
+    // A head leaves out the open drive or charge the recorder is still
+    // writing (with its children and the relation rows only it names), so the
+    // physical history published for a stage holding one differs.
+    Pin {
+        revision: 3,
+        sources: "46590eee12a5ae18de85c0ae32e0fa6e6d1c175a5f7a34d9d06385fc02f92a99",
+        decision: Decision::Bumped,
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -339,6 +347,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "870e5b02a3e1eb98a22d12053d8872a88c9c04c83412426bdc14995cea9afba1",
     "4f7c2f266be422f9b204253114211fdfccfd99c075ae5ec4fb08431c147d8970",
     "4f39c71df25b15a370406c7a049825168eabef46e46acb0184e5e2a51907ed11",
+    "6d9e1a5dcaa7458f23dda8193a7f20268046aa84969b94783198751c49f4c6e9",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

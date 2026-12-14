@@ -2748,6 +2748,7 @@ include!("refresh_tail_tests.rs");
 include!("refresh_route_tests.rs");
 include!("live_wire_tests.rs");
 include!("live_head_tests.rs");
+include!("open_session_head_tests.rs");
 #[path = "replay_corpus_tests.rs"]
 mod replay_corpus;
 

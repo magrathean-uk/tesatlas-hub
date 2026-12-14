@@ -286,6 +286,7 @@ pub fn write_staged_physical_stable_snapshot_v3_with_limits(
         roots,
         relations,
         logical_source_rows,
+        withheld,
     } = preflight_physical_stage(stage, &binding, snapshot_id, sequence, limits)?;
     let mut flusher = StableFlusher {
         writer,
@@ -297,7 +298,7 @@ pub fn write_staged_physical_stable_snapshot_v3_with_limits(
         built: Vec::new(),
     };
     if let Err(error) =
-        stream_stable_groups(stage, &binding, limits, &roots, relations, &mut flusher)
+        stream_stable_groups(stage, &binding, limits, &roots, relations, &withheld, &mut flusher)
     {
         flusher.cleanup();
         return Err(error);
@@ -332,6 +333,7 @@ fn stream_stable_groups(
     limits: SourceDbPhysicalFragmentLimits,
     roots: &PhysicalRoots,
     relation_preflight: RelationPreflight,
+    withheld: &WithheldOpenSessions,
     flusher: &mut StableFlusher<'_>,
 ) -> Result<(), SourceDbPhysicalFragmentError> {
     // Drives and charging processes own the address and geofence rows, and
@@ -340,6 +342,9 @@ fn stream_stable_groups(
     // month, then drives before charging processes, then primary key.
     let mut dated: Vec<((Month, Stream, i32), DatedRow)> = Vec::new();
     for_each_page::<SourceDbDrivePhysicalV2_2, _>(stage, SourceDbStageTable::Drives, |row| {
+        if withheld.drives.contains(&row.value.id) {
+            return Ok(());
+        }
         let month = Month::of_pg_us(row.value.start_date_pg_us);
         dated.push(((month, Stream::Drives, row.value.id), DatedRow::Drive(row)));
         Ok(())
@@ -348,6 +353,9 @@ fn stream_stable_groups(
         stage,
         SourceDbStageTable::ChargingProcesses,
         |row| {
+            if withheld.charging_processes.contains(&row.value.id) {
+                return Ok(());
+            }
             let month = Month::of_pg_us(row.value.start_date_pg_us);
             dated.push((
                 (month, Stream::Charging, row.value.id),
@@ -416,6 +424,9 @@ fn stream_stable_groups(
             require_source_id(row.source_id, i64::from(row.value.id), "positions")?;
             if i64::from(row.value.car_id) != binding.selected_car_id {
                 return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
+            }
+            if withheld.holds_position_of(&row.value) {
+                return Ok(());
             }
             let month = Month::of_pg_us(row.value.date_pg_us);
             positions.push(flusher, limits, month, row.value.into(), |snapshot, row| {

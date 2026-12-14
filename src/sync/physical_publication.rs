@@ -1136,6 +1136,15 @@ fn build_full_candidate(
         from_exclusive: head_sequence,
         to_inclusive: head_sequence,
     };
+    let withheld = crate::physical_fragments::withheld_open_sessions(stage)?;
+    if !withheld.is_empty() {
+        tracing::info!(
+            vehicle_id = %binding.vehicle_id,
+            drives = ?withheld.drives,
+            charging_processes = ?withheld.charging_processes,
+            "open sessions left out of the head; each reaches the App as a live root when it closes"
+        );
+    }
     let candidate = match physical_pack_layout() {
         PhysicalPackLayout::HeadBound => write_staged_physical_updates_snapshot_v3_with_limits(
             stage,
