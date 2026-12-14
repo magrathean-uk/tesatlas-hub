@@ -1,6 +1,10 @@
 # Install on Debian
 
-Tesatlas Hub targets Debian 13 on amd64 and ARM64. First
+Tesatlas Hub targets Debian 13 on amd64 and ARM64. The amd64 package also built,
+installed and ran unchanged on Ubuntu 24.04; every step below is the same there,
+and the PostgreSQL note under
+[Choose how the Hub reaches the database](#choose-how-the-hub-reaches-the-database)
+matters most on both. First
 [build a local package](build-from-source.md); no prebuilt releases are provided.
 The current `2026.36.2` package ships only `tesatlas-hub`: it has no command
 proxy, Fleet Telemetry receiver or other companion service. [Verify the package](../releases/verification.md)
@@ -141,10 +145,30 @@ unset SOURCE_PASSWORD
 
 ## Choose how the Hub reaches the database
 
-- **Private network, TLS off.** If the database server offers no TLS, the Hub
-  connects in clear only when every address the name resolves to is loopback or
-  a private network address (10/8, 172.16/12, 192.168/16). Public addresses need
-  verified TLS. Nothing more to do; use `SOURCE_URL` as set above.
+- **Private network, TLS off.** The Hub asks the database server whether it
+  offers TLS. If it does, the Hub uses TLS and verifies the certificate; it never
+  falls back to a clear connection after a failed certificate check. Only a
+  server that answers "no TLS" is read in clear, and only when every address the
+  name resolves to is loopback or private (10/8, 172.16/12, 192.168/16, link-local,
+  and the IPv6 loopback, unique-local and link-local ranges). Public addresses
+  need verified TLS. Loopback is not an exception: a recorder on the same
+  machine is probed like any other.
+
+  **PostgreSQL from the Debian or Ubuntu packages starts with `ssl = on` and a
+  self-signed "snakeoil" certificate**, so a recorder you installed from them
+  does offer TLS, and this option fails at `source-check` with only
+  `source_unavailable` (the PostgreSQL log says `could not accept SSL
+  connection: unexpected eof`). For a recorder on a private network that you do
+  not want to give a certificate, turn TLS off on the server, then reload it
+  (in a `postgresql.conf` or a file below its `conf.d/`; `SHOW ssl;` then
+  answers `off`):
+
+  ```conf
+  ssl = off
+  ```
+
+  A recorder that keeps `ssl = on` needs the next option instead. With TLS off
+  and nothing else to do, use `SOURCE_URL` as set above.
 - **Verified TLS.** Add `?sslmode=verify-full` to the URL. The Hub checks the
   server's certificate and its name against the system trust store, so a
   private certificate authority (CA) must be installed there first. Copy the CA
@@ -194,9 +218,38 @@ fixture of a few rows needed 30,786,191,360 bytes (about 29 GiB) free, however s
 history. Check `df -h /var/lib/tesatlas-hub` first; with less free space the import
 stops with `projection full snapshot needs ... free bytes` and publishes nothing.
 
-A first import of a few years of history takes minutes; the output ends with
-`"status":"imported"`. If it fails, nothing is published and the command's
-error names the cause.
+The time depends on the number of position rows and, above all, on the disk.
+As a guide, a history of about 12 million positions from a PostgreSQL on the
+same machine took about 25 minutes on 32 vCPUs with fast local storage, using
+four copy lanes; the data folder peaked at about 21 GB during the import and
+was about 2 GB afterwards. A
+small machine whose disk is slow at random reads can need more than an hour for
+the same history, and the command prints nothing for most of that time. Run it
+where a dropped terminal cannot stop it, such as `tmux`, or as a transient unit
+that logs to the journal:
+
+```sh
+systemd-run --unit=tesatlas-first-import --uid=tesatlas --property=Nice=10 \
+  /usr/bin/tesatlas-hub --config /etc/tesatlas-hub/config.toml migrate \
+  --source "$SOURCE_URL" --car-id "$CAR_ID" \
+  --postgres-password-file /etc/tesatlas-hub/source-password \
+  --online-snapshot --history-only --accept-schema-evidence
+journalctl -u tesatlas-first-import -f
+```
+
+The output ends with `"status":"imported"`. If it fails, nothing is published
+and the command's error names the cause.
+
+If the car was charging or driving when the import read the recorder, that
+session is still open in the snapshot. The import carries on and does not list
+the open session as completed history. A drive that was open is counted in
+`skippedOpenDrives`, which also counts old drives the recorder never closed, so
+a non-zero number is normal. When the recorder records the session's end, the
+Hub's next refresh adds it (see [How it stays current](#how-it-stays-current)).
+If the Hub finds it cannot apply that change in place, it reads the whole
+history again in the background while it keeps serving the previous one;
+`hub status` shows `historyFreshness.importing` as `true` until that finishes.
+This is expected after a first import during a charge, not a fault.
 
 ## Start and check
 
@@ -222,16 +275,54 @@ Hub can serve, which includes a Hub that has imported nothing yet, so check
 reports the last refresh (`outcome` `current` means the Hub matches the source).
 Do not send pairing or bearer credentials over this plain loopback listener.
 
+### Read the history on the loopback listener
+
+A Hub that listens on loopback only cannot pair a phone (`control pair` refuses
+with `device pairing requires configured TLS`), but you can read it from the
+machine itself. The plain listener protects every route except health, readiness
+and discovery with a private local bearer: a random token the Hub creates in
+`/var/lib/tesatlas-hub/secrets/local-api-token` (mode 0600, owned by `tesatlas`)
+the first time it starts on loopback. The request's `Host` header must be exactly
+the `bind` address and port, which `curl` sends when you use that address. Send
+the token from a pipe rather than a command-line argument, as `root`:
+
+```sh
+{ printf 'Authorization: Bearer '; cat /var/lib/tesatlas-hub/secrets/local-api-token; } |
+  curl -fsS -H @- http://127.0.0.1:8080/v1/vehicles
+```
+
+That lists the imported car. Add its `vehicle_id` to read
+`/v1/vehicles/<id>/drives` and `/charges` (see the [API guide](api.md)); the
+loopback bearer reads every vehicle and is not a paired device, so never copy it
+to another machine or into a script that leaves this one. The token exists only
+for the plain listener: once the Hub binds a private address with TLS (next
+section) the file is no longer used and phones pair instead.
+
 ### How it stays current
 
-The Hub refreshes from the source when the service starts and every 30 minutes
-(this interval is fixed). If the source is unreachable it keeps serving the
-previous history, reports the outcome in `historyFreshness` and tries again after
-one minute. After the source returns, or if the Hub was stopped while the
-recorder moved on, restarting the service catches up at once:
-`systemctl restart tesatlas-hub.service`. A refresh that adds to a very large
-history can need a manual import: stop the service, run the `migrate` command
-above again, then start it.
+The Hub refreshes from the source when the service starts. While it runs it asks
+the recorder one cheap question every 15 seconds, so a drive or charge that has
+ended appears within about that time, and it compares its whole copy with the
+recorder every 6 hours (both are set under `[history]` in the
+[configuration guide](configuration.md#history-refresh-of-a-history-only-hub)).
+If the source is unreachable it keeps serving the previous history, reports the
+outcome in `historyFreshness` and tries again after one minute. A refresh that
+ends `needs_attention` is retried every 30 minutes, and `stale` in
+`historyFreshness` turns `true` when nothing has succeeded for 30 minutes. After
+the source returns, or if the Hub was stopped while the recorder moved on,
+restarting the service catches up at once: `systemctl restart
+tesatlas-hub.service`. A refresh that adds to a very large history can need a
+manual import: stop the service, run the `migrate` command above again, then
+start it.
+
+Recreating the recorder's database from a dump of itself (restore, rename or
+swap) is not a change: the Hub compares row values, so a restore that gives the
+recorder's enumerated types new internal IDs but the same rows leaves the
+history as it was, and the next refresh reports it current. Rows that differ are
+refreshed as ordinary changes. A change to the recorder's geofences, or to more
+rows than a refresh can take in place, makes the Hub read the whole history
+again in the background; the previous history stays served and `/readyz` stays
+`ready` meanwhile. Older Hub builds treated every restore as a geofence change.
 
 Service controls are also available through:
 
@@ -266,7 +357,7 @@ echo "$LAN_IDENTITY"
 ```
 
 It prints `bind`, `publicUrl`, `certificatePath`, `privateKeyPath` and
-`tlsPin`. Put them in the configuration (or edit
+`tlsPin`. Put the values in the configuration (or edit
 `/etc/tesatlas-hub/config.toml` by hand with the printed values):
 
 <!-- journey: lan-config -->
@@ -283,13 +374,63 @@ public_url = "https://$LAN_IP:8443/"
 EOF
 ```
 
-Restart the Hub and check that it listens on that address alone:
+The `tlsPin` is the SHA-256 of the certificate's DER encoding, 64 lowercase hex
+digits. To verify it, hash the certificate file the same way and compare it with
+the printed pin (on a Mac, `shasum -a 256` replaces `sha256sum`):
+
+```sh
+openssl x509 -in "$LAN_CERT" -outform der | sha256sum
+```
+
+Restart the Hub and check that it listens on that address alone. Once it is
+serving, hashing what the listener presents must give the same digest
+(`openssl s_client -connect "$LAN_IP:8443" </dev/null | openssl x509 -outform der
+| sha256sum`); a different one means you are not talking to this Hub.
 
 <!-- journey: lan-restart -->
 ```sh
 systemctl restart tesatlas-hub.service
 ss -ltn 'sport = :8443'
 ```
+
+A history-only Hub has exactly one `bind`. Moving it to this address **removes
+the loopback listener**: `http://127.0.0.1:8080`, the health examples above and
+[the local read](#read-the-history-on-the-loopback-listener) stop answering.
+Check health over TLS with the certificate as the trust anchor (its name is the
+address), and use `hub status`, which needs no port:
+
+```sh
+curl -fsS --cacert "$LAN_CERT" "https://$LAN_IP:8443/healthz"
+curl -fsS --cacert "$LAN_CERT" "https://$LAN_IP:8443/readyz"
+hub status
+```
+
+`/healthz` and `/readyz` need no bearer; every other route needs a paired phone.
+
+### Start after the interface that carries the address
+
+`After=network-online.target` does not wait for a VPN or tunnel interface such as
+WireGuard (`wg-quick@wg0.service`). If the bind address is not on the machine
+yet when the Hub starts, binding fails, the unit retries every five seconds and
+after five starts in five minutes stays `failed`. Order the Hub after the unit
+that creates the address, and restart it with that unit:
+
+```sh
+systemctl edit tesatlas-hub.service
+```
+
+```ini
+[Unit]
+After=wg-quick@wg0.service
+Wants=wg-quick@wg0.service
+PartOf=wg-quick@wg0.service
+```
+
+`Wants` starts the interface with the Hub, `After` orders them and `PartOf`
+restarts the Hub when the interface is restarted or stopped. For an address that
+comes from `systemd-networkd` or another source, order after the unit that
+configures it, or after
+`sys-subsystem-net-devices-<interface>.device`.
 
 Create a single-use pairing link while the Hub runs and open it in the
 Tesatlas app on the phone:
@@ -299,14 +440,36 @@ Tesatlas app on the phone:
 hub control pair --label "My iPhone"
 ```
 
-The link expires after 15 minutes (`--expires-in-seconds` changes this). It
-carries the address and the certificate pin; the phone connects only to a Hub
-showing that certificate. List and revoke paired phones with:
+The link expires after 15 minutes. It carries the address and the certificate
+pin; the phone connects only to a Hub showing that certificate. Options:
+
+- `--expires-in-seconds N`: the lifetime, default 900. Any whole number of
+  seconds from 1 up is accepted and the Hub sets no upper limit, so keep it
+  short.
+- `--label TEXT`: the name you see in the list below, 1 to 128 bytes without
+  control characters (default `Tesatlas iPhone`).
+- Output: on a terminal the command prints a QR, then the link, the vehicles it
+  grants and its lifetime. Piped or redirected, it prints the same text without
+  the QR. `--no-qr` prints the link without the QR even on a terminal (use it
+  when the terminal is under 70 columns wide); `--qr` prints the QR even when
+  piped. `--json`, a hidden flag meant for scripts, prints one line of JSON (`pairingId`, `secret`, `expiresAtMs`,
+  `endpoint`, `tlsPin`, `pairingUri`). `--json` cannot be combined
+  with `--qr` or `--no-qr`, and `--qr` cannot be combined with `--no-qr`; the
+  command then stops with a usage error and creates nothing.
+- The link, the QR and the JSON are secrets that grant one pairing until used
+  or expired: do not log them or leave them on a shared screen.
+
+There is no command to cancel an invitation that nobody has claimed yet; it
+stays valid until it expires. A device that has paired can be revoked at once.
+List and revoke paired phones with:
 
 ```sh
 hub control paired-devices
 hub control revoke-device <device id>
 ```
+
+`paired-devices` lists claimed devices only, so a pending invitation does not
+appear in it.
 
 If the address changes, or before the certificate expires (397 days), run the
 same `lan-tls` command with the new address and `--renew`, update `bind` and

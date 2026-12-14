@@ -425,7 +425,9 @@ rmdir /srv/tesatlas-hub-restore
 If the refresh does not become `current`, `hub status` names the cause in
 `historyFreshness.reason`: `password_unreadable` is the password file (missing,
 wrong owner or mode, or at another path than the saved one), `source_unavailable`
-is the recorder or its certificate. Repair it, then restart
+is the recorder, its network path or its certificate (a recorder that offers TLS with a
+self-signed certificate fails here: see
+[Choose how the Hub reaches the database](../guides/install-debian.md#choose-how-the-hub-reaches-the-database)). Repair it, then restart
 (`systemctl restart tesatlas-hub.service`): a refresh that needs attention is retried
 only every 30 minutes, and a restart refreshes at once.
 

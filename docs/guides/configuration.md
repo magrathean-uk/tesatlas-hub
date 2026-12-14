@@ -341,15 +341,18 @@ source needs a distinct `--source-key` and `--new-import-source`.
 
 ### History refresh interval
 
-A Hub that serves imported history re-reads the source on its own. It checks
-once at start. After a refresh that ends `Current`, it checks again every 30
-minutes (`FRESHNESS_INTERVAL` in `src/runtime/history_refresh.rs`); the interval
-is fixed and has no configuration key. If the source cannot be reached, it tries
-once more after 60 seconds. After a second miss, or after any outcome that needs
-attention (`NeedsAttention`), it sets no timer: it waits for a refresh request,
-or on macOS for the Mac to wake from sleep, or for a restart. Read the last
-outcome as `historyFreshness.outcome` in `tesatlas-hub status`. A change in the
-source can therefore take up to 30 minutes to appear in the API.
+A Hub that serves imported history re-reads the source on its own. It refreshes
+once at start, then follows the two `[history]` settings above: a probe every
+`probe_interval_seconds` (default 15) that reads an ended drive or charge into
+the history within about that time, and a full comparison every
+`integrity_sweep_minutes` (default 360). If the source cannot be reached, it
+tries again after 60 seconds and then at every probe. A refresh that ends
+`needs_attention` is tried again after 30 minutes (sooner while a history rebuild
+is waiting for its turn), after a refresh request, on macOS when the Mac wakes
+from sleep, or at a restart. Read the last outcome as `historyFreshness.outcome`
+in `tesatlas-hub status`; `stale` is `true` when no refresh has succeeded for 30
+minutes. The 30-minute figure is the retry and staleness limit, not a refresh
+interval, and has no configuration key.
 
 ## Collector mode
 

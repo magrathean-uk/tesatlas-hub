@@ -14,7 +14,7 @@ Both steps are needed. Without the feature the variable is ignored; with the fea
 ## What is sent
 
 - Errors and panics (all of them, no sampling). No traces, spans or performance data.
-- Cron Monitor check-ins: `history-refresh` (each refresh run, expected every 30 minutes) and `hub-heartbeat` (every 5 minutes while the Hub is serving). A missed `hub-heartbeat` is the signal an uptime monitor can alert on.
+- Cron Monitor check-ins: `history-refresh` (each full comparison, expected every `integrity_sweep_minutes`, 6 hours by default) and `hub-heartbeat` (every 5 minutes while the Hub is serving). A missed `hub-heartbeat` is the signal an uptime monitor can alert on.
 
 The TypeScript SDK and the Home Assistant integration contain no reporting code and send nothing.
 

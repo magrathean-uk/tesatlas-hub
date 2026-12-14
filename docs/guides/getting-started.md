@@ -118,7 +118,7 @@ folder and refuses to overwrite an existing file.
 
 Your recorder continues while the Mac sleeps, shuts down or closes the app
 window.
-The local Hub updates on start, wake and its 30-minute refresh interval.
+The local Hub updates on start, wake and its regular checks (a 15 second probe and a 6 hour full comparison).
 If the source is unavailable, the previous history stays readable. Check the
 last source observation and the last successful import on the dashboard.
 Hub retries once after one minute, then waits for the next wake or restart.

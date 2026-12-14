@@ -72,9 +72,17 @@ the persisted Tesla account credentials. It stays stopped across logins until
 
 `take-over-source-token` uses the source application's database role. For a
 remote source, use `?sslmode=verify-full` on the `--source` URL or forward
-PostgreSQL through SSH and connect to `127.0.0.1`. Hub requires verified TLS
-by default except on literal loopback addresses, where it skips the TLS
-probe unless you specify `?sslmode=verify-full`.
+PostgreSQL through SSH and connect to `127.0.0.1`. For this command Hub
+requires verified TLS by default except on literal loopback addresses, where it
+skips the TLS probe unless you specify `?sslmode=verify-full`. That exception is
+for take-over, and for a Hub whose configuration is not history-only. When the
+configuration is history-only (the Debian route), `source-check` and `migrate`
+read with the restricted history role and always probe, even on `127.0.0.1`. If
+the server offers TLS they verify its certificate against the system trust store
+and never fall back to a clear connection, so a PostgreSQL started with
+`ssl = on` and a self-signed certificate fails with `source_unavailable` until
+you turn `ssl` off or trust its certificate; see
+[Choose how the Hub reaches the database](install-debian.md#choose-how-the-hub-reaches-the-database).
 
 Only on a trusted private network, `--allow-plaintext-source` permits
 unencrypted take-over if PostgreSQL declines TLS and every resolved address

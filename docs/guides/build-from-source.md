@@ -178,7 +178,7 @@ companion-service installation, live collection or Mac App-to-Debian acceptance.
 
 Linux runs ordinary `serve` with CLI/systemd controls; the macOS source-run control
 app and its development-mode admission remain separate. See
-[Debian service operation](install-debian.md#start-and-inspect).
+[Debian service operation](install-debian.md#start-and-check).
 
 ## Debian core package
 

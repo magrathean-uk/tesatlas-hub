@@ -312,7 +312,7 @@ docker compose --profile history exec hub-history tesatlas-hub \
 The history Hub's health check calls the running service's operator channel
 (`control paired-devices`); the stock TLS probe dials `127.0.0.1` with a DNS name
 and cannot reach this listener. It proves the service is alive; `/readyz` over
-HTTPS reports serving state. The Hub re-imports on start and every 30 minutes.
+HTTPS reports serving state. The Hub refreshes on start, then follows its 15 second probe and 6 hour full comparison (see [History refresh](configuration.md#history-refresh-of-a-history-only-hub)).
 Restarting it, or `docker compose --profile history down` and `up`, keeps the
 data and every pairing: the volume `tesatlas-hub-history-data` is only removed by
 an explicit `docker volume rm`.
@@ -352,7 +352,7 @@ docker compose --profile history run --rm --no-deps hub-history \
 ```
 
 Do this before the first `migrate` and give `migrate` the same
-`?sslmode=verify-full` URL; it stores the source, so the start-up and 30-minute
+`?sslmode=verify-full` URL; it stores the source, so the start-up and later
 refreshes use the same verified connection. If the Hub is already running,
 `docker compose --profile history up -d hub-history` recreates it with the
 mount, and `exec hub-history tesatlas-hub ... source-check` replaces `run` (which
