@@ -778,3 +778,82 @@ fn stream_session_terminal_completion_is_explicit_and_idempotence_fenced() {
     assert_eq!(unsubscribe, None);
     assert!(completed.is_some());
 }
+
+#[test]
+fn recorder_gap_other_car_cannot_replace_staged_session_or_advance_watermarks() {
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path()).unwrap();
+    let (source, vehicle) = test_registered_vehicle(&store);
+    let source = source.source_id;
+    let vehicle = vehicle.vehicle_id;
+    let session = |car_id, max_id| {
+        let mut session = crate::source_db_projection::SourceDbOpenSession {
+            car_id,
+            state: Some(crate::source_db_projection::SourceDbState {
+                id: 1,
+                car_id,
+                state: "online".into(),
+                start_date_ms: 1_000,
+                end_date_ms: None,
+            }),
+            ..Default::default()
+        };
+        session.watermarks.positions.max_id = Some(max_id);
+        session
+    };
+    let active = session(101, 1);
+    let matching = session(101, 2);
+    let other = session(202, 999);
+    other.validate().unwrap();
+    assert!(matches!(
+        store.seed_imported_open_session(source, vehicle, 101, &other, 1_000),
+        Err(StoreError::InvalidLifecycleSession)
+    ));
+    store
+        .seed_imported_open_session(source, vehicle, 101, &active, 1_000)
+        .unwrap();
+    let run = store
+        .begin_import_generation(source, vehicle, 101, 2_000)
+        .unwrap();
+    store
+        .stage_import_generation_session(run, &matching)
+        .unwrap();
+    assert!(store.stage_import_generation_session(run, &other).is_err());
+
+    // Simulate a mismatched stage written by a predecessor.
+    let db = store.open().unwrap();
+    let old: String = db
+        .query_row(
+            "SELECT session_json FROM import_generation_sessions WHERE run_id=?1",
+            [run.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<crate::source_db_projection::SourceDbOpenSession>(&old).unwrap(),
+        matching
+    );
+    db.execute(
+        "UPDATE import_generation_sessions SET session_json=?1 WHERE run_id=?2",
+        params![serde_json::to_string(&other).unwrap(), run.to_string()],
+    )
+    .unwrap();
+    assert!(matches!(
+        store.promote_import_generation(run, source, vehicle, 101, 2_000),
+        Err(StoreError::InvalidLifecycleSession)
+    ));
+    assert_eq!(
+        store.load_imported_open_session(source, vehicle).unwrap(),
+        Some(active)
+    );
+    store
+        .stage_import_generation_session(run, &matching)
+        .unwrap();
+    store
+        .promote_import_generation(run, source, vehicle, 101, 2_000)
+        .unwrap();
+    assert_eq!(
+        store.load_imported_open_session(source, vehicle).unwrap(),
+        Some(matching)
+    );
+}

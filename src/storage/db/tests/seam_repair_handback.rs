@@ -530,3 +530,54 @@ fn always_on_handback_defers_only_the_vehicle_with_an_unappliable_observation() 
     assert!(end_always_on_recording(&connection, end + 1).unwrap().is_none());
     store.begin_import_generation(source, healthy.vehicle_id, car, end + 2).expect("imports resume");
 }
+
+#[test]
+fn recorder_gap_deferred_drive_is_adopted_after_handback() {
+    let (_temporary, store, vehicle, binding, _car) = seam_store();
+    let car_id = binding.selected_car_id;
+    seam_window(&store, 1, SEAM_T, Some(SEAM_T + 60 * SEAM_MINUTE));
+    let start = SEAM_T + 30 * SEAM_MINUTE;
+    let positions = seam_repair_hub_positions(car_id, OPEN_DRIVE, start, 25);
+    seam_repair_collect_open_drive(&store, &vehicle, car_id, OPEN_DRIVE, start, &positions);
+    // The import brings a newer open drive.
+    let drive_start = SEAM_T + 70 * SEAM_MINUTE;
+    let session = SourceDbOpenSession {
+        car_id,
+        drive: Some(
+            serde_json::from_value(serde_json::json!({
+                "id": 90, "car_id": car_id, "start_date_ms": drive_start
+            }))
+            .expect("source open drive"),
+        ),
+        drive_positions: (0..3)
+            .map(|minute| {
+                serde_json::from_value(serde_json::json!({
+                    "id": 900 + minute, "car_id": car_id, "drive_id": 90,
+                    "date_ms": drive_start + minute * SEAM_MINUTE,
+                    "latitude": 47.5, "longitude": 19.0
+                }))
+                .expect("source open position")
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let publish = || {
+        let run = store.begin_import_generation(binding.account_id, vehicle.vehicle_id, car_id, 3_000).unwrap();
+        store.stage_import_generation_session(run, &session).unwrap();
+        store.promote_import_generation(run, binding.account_id, vehicle.vehicle_id, car_id, 3_000).unwrap();
+    };
+    publish();
+    assert_eq!(seam_repair_open_drive(&store, &vehicle), Some(OPEN_DRIVE));
+    assert_eq!(seam_repair_open_rows(&store, &vehicle).len(), 25);
+    seam_window(&store, 2, SEAM_T + 61 * SEAM_MINUTE, None);
+    assert_eq!(seal_restored_open_windows(&store.open().unwrap(), None).unwrap(), 1);
+    assert_eq!(seam_repair_open_drive(&store, &vehicle), None);
+    for _ in 0..2 {
+        publish();
+        let (_, state) = seam_repair_handback_lifecycle(&store, &vehicle);
+        assert_eq!(state.open_drive.as_ref().map(|drive| drive.id), Some(90));
+        assert_eq!(state.phase, crate::lifecycle::VehiclePhase::Driving);
+        assert_eq!(seam_repair_open_rows(&store, &vehicle).iter()
+            .filter(|(_, domain, parent)| domain == "position" && *parent == Some(90)).count(), 3);
+    }
+}

@@ -1992,6 +1992,9 @@ impl HubStore {
         if car_id <= 0 {
             return Err(StoreError::InvalidLifecycleCarId);
         }
+        if session.car_id != car_id {
+            return Err(StoreError::InvalidLifecycleSession);
+        }
         validate_timestamp("open session updated_at_ms", updated_at_ms)?;
         session
             .validate()

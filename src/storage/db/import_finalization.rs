@@ -2479,10 +2479,10 @@ impl HubStore {
                 "INSERT INTO import_generation_sessions(run_id, session_json)
                  SELECT ?1, ?2 WHERE EXISTS(
                     SELECT 1 FROM import_generations
-                    WHERE run_id = ?1 AND status = 'staging'
+                    WHERE run_id = ?1 AND status = 'staging' AND car_id = ?3
                  )
                  ON CONFLICT(run_id) DO UPDATE SET session_json = excluded.session_json",
-                params![run_id.to_string(), encoded],
+                params![run_id.to_string(), encoded, session.car_id],
             )
             .map_err(StoreError::ImportGeneration)?;
         if updated == 0 {

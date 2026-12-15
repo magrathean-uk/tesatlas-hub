@@ -179,6 +179,9 @@ fn promote_imported_open_session_in_transaction(
     if source_id.is_nil() || vehicle_id.is_nil() || car_id <= 0 {
         return Err(StoreError::InvalidLifecycleCarId);
     }
+    if session.car_id != car_id {
+        return Err(StoreError::InvalidLifecycleSession);
+    }
     validate_timestamp("open session updated_at_ms", updated_at_ms)?;
     session
         .validate()
@@ -255,6 +258,21 @@ fn promote_imported_open_session_in_transaction(
         previous_state.as_ref(),
     )
     .map_err(|_| StoreError::InvalidLifecycleSession)?;
+    // The digest identifies the input. Only claim parents whose rows
+    // were admitted. An unchanged retry can then adopt a deferred parent
+    // after handback without resurrecting a previously adopted one.
+    if let Some(refs) = seeded.imported_open.as_mut() {
+        let prior = previous_state.as_ref().and_then(|state| state.imported_open.as_ref())
+            .filter(|old| old.source_id == refs.source_id && old.content_sha256 == refs.content_sha256);
+        if kept_open.is_some() && prior.and_then(|old| old.drive_source_row_id).is_none() {
+            refs.drive_source_row_id = None;
+            refs.drive_position_count = 0;
+        }
+        if kept_open_charge.is_some() && prior.and_then(|old| old.charge_source_row_id).is_none() {
+            refs.charge_source_row_id = None;
+            refs.charge_sample_count = 0;
+        }
+    }
     if kept_open.is_some()
         && let Some(previous) = previous_state.as_ref()
     {

@@ -450,16 +450,27 @@ pub fn seed_imported_open_session_state(
     if same_open_refs {
         return Ok(state);
     }
+    // A retained native parent can defer just one part of a snapshot.
+    // On replay preserve any other parent that has already advanced or closed.
+    let prior = state.imported_open.as_ref().filter(|old| {
+        old.source_id == refs.source_id && old.content_sha256 == refs.content_sha256
+    });
+    if prior.is_none_or(|old| old.drive_source_row_id != refs.drive_source_row_id) {
+        state.open_drive = session
+            .drive
+            .as_ref()
+            .map(|row| open_drive_from_source(row, &session.drive_positions));
+    }
+    if prior.is_none_or(|old| old.charge_source_row_id != refs.charge_source_row_id) {
+        state.open_charge = session
+            .charge
+            .as_ref()
+            .map(|row| open_charge_from_source(row, &session.charge_samples));
+    }
+    if prior.is_none() {
+        state.open_state = session.state.as_ref().map(open_state_from_source);
+    }
     state.imported_open = Some(refs);
-    state.open_drive = session
-        .drive
-        .as_ref()
-        .map(|row| open_drive_from_source(row, &session.drive_positions));
-    state.open_charge = session
-        .charge
-        .as_ref()
-        .map(|row| open_charge_from_source(row, &session.charge_samples));
-    state.open_state = session.state.as_ref().map(open_state_from_source);
     // Design 2.2 D5: a seeded open drive or charge owns its own energy, so no
     // earlier plug-in continues through it.
     if state.open_drive.is_some() || state.open_charge.is_some() {
