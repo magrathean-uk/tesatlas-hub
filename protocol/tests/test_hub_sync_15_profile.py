@@ -1723,17 +1723,36 @@ class LiveOverlayProfileTests(unittest.TestCase):
 
     # Profile document and prose
 
-    def test_docs_say_the_profile_is_a_candidate_that_no_hub_serves_and_state_the_new_rules(self):
+    def assert_conditional_overlay_serving(self, readme, doc):
+        self.assertIn("`sync.live` capability) to a PhysicalV3 head; a Hub that runs the overlay serves it.", readme)
+        self.assertIn("is a candidate that adds a live overlay to a PhysicalV3 head. A Hub that runs the live overlay "
+                      "serves it; any other Hub answers its selector with the empty `406`.", doc)
+        for text in (readme, doc):
+            self.assertNotIn("No Hub serves it yet", text)
+            self.assertNotIn("no Hub serves it yet", text)
+
+    def test_overlay_serving_docs_reject_unconditional_availability_and_absence(self):
+        readme = " ".join((ROOT / "README.md").read_text().split())
+        doc = " ".join((ROOT / "docs/reference/hub-sync.md").read_text().split())
+        self.assert_conditional_overlay_serving(readme, doc)
+        for incorrect in ("All Hubs serve it.", "No Hub serves it yet."):
+            with self.subTest(incorrect=incorrect), self.assertRaises(AssertionError):
+                self.assert_conditional_overlay_serving(
+                    readme.replace("a Hub that runs the overlay serves it.", incorrect), doc)
+            with self.subTest(incorrect=incorrect, document="reference"), self.assertRaises(AssertionError):
+                self.assert_conditional_overlay_serving(
+                    readme, doc.replace("A Hub that runs the live overlay serves it; any other Hub answers its "
+                                        "selector with the empty `406`.", incorrect))
+
+    def test_docs_say_the_profile_is_a_conditionally_served_candidate_and_state_the_new_rules(self):
         def squashed(path):
             return " ".join((ROOT / path).read_text().split())
         readme, doc = squashed("README.md"), squashed("docs/reference/hub-sync.md")
         self.assertIn("The candidate `hub-sync-v1@1.5.0` adds a live overlay", readme)
-        self.assertIn("`sync.live` capability) to a PhysicalV3 head; no Hub serves it yet.", readme)
         self.assertIn("`profiles/hub-sync-v1/1.5.0/` — candidate live overlay", readme)
-        self.assertIn("is a candidate that adds a live overlay to a PhysicalV3 head. No Hub serves it yet. A Hub lists the "
-                      "discovery capability `sync.live` if and only if it serves the overlay and the discovery profile it "
-                      "names defines that token; a Hub that does not serve the overlay answers the 1.5 selector with an "
-                      "empty `406`.", doc)
+        self.assertIn("A Hub lists the discovery capability `sync.live` if and only if it serves the overlay and the "
+                      "discovery profile it names defines that token; a Hub that does not serve the overlay answers the "
+                      "1.5 selector with an empty `406`.", doc)
         self.assertIn(DOC_CAPABILITY_SENTENCE, doc)
         self.assertIn(DOC_RETENTION_SENTENCE, doc)
         self.assertIn(DOC_WATERMARK_SENTENCE, doc)
