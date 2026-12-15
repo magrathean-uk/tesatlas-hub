@@ -183,6 +183,21 @@ payload alone. Follow the [administrator cleanup](../guides/install-macos.md#ins
 only after all local users have replaced or removed their older agents.
 Local apps are ad-hoc signed and unnotarised.
 
+### Resuming an interrupted history download
+
+An older Hub may have signed two lists of packs for the same snapshot and
+kept the phone's last selection only in memory. After a restart, upgrade or
+rollback, a bundle request for that snapshot can return an empty HTTP 404.
+Keep the verified chunks. Fetch the remaining objects by digest from the
+signed manifest or request a fresh manifest. Check the signature, length
+and digest before using each object. A response with no remaining bytes
+completes the download only if every listed chunk has already been verified.
+
+Readers that understand the roots-first layout select `hub-sync-v1@1.9.0`.
+A 1.8 reader may receive HTTP 406 when the Hub cannot offer a compatible
+layout. Use the supported head-bound bootstrap in that case. The
+[Protocol guide](../../protocol/README.md) describes the selectors.
+
 ### Going back to an earlier build of the same schema
 
 Every build has its own Debian version (see

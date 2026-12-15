@@ -574,6 +574,75 @@ async fn interrupted_bundle_after_restart_follows_last_signed_selection_even_wit
 }
 
 #[tokio::test]
+async fn legacy_bundle_with_two_possible_manifests_never_returns_an_empty_success() {
+    let _stable = StableChunksOn::new();
+    let hub = hub();
+    let head = hub.publish("legacy-resume", SMALL).await;
+    let uri = format!("/v1/vehicles/{}/sync/bundle?manifest_id={}", hub.vehicle_id, head.snapshot_id);
+    let bound = hub.selected(hub_sync_v1::HUB_SYNC_PROFILE_14).await;
+    assert_eq!(bound.status(), StatusCode::OK);
+    let bound = chunk_list(&serde_json::from_slice(&bytes_of(bound).await).unwrap());
+    let stable = hub.selected(STABLE).await;
+    assert_eq!(stable.status(), StatusCode::OK);
+    let stable = chunk_list(&serde_json::from_slice(&bytes_of(stable).await).unwrap());
+    assert!(stable.len() > bound.len());
+
+    // Older publishers retained both lease sets but kept the last choice
+    // in memory. On upgrade the two signed documents share a snapshot id.
+    hub.store.open().unwrap().execute("DELETE FROM device_bundle_selections", []).unwrap();
+    let resume = format!("{uri}&from_chunk={}", bound.len());
+    for path in [&resume, &uri] {
+        let response = hub.get(path).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(bytes_of(response).await.is_empty());
+    }
+    // The reader can keep all verified frames and complete by digest.
+    for (digest, _) in &stable {
+        let response = hub.get(&pack_path(*digest)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(Sha256Digest::of_bytes(&bytes_of(response).await), *digest);
+    }
+    assert_eq!(hub.selected(STABLE).await.status(), StatusCode::OK);
+    let frames = bundle_digests(&bundle_body(hub.get(&resume).await).await);
+    assert_eq!(frames.len(), stable.len() - bound.len());
+    assert_eq!(frames[0].1, stable[bound.len()].0);
+}
+
+#[tokio::test]
+async fn a_rollback_writer_cannot_leave_a_stale_bundle_choice_on_reupgrade() {
+    let _stable = StableChunksOn::new();
+    let hub = hub();
+    let head = hub.publish("rollback-resume", SMALL).await;
+    let uri = format!("/v1/vehicles/{}/sync/bundle?manifest_id={}", hub.vehicle_id, head.snapshot_id);
+    let old = hub.selected(hub_sync_v1::HUB_SYNC_PROFILE_14).await;
+    assert_eq!(old.status(), StatusCode::OK);
+    let pack = chunk_list(&serde_json::from_slice(&bytes_of(old).await).unwrap())[0].0;
+    assert_eq!(hub.selected(STABLE).await.status(), StatusCode::OK);
+
+    // A current rebase can renew the same object without selecting it.
+    let offers = [crate::db::PackOffer { digest: pack, kind: crate::db::PackOfferKind::Physical }];
+    let recorded = hub.store.record_pack_offers_at(
+        hub.phone.device_id, hub.vehicle_id, &head.receipt_id, &offers, current_epoch_ms().unwrap(),
+    ).unwrap();
+    assert!(matches!(recorded, crate::db::PackOfferRecord::Recorded));
+    let stable = bundle_digests(&bundle_body(hub.get(&uri).await).await);
+    assert_ne!(stable[0].1, pack);
+
+    // An older binary hands out the bound shape again. Like the real
+    // upsert, this may extend a lease without changing its first timestamp.
+    hub.store.open().unwrap().execute(
+        "INSERT INTO device_pack_offers SELECT * FROM device_pack_offers WHERE sha256=?1
+         ON CONFLICT(device_id, vehicle_id, sha256) DO UPDATE SET
+             expires_at_ms=excluded.expires_at_ms+1",
+        [pack.to_string()],
+    ).unwrap();
+    assert_eq!(hub.get(&uri).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(hub.selected(hub_sync_v1::HUB_SYNC_PROFILE_14).await.status(), StatusCode::OK);
+    let frames = bundle_digests(&bundle_body(hub.get(&uri).await).await);
+    assert_eq!(frames[0].1, pack);
+}
+
+#[tokio::test]
 async fn an_ambiguous_reader_cannot_be_sent_a_multi_chunk_roots_first_layout() {
     let _stable = StableChunksOn::new();
     let hub = hub();

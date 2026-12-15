@@ -321,6 +321,14 @@ impl HubStore {
         let mut device_bytes =
             leased_bytes(&transaction, Some(device.as_str()), expiry_cutoff_ms)?;
         let mut store_bytes = leased_bytes(&transaction, None, expiry_cutoff_ms)?;
+        // A rebase can renew physical leases without selecting a new
+        // bootstrap. Preserve the choice across the rollback guard.
+        let choice = match selected.bootstrap {
+            None if offers.iter().any(|offer| matches!(offer.kind, PackOfferKind::Physical)) => {
+                recorded_bundle_shape(&transaction, device_id, vehicle_id, snapshot)?
+            }
+            other => other,
+        };
         let mut unleased = 0_usize;
         for offer in offers {
             let digest = offer.digest.to_string();
@@ -393,7 +401,7 @@ impl HubStore {
             tracing::warn!(%vehicle_id, "pack offer refused: the offer lease cap is reached");
             return Err(StoreError::PhysicalV3AdmissionConflict);
         }
-        if let Some(shape) = selected.bootstrap {
+        if let Some(shape) = choice {
             // Commit with the offers while this exact public head and the
             // device's grant are still pinned by the write transaction.
             transaction.execute(

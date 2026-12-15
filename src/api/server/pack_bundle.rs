@@ -106,10 +106,10 @@ fn resolve_head(
 ) -> HeadLookup {
     match cache.heads.served_head(store, vehicle_id) {
         Ok(crate::db::ServedHeadState::Served(head)) if head.snapshot_id == manifest_id => {
-            let Ok(now_ms) = current_epoch_ms() else { return HeadLookup::Unavailable };
-            match store.device_selected_stable_bundle_at(device_id, vehicle_id, manifest_id, now_ms) {
-                Ok(false) => {}
-                Ok(true) => return stable_chunks(store, vehicle_id, manifest_id),
+            match store.device_bundle_shape(device_id, vehicle_id, manifest_id) {
+                Ok(Some(crate::db::BundleShape::HeadBound)) => {}
+                Ok(Some(crate::db::BundleShape::Stable)) => return stable_chunks(store, vehicle_id, manifest_id),
+                Ok(None) => return HeadLookup::Unknown,
                 Err(error) => {
                     tracing::error!(%error, %vehicle_id, "cannot tell which manifest a bundle follows");
                     return HeadLookup::Unavailable;

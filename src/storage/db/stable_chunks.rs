@@ -4,7 +4,7 @@
 // (its packs name the head) as before; beside it the Hub keeps a second,
 // stable representation of the same rows whose packs name no head, so an
 // unchanged month is the same object in the next head. The stable manifest
-// is served only to a manifest request that selects 1.8.0. These rows are
+// is served only to a compatible selector (1.8 or 1.9). These rows are
 // part of the pack reference set, so reclaim, repair and backup keep the
 // objects they name.
 
@@ -28,7 +28,17 @@ CREATE TABLE IF NOT EXISTS device_bundle_selections (
     stable INTEGER NOT NULL CHECK(stable IN (0, 1)),
     PRIMARY KEY(device_id, vehicle_id),
     FOREIGN KEY (device_id, vehicle_id) REFERENCES device_vehicle_grants(device_id, vehicle_id) ON DELETE CASCADE
-) STRICT, WITHOUT ROWID;";
+) STRICT, WITHOUT ROWID;
+-- A pre-selection binary can serve a different layout during rollback.
+-- Its physical offer upsert must invalidate the previous decision, even if
+-- the clock went back and the lease timestamps did not change. A current
+-- writer records or preserves the choice in the same transaction.
+CREATE TRIGGER IF NOT EXISTS invalidate_bundle_on_physical_offer
+BEFORE INSERT ON device_pack_offers WHEN NEW.kind = 'physical'
+BEGIN
+    DELETE FROM device_bundle_selections
+    WHERE device_id = NEW.device_id AND vehicle_id = NEW.vehicle_id;
+END;";
 
 /// The 1.3.0 bound on the chunks of one manifest.
 const MAX_STABLE_CHUNKS: usize = 1771;
@@ -79,8 +89,9 @@ fn physical_v3_stable_chunks_present(connection: &Connection) -> Result<bool, St
 fn physical_v3_stable_chunks_table(connection: &Connection) -> Result<(), StoreError> {
     let present = |connection: &Connection| -> Result<bool, StoreError> {
         connection.query_row(
-            "SELECT COUNT(*) = 2 FROM sqlite_schema WHERE type = 'table'
-              AND name IN ('physical_v3_stable_chunks', 'device_bundle_selections')",
+            "SELECT COUNT(*) = 3 FROM sqlite_schema
+              WHERE (type = 'table' AND name IN ('physical_v3_stable_chunks', 'device_bundle_selections'))
+                 OR (type = 'trigger' AND name = 'invalidate_bundle_on_physical_offer')",
             [], |row| row.get(0),
         ).map_err(StoreError::Migrate)
     };
@@ -340,56 +351,49 @@ impl HubStore {
         Ok(None)
     }
 
-    /// Each device and grant has at most one selection. Its two manifests
-    /// share a snapshot ID, so neither lease expiry nor a restart can decide
-    /// the shape. A legacy offer without a selection uses the old lease rule.
-    pub(crate) fn device_selected_stable_bundle_at(
+    /// Before selections were durable both manifests shared one ID and
+    /// only the running process knew which was last. Leases cannot prove
+    /// it: they can overlap, expire or be skipped at the byte budget. An
+    /// unknown representation requires a new manifest or per-digest GETs.
+    pub(crate) fn device_bundle_shape(
         &self,
         device_id: Uuid,
         vehicle_id: Uuid,
         snapshot_id: Uuid,
-        now_ms: i64,
-    ) -> Result<bool, StoreError> {
-        let connection = self.open_read_only_connection()?;
-        if !physical_v3_stable_chunks_present(&connection)? || !device_pack_offers_present(&connection)? {
-            return Ok(false);
+    ) -> Result<Option<BundleShape>, StoreError> {
+        let mut connection = self.open_read_only_connection()?;
+        let tx = connection.transaction().map_err(StoreError::Begin)?;
+        if !physical_v3_stable_chunks_present(&tx)? {
+            return Ok(Some(BundleShape::HeadBound));
         }
-        let present: bool = connection.query_row(
+        let present: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema
               WHERE type='table' AND name='device_bundle_selections')",
             [], |row| row.get(0),
         ).map_err(StoreError::Query)?;
-        if present && let Some(stable) = connection.query_row(
-            "SELECT stable FROM device_bundle_selections
-              WHERE device_id=?1 AND vehicle_id=?2 AND snapshot_id=?3",
-            params![device_id.to_string(), vehicle_id.to_string(), snapshot_id.to_string()],
-            |row| row.get(0),
-        ).optional().map_err(StoreError::Query)? {
-            return Ok(stable);
+        if present && let Some(shape) = recorded_bundle_shape(&tx, device_id, vehicle_id, snapshot_id)? {
+            return Ok(Some(shape));
         }
-        let leased = |sql: &str| -> Result<(i64, i64), StoreError> {
-            connection
-                .query_row(
-                    sql,
-                    params![device_id.to_string(), vehicle_id.to_string(), snapshot_id.to_string(), now_ms],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(StoreError::Query)
-        };
-        let (stable_total, stable_leased) = leased(
-            "SELECT count(*), count(offer.sha256) FROM physical_v3_stable_chunks AS chunk
-               LEFT JOIN device_pack_offers AS offer
-                 ON offer.sha256 = chunk.sha256 AND offer.device_id = ?1
-                AND offer.vehicle_id = ?2 AND offer.expired = 0 AND offer.expires_at_ms > ?4
-              WHERE chunk.vehicle_id = ?2 AND chunk.snapshot_id = ?3",
-        )?;
-        let (bound_total, bound_leased) = leased(
-            "SELECT count(*), count(offer.sha256) FROM pending_physical_v3_packs AS pack
-               LEFT JOIN device_pack_offers AS offer
-                 ON offer.sha256 = pack.sha256 AND offer.device_id = ?1
-                AND offer.vehicle_id = ?2 AND offer.expired = 0 AND offer.expires_at_ms > ?4
-              WHERE pack.snapshot_id = ?3",
-        )?;
-        Ok(stable_total > 0 && stable_leased == stable_total && bound_leased < bound_total)
+        let ambiguous: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM physical_v3_stable_chunks
+              WHERE vehicle_id = ?1 AND snapshot_id = ?2)",
+            params![vehicle_id.to_string(), snapshot_id.to_string()],
+            |row| row.get(0),
+        ).map_err(StoreError::Query)?;
+        Ok((!ambiguous).then_some(BundleShape::HeadBound))
     }
+}
+
+fn recorded_bundle_shape(
+    connection: &Connection,
+    device_id: Uuid,
+    vehicle_id: Uuid,
+    snapshot_id: Uuid,
+) -> Result<Option<BundleShape>, StoreError> {
+    connection.query_row(
+        "SELECT stable FROM device_bundle_selections
+          WHERE device_id=?1 AND vehicle_id=?2 AND snapshot_id=?3",
+        params![device_id.to_string(), vehicle_id.to_string(), snapshot_id.to_string()],
+        |row| Ok(if row.get(0)? { BundleShape::Stable } else { BundleShape::HeadBound }),
+    ).optional().map_err(StoreError::Query)
 }
