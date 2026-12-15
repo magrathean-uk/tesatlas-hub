@@ -759,6 +759,30 @@ fn scenario_steps(name: &str) -> Vec<String> {
     steps
 }
 
+/// Independently enumerate closed parents and their children from fixture
+/// PostgreSQL. The replay goldens cannot authorise a partial or mixed mirror.
+fn verify_closed_history(server: &Server, hub: &ReplayHub, car: i64) {
+    let mirror = &hub.clients[&car].mirror;
+    server.runtime.block_on(async {
+        let source = server.owner("source_fixture").await;
+        for (table, sql) in [
+            ("drives", "SELECT id::bigint FROM drives WHERE car_id = $1::bigint AND end_date IS NOT NULL ORDER BY 1"),
+            ("positions", "SELECT p.id::bigint FROM positions p JOIN drives d ON d.id = p.drive_id
+                WHERE d.car_id = $1::bigint AND d.end_date IS NOT NULL ORDER BY 1"),
+            ("charging_processes", "SELECT id::bigint FROM charging_processes
+                WHERE car_id = $1::bigint AND end_date IS NOT NULL ORDER BY 1"),
+            ("charges", "SELECT c.id::bigint FROM charges c JOIN charging_processes p ON p.id = c.charging_process_id
+                WHERE p.car_id = $1::bigint AND p.end_date IS NOT NULL ORDER BY 1"),
+        ] {
+            let expected: Vec<i64> = source.query(sql, &[&car]).await.unwrap()
+                .iter().map(|row| row.get(0)).collect();
+            let actual: Vec<i64> = mirror.rows.get(table).into_iter()
+                .flat_map(|rows| rows.keys().copied()).collect();
+            assert_eq!(actual, expected, "closed {table} for car {car}");
+        }
+    });
+}
+
 /// One import-and-refresh scenario: every step's outputs per car.
 fn replay_scenario(server: &Server, name: &str, cars: &[i64]) -> Vec<serde_json::Value> {
     let mut hub = ReplayHub::new();
@@ -776,6 +800,9 @@ fn replay_scenario(server: &Server, name: &str, cars: &[i64]) -> Vec<serde_json:
         let mut per_car = serde_json::Map::new();
         for (car, outcome) in cars.iter().zip(&outcomes) {
             per_car.insert(car.to_string(), hub.outputs(server, *car, outcome, true));
+            if matches!(name, "open_drive" | "two_cars") {
+                verify_closed_history(server, &hub, *car);
+            }
         }
         steps.push(serde_json::json!({ "step": step, "cars": per_car }));
     }
@@ -885,6 +912,7 @@ fn replay_always_on(server: &Server) -> Vec<serde_json::Value> {
         CAR,
         hub.outputs(server, CAR, &outcome, true),
     ));
+    verify_closed_history(server, &hub, CAR);
     let vehicle = hub.vehicles[&CAR];
 
     let data = hub.data();

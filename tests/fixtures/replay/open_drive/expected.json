@@ -20,7 +20,7 @@
               "major": 2,
               "minor": 2
             },
-            "total_rows": 47
+            "total_rows": 35
           },
           "import_summary": {
             "checkedFromMs": 1796110200000,
@@ -42,10 +42,10 @@
             "addresses": 0,
             "charges": 0,
             "charging_processes": 0,
-            "drives": 2,
+            "drives": 1,
             "geofences": 0,
-            "positions": 42,
-            "sha256": "3406726dede2f2a10b1ba5c8e1fc0f7eab30f8865fe6cae98af93a5e69de5b02",
+            "positions": 31,
+            "sha256": "4060d469d831b6ab68c613e934cb650a825381458a1a7a8b016dd5182ee37f78",
             "states": 0,
             "updates": 0
           },
@@ -84,16 +84,16 @@
               "major": 2,
               "minor": 2
             },
-            "total_rows": 61
+            "total_rows": 57
           },
           "mirror": {
             "addresses": 0,
-            "charges": 3,
-            "charging_processes": 1,
+            "charges": 0,
+            "charging_processes": 0,
             "drives": 2,
             "geofences": 0,
             "positions": 52,
-            "sha256": "48094b2cc900fbf1d356fd411af869a1be42fee3a6a04a7077ecc609d71bad66",
+            "sha256": "ae5fd86f14febd1b943028a7b41548152af951b8b8d57a7cc898ec159f8f663a",
             "states": 0,
             "updates": 0
           },
