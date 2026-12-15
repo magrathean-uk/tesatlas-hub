@@ -57,7 +57,7 @@ impl Drop for Tripwire {
 
 /// A stream endpoint of a port no other test uses (the reserved listener keeps it
 /// so), for a window route of its own.
-fn reserved_stream_endpoint() -> (String, std::net::TcpListener) {
+pub(super) fn reserved_stream_endpoint() -> (String, std::net::TcpListener) {
     let reserved = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve a port");
     let port = reserved.local_addr().expect("address").port();
     (format!("ws://127.0.0.1:{port}/streaming/"), reserved)
