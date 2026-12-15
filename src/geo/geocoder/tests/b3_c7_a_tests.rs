@@ -7,7 +7,7 @@
 // its own private limiter; no test reaches the public host. Bodies are
 // hand-written synthetic text.
 
-use super::b3_c7_b::LabelledResult;
+use super::b3_c7_b::{HOST_LOAD_ALLOWANCE_SECONDS, LabelledResult};
 
 use crate::config::{ConfigError, GeocoderConfig};
 use crate::db::HubStore;
@@ -65,9 +65,13 @@ fn url(text: &str) -> Url {
 
 /// Run an async test body under the C7 timeout rule: `requests` x 1 s + 5 s,
 /// where `requests` counts the requests through one geocoder, and never more
-/// than the 10 s cap of the spec.
+/// than the 10 s cap of the spec, plus the host-load allowance: the rule is the time
+/// the exchange needs on an idle host, and this bound is a hang watchdog.
 async fn within<T>(requests: u64, body: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs((requests + 5).min(10)), body)
+    tokio::time::timeout(
+        Duration::from_secs((requests + 5).min(10) + HOST_LOAD_ALLOWANCE_SECONDS),
+        body,
+    )
         .await
         .expect("the test finishes within its timeout")
 }

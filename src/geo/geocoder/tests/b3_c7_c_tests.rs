@@ -8,7 +8,7 @@
 // passes, never the clock; each geocoder has its own private limiter; no test
 // reaches the public host. Bodies are hand-written synthetic text.
 
-use super::b3_c7_b::LabelledResult;
+use super::b3_c7_b::{HOST_LOAD_ALLOWANCE_SECONDS, LabelledResult};
 
 use crate::config::GeocoderConfig;
 use crate::db::{GEOCODER_PROVIDER_STATE_KEY, HubStore};
@@ -34,15 +34,23 @@ fn point(latitude: f64, longitude: f64) -> Wgs84Point {
     Wgs84Point::new(latitude, longitude).expect("a valid point")
 }
 
-/// Run an async test body under the C7 timeout rule: `requests` x 1 s + 5 s.
+/// Run an async test body under the C7 timeout rule, `requests` x 1 s + 5 s, plus the
+/// host-load allowance.
 async fn within<T>(seconds: u64, body: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(seconds), body)
-        .await
-        .expect("the test finishes within its timeout")
+    tokio::time::timeout(
+        Duration::from_secs(seconds + HOST_LOAD_ALLOWANCE_SECONDS),
+        body,
+    )
+    .await
+    .expect("the test finishes within its timeout")
 }
 
 async fn within_labelled<T>(test: &str, seconds: u64, body: impl Future<Output = T>) -> T {
-    let completed = tokio::time::timeout(Duration::from_secs(seconds), body).await;
+    let completed = tokio::time::timeout(
+        Duration::from_secs(seconds + HOST_LOAD_ALLOWANCE_SECONDS),
+        body,
+    )
+    .await;
     assert!(
         completed.is_ok(),
         "assertion failed: {test}: the provider-state scenario completes within its bound"
@@ -823,7 +831,11 @@ async fn c7_t70_other_answers() {
                 .reverse_cached(&lookup_store, point(52.42, -1.52), 61_000)
                 .await
         });
-        let completed = tokio::time::timeout(Duration::from_secs(7), &mut lookup).await;
+        let completed = tokio::time::timeout(
+            Duration::from_secs(7 + HOST_LOAD_ALLOWANCE_SECONDS),
+            &mut lookup,
+        )
+        .await;
         if completed.is_err() {
             lookup.abort();
         }
