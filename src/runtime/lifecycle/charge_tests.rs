@@ -2261,3 +2261,34 @@ fn design_later_13_stored_fold_resolves_the_reset_like_the_live_fold() {
     assert_eq!(open.pending_counter_reset_kwh, None);
     assert!(!open.counter_reading_unresolved);
 }
+
+#[test]
+fn recorder_gap_stale_odometer_cannot_prove_a_disconnected_charge() {
+    let mut samples = parked_after_drive();
+    let t = T0 + 9 * HOUR;
+    let mut sample = cv(3, t, "Disconnected", Some(30.0), Some(85), Some(1000.08));
+    let response = &mut sample.payload["provider_raw_json"]["response"];
+    response["vehicle_state"]["timestamp"] = json!(T0 - MIN);
+    samples.push(sparse(3, t, response.clone()));
+    let result = run(&samples);
+    assert!(result.delta.charges.is_empty());
+    assert!(result.state.pending_gap_charge.is_none());
+}
+
+#[test]
+fn recorder_gap_fine_parked_reading_after_coarse_motion_still_detects_movement() {
+    let mut samples = parked_after_drive();
+    let start = samples[0].payload["provider_raw_json"]["response"].clone();
+    samples[0] = sparse(1, T0 - 2 * MIN, start);
+    samples[1] = drive_obs(2, T0 - MIN, json!("D"), json!(20), 10.01, 1000.0, 40, 5.0);
+    let mut end = drive_obs(3, T0, json!("P"), json!(0), 10.01, 1000.0, 40, 5.0);
+    end.payload["provider_raw_json"]["response"]["vehicle_state"] = Value::Null;
+    samples.push(end);
+    let parked = run(&samples);
+    assert_eq!(parked.delta.drives.len(), 1);
+    let snapshot = parked.state.parked_snapshot.unwrap();
+    assert!(snapshot.odometer_km.is_some());
+    samples.push(cv(4, T0 + 9 * HOUR, "Disconnected", Some(30.0), Some(85), Some(1000.3)));
+    assert!(run(&samples).delta.charges.is_empty());
+    assert!(!snapshot.odometer_coarse);
+}

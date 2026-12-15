@@ -1976,7 +1976,11 @@ fn record_drive_close_references(state: &mut OpenSessionState, open: &OpenDrive)
         ideal_range_km: open.end_ideal_range_km,
         rated_range_km: open.last_rated_range_km,
         odometer_km: open.last_odometer.filter(|_| open.odometer_is_known()),
-        odometer_coarse: open.odometer_coarse,
+        // The drive flag remembers any coarse sample for displacement
+        // fallback. The parked comparison needs the retained reading's class.
+        odometer_coarse: open.odometer_coarse && !open.odometer_history.as_ref()
+            .is_some_and(|history| history.fine.previous.is_some()
+                && history.fine.previous == open.last_odometer),
         latitude: open.last_latitude.or(open.start_latitude),
         longitude: open.last_longitude.or(open.start_longitude),
         energy_added_kwh: open.last_charge_energy_added,
@@ -2566,7 +2570,9 @@ fn charge_open_step(
     });
     let snapshot = state.parked_snapshot.as_ref();
     let unmoved = snapshot.is_some_and(|snapshot| {
-        parked_car_unmoved(snapshot, parsed)
+        let mixed = snapshot.odometer_coarse != (parsed.kind != SourceKind::Full);
+        let tolerance = if mixed { K_ODO_MIXED_KM } else { K_DMIN_KM };
+        movement_with_tolerance(snapshot.odometer_km, odometer, tolerance) == Movement::Unmoved
     });
     let after_closed = delta
         .drives
@@ -2592,7 +2598,7 @@ fn charge_open_step(
             let Some(snapshot) = snapshot else {
                 return Ok(());
             };
-            let Some(after_gap) = after_gap_charge(snapshot, parsed, observation.charge) else {
+            let Some(after_gap) = after_gap_charge(snapshot, parsed, observation.charge, unmoved) else {
                 // Retain one rejected completed sample. Only its very next
                 // fresh battery reading may contradict the fall; persistent
                 // changes are never removed from derived history.
