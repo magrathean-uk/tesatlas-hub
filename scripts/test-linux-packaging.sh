@@ -264,6 +264,7 @@ printf '%s\n' \
     '    [ "$state" = enabled ]' \
     '    ;;' \
     '  is-failed) [ "$failed" = 1 ] ;;' \
+    '  reset-failed) [ "${SYSTEMCTL_UNLOADED:-0}" != 1 ] ;;' \
     '  start)' \
     '    [ "${SYSTEMCTL_FAIL_START_SERVICE:-}" != "$service_name" ] || exit 1' \
     '    if [ "${SYSTEMCTL_START_LIMIT_HIT:-0}" = 1 ] && ! grep -Fqx "reset-failed $service_name" "$SYSTEMCTL_LOG"; then exit 1; fi' \
@@ -389,7 +390,7 @@ printf '%s\n' old-unit > "$installed_unit"
 printf '%s\n' old-terminal-failure-target > "$installed_terminal_failure_target"
 if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
     SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
-    SYSTEMCTL_FAIL_STOP_SERVICE=tesatlas-hub.service \
+    SYSTEMCTL_UNLOADED=1 SYSTEMCTL_FAIL_STOP_SERVICE=tesatlas-hub.service \
     sh "$test_root/preinst" upgrade 1.0.0; then
     fail 'failed service stop was accepted during upgrade preparation'
 fi
@@ -415,6 +416,28 @@ PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub
 require_log 'reset-failed tesatlas-hub.service'
 require_log 'start tesatlas-hub.service'
 [ ! -e "$upgrade_backup" ] || fail 'failed-service recovery retained old payload'
+
+# Debian 13 can unload an active but disabled service after preinst stops
+# it. reset-failed then exits nonzero even though start would load the unit.
+: > "$systemctl_log"
+printf '%s\n' old-binary > "$installed_binary"
+printf '%s\n' old-unit > "$installed_unit"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=0 \
+    sh "$test_root/preinst" upgrade 1.0.0
+printf '%s\n' new-binary > "$installed_binary"
+printf '%s\n' new-unit > "$installed_unit"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=0 SYSTEMCTL_UNLOADED=1 HUB_READY=1 \
+    sh "$test_root/postinst" configure 1.0.0 \
+    || fail 'an unloaded active unit prevented the upgrade'
+require_log 'start tesatlas-hub.service'
+assert_file_is "$installed_binary" new-binary 'upgrade unexpectedly rolled back'
+[ ! -e "$maintainer_state" ] || fail 'upgrade retained service state'
+[ ! -e "$upgrade_backup" ] || fail 'upgrade retained backup'
+if grep -Fqx 'enable tesatlas-hub.service' "$systemctl_log"; then
+    fail 'an active but disabled service became enabled'
+fi
 
 # A link at imports during an upgrade: preinst stopped the Hub and dpkg unpacked
 # the new build, so postinst must warn, finish configuring and start the Hub
@@ -696,7 +719,7 @@ printf '%s\n' new-terminal-failure-target > "$installed_terminal_failure_target"
 chmod 0755 "$installed_binary"
 chmod 0644 "$installed_unit" "$installed_terminal_failure_target"
 if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
-    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_READY=0 \
+    SYSTEMCTL_UNLOADED=1 SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_READY=0 \
     sh "$test_root/postinst" configure 2026.36.1; then
     fail 'an unhealthy Hub was accepted after a Hub-only upgrade'
 fi
@@ -748,7 +771,7 @@ grep -Fq 'could not be put back' "$test_root/failed-abort-output" \
 [ -d "$upgrade_backup" ] || fail 'a failed restore copy during an aborted unpack dropped the backup'
 # With the copy working again the retained backup restores everything, with the old modes.
 PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
-    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
+    SYSTEMCTL_UNLOADED=1 SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
     sh "$test_root/postrm" abort-upgrade
 assert_old_hub_files 'aborted unpack of a Hub-only upgrade'
 [ ! -e "$maintainer_state" ] || fail 'aborted unpack kept service state'

@@ -89,8 +89,10 @@ start_recorded_service() {
     previous_active=$3
     [ "$previous_present" = 1 ] && [ "$previous_active" = 1 ] \
         && unit_available "$configured_service" || return 0
-    systemctl reset-failed "$configured_service" \
-        && systemctl start "$configured_service" \
+    # A disabled unit can be unloaded after a stop. Only start and
+    # the subsequent checks can tell whether it will run again.
+    systemctl reset-failed "$configured_service" 2>/dev/null || true
+    systemctl start "$configured_service" \
         && wait_service_active "$configured_service"
 }
 
@@ -444,8 +446,10 @@ if [ -d /run/systemd/system ]; then
             || fail_upgrade "Hub service could not remain stopped"
 
         if [ "$hub_active" = 1 ]; then
-            systemctl reset-failed "$service" \
-                && systemctl start "$service" \
+            # A disabled unit can be unloaded after a stop. Only start and
+            # the subsequent checks can tell whether it will run again.
+            systemctl reset-failed "$service" 2>/dev/null || true
+            systemctl start "$service" \
                 || fail_upgrade "New Hub failed to start"
         else
             systemctl stop "$service" || true

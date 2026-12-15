@@ -81,8 +81,10 @@ start_recorded_service() {
     previous_active=$3
     [ "$previous_present" = 1 ] && [ "$previous_active" = 1 ] \
         && unit_available "$configured_service" || return 0
-    systemctl reset-failed "$configured_service" \
-        && systemctl start "$configured_service" \
+    # A disabled unit can be unloaded after a stop. Only start and
+    # the subsequent checks can tell whether it will run again.
+    systemctl reset-failed "$configured_service" 2>/dev/null || true
+    systemctl start "$configured_service" \
         && wait_service_active "$configured_service"
 }
 
