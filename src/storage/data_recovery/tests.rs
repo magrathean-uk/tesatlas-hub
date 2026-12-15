@@ -109,7 +109,7 @@ fn create_fixture() -> (tempfile::TempDir, HubStore) {
             .expect("fixture parent")
     };
     #[cfg(not(target_os = "macos"))]
-    let temporary = tempfile::tempdir().expect("fixture parent");
+    let temporary = crate::private_tempdir().expect("private fixture parent");
     let data = temporary.path().join("source-data");
     let store = HubStore::initialize(&data).expect("source store");
     store
