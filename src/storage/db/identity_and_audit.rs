@@ -1970,6 +1970,15 @@ impl HubStore {
             )
             .map_err(StoreError::StreamSessionReceipt)?;
         let receipt_id = transaction.last_insert_rowid();
+        // Each table uses AUTOINCREMENT. Snapshot the request sequence inside
+        // the session transaction so a backwards clock step cannot invalidate
+        // an unsubscribe or admit an older attempt's receipt.
+        transaction.execute(
+            "INSERT INTO hub_metadata(key, value)
+             SELECT 'stream_request_floor:' || ?1, CAST(COALESCE(MAX(id), 0) AS TEXT)
+             FROM outbound_request_receipts",
+            [receipt_id],
+        ).map_err(StoreError::StreamSessionReceipt)?;
         transaction
             .commit()
             .map_err(StoreError::StreamSessionReceipt)?;
@@ -2001,32 +2010,34 @@ impl HubStore {
             .map_err(StoreError::StreamSessionReceipt)?;
         let (started_at_ms, correlation_id, vehicle_tesla_id) =
             session.ok_or(StoreError::StreamSessionReceiptNotStarted)?;
-        // A receipt from an earlier supervisor attempt under the same
-        // correlation/car is not evidence that this session shut down
-        // cleanly. The control request must both start and finish after this
-        // exact session began; any later session, including one that already
-        // completed, makes this session non-terminal. Callers therefore fail
-        // closed rather than attaching an unsubscribe to the wrong attempt.
+        // A missing fence (including a session opened by an older build)
+        // cannot establish ordering. Keep the incomplete receipt for audit.
+        let floor: Option<String> = transaction.query_row(
+            "SELECT value FROM hub_metadata WHERE key = 'stream_request_floor:' || ?1",
+            [session_id.0],
+            |row| row.get(0),
+        ).optional().map_err(StoreError::StreamSessionReceipt)?;
+        let floor = floor.and_then(|value| value.parse::<i64>().ok())
+            .filter(|value| *value >= 0)
+            .ok_or(StoreError::StreamSessionUnsubscribeNotCompleted)?;
         let unsubscribe_ok: Option<i64> = transaction
             .query_row(
                 "SELECT 1 FROM outbound_request_receipts
                  WHERE id = ?1 AND correlation_id = ?2 AND vehicle_tesla_id = ?3
                    AND transport = 'stream' AND operation = 'stream_unsubscribe'
                    AND outcome = 'success'
-                   AND started_at_ms >= ?4 AND completed_at_ms >= ?4
+                   AND id > ?4 AND completed_at_ms IS NOT NULL
                    AND NOT EXISTS (
                        SELECT 1 FROM stream_session_receipts AS newer
                        WHERE newer.correlation_id = ?2
                          AND newer.vehicle_tesla_id = ?3
-                         AND newer.id <> ?5
-                         AND (newer.started_at_ms > ?4
-                              OR (newer.started_at_ms = ?4 AND newer.id > ?5))
+                         AND newer.id > ?5
                    )",
                 params![
                     unsubscribe_receipt_id.0,
                     correlation_id,
                     vehicle_tesla_id,
-                    started_at_ms,
+                    floor,
                     session_id.0,
                 ],
                 |row| row.get(0),
@@ -2051,6 +2062,10 @@ impl HubStore {
                 ],
             )
             .map_err(StoreError::StreamSessionReceipt)?;
+        transaction.execute(
+            "DELETE FROM hub_metadata WHERE key = 'stream_request_floor:' || ?1",
+            [session_id.0],
+        ).map_err(StoreError::StreamSessionReceipt)?;
         prune_expired_stream_session_receipts(&transaction)?;
         transaction
             .commit()
@@ -2101,6 +2116,10 @@ impl HubStore {
         if updated != 1 {
             return Err(StoreError::StreamSessionReceiptNotStarted);
         }
+        transaction.execute(
+            "DELETE FROM hub_metadata WHERE key = 'stream_request_floor:' || ?1",
+            [session_id.0],
+        ).map_err(StoreError::StreamSessionReceipt)?;
         prune_expired_stream_session_receipts(&transaction)?;
         transaction
             .commit()
