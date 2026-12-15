@@ -11,6 +11,8 @@ pub use crate::user_lifetime_lock::UserLifetimeLockError;
 #[doc(hidden)]
 pub struct AdmittedUserHub {
     lock: UserLifetimeLock,
+    #[cfg(target_os = "linux")]
+    lifetime_id: uuid::Uuid,
     credential_vault_taken: std::sync::atomic::AtomicBool,
 }
 
@@ -48,6 +50,8 @@ impl AdmittedUserHub {
     pub fn admit(data_dir: &Path) -> Result<Arc<Self>, UserLifetimeLockError> {
         let admitted = Arc::new(Self {
             lock: UserLifetimeLock::acquire(data_dir)?,
+            #[cfg(target_os = "linux")]
+            lifetime_id: uuid::Uuid::new_v4(),
             credential_vault_taken: std::sync::atomic::AtomicBool::new(false),
         });
         admitted.assert_sensitive_access()?;
@@ -59,6 +63,13 @@ impl AdmittedUserHub {
     #[doc(hidden)]
     pub fn assert_sensitive_access(&self) -> Result<(), UserLifetimeLockError> {
         self.lock.revalidate()
+    }
+
+    /// A fresh identity per successful exclusive lock acquisition, shared by
+    /// every supervisor run and detached task in this lifetime.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn collector_lock_witness(&self) -> Option<([u8; 32], uuid::Uuid)> {
+        Some((self.lock.collector_lock_scope()?, self.lifetime_id))
     }
 
     pub(crate) fn take_credential_vault(self: &Arc<Self>) -> Option<CredentialVaultAdmission> {

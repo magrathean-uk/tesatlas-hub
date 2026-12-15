@@ -814,11 +814,11 @@ impl HubStore {
     }
 
     /// The lease acquisition's part of C3 R8 (B2 round 3, MIG-R3-1; B2 apply, K1),
-    /// inside the acquisition's transaction. Replacing an expired predecessor's lease
+    /// inside the acquisition's transaction. Replacing a previous lease
     /// overwrites its heartbeat, which is the only record of when it fell silent, and
     /// the start's own downtime record is a separate commit that can fail after the
     /// acquisition. So the evidence is made durable in the acquisition itself: when
-    /// the lease being replaced has expired and no account-level `hub_stopped` or
+    /// the lease expired or its holder exited and no account-level `hub_stopped` or
     /// `hub_down` gap is open, an open account-level `hub_down` gap starts at the
     /// predecessor's heartbeat, whatever the silence so far (created now, no end, no
     /// notification, alerting when a car was awake at the persisted phases, as the
@@ -834,6 +834,7 @@ impl HubStore {
     pub(crate) fn record_predecessor_downtime_in_transaction(
         transaction: &Transaction<'_>,
         now_ms: i64,
+        predecessor_exited: bool,
     ) -> Result<bool, StoreError> {
         let predecessor: Option<(i64, i64)> = transaction
             .query_row(
@@ -847,7 +848,7 @@ impl HubStore {
         let Some((heartbeat_ms, lease_until_ms)) = predecessor else {
             return Ok(false);
         };
-        if lease_until_ms > now_ms {
+        if lease_until_ms > now_ms && !predecessor_exited {
             return Ok(false);
         }
         let open_account_gap: bool = transaction

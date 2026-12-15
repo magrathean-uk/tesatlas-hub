@@ -160,6 +160,25 @@ impl UserLifetimeLock {
         self.revalidate()
     }
 
+    /// Two separate admissions to these exact inodes in one Linux boot
+    /// cannot overlap. Do not persist a host or boot identifier.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn collector_lock_scope(&self) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+        let boot = uuid::Uuid::parse_str(boot.trim()).ok()?;
+        if boot.is_nil() {
+            return None;
+        }
+        let mut digest = Sha256::new();
+        digest.update(boot.as_bytes());
+        for node in [self.data_dir_identity, self.lock_identity] {
+            digest.update(node.device.to_be_bytes());
+            digest.update(node.inode.to_be_bytes());
+        }
+        Some(digest.finalize().into())
+    }
+
     #[cfg(test)]
     pub(crate) fn lock_path(&self) -> PathBuf {
         self.data_dir.join(LOCK_FILE_NAME)

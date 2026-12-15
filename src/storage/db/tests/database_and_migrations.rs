@@ -1619,3 +1619,129 @@ fn design_later_51_a_concurrent_installation_is_not_an_orphan() {
     assert_eq!(committed.unreferenced_finals, 0);
     assert!(committed.complete);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn supervised_collector_restart_requires_new_owner_of_the_same_local_lock() {
+    use crate::hub_user_process::AdmittedUserHub;
+    use crate::user_lifetime_lock::LOCK_FILE_NAME;
+
+    for scenario in [
+        "same_lock",
+        "replaced_lock",
+        "unwitnessed",
+        "other_directory",
+        "damaged",
+        "changed_lease",
+        "clock_reversed",
+        "failed_commit",
+    ] {
+        let temporary = crate::private_tempdir().unwrap();
+        let dir = temporary.path();
+        let store = HubStore::initialize(dir).unwrap();
+        let owner = AdmittedUserHub::admit(dir).unwrap();
+        let first = if scenario == "unwitnessed" {
+            store.acquire_supervised_collector_lease(1_000).unwrap()
+        } else {
+            store
+                .acquire_admitted_collector_lease(1_000, Some(&owner))
+                .unwrap()
+        };
+        // The same supervisor cannot supersede its own stalled run. A second
+        // process cannot take the directory lock while it is held either.
+        assert!(AdmittedUserHub::admit(dir).is_err());
+        assert!(matches!(
+            store.acquire_admitted_collector_lease(2_000, Some(&owner)),
+            Err(StoreError::SupervisedCollectorLeaseHeld)
+        ));
+        store
+            .heartbeat_supervised_collector_lease(first, SupervisedCollectorState::Active, 3_000)
+            .unwrap();
+        drop(owner); // the OS released the process lock without a lease DELETE
+        if scenario == "replaced_lock" {
+            fs::rename(dir.join(LOCK_FILE_NAME), dir.join("old-instance-lock")).unwrap();
+        }
+        let other = crate::private_tempdir().unwrap();
+        let next = AdmittedUserHub::admit(if scenario == "other_directory" {
+            other.path()
+        } else {
+            dir
+        })
+        .unwrap();
+        let reopened = HubStore::initialize(dir).unwrap();
+        match scenario {
+            "damaged" => reopened.open().unwrap().execute_batch(
+                "UPDATE hub_metadata SET value = value || 'x' WHERE key = 'collector_local_lease_v1'"
+            ).unwrap(),
+            "changed_lease" => {
+                reopened.open().unwrap().execute("UPDATE supervised_collector_lease SET instance_id=?1", [Uuid::new_v4().to_string()]).unwrap();
+            }
+            "failed_commit" => reopened.open().unwrap().execute_batch(
+                "CREATE TRIGGER fail_witness BEFORE UPDATE ON hub_metadata WHEN NEW.key='collector_local_lease_v1'
+                 BEGIN SELECT RAISE(ABORT,'fixture failure'); END"
+            ).unwrap(),
+            _ => {}
+        }
+        let now = if scenario == "clock_reversed" {
+            2_000
+        } else {
+            10_000
+        };
+        let outcome = reopened.acquire_admitted_collector_lease(now, Some(&next));
+        if scenario != "same_lock" {
+            if scenario == "failed_commit" {
+                assert!(matches!(outcome, Err(StoreError::Query(_))));
+            } else {
+                assert!(
+                    matches!(outcome, Err(StoreError::SupervisedCollectorLeaseHeld)),
+                    "{scenario}"
+                );
+            }
+            assert_eq!(
+                store
+                    .supervised_collector_lease_status()
+                    .unwrap()
+                    .unwrap()
+                    .heartbeat_at_ms,
+                3_000
+            );
+            assert_eq!(
+                store
+                    .open()
+                    .unwrap()
+                    .query_row("SELECT COUNT(*) FROM collection_gaps", [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+            continue;
+        }
+        let replacement = outcome.expect("proven same-host restart before lease expiry");
+        assert_ne!(replacement.instance_id, first.instance_id);
+        assert!(matches!(
+            store.heartbeat_supervised_collector_lease(
+                first,
+                SupervisedCollectorState::Active,
+                11_000
+            ),
+            Err(StoreError::SupervisedCollectorLeaseLost)
+        ));
+        store.release_supervised_collector_lease(first).unwrap();
+        assert_eq!(
+            reopened
+                .supervised_collector_lease_status()
+                .unwrap()
+                .unwrap()
+                .instance_id,
+            replacement.instance_id.to_string()
+        );
+        let start_ms: i64 = reopened.open().unwrap().query_row(
+            "SELECT started_at_ms FROM collection_gaps WHERE kind='hub_down' AND ended_at_ms IS NULL",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(
+            start_ms, 3_000,
+            "durable outage starts at the last heartbeat"
+        );
+    }
+}

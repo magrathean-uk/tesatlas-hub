@@ -133,7 +133,10 @@ where
         .supervised_collector_lease_status()?
         .map(|lease| lease.heartbeat_at_ms);
     write_guard.check("start-lease")?;
-    let collector_lease = store.acquire_supervised_collector_lease(current_epoch_millis()?)?;
+    let collector_lease = store.acquire_admitted_collector_lease(
+        current_epoch_millis()?,
+        runtime_admission.as_deref(),
+    )?;
     // Prove identity before the start transaction can reset any refusal. The
     // lease guard remains the first start boundary, including on admission loss.
     write_guard.check("credential-identity")?;

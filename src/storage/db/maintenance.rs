@@ -974,13 +974,25 @@ impl HubStore {
             .join("imports")
     }
 
-    /// Atomically claim the singleton supervised-collector lease. A live
-    /// predecessor cannot be displaced; an expired predecessor can be
-    /// replaced without deleting its crash evidence first.
+    /// Without the runtime's exclusive process admission only an expired
+    /// lease can be replaced.
     pub(crate) fn acquire_supervised_collector_lease(
         &self,
         now_ms: i64,
     ) -> Result<SupervisedCollectorLease, StoreError> {
+        self.acquire_admitted_collector_lease(now_ms, None)
+    }
+
+    /// The kernel releases the directory lock on process death. On Linux
+    /// a different holder of exactly that lock can prove the predecessor
+    /// has exited, without waiting a full lease after a service restart.
+    /// Neither a second run within one lifetime nor a copied catalogue can.
+    pub(crate) fn acquire_admitted_collector_lease(
+        &self,
+        now_ms: i64,
+        admission: Option<&crate::hub_user_process::AdmittedUserHub>,
+    ) -> Result<SupervisedCollectorLease, StoreError> {
+        const WITNESS: &str = "collector_local_lease_v1";
         validate_timestamp("collector lease acquisition", now_ms)?;
         let lease_until_ms = supervised_collector_lease_deadline(now_ms)?;
         let lease = SupervisedCollectorLease {
@@ -990,10 +1002,49 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
+        if let Some(owner) = admission {
+            let directory = self.database_path.parent().expect("catalogue data directory");
+            owner.assert_store_path(directory).map_err(|_| StoreError::SupervisedCollectorLeaseHeld)?;
+        }
+        #[cfg(target_os = "linux")]
+        let witness = admission.and_then(|owner| owner.collector_lock_witness());
+        #[cfg(not(target_os = "linux"))]
+        let witness: Option<([u8; 32], Uuid)> = None;
+
+        // Bind the proof to this lease, boot, lock and lifetime. An old
+        // marker surviving a release, downgrade or restore cannot authorise
+        // replacing a different lease. Missing evidence uses normal expiry.
+        let marker = |scope: [u8; 32], lifetime: Uuid, instance: &str| {
+            let hash = Sha256::new()
+                .chain_update(scope)
+                .chain_update(lifetime.as_bytes())
+                .chain_update(instance.as_bytes())
+                .finalize();
+            format!("{lifetime}:{}", hex::encode(hash))
+        };
+        let mut restarted = false;
+        if let Some((scope, lifetime)) = witness {
+            let previous: Option<String> = transaction
+                .query_row(
+                    "SELECT instance_id FROM supervised_collector_lease
+                      WHERE singleton_id = 1 AND heartbeat_at_ms <= ?1 AND lease_until_ms > ?1",
+                    [now_ms],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(StoreError::Query)?;
+            if let Some(instance) = previous
+                && let Some(saved) = metadata_value_in(&transaction, WITNESS)?
+                && let Some((token, _)) = saved.split_once(':')
+                && let Ok(prior) = Uuid::parse_str(token)
+            {
+                restarted = prior != lifetime && saved == marker(scope, prior, &instance);
+            }
+        }
         // The predecessor's heartbeat is the only record of when it fell silent and
         // the replacement overwrites it, so the downtime it starts is made durable in
         // this same transaction (C3 R8, B2 round 3, MIG-R3-1).
-        Self::record_predecessor_downtime_in_transaction(&transaction, now_ms)?;
+        Self::record_predecessor_downtime_in_transaction(&transaction, now_ms, restarted)?;
         let changed = transaction
             .execute(
                 "INSERT INTO supervised_collector_lease(
@@ -1006,11 +1057,15 @@ impl HubStore {
                     started_at_ms = excluded.started_at_ms,
                     heartbeat_at_ms = excluded.heartbeat_at_ms,
                     lease_until_ms = excluded.lease_until_ms
-                 WHERE supervised_collector_lease.lease_until_ms <= excluded.heartbeat_at_ms",
-                params![lease.instance_id.to_string(), now_ms, lease_until_ms],
+                 WHERE supervised_collector_lease.lease_until_ms <= excluded.heartbeat_at_ms OR ?4",
+                params![lease.instance_id.to_string(), now_ms, lease_until_ms, restarted],
             )
             .map_err(StoreError::SupervisedCollectorLeaseWrite)?;
         if changed == 1 {
+            if let Some((scope, lifetime)) = witness {
+                let proof = marker(scope, lifetime, &lease.instance_id.to_string());
+                put_metadata_in(&transaction, WITNESS, &proof)?;
+            }
             transaction
                 .commit()
                 .map_err(StoreError::SupervisedCollectorLeaseWrite)?;
