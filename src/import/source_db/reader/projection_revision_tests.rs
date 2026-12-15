@@ -341,6 +341,13 @@ const LEDGER: &[Pin] = &[
             "Rebase a native open charge when a later odometer disproves continuation. The optional counter readings and the session fee are collector state. Imported rows and historical projections are unchanged.",
         ),
     },
+    Pin {
+        revision: 3,
+        sources: "fba14ec0b61ca619c9bb12c47b781ec77bb27b14c108c19620ec4f640d2ae04f",
+        decision: Decision::NoOutputChange(
+            "Legacy bundle selection now declines ambiguity across rollback. The offer trigger guards a device decision only. The physical stage and every imported or published row are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -372,6 +379,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "28e35f9b66fb7f35e4b023223b4d87ad0690f5c99024c94937f3d3862588cbcf",
     "a0e10f28f1fab90cb642caf246002410e0a560f897456d2ba8c418869c04e77b",
     "09afcbb42ad2e8dd6d3ffdfca938a47ffad071cd8ec6f8ecdd5e686cec129937",
+    "73bb9c3ae399ae24c416f2f96dddaa818a07139d1ab2ae74d8a81548ae0df33a",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
