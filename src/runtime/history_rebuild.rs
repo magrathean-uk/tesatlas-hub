@@ -2371,6 +2371,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn rebuild_work_runs_at_low_priority_and_a_stop_ends_it() {
+        // A build worker or operator may already run at a lower priority.
+        let serving_nice = thread_nice();
         let run = run_at_low_priority(CancellationToken::new(), |_, report| async move {
             let worker = tokio::spawn(async { thread_nice() }).await.expect("worker");
             (report, thread_nice(), worker)
@@ -2380,7 +2382,7 @@ mod tests {
         assert!(report.cpu_lowered);
         assert_eq!((own, worker), (19, 19), "its workers inherit the lowered priority");
         // The serving thread is untouched.
-        assert_eq!(thread_nice(), 0);
+        assert_eq!(thread_nice(), serving_nice);
 
         let stop = CancellationToken::new();
         let waiting = tokio::spawn(run_at_low_priority(stop.clone(), |_, _| std::future::pending::<()>()));
