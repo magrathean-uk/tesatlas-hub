@@ -380,7 +380,9 @@ at certificate files that the new host does not have.
    so a file in `/root` is refused. `restore-data` needs a new folder: it cannot
    write into `/var/lib/tesatlas-hub`, which exists, so it restores to a folder
    beside it and you move that into place. The new package's own
-   `/var/lib/tesatlas-hub` holds only lock files at this point. Run this in the
+   `/var/lib/tesatlas-hub` has no recorded data at this point. The package
+   creates a private empty `imports` directory. Lock files and service
+   state directories can also be present. Run this in the
    folder that holds the copied `.tlbk` file:
 
 <!-- journey: clean-restore-stage -->

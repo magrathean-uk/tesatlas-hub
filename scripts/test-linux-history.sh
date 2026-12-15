@@ -428,6 +428,20 @@ yes_no "host B: the guide's history-only configuration step succeeds" '[ "$b_con
 # Refusals that name the problem and its repair, before the real restore.
 run_script b-refusals <<'EOF' 2>&1
 set +e
+# The package pre-creates a private, empty imports area. Verify it both
+# before and after each refusal, including hidden files and symlinks.
+check_empty_home() {
+    local home=/var/lib/tesatlas-hub extra
+    [ -d "$home/imports" ] && [ ! -L "$home/imports" ] &&
+        [ "$(stat -c '%U:%G:%a' "$home/imports")" = tesatlas:tesatlas:700 ] || return 1
+    extra=$(find "$home" -mindepth 1 -maxdepth 1 ! -name imports ! -name window \
+        ! -name operator ! -name .hub-instance.lock ! -name .local -print -quit) || return 1
+    [ -z "$extra" ] || return 1
+    extra=$(find "$home/imports" -mindepth 1 -print -quit) || return 1
+    [ -z "$extra" ] || return 1
+    echo "no data in the live folder"
+}
+check_empty_home
 pw() { printf '%s\n' "$BACKUP_PASSWORD"; }
 install -d -o tesatlas -g tesatlas -m 0700 /srv/tesatlas-hub-backups
 install -o tesatlas -g tesatlas -m 0600 teslatlas-hub-backup-*.tlbk /srv/tesatlas-hub-backups/
@@ -435,23 +449,26 @@ BACKUP_FILE=$(ls -t /srv/tesatlas-hub-backups/*.tlbk | head -n 1)
 echo '--- home owned by root'
 chown root:root /var/lib/tesatlas-hub
 pw | hub restore-data --source "$BACKUP_FILE" --destination /srv/none/data; echo "rc=$?"
+check_empty_home
 chown tesatlas:tesatlas /var/lib/tesatlas-hub
 echo '--- destination parent missing'
 pw | hub restore-data --source "$BACKUP_FILE" --destination /srv/does-not-exist/data; echo "rc=$?"
+check_empty_home
 echo '--- destination is the live data folder'
 pw | hub restore-data --source "$BACKUP_FILE" --destination /var/lib/tesatlas-hub; echo "rc=$?"
+check_empty_home
 echo '--- destination parent owned by root'
 install -d -o root -g root -m 0755 /srv/rootowned
 pw | hub restore-data --source "$BACKUP_FILE" --destination /srv/rootowned/data; echo "rc=$?"
+check_empty_home
 rmdir /srv/rootowned
-echo '--- nothing was restored'
-ls -A /var/lib/tesatlas-hub | grep -v -E '^\.|^window$|^operator$' || echo "no data in the live folder"
+
 EOF
 yes_no "restore-data names a home folder owned by another account, with the install -d and no chown of it" 'grep -q "home_not_owned" "$OUT/b-refusals.log" && grep -q "install -d -o tesatlas -g tesatlas -m 0700" "$OUT/b-refusals.log" && ! grep "chown -R" "$OUT/b-refusals.log" | grep -q ".local/state" && ! grep -q "window_io" "$OUT/b-refusals.log"' "$(grep -m1 home_not_owned "$OUT/b-refusals.log" | cut -c1-200)"
 yes_no "restore-data names a missing destination parent, with the install -d" 'grep -q "destination_parent_missing" "$OUT/b-refusals.log" && grep -q "install -d -o tesatlas" "$OUT/b-refusals.log"' "$(grep -m1 destination_parent_missing "$OUT/b-refusals.log" | cut -c1-200)"
 yes_no "restore-data names an existing destination and the way round it" 'grep -q "destination_exists" "$OUT/b-refusals.log"' "$(grep -m1 destination_exists "$OUT/b-refusals.log" | cut -c1-200)"
 yes_no "restore-data names a destination parent owned by root" 'grep -q "destination_not_owned" "$OUT/b-refusals.log"' "$(grep -m1 destination_not_owned "$OUT/b-refusals.log" | cut -c1-200)"
-yes_no "no refusal left data behind" 'grep -q "no data in the live folder" "$OUT/b-refusals.log"' "live folder empty"
+yes_no "no refusal left data behind" '[ "$(grep -c "^no data in the live folder$" "$OUT/b-refusals.log")" = 5 ]' "empty before and after all four attempts"
 
 # The documented restore.
 run_blocks b-restore "$recovery_guide" clean-restore-stage clean-restore; b_restore_rc=$?
