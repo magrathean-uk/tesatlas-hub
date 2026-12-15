@@ -2292,3 +2292,37 @@ fn recorder_gap_fine_parked_reading_after_coarse_motion_still_detects_movement()
     assert!(run(&samples).delta.charges.is_empty());
     assert!(!snapshot.odometer_coarse);
 }
+
+#[test]
+fn recorder_charge_duration_rounds_like_the_source_without_changing_boundaries() {
+    // The source casts elapsed seconds / 60 to an integer, which rounds.
+    // Include the sub-minute session from the paired polling replay.
+    for (elapsed, minutes) in [
+        (29_999, 0),
+        (30_000, 1),
+        (44_538, 1),
+        (89_999, 1),
+        (90_000, 2),
+    ] {
+        let result = run(&[
+            cv(1, T0, "Charging", Some(0.0), Some(67), Some(1000.0)),
+            cv(
+                2,
+                T0 + elapsed,
+                "Complete",
+                Some(0.18),
+                Some(68),
+                Some(1000.0),
+            ),
+        ]);
+        let [charge] = result.delta.charges.as_slice() else {
+            panic!("expected one charge at {elapsed} ms");
+        };
+        assert_eq!(charge.duration_min, Some(minutes), "{elapsed} ms");
+        assert_eq!(
+            (charge.start_date_ms, charge.end_date_ms),
+            (T0, Some(T0 + elapsed))
+        );
+        assert_eq!(charge.charge_energy_added, Some(0.18));
+    }
+}

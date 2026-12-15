@@ -108,6 +108,12 @@ pub(crate) const K_ELEV_MAX: i64 = 9_000;
 /// positions keep raw elevations, so the exact figure stays recomputable.
 pub(crate) const K_SMALLINT_MAX: i64 = 32_767;
 
+/// The source rounds elapsed minutes to the nearest integer for both
+/// sessions (R49). Retain the exact boundaries even at the R50 limit.
+fn duration_minutes(start_ms: i64, end_ms: i64) -> i64 {
+    (end_ms.saturating_sub(start_ms).saturating_add(30_000) / 60_000).clamp(0, K_SMALLINT_MAX)
+}
+
 /// Most lead checkpoints an open drive holds (C1 R87): 4.
 ///
 /// The open-session blob is rewritten at every observation commit, so what it
@@ -829,11 +835,7 @@ fn finalize_drive(
     if !kept {
         return Ok(None);
     }
-    // R49: nearest minute (half away from zero), saturated at the smallint
-    // limit (R50).
-    let duration_min = ((end_date_ms - open.start_date_ms) as f64 / 60_000.0)
-        .round()
-        .min(K_SMALLINT_MAX as f64) as i64;
+    let duration_min = duration_minutes(open.start_date_ms, end_date_ms);
     let mean =
         |sum: f64, count: u32| (count > 0).then(|| round_to_precision(sum / f64::from(count), 1));
     let (ascent, descent) = open.elevation_walk().totals();
@@ -955,7 +957,7 @@ fn finalize_charge(
     if end_date_ms < open.start_date_ms {
         return Err(LifecycleError::InvalidTimeline);
     }
-    let duration_min = ((end_date_ms - open.start_date_ms) / 60_000).clamp(0, K_SMALLINT_MAX);
+    let duration_min = duration_minutes(open.start_date_ms, end_date_ms);
     let outside_temp_avg = if open.outside_temp_count > 0 {
         Some(open.outside_temp_sum / f64::from(open.outside_temp_count))
     } else {

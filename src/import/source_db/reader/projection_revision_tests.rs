@@ -327,6 +327,13 @@ const LEDGER: &[Pin] = &[
             "Native recording and takeover change how new observations are retained. Import still folds the same charge fields and omits open sessions. Stable pack verification and durable bundle selection affect delivery only. The same imported rows produce the same history and pack bytes.",
         ),
     },
+    Pin {
+        revision: 3,
+        sources: "5b4c01f3d625ca8e61920a98f4d4822e2d4fdc181c12339d141b256ce37dccf4",
+        decision: Decision::NoOutputChange(
+            "Only elapsed minutes at native session closure change. Imports keep their stored duration and use the same sample display and charger kind folds.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -356,6 +363,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "4f39c71df25b15a370406c7a049825168eabef46e46acb0184e5e2a51907ed11",
     "6d9e1a5dcaa7458f23dda8193a7f20268046aa84969b94783198751c49f4c6e9",
     "28e35f9b66fb7f35e4b023223b4d87ad0690f5c99024c94937f3d3862588cbcf",
+    "a0e10f28f1fab90cb642caf246002410e0a560f897456d2ba8c418869c04e77b",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
