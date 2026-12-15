@@ -905,7 +905,7 @@ impl VehicleScheduler {
     fn next_action_in_ms(&self, id: VehicleId, now: Instant) -> Option<u64> {
         self.vehicles
             .get(&id)
-            .and_then(ScheduledVehicle::next_due)
+            .and_then(|vehicle| vehicle.next_due(self.continuous_recording))
             .map(|due| {
                 u64::try_from(due.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX)
             })

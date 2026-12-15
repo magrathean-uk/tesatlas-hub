@@ -528,12 +528,20 @@ max_backoff_seconds = 300
 stream_health_timeout_seconds = 60
 ```
 
-A request for a car's data is sent only when Tesla's list says the car is online
-and the Hub has evidence that it is in use. A software install is the one
-exception, on purpose: once the Hub has seen an install start it keeps reading
-the car at `updating_poll_seconds`, also while the list says offline or a read
-gets no answer, until the install ends or goes stale. A parked car is left alone for its
-suspension (`suspend_min`) so that it can fall asleep. The Hub never wakes a car.
+An idle car normally enters a suspension (`suspend_min`) so it can fall
+asleep. If two successive stream connections fail, an always-on recorder
+checks the state of a car still reported online at the sleeping state-check
+interval. It polls that online car at least every 10 seconds while the stream
+is unavailable, subject to service holds, rate limits and request backoff.
+A faster configured poll is retained. With the settings above this costs
+up to six data reads a minute per affected car instead of one. A healthy
+stream restores the configured cadence. An asleep or offline report stops
+these fallback reads. A trip entirely between observations can still go
+unseen. The Hub sends no wake command.
+
+Once the Hub has seen a software install start it keeps reading the car at
+`updating_poll_seconds`, also while the list says offline or a read gets no
+answer, until the install ends or goes stale.
 
 What each interval is for:
 

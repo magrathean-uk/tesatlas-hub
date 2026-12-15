@@ -252,6 +252,7 @@ where
     }
     let mut scheduler =
         VehicleScheduler::new_for_mode(cadence, collector_start.mode, Instant::now());
+    scheduler.continuous_recording = config.collector.mode == crate::config::CollectionMode::AlwaysOn;
     scheduler.guard_writes_with(write_guard.clone());
     // C3 R2: every read of time in the loop goes through the scheduler's clock.
     let clock = Arc::clone(&scheduler.clock);
