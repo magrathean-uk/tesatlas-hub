@@ -331,7 +331,9 @@ async fn a_1_8_client_gets_the_stable_manifest_and_its_chunks() {
     // Reclaim keeps every stable chunk of the served head.
     hub.store.reclaim_storage().expect("reclaim");
     for (digest, _) in &chunks {
-        assert_eq!(hub.get(&pack_path(*digest)).await.status(), StatusCode::OK, "{digest} survives reclaim");
+        let response = hub.get(&pack_path(*digest)).await;
+        assert_eq!(response.status(), StatusCode::OK, "{digest} survives reclaim");
+        assert_eq!(Sha256Digest::of_bytes(&bytes_of(response).await), *digest);
     }
 }
 
@@ -482,4 +484,85 @@ async fn a_revision_rebuild_reuses_the_stable_chunks_of_unchanged_months() {
     let other = pair_phone(&hub.store, "other");
     let response = hub.app.clone().oneshot(authorised_get(&pack_path(gone.0), &other.bearer)).await.unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn unwitnessed_stable_manifest_and_bundle_are_declined_but_offered_pack_remains_available() {
+    let _stable = StableChunksOn::new();
+    let hub = hub();
+    let head = hub.publish("witness-fallback", SMALL).await;
+    let response = hub.selected(STABLE).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes_of(response).await).unwrap();
+    let digest = chunk_list(&manifest)[0].0;
+    let bundle = format!("/v1/vehicles/{}/sync/bundle?manifest_id={}", hub.vehicle_id, head.snapshot_id);
+    assert_eq!(hub.get(&bundle).await.status(), StatusCode::OK);
+    hub.store.open().unwrap().execute(
+        "DELETE FROM hub_metadata WHERE key = ?1",
+        [format!("physical_v3_stable_witness:{}:{}", hub.vehicle_id, head.snapshot_id)],
+    ).unwrap();
+    assert_eq!(hub.get(&bundle).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(hub.get(&pack_path(digest)).await.status(), StatusCode::OK);
+    assert_eq!(hub.selected(STABLE).await.status(), StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(hub.selected(hub_sync_v1::HUB_SYNC_PROFILE_14).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn missing_or_corrupt_stable_object_declines_manifest_before_offer() {
+    let _stable = StableChunksOn::new();
+    let hub = hub();
+    let head = hub.publish("broken-object", SMALL).await;
+    let chunks = hub.store.physical_v3_stable_chunks(hub.vehicle_id, head.snapshot_id).unwrap().unwrap();
+    let chunk = chunks[0];
+    let path = hub.store.packs_dir().join("sha256").join(format!("{}.sqlite.zst", chunk.sha256));
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(hub.selected(STABLE).await.status(), StatusCode::NOT_ACCEPTABLE);
+    let mut corrupt = bytes;
+    corrupt[0] ^= 1;
+    std::fs::write(&path, corrupt).unwrap();
+    assert_eq!(hub.selected(STABLE).await.status(), StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(hub.selected(hub_sync_v1::HUB_SYNC_PROFILE_14).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn interrupted_bundle_after_restart_follows_last_signed_selection_even_with_two_offer_sets() {
+    let _stable = StableChunksOn::new();
+    let mut hub = hub();
+    let head = hub.publish("restart", SMALL).await;
+    let uri = format!("/v1/vehicles/{}/sync/bundle?manifest_id={}", hub.vehicle_id, head.snapshot_id);
+    for (selector, expire) in [
+        (hub_sync_v1::HUB_SYNC_PROFILE_14, false),
+        (STABLE, false),
+        (hub_sync_v1::HUB_SYNC_PROFILE_14, true),
+        (STABLE, true),
+    ] {
+        let response = hub.selected(selector).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let manifest: serde_json::Value = serde_json::from_slice(&bytes_of(response).await).unwrap();
+        let expected = chunk_list(&manifest);
+        let from = usize::from(expected.len() > 1);
+        let first = hub.get(&uri).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        drop(first); // connection gone before completion
+        if expire {
+            // More than a week with the same source head. Its current
+            // objects still exist after the device's retention leases end.
+            hub.store.open().unwrap().execute(
+                "UPDATE device_pack_offers SET offered_at_ms=1, expires_at_ms=604800001, expired=1",
+                [],
+            ).unwrap();
+            hub.store.reclaim_storage().unwrap();
+        }
+        hub.store = HubStore::initialize(hub.temp.path().join("store")).unwrap();
+        hub.app = paired_router(hub.store.clone(), &hub.key);
+        let resume = hub.get(&format!("{uri}&from_chunk={from}")).await;
+        assert_eq!(resume.status(), StatusCode::OK, "{selector}, expired {expire}");
+        let frames = bundle_digests(&bundle_body(resume).await);
+        assert_eq!(
+            frames, expected.iter().enumerate().skip(from)
+                .map(|(i, (digest, _))| (i as u32, *digest)).collect::<Vec<_>>(),
+            "resumed the wrong manifest for {selector}, expired {expire}"
+        );
+    }
 }

@@ -136,6 +136,7 @@ fn record_stable_sidecar(
     store: &HubStore,
     gate: &PublicationGate,
     stable: Option<PhysicalCandidate>,
+    bound: &PhysicalCandidate,
 ) {
     let Some(mut stable) = stable else {
         return;
@@ -154,6 +155,7 @@ fn record_stable_sidecar(
         stable.binding.vehicle_id,
         stable.manifest.snapshot_id,
         &chunks,
+        &bound.manifest.chunks,
     );
     if let Err(error) = recorded {
         tracing::warn!(%error, vehicle_id = %stable.binding.vehicle_id,
@@ -167,13 +169,6 @@ fn record_stable_sidecar(
         }
     }
     stable.retain_catalogued_objects();
-}
-
-/// Whether the vehicle's head `snapshot_id` lacks its stable chunks (a head
-/// published before this release, or one whose stable build failed).
-fn stable_sidecar_missing(store: &HubStore, vehicle_id: Uuid, snapshot_id: Uuid) -> bool {
-    stable_chunks_enabled()
-        && matches!(store.physical_v3_stable_chunks(vehicle_id, snapshot_id), Ok(None))
 }
 
 /// One phase's time within a [`HandbackRun`]: repeated work of the run (a
@@ -600,14 +595,9 @@ fn publish_sealed_physical_v3_stage_inner(
             // The sealed full-table digest and binding select the same head,
             // and the state lookup has verified every persisted pack. Reuse
             // that exact receipt without another full-capacity reservation,
-            // SQLite reconstruction or compression pass. Only a head that has
-            // no stable chunks yet gets them now, from this same stage.
-            if stable_sidecar_missing(store, current.vehicle_id, current.snapshot_id) {
-                let stable = build_stable_sidecar_only(
-                    stage, store.packs_dir(), &binding, current.snapshot_id, current.head_sequence, cursor_key,
-                );
-                record_stable_sidecar(store, publication_gate, stable);
-            }
+            // SQLite reconstruction or compression pass. The source digest
+            // does not identify the projection code that produced this head,
+            // so a sidecar cannot safely be added to an existing head here.
             return Ok(PhysicalV3Publication {
                 kind: PhysicalV3PublicationKind::Unchanged,
                 admission: current,
@@ -632,7 +622,7 @@ fn publish_sealed_physical_v3_stage_inner(
         stage, store.packs_dir(), binding, snapshot_id, head_sequence, cursor_key, fragment_limits,
     )?;
     drop(packs_phase);
-    record_stable_sidecar(store, publication_gate, stable);
+    record_stable_sidecar(store, publication_gate, stable, &candidate);
 
     match intended {
         IntendedPublication::First => {
@@ -776,18 +766,10 @@ pub(crate) fn build_handback_head(
     let prior = match state {
         PhysicalV3PublicationState::Empty => None,
         PhysicalV3PublicationState::Public(current) if current.snapshot_id == snapshot_id => {
-            let stable = if stable_sidecar_missing(store, vehicle_id, current.snapshot_id) {
-                build_stable_sidecar_only(
-                    stage, scratch, &binding, current.snapshot_id, current.head_sequence, cursor_key,
-                )
-                .map(Box::new)
-            } else {
-                None
-            };
             return Ok(BuiltHandbackHead {
                 snapshot_id,
                 head: HandbackHead::Unchanged(Box::new(current)),
-                stable,
+                stable: None,
             });
         }
         PhysicalV3PublicationState::Public(current) => Some(current),
@@ -903,8 +885,8 @@ impl BuiltHandbackHead {
         gate: &PublicationGate,
         now_ms: i64,
     ) -> Result<crate::db::PreparedHistoryPhysicalHead, SourceDbPhysicalPublicationError> {
-        if !matches!(self.head, HandbackHead::Blocked { .. }) {
-            install_stable_sidecar(store, gate, self.stable);
+        if let HandbackHead::New { full, .. } = &self.head {
+            install_stable_sidecar(store, gate, self.stable, full);
         }
         match self.head {
             HandbackHead::Unchanged(current) => Ok(crate::db::PreparedHistoryPhysicalHead::unchanged(*current)),
@@ -974,8 +956,8 @@ impl BuiltHandbackHead {
         now_ms: i64,
     ) -> Result<PhysicalV3Publication, SourceDbPhysicalPublicationError> {
         use PhysicalV3PublicationKind::*;
-        if !matches!(self.head, HandbackHead::Blocked { .. }) {
-            install_stable_sidecar(store, gate, self.stable);
+        if let HandbackHead::New { full, .. } = &self.head {
+            install_stable_sidecar(store, gate, self.stable, full);
         }
         let _phase = HandbackPhase::start(vehicle_id, "admission");
         let (kind, admission) = match self.head {
@@ -1064,6 +1046,7 @@ fn install_stable_sidecar(
     store: &HubStore,
     gate: &PublicationGate,
     stable: Option<Box<PhysicalCandidate>>,
+    bound: &PhysicalCandidate,
 ) {
     let Some(mut stable) = stable else {
         return;
@@ -1087,7 +1070,7 @@ fn install_stable_sidecar(
         std::fs::File::open(store.packs_dir())?.sync_all()
     };
     match link(&mut stable) {
-        Ok(()) => record_stable_sidecar(store, gate, Some(*stable)),
+        Ok(()) => record_stable_sidecar(store, gate, Some(*stable), bound),
         Err(error) => {
             tracing::warn!(%error, vehicle_id = %stable.binding.vehicle_id,
                 "stable chunks could not be installed; the head is served head-bound only");
@@ -1171,35 +1154,6 @@ fn build_full_candidate(
     Ok((candidate, stable))
 }
 
-/// Build only the stable chunks of a head that is already published (its
-/// head-bound packs are unchanged), into `packs_dir`.
-fn build_stable_sidecar_only(
-    stage: &SourceDbStage,
-    packs_dir: &std::path::Path,
-    binding: &ProjectionBinding,
-    snapshot_id: Uuid,
-    head_sequence: u64,
-    cursor_key: &CursorKey,
-) -> Option<PhysicalCandidate> {
-    let minimum_free_bytes = stage.stats().ok()?.limits.minimum_free_bytes;
-    let writer =
-        ProjectionPackWriter::with_limits(packs_dir, ProtocolLimits::hub_sync_v1_1_3_schema_2_2())
-            .with_minimum_free_bytes(minimum_free_bytes);
-    let sequence = SequenceRange {
-        from_exclusive: head_sequence,
-        to_inclusive: head_sequence,
-    };
-    build_stable_sidecar(
-        stage,
-        &writer,
-        binding,
-        snapshot_id,
-        sequence,
-        cursor_key,
-        SourceDbPhysicalFragmentLimits::default(),
-    )
-}
-
 /// Build the first history head without publishing it. The import finaliser
 /// verifies these packs and admits their binding with the new compatibility base.
 pub(crate) fn prepare_first_history_physical_head(
@@ -1223,7 +1177,7 @@ pub(crate) fn prepare_first_history_physical_head(
         SourceDbPhysicalFragmentLimits::default(),
     )?;
     // The objects are in the shared tree already; the rows wait for the head.
-    record_stable_sidecar(store, publication_gate, stable);
+    record_stable_sidecar(store, publication_gate, stable, &candidate);
     Ok(candidate)
 }
 

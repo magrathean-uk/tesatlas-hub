@@ -320,6 +320,13 @@ const LEDGER: &[Pin] = &[
         sources: "46590eee12a5ae18de85c0ae32e0fa6e6d1c175a5f7a34d9d06385fc02f92a99",
         decision: Decision::Bumped,
     },
+    Pin {
+        revision: 3,
+        sources: "c9f99c04084f6debe50704f94d5252ceb93c53360694a94e5c6c46dae97737fc",
+        decision: Decision::NoOutputChange(
+            "Native recording and takeover change how new observations are retained. Import still folds the same charge fields and omits open sessions. Stable pack verification and durable bundle selection affect delivery only. The same imported rows produce the same history and pack bytes.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -348,6 +355,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "4f7c2f266be422f9b204253114211fdfccfd99c075ae5ec4fb08431c147d8970",
     "4f39c71df25b15a370406c7a049825168eabef46e46acb0184e5e2a51907ed11",
     "6d9e1a5dcaa7458f23dda8193a7f20268046aa84969b94783198751c49f4c6e9",
+    "28e35f9b66fb7f35e4b023223b4d87ad0690f5c99024c94937f3d3862588cbcf",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

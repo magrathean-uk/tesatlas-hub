@@ -1415,3 +1415,65 @@ fn the_full_snapshot_admission_follows_the_stage_not_its_cap() {
         crate::runtime::history_rebuild::projection_snapshot_admission_bytes(capture)
     );
 }
+
+#[tokio::test]
+async fn stable_catalogue_declines_missing_and_corrupt_objects() {
+    TEST_STABLE_CHUNKS.with(|enabled| enabled.set(Some(true)));
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path().join("hub")).unwrap();
+    let binding = registered_admission_binding(&store);
+    let key = CursorKey::from_bytes([0x40; 32]);
+    let head = publish_sealed_physical_v3_stage_at(
+        &store, &key, binding.clone(), physical_stage(temp.path(), "stable-check", &[10]), 1_000,
+    ).await.unwrap().admission;
+    let chunks = store.physical_v3_stable_chunks(binding.vehicle_id, head.snapshot_id).unwrap().unwrap();
+    let chunk = chunks[0];
+    let path = store.packs_dir().join("sha256").join(format!("{}.sqlite.zst", chunk.sha256));
+    let original = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(store.physical_v3_stable_chunks(binding.vehicle_id, head.snapshot_id).unwrap().is_none());
+    let mut corrupt = original;
+    corrupt[0] ^= 1;
+    std::fs::write(&path, corrupt).unwrap();
+    assert!(store.physical_v3_stable_chunks(binding.vehicle_id, head.snapshot_id).unwrap().is_none());
+    TEST_STABLE_CHUNKS.with(|enabled| enabled.set(None));
+}
+
+#[tokio::test]
+async fn unchanged_head_does_not_backfill_sidecar_from_current_projection() {
+    TEST_STABLE_CHUNKS.with(|enabled| enabled.set(Some(false)));
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path().join("hub")).unwrap();
+    let binding = registered_admission_binding(&store);
+    let key = CursorKey::from_bytes([0x41; 32]);
+    let first = publish_sealed_physical_v3_stage_at(
+        &store, &key, binding.clone(), physical_stage(temp.path(), "old", &[10]), 1_000,
+    ).await.unwrap();
+    TEST_STABLE_CHUNKS.with(|enabled| enabled.set(Some(true)));
+    let second = publish_sealed_physical_v3_stage_at(
+        &store, &key, binding.clone(), physical_stage(temp.path(), "new", &[10]), 2_000,
+    ).await.unwrap();
+    assert_eq!(first.admission.snapshot_id, second.admission.snapshot_id);
+    assert!(store.physical_v3_stable_chunks(binding.vehicle_id, second.admission.snapshot_id).unwrap().is_none());
+    TEST_STABLE_CHUNKS.with(|enabled| enabled.set(None));
+}
+
+#[tokio::test]
+async fn stable_witness_rejects_unwitnessed_or_mixed_pack_sets() {
+    TEST_STABLE_CHUNKS.with(|enabled| enabled.set(Some(true)));
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path().join("hub")).unwrap();
+    let binding = registered_admission_binding(&store);
+    let key = CursorKey::from_bytes([0x42; 32]);
+    let head = publish_sealed_physical_v3_stage_at(
+        &store, &key, binding.clone(), physical_stage(temp.path(), "witness", &[10]), 1_000,
+    ).await.unwrap().admission;
+    let chunks = store.physical_v3_stable_chunks(binding.vehicle_id, head.snapshot_id).unwrap().unwrap();
+    assert!(store.stable_chunks_match_head(binding.vehicle_id, head.snapshot_id, &head.manifest.chunks, &chunks).unwrap());
+    let mut mixed = head.manifest.chunks.clone();
+    mixed[0].sha256 = crate::protocol::Sha256Digest::of_bytes(b"different projection");
+    assert!(!store.stable_chunks_match_head(binding.vehicle_id, head.snapshot_id, &mixed, &chunks).unwrap());
+    store.open().unwrap().execute("DELETE FROM hub_metadata WHERE key = ?1", [format!("physical_v3_stable_witness:{}:{}", binding.vehicle_id, head.snapshot_id)]).unwrap();
+    assert!(!store.stable_chunks_match_head(binding.vehicle_id, head.snapshot_id, &head.manifest.chunks, &chunks).unwrap());
+    TEST_STABLE_CHUNKS.with(|enabled| enabled.set(None));
+}

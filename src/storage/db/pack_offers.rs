@@ -110,6 +110,19 @@ fn device_pack_offers_table(connection: &Connection) -> Result<(), StoreError> {
     transaction.commit().map_err(StoreError::Migrate)
 }
 
+/// Only a bootstrap selects the representation for a subsequent bundle.
+/// Changes, rebases and prepared receipts can also lease physical packs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum BundleShape {
+    HeadBound,
+    Stable,
+}
+
+pub(crate) struct OfferHead<'a> {
+    pub(crate) receipt_id: &'a str,
+    pub(crate) bootstrap: Option<BundleShape>,
+}
+
 /// What an offered digest is, which decides its media type when fetched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PackOfferKind {
@@ -207,18 +220,18 @@ impl HubStore {
     /// are reached. Re-offering a digest while it is current keeps the later
     /// expiry; an old digest is never offered again, so its deadline cannot
     /// roll forward. Already issued leases are never touched here.
-    pub(crate) fn record_pack_offers_at(
+    pub(crate) fn record_response_offers_at(
         &self,
         device_id: Uuid,
         vehicle_id: Uuid,
-        head_receipt_id: &str,
+        head: OfferHead<'_>,
         offers: &[PackOffer],
         now_ms: i64,
     ) -> Result<PackOfferRecord, StoreError> {
         self.record_pack_offers_with_budgets_at(
             device_id,
             vehicle_id,
-            head_receipt_id,
+            head,
             offers,
             now_ms,
             PackOfferBudgets {
@@ -228,15 +241,25 @@ impl HubStore {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn record_pack_offers_at(
+        &self, device_id: Uuid, vehicle_id: Uuid, receipt_id: &str, offers: &[PackOffer], now_ms: i64,
+    ) -> Result<PackOfferRecord, StoreError> {
+        self.record_response_offers_at(
+            device_id, vehicle_id, OfferHead { receipt_id, bootstrap: None }, offers, now_ms,
+        )
+    }
+
     fn record_pack_offers_with_budgets_at(
         &self,
         device_id: Uuid,
         vehicle_id: Uuid,
-        head_receipt_id: &str,
+        selected: OfferHead<'_>,
         offers: &[PackOffer],
         now_ms: i64,
         budgets: PackOfferBudgets,
     ) -> Result<PackOfferRecord, StoreError> {
+        let head_receipt_id = selected.receipt_id;
         if offers.is_empty() {
             return Ok(PackOfferRecord::Recorded);
         }
@@ -272,9 +295,9 @@ impl HubStore {
         let head = head.and_then(|(snapshot, generation)| {
             let snapshot = snapshot.parse::<Uuid>().ok()?;
             physical_v3_import_revision_serves_in(&transaction, vehicle_id, snapshot)
-                .then_some(generation)
+                .then_some((snapshot, generation))
         });
-        let Some(generation) = head else {
+        let Some((snapshot, generation)) = head else {
             tracing::info!(%vehicle_id, "pack offer refused: the selected head is no longer served");
             return Ok(PackOfferRecord::HeadMoved);
         };
@@ -369,6 +392,17 @@ impl HubStore {
         if device_count > MAX_PACK_OFFERS_PER_DEVICE || store_count > MAX_PACK_OFFERS_PER_STORE {
             tracing::warn!(%vehicle_id, "pack offer refused: the offer lease cap is reached");
             return Err(StoreError::PhysicalV3AdmissionConflict);
+        }
+        if let Some(shape) = selected.bootstrap {
+            // Commit with the offers while this exact public head and the
+            // device's grant are still pinned by the write transaction.
+            transaction.execute(
+                "INSERT INTO device_bundle_selections(device_id, vehicle_id, snapshot_id, stable)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(device_id, vehicle_id) DO UPDATE SET
+                     snapshot_id=excluded.snapshot_id, stable=excluded.stable",
+                params![device, vehicle, snapshot.to_string(), matches!(shape, BundleShape::Stable)],
+            ).map_err(StoreError::Query)?;
         }
         transaction.commit().map_err(StoreError::Query)?;
         if unleased > 0 {

@@ -284,6 +284,7 @@ pub(super) async fn bootstrap_manifest(
                     scope,
                     vehicle_id,
                     &admission.receipt_id,
+                    Some(crate::db::BundleShape::HeadBound),
                     physical_offers(&admission),
                 ) {
                     Ok(true) => {}
@@ -294,7 +295,6 @@ pub(super) async fn bootstrap_manifest(
                     Ok(false) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
                     Err(response) => return response,
                 }
-                record_head_bound_bootstrap(state, scope, vehicle_id);
                 return signed_control_response(
                     StatusCode::OK,
                     &Manifest22Payload {
@@ -328,14 +328,6 @@ pub(super) async fn bootstrap_manifest(
         .await
 }
 
-/// A later bundle of this device for the head follows the head-bound
-/// manifest it was just given (hub-sync-v1@1.8.0 shares the manifest id).
-fn record_head_bound_bootstrap(state: &AppState, scope: VehicleScope, vehicle_id: Uuid) {
-    if let VehicleScope::Device(device_id) = scope {
-        state.pack_cache.stable_bootstraps.record_head_bound(device_id, vehicle_id);
-    }
-}
-
 /// A chunk of a vehicle's served physical head for the pack route: a
 /// head-bound pack, or a stable chunk of its hub-sync-v1@1.8.0 manifest.
 pub(super) fn current_physical_pack(
@@ -357,7 +349,17 @@ pub(super) fn current_physical_pack(
 /// build failed), a vehicle with no public physical head and a Hub without a
 /// signing key all answer with the empty `406` of an unserved selector, so a
 /// client falls back to the selector it used before, once.
-pub(super) fn bootstrap_manifest_stable(
+pub(super) async fn bootstrap_manifest_stable(
+    state: &AppState,
+    scope: VehicleScope,
+    vehicle_id: Uuid,
+) -> Response {
+    state.sync_control_response(move |state| {
+        verified_stable_manifest(&state, scope, vehicle_id)
+    }).await
+}
+
+fn verified_stable_manifest(
     state: &AppState,
     scope: VehicleScope,
     vehicle_id: Uuid,
@@ -390,11 +392,22 @@ pub(super) fn bootstrap_manifest_stable(
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         };
+        match state.store.stable_chunks_match_head(
+            vehicle_id, admission.snapshot_id, &admission.manifest.chunks, &chunks,
+        ) {
+            Ok(true) => {}
+            Ok(false) => return unavailable_bootstrap_manifest(),
+            Err(error) => {
+                tracing::error!(%error, %vehicle_id, "cannot verify stable chunk witness");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        }
         match record_pack_offers(
             state,
             scope,
             vehicle_id,
             &admission.receipt_id,
+            Some(crate::db::BundleShape::Stable),
             chunks
                 .iter()
                 .map(|chunk| (chunk.sha256, crate::db::PackOfferKind::Physical)),
@@ -406,12 +419,6 @@ pub(super) fn bootstrap_manifest_stable(
             }
             Ok(false) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
             Err(response) => return response,
-        }
-        if let VehicleScope::Device(device_id) = scope {
-            state
-                .pack_cache
-                .stable_bootstraps
-                .record(device_id, vehicle_id, admission.snapshot_id);
         }
         return signed_control_response(
             StatusCode::OK,
@@ -1087,7 +1094,10 @@ pub(super) fn bootstrap_manifest_live(state: &AppState, scope: VehicleScope, veh
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         };
-        match record_pack_offers(state, scope, vehicle_id, &admission.receipt_id, physical_offers(&admission)) {
+        match record_pack_offers(
+            state, scope, vehicle_id, &admission.receipt_id,
+            Some(crate::db::BundleShape::HeadBound), physical_offers(&admission),
+        ) {
             Ok(true) => {}
             Ok(false) if !reselected => {
                 reselected = true;
@@ -1096,7 +1106,6 @@ pub(super) fn bootstrap_manifest_live(state: &AppState, scope: VehicleScope, veh
             Ok(false) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
             Err(response) => return response,
         }
-        record_head_bound_bootstrap(state, scope, vehicle_id);
         return match signing.signed_physical_manifest_document_live(&admission) {
             Ok(bytes) => bounded_control_json_bytes(StatusCode::OK, bytes, false)
                 .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response()),
@@ -1539,6 +1548,7 @@ pub(super) fn record_pack_offers(
     scope: VehicleScope,
     vehicle_id: Uuid,
     head_receipt_id: &str,
+    bootstrap: Option<crate::db::BundleShape>,
     offers: impl IntoIterator<Item = (Sha256Digest, crate::db::PackOfferKind)>,
 ) -> Result<bool, Response> {
     let VehicleScope::Device(device_id) = scope else {
@@ -1551,7 +1561,9 @@ pub(super) fn record_pack_offers(
     let now_ms = current_epoch_ms().map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
     match state
         .store
-        .record_pack_offers_at(device_id, vehicle_id, head_receipt_id, &offers, now_ms)
+        .record_response_offers_at(
+            device_id, vehicle_id, crate::db::OfferHead { receipt_id: head_receipt_id, bootstrap }, &offers, now_ms,
+        )
     {
         Ok(crate::db::PackOfferRecord::Recorded) => Ok(true),
         Ok(crate::db::PackOfferRecord::HeadMoved) => Ok(false),
@@ -1572,7 +1584,7 @@ fn require_pack_offers(
     head_receipt_id: &str,
     offers: impl IntoIterator<Item = (Sha256Digest, crate::db::PackOfferKind)>,
 ) -> Result<(), Response> {
-    match record_pack_offers(state, scope, vehicle_id, head_receipt_id, offers)? {
+    match record_pack_offers(state, scope, vehicle_id, head_receipt_id, None, offers)? {
         true => Ok(()),
         false => Err(StatusCode::SERVICE_UNAVAILABLE.into_response()),
     }

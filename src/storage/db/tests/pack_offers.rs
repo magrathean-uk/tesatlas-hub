@@ -630,7 +630,9 @@ fn design_later_98_offer_byte_budgets_cap_each_device_and_the_store() {
     let at = fixture.now_ms + 10;
     let offer = |device: Uuid, budgets: PackOfferBudgets| {
         store
-            .record_pack_offers_with_budgets_at(device, vehicle_id, &head, &objects, at, budgets)
+            .record_pack_offers_with_budgets_at(
+                device, vehicle_id, OfferHead { receipt_id: &head, bootstrap: None }, &objects, at, budgets,
+            )
             .expect("offer is served")
     };
     // Device cap: only the first object fits; the response is still served.
@@ -718,7 +720,7 @@ fn design_later_98_byte_budgets_count_expired_leases_inside_their_grace() {
             .record_pack_offers_with_budgets_at(
                 device,
                 vehicle_id,
-                &head,
+                OfferHead { receipt_id: &head, bootstrap: None },
                 &objects[object..=object],
                 at,
                 budgets,
