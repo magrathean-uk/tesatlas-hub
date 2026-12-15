@@ -7,6 +7,113 @@ import XCTest
 /// M06-T04: paired devices with their car grants, and Revoke through the existing
 /// `control revoke-device` route after a confirmation. No window is shown.
 final class DeviceListTests: XCTestCase {
+    func testPairingTextUsesNativeMagraAppearanceRoles() throws {
+        defer { HubPalette.increaseContrastOverride = nil }
+        let light = try XCTUnwrap(NSAppearance(named: .aqua))
+        let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
+
+        func resolved(_ color: NSColor, in appearance: NSAppearance) throws -> NSColor {
+            var result: NSColor?
+            appearance.performAsCurrentDrawingAppearance {
+                result = color.usingColorSpace(.sRGB)
+            }
+            return try XCTUnwrap(result)
+        }
+
+        HubPalette.increaseContrastOverride = false
+        let lightText = try resolved(HubPalette.magraSecondary, in: light)
+        let darkText = try resolved(HubPalette.magraSecondary, in: dark)
+        XCTAssertEqual(lightText.redComponent, CGFloat(0x59) / 255, accuracy: 0.001)
+        XCTAssertEqual(darkText.redComponent, CGFloat(0xB5) / 255, accuracy: 0.001)
+
+        HubPalette.increaseContrastOverride = true
+        let contrastText = try resolved(HubPalette.magraSecondary, in: light)
+        let nativeText = try resolved(.labelColor, in: light)
+        XCTAssertEqual(contrastText.redComponent, nativeText.redComponent, accuracy: 0.001)
+        XCTAssertEqual(contrastText.greenComponent, nativeText.greenComponent, accuracy: 0.001)
+        XCTAssertEqual(contrastText.blueComponent, nativeText.blueComponent, accuracy: 0.001)
+    }
+
+    func testPairingStatesRenderWithoutInvitationData() throws {
+        let backend = PairingSnapshotBackend()
+        let view = DeviceListView(backend: backend)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 450),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close() }
+
+        func capture(_ name: String) throws {
+            window.layoutIfNeeded()
+            view.layoutSubtreeIfNeeded()
+            // The one-time link itself stays selectable beside its QR; nothing else on screen repeats the secret.
+            XCTAssertFalse(labels(view).filter { $0 != view.pairingLinkField.stringValue }.contains { $0.contains("synthetic-once") })
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            XCTAssertGreaterThan(png.count, 1_000)
+            let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+            attachment.name = name + ".png"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        view.reload()
+        XCTAssertEqual(view.messageLabel.stringValue, "No paired devices.")
+        try capture("pairing-disconnected")
+
+        backend.result = .failure(HubActionError.commandFailed("fixture failure"))
+        view.pairPressed(nil)
+        XCTAssertFalse(view.messageLabel.isHidden)
+        try capture("pairing-failed")
+
+        let pin = String(repeating: "a", count: 64)
+        let link = "teslatlas-hub://pair?endpoint=https%3A%2F%2Fhub.test%2F&pairing_id=cccccccc-cccc-4ccc-8ccc-cccccccccccc&secret=synthetic-once&tls_pin=" + pin
+        backend.result = .success(HubPairingInvitation(link: link, expiresAt: .distantFuture))
+        view.pairPressed(nil)
+        XCTAssertEqual(view.pairingHostField.stringValue, "https://hub.test")
+        XCTAssertEqual(view.pairingFingerprintField.stringValue, pin)
+        try capture("pairing-ready")
+    }
+
+    func testPairingIdentityControlsWrapAndUseReadableTargets() throws {
+        let view = makeView(FakeMaintenanceBackend())
+        XCTAssertTrue(view.pairingHostField.isSelectable)
+        XCTAssertTrue(view.pairingFingerprintField.isSelectable)
+        XCTAssertEqual(view.pairingFingerprintField.lineBreakMode, .byCharWrapping)
+        XCTAssertGreaterThanOrEqual(
+            try XCTUnwrap(view.pairingFingerprintField.font).pointSize,
+            CGFloat(MagraNativeTokens.authoredTextFloor)
+        )
+        for button in [view.pairButton, view.copyLinkButton, view.pairingDoneButton] {
+            XCTAssertTrue(button.constraints.contains {
+                $0.firstAttribute == .height && $0.relation == .greaterThanOrEqual
+                    && $0.constant >= CGFloat(MagraNativeTokens.minimumTapTarget)
+            }, button.title)
+        }
+        XCTAssertTrue(labels(view).contains("Hub host"))
+        XCTAssertTrue(labels(view).contains("Certificate fingerprint (SHA-256)"))
+    }
+
+    func testPairingIdentityMatchesPhoneInvitationAndRejectsMalformedInputs() throws {
+        let pin = String(repeating: "a", count: 64)
+        let link = "teslatlas-hub://pair?endpoint=https%3A%2F%2Fhub.test%2F&pairing_id=cccccccc-cccc-4ccc-8ccc-cccccccccccc&secret=synthetic-once&tls_pin=" + pin
+        let identity = try XCTUnwrap(DeviceListView.pairingIdentity(link))
+        XCTAssertEqual(identity.origin, "https://hub.test")
+        XCTAssertEqual(identity.fingerprint, pin)
+        for invalid in [
+            link + "&endpoint=https%3A%2F%2Fevil.test",
+            link.replacingOccurrences(of: pin, with: String(repeating: "0", count: 64)),
+            link.replacingOccurrences(of: pin, with: String(repeating: "A", count: 64)),
+            link.replacingOccurrences(of: "https%3A", with: "http%3A"),
+            link.replacingOccurrences(of: "hub.test", with: "Hub.test"),
+            link.replacingOccurrences(of: "secret=synthetic-once", with: "secret="),
+            link.replacingOccurrences(of: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", with: "00000000-0000-0000-0000-000000000000")
+        ] {
+            XCTAssertNil(DeviceListView.pairingIdentity(invalid))
+        }
+    }
+
     private let phone = UUID(uuidString: "11111111-2222-4333-8444-555555555555")!
     private let tablet = UUID(uuidString: "66666666-7777-4888-8999-aaaaaaaaaaaa")!
     private let revokedDevice = UUID(uuidString: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff")!
@@ -207,4 +314,18 @@ final class DeviceListTests: XCTestCase {
         XCTAssertNil(plain.deviceList)
         XCTAssertFalse(labels(try XCTUnwrap(plain.window?.contentView)).contains("Paired devices"))
     }
+}
+
+private final class PairingSnapshotBackend: HubMaintenanceBackend {
+    var dataDirectory: URL? { nil }
+    var vehicleNames: [UUID: String] { [:] }
+    var result: Result<HubPairingInvitation, Error> = .failure(HubMaintenanceError.unreadableReport)
+
+    func loadBackupSchedule() -> Result<HubBackupSchedule, Error> { .success(HubBackupSchedule()) }
+    func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?) -> Result<HubBackupSchedule, Error> { .success(schedule) }
+    func readBackupStatus(completion: @escaping (Result<HubBackupStatus, Error>) -> Void) { completion(.success(HubBackupStatus())) }
+    func backUpNow(completion: @escaping (HubBackupRunState) -> Void) {}
+    func listPairedDevices(completion: @escaping (Result<[HubPairedDevice], Error>) -> Void) { completion(.success([])) }
+    func revokeDevice(_ id: UUID, completion: @escaping (Result<Void, Error>) -> Void) { completion(.success(())) }
+    func pairPhone(completion: @escaping (Result<HubPairingInvitation, Error>) -> Void) { completion(result) }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import AppKit
+import Darwin
 
 /// Paired devices in Service details (M06-T04): each device with the cars it may read
 /// (`control paired-devices`) and Revoke through the existing route
@@ -18,18 +19,20 @@ final class DeviceListView: NSView {
 
     let rowsStack = NSStackView()
     let messageLabel = NSTextField(wrappingLabelWithString: "")
-    /// Pair a phone (DEC-152) and the one-time link it shows: selectable, with Copy and
-    /// its expiry, cleared on Done. The link is never logged.
+    /// Pair a phone with an explicitly copied, temporary one-use invitation.
     let pairButton = HubActionButton(title: HubL10n.text("hub.pairing.button", fallback: "Pair a phone…"), target: nil, action: nil)
     let pairingPanel = NSStackView()
     let pairingLinkField = NSTextField(labelWithString: "")
     /// The invitation as a QR for the Tesatlas App or the iPhone Camera; empty whenever
     /// the link is hidden.
     let pairingQRView = NSImageView()
+    let pairingHostField = NSTextField(wrappingLabelWithString: "")
+    let pairingFingerprintField = NSTextField(wrappingLabelWithString: "")
     let pairingExpiryLabel = NSTextField(wrappingLabelWithString: "")
     let copyLinkButton = HubActionButton(title: HubL10n.text("hub.pairing.copy", fallback: "Copy"), target: nil, action: nil)
     let pairingDoneButton = HubActionButton(title: HubL10n.text("hub.pairing.done", fallback: "Done"), target: nil, action: nil)
     private let pasteboard: NSPasteboard
+    private var pairingInvitation: HubPairingInvitation?
     private(set) var pairing = false
     private(set) var devices: [HubPairedDevice] = []
     private var mutationsEnabled = true
@@ -64,6 +67,11 @@ final class DeviceListView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if window != nil && newWindow == nil { hidePairingLink() }
+        super.viewWillMove(toWindow: newWindow)
+    }
 
     func reload(completion: (() -> Void)? = nil) {
         backend.listPairedDevices { [weak self] result in
@@ -147,20 +155,22 @@ final class DeviceListView: NSView {
             self.pairButton.isEnabled = self.mutationsEnabled
             switch result {
             case let .success(invitation):
-                self.messageLabel.isHidden = true
                 self.showPairingLink(invitation)
-            case let .failure(error):
-                self.showMessage(HubServiceRefusal.parse(error.localizedDescription)?.message
-                                 ?? error.localizedDescription, isError: true)
+            case .failure:
+                self.showMessage(HubL10n.text("hub.pairing.failed", fallback: "Could not prepare a pairing link. Check that Hub is running and try again."), isError: true)
             }
         }
     }
 
     @objc func copyLinkPressed(_ sender: Any?) {
-        let link = pairingLinkField.stringValue
-        guard !pairingPanel.isHidden, link.hasPrefix(HubPairingInvitation.linkPrefix) else { return }
+        guard !pairingPanel.isHidden, let invitation = pairingInvitation else { return }
+        guard invitation.expiresAt > Date() else {
+            hidePairingLink()
+            showMessage(HubL10n.text("hub.pairing.invalid", fallback: "This pairing link is invalid or expired. Create a new link and try again."), isError: true)
+            return
+        }
         pasteboard.clearContents()
-        pasteboard.setString(link, forType: .string)
+        pasteboard.setString(invitation.link, forType: .string)
         pairingExpiryLabel.stringValue = pairingExpiryText + " " + HubL10n.text("hub.pairing.copied", fallback: "Copied.")
     }
 
@@ -171,12 +181,58 @@ final class DeviceListView: NSView {
 
     private var pairingExpiryText = ""
 
+    /// Mirrors the phone's invitation and endpoint validation, returning only public identity.
+    static func pairingIdentity(_ link: String) -> (origin: String, fingerprint: String)? {
+        guard let parts = URLComponents(string: link), parts.scheme == "teslatlas-hub", parts.host == "pair",
+              parts.user == nil, parts.password == nil, parts.port == nil, parts.fragment == nil,
+              parts.path.isEmpty || parts.path == "/" else { return nil }
+        let items = parts.queryItems ?? []
+        let keys: Set<String> = ["endpoint", "pairing_id", "secret", "tls_pin"]
+        guard items.count == 4, Set(items.map(\.name)) == keys,
+              let endpoint = items.first(where: { $0.name == "endpoint" })?.value,
+              let id = items.first(where: { $0.name == "pairing_id" })?.value,
+              let uuid = UUID(uuidString: id), uuid.uuidString != "00000000-0000-0000-0000-000000000000",
+              let secret = items.first(where: { $0.name == "secret" })?.value,
+              !secret.isEmpty, secret.utf8.count <= 512,
+              !secret.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+              let pin = items.first(where: { $0.name == "tls_pin" })?.value,
+              pin.count == 64,
+              pin.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              pin.contains(where: { $0 != "0" }) else { return nil }
+        let origin = endpoint.hasSuffix("/") ? String(endpoint.dropLast()) : endpoint
+        guard let address = URLComponents(string: origin), address.scheme == "https",
+              let host = address.host, !host.isEmpty,
+              address.user == nil, address.password == nil, address.query == nil,
+              address.fragment == nil, address.path.isEmpty,
+              address.url?.absoluteString == origin, (1...65535).contains(address.port ?? 443)
+        else { return nil }
+        if host.hasPrefix("["), host.hasSuffix("]") {
+            var ipv6 = in6_addr()
+            guard String(host.dropFirst().dropLast()).withCString({ inet_pton(AF_INET6, $0, &ipv6) == 1 }) else { return nil }
+        } else {
+            guard host.utf8.count <= 253, host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({
+                !$0.isEmpty && $0.utf8.count <= 63 && $0.first != "-" && $0.last != "-"
+                    && $0.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
+            }) else { return nil }
+        }
+        return (origin, pin)
+    }
+
     private func showPairingLink(_ invitation: HubPairingInvitation) {
+        guard invitation.expiresAt > Date(), let identity = Self.pairingIdentity(invitation.link) else {
+            hidePairingLink()
+            showMessage(HubL10n.text("hub.pairing.invalid", fallback: "This pairing link is invalid or expired. Create a new link and try again."), isError: true)
+            return
+        }
+        pairingInvitation = invitation
         pairingLinkField.stringValue = invitation.link
+        pairingHostField.stringValue = identity.origin
+        pairingFingerprintField.stringValue = identity.fingerprint
         pairingQRView.image = HubPairingQRCode.image(for: invitation.link)
         pairingQRView.isHidden = pairingQRView.image == nil
         pairingExpiryText = HubL10n.format("hub.pairing.expiry", fallback: "Scan the code with the Tesatlas App or the iPhone Camera, or paste the link in Tesatlas. It works once and expires %1$@.", arguments: [date(invitation.expiresAt)])
         pairingExpiryLabel.stringValue = pairingExpiryText
+        messageLabel.isHidden = true
         pairingPanel.isHidden = false
         devicesWhenPairingShown = Set(devices.map(\.id))
         pairingExpiresAt = invitation.expiresAt
@@ -195,6 +251,9 @@ final class DeviceListView: NSView {
         pairingLinkField.stringValue = ""
         pairingQRView.image = nil
         pairingQRView.isHidden = true
+        pairingInvitation = nil
+        pairingHostField.stringValue = ""
+        pairingFingerprintField.stringValue = ""
         pairingExpiryText = ""
         pairingExpiryLabel.stringValue = ""
         pairingPanel.isHidden = true
@@ -271,18 +330,16 @@ final class DeviceListView: NSView {
     }
 
     private func row(for device: HubPairedDevice, vehicleNames: [UUID: String]) -> NSView {
-        let name = NSTextField(labelWithString: device.name)
+        let name = NSTextField(wrappingLabelWithString: device.name)
         name.font = HubTypography.emphasis
-        name.textColor = device.isActive ? HubPalette.foreground : HubPalette.mutedForeground
-        name.lineBreakMode = .byTruncatingTail
-        let grants = NSTextField(labelWithString: HubL10n.format("hub.devices.cars", fallback: "Cars: %1$@", arguments: [device.grantText(vehicleNames: vehicleNames)]))
+        name.textColor = device.isActive ? HubPalette.magraForeground : HubPalette.magraSecondary
+        let grants = NSTextField(wrappingLabelWithString: HubL10n.format("hub.devices.cars", fallback: "Cars: %1$@", arguments: [device.grantText(vehicleNames: vehicleNames)]))
         grants.font = HubTypography.caption
-        grants.textColor = HubPalette.mutedForeground
-        grants.lineBreakMode = .byTruncatingTail
+        grants.textColor = HubPalette.magraSecondary
         grants.identifier = NSUserInterfaceItemIdentifier("hub.devices.grants.\(device.id.uuidString.lowercased())")
         let state = NSTextField(labelWithString: device.stateText(date: date))
         state.font = HubTypography.caption
-        state.textColor = HubPalette.mutedForeground
+        state.textColor = HubPalette.magraSecondary
         let copy = NSStackView(views: [name, grants, state])
         copy.orientation = .vertical
         copy.alignment = .leading
@@ -294,7 +351,7 @@ final class DeviceListView: NSView {
             revoke.identifier = NSUserInterfaceItemIdentifier(Self.revokeIdentifier(device.id))
             revoke.hubStyle = .flatDanger
             revoke.hubFont = HubTypography.action
-            revoke.heightAnchor.constraint(equalToConstant: HubMetrics.compactControlHeight).isActive = true
+            revoke.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(MagraNativeTokens.minimumTapTarget)).isActive = true
             revoke.isEnabled = mutationsEnabled && !revoking.contains(device.id)
             revoke.setAccessibilityLabel(HubL10n.format("hub.devices.revokeAccessibility", fallback: "Revoke %1$@", arguments: [device.name]))
             views.append(revoke)
@@ -307,7 +364,7 @@ final class DeviceListView: NSView {
 
     private func showMessage(_ text: String, isError: Bool) {
         messageLabel.stringValue = text
-        messageLabel.textColor = isError ? HubPalette.danger : HubPalette.mutedForeground
+        messageLabel.textColor = isError ? HubPalette.magraDanger : HubPalette.magraSecondary
         messageLabel.isHidden = false
     }
 
@@ -321,10 +378,10 @@ final class DeviceListView: NSView {
     private func build() {
         let title = NSTextField(labelWithString: HubL10n.text("hub.devices.title", fallback: "Paired devices"))
         title.font = HubTypography.emphasis
-        title.textColor = HubPalette.foreground
+        title.textColor = HubPalette.magraForeground
         let detail = NSTextField(wrappingLabelWithString: HubL10n.text("hub.devices.detail", fallback: "Phones and apps that read this Hub, with the cars each may read."))
         detail.font = HubTypography.caption
-        detail.textColor = HubPalette.mutedForeground
+        detail.textColor = HubPalette.magraSecondary
         rowsStack.orientation = .vertical
         rowsStack.alignment = .leading
         rowsStack.spacing = 0
@@ -337,23 +394,30 @@ final class DeviceListView: NSView {
         pairButton.identifier = NSUserInterfaceItemIdentifier("hub.devices.pair")
         pairButton.hubStyle = .flat
         pairButton.hubFont = HubTypography.action
-        pairButton.heightAnchor.constraint(equalToConstant: HubMetrics.compactControlHeight).isActive = true
+        pairButton.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(MagraNativeTokens.minimumTapTarget)).isActive = true
         let header = NSStackView(views: [title, NSView(), pairButton])
         header.alignment = .centerY
-        pairingLinkField.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingLink")
-        pairingLinkField.isSelectable = true
-        pairingLinkField.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        pairingLinkField.lineBreakMode = .byTruncatingMiddle
-        pairingLinkField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let hostLabel = NSTextField(labelWithString: HubL10n.text("hub.pairing.host", fallback: "Hub host"))
+        let fingerprintLabel = NSTextField(labelWithString: HubL10n.text("hub.pairing.fingerprint", fallback: "Certificate fingerprint (SHA-256)"))
+        pairingHostField.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingHost")
+        pairingFingerprintField.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingFingerprint")
+        pairingHostField.isSelectable = true
+        pairingFingerprintField.isSelectable = true
+        pairingHostField.textColor = HubPalette.magraForeground
+        pairingFingerprintField.textColor = HubPalette.magraForeground
+        pairingFingerprintField.font = .monospacedSystemFont(ofSize: CGFloat(MagraNativeTokens.authoredTextFloor), weight: .regular)
+        pairingFingerprintField.lineBreakMode = .byCharWrapping
         copyLinkButton.target = self
         copyLinkButton.action = #selector(copyLinkPressed(_:))
         copyLinkButton.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingCopy")
         copyLinkButton.hubFont = HubTypography.action
+        copyLinkButton.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(MagraNativeTokens.minimumTapTarget)).isActive = true
         pairingDoneButton.target = self
         pairingDoneButton.action = #selector(pairingDonePressed(_:))
         pairingDoneButton.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingDone")
         pairingDoneButton.hubStyle = .flat
         pairingDoneButton.hubFont = HubTypography.action
+        pairingDoneButton.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(MagraNativeTokens.minimumTapTarget)).isActive = true
         pairingQRView.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingQR")
         pairingQRView.imageScaling = .scaleNone
         pairingQRView.setAccessibilityLabel(HubL10n.text("hub.pairing.qr.accessibility", fallback: "Pairing code for the Tesatlas App"))
@@ -364,11 +428,11 @@ final class DeviceListView: NSView {
         linkRow.alignment = .centerY
         pairingExpiryLabel.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingExpiry")
         pairingExpiryLabel.font = HubTypography.caption
-        pairingExpiryLabel.textColor = HubPalette.mutedForeground
-        let pairingText = NSStackView(views: [linkRow, pairingExpiryLabel])
+        pairingExpiryLabel.textColor = HubPalette.magraSecondary
+        let pairingText = NSStackView(views: [hostLabel, pairingHostField, fingerprintLabel, pairingFingerprintField, linkRow, pairingExpiryLabel])
         pairingText.orientation = .vertical
         pairingText.alignment = .leading
-        pairingText.spacing = 4
+        pairingText.spacing = CGFloat(MagraNativeTokens.spacing4)
         pairingPanel.orientation = .horizontal
         pairingPanel.alignment = .top
         pairingPanel.spacing = 12
@@ -380,8 +444,8 @@ final class DeviceListView: NSView {
         let contents = NSStackView(views: [header, detail, pairingPanel, rowsStack, messageLabel])
         contents.orientation = .vertical
         contents.alignment = .leading
-        contents.spacing = 8
-        contents.setCustomSpacing(4, after: header)
+        contents.spacing = CGFloat(MagraNativeTokens.spacing8)
+        contents.setCustomSpacing(CGFloat(MagraNativeTokens.spacing4), after: header)
         contents.translatesAutoresizingMaskIntoConstraints = false
         let card = HubCardView()
         card.translatesAutoresizingMaskIntoConstraints = false
@@ -400,7 +464,7 @@ final class DeviceListView: NSView {
             header.widthAnchor.constraint(equalTo: contents.widthAnchor),
             pairingPanel.widthAnchor.constraint(equalTo: contents.widthAnchor)
         ])
-        for view in [detail, messageLabel, pairingExpiryLabel] {
+        for view in [detail, messageLabel, pairingExpiryLabel, pairingHostField, pairingFingerprintField] {
             view.widthAnchor.constraint(lessThanOrEqualTo: contents.widthAnchor).isActive = true
         }
     }

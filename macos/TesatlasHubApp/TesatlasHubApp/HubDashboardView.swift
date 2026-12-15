@@ -347,7 +347,7 @@ final class HubDashboardView: HubSurfaceView {
         hero.identifier = NSUserInterfaceItemIdentifier("hub.dashboard.hero")
         hero.orientation = .horizontal
         hero.alignment = .centerY
-        hero.spacing = 14
+        hero.spacing = CGFloat(MagraNativeTokens.spacing16)
 
         heroTile.translatesAutoresizingMaskIntoConstraints = false
         heroTile.widthAnchor.constraint(equalToConstant: 48).isActive = true
@@ -370,10 +370,11 @@ final class HubDashboardView: HubSurfaceView {
         ])
 
         heroTitle.font = HubTypography.heading
-        heroTitle.textColor = HubPalette.foreground
+        heroTitle.textColor = HubPalette.magraForeground
         heroSubtitle.font = .systemFont(ofSize: 13)
-        heroSubtitle.textColor = HubPalette.mutedForeground
-        heroSubtitle.maximumNumberOfLines = 2
+        heroSubtitle.textColor = HubPalette.magraSecondary
+        heroSubtitle.maximumNumberOfLines = 0
+        heroSubtitle.lineBreakMode = .byWordWrapping
         let copy = NSStackView(views: [heroTitle, heroSubtitle])
         copy.orientation = .vertical
         copy.alignment = .leading
@@ -389,7 +390,7 @@ final class HubDashboardView: HubSurfaceView {
         diagnosticsButton.action = #selector(diagnosticsPressed)
         [startStopButton, restartButton, setupButton, diagnosticsButton].forEach {
             $0.hubFont = HubTypography.action
-            $0.heightAnchor.constraint(equalToConstant: HubMetrics.compactControlHeight).isActive = true
+            $0.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(MagraNativeTokens.minimumTapTarget)).isActive = true
         }
         let controls = NSStackView(views: [startStopButton, restartButton,
                                            diagnosticsButton, setupButton])
