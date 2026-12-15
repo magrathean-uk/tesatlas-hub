@@ -577,7 +577,11 @@ mod history_refresh_source_error_tests {
     /// is still recorded, so last success and the status stay honest.
     #[test]
     fn a_recorded_current_refresh_advances_the_last_success() {
-        let directory = tempfile::tempdir().expect("tempdir");
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .expect("private Hub directory");
         let store = super::HubStore::initialize(directory.path()).expect("store");
         super::record_refresh_result(&store, HistoryRefreshOutcome::NeedsAttention, None);
         let before = store.history_refresh_state().expect("state").expect("recorded");
