@@ -8,7 +8,7 @@ import XCTest
 /// The pairing QR in Service details: it decodes to the exact link, and it is dropped
 /// when the invitation is claimed, expires, is dismissed or its window closes.
 final class HubPairingQRTests: XCTestCase {
-    private static let fixtureLink = "teslatlas-hub://pair?endpoint=https%3A%2F%2Ffixture.local%3A8443%2F&pairing_id=00000000-0000-4000-8000-000000000000&secret=fixture-one-time-value&tls_pin=0000000000000000000000000000000000000000000000000000000000000000"
+    private static let fixtureLink = "teslatlas-hub://pair?endpoint=https%3A%2F%2Ffixture.local%3A8443%2F&pairing_id=00000000-0000-4000-8000-000000000000&secret=fixture-one-time-value&tls_pin=0000000000000000000000000000000000000000000000000000000000000001"
 
     private func decoded(_ image: NSImage) -> [String] {
         var rect = CGRect(origin: .zero, size: image.size)
