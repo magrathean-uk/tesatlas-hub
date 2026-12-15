@@ -90,6 +90,13 @@ fn tree_snapshot(root: &Path) -> Vec<SnapshotEntry> {
     output
 }
 
+// The Hub correctly rejects a group-writable destination even when its
+// parent is private. Create valid test targets independently of the umask.
+fn private_backup_destination(path: &Path) {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(path).expect("private backup destination");
+}
+
 fn create_fixture() -> (tempfile::TempDir, HubStore) {
     // On macOS TMPDIR may name a volume that ignores ownership. Darwin's
     // per-user temporary directory is private and on the system volume; use
@@ -1690,7 +1697,7 @@ fn backup_restore_kept_archive_round_trip_encrypted() {
     let (temporary, store) = create_fixture();
     let fixture = keep_synthetic_kept_archive(&store);
     let destination = temporary.path().join("kept-encrypted");
-    fs::create_dir(&destination).expect("destination");
+    private_backup_destination(&destination);
     let request = kept_archive_encrypted_request(&destination);
     let created = crate::data_recovery::create_encrypted_backup(&store, &request)
         .expect("create encrypted backup");
@@ -1782,7 +1789,7 @@ fn backup_refuses_a_live_unconverted_legacy_replay_base() {
     assert!(error.to_string().contains(&vehicle_id.to_string()), "{error}");
     assert!(!refused.exists(), "nothing is published");
     let destination = temporary.path().join("legacy-encrypted");
-    fs::create_dir(&destination).expect("destination");
+    private_backup_destination(&destination);
     let request = kept_archive_encrypted_request(&destination);
     let error = crate::data_recovery::create_encrypted_backup(&store, &request)
         .expect_err("the encrypted backup refuses it too")
@@ -1837,7 +1844,7 @@ fn backup_refuses_both_formats_while_an_import_publication_is_pending() {
     assert!(error.contains("finishes the publication locally"), "{error}");
     assert!(!refused.exists(), "nothing is published");
     let destination = temporary.path().join("pending-encrypted");
-    fs::create_dir(&destination).expect("destination");
+    private_backup_destination(&destination);
     let request = kept_archive_encrypted_request(&destination);
     let error = crate::data_recovery::create_encrypted_backup(&store, &request)
         .expect_err("the encrypted backup refuses it too")
@@ -1855,7 +1862,7 @@ fn encrypted_backup_refuses_a_kept_archive_changed_or_missing() {
     let (temporary, store) = create_fixture();
     let fixture = keep_synthetic_kept_archive(&store);
     let destination = temporary.path().join("kept-changed");
-    fs::create_dir(&destination).expect("destination");
+    private_backup_destination(&destination);
     let request = kept_archive_encrypted_request(&destination);
     let live = store.packs_dir().join("physical-kept").join(&fixture.archive_name);
     let changed = live.clone();

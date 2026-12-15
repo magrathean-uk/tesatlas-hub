@@ -454,7 +454,7 @@ fn backup_path_substitution_rotation_removes_only_own_authenticated_generations(
     fs::copy(&first.path, &renamed).unwrap();
     // A link named like a generation, to a real generation kept elsewhere.
     let elsewhere = hub.temporary.path().join("elsewhere");
-    fs::create_dir(&elsewhere).unwrap();
+    private_backup_destination(&elsewhere);
     let kept_elsewhere = create_encrypted_backup(&hub.store, &hub.request_to(&elsewhere))
         .expect("backup elsewhere");
     let link = hub.destination.join(lookalike_name("20000101T000000001Z"));
@@ -750,7 +750,7 @@ fn backup_path_substitution_a_generation_renamed_as_a_partial_is_kept() {
         .find(|name| name.ends_with(".partial"))
         .expect("the killed run's partial");
     let elsewhere = hub.temporary.path().join("elsewhere");
-    fs::create_dir(&elsewhere).unwrap();
+    private_backup_destination(&elsewhere);
     let substitute = create_encrypted_backup(&hub.store, &hub.request_to(&elsewhere)).unwrap();
     fs::rename(&substitute.path, hub.destination.join(&recorded)).unwrap();
     tick();
@@ -769,7 +769,7 @@ fn backup_path_substitution_removal_claims_and_authenticates_what_it_removes() {
     let second = hub.backup();
     tick();
     let elsewhere = hub.temporary.path().join("elsewhere");
-    fs::create_dir(&elsewhere).unwrap();
+    private_backup_destination(&elsewhere);
     let substitute = create_encrypted_backup(&hub.store, &hub.request_to(&elsewhere)).unwrap();
     let substitute_bytes = fs::read(&substitute.path).unwrap();
     tick();

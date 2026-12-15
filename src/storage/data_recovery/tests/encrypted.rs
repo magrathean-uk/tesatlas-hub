@@ -62,7 +62,7 @@ fn rig() -> Rig {
     let (temporary, store) = create_fixture();
     publish_schema_22_fixture(&store);
     let destination = temporary.path().join("destination");
-    fs::create_dir(&destination).expect("destination");
+    private_backup_destination(&destination);
     Rig {
         temporary,
         store,

@@ -75,7 +75,7 @@ fn data_recovery_m06_t10_child_run_above_the_old_ceiling() {
     publish_schema_22_fixture(&store);
     write_synthetic_packs(&store, packs);
     let destination = temporary.path().join("destination");
-    fs::create_dir(&destination).expect("destination");
+    private_backup_destination(&destination);
     let expected_members = packs + 3;
     assert!(expected_members > OLD_CEILING);
 
@@ -168,7 +168,7 @@ fn rig() -> (tempfile::TempDir, HubStore, PathBuf) {
     let (temporary, store) = create_fixture();
     publish_schema_22_fixture(&store);
     let destination = temporary.path().join("destination");
-    fs::create_dir(&destination).expect("destination");
+    private_backup_destination(&destination);
     (temporary, store, destination)
 }
 
@@ -349,7 +349,7 @@ fn data_recovery_m06_t10_streamed_bundle_with_broken_order_or_totals_is_refused(
     ];
     for (label, manifest_bytes, records, expected) in cases {
         let folder = temporary.path().join(label);
-        fs::create_dir(&folder).expect("case folder");
+        private_backup_destination(&folder);
         let borrowed: Vec<(&str, &[u8])> = records
             .iter()
             .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
