@@ -222,7 +222,11 @@ enabled = false
 [import_source]
 mode = "history-only"
 EOF
+# The guest may reach the host through a guest-only gateway address.
+# Probe the local listener from here and leave the guest URL unchanged.
+check_host=$host
+if [ "$bind" = 127.0.0.1 ]; then check_host=$bind; fi
 echo "up.sh: source-check for car $car:"
 "$hub" --config "$config" source-check \
-    --source "postgresql://$reader@$host:$port/$db" --car-id "$car" \
+    --source "postgresql://$reader@$check_host:$port/$db" --car-id "$car" \
     --postgres-password-file "$state/reader-password" --accept-schema-evidence
