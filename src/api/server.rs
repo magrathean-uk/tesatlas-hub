@@ -1973,7 +1973,7 @@ async fn manifest(
             return hub_sync_v1::bootstrap_manifest(&state, scope, vehicle_id, true).await;
         }
         hub_sync_v1::BootstrapSelection::Selected15 => return hub_sync_v1::bootstrap_manifest_live(&state, scope, vehicle_id),
-        hub_sync_v1::BootstrapSelection::Selected18 => return hub_sync_v1::bootstrap_manifest_stable(&state, scope, vehicle_id).await,
+        hub_sync_v1::BootstrapSelection::Stable(layout) => return hub_sync_v1::bootstrap_manifest_stable(&state, scope, vehicle_id, layout).await,
         hub_sync_v1::BootstrapSelection::Unsupported => {
             return hub_sync_v1::unavailable_bootstrap_manifest();
         }

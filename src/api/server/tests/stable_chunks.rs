@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! hub-sync-v1@1.8.0 through the paired router: a client that selects the
+//! hub-sync-v1@1.9.0 through the paired router: a client that selects the
 //! profile gets the stable manifest of the head and its chunks (per digest
 //! and in a bundle); every other request reads what it read before; an
 //! unknown selector gets the empty no-store `406`; and a rebuilt head reuses
@@ -17,7 +17,8 @@ use crate::{
     sync::physical_publication::{TEST_STABLE_CHUNKS, publish_sealed_physical_v3_stage},
 };
 
-const STABLE: &str = "hub-sync-v1@1.8.0";
+const AMBIGUOUS: &str = "hub-sync-v1@1.8.0";
+const STABLE: &str = "hub-sync-v1@1.9.0";
 
 /// Builds stable chunks on this thread while it lives.
 struct StableChunksOn;
@@ -129,7 +130,9 @@ fn history_stage(root: &std::path::Path, name: &str, history: History) -> Source
     stage
         .insert_page_parallel(SourceDbStageTable::Drives, drives)
         .expect("drives");
-    seed_updates(&mut stage, &[1]);
+    if history.months != 0 {
+        seed_updates(&mut stage, &[1]);
+    }
     stage.seal().expect("sealed stage");
     stage
 }
@@ -259,7 +262,7 @@ const SMALL: History = History {
 };
 
 #[tokio::test]
-async fn a_1_8_client_gets_the_stable_manifest_and_its_chunks() {
+async fn a_1_9_client_gets_the_stable_manifest_and_its_chunks() {
     let _stable = StableChunksOn::new();
     let hub = hub();
     let head = hub.publish("head", SMALL).await;
@@ -375,8 +378,11 @@ async fn an_unknown_or_malformed_selector_gets_the_empty_no_store_406() {
     let _stable = StableChunksOn::new();
     let hub = hub();
     hub.publish("head", SMALL).await;
-    let refusals: [&[(&str, &str)]; 5] = [
-        &[(SYNC_PROFILE_HEADER, "hub-sync-v1@1.9.0"), (SUPPORTED_SCHEMAS_HEADER, "2.1,2.2")],
+    let refusals: [&[(&str, &str)]; 8] = [
+        &[(SYNC_PROFILE_HEADER, AMBIGUOUS), (SUPPORTED_SCHEMAS_HEADER, "2.1,2.2")],
+        &[(SYNC_PROFILE_HEADER, STABLE), (SYNC_PROFILE_HEADER, AMBIGUOUS), (SUPPORTED_SCHEMAS_HEADER, "2.1,2.2")],
+        &[(SYNC_PROFILE_HEADER, STABLE), (SUPPORTED_SCHEMAS_HEADER, "2.1,2.2"), (SUPPORTED_SCHEMAS_HEADER, "2.1,2.2")],
+        &[(SYNC_PROFILE_HEADER, "hub-sync-v1@1.10.0"), (SUPPORTED_SCHEMAS_HEADER, "2.1,2.2")],
         &[(SYNC_PROFILE_HEADER, "hub-sync-v1@1.8.1"), (SUPPORTED_SCHEMAS_HEADER, "2.1,2.2")],
         &[(SYNC_PROFILE_HEADER, STABLE)],
         &[(SYNC_PROFILE_HEADER, STABLE), (SUPPORTED_SCHEMAS_HEADER, "2.2")],
@@ -395,7 +401,7 @@ async fn an_unknown_or_malformed_selector_gets_the_empty_no_store_406() {
 }
 
 #[tokio::test]
-async fn a_head_without_stable_chunks_refuses_1_8_and_keeps_1_4() {
+async fn a_head_without_stable_chunks_refuses_1_9_and_keeps_1_4() {
     // Stable chunks off: a head published before this release.
     let hub = hub();
     let head = hub.publish("head", SMALL).await;
@@ -564,5 +570,91 @@ async fn interrupted_bundle_after_restart_follows_last_signed_selection_even_wit
                 .map(|(i, (digest, _))| (i as u32, *digest)).collect::<Vec<_>>(),
             "resumed the wrong manifest for {selector}, expired {expire}"
         );
+    }
+}
+
+#[tokio::test]
+async fn an_ambiguous_reader_cannot_be_sent_a_multi_chunk_roots_first_layout() {
+    let _stable = StableChunksOn::new();
+    let hub = hub();
+    let head = hub.publish("head", SMALL).await;
+    let fallback = hub.selected(hub_sync_v1::HUB_SYNC_PROFILE_14).await;
+    let bound = chunk_list(&serde_json::from_slice(&bytes_of(fallback).await).unwrap());
+    let uri = format!("/v1/vehicles/{}/sync/bundle?manifest_id={}", hub.vehicle_id, head.snapshot_id);
+
+    let refused = hub.selected(AMBIGUOUS).await;
+    assert_eq!(refused.status(), StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(refused.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(!refused.headers().contains_key(header::RETRY_AFTER));
+    assert!(bytes_of(refused).await.is_empty());
+    let frames = bundle_digests(&bundle_body(hub.get(&uri).await).await);
+    assert_eq!(frames.len(), bound.len());
+    for ((index, digest), (ordinal, actual)) in bound.iter().enumerate().zip(frames) {
+        assert_eq!((index as u32, digest.0), (ordinal, actual));
+    }
+    let selected = hub.selected(STABLE).await;
+    assert_eq!(selected.status(), StatusCode::OK);
+    let expected = chunk_list(&serde_json::from_slice(&bytes_of(selected).await).unwrap());
+    assert!(expected.len() > 1);
+    assert_eq!(hub.selected(AMBIGUOUS).await.status(), StatusCode::NOT_ACCEPTABLE);
+    let frames = bundle_digests(&bundle_body(hub.get(&uri).await).await);
+    assert_eq!(frames, expected.iter().enumerate().map(|(i, c)| (i as u32, c.0)).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn both_readers_can_select_the_same_verified_roots_only_stage() {
+    let _stable = StableChunksOn::new();
+    let hub = hub();
+    hub.publish("roots", History { months: 0, ..SMALL }).await;
+    let previous = hub.selected(AMBIGUOUS).await;
+    assert_eq!(previous.status(), StatusCode::OK);
+    let current = hub.selected(STABLE).await;
+    assert_eq!(current.status(), StatusCode::OK);
+    let common = bytes_of(previous).await;
+    assert_eq!(chunk_list(&serde_json::from_slice(&common).unwrap()).len(), 1);
+    assert_eq!(common, bytes_of(current).await);
+}
+
+#[tokio::test]
+async fn stable_chunk_limit_counts_roots_and_preserves_the_last_offer_on_overflow() {
+    let _stable = StableChunksOn::new();
+    let hub = hub();
+    // One roots chunk, one update, and one drive chunk per UTC month.
+    let history = History { months: 1769, drives_per_month: 1, positions_per_month: 0, ..SMALL };
+    let head = hub.publish("at-limit", history).await;
+    let response = hub.selected(STABLE).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let chunks = chunk_list(&serde_json::from_slice(&bytes_of(response).await).unwrap());
+    assert_eq!(chunks.len(), 1771);
+    let uri = format!("/v1/vehicles/{}/sync/bundle?manifest_id={}", hub.vehicle_id, head.snapshot_id);
+    let bundle = hub.get(&uri).await;
+    assert_eq!(bundle.status(), StatusCode::OK);
+    let frames = bundle_digests(&bundle_body(bundle).await);
+    assert_eq!(frames, chunks.iter().enumerate().map(|(i, c)| (i as u32, c.0)).collect::<Vec<_>>());
+
+    let next = hub.publish("over-limit", History { months: 1770, ..history }).await;
+    assert_ne!(head.snapshot_id, next.snapshot_id);
+    let response = hub.selected(STABLE).await;
+    assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(bytes_of(response).await.is_empty());
+    let fallback = hub.selected(hub_sync_v1::HUB_SYNC_PROFILE_14).await;
+    assert_eq!(fallback.status(), StatusCode::OK);
+    let raw = bytes_of(fallback).await;
+    let signed = ManifestSigning::from_cursor_key(&hub.key).signed_physical_manifest_document(&next).unwrap();
+    assert_eq!(raw, signed);
+    for (digest, length) in chunk_list(&serde_json::from_slice(&raw).unwrap()) {
+        let pack = hub.get(&pack_path(digest)).await;
+        assert_eq!(pack.status(), StatusCode::OK);
+        let body = bytes_of(pack).await;
+        assert_eq!((Sha256Digest::of_bytes(&body), body.len() as u64), (digest, length));
+    }
+    // A failed candidate may share almost every object with the old head.
+    // Its cleanup must leave the prior device's still leased objects alone.
+    for &(digest, len) in [chunks.first().unwrap(), chunks.last().unwrap()] {
+        let pack = hub.get(&pack_path(digest)).await;
+        assert_eq!(pack.status(), StatusCode::OK);
+        let body = bytes_of(pack).await;
+        assert_eq!((Sha256Digest::of_bytes(&body), body.len() as u64), (digest, len));
     }
 }

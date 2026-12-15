@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Conformance for the explicit roots-first bootstrap selector."""
 import hashlib
 import json

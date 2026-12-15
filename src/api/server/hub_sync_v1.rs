@@ -14,6 +14,7 @@ pub(super) const HUB_SYNC_PROFILE_15: &str = "hub-sync-v1@1.5.0";
 /// Stable chunks: the bootstrap manifest of the same head, cut into
 /// month-keyed packs that name no head. Selected for the manifest only.
 pub(super) const HUB_SYNC_PROFILE_18: &str = "hub-sync-v1@1.8.0";
+pub(super) const HUB_SYNC_PROFILE_19: &str = "hub-sync-v1@1.9.0";
 pub(super) const PHYSICAL_DELTA_FORMAT: &str = "teslatlas-physical-v3-delta-v1"; // rename:keep (the App switches in lockstep, DEC-160)
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,12 +219,18 @@ enum CurrentCheckpoint<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StableLayout {
+    RootsOnly,
+    RootsFirst,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BootstrapSelection {
     Legacy,
     Selected,
     Selected14,
     Selected15,
-    Selected18,
+    Stable(StableLayout),
     Unsupported,
 }
 
@@ -246,7 +253,11 @@ pub(super) fn bootstrap_selection(headers: &HeaderMap) -> BootstrapSelection {
     } else if has_exact_single_header(headers, SYNC_PROFILE_HEADER, HUB_SYNC_PROFILE_18.as_bytes())
         && has_exact_single_header(headers, SUPPORTED_SCHEMAS_HEADER, b"2.1,2.2")
     {
-        BootstrapSelection::Selected18
+        BootstrapSelection::Stable(StableLayout::RootsOnly)
+    } else if has_exact_single_header(headers, SYNC_PROFILE_HEADER, HUB_SYNC_PROFILE_19.as_bytes())
+        && has_exact_single_header(headers, SUPPORTED_SCHEMAS_HEADER, b"2.1,2.2")
+    {
+        BootstrapSelection::Stable(StableLayout::RootsFirst)
     } else {
         BootstrapSelection::Unsupported
     }
@@ -342,7 +353,7 @@ pub(super) fn current_physical_pack(
     }
 }
 
-/// The hub-sync-v1@1.8.0 bootstrap: the signed schema 2.2 manifest of the
+/// The stable bootstrap: the signed schema 2.2 manifest of the
 /// vehicle's public physical head, naming its stable chunks instead of its
 /// head-bound packs. Every member but `chunks` is the 1.3/1.4 manifest's. A
 /// head with no stable chunks (published before this release, or its stable
@@ -353,9 +364,10 @@ pub(super) async fn bootstrap_manifest_stable(
     state: &AppState,
     scope: VehicleScope,
     vehicle_id: Uuid,
+    layout: StableLayout,
 ) -> Response {
     state.sync_control_response(move |state| {
-        verified_stable_manifest(&state, scope, vehicle_id)
+        verified_stable_manifest(&state, scope, vehicle_id, layout)
     }).await
 }
 
@@ -363,6 +375,7 @@ fn verified_stable_manifest(
     state: &AppState,
     scope: VehicleScope,
     vehicle_id: Uuid,
+    layout: StableLayout,
 ) -> Response {
     let Some(signing) = state.manifest_signing.as_deref() else {
         tracing::error!(%vehicle_id, "manifest signing key is unavailable");
@@ -392,6 +405,12 @@ fn verified_stable_manifest(
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         };
+        // Both generations of the 1.8 reader recognise a single roots
+        // chunk. Only 1.9 explicitly accepts rootless month chunks. Refuse
+        // before an offer can change the device's previous bundle selection.
+        if layout == StableLayout::RootsOnly && chunks.len() != 1 {
+            return unavailable_bootstrap_manifest();
+        }
         match state.store.stable_chunks_match_head(
             vehicle_id, admission.snapshot_id, &admission.manifest.chunks, &chunks,
         ) {
