@@ -38,15 +38,14 @@ most 16 MiB compressed and 256 MiB uncompressed. A valid change that cannot
 fit uses the signed `409` complete replacement; clients do not raise these
 limits locally.
 
-[`hub-sync-v1@1.8.0`](../../profiles/hub-sync-v1/1.8.0/) is a candidate the
-Hub serves for the bootstrap manifest only. A client selects it with
-`x-teslatlas-sync-profile: hub-sync-v1@1.8.0` and the same
-`x-teslatlas-supported-schemas: 2.1,2.2` companion header, each exactly once,
-and receives the signed schema 2.2 stable manifest of the vehicle's current
-head: the `manifest_id`, `receipt_id`, `sequence` and source binding of the
-head-bound manifest of that head, with a chunk list of stable chunks whose packs
-name no head, so a chunk of an unchanged month has the same digest in the next
-head. The three root rows (global settings, car, car settings) are in one roots
+[`hub-sync-v1@1.9.0`](../../profiles/hub-sync-v1/1.9.0/) selects the
+roots-first layout of [1.8.0](../../profiles/hub-sync-v1/1.8.0/) explicitly.
+A bootstrap request sends `x-teslatlas-sync-profile: hub-sync-v1@1.9.0`
+and `x-teslatlas-supported-schemas: 2.1,2.2`, each exactly once.
+The signed schema 2.2 stable manifest retains the head-bound manifest's
+`manifest_id`, `receipt_id`, `sequence` and source binding. Its stable packs
+name no head, so an unchanged month keeps its digest across heads.
+The three root rows (global settings, car, car settings) are in one roots
 chunk, always the first, and in no month chunk, so a car or settings change
 rewrites the roots chunk only. The stable chunks are fetched by digest from
 `GET /v1/packs/sha256/{object_name}` and through the 1.6 bundle route, which
@@ -55,15 +54,21 @@ head. Changes-since, the live overlay, the wait route and discovery are
 unchanged: a client that bootstrapped from a stable manifest fetches the 1.5
 manifest of the same head (or uses 1.4 changes-since from the head-bound
 manifest) for everything after the bootstrap, and the stable manifest digest is
-never a changes-since base. Every request that does not select 1.8.0 reads
-exactly what it read before. A Hub that has no stable chunks for the current
-head (a head published before it built them), no public physical head or no
-signing key answers the 1.8 selector with the empty `406` and
-`Cache-Control: no-store`, like an unserved selector, and so does any other
-`hub-sync-v1` value it does not serve (for example `hub-sync-v1@1.9.0`), a
-missing or different companion header, or a duplicate header. The `406` is the
-answer every time, never a retryable status: the client falls back once to the
-selector it used before and does not retry the refused one for that bootstrap.
+never a changes-since base. The unselected and head-bound paths are unchanged.
+
+Two candidate generations used the same 1.8.0 selector. One expects all
+three root rows in each month. The other accepts a separate first roots
+chunk. A Hub serving 1.9.0 declines an ambiguous 1.8.0 request for a
+multi-chunk roots-first history. Both readers can consume a verified
+roots-only history. The original candidate files remain frozen.
+
+When a set is unavailable, fails verification or exceeds 1,771 chunks
+including the roots, the Hub answers the stable selector with an empty
+`406` and `Cache-Control: no-store`. Missing or duplicate companion headers
+and unsupported selectors get the same refusal. A refusal leaves the last
+successful bundle selection intact. A client falls back once to its
+previous head-bound selector for this bootstrap and skips 1.8.0 on a
+refused 1.9.0 request.
 
 [`hub-sync-v1@1.5.0`](../../profiles/hub-sync-v1/1.5.0/) is a candidate that
 adds a live overlay to a PhysicalV3 head. A Hub that runs the live overlay

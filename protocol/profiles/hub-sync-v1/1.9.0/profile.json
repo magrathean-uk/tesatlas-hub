@@ -1,0 +1,42 @@
+{
+  "profile_id": "hub-sync-v1@1.9.0",
+  "contract_version": "1.9.0",
+  "previous_profile": "hub-sync-v1@1.8.0",
+  "license": "Apache-2.0",
+  "status": "candidate",
+  "cases": "cases.json",
+  "base": "The 1.8.0 stable chunk metadata, pack IDs, layout, order, limits, signatures and schema 2.2 bootstrap response apply unchanged. This minor disambiguates the two historical 1.8.0 reader generations by explicit selection. It adds no route or discovery token.",
+  "route": "GET /v1/vehicles/{vehicle_id}/sync/manifest",
+  "request_headers": {
+    "x-teslatlas-sync-profile": "hub-sync-v1@1.9.0",
+    "x-teslatlas-supported-schemas": "2.1,2.2"
+  },
+  "selector": "Both header names are case insensitive. Each MUST occur exactly once with the exact value shown. The selector applies only to this bootstrap. It MUST NOT be inferred from device identity or earlier requests.",
+  "layout": {
+    "ordinal_zero": "roots",
+    "root_rows": [
+      "global_settings",
+      "cars",
+      "car_settings"
+    ],
+    "month_root_rows": 0,
+    "max_chunks_including_roots": 1771
+  },
+  "validation": "The first chunk MUST contain only the three roots. Every other chunk MUST be nonempty and contain no root rows. Validate references against the roots of this signed manifest and reject dangling references. The signed ordered chunks MUST all be retrievable and represent the current public head. A reader MUST verify every chunk before activation, including any reused after interruption.",
+  "compatibility": {
+    "1.8.0": "Two incompatible candidate layouts shared this selector. A Hub serving 1.9.0 MUST decline 1.8.0 for a multi-chunk roots-first history. A verified roots-only manifest is common to both generations and MAY be served to 1.8.0. Servers MUST NOT serve the multi-chunk roots-first layout on an ambiguous selector.",
+    "older_hub": "A client receiving a refusal MUST fall back once to its previous head-bound selection for this bootstrap. It MUST NOT send an ambiguous 1.8.0 probe.",
+    "other_routes": "The unselected route, earlier head-bound selectors, changes-since, live, discovery, per-digest reads and bundle frames are unchanged. A bundle follows the last successfully selected manifest for this device, grant and head. A refused selection MUST NOT replace it."
+  },
+  "refusal": {
+    "status": 406,
+    "body_bytes": 0,
+    "headers": {
+      "Cache-Control": "no-store"
+    },
+    "absent_headers": [
+      "Retry-After"
+    ],
+    "when": "A missing or invalid companion header, duplicate or unsupported selector, a known ineligible stable set, a missing public head or signing key, or more than 1771 chunks. Authentication and permission checks retain precedence. A transient internal failure is not a negotiation refusal."
+  }
+}

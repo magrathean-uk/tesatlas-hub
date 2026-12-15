@@ -43,8 +43,9 @@ It carries three distinct contract families with different identities:
   The candidate `hub-sync-v1@1.5.0` adds a live overlay (`base_live_sequence`,
   `live_sequence`, the `sync.live` capability) to a PhysicalV3 head; a Hub that
   runs the overlay serves it. The candidates `1.6.0` (pack bundle), `1.7.0`
-  (live wait) and `1.8.0` (stable bootstrap chunks) are served to a client that
-  selects them; every other client reads what it read before.
+  (live wait) and `1.9.0` (roots-first stable bootstrap) require
+  explicit selection. A 1.8.0 selection can receive the common roots-only
+  layout or a refusal allowing the usual head-bound fallback.
 - `profiles/receiver-v1/1.0.0/`: the receiver envelope a self-hosted telemetry receiver posts to the Hub
 
 These are protocol profiles, not claims about a deployed Hub or SDK release.
@@ -80,12 +81,11 @@ or deployment instructions.
   examples, cases, and content hash. Distribute the complete directory because
   its OpenAPI references adjacent schema files. Offline checks run with
   `./conformance/run --profile hub-http-v1@1.2.0`.
-- `profiles/hub-sync-v1/1.8.0/` — candidate stable chunks: the packs of a
-  physical bootstrap manifest are keyed by content and UTC calendar month and
-  name no head, so a head rotation reuses every pack of an unchanged month. The
-  root rows travel once, in a first roots chunk, so a car or settings change
-  rewrites that chunk only. It adds no route; a client selects it with the `x-teslatlas-sync-profile`
-  header and every other client keeps the head-bound manifest.
+- `profiles/hub-sync-v1/1.9.0/` selects the roots-first stable layout
+  explicitly. The three roots travel once and unchanged months retain their
+  digests. See [selection and fallback](docs/reference/hub-sync.md).
+- `profiles/hub-sync-v1/1.8.0/` preserves the candidate stable chunk format.
+  Its selector alone cannot distinguish the two historical reader layouts.
 - `profiles/hub-sync-v1/1.7.0/` — candidate live wait: one route,
   `GET /v1/vehicles/{vehicle_id}/sync/wait`, a long poll (at most 25 s) that
   answers when the vehicle's live sequence or head moves, and the
