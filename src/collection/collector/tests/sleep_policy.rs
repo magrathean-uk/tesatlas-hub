@@ -1292,3 +1292,73 @@ fn an_asleep_car_with_an_unusable_stream_is_not_woken() {
         assert!(!record.wake_read_pending);
     }
 }
+
+#[test]
+fn recorder_gap_repeated_transport_loss_checks_state_before_polling_a_suspended_car() {
+    for answer in ["online", "asleep", "offline"] {
+        let mut bed = StreamBed::new();
+        bed.core = Core::owner();
+        suspended_with_stream(&mut bed.core);
+        let id = core_id(1);
+        let t = minutes(&bed.core, 20);
+        clock_to(&bed.core, t);
+        bed.dispatch(StreamEvent::TransportUnavailable);
+        assert!(bed.core.scheduler.due_vehicles(t).is_empty());
+        assert!(bed.core.scheduler.due_offline_state_vehicles(t).is_empty());
+        let retry = t + Duration::from_secs(2);
+        clock_to(&bed.core, retry);
+        bed.dispatch(StreamEvent::TransportUnavailable);
+        // An old online report by itself cannot authorise a fresh data read.
+        assert!(bed.core.scheduler.due_vehicles(retry).is_empty());
+        assert_eq!(bed.core.scheduler.due_offline_state_vehicles(retry), [id]);
+        bed.core
+            .scheduler
+            .accept_vehicle_state(id, answer.to_owned(), retry);
+        let due = bed.core.scheduler.due_vehicles(retry);
+        if answer == "online" {
+            assert_eq!(due, [id]);
+            assert_eq!(bed.core.scheduler.vehicles[&id].phase, PollPhase::Online);
+            bed.core
+                .scheduler
+                .vehicle_succeeded(id, PollPhase::Online, true, retry);
+            assert_eq!(bed.core.scheduler.vehicles[&id].phase, PollPhase::Online);
+            assert_eq!(
+                bed.core.scheduler.vehicles[&id].next_read_due,
+                Some(retry + Duration::from_secs(60))
+            );
+            bed.dispatch(StreamEvent::Healthy);
+            assert!(!bed.core.scheduler.vehicles[&id].stream.unusable);
+        } else {
+            assert!(due.is_empty(), "{answer} must not be polled");
+        }
+    }
+}
+
+#[test]
+fn recorder_gap_transport_recovery_and_another_car_do_not_share_a_failure_streak() {
+    let mut bed = StreamBed::new();
+    bed.core = Core::owner();
+    suspended_with_stream(&mut bed.core);
+    let t = minutes(&bed.core, 20);
+    clock_to(&bed.core, t);
+    bed.dispatch(StreamEvent::TransportUnavailable);
+    bed.dispatch(StreamEvent::Healthy);
+    bed.dispatch(StreamEvent::TransportUnavailable);
+    bed.core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "online"), core_vehicle(2, "online")],
+        t,
+    );
+    assert!(!bed.core.scheduler.due_vehicles(t).contains(&core_id(1)));
+    assert_eq!(
+        bed.core.scheduler.vehicles[&core_id(1)].phase,
+        PollPhase::Suspended
+    );
+    assert!(bed.core.scheduler.due_offline_state_vehicles(t).is_empty());
+    bed.dispatch(StreamEvent::TransportUnavailable);
+    bed.core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "online"), core_vehicle(2, "online")],
+        t,
+    );
+    assert!(bed.core.scheduler.due_vehicles(t).contains(&core_id(1)));
+    assert!(!bed.core.scheduler.vehicles[&core_id(2)].stream.unusable);
+}

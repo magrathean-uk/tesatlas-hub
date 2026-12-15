@@ -234,8 +234,8 @@ fn begin_suspension(
 }
 
 /// End a suspension early because the car's stream cannot watch it
-/// (FIX-SUSPEND-FALLBACK): the stream ended for a protocol fault or a confirmed
-/// refusal, so a drive that starts during the suspension would go unseen until its
+/// (FIX-SUSPEND-FALLBACK): a protocol fault, a confirmed refusal or repeated
+/// transport failures could hide a drive that starts during suspension until its
 /// end. The car, still reported online, goes back to Online with a read due now and
 /// the Online cadence after it, as if no stream watcher existed; the Online idle
 /// timer does not suspend it again while the stream stays unusable. Only a car
@@ -783,6 +783,7 @@ impl VehicleScheduler {
                     .is_some_and(|restart| now < restart);
                 if !waiting {
                     vehicle.stream.unusable = false;
+                    vehicle.stream.transport_failures = 0;
                     vehicle.stream.outage_reported = false;
                     vehicle.stream.outage_started = None;
                     vehicle.stream.outage_failures = 0;

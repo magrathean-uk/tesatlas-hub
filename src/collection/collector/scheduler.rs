@@ -620,8 +620,10 @@ struct StreamView {
     /// C4 R56 e): stream receipts cannot be written. It is in memory only, and
     /// clears when a later run emits `Healthy`.
     audit_failed: bool,
-    /// The stream ended for a protocol fault or a confirmed refusal, not a plain
-    /// network loss: it cannot watch a Suspended car, so the car is read on the
+    /// Consecutive transport failures for this car since the last healthy
+    /// stream. One dropped connection still gets its normal retry.
+    transport_failures: u8,
+    /// The stream cannot watch a Suspended car, so the car is read on the
     /// Online cadence as if no stream existed (FIX-SUSPEND-FALLBACK). Clears when
     /// the stream is healthy again or is no longer wanted.
     unusable: bool,
@@ -1357,6 +1359,12 @@ fn apply_reported_state(
     }
     vehicle.vehicle.state = state.to_owned();
     vehicle.reported_state = Some(state.to_owned());
+    // A state check or inventory can confirm the car is still online
+    // after repeated failed reconnects. Never use a stale pre-outage
+    // online state to end suspension or ask a sleeping car for data.
+    if state == "online" && vehicle.stream.transport_failures >= 2 {
+        vehicle.stream.unusable = true;
+    }
     if vehicle.is_inactive() {
         return false;
     }
@@ -2246,6 +2254,7 @@ impl VehicleScheduler {
         vehicle.stream.task_failures = 0;
         let audit_cleared = std::mem::take(&mut vehicle.stream.audit_failed);
         vehicle.stream.unusable = false;
+        vehicle.stream.transport_failures = 0;
         if !vehicle.stream.outage_reported {
             if audit_cleared {
                 vehicle.reason = "stream_recovered";

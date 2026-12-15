@@ -1625,6 +1625,20 @@ fn process_stream_event(
         }
         StreamEvent::TransportUnavailable => {
             note_stream_unhealthy(scheduler, vehicle_id, "transport_unavailable", now);
+            // A single disconnect leaves sleep policy alone. After another
+            // failed attempt, preserve existing polling or ask for a bounded
+            // non-waking state check before resuming a suspended vehicle.
+            if let Some(vehicle) = scheduler.vehicles.get_mut(&vehicle_id) {
+                let stream = &mut vehicle.stream;
+                stream.transport_failures = stream.transport_failures.saturating_add(1);
+                if stream.transport_failures >= 2 && !stream.unusable {
+                    match vehicle.phase {
+                        PollPhase::Online => stream.unusable = true,
+                        PollPhase::Suspended => schedule_stream_state_check(scheduler, vehicle_id, now),
+                        _ => {}
+                    }
+                }
+            }
         }
         StreamEvent::ProtocolViolation => {
             scheduler.stream_unusable(vehicle_id);
