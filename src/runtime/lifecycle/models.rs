@@ -639,6 +639,7 @@ fn open_charge_from_source(
         ratio_added_kwh: 0.0,
         fully_powered: false,
         pre_sample_kwh: None,
+        initial_dip: None,
         pending_counter_reset_kwh: None,
         counter_reading_unresolved: false,
         phase_count: None,
@@ -957,6 +958,14 @@ pub struct LeadCheckpoint {
     pub drive: OpenDrive,
 }
 
+/// Actual readings hidden by a continuation's counter floor. A later
+/// odometer can still prove that these belong to a different plug-in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CounterDip {
+    pub first_kwh: f64,
+    pub peak_kwh: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpenCharge {
     pub id: i64,
@@ -1022,6 +1031,9 @@ pub struct OpenCharge {
     /// had no usable counter.
     #[serde(default)]
     pub pre_sample_kwh: Option<f64>,
+    /// Kept only if the first usable reading was below a tentative baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_dip: Option<CounterDip>,
     /// A counter reading that fell by more than a dip and waits for the very
     /// next usable counter to contradict or corroborate it (issue #13). `None`
     /// in old blobs.

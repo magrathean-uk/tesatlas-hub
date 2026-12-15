@@ -334,6 +334,13 @@ const LEDGER: &[Pin] = &[
             "Only elapsed minutes at native session closure change. Imports keep their stored duration and use the same sample display and charger kind folds.",
         ),
     },
+    Pin {
+        revision: 3,
+        sources: "324c1048d0404655ccd980907ba7f9fa2bb3eb887b2678273bae4bd95634e645",
+        decision: Decision::NoOutputChange(
+            "Rebase a native open charge when a later odometer disproves continuation. The optional counter readings and the session fee are collector state. Imported rows and historical projections are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -364,6 +371,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "6d9e1a5dcaa7458f23dda8193a7f20268046aa84969b94783198751c49f4c6e9",
     "28e35f9b66fb7f35e4b023223b4d87ad0690f5c99024c94937f3d3862588cbcf",
     "a0e10f28f1fab90cb642caf246002410e0a560f897456d2ba8c418869c04e77b",
+    "09afcbb42ad2e8dd6d3ffdfca938a47ffad071cd8ec6f8ecdd5e686cec129937",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

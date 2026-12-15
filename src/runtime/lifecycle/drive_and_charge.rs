@@ -642,6 +642,12 @@ fn fold_energy_counter(open: &mut OpenCharge, counter: f64) {
                 open.max_energy_added = Some(counter);
                 take_session_fee(open);
             } else {
+                if open.continues_plug_in == Some(true) && counter < baseline {
+                    open.initial_dip = Some(CounterDip {
+                        first_kwh: counter,
+                        peak_kwh: counter,
+                    });
+                }
                 open.max_energy_added = Some(baseline.max(counter));
             }
         }
@@ -654,6 +660,9 @@ fn fold_energy_counter(open: &mut OpenCharge, counter: f64) {
             }
         }
     }
+    if let Some(dip) = &mut open.initial_dip {
+        dip.peak_kwh = dip.peak_kwh.max(counter);
+    }
     open.first_energy_added = Some(baseline);
     open.last_energy_added = Some(counter);
 }
@@ -664,6 +673,7 @@ fn fold_energy_counter(open: &mut OpenCharge, counter: f64) {
 fn take_session_fee(open: &mut OpenCharge) {
     if open.continues_plug_in == Some(true) {
         open.continues_plug_in = Some(false);
+        open.initial_dip = None;
     }
 }
 
@@ -2083,6 +2093,7 @@ impl OpenCharge {
             ratio_added_kwh: 0.0,
             fully_powered: false,
             pre_sample_kwh: None,
+            initial_dip: None,
             pending_counter_reset_kwh: None,
             counter_reading_unresolved: false,
             phase_count: None,

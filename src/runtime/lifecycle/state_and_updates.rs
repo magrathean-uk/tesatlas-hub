@@ -477,8 +477,8 @@ fn charge_ledger_odometer_while_open(state: &mut OpenSessionState, observation: 
 /// reading of the other class, is judged against the ledger before the sample
 /// is folded. A move ends the plug-in the record tentatively continued: the
 /// ledger renews with this reading, and the record counts from 0 and takes the
-/// fee. A counter already folded keeps its floor (the larger of the old
-/// baseline and that counter).
+/// fee. Rebase the measured prefix and peak too. The interval sums are
+/// already independent of the baseline and need no replay.
 fn charge_ledger_late_odometer(state: &mut OpenSessionState, observation: &Observation<'_>) {
     let parsed = observation.parsed;
     let Some((km, coarse)) = parsed
@@ -507,6 +507,20 @@ fn charge_ledger_late_odometer(state: &mut OpenSessionState, observation: &Obser
         return;
     }
     *ledger = ChargeLedger::renewed(Some((km, coarse)));
+    if let Some(dip) = open.initial_dip.take() {
+        open.pre_sample_kwh = open.pre_sample_kwh.map(|_| dip.first_kwh);
+        open.max_energy_added = Some(dip.peak_kwh);
+    } else {
+        // A missing first counter gives no prefix. Older blobs keep only
+        // the floored value, except when the sole reading is still known.
+        let baseline = open.first_energy_added.unwrap_or(0.0);
+        if open.sample_count == 1 && let Some(counter) = open.last_energy_added {
+            open.max_energy_added = Some(counter);
+            open.pre_sample_kwh = open.pre_sample_kwh.map(|_| counter);
+        } else {
+            open.pre_sample_kwh = open.pre_sample_kwh.map(|prefix| prefix + baseline);
+        }
+    }
     open.first_energy_added = Some(0.0);
     open.preset_last_kwh = None;
     open.continues_plug_in = Some(false);

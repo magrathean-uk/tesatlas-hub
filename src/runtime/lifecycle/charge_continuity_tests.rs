@@ -949,3 +949,62 @@ fn charge_continuity_rev_cx_cc_p2_6_c22_counts_from_zero_on_an_empty_ledger_as_c
         vec![(Some(3.0), Some(false)), (Some(2.0), Some(false))]
     );
 }
+
+#[test]
+fn late_odometer_rebases_inlet_energy_across_a_restart() {
+    let a = run_window(OpenSessionState::new(), &full_a(&[Some(1.0), Some(5.0)]));
+    let t = T0 + 5 * HOUR;
+    let moved = Some(ODO + mi(0.2));
+    let observed = |first_odometer, powered| {
+        let mut first = cv(4, t, "Charging", Some(5.0), Some(52), first_odometer);
+        let mut last = cv(5, t + 6 * MIN, "Complete", Some(6.0), Some(53), moved);
+        if powered {
+            for sample in [&mut first, &mut last] {
+                sample.payload["provider_raw_json"]["response"]["charge_state"]["charger_power"] =
+                    json!(11);
+            }
+        }
+        let opened = run_window(reload(&a.state), &[first]);
+        let closed = run_window(reload(&opened.state), &[last]);
+        assert_eq!(rows_of(&closed.delta), [(Some(6.0), Some(false))]);
+        closed.delta.charges[0].charge_energy_used_kwh
+    };
+    // A measured 1.10 kWh for the last 1.00 kWh, plus a 5.00 kWh prefix.
+    assert_eq!(observed(moved, true), Some(6.6));
+    assert_eq!(observed(None, true), observed(moved, true));
+    assert_eq!(observed(None, false), None);
+}
+
+#[test]
+fn late_odometer_replays_the_measured_prefix_even_below_a_tentative_floor() {
+    let t = T0 + 5 * HOUR;
+    let moved = Some(ODO + mi(0.2));
+    let a = run_window(OpenSessionState::new(), &full_a(&[Some(0.0), Some(0.06)]));
+    let run = |first_odometer, initial, middle, end| {
+        let mut samples = [
+            cv(4, t, "Charging", initial, Some(52), first_odometer),
+            cv(5, t + MIN, "Charging", Some(middle), Some(52), None),
+            cv(6, t + 2 * MIN, "Complete", Some(end), Some(53), moved),
+        ];
+        for sample in &mut samples {
+            sample.payload["provider_raw_json"]["response"]["charge_state"]["charger_power"] =
+                json!(6);
+        }
+        let opened = run_window(reload(&a.state), &samples[..2]);
+        let closed = run_window(reload(&opened.state), &samples[2..]);
+        let row = &closed.delta.charges[0];
+        (row.charge_energy_added, row.charge_energy_used_kwh, row.continues_plug_in)
+    };
+    // A short prefix is counted at ratio one. The gap-free 2 min at
+    // 6 kW contributes exactly 0.20 kWh. An unknown prefix stays unknown.
+    for (first, mid, last, added, used) in [
+        (Some(0.02), 0.04, 0.05, 0.05, Some(0.22)),
+        (Some(0.02), 0.15, 0.21, 0.21, Some(0.22)),
+        (Some(0.06), 0.15, 0.21, 0.21, None),
+        (None, 0.03, 0.04, 0.04, None),
+    ] {
+        let early = run(moved, first, mid, last);
+        assert_eq!(early, (Some(added), used, Some(false)));
+        assert_eq!(run(None, first, mid, last), early, "first {first:?}");
+    }
+}
