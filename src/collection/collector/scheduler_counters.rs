@@ -1292,13 +1292,17 @@ impl VehicleScheduler {
     /// accepted, so the list is due exactly as it was and is asked for again at
     /// once; only the raise its resend needs is planned.
     fn list_resend_withheld(&mut self, now: Instant) {
+        self.keep_list_due(now);
+        self.resend_withheld(RequestCategory::State, now);
+    }
+
+    fn keep_list_due(&mut self, now: Instant) {
         if self.account.state == AccountState::BillingSuspended {
-            // The probe list went out and its resend did not: the probe is still
-            // owed, so it stays due (admitting the list armed the next period).
+            // Admitting the list armed the next period. A withheld request
+            // leaves the probe due whether the first send went out or not.
             self.account.next_billing_probe = Some(now);
             self.account.probe_time_of_the_tick = Some(now);
         }
-        self.resend_withheld(RequestCategory::State, now);
     }
 
     /// A lone reservation commit was made (C3 R5, R13: `reservation_commits`).

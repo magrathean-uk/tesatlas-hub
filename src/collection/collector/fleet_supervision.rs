@@ -657,7 +657,9 @@ async fn run_fleet_tick(
                             // admitted start records the downtime (R8).
                             return Err(error);
                         }
-                        if matches!(error, CollectorError::FleetResendWithheld) {
+                        if matches!(error, CollectorError::FleetRefreshDeferred) {
+                            run.scheduler.keep_list_due(clock.mono_now());
+                        } else if matches!(error, CollectorError::FleetResendWithheld) {
                             // C3 R27, R47: the list went out and its resend is not
                             // covered by the persisted reservation. Nothing failed
                             // and nothing waits: the list stays due, and the raise
@@ -799,6 +801,10 @@ async fn run_fleet_tick(
                             // C3 R47, B2 clarification: as for the list; the run ends
                             // and `drive_requests` stores nothing.
                             return Err(error);
+                        }
+                        if matches!(error, CollectorError::FleetRefreshDeferred) {
+                            run.scheduler.request_withheld(vehicle_id);
+                            return Ok(ReadFlow::Continue);
                         }
                         if matches!(error, CollectorError::FleetResendWithheld) {
                             // C3 R27, R47: the read's resend is not covered by the

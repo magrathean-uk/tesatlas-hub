@@ -1666,6 +1666,7 @@ impl RequestLog {
             // A resend the reservation did not cover (R27, R47): the first request
             // went out and was answered 401, and the resend was not sent.
             Err(CollectorError::FleetResendWithheld) => ("resend_withheld".to_owned(), Some(401)),
+            Err(CollectorError::FleetRefreshDeferred) => ("refresh_deferred".to_owned(), None),
             Err(error) => (
                 format!("{:?}", classify(error, kind, self.mode)),
                 http_status_of(error),

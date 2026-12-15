@@ -866,6 +866,15 @@ impl FleetAuthManager {
         self.region
     }
 
+    /// The proactive refresh deadline can be earlier than the end of
+    /// validity. A tick that has rotated once may use its admitted successor
+    /// up to, but never including, that end.
+    pub(crate) fn access_valid_at(&self, now: SystemTime) -> Result<bool, FleetCredentialError> {
+        self.assert_sensitive_access()?;
+        self.assert_input_unfenced()?;
+        Ok(epoch_seconds(now)? < self.expires_at)
+    }
+
     pub(crate) async fn refresh_if_due(
         &mut self,
         api: &FleetAuthApi,
