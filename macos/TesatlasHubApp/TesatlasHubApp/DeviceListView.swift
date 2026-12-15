@@ -407,6 +407,11 @@ final class DeviceListView: NSView {
         pairingFingerprintField.textColor = HubPalette.magraForeground
         pairingFingerprintField.font = .monospacedSystemFont(ofSize: CGFloat(MagraNativeTokens.authoredTextFloor), weight: .regular)
         pairingFingerprintField.lineBreakMode = .byCharWrapping
+        pairingLinkField.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingLink")
+        pairingLinkField.isSelectable = true
+        pairingLinkField.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        pairingLinkField.lineBreakMode = .byTruncatingMiddle
+        pairingLinkField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         copyLinkButton.target = self
         copyLinkButton.action = #selector(copyLinkPressed(_:))
         copyLinkButton.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingCopy")
