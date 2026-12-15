@@ -807,10 +807,16 @@ fn finalize_drive(
             |end| end.max(open.effective_last_folded_ms()),
         )
         .max(open.start_date_ms);
+    // A first reading fills both extrema. Only a later fold (including
+    // a fold after a parked lead) has a previous maximum to compare with.
+    // Keep a measured nonzero span from older or imported state.
+    let fine_pair = open.odometer_history.as_ref()
+        .is_some_and(|history| history.fine.maximum_before_previous.is_some());
     // R46: odometer-based only; GPS path length is never substituted.
     let distance_km = match (open.first_odometer, open.last_odometer) {
         (Some(first), Some(last))
-            if first.is_finite() && last.is_finite() && open.odometer_is_known() =>
+            if first.is_finite() && last.is_finite() && open.odometer_is_known()
+                && (last > first || open.odometer_coarse || fine_pair) =>
         {
             Some((last - first).max(0.0))
         }
@@ -2560,7 +2566,7 @@ fn charge_open_step(
     });
     let snapshot = state.parked_snapshot.as_ref();
     let unmoved = snapshot.is_some_and(|snapshot| {
-        movement_between(snapshot.odometer_km, parsed.odometer) == Movement::Unmoved
+        parked_car_unmoved(snapshot, parsed)
     });
     let after_closed = delta
         .drives

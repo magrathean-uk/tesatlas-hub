@@ -473,6 +473,25 @@ fn st29b_a_gnss_jump_with_a_fine_odometer_is_discarded() {
 }
 
 #[test]
+fn recorder_gap_single_fine_reading_does_not_discard_a_displaced_drive() {
+    for reading in 0..3 {
+        let odo = |index| (reading == index).then_some(1000.0);
+        let samples = [
+            full(1, T0, json!("D"), json!(30), 10.0, odo(0), None),
+            full(2, T0 + MIN, json!("D"), json!(30), 10.02, odo(1), None),
+            full(3, T0 + 2 * MIN, json!("P"), json!(0), 10.045, odo(2), None),
+        ];
+        let result = run(&samples);
+        assert_eq!(result.delta.drives.len(), 1, "reading {reading}");
+        assert_eq!(result.delta.open_drive_positions.len(), 3);
+        assert!(result.delta.open_drive_positions.iter()
+            .all(|position| position.drive_id == Some(result.delta.drives[0].id)));
+        assert_eq!(result.delta.drives[0].distance_km, None);
+        assert!(result.delta.discarded_drive_ids.is_empty());
+    }
+}
+
+#[test]
 fn st30_a_drive_without_an_odometer_is_kept_by_displacement() {
     let samples = [
         full(1, T0, json!("D"), json!(30), 10.0, None, None),

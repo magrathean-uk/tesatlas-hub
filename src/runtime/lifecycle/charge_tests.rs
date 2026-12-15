@@ -1203,6 +1203,44 @@ fn st78_a_stream_frame_judges_nothing_and_the_complete_after_a_gap_closes_one_se
 // ----------------------------------------------------------------------- ST79
 
 #[test]
+fn recorder_gap_disconnected_charge_respects_odometer_precision() {
+    for (miles, expected) in [(1000.08, 1), (1002.0, 0)] {
+        let mut samples = parked_after_drive();
+        let t = T0 + 9 * HOUR;
+        let sample = cv(3, t, "Disconnected", Some(30.0), Some(85), Some(miles));
+        samples.push(sparse(
+            3,
+            t,
+            sample.payload["provider_raw_json"]["response"].clone(),
+        ));
+        let result = run(&samples);
+        assert_eq!(result.delta.charges.len(), expected, "reading {miles}");
+        if expected == 1 {
+            let charge = &result.delta.charges[0];
+            assert_eq!(charge.charge_energy_added, Some(30.0));
+            assert_eq!(charge.start_latitude, Some(10.01));
+            assert_eq!(spans(&result.delta), vec![(T0, Some(t))]);
+        }
+    }
+}
+
+#[test]
+fn recorder_gap_coarse_parked_reading_survives_restart_and_battery_correction() {
+    let t = T0 + HOUR;
+    let mut samples = parked_after_drive();
+    samples.push(sframe(3, T0 + MIN, 40, Some(1000.0)));
+    samples.push(cv(4, t, "Disconnected", Some(30.0), Some(0), Some(1000.08)));
+    let first = run(&samples);
+    assert!(first.delta.charges.is_empty());
+    let restored = OpenSessionState::decode(&first.state.encode().unwrap()).unwrap();
+    let corrected = cv(5, t + MIN, "Disconnected", Some(30.0), Some(85), Some(1000.08));
+    let result = step_one(restored, &corrected);
+    assert_eq!(result.delta.charges.len(), 1);
+    assert_eq!(result.delta.charges[0].charge_energy_added, Some(30.0));
+    assert_eq!(result.delta.charges[0].end_date_ms, Some(t));
+}
+
+#[test]
 fn st79_a_home_charge_while_the_hub_was_down_needs_an_unmoved_car_for_disconnected() {
     let mut samples = parked_after_drive();
     samples.push(cv(

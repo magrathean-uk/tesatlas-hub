@@ -245,11 +245,21 @@ enum Movement {
 /// car that has not moved far enough to be a drive has not moved far enough to
 /// be a different plug-in either.
 fn movement_between(earlier_km: Option<f64>, later_km: Option<f64>) -> Movement {
+    movement_with_tolerance(earlier_km, later_km, K_DMIN_KM)
+}
+
+fn parked_car_unmoved(snapshot: &ParkedSnapshot, parsed: &ParsedSample) -> bool {
+    let mixed = snapshot.odometer_coarse != (parsed.kind != SourceKind::Full);
+    let tolerance = if mixed { K_ODO_MIXED_KM } else { K_DMIN_KM };
+    movement_with_tolerance(snapshot.odometer_km, parsed.odometer, tolerance) == Movement::Unmoved
+}
+
+fn movement_with_tolerance(earlier_km: Option<f64>, later_km: Option<f64>, tolerance: f64) -> Movement {
     match (
         earlier_km.filter(|value| value.is_finite()),
         later_km.filter(|value| value.is_finite()),
     ) {
-        (Some(earlier), Some(later)) if later - earlier >= K_DMIN_KM => Movement::Moved,
+        (Some(earlier), Some(later)) if later - earlier >= tolerance => Movement::Moved,
         (Some(_), Some(_)) => Movement::Unmoved,
         _ => Movement::Unknown,
     }
@@ -620,7 +630,7 @@ fn after_gap_charge(
     class: ChargeEvidence,
 ) -> Option<AfterGapCharge> {
     let start_ms = snapshot.at_ms?;
-    let unmoved = movement_between(snapshot.odometer_km, parsed.odometer) == Movement::Unmoved;
+    let unmoved = parked_car_unmoved(snapshot, parsed);
     let class_fits = match class {
         ChargeEvidence::Hold | ChargeEvidence::Complete => true,
         ChargeEvidence::Disconnected => unmoved,
