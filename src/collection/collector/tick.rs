@@ -57,6 +57,9 @@ struct IdentityCache {
     /// and when another holder has it the publication that follows is queued here,
     /// one entry per car, for the first later tick that finds the gate free.
     deferred_publication: Vec<Registered>,
+    /// A derived pack can fail while intake still works. Delay only that
+    /// vehicle's next attempt, using the scheduler's monotonic clock.
+    publication_retry: HashMap<Uuid, Instant>,
     /// The process has looked once for the v2 publications a previous process
     /// committed the changes of but did not publish (its queue was in memory).
     deferred_recovered: bool,
@@ -1359,9 +1362,8 @@ fn publishes_a_first_snapshot(
 /// Run the queued compatibility publication (COLLECT-GATE) when the publication
 /// gate is free. `held` is the gate the tick took before its transaction; without
 /// it the gate is tried once and never waited for, and another holder leaves the
-/// queue for a later tick. The queue empties only when every queued car was
-/// published, so no publication is lost; a car published twice finds nothing new
-/// (its claim is empty or its fingerprint current) and writes nothing. Returns the
+/// queue for a later tick. Keep failed vehicles queued independently so that
+/// they block neither intake nor another vehicle's publication. Returns the
 /// snapshots published, `None` when nothing ran. The gate is released on return.
 fn publish_deferred(
     commit: &TickCommit<'_>,
@@ -1397,15 +1399,37 @@ fn publish_deferred(
             }
         },
     };
-    let published = publish_compatibility_snapshots_with_identities(
-        commit.store,
-        &publication_gate,
-        commit.cursor_key,
-        &identities.deferred_publication,
-        now_ms,
-        scheduler.write_guard(),
-    )?;
-    identities.deferred_publication.clear();
+    let now = scheduler.clock.mono_now();
+    let mut published = 0;
+    let mut pending = Vec::new();
+    for car in &identities.deferred_publication {
+        if identities.publication_retry.get(&car.hub_id).is_some_and(|due| now < *due) {
+            pending.push(car.clone());
+            continue;
+        }
+        match publish_resolved_vehicle(
+            commit.store,
+            &publication_gate,
+            commit.cursor_key,
+            car,
+            now_ms,
+            scheduler.write_guard(),
+        ) {
+            Ok(count) => {
+                published += count;
+                identities.publication_retry.remove(&car.hub_id);
+            }
+            Err(error) => {
+                note_vehicle_failure(car.hub_id, "publication_failed", error)?;
+                identities.publication_retry.insert(
+                    car.hub_id,
+                    deadline_after(now, Duration::from_secs(5)),
+                );
+                pending.push(car.clone());
+            }
+        }
+    }
+    identities.deferred_publication = pending;
     Ok(Some(published))
 }
 

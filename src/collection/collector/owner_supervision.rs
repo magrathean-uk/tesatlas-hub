@@ -1956,7 +1956,21 @@ async fn replay_export_outbox_guarded(
     if let Some(seam) = &replay_seam {
         seam.replay_completed.fetch_add(1, Ordering::SeqCst);
     }
-    outcome
+    // A supervised run has already committed the observation. Its durable
+    // outbox can retry even if a pack, the gate or the retry write failed.
+    // Direct replays still return the original error to their caller.
+    match outcome {
+        Err(CollectorError::Store(_) | CollectorError::Projection(_)) if guard.is_some() => {
+            check_optional_write(guard, "export-deferred")?;
+            tracing::warn!(
+                target: "collector.publication",
+                reason = "publication_failed",
+                "export replay failed; outstanding work stays queued"
+            );
+            Ok(Some(0))
+        }
+        result => result,
+    }
 }
 
 fn replay_export_outbox_blocking(
@@ -1989,7 +2003,16 @@ fn replay_export_outbox_blocking(
             return Ok(0);
         }
         check_optional_write(guard, "export-sync-claim")?;
-        let Some(sync_claim) = store.claim_sync_mutations(claim.vehicle_id, now_ms, 10_000)? else {
+        let pending = match store.claim_sync_mutations(claim.vehicle_id, now_ms, 10_000) {
+            Ok(pending) => pending,
+            Err(error) => {
+                check_optional_write(guard, "export-failure-claim")?;
+                store.fail_export_outbox(&claim, "publication_failed", now_ms)?;
+                note_vehicle_failure(claim.vehicle_id, "publication_failed", error.into())?;
+                return Ok(0);
+            }
+        };
+        let Some(sync_claim) = pending else {
             if store.has_unpublished_sync_mutations(claim.vehicle_id)? {
                 check_optional_write(guard, "export-release")?;
                 store.release_export_outbox(&claim)?;
@@ -2088,7 +2111,7 @@ fn replay_export_outbox_blocking(
             Ok(1)
         }
         // The loss of the run is the run's result, not a failed publication.
-        Err(error) if loses_sensitive_access(&error) => Err(error),
+        Err(error) if ends_the_run(&error) => Err(error),
         Err(_) => {
             check_optional_write(guard, "export-failure-publication")?;
             store.fail_export_outbox(&claim, "publication_failed", now_ms)?;
@@ -2480,20 +2503,20 @@ async fn publication_wait(stop: &mut watch::Receiver<bool>, duration: Duration) 
 
 /// A vehicle's own failure (a store read or a publication turn): log it once
 /// with the Hub vehicle UUID and a fixed reason, then let the pass go on. Only
-/// the loss of sensitive access ends the pass.
+/// the loss of sensitive access or a closed window ends the run.
 fn note_vehicle_failure(
     vehicle_id: Uuid,
     reason: &'static str,
     error: CollectorError,
 ) -> Result<(), CollectorError> {
-    if loses_sensitive_access(&error) {
+    if ends_the_run(&error) {
         return Err(error);
     }
     tracing::warn!(
         target: "collector.publication",
         vehicle_id = %vehicle_id,
         reason,
-        "collector-less publication of a vehicle failed; the work is retained"
+        "publication of a vehicle failed; the work is retained"
     );
     Ok(())
 }
