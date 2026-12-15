@@ -65,13 +65,25 @@ sign out in Hub before restarting the source application. See the
 
 ## Always-on collection (Linux)
 
-A Linux Hub (the Debian package, the container or any other non-macOS build)
-can record continuously, with no collection window:
+For continuous recording on Linux, configure both the mode and a positive
+inventory interval. Apply this example only after a handover to a single
+recorder. Leave collection disabled for a history-only installation.
 
 ```toml
 [collector]
 mode = "always_on"
+interval_seconds = 300
 ```
+
+The interval defaults to zero, which disables polling even if the collection
+window reports `open`. Fresh setup can set the interval when it configures a
+car. Check the saved configuration after a restore or upgrade. The 300 seconds
+govern the vehicle list when no state check is due. [Vehicle data uses separate
+intervals](../guides/configuration.md).
+
+Verify that the collector holds its lease and the selected car's durable
+observation advances when the car is in use. A responsive service or an open
+window alone cannot establish that the car is being recorded.
 
 - The service starts the collector when it starts and restarts it after a
   failure, with a backoff that doubles from 4 seconds up to 60. Token refresh
@@ -96,8 +108,13 @@ mode = "always_on"
   stopped or crashed, so a copied refresh token is never used twice. To move
   a login to another data directory, stop the old Hub and remove its data
   directory, or delete its `login-*.owner` file. A fresh sign-in starts a
-  login of its own and needs neither. Hubs of different OS users keep
-  separate claims, so they must never share a login.
+  login of its own and needs neither. These claims are local to a user on
+  one host. Never share the refresh login across users or hosts. Before
+  handing over, stop the old recorder and prevent automatic restarts,
+  including after a reboot. Verify exclusive ownership before starting the
+  new recorder. A backup of the old login may no longer be usable after a
+  refresh. Rehearse a fresh sign-in and verify new durable observations on
+  return.
 - The collector only reads: the products list, the vehicle state, vehicle
   data, the legacy stream and the token refresh. No build can wake a car or
   send it a command.
@@ -157,8 +174,9 @@ mode = "always_on"
   always-on controller built on macOS never opens its gate; the Mac Hub keeps
   collection windows.
 
-To switch, stop the service, set the key and start it again. Removing the key
-(or `mode = "windows"`) returns to the window model.
+To change modes, stop the service and update the configuration. Recheck the
+recorder handover before starting it again. Removing the mode key (or setting
+`mode = "windows"`) returns to the window model.
 
 ## How a window works
 
