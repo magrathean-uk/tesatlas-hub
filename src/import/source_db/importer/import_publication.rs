@@ -213,15 +213,6 @@ fn sync_directory(path: &std::path::Path) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn ensure_private_dir(path: &std::path::Path) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt;
-    match std::fs::DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
 /// Removes the capture files no pending publication holds (an interrupted
 /// capture, or one whose intent was resolved), then what an interrupted
 /// capture left in the capture staging folder. The caller holds the gate.
@@ -397,7 +388,7 @@ fn install_import_publication_capture_files(
         .ok_or_else(|| "the capture names no kept archive".to_owned())?;
     let from = import_publication_dir(store);
     let to = physical_kept_dir(store);
-    ensure_private_dir(&to)?;
+    crate::source_db_stage::ensure_replay_directory(&to).map_err(|error| error.to_string())?;
     for name in [
         kept_archive_name(vehicle_id, archive.generation),
         kept_generation_source_name(vehicle_id, archive.generation),

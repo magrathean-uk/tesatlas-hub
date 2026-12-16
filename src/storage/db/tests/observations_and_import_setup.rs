@@ -1076,7 +1076,7 @@ fn startup_recovery_preserves_a_flat_legacy_projection_state_spool() {
 #[cfg(unix)]
 #[test]
 fn startup_recovery_fails_closed_for_unsafe_v1_runs_without_deleting_any_sibling() {
-    for unsafe_shape in ["owner", "unexpected", "mode", "symlink"] {
+    for unsafe_shape in ["owner", "unexpected", "mode", "symlink", "missing", "empty"] {
         let temporary = crate::private_tempdir().expect("temporary store");
         let store = HubStore::initialize(temporary.path()).expect("store");
         let (bad_run_id, _) = begin_projection_state_recovery_generation(&store);
@@ -1091,6 +1091,8 @@ fn startup_recovery_fails_closed_for_unsafe_v1_runs_without_deleting_any_sibling
                 fs::write(&owner, b"{\"schema\":999}").expect("malform owner marker");
                 set_test_private_mode(&owner, 0o600);
             }
+            "missing" => fs::remove_file(bad_directory.join("owner.json")).unwrap(),
+            "empty" => fs::write(bad_directory.join("owner.json"), b"").unwrap(),
             "unexpected" => {
                 let child = bad_directory.join("unrelated.txt");
                 fs::write(&child, b"must not be reclaimed").expect("write unexpected child");
@@ -2244,4 +2246,53 @@ fn stream_pace_committed_frames_survive_a_writer_drop_without_a_checkpoint() {
         "the last frame and its lifecycle state survive"
     );
     drop(witness);
+}
+
+#[cfg(unix)]
+#[test]
+fn startup_accepts_interrupted_empty_spool_creation_and_cleanup() {
+    for created_marker in [false, true] {
+        let temporary = crate::private_tempdir().unwrap();
+        let store = HubStore::initialize(temporary.path()).unwrap();
+        let (run, _) = begin_projection_state_recovery_generation(&store);
+        let (directory, spool) = write_owned_test_v1_run(&store, run);
+        fs::remove_file(&spool).unwrap();
+        fs::remove_file(directory.join("owner.json")).unwrap();
+        if created_marker {
+            let owner = directory.join("owner.json");
+            fs::write(&owner, b"").unwrap();
+            set_test_private_mode(&owner, 0o600);
+        }
+        drop(store);
+        let reopened =
+            HubStore::initialize(temporary.path()).expect("resume an empty v1 lifecycle");
+        assert!(!directory.exists());
+        assert!(!staging_generation_exists(&reopened, run));
+        drop(reopened);
+        HubStore::initialize(temporary.path()).expect("repeat startup");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn startup_retries_every_interrupted_stale_spool_removal() {
+    for stop in 1..=4 {
+        let temporary = crate::private_tempdir().unwrap();
+        let store = HubStore::initialize(temporary.path()).unwrap();
+        let (run, _) = begin_projection_state_recovery_generation(&store);
+        let (directory, spool) = write_owned_test_v1_run(&store, run);
+        for sidecar in ["sqlite-wal", "sqlite-shm"] {
+            let path = spool.with_extension(sidecar);
+            fs::write(&path, b"stale").unwrap();
+            set_test_private_mode(&path, 0o600);
+        }
+        drop(store);
+        crate::import_projection_state::INTERRUPT_SPOOL_UNLINK.with(|at| at.set(stop));
+        let interrupted = std::panic::catch_unwind(|| HubStore::initialize(temporary.path()));
+        assert!(interrupted.is_err(), "interrupted after unlink {stop}");
+        let reopened =
+            HubStore::initialize(temporary.path()).expect("resume the interrupted sweep");
+        assert!(!directory.exists());
+        assert!(!staging_generation_exists(&reopened, run));
+    }
 }

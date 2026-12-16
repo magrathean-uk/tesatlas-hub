@@ -362,6 +362,13 @@ const LEDGER: &[Pin] = &[
             "Preserve a queued live position between moving polls. Only collector open-drive state and new live observations change. The mapping and physical capture of the same imported history rows are unchanged.",
         ),
     },
+    Pin {
+        revision: 3,
+        sources: "57d4abe063fe5a923711cd0769547751164d8f7794e12869452d53473f166de2",
+        decision: Decision::NoOutputChange(
+            "Sync the replay directory entry before capture and adoption on every attempt. Recover interrupted private spool creation and cleanup in dependency order. Neither change alters selected rows, projection rules or pack encoding.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -396,6 +403,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "73bb9c3ae399ae24c416f2f96dddaa818a07139d1ab2ae74d8a81548ae0df33a",
     "873b163830a2bd03bf46d833c72486e3dee775a89c52cd7fe00d7a2e5bf92e40",
     "c39bcfb3df24e680e2696bce248334d2e236e00cd873c53d4780a899195c390d",
+    "c67e23e51082643ec332a14d5a6a0f5f9d224c5ac57ce8bfc77f919a8124ebda",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

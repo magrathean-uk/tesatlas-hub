@@ -1227,3 +1227,70 @@ fn pg1_handback_logs_the_resume_of_an_interrupted_import_once() {
     drop(outcomes);
     assert_eq!(text.matches("phase=resume").count(), 1, "{text}");
 }
+
+#[test]
+fn a_failed_parent_sync_keeps_both_files_available_for_adoption_after_restart() {
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    let vehicle = fixture.binding.vehicle_id;
+    publish_physical(
+        &fixture,
+        history_stage(root.path(), "base", &base_history()),
+        None,
+    )
+    .expect("base head")
+    .expect("served base");
+    let (intent, stage, _) = commit_captured_import(
+        &fixture,
+        root.path(),
+        "successor",
+        &successor_history(),
+        T + 3 * HOUR,
+    );
+    let directory = physical_kept_dir(&fixture.store);
+    let paths = kept_capture_paths(&fixture, &intent);
+    let before = capture_files(&fixture);
+    assert_eq!(before.len(), 3);
+    drop(stage);
+    for _ in 0..2 {
+        crate::source_db_stage::FAIL_PARENT_SYNC_FOR
+            .with(|target| *target.borrow_mut() = Some(directory.clone()));
+        let outcomes = resume(&fixture);
+        assert!(
+            matches!(
+                outcomes.as_slice(),
+                [(_, ImportPublicationOutcome::Refused(reason))]
+                    if reason.contains("sync private stage directory")
+            ),
+            "{outcomes:?}"
+        );
+        assert!(directory.is_dir());
+        assert!(paths.iter().all(|p| !p.exists()));
+        assert_eq!(capture_files(&fixture), before);
+        assert!(
+            fixture
+                .store
+                .physical_v3_kept(vehicle)
+                .expect("kept")
+                .is_none()
+        );
+    }
+    let outcomes = resume(&fixture);
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [(_, ImportPublicationOutcome::Finished(Some(_)))]
+        ),
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .physical_v3_kept(vehicle)
+            .expect("kept")
+            .as_ref(),
+        Some(&intent.kept)
+    );
+    assert!(paths.iter().all(|p| p.is_file()));
+    assert_routes_agree(&fixture, "retry after a parent sync failure");
+}
