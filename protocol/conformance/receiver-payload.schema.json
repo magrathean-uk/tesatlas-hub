@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://protocol.teslatlas.example/conformance/receiver-payload.schema.json",
+  "title": "Supplemental payload checks for receiver-v1@1.0.0",
+  "description": "Apply to the normalised copy defined in receiver_payload.py after the envelope check. Keep the original request unchanged.",
+  "type": "object",
+  "required": [
+    "tx_type",
+    "payload"
+  ],
+  "properties": {
+    "tx_type": {
+      "enum": [
+        "v",
+        "data",
+        "vehicledata",
+        "connectivity",
+        "alerts",
+        "errors"
+      ]
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "tx_type": {
+            "enum": [
+              "v",
+              "data",
+              "vehicledata"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/vehicle"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "tx_type": {
+            "const": "connectivity"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/connectivity"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "field_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,128}$"
+    },
+    "vehicle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "data"
+      ],
+      "properties": {
+        "data": {
+          "oneOf": [
+            {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/field_name"
+              },
+              "maxProperties": 256
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "$ref": "#/$defs/field_name"
+                  },
+                  "value": true
+                },
+                "required": [
+                  "key",
+                  "value"
+                ]
+              },
+              "maxItems": 256
+            }
+          ]
+        },
+        "vin": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isResend": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "connectivity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "connected",
+            "disconnected",
+            "online",
+            "offline"
+          ]
+        },
+        "connectionId": {
+          "type": "string",
+          "pattern": "^[!-~]{1,128}$"
+        },
+        "createdAt": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

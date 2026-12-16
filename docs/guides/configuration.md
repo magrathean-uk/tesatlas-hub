@@ -825,6 +825,9 @@ and regional registration.
 
 The self-hosted receiver posts one envelope per request to the Hub's private
 route (profile `receiver-v1`, `protocol/profiles/receiver-v1/1.0.0/`).
+Before sending, [check the payload for its transaction type](../../protocol/README.md#check-a-receiver-request-before-sending).
+Vehicle data requires `data` with at most 256 fields. Connectivity requires
+`status` or its alias `Status`.
 
 - VINs are uppercase and use the 17 characters without I, O or Q. Only the
   documented envelope keys are accepted: `version`, `vin`, `txid`, `tx_type`,

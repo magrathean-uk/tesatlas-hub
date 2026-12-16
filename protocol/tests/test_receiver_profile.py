@@ -82,6 +82,40 @@ class ReceiverProfileTests(unittest.TestCase):
             for path in sorted((PROFILE / "examples").glob("*.json"))
         }
 
+    def test_payload_contract_matches_the_receiver_vectors(self):
+        from conformance.receiver_payload import PAYLOAD, validate_envelope
+        from jsonschema import ValidationError
+
+        Draft202012Validator.check_schema(PAYLOAD.schema)
+        path = ROOT / "conformance/receiver-payload-vectors.json"
+        cases = json.loads(path.read_text())
+        self.assertEqual(len({case["id"] for case in cases}), len(cases))
+        self.assertTrue({"map-256", "list-256", "map-257", "list-257",
+                         "vehicle-empty", "connectivity-empty"} <= {c["id"] for c in cases})
+        for case in cases:
+            with self.subTest(case=case["id"]):
+                if "generate" in case:
+                    fields = {f"Field{i}": 1 for i in range(case["count"])}
+                    if case["generate"] == "list":
+                        fields = [{"key": k, "value": v} for k, v in fields.items()]
+                    payload = {"data": fields}
+                else:
+                    payload = case["payload"]
+                envelope = dict(self.examples["projected-envelope"], txid=case["id"],
+                                tx_type=case["tx_type"], payload=payload)
+                original = copy.deepcopy(envelope)
+                self.validator.validate(envelope)  # the frozen outer schema alone admits each
+                if case["expected_status"] == 400:
+                    with self.assertRaises(ValidationError):
+                        validate_envelope(envelope)
+                else:
+                    self.assertEqual(case["expected_status"], 204)
+                    validate_envelope(envelope)
+                self.assertEqual(envelope, original)
+
+        for example in self.examples.values():
+            validate_envelope(example)
+
     def test_bundle_matches_sha256sums(self):
         files = sorted(
             str(path.relative_to(PROFILE))

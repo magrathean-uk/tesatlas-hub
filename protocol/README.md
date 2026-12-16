@@ -157,6 +157,44 @@ byte, runs the unit suite, and runs the 65 `hub-sync-v1@1.3.0` fixture cases.
 This is local contract evidence, not installed-Hub, product, real-data, or
 release acceptance. It uses no hosted CI.
 
+### Check a receiver request before sending
+
+The served `receiver-v1@1.0.0` envelope, digest and record identities stay
+unchanged. The outer schema alone admits some requests the receiver refuses.
+The additive [payload check](conformance/receiver_payload.py) documents the
+existing route. It needs no negotiation and sends nothing. From this directory
+with the locked dependencies installed, call it on a decoded envelope with
+unique object keys.
+
+```python
+from conformance.receiver_payload import validate_envelope
+
+validate_envelope(envelope)  # raises jsonschema.ValidationError on failure
+```
+
+The [supplemental schema](conformance/receiver-payload.schema.json) acts on
+a copy with the following normalisation. Send the original bytes. For
+`tx_type`, connectivity status and field name comparisons, keep only ASCII
+letters and digits, then lowercase. Use one spelling of each member.
+
+- `v`, `data` and `vehicledata` require `payload.data`. Supply a map of
+  readings or a list of objects containing just `key` and `value`. Both
+  forms allow at most 256 fields. Names use 1–128 ASCII letters, digits,
+  dots, hyphens or underscores and must be unique after normalisation.
+  Optional members are `vin` (must match the envelope when supplied),
+  `createdAt` and `isResend`. Map `created_at` and `is_resend` to the camel-case
+  spellings for validation.
+- `connectivity` requires `payload.status` (`Status` is an alias). Accepted
+  normalised values are `connected`, `online`, `disconnected` and `offline`.
+  Map optional `connection_id` or `ConnectionId` to `connectionId`, and
+  `created_at` or `CreatedAt` to `createdAt`.
+- `alerts` and `errors` use an object without required payload members.
+
+The check covers structure and the envelope clock rule. The receiver still
+checks the raw 262144-byte body limit, event time, timestamp formats and
+individual telemetry values. The independent Protocol tests and Hub route
+use the same [request cases](conformance/receiver-payload-vectors.json).
+
 ## Documentation
 
 - [Product versioning](docs/reference/product-versioning.md)

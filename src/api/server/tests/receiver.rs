@@ -347,6 +347,38 @@ fn log_count(log: &[String], what: &str) -> usize {
 // ---- T2: the profile's vectors ----
 
 #[tokio::test]
+async fn receiver_agrees_with_the_public_payload_checks() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/protocol/conformance/receiver-payload-vectors.json"
+    )))
+    .unwrap();
+    for case in cases {
+        let fixture = Fixture::new().await;
+        let id = case["id"].as_str().unwrap();
+        let payload = match case["generate"].as_str() {
+            None => case["payload"].clone(),
+            Some(form) => {
+                let keys = (0..case["count"].as_u64().unwrap()).map(|i| format!("Field{i}"));
+                let data = match form {
+                    "map" => Value::Object(keys.map(|key| (key, json!(1))).collect()),
+                    "list" => Value::Array(keys.map(|key| json!({"key":key,"value":1})).collect()),
+                    _ => panic!("unexpected payload form"),
+                };
+                json!({"data":data})
+            }
+        };
+        let body = envelope(id, case["tx_type"].as_str().unwrap(), T0, T0 + 100, payload);
+        let status = fixture.post(&body).await;
+        assert_eq!(
+            u64::from(status.as_u16()),
+            case["expected_status"].as_u64().unwrap(),
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn receiver_answers_the_profile_vectors() {
     let fixture = Fixture::new().await;
     let vectors: Value = serde_json::from_str(VECTORS).unwrap();
