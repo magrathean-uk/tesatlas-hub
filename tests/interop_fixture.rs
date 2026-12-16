@@ -275,7 +275,53 @@ async fn physical_v3_fixture_rotates_and_completes_the_retained_rebase_journey()
         )
         .await
         .unwrap();
-    assert_eq!(retained_pack.status(), 404);
+    // The first device has an unexpired offer for the pre-rotation
+    // manifest. It must be able to finish, with the original bytes.
+    assert_eq!(retained_pack.status(), 200);
+    let body = retained_pack.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(Sha256Digest::of_bytes(&body).to_string(), retained_first_digest);
+
+    // A later device has access to this car but never received that
+    // offer. The old digest alone must not grant it the same access.
+    let reopened = HubStore::initialize(root.join("hub")).unwrap();
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let invitation = reopened
+        .create_pairing("after rotation", now_ms - 1, now_ms + 60_000)
+        .unwrap();
+    let late = reopened
+        .claim_pairing(
+            invitation.pairing_id,
+            invitation.secret(),
+            "after-rotation",
+            now_ms,
+        )
+        .unwrap();
+    for (digest, expected) in [
+        (&rotation.active_first_chunk_sha256, 200),
+        (&retained_first_digest, 404),
+    ] {
+        let result = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/packs/sha256/{digest}.sqlite.zst"))
+                    .header(
+                        "authorization",
+                        format!("Bearer {}", late.access_token.as_bearer()),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.status(), expected);
+    }
 
     let noop = app
         .oneshot(changes_request(
