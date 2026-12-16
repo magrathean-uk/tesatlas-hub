@@ -1035,6 +1035,10 @@ async fn import_pass(
     }
     let capture_snapshot_id = Uuid::new_v4();
     let capture_sequence = match prior_v2_head {
+        // A failed first capture must be able to roll back its provisional
+        // identity. A persisted reservation would reference that vehicle.
+        // The publication gate protects this preview until identity proof.
+        None => store.next_full_snapshot_sequence_preview(vehicle.vehicle_id)?,
         Some((_, head_sequence, _)) if legacy_bridge => u64::try_from(head_sequence)
             .map_err(|_| crate::db::StoreError::InvalidStoredSequence)?,
         _ => store.reserve_next_full_snapshot_sequence(&publication_gate, vehicle.vehicle_id)?,
@@ -1124,6 +1128,12 @@ async fn import_pass(
         .into());
     }
     identity_registration_guard.disarm();
+    if prior_v2_head.is_none()
+        && store.reserve_next_full_snapshot_sequence(&publication_gate, vehicle.vehicle_id)?
+            != capture_sequence
+    {
+        return Err(StoreError::ImportGenerationConflict.into());
+    }
     let open_session = first_capture.open_session;
     let materialised_car = first_capture.materialised_car;
     let materialised_drives = first_capture.materialised_drives;

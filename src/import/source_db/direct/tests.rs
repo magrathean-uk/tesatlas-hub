@@ -538,6 +538,7 @@ fn broken_drive_count_gate_accounts_for_subsets_without_double_counting() {
         projected_charges: 5,
         projected_charge_samples: 6,
         projected_states: 7,
+        skipped_stale_open_states: 0,
         projected_updates: 8,
         skipped_incomplete_updates: 9,
     };

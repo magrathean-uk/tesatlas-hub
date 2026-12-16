@@ -369,6 +369,11 @@ const LEDGER: &[Pin] = &[
             "Sync the replay directory entry before capture and adoption on every attempt. Recover interrupted private spool creation and cleanup in dependency order. Neither change alters selected rows, projection rules or pack encoding.",
         ),
     },
+    Pin {
+        revision: 4,
+        sources: "56bca5abb0814b448ef5c0561217fe4703ec4013dc4ad48639e796e0cbcdcae7",
+        decision: Decision::Bumped,
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -404,6 +409,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "873b163830a2bd03bf46d833c72486e3dee775a89c52cd7fe00d7a2e5bf92e40",
     "c39bcfb3df24e680e2696bce248334d2e236e00cd873c53d4780a899195c390d",
     "c67e23e51082643ec332a14d5a6a0f5f9d224c5ac57ce8bfc77f919a8124ebda",
+    "de07a0af834861a1fe979fff54d4dac2f6a6b30193c743a65a3457e745dac1d0",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

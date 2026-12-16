@@ -905,6 +905,38 @@ pub fn project_state(
     }))
 }
 
+/// A compatibility pack can carry one current state per car. Match the
+/// session reader by source ID, even across a clock correction. Apply this
+/// only to the selected car's projection, after fingerprinting every input
+/// row. Physical capture retains all predecessors with their original ends.
+pub(crate) fn retain_current_open_state(
+    states: &mut Vec<ProjectionState>,
+) -> Result<u64, SourceDbProjectionError> {
+    let mut open = states.iter().filter(|row| row.end_date_ms.is_none());
+    let Some(first) = open.next() else {
+        return Ok(0);
+    };
+    let Some(other) = open.next() else {
+        return Ok(0);
+    };
+    let current = open.fold(first.id.max(other.id), |id, row| id.max(row.id));
+
+    // A stale predecessor must not hide a malformed row or duplicate ID
+    // from the pack validator.
+    require_unique_ids(states.iter().map(|row| row.id), "state")?;
+    if states
+        .iter()
+        .any(|row| row.id <= 0 || row.start_date_ms <= 0)
+    {
+        return Err(SourceDbProjectionError::InvalidValue {
+            field: "state identity or start",
+        });
+    }
+    let count = states.len();
+    states.retain(|row| row.end_date_ms.is_some() || row.id == current);
+    Ok((count - states.len()) as u64)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceDbUpdate {
     pub id: i64,
@@ -968,6 +1000,9 @@ pub struct ProjectionReport {
     pub projected_charges: u64,
     pub projected_charge_samples: u64,
     pub projected_states: u64,
+    /// Open predecessors retained in source evidence but absent from the
+    /// compatibility view. Excluded from the published row count.
+    pub skipped_stale_open_states: u64,
     pub projected_updates: u64,
     pub skipped_incomplete_updates: u64,
 }
@@ -1706,9 +1741,10 @@ pub fn project_vehicle(
     for state in source_states {
         if let Some(projected) = project_state(state, selected_car_id)? {
             states.push(projected);
-            report.projected_states += 1;
         }
     }
+    report.skipped_stale_open_states = retain_current_open_state(&mut states)?;
+    report.projected_states = states.len() as u64;
 
     Ok(SourceDbProjection {
         snapshot: ProjectionSnapshot {

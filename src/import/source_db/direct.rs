@@ -43,6 +43,7 @@ use crate::{
         SourceDbPosition, SourceDbPositionPhysicalV2_2, SourceDbProjectionError, SourceDbSettingsPhysicalV2_2, SourceDbState,
         SourceDbUpdate, SourceDbUpdatePhysicalV2_2, project_car, project_charge,
         project_charge_sample, project_drive, project_position, project_state, project_update,
+        retain_current_open_state,
     },
     source_db_reader::{
         SourceDbReadLimits, SourceDbReaderError, SourceDbSchemaInfo, SourceReadBudget,
@@ -1233,6 +1234,7 @@ async fn write_from_session(
             projected_states.push(projected);
         }
     }
+    let skipped_stale_open_states = retain_current_open_state(&mut projected_states)?;
     let projected_state_count = u64::try_from(projected_states.len())
         .map_err(|_| SourceDbDirectError::CountOverflow { table: "states" })?;
     let mut logical_fingerprint = DirectProjectionFingerprint::new();
@@ -1283,6 +1285,7 @@ async fn write_from_session(
     }
     let mut report = ProjectionReport {
         projected_states: projected_state_count,
+        skipped_stale_open_states,
         ..ProjectionReport::default()
     };
     let total_rows = direct_source_row_count(source_counts)?;
@@ -1888,7 +1891,14 @@ fn validate_direct_source_counts(
         report.projected_charges,
     )?;
     validate_direct_count("charges", source.charges, report.projected_charge_samples)?;
-    validate_direct_count("states", source.states, report.projected_states)?;
+    validate_direct_count(
+        "states",
+        source.states,
+        report
+            .projected_states
+            .checked_add(report.skipped_stale_open_states)
+            .ok_or(SourceDbDirectError::CountOverflow { table: "states" })?,
+    )?;
     validate_direct_count("updates", source.updates, updates_accounted)
 }
 
