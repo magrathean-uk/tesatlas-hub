@@ -1125,6 +1125,21 @@ async fn commit_tick(
     // passes again (B2 fix round, P3b fix 1, R-P3bF-1): no transaction is begun, the
     // batch is dropped with the run, and the loop ends with the sensitive failure.
     scheduler.check_write("tick-commit")?;
+    // Stream drains and settings checks can revisit a rolled-back gap at
+    // the loop floor. Leave it queued until the earliest store retry, at
+    // most five seconds. New observations, actions and lifecycle events
+    // still take the normal path even while a provider wait is in force.
+    if scheduler.is_direct_recorder()
+        && batch.is_empty()
+        && scheduler.pending.applied_actions.is_empty()
+        && scheduler.wait_running(WaitReason::Store, now)
+        && scheduler
+            .account
+            .last_store_failure
+            .is_some_and(|at| now.saturating_duration_since(at) < K_BACKOFF_BASE / 2)
+    {
+        return Ok(TickOutcome::Idle);
+    }
     let mut tick = scheduler.take_tick();
     // A publication also resolves identities for the other scheduled cars.
     // Only a fresh result for the affected car can end its capture gap.

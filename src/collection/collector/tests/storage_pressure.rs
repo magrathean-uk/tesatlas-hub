@@ -442,3 +442,58 @@ async fn full_volume_does_not_hold_window_polls_or_other_write_failures() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn empty_ticks_cannot_extend_a_storage_outage_or_lose_the_pending_gap() {
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .scope(seam.clone(), async {
+            let mut bed = TickBed::owner();
+            bed.scheduler.continuous_recording = true;
+            bed.list(vec![core_vehicle(1, "online")]).await;
+            let now = bed.wall();
+            bed.scheduler.pending.gaps.push(GapRecord {
+                kind: GapKind::HostSuspended,
+                vehicle: None,
+                started_ms: now - 50,
+                ended_ms: Some(now),
+                alert: true,
+            });
+            seam.tick_volume_full.store(true, Ordering::SeqCst);
+            assert!(matches!(bed.read_due().await, (1, TickOutcome::Failed)));
+            let first = bed.scheduler.account.wait.expect("storage wait");
+            assert_eq!(first.1, WaitReason::Store);
+            let attempts = seam.tick_commit_attempts.load(Ordering::SeqCst);
+            // The event loop can run repeatedly while draining streams
+            // or updating settings before the next write is due.
+            for _ in 0..8 {
+                bed.advance(Duration::from_millis(125));
+                assert!(matches!(bed.read_due().await, (0, TickOutcome::Idle)));
+            }
+            assert_eq!(seam.tick_commit_attempts.load(Ordering::SeqCst), attempts);
+            assert_eq!(bed.scheduler.account.wait, Some(first));
+            assert_eq!(bed.scheduler.account.store_failures, 1);
+            assert_eq!(bed.scheduler.full_volume_polls.len(), 1);
+            seam.tick_volume_full.store(false, Ordering::SeqCst);
+            // A longer account wait must not postpone local recovery.
+            bed.scheduler.account.wait =
+                Some((bed.now() + Duration::from_secs(150), WaitReason::Store));
+            bed.advance(Duration::from_secs(4));
+            assert!(matches!(
+                bed.read_due().await,
+                (0, TickOutcome::Committed { wrote: true, .. })
+            ));
+            assert_eq!(bed.scheduler.account.store_failures, 0);
+            assert_eq!(bed.scheduler.full_volume_polls.len(), 1);
+            let (reads, outcome) = bed.read_due().await;
+            assert_eq!(reads, 1);
+            assert!(matches!(
+                outcome,
+                TickOutcome::Committed { wrote: true, .. }
+            ));
+            assert!(bed.scheduler.full_volume_polls.is_empty());
+            assert_eq!(bed.scheduler.account.store_failures, 0);
+            assert_eq!(bed.store.collection_gaps(8).unwrap().len(), 2);
+        })
+        .await;
+}

@@ -1151,6 +1151,7 @@ impl VehicleScheduler {
         }
         if self.account.store_failures > 0 {
             self.account.store_failures = 0;
+            self.account.last_store_failure = None;
             if self
                 .account
                 .wait
@@ -1213,6 +1214,7 @@ impl VehicleScheduler {
         {
             self.account.next_billing_probe = Some(armed);
         }
+        self.account.last_store_failure = Some(now);
         let first = self.account.store_failures == 0;
         self.account.store_failures = self.account.store_failures.saturating_add(1);
         let draw = self.jitter.draw();

@@ -1122,6 +1122,8 @@ struct AccountRecord {
     /// failure count (R4).
     auth_failures: u32,
     store_failures: u32,
+    /// Last failed local commit, independent of provider retry deadlines.
+    last_store_failure: Option<Instant>,
     discovery_failures: u32,
     /// The last successful list.
     last_discovery: Option<Instant>,
@@ -1172,6 +1174,7 @@ impl AccountRecord {
             consecutive_unreachable: 0,
             auth_failures: 0,
             store_failures: 0,
+            last_store_failure: None,
             discovery_failures: 0,
             last_discovery: None,
             list_floor: None,
