@@ -661,3 +661,58 @@ async fn direct_import_standalone_cutover_compares_values_and_enforces_budgets()
         Err(SourceDbReaderError::MaterializedOpenPositionLimitExceeded { maximum: 100000 })
     ));
 }
+
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn direct_import_invalid_first_identity_does_not_pin_the_source() {
+    let fixture = view_fixture("identity-precondition").await;
+    let root = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(root.path()).unwrap();
+    let before = identity_registry_image(&store);
+    let run = async |key: &str| {
+        let request = view_request(key);
+        assert!(!request.new_import_source);
+        import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+            &store,
+            &fixture.source,
+            &fixture.password,
+            &fixture.cursor_key,
+            &request,
+            view_import_limits(),
+            Default::default(),
+        )
+        .await
+    };
+    fixture
+        .change(
+            "invalid first display name",
+            "UPDATE public.cars SET name=repeat('x',257) WHERE id=101",
+        )
+        .await;
+    let rejected = run("mistyped-key").await;
+    assert!(
+        matches!(
+            rejected,
+            Err(SourceDbImportError::Store(StoreError::IdentityTooLong {
+                field: "vehicle display name",
+                ..
+            }))
+        ),
+        "unexpected first import result: {:?}",
+        rejected.err()
+    );
+    assert_eq!(identity_registry_image(&store), before);
+    fixture
+        .change(
+            "restore supported name",
+            "UPDATE public.cars SET name='corrected' WHERE id=101",
+        )
+        .await;
+    run("corrected-key")
+        .await
+        .expect("retry without allowing another source");
+    let after = identity_registry_image(&store);
+    assert_ne!(after, before);
+    assert!(run("mistyped-key").await.is_err());
+    assert_eq!(identity_registry_image(&store), after);
+}

@@ -89,3 +89,76 @@ fn read_only_import_preflight_preserves_current_store_and_absent_root() {
     HubStore::preflight_import_source_key(temporary.path(), "other-source", true).unwrap();
     assert_eq!(fs::read(store.database_path()).unwrap(), before);
 }
+
+#[test]
+fn key_only_registration_accepts_every_valid_byte_length_and_repairs_missing_aliases() {
+    let root = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(root.path()).unwrap();
+    let source = SourceDescriptor::new("owner_api_compat", "long-keys");
+    let owner = store.register_source(&source, 1000).unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for key in [
+        "a".repeat(219),
+        "a".repeat(220),
+        "a".repeat(256),
+        "é".repeat(128),
+    ] {
+        let descriptor = VehicleDescriptor::new(owner.source_id, key.clone());
+        let vehicle = store.register_vehicle(&descriptor, 1100).unwrap();
+        assert!(seen.insert(vehicle.vehicle_id));
+        let first = ObservationInput {
+            source_id: owner.source_id,
+            vehicle_id: vehicle.vehicle_id,
+            observed_at_ms: 1200,
+            payload: serde_json::json!({"speed":0}),
+        };
+        assert!(store.append_observation(&first, 1201).unwrap().inserted);
+        assert_eq!(
+            store.history_vehicle_for_source(&source, &key).unwrap(),
+            Some(vehicle.vehicle_id)
+        );
+        assert!(
+            store
+                .registered_vehicle_unchanged(&source, &descriptor)
+                .unwrap()
+                .is_some()
+        );
+        let db = store.open().unwrap();
+        let alias:String=db.query_row("SELECT alias_value FROM vehicle_identity_aliases WHERE vehicle_id=?1 AND alias_kind='source_key'",[vehicle.vehicle_id.to_string()],|r|r.get(0)).unwrap();
+        if key.len() == 219 {
+            assert_eq!(alias, format!("{}:{key}", owner.source_id));
+        }
+        assert_eq!(db.execute("DELETE FROM vehicle_identity_aliases WHERE vehicle_id=?1 AND alias_kind='source_key'",[vehicle.vehicle_id.to_string()]).unwrap(),1);
+        drop(db);
+        let recovered = HubStore::initialize(root.path()).unwrap();
+        assert_eq!(
+            recovered
+                .register_vehicle(&descriptor, 1300)
+                .unwrap()
+                .vehicle_id,
+            vehicle.vehicle_id
+        );
+        assert!(!recovered.append_observation(&first, 1301).unwrap().inserted);
+        assert!(
+            recovered
+                .append_observation(
+                    &ObservationInput {
+                        observed_at_ms: 1400,
+                        ..first
+                    },
+                    1401
+                )
+                .unwrap()
+                .inserted
+        );
+        assert_eq!(
+            recovered.history_vehicle_for_source(&source, &key).unwrap(),
+            Some(vehicle.vehicle_id)
+        );
+    }
+    let rejected = VehicleDescriptor::new(owner.source_id, "a".repeat(257));
+    assert!(matches!(
+        store.register_vehicle(&rejected, 1500),
+        Err(StoreError::IdentityTooLong { .. })
+    ));
+}
