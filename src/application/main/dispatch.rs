@@ -1665,6 +1665,15 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     if matches!(cli.command, Command::BackupConfigCheck) {
         return run_backup_config_check(std::io::stdin().lock());
     }
+    // The container probe is bound only to the explicit CA and server name.
+    if let Command::Healthcheck {
+        ca_file,
+        server_name,
+    } = &cli.command
+    {
+        return run_container_healthcheck(ca_file, server_name).await;
+    }
+
     let config_path = cli.config.unwrap_or_else(default_config_path);
     // `setup-fleet figures` never reaches here: `main` answers it before the
     // development journal and logging (M09-T21).
@@ -1697,14 +1706,6 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             return run_issuer(&cli.command);
         }
         Route::Import | Route::Local => {}
-    }
-
-    if let Command::Healthcheck {
-        ca_file,
-        server_name,
-    } = &cli.command
-    {
-        return run_container_healthcheck(ca_file, server_name).await;
     }
 
     if let Command::LanTls { host, listen_ip, port, renew, identity_only } = &cli.command {

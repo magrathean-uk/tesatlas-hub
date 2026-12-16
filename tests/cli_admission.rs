@@ -1849,6 +1849,66 @@ fn history_only_serve_refuses_a_failed_handback_before_binding() {
 }
 
 #[test]
+fn explicit_healthcheck_leaves_moved_config_alone() {
+    let hub = Hub::new();
+    let name = "tesatlas-hub";
+    let old = tesatlas_hub::platform::name_migration::spelling::earlier(name).unwrap();
+    let current = hub.path(name);
+    fs::create_dir(&current).unwrap();
+    let config = current.join("config.toml");
+    let before = format!("data_dir = {:?}\n", hub.path(&old));
+    let args = [
+        "healthcheck",
+        "--ca-file",
+        "relative.pem",
+        "--server-name",
+        "hub.example.invalid",
+    ];
+    for contents in [before.as_bytes(), b"\xff"] {
+        fs::write(&config, contents).unwrap();
+        let result = hub.run_at(&config, &args, b"", &[]);
+        assert!(!result.status.success());
+        assert_eq!(fs::read(&config).unwrap(), contents);
+        assert!(String::from_utf8_lossy(&result.stderr).contains("--ca-file must be absolute"));
+    }
+    assert_eq!(hub.endpoint.connections(), 0);
+}
+
+#[test]
+fn source_check_disallowed_host_reports_invalid_source_before_reading_password() {
+    let hub = Hub::new();
+    let key = hub.secret("unused");
+    let result = hub.run_at(
+        &hub.path("absent.toml"),
+        &[
+            "source-check",
+            "--source",
+            "postgresql://reader@localhost/sourcedb",
+            "--car-id",
+            "7",
+            "--postgres-password-file",
+            &key,
+        ],
+        b"",
+        &[],
+    );
+    assert!(!result.status.success());
+    let report: serde_json::Value =
+        serde_json::from_slice(&result.stdout).expect("structured failure");
+    assert_eq!(report["selectedCarId"], 7);
+    assert_eq!(report["status"], "unavailable");
+    assert_eq!(report["reasonCode"], "invalid_source");
+    assert!(
+        report["guidance"]
+            .as_str()
+            .unwrap()
+            .contains("numeric loopback")
+    );
+    assert!(!report.to_string().contains("localhost"));
+    assert_eq!(hub.endpoint.connections(), 0);
+}
+
+#[test]
 fn non_unicode_cli_paths_reach_the_normal_parser_and_bad_migration_flags_are_usage_errors() {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::OsStr::from_bytes(b"fixture-\xff.toml");
