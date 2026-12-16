@@ -477,6 +477,13 @@ const LEDGER: &[Pin] = &[
             "Order the final seam lease commit with failed coverage writes. Only admission and rollback of offers change, never projected rows or packs.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "57fc58b169af8a63653c0b10ce1cf928375ef9926e3605761fc949be15174b30",
+        decision: Decision::NoOutputChange(
+            "Check the pack map, physical catalogue and compatibility lineage under one read-only snapshot. No projector, publication, row or wire changes.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -528,6 +535,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "ad9da342ab1ed46b4cb8a460103486f23560fedecb510e1d4f93390595825d21",
     "ccb48dfd778173d9be8351b0b9660860d2e7a24dde3562909b220badc975308b",
     "52d766fff1fb5095865b918ab2534a04351db9beff0e70becc2733f63bd7793a",
+    "6265255482c29338adaf28bf38e86b6d8277366070ccef3659524bd334a102eb",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

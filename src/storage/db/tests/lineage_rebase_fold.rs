@@ -1282,3 +1282,33 @@ fn temporary_sqlite_full_on_a_larger_cut_retries_the_same_head() {
         "{result:?}"
     );
 }
+
+#[test]
+fn readiness_sees_one_pack_snapshot_during_a_real_collector_delta() {
+    let temporary = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temporary.path()).unwrap();
+    let (binding, base) =
+        fold_test_imported_base(&store, false, |car| fold_test_base_fragments(car, false));
+    store.verify_active_published_content_metadata().unwrap();
+    let mut change = fold_test_delta(&binding);
+    change.states = vec![fold_test_state(3, binding.selected_car_id)];
+    let result = store.verify_published_metadata_with(|| {
+        let next = fold_test_collector_delta(&store, &binding, &base, &change);
+        assert_eq!(next.deltas.len(), 1);
+    });
+    // The next read sees the complete successor, the first must still
+    // see the complete predecessor.
+    store.verify_active_published_content_metadata().unwrap();
+    result.expect("publication must not cause a readiness failure");
+    let next = store
+        .lineage_manifest_for_vehicle(binding.vehicle_id)
+        .unwrap()
+        .unwrap();
+    let digest = next.deltas[0].pack.sha256;
+    let pack = store
+        .packs_dir()
+        .join("sha256")
+        .join(format!("{digest}.sqlite.zst"));
+    std::fs::rename(&pack, temporary.path().join("withheld")).unwrap();
+    assert!(store.verify_active_published_content_metadata().is_err());
+}

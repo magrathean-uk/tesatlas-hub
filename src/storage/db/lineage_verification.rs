@@ -1278,6 +1278,28 @@ impl HubStore {
     ) -> Result<Option<LineageManifestV2>, StoreError> {
         let catalogue = self.open_read_only_connection()?;
         let connection = catalogue.unchecked_transaction().map_err(StoreError::Begin)?;
+        let Some(lineage) = Self::lineage_manifest_in(&connection, vehicle_id)? else {
+            return Ok(None);
+        };
+        // Release the catalogue snapshot before potentially expensive file hashing.
+        drop(connection);
+        for pack in lineage
+            .base
+            .packs
+            .iter()
+            .chain(lineage.deltas.iter().map(|delta| &delta.pack))
+        {
+            self.verify_lineage_pack_for_mode(pack, verification)?;
+        }
+        Ok(Some(lineage))
+    }
+
+    /// Read and validate the lineage in the caller's catalogue snapshot.
+    /// File verification remains with the caller so hashing never pins a read.
+    fn lineage_manifest_in(
+        connection: &Connection,
+        vehicle_id: Uuid,
+    ) -> Result<Option<LineageManifestV2>, StoreError> {
         let base_row: Option<(String, i64, String, Vec<u8>)> = connection
             .query_row(
                 "SELECT snapshot_id, base_sequence, base_digest, packs_json
@@ -1417,7 +1439,7 @@ impl HubStore {
                     )
                 }
             } else {
-                let binding = Self::v2_projection_binding_in(&connection, vehicle_id)?;
+                let binding = Self::v2_projection_binding_in(connection, vehicle_id)?;
                 (
                     binding.installation_id,
                     binding.account_id,
@@ -1447,16 +1469,6 @@ impl HubStore {
             terminal_cursor,
         };
         lineage.validate().map_err(StoreError::Manifest)?;
-        // Release the catalogue snapshot before potentially expensive file hashing.
-        drop(connection);
-        for pack in lineage
-            .base
-            .packs
-            .iter()
-            .chain(lineage.deltas.iter().map(|delta| &delta.pack))
-        {
-            self.verify_lineage_pack_for_mode(pack, verification)?;
-        }
         Ok(Some(lineage))
     }
 }

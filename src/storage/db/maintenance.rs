@@ -1233,9 +1233,17 @@ impl HubStore {
     }
 
     fn verify_active_published_content_metadata(&self) -> Result<(), StoreError> {
+        self.verify_published_metadata_with(|| {})
+    }
+
+    fn verify_published_metadata_with(&self, after_pack_map: impl FnOnce()) -> Result<(), StoreError> {
         type PackCatalogueEntry = (String, i64, String, i64, i64);
 
-        let connection = self.open_read_only_connection()?;
+        // A writer may publish a successor between any two reads. Bind
+        // every manifest, physical admission and lineage to the pack map
+        // of the same read transaction, without taking the writer gate.
+        let catalogue_reader = self.open_read_only_connection()?;
+        let connection = catalogue_reader.unchecked_transaction().map_err(StoreError::Begin)?;
         let pack_rows = connection
             .prepare(
                 "SELECT sha256, snapshot_id, ordinal, relative_path,
@@ -1321,22 +1329,14 @@ impl HubStore {
             .map_err(StoreError::Query)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(StoreError::Query)?;
-        // Pin the admission and its chunk rows to the same catalogue snapshot
-        // while a physical head can be replaced by another connection.
-        let physical_catalogue = connection.unchecked_transaction().map_err(StoreError::Begin)?;
-        for (digest, _, bytes) in pending_physical_v3_pack_rows(&physical_catalogue)? {
+        for (digest, _, bytes) in pending_physical_v3_pack_rows(&connection)? {
             self.verify_catalogued_pack_file_metadata(&digest, bytes)?;
         }
-        drop(physical_catalogue);
-        drop(connection);
+        after_pack_map();
         for vehicle_id in lineage_vehicle_ids {
             let vehicle_id = Uuid::parse_str(&vehicle_id)
                 .map_err(|_| StoreError::InvalidStoredUuid("lineage vehicle"))?;
-            let lineage = self
-                .lineage_manifest_for_vehicle_with_verification(
-                    vehicle_id,
-                    LineagePackVerification::MetadataOnly,
-                )?
+            let lineage = Self::lineage_manifest_in(&connection, vehicle_id)?
                 .ok_or(StoreError::LineageCatalogConflict)?;
             for pack in lineage
                 .base
@@ -1344,6 +1344,7 @@ impl HubStore {
                 .iter()
                 .chain(lineage.deltas.iter().map(|delta| &delta.pack))
             {
+                self.verify_lineage_pack_metadata(pack)?;
                 verify_transport_pack_catalogue_binding(&catalogue, pack)?;
             }
         }
