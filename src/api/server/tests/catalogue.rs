@@ -471,6 +471,40 @@ async fn paired_schema_22_restart_keeps_exact_noop_and_wrong_key_fails_closed() 
             .is_empty(),
         "updates-only schema 2.2 publication must not qualify as PhysicalV3"
     );
+    for supported in [None, Some("2.1"), Some("2.x")] {
+        let mut get = Request::builder()
+            .uri(format!(
+                "/v1/vehicles/{}/sync/noop",
+                request.binding.vehicle_id
+            ))
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", access.access_token.as_bearer()),
+            );
+        if let Some(value) = supported {
+            get = get.header(SUPPORTED_SCHEMAS_HEADER, value);
+        }
+        let refused = app
+            .clone()
+            .oneshot(get.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::NOT_ACCEPTABLE);
+        assert_eq!(
+            refused.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        assert!(!refused.headers().contains_key(MANIFEST_SIGNATURE_HEADER));
+        assert!(
+            refused
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .is_empty()
+        );
+    }
     let response = app
         .oneshot(
             Request::builder()

@@ -2279,7 +2279,7 @@ async fn schema_22_noop(State(state): State<AppState>, uri: Uri, headers: Header
         return denied.into_public_api_response();
     }
     if negotiate_hub_projection_schema(&headers, HUB_PROJECTION_SCHEMA_V3).is_err() {
-        return StatusCode::NOT_ACCEPTABLE.into_response();
+        return unavailable_schema_22_noop();
     }
     let Some(cursor_key) = state.cursor_key.as_deref() else {
         tracing::error!("schema 2.2 no-op serving requires the active cursor key");
