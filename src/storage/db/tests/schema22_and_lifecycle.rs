@@ -331,6 +331,7 @@ fn initial_schema_22_finalizer_never_exposes_only_schema_21() {
                 archive: None,
             },
             updates: digest,
+            route_append: None,
             position_checkpoint: None,
             completed_dates: None,
             committed: false,

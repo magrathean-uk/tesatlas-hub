@@ -13,7 +13,7 @@ impl ViewFixture {
     ) -> Option<(SourceDbImportReport, Option<HistoryViewRefreshStats>)> {
         refresh_from_checkpoint(
             &self.store, &self.source, &self.password, &self.request, self.vehicle, view_refresh_limits(), 0,
-            scope, &mut HistoryRefreshNotes::default(),
+            scope, &mut HistoryRefreshNotes::default(), &mut None,
         )
         .await
         .expect("scoped checkpoint-first refresh")
@@ -122,7 +122,7 @@ async fn a_recent_refresh_applies_a_recent_edit_and_reports_an_old_one_as_unexpl
     let mut notes = HistoryRefreshNotes::default();
     let outcome = refresh_from_checkpoint(
         &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(), 0,
-        HistoryRefreshScope::Recent, &mut notes,
+        HistoryRefreshScope::Recent, &mut notes, &mut None,
     )
     .await
     .expect("recent refresh");
@@ -136,7 +136,7 @@ async fn a_recent_refresh_applies_a_recent_edit_and_reports_an_old_one_as_unexpl
     let mut notes = HistoryRefreshNotes::default();
     let outcome = refresh_from_checkpoint(
         &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(), 0,
-        HistoryRefreshScope::Recent, &mut notes,
+        HistoryRefreshScope::Recent, &mut notes, &mut None,
     )
     .await
     .expect("recent refresh");
@@ -190,7 +190,7 @@ async fn a_small_history_takes_the_full_path_from_a_tail_trigger() {
     let (_, _, _) = (&fixture.store, &fixture.source, &fixture.vehicle);
     let outcome = refresh_from_checkpoint(
         &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle,
-        view_refresh_limits(), view_refresh_limits().maximum_rows, HistoryRefreshScope::Tail, &mut HistoryRefreshNotes::default(),
+        view_refresh_limits(), view_refresh_limits().maximum_rows, HistoryRefreshScope::Tail, &mut HistoryRefreshNotes::default(), &mut None,
     )
     .await
     .expect("tail refresh");

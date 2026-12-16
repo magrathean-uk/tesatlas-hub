@@ -228,6 +228,7 @@ enum CaptureCutoverPolicy<'a> {
 }
 
 struct HistoryRefreshBudget {
+    route_append: Option<crate::source_db_reader::VerifiedRouteAppend>,
     deadline: std::time::Instant,
     stop: tokio_util::sync::CancellationToken,
 }
@@ -616,11 +617,12 @@ pub async fn refresh_selected_history_scoped(
     if stop.is_cancelled() {
         return Err(SourceDbImportError::HistoryRefreshInterrupted);
     }
+    let mut route_append = None;
     let unchanged = tokio::select! {
         biased;
         _ = stop.cancelled() => return Err(SourceDbImportError::HistoryRefreshInterrupted),
         _ = tokio::time::sleep(HISTORY_REFRESH_CHECKPOINT_DEADLINE) => return Err(SourceDbImportError::HistoryRefreshTimedOut),
-        unchanged = refresh_if_source_unchanged(store, source, password, request, vehicle_id, limits, scope, notes) => unchanged?,
+        unchanged = refresh_if_source_unchanged(store, source, password, request, vehicle_id, limits, scope, notes, &mut route_append) => unchanged?,
     };
     if let Some(report) = unchanged {
         backfill_drive_routes(store, source, password, request, vehicle_id, limits, &stop).await;
@@ -628,6 +630,7 @@ pub async fn refresh_selected_history_scoped(
     }
     let route_stop = stop.clone();
     let budget = HistoryRefreshBudget {
+        route_append,
         deadline: std::time::Instant::now() + Duration::from_secs(180),
         stop,
     };
@@ -1219,7 +1222,10 @@ async fn import_pass(
             &updates_v2_2,
             position_checkpoint,
         ) {
-            Ok(intent) => Some(intent),
+            Ok(mut intent) => {
+                intent.route_append = refresh_budget.and_then(|budget| budget.route_append.clone());
+                Some(intent)
+            }
             Err(error) => {
                 store.abort_import_generation(run_id)?;
                 return Err(error);

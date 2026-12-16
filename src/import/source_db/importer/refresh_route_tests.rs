@@ -155,7 +155,7 @@ async fn an_edited_route_is_replaced_and_a_full_path_change_drops_it_until_the_b
     // the stale route goes at once.
     let taken = refresh_from_checkpoint(
         &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(),
-        usize::MAX, HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(),
+        usize::MAX, HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(), &mut None,
     )
     .await
     .expect("refresh");
@@ -248,4 +248,71 @@ async fn route_storage_growth_is_measured_against_one_row_per_position() {
     );
     assert!(positions >= 124_800);
     assert!(((after - before) as f64 / positions as f64) < 120.0, "routes stay small per position");
+}
+
+/// A new position for 1102 shares its range with 1101. The automatic
+/// refresh takes the full path for a small history. Stop at its boundary
+/// so a later backfill cannot mask an interrupted read of the older route.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn a_full_refresh_keeps_the_route_beside_an_append_readable() {
+    let fixture = view_fixture("route-neighbour").await;
+    fixture.backfill_all().await;
+    let neighbour = || {
+        fixture
+            .served_route(1101)
+            .into_iter()
+            .map(|row| row.position.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(neighbour(), [1301, 1302]);
+    fixture.change("close 1102", VIEW_APPEND_DRIVE_AND_CHARGE).await;
+    let mut route_append = None;
+    let taken = refresh_from_checkpoint(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(),
+        usize::MAX, HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(), &mut route_append,
+    )
+    .await
+    .expect("refresh");
+    assert!(taken.is_none(), "the full import is still to run");
+    assert_eq!(neighbour(), [1301, 1302]);
+
+    // Commit the full publication, but hold the route backfill. The
+    // neighbour is still available on the new head, and the new drive
+    // cannot report a misleading empty page.
+    let budget = HistoryRefreshBudget {
+        route_append,
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(180),
+        stop: tokio_util::sync::CancellationToken::new(),
+    };
+    import_from_postgres_with_updates_capture_policy(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+        view_refresh_limits(), true, SourceDbMigrationProgressReporter::default(),
+        CaptureCutoverPolicy::HistoryRefresh { vehicle_id: fixture.vehicle, budget: &budget },
+    )
+    .await
+    .expect("commit without backfill");
+    assert_eq!(neighbour(), [1301, 1302]);
+    fixture.assert_route_pending(1102);
+    assert_eq!(fixture.backfill_all().await, 1);
+    assert_eq!(fixture.served_route(1102).iter().map(|row| row.position.id).collect::<Vec<_>>(), [1303, 1304]);
+    assert_eq!(neighbour(), [1301, 1302]);
+
+    // Another appended ID does not excuse an edit below it.
+    fixture.change(
+        "append with a correction",
+        "UPDATE public.positions SET latitude = latitude + 0.125 WHERE id = 1301;
+         INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+         VALUES (1305, 101, 1102, '2026-12-01 12:21:00', -38.025, -15.004, 127.0)",
+    ).await;
+    let mut invalid = None;
+    let taken = refresh_from_checkpoint(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(),
+        usize::MAX, HistoryRefreshScope::Tail, &mut HistoryRefreshNotes::default(), &mut invalid,
+    )
+    .await
+    .expect("changed prefix");
+    assert!(taken.is_none() && invalid.is_none());
+    fixture.assert_route_pending(1101);
+    fixture.assert_route_pending(1102);
 }

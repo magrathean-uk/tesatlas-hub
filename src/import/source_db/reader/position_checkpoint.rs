@@ -222,7 +222,11 @@ fn find_range(ranges: &[SourceDbPositionRange], first_id: i32) -> Option<&Source
 
 /// Ranges added, replaced or removed between two sorted range lists (their
 /// first IDs, ascending), and the parents of their rows on either side.
-fn changed_ranges(current: &[SourceDbPositionRange], prior: &[SourceDbPositionRange]) -> (Vec<i32>, Vec<i64>) {
+fn changed_ranges(
+    current: &[SourceDbPositionRange],
+    prior: &[SourceDbPositionRange],
+    append: Option<&VerifiedRouteAppend>,
+) -> (Vec<i32>, Vec<i64>) {
     let mut windows = Vec::new();
     let mut parents: Vec<i32> = Vec::new();
     for range in current {
@@ -231,7 +235,14 @@ fn changed_ranges(current: &[SourceDbPositionRange], prior: &[SourceDbPositionRa
             continue;
         }
         windows.push(range.first_id);
-        parents.extend(range.parents.iter().chain(before.into_iter().flat_map(|before| &before.parents)));
+        if let Some(proof) = append
+            && before == Some(&proof.before)
+            && range == &proof.after
+        {
+            parents.extend(&proof.appended);
+        } else {
+            parents.extend(range.parents.iter().chain(before.into_iter().flat_map(|before| &before.parents)));
+        }
     }
     for range in prior {
         if find_range(current, range.first_id).is_none() {
@@ -355,7 +366,7 @@ impl SourceDbPositionCheckpoint {
             .collect();
         tables.sort_unstable();
         tables.dedup();
-        let (position_windows, mut drives) = changed_ranges(&self.ranges, &stored.ranges);
+        let (position_windows, mut drives) = changed_ranges(&self.ranges, &stored.ranges, None);
         let mut replaced_position_ranges = Vec::new();
         let mut drives_in_new_or_removed_ranges = Vec::new();
         for range in &self.ranges {
@@ -376,7 +387,7 @@ impl SourceDbPositionCheckpoint {
             }
         }
         let (charge_windows, mut charging_processes) =
-            changed_ranges(&current.charge_ranges, &prior.charge_ranges);
+            changed_ranges(&current.charge_ranges, &prior.charge_ranges, None);
         drives.extend(changed_rows(&current.drives, &prior.drives));
         charging_processes.extend(changed_rows(&current.charging_processes, &prior.charging_processes));
         Some(SourceDbRefreshChanges {
@@ -1135,6 +1146,88 @@ fn source_db_position_prefix_sql() -> String {
     )
 }
 
+/// A single changed range can cover the end of an old drive and the
+/// start of another. Narrow route invalidation only when the saved prefix
+/// still matches, and only for exactly the two ranges checked. A later
+/// capture, a different view or a restart may invalidate this evidence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VerifiedRouteAppend {
+    before: SourceDbPositionRange,
+    after: SourceDbPositionRange,
+    appended: Vec<i32>,
+}
+
+impl SourceDbPositionCheckpoint {
+    /// The common full-path append needs at most one extra 256-row
+    /// statement. Failure or a more complex change keeps the broad check.
+    pub(crate) async fn verify_route_append(
+        &self,
+        stored: &Self,
+        changes: &SourceDbRefreshChanges,
+        client: &Client,
+        selected_car_id: i16,
+        limits: SourceDbReadLimits,
+    ) -> Result<Option<VerifiedRouteAppend>, SourceDbReaderError> {
+        let [range] = changes.replaced_position_ranges.as_slice() else { return Ok(None) };
+        let (Some(before), Some(after)) = (
+            find_range(&stored.ranges, range.first_id),
+            find_range(&self.ranges, range.first_id),
+        ) else { return Ok(None) };
+        if before.parents.is_empty() || after.count <= before.count {
+            return Ok(None);
+        }
+        let appended = appended_parents(client, selected_car_id, limits, &source_db_position_prefix_sql(), range).await?;
+        Ok(appended.map(|appended| VerifiedRouteAppend { before: before.clone(), after: after.clone(), appended }))
+    }
+
+    /// Session edits still invalidate their own routes even when every
+    /// previously recorded position in a shared range stayed the same.
+    pub(crate) fn changed_routes(
+        &self,
+        stored: &Self,
+        append: Option<&VerifiedRouteAppend>,
+    ) -> Option<Vec<i64>> {
+        if self.version != POSITION_CHECKPOINT_VERSION || stored.version != self.version || !self.same_projection(stored) {
+            return None;
+        }
+        let (_, mut drives) = changed_ranges(&self.ranges, &stored.ranges, append);
+        drives.extend(changed_rows(&self.basis.as_ref()?.drives, &stored.basis.as_ref()?.drives));
+        Some(sorted_ids(drives))
+    }
+}
+
+async fn appended_parents(
+    client: &Client,
+    selected_car_id: i16,
+    limits: SourceDbReadLimits,
+    sql: &str,
+    range: &SourceDbReplacedRange,
+) -> Result<Option<Vec<i32>>, SourceDbReaderError> {
+    let table = "position_prefix";
+    let reply_deadline = limits
+        .checkpoint_statement_timeout
+        .saturating_add(SOURCE_REPLY_GRACE)
+        .min(source_reply_deadline(limits));
+    let last_id = range.first_id.saturating_add(POSITION_CHECKPOINT_WIDTH - 1);
+    let prior_count = i64::from(range.prior_count);
+    let rows = query_bounded(
+        client,
+        sql,
+        &[&selected_car_id, &range.first_id, &last_id, &prior_count],
+        table,
+        SourceReadBudget::new(1, MIN_SOURCE_PAGE_BYTES).with_reply_deadline(reply_deadline),
+    )
+    .await?;
+    let [row] = rows.as_slice() else {
+        return Err(SourceDbReaderError::NonProgressingPage { table });
+    };
+    let prefix_count: i32 = row.try_get("prefix_count")?;
+    let digest: Option<&[u8]> = row.try_get("digest")?;
+    let appended = row.try_get::<_, Option<Vec<i32>>>("appended_parents")?.unwrap_or_default();
+    let kept = i64::from(prefix_count) == prior_count && digest == Some(range.prior_digest.as_bytes().as_slice());
+    Ok(kept.then_some(appended))
+}
+
 /// The drives whose own positions a change added, edited or removed, as
 /// opposed to drives that only share a changed range with such rows. A
 /// replaced range whose first stored-count rows still digest as stored kept
@@ -1149,38 +1242,15 @@ pub(crate) async fn read_drives_with_changed_positions(
     limits: SourceDbReadLimits,
     changes: &SourceDbRefreshChanges,
 ) -> Result<Vec<i64>, SourceDbReaderError> {
-    let table = "position_prefix";
     let mut drives = changes.drives_in_new_or_removed_ranges.clone();
     if changes.replaced_position_ranges.is_empty() {
         return Ok(drives);
     }
     let sql = source_db_position_prefix_sql();
-    let reply_deadline = limits
-        .checkpoint_statement_timeout
-        .saturating_add(SOURCE_REPLY_GRACE)
-        .min(source_reply_deadline(limits));
     for range in &changes.replaced_position_ranges {
-        let last_id = range.first_id.saturating_add(POSITION_CHECKPOINT_WIDTH - 1);
-        let prior_count = i64::from(range.prior_count);
-        let rows = query_bounded(
-            client,
-            &sql,
-            &[&selected_car_id, &range.first_id, &last_id, &prior_count],
-            table,
-            SourceReadBudget::new(1, MIN_SOURCE_PAGE_BYTES).with_reply_deadline(reply_deadline),
-        )
-        .await?;
-        let [row] = rows.as_slice() else {
-            return Err(SourceDbReaderError::NonProgressingPage { table });
-        };
-        let prefix_count: i32 = row.try_get("prefix_count")?;
-        let digest: Option<&[u8]> = row.try_get("digest")?;
-        let appended = row.try_get::<_, Option<Vec<i32>>>("appended_parents")?.unwrap_or_default();
-        let kept = i64::from(prefix_count) == prior_count && digest == Some(range.prior_digest.as_bytes().as_slice());
-        if kept {
-            drives.extend(appended.into_iter().map(i64::from));
-        } else {
-            drives.extend(&range.parents);
+        match appended_parents(client, selected_car_id, limits, &sql, range).await? {
+            Some(appended) => drives.extend(appended.into_iter().map(i64::from)),
+            None => drives.extend(&range.parents),
         }
     }
     Ok(sorted_ids(drives))
@@ -1588,6 +1658,45 @@ fn handback_view_budget_handles_long_drives_but_bounds_large_changes() {
     }
     let charges = SourceDbRefreshChanges { charge_ranges: 65, ..Default::default() };
     assert!(!charges.within_incremental_bounds());
+}
+
+#[cfg(test)]
+#[test]
+fn route_append_evidence_matches_both_snapshots_and_never_masks_other_edits() {
+    let digest = |n| crate::protocol::Sha256Digest::from_bytes([n; 32]);
+    let mut before = refresh_basis_checkpoint(2, 0);
+    before.ranges[0].parents.push(1001);
+    let mut after = before.clone();
+    after.ranges[0].count += 1;
+    after.ranges[0].digest = digest(6);
+    let proof = VerifiedRouteAppend {
+        before: before.ranges[0].clone(),
+        after: after.ranges[0].clone(),
+        appended: vec![1001],
+    };
+    let affected = |a: &SourceDbPositionCheckpoint, b: &SourceDbPositionCheckpoint| {
+        b.changed_routes(a, Some(&proof)).unwrap()
+    };
+    assert_eq!(affected(&before, &after), [1001]);
+    assert_eq!(after.changed_routes(&before, None).unwrap(), [1000, 1001]);
+    assert_eq!(after.refresh_changes(&before).unwrap().drives, [1000, 1001]);
+
+    let mut other = before.clone();
+    other.ranges[0].digest = digest(9);
+    assert_eq!(affected(&other, &after), [1000, 1001]);
+    other = after.clone();
+    other.ranges[0].digest = digest(9);
+    assert_eq!(affected(&before, &other), [1000, 1001]);
+
+    other = after.clone();
+    other.basis.as_mut().unwrap().drives[0].digest = digest(8);
+    assert_eq!(affected(&before, &other), [1000, 1001]);
+    other = after.clone();
+    other.ranges[1].parents.push(1000);
+    other.ranges[1].digest = digest(8);
+    assert_eq!(affected(&before, &other), [1000, 1001]);
+    other.basis.as_mut().unwrap().schema.push_str("-other");
+    assert!(other.changed_routes(&before, Some(&proof)).is_none());
 }
 
 #[cfg(test)]

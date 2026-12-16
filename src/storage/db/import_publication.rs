@@ -26,6 +26,10 @@ pub(crate) struct ImportPublicationIntent {
     /// Bounded source-position ranges read from the same exported snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) position_checkpoint: Option<crate::source_db_reader::SourceDbPositionCheckpoint>,
+    /// Only this refresh checked the prior prefix. A restarted publication
+    /// must invalidate the whole changed range as before.
+    #[serde(skip)]
+    pub(crate) route_append: Option<crate::source_db_reader::VerifiedRouteAppend>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) completed_dates: Option<CompletedHistoryDates>,
     /// Set by the commit that consumed `run_id`.
@@ -443,7 +447,9 @@ fn finish_history_import_revision_in(
     }
     // Before the new checkpoint replaces the prior basis: the stored source
     // routes this revision may have changed are dropped.
-    invalidate_retained_drive_routes_in(connection, vehicle_id, recorded.position_checkpoint.as_ref())?;
+    invalidate_retained_drive_routes_in(
+        connection, vehicle_id, recorded.position_checkpoint.as_ref(), intent.route_append.as_ref(),
+    )?;
     let checkpoint_key = history_position_checkpoint_key(vehicle_id);
     if let Some(checkpoint) = recorded.position_checkpoint {
         let value = serde_json::to_string(&CommittedHistoryPositionCheckpoint {

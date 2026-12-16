@@ -669,6 +669,13 @@ const LEDGER: &[Pin] = &[
             "After publishing the recorder roots, handback records their highest state ID beside the receipt for the next scheduling check. It reads the already selected states and changes no source rows, pack contents, coverage or projection for an identical snapshot.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "c6fb31308e012df9aa0ad5099e253a4629b1afbf10dc3b17cc009e9235397c25",
+        decision: Decision::NoOutputChange(
+            "A matching position prefix keeps a verified neighbouring JSON route readable during refresh. A different capture or restart still invalidates the range. The same source rows are imported and projected, with identical packs, digests and checkpoint encoding.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -748,6 +755,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "4217fc54922e70919da194fb629d7307ff20426bfb9aa7f120ecf0300ac2e00c",
     "338478c7eabe6c19f950f2cb8f9053ed0824f4b7ec36a8553812e2a0d59e892d",
     "090266ffdb8ef551e3b8aaab7740c140fd409b3b248d54fb904fa9606fce1226",
+    "2917d870fb0d98ca8bf500505782dd5af5fbd7fae2da1bff18ea1c1e5d2b3d82",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

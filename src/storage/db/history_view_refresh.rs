@@ -915,6 +915,7 @@ fn invalidate_retained_drive_routes_in(
     connection: &Connection,
     vehicle_id: Uuid,
     new: Option<&crate::source_db_reader::SourceDbPositionCheckpoint>,
+    append: Option<&crate::source_db_reader::VerifiedRouteAppend>,
 ) -> Result<u64, StoreError> {
     let present: bool = connection
         .query_row(
@@ -942,7 +943,7 @@ fn invalidate_retained_drive_routes_in(
     let changed: Option<std::collections::BTreeSet<i64>> = match new {
         Some(new) if !bases.is_empty() => bases
             .iter()
-            .map(|basis| new.refresh_changes(basis).map(|changes| changes.drives))
+            .map(|basis| new.changed_routes(basis, append))
             .collect::<Option<Vec<_>>>()
             .map(|lists| lists.into_iter().flatten().collect()),
         _ => None,

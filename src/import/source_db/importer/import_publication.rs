@@ -394,6 +394,7 @@ fn capture_import_publication(
                 }),
             },
             updates: Sha256Digest::of_bytes(&updates_bytes).to_string(),
+            route_append: None,
             position_checkpoint,
             completed_dates: Some(crate::db::CompletedHistoryDates {
                 drive_end_ms: drives.iter().map(|drive| drive.end_date_ms).max(),
