@@ -2310,8 +2310,8 @@ fn continuous_recorder_checks_for_short_wakes_without_overriding_operator_or_fle
     let timing = owner.cadence().unwrap();
     assert_eq!(
         timing.sleeping,
-        secs(5),
-        "a 30 s inventory interval missed an entire 8 s drive at wake"
+        secs(2),
+        "a five-second inventory interval missed three- and four-second drives at wake"
     );
     assert_eq!(timing.suspended, secs(30));
     assert_eq!(timing.inventory, secs(300));
@@ -2324,7 +2324,7 @@ fn continuous_recorder_checks_for_short_wakes_without_overriding_operator_or_fle
         parse(&format!("{key}\nowner_api_base_url = '{PROVIDER_BASE}'")).sleeping_poll_seconds,
         30
     );
-    for seconds in [1, 15, 30, 90] {
+    for seconds in [1, 5, 15, 30, 90] {
         let requested = parse(&format!("{key}\nsleeping_poll_seconds={seconds}"));
         assert_eq!(requested.sleeping_poll_seconds, seconds);
     }

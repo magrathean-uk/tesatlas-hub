@@ -526,7 +526,7 @@ charging_poll_seconds = 30
 updating_poll_seconds = 120        # software install
 online_poll_seconds = 60           # idle window after use
 suspended_poll_seconds = 30        # state check while the car is left to sleep
-# sleeping_poll_seconds = 30       # direct always-on Owner default is 5, see below
+# sleeping_poll_seconds = 30       # direct always-on Owner default is 2, see below
 offline_drive_timeout_seconds = 600
 max_backoff_seconds = 300
 stream_health_timeout_seconds = 60
@@ -555,12 +555,14 @@ What each interval is for:
 - Charging: at 30 s one interval is 0.09 kWh at 11 kW AC and 1.25 kWh at 150 kW DC.
 - State checks (`suspended_poll_seconds`, `sleeping_poll_seconds`): one list request
   covers every car. For an always-on recorder using the direct Owner API,
-  omitting `sleeping_poll_seconds` sets a five-second interval for an asleep,
+  omitting `sleeping_poll_seconds` sets a two-second interval for an asleep,
   offline or unknown car. A windowed or custom Owner endpoint defaults to
   30 seconds. An explicit value always wins. The suspended interval stays
   at 30 seconds. Fleet polling has its own priced intervals.
-  Five seconds means up to 720 scheduled list checks per hour of sleep
-  instead of 120 at 30 seconds. These checks request account state without
+  Two seconds means up to 1,800 scheduled checks per hour of sleep.
+  A five-second override allows up to 720 and 30 seconds up to 120.
+  In a synthetic replay the five-second setting missed a whole four-second
+  drive. The two-second setting caught it. List checks ask for state without
   vehicle data. The next successful check must still discover a wake.
   Network delays, backoff and provider state lag add to the interval.
   There is no sample for motion before the first returned reading.

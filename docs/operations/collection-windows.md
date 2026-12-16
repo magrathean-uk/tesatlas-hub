@@ -81,7 +81,7 @@ car. Check the saved configuration after a restore or upgrade. The 300 seconds
 govern the vehicle list when no state check is due. [Vehicle data uses separate
 intervals](../guides/configuration.md). With a direct Owner login and no
 explicit `sleeping_poll_seconds`, this configuration checks the shared
-vehicle list every five seconds during sleep. To retain the previous
+vehicle list every two seconds during sleep. To retain the previous
 30-second cadence, set `sleeping_poll_seconds = 30`. An entire short trip
 can fit between two checks.
 

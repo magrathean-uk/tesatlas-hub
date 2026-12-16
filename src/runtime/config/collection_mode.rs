@@ -55,13 +55,14 @@ impl CollectionMode {
 impl super::CollectorConfig {
     /// The direct Owner login uses one account list for every sleeping
     /// vehicle. Keep the list request separate from a vehicle data read.
-    /// A 30 s gap between lists hid a complete 8 s trip at wake (#326).
+    /// Five seconds between lists hid entire three- and four-second
+    /// drives on wake. Two seconds caught both in the same replay (#326).
     pub(super) fn use_recorder_default(&mut self, table: Option<&toml::Table>) {
         if self.mode == CollectionMode::AlwaysOn
             && super::collector_mode(self) == super::CollectorMode::Legacy
             && table.is_some_and(|t| !t.contains_key("sleeping_poll_seconds"))
         {
-            self.sleeping_poll_seconds = 5;
+            self.sleeping_poll_seconds = 2;
         }
     }
 }
