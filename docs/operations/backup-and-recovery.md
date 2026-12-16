@@ -65,6 +65,11 @@ data directory on Linux; see
 Offline backup takes the exclusive Hub instance lock and refuses to run while
 Serve owns it. Stop Hub before `backup` or `backup-plaintext-directory`.
 While Hub runs, `backup-now` makes the same encrypted backup through the service.
+A scheduled or manual encrypted backup waits up to ten seconds for a
+publication in progress before taking its snapshot. The wait holds no
+writer lock. If the publication gate stays busy, the job fails before
+publishing anything. Check the previous backup and retry once publication
+has finished.
 
 On Debian the packaged service uses `ProtectSystem=strict`. Both scheduled
 backups and `backup-now` need a destination writable inside that service.

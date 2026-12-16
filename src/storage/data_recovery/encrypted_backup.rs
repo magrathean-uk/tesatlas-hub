@@ -458,7 +458,8 @@ fn cancelled(cancel: Option<&AtomicBool>) -> Result<(), DataRecoveryError> {
 }
 
 /// A test seam: stages are "space_measured" (the scratch folder, after the
-/// needs are measured and before any scratch exists), "scratch_copied" (the
+/// needs are measured and before any scratch exists), "publication_busy"
+/// (between attempts at the publication lock), "scratch_copied" (the
 /// encrypted image, under the gate), "catalogue_copied" (under the gate), "catalogue_sealed", "write", "record", "before_publish" and
 /// "rotate_remove". Production builds compile this to nothing.
 #[cfg(test)]
@@ -1211,12 +1212,39 @@ struct Snapshot<'a> {
     pins: PackPins<'a>,
 }
 
-fn take_snapshot(
-    store: &HubStore,
+/// Only the service's encrypted backup worker waits for publication.
+/// No publication lock, write transaction or pack pin is held while
+/// waiting. A short collision must not repeat key derivation or rotation.
+pub(super) fn wait_for_backup_snapshot<'s>(
+    store: &'s HubStore,
+    cancel: Option<&AtomicBool>,
+    timeout: Duration,
+) -> Result<crate::db::HubBackupSnapshot<'s>, DataRecoveryError> {
+    let started = std::time::Instant::now();
+    loop {
+        cancelled(cancel)?;
+        match store.begin_backup_snapshot() {
+            Err(StoreError::PublicationGateBusy) => {
+                let left = timeout.saturating_sub(started.elapsed());
+                if left.is_zero() {
+                    return Err(StoreError::PublicationGateBusy.into());
+                }
+                hook("publication_busy", store.database_path())?;
+                std::thread::sleep(left.min(Duration::from_millis(50)));
+            }
+            result => return result.map_err(DataRecoveryError::Store),
+        }
+    }
+}
+
+fn take_snapshot<'s>(
+    store: &'s HubStore,
     scratch: Option<PreparedScratch>,
     admitted_pin_rows: u64,
-) -> Result<Snapshot<'_>, DataRecoveryError> {
-    let gate = store.begin_backup_snapshot()?;
+    cancel: Option<&AtomicBool>,
+) -> Result<Snapshot<'s>, DataRecoveryError> {
+    let gate = wait_for_backup_snapshot(store, cancel, Duration::from_secs(10))?;
+    cancelled(cancel)?;
     check_backup_admission(&gate)?;
     let catalogue = match scratch {
         Some(prepared) => {
@@ -1505,7 +1533,7 @@ pub fn create_encrypted_backup(
         kept,
         packs,
         mut pins,
-    } = take_snapshot(store, scratch, live_packs)?;
+    } = take_snapshot(store, scratch, live_packs, cancel)?;
     let generation = Uuid::new_v4();
     let partial_name = format!("{PARTIAL_PREFIX}{generation}{PARTIAL_SUFFIX}");
     let partial = destination.join(&partial_name);

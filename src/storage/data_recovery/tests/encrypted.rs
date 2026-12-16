@@ -1522,3 +1522,61 @@ fn data_recovery_rotation_interruption_removes_the_oldest_surplus_first() {
     );
     rig.assert_only_good(&[&middle, &recent, &retained, &latest]);
 }
+
+#[test]
+fn data_recovery_waits_for_a_short_publication_without_restarting_the_job() {
+    let rig = rig();
+    let previous = rig.backup();
+    tick();
+    let lock = rig.other_handle().try_acquire_publication_gate().unwrap();
+    let held = Rc::new(RefCell::new(Some(lock)));
+    let release = Rc::clone(&held);
+    let measured = Rc::new(Cell::new(0));
+    let counts = Rc::clone(&measured);
+    set_hook(move |stage, _| {
+        if stage == "space_measured" {
+            counts.set(counts.get() + 1);
+        } else if stage == "publication_busy" {
+            drop(release.borrow_mut().take());
+        }
+        HookAction::Continue
+    });
+    let result = create_encrypted_backup(&rig.store, &rig.request());
+    clear_hook();
+    let latest = result.expect("a short publication must not cost a generation");
+    assert!(held.borrow().is_none());
+    assert_eq!(measured.get(), 1);
+    assert_eq!(pin_rows(&rig.store), 0);
+    rig.assert_only_good(&[&previous, &latest]);
+}
+
+#[test]
+fn data_recovery_busy_publication_can_time_out_or_cancel_without_a_partial_archive() {
+    use crate::data_recovery::encrypted_backup::wait_for_backup_snapshot;
+    let rig = rig();
+    let previous = rig.backup();
+    tick();
+    let lock = rig.other_handle().try_acquire_publication_gate().unwrap();
+    assert!(matches!(
+        wait_for_backup_snapshot(&rig.store, None, std::time::Duration::from_millis(5)),
+        Err(DataRecoveryError::Store(StoreError::PublicationGateBusy))
+    ));
+    let flag = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&flag);
+    set_hook(move |stage, _| {
+        if stage == "publication_busy" {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        HookAction::Continue
+    });
+    let mut request = rig.request();
+    request.cancel = Some(flag);
+    let result = create_encrypted_backup(&rig.store, &request);
+    clear_hook();
+    assert!(matches!(result, Err(DataRecoveryError::Cancelled)));
+    assert_eq!(pin_rows(&rig.store), 0);
+    rig.assert_only_good(&[&previous]);
+    drop(lock);
+    let latest = rig.backup();
+    rig.assert_only_good(&[&previous, &latest]);
+}
