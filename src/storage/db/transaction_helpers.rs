@@ -505,7 +505,7 @@ fn promote_imported_open_session_in_transaction(
         session.drive.as_ref().filter(|_| adopt_drive),
     )?;
     let watermarks = snapshot_watermark_pairs(&admitted);
-    let changed_domains =
+    let (changed_domains, watermarks_written) =
         raise_source_watermarks_in_transaction(transaction, source_id, vehicle_id, &watermarks)?;
     raise_id_cursors_above_watermarks(transaction, vehicle_id, &mut seeded)?;
     if changed_domains.contains(&WatermarkDomain::Positions) {
@@ -525,7 +525,7 @@ fn promote_imported_open_session_in_transaction(
     Ok(OpenSessionSeedReport {
         provisional_rows_inserted: inserted,
         standalone_positions_inserted,
-        watermarks_written: watermarks.len(),
+        watermarks_written,
         no_op: false,
     })
 }

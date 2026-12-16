@@ -183,7 +183,8 @@ pub(crate) fn merge_watermark(stored: WatermarkPair, incoming: WatermarkPair) ->
 /// inserted, also when both merged fields are `None` (a seed still leaves one
 /// row per source, vehicle and domain), and an existing row is written only
 /// when the merged pair differs from it. A domain listed twice merges both
-/// pairs in order. The result lists the domains whose stored pair changed, in
+/// pairs in order. Return the number of rows written, including new all-null
+/// rows, alongside the domains whose stored pair changed, in
 /// [`WatermarkDomain::ALL`] order; a newly inserted row counts as changed only
 /// when a field is known, because an all-null row moves no boundary.
 ///
@@ -194,9 +195,10 @@ pub(crate) fn raise_source_watermarks_in_transaction(
     source_id: Uuid,
     vehicle_id: Uuid,
     pairs: &[(WatermarkDomain, WatermarkPair)],
-) -> Result<Vec<WatermarkDomain>, StoreError> {
+) -> Result<(Vec<WatermarkDomain>, usize), StoreError> {
     let source = source_id.to_string();
     let vehicle = vehicle_id.to_string();
+    let mut written = 0;
     let mut changed = [false; 6];
     for (domain, incoming) in pairs {
         let stored: Option<WatermarkPair> = transaction
@@ -218,7 +220,7 @@ pub(crate) fn raise_source_watermarks_in_transaction(
         if stored == Some(merged) {
             continue;
         }
-        transaction
+        written += transaction
             .execute(
                 "INSERT INTO lifecycle_source_watermarks(
                     source_id, vehicle_id, domain, max_source_row_id, max_timestamp_ms
@@ -242,11 +244,12 @@ pub(crate) fn raise_source_watermarks_in_transaction(
                 .expect("every domain is listed in ALL")] = true;
         }
     }
-    Ok(WatermarkDomain::ALL
+    let changed = WatermarkDomain::ALL
         .into_iter()
         .zip(changed)
         .filter_map(|(domain, was_changed)| was_changed.then_some(domain))
-        .collect())
+        .collect();
+    Ok((changed, written))
 }
 
 /// C9 R6, C9 R58: merge the import boundary and re-arm tidy in the import transaction.

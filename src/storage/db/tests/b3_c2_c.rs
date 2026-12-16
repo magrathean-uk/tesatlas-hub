@@ -400,7 +400,7 @@ fn c2_r80_writer_reports_changed_domains_in_canonical_order() {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .expect("begin");
-        let changed =
+        let (changed, _) =
             raise_source_watermarks_in_transaction(&transaction, source.source_id, v, pairs)
                 .expect("write");
         transaction.commit().expect("commit");

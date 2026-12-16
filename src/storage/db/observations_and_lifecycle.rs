@@ -2227,7 +2227,7 @@ impl HubStore {
         // C2 R80 (g), C1 R84 (b), C9 R58: raise-only merge, all-source cursor raise,
         // then the boundary hook for changed Positions.
         let watermarks = snapshot_watermark_pairs(&session.watermarks);
-        let changed_domains = raise_source_watermarks_in_transaction(
+        let (changed_domains, watermarks_written) = raise_source_watermarks_in_transaction(
             &transaction,
             source_id,
             vehicle_id,
@@ -2273,7 +2273,7 @@ impl HubStore {
         Ok(OpenSessionSeedReport {
             provisional_rows_inserted: inserted,
             standalone_positions_inserted,
-            watermarks_written: watermarks.len(),
+            watermarks_written,
             no_op: false,
         })
     }
