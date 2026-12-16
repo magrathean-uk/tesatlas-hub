@@ -112,7 +112,7 @@ def read_json(path):
     return strict_json(Path(path).read_bytes())
 
 
-def verify_bundle(root=DEFAULT_PROFILE):
+def verify_bundle(root=DEFAULT_PROFILE, *, identity=PROFILE_ID, required=REQUIRED_FILES):
     """SHA256SUMS must list exactly the on-disk files and every digest must match."""
     root = Path(root)
     try:
@@ -142,10 +142,10 @@ def verify_bundle(root=DEFAULT_PROFILE):
     for name, digest in listed.items():
         if hashlib.sha256((root / name).read_bytes()).hexdigest() != digest:
             raise ContractError('profile file digest mismatch')
-    if not REQUIRED_FILES <= set(listed):
+    if not required <= set(listed):
         raise ContractError('profile is incomplete')
     profile = read_json(root / 'profile.json')
-    if profile.get('profile_id') != PROFILE_ID:
+    if profile.get('profile_id') != identity:
         raise ContractError('unsupported profile identity')
     for name in profile.get('examples', {}):
         if 'examples/' + name + '.json' not in listed:
@@ -276,6 +276,21 @@ def current_alias_problems(profile, value):
 # ---------------------------------------------------------------------------
 # Profile
 # ---------------------------------------------------------------------------
+READINESS_ID = 'hub-http-v1@1.3.1'
+READINESS_ROOT = DEFAULT_PROFILE.with_name('1.3.1')
+READINESS_DIGEST = 'd7a0d695a7286f9497e512d0e4dbea0894d094c64abae36e4a21c9e445d53766'
+
+
+def readiness_contract(parent, root=READINESS_ROOT):
+    """The correction supplements the frozen default and the opt-in drives profile."""
+    correction = verify_bundle(root, identity=READINESS_ID, required={'profile.json', 'ready.schema.json', 'cases.json', 'openapi.json'})
+    if (correction['profile_sha256'] != READINESS_DIGEST
+            or correction['wire_profile_id'] != PROFILE_ID
+            or correction['base_profile_sha256'] != parent['profile_sha256']):
+        raise ContractError('unexpected readiness profile or parent')
+    return read_json(root / correction['body_schema'])
+
+
 class Profile:
     """The loaded 1.3.0 profile directory: documents, routes and validators."""
 
@@ -299,6 +314,15 @@ class Profile:
             document = strict_variant(document) if strict else copy.deepcopy(document)
             if definition:
                 document = {**document, '$ref': '#/$defs/' + definition}
+            self._validators[key] = Draft202012Validator(document, format_checker=FormatChecker())
+        return self._validators[key]
+
+    def readiness_validator(self, strict):
+        key = ('readiness', strict)
+        if key not in self._validators:
+            document = readiness_contract(self.info or verify_bundle(self.root))
+            if strict:
+                document = strict_variant(document)
             self._validators[key] = Draft202012Validator(document, format_checker=FormatChecker())
         return self._validators[key]
 
@@ -506,6 +530,8 @@ def validate_raw(profile, kind, status, headers, raw, *, strict=True):
         if raw and headers.get('content-type', '').startswith('text/plain'):
             return []
         return ['expected extractor text error']
+    if kind == 'ready' and status == 503 and not raw and 'content-type' in headers:
+        return ['empty readiness timeout must omit Content-Type']
     if shape == 'empty' or (shape in ('empty_or_error', 'empty_or_ready') and raw == b''):
         return [] if raw == b'' else ['expected empty response body']
     if not _json_content_type(headers):
@@ -519,7 +545,7 @@ def validate_raw(profile, kind, status, headers, raw, *, strict=True):
         if shape == 'resource':
             validator = profile.reference_validator(profile.body_reference(kind), strict)
         elif shape in ('ready', 'empty_or_ready'):
-            validator = profile.validator('resources.schema.json', 'ready', strict)
+            validator = profile.readiness_validator(strict)
         else:
             validator = profile.validator('errors.schema.json', None, strict)
         found = schema_problems(validator, value)
@@ -641,6 +667,16 @@ def _check_examples(profile, strict):
         problems = schema_problems(profile.reference_validator(reference, strict), value)
         if problems:
             raise CheckFailure('example ' + name + ' violates its ' + ('server-strict ' if strict else '') + 'schema (' + problems[0] + ')')
+
+
+def _check_readiness(profile):
+    document = readiness_contract(profile.info)
+    Draft202012Validator.check_schema(document)
+    for case in read_json(READINESS_ROOT / 'cases.json'):
+        headers = {'Content-Type': 'application/json', 'Cache-Control': 'no-store'} if 'json' in case else {}
+        raw = json.dumps(case['json']).encode() if 'json' in case else b''
+        if (not validate_raw(profile, 'ready', case['status'], headers, raw)) != case['valid']:
+            raise CheckFailure('unexpected readiness result for ' + case['id'])
 
 
 def _check_max_items(profile):
@@ -809,6 +845,7 @@ OFFLINE_CHECKS = (
     ('bundle', _check_bundle),
     ('schemas', _check_schema_documents),
     ('openapi', _check_openapi),
+    ('readiness-1.3.1', _check_readiness),
     ('examples', lambda profile: _check_examples(profile, False)),
     ('examples-server-strict', lambda profile: _check_examples(profile, True)),
     ('max-items', _check_max_items),

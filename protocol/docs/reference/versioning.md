@@ -37,6 +37,12 @@ The protocol uses semantic versions `MAJOR.MINOR.PATCH`.
 - A patch version clarifies text or fixes a contract defect without changing a
   valid request or response.
 
+The [HTTP readiness correction](current-hub.md#readiness-correction)
+`hub-http-v1@1.3.1` records a reason already emitted on `GET /readyz`.
+It pins the 1.3.0 manifest and supplies a replacement readiness schema,
+status-specific OpenAPI responses and test vectors. Use the existing 1.3.0
+discovery identity and runner. No additional wire selector is required.
+
 The served current-Hub HTTP profile is `hub-http-v1@1.3.0`. HTTP `1.2.0` is
 retired as an advertised revision; its frozen bytes and aliases are retained.
 Its additive policy is

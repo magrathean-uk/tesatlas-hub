@@ -1,0 +1,42 @@
+{
+  "$id": "urn:tesatlas:hub-http-v1:1.3.1:ready",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "properties": {
+        "status": {
+          "const": "ready",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "reason": {
+          "enum": [
+            "catalogue_unavailable",
+            "lifecycle_quarantined",
+            "published_content_unservable",
+            "collector_absent",
+            "collector_stale",
+            "collector_auth_terminal",
+            "credential_store_error"
+          ]
+        },
+        "status": {
+          "const": "not_ready",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ],
+      "type": "object"
+    }
+  ]
+}

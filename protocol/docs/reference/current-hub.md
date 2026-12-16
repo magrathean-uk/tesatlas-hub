@@ -191,6 +191,16 @@ never causes a `503`. (A Hub before this change left the check to the store, whe
 by retrying.) Conformance sends six such names before the real claim and expects `422` for each, then a `200` for the claim itself.
 A client that takes the name from free text, such as the Home Assistant integration, can reach this case.
 
+### Readiness correction
+
+The [1.3.1 readiness contract](../../profiles/hub-http-v1/1.3.1/) supplements
+the frozen HTTP 1.3.0 profile. Discovery still advertises 1.3.0. A healthy Hub
+returns `200` with `{"status":"ready"}`. If the credential store fails its
+durability check, `GET /readyz` returns `503` with
+`{"status":"not_ready","reason":"credential_store_error"}`. Preserve this
+diagnosis. An empty `503` without a content type indicates a handler timeout.
+The same rules apply when requesting the selected drives minor.
+
 **Handler time budget.** The Hub answers any route, including `/healthz`, `/readyz`, the
 discovery route and the `hub-sync-v1` routes, with `503` and an empty body (no content type) once
 its 15 second handler budget is spent; the budget includes the wait for one of the 32 in-flight

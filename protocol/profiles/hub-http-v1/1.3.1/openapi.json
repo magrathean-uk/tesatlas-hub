@@ -1,0 +1,39 @@
+{
+  "info": {
+    "title": "Hub readiness",
+    "version": "1.3.1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/readyz": {
+      "get": {
+        "operationId": "ready",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "ready.schema.json#/oneOf/0"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "ready.schema.json#/oneOf/1"
+                }
+              }
+            },
+            "description": "Empty response body (the handler time budget expired), or an application/json readiness document whose status is not_ready.",
+            "x-empty-body-allowed": true
+          }
+        },
+        "security": []
+      }
+    }
+  }
+}

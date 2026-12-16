@@ -1,0 +1,112 @@
+[
+  {
+    "id": "ready",
+    "json": {
+      "status": "ready"
+    },
+    "status": 200,
+    "valid": true
+  },
+  {
+    "id": "budget",
+    "status": 503,
+    "valid": true
+  },
+  {
+    "id": "wrong-status",
+    "json": {
+      "reason": "credential_store_error",
+      "status": "not_ready"
+    },
+    "status": 200,
+    "valid": false
+  },
+  {
+    "id": "unknown-reason",
+    "json": {
+      "reason": "unknown",
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": false
+  },
+  {
+    "id": "missing-reason",
+    "json": {
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": false
+  },
+  {
+    "id": "false-ready",
+    "json": {
+      "status": "ready"
+    },
+    "status": 503,
+    "valid": false
+  },
+  {
+    "id": "catalogue-unavailable",
+    "json": {
+      "reason": "catalogue_unavailable",
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": true
+  },
+  {
+    "id": "lifecycle-quarantined",
+    "json": {
+      "reason": "lifecycle_quarantined",
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": true
+  },
+  {
+    "id": "published-content-unservable",
+    "json": {
+      "reason": "published_content_unservable",
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": true
+  },
+  {
+    "id": "collector-absent",
+    "json": {
+      "reason": "collector_absent",
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": true
+  },
+  {
+    "id": "collector-stale",
+    "json": {
+      "reason": "collector_stale",
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": true
+  },
+  {
+    "id": "collector-auth-terminal",
+    "json": {
+      "reason": "collector_auth_terminal",
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": true
+  },
+  {
+    "id": "credential-store-error",
+    "json": {
+      "reason": "credential_store_error",
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": true
+  }
+]
