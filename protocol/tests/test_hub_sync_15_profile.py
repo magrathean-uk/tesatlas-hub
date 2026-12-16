@@ -1777,6 +1777,16 @@ class LiveOverlayProfileTests(unittest.TestCase):
                     readme, doc.replace("A Hub that runs the live overlay serves it; any other Hub answers its "
                                         "selector with the empty `406`.", incorrect))
 
+    def test_version_and_verification_references_agree_on_conditional_serving(self):
+        for page in ("product-versioning.md", "verification.md"):
+            with self.subTest(page=page):
+                text = " ".join((ROOT / "docs/reference" / page).read_text().split())
+                self.assertIn("hub-sync-v1@1.5.0", text)
+                self.assertIn("A Hub running the live overlay serves 1.5. Other Hubs return an empty `406` "
+                              "for that selector.", text)
+                self.assertNotIn("no Hub serves the live overlay yet", text)
+                self.assertNotIn("is a candidate and is not served", text)
+
     def test_docs_say_the_profile_is_a_conditionally_served_candidate_and_state_the_new_rules(self):
         def squashed(path):
             return " ".join((ROOT / path).read_text().split())
