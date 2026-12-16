@@ -112,6 +112,8 @@ pub struct RecorderVehicleProgress {
     pub open_drive_since_ms: Option<i64>,
     pub open_charge_since_ms: Option<i64>,
     pub last_completed_drive_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unaccounted_movement: Option<crate::lifecycle::UnaccountedMovement>,
     pub last_completed_charge_ms: Option<i64>,
     pub last_live_publication_ms: Option<i64>,
     pub reader_head_sequence: Option<i64>,
@@ -317,6 +319,7 @@ impl HubStore {
                 open_drive_since_ms,
                 open_charge_since_ms,
                 last_completed_drive_ms,
+                unaccounted_movement: open.as_ref().and_then(|s| s.unaccounted_movement),
                 last_completed_charge_ms,
                 last_live_publication_ms: mark("publish")?,
                 reader_head_sequence,

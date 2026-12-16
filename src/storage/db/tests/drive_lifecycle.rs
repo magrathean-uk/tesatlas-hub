@@ -751,3 +751,213 @@ fn replay_after_moving_polls_is_durable_across_both_restarts() {
     assert_eq!(drive.end_date_ms, T0 + 60_000);
     assert_eq!(open_position_rows(&store, &vehicle), 0);
 }
+
+#[test]
+fn continuous_recorder_exposes_unaccounted_parked_movement_across_restart_without_making_a_trip() {
+    use crate::lifecycle::drive_tests::{T0, driving, frame, parked};
+    let (temporary, store) = cs_store();
+    let (source, car) = test_registered_vehicle(&store);
+    let other = store
+        .register_vehicle(&VehicleDescriptor::new(source.source_id, "another"), 1002)
+        .unwrap();
+    let first = car.vehicle_id;
+    let second = other.vehicle_id;
+    cs_write(
+        &store,
+        &CollectorRowsWrite {
+            now_ms: CS_W0,
+            account: Some(cs_account("collecting", "collecting")),
+            vehicles: vec![
+                cs_vehicle_row(first, "online", "none", "fixture"),
+                cs_vehicle_row(second, "asleep", "none", "fixture"),
+            ],
+            ..Default::default()
+        },
+    );
+    let timing = RecorderTiming {
+        cadence: crate::config::CollectorConfig::default().cadence().unwrap(),
+        owner_wire: true,
+    };
+    let report = |store: &HubStore, vehicle| {
+        let status = store
+            .read_recorder_progress(timing, T0 + 500_000, true)
+            .unwrap();
+        let v = status
+            .vehicles
+            .iter()
+            .find(|v| v.vehicle_id == vehicle)
+            .unwrap();
+        serde_json::to_value(v).unwrap()["unaccountedMovement"].clone()
+    };
+    let first_park = parked(1, T0, 10.0, Some(1000.0));
+    for v in [&car, &other] {
+        feed_owner_samples(&store, &source, v, std::slice::from_ref(&first_park));
+        // Rounding on a sparse stream alone does not establish movement.
+        feed_stream_samples(
+            &store,
+            &source,
+            v,
+            &[frame(
+                2,
+                T0 + 10_000,
+                Some("P"),
+                Some(0),
+                10.0,
+                Some(1000.1),
+            )],
+        );
+        assert!(report(&store, v.vehicle_id).is_null());
+    }
+    drop(store);
+    let store = HubStore::initialize(temporary.path()).unwrap();
+    let at = T0 + 330_401;
+    let arrived = parked(3, at, 10.001, Some(1000.066667));
+    feed_owner_samples(&store, &source, &car, std::slice::from_ref(&arrived));
+    feed_owner_samples(
+        &store,
+        &source,
+        &other,
+        &[parked(3, at, 10.0, Some(1000.0))],
+    );
+    assert!(store.materialised_history(first).unwrap().drives.is_empty());
+    let expected = serde_json::json!({"count":1,"previousAtMs":T0,"observedAtMs":at});
+    assert_eq!(report(&store, first), expected);
+    assert!(report(&store, second).is_null());
+    // Redelivery, a late full reading and an ordinary drive do not
+    // erase the old interval or add a spurious new one.
+    feed_owner_samples(
+        &store,
+        &source,
+        &car,
+        &[
+            arrived,
+            parked(4, T0 + 200_000, 10.005, Some(1002.0)),
+            driving(5, at + 30_000, 10.002, Some(1000.1)),
+            parked(6, at + 60_000, 10.01, Some(1000.7)),
+            parked(7, at + 80_000, 10.01, Some(1000.7)),
+        ],
+    );
+    drop(store);
+    let store = HubStore::initialize(temporary.path()).unwrap();
+    assert_eq!(store.materialised_history(first).unwrap().drives.len(), 1);
+    assert_eq!(report(&store, first), expected);
+    feed_owner_samples(
+        &store,
+        &source,
+        &car,
+        &[parked(8, at + 110_000, 10.02, Some(1001.0))],
+    );
+    assert_eq!(
+        report(&store, first),
+        serde_json::json!({"count":2,"previousAtMs":at+80_000,"observedAtMs":at+110_000})
+    );
+    assert!(report(&store, second).is_null());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn continuous_recorder_keeps_the_observed_end_of_a_short_trip_after_long_sleep() {
+    use crate::lifecycle::drive_tests::{T0, driving, frame, parked};
+    let directory = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(directory.path())
+        .unwrap()
+        .for_recording_run(true);
+    let (source, car) = test_registered_vehicle(&store);
+    let first = T0 + 618_374;
+    feed_owner_samples(
+        &store,
+        &source,
+        &car,
+        &[
+            parked(1, T0, 10.0, Some(1000.0)),
+            driving(2, first, 10.000496, Some(1000.035417)),
+        ],
+    );
+    feed_stream_samples(
+        &store,
+        &source,
+        &car,
+        &[frame(
+            3,
+            first + 731,
+            Some("D"),
+            Some(30),
+            10.000583,
+            Some(1000.041667),
+        )],
+    );
+    assert_eq!(open_position_rows(&store, &car), 2);
+    drop(store);
+    let store = HubStore::initialize(directory.path())
+        .unwrap()
+        .for_recording_run(true);
+    let stop = first + 3_730;
+    feed_stream_samples(
+        &store,
+        &source,
+        &car,
+        &[
+            frame(
+                4,
+                first + 2100,
+                Some("D"),
+                Some(30),
+                10.00076,
+                Some(1000.054167),
+            ),
+            frame(5, stop, Some("P"), Some(0), 10.000933, Some(1000.066667)),
+        ],
+    );
+    let rows = store.materialised_history(car.vehicle_id).unwrap();
+    assert_eq!(
+        rows.drives.len(),
+        1,
+        "the observed 50 m disappeared after a long sleep"
+    );
+    let saved = &rows.drives[0];
+    assert_eq!((saved.start_date_ms, saved.end_date_ms), (first, stop));
+    assert!((saved.distance_km.unwrap() - 0.03125 * 1.609344).abs() < 1.0e-6);
+    assert_eq!(
+        rows.positions
+            .iter()
+            .filter(|p| p.drive_id == Some(saved.id))
+            .count(),
+        4
+    );
+    assert_eq!(open_position_rows(&store, &car), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn continuous_recorder_uses_measured_trip_endpoints_without_counting_a_parked_lead() {
+    use crate::lifecycle::drive_tests::{T0, driving, parked};
+    for (always, delta, keep) in [
+        (true, 0.006, false),
+        (true, 0.0063, true),
+        (false, 0.0063, false),
+        (true, 0.0, false),
+    ] {
+        let directory = crate::private_tempdir().unwrap();
+        let store = HubStore::initialize(directory.path())
+            .unwrap()
+            .for_recording_run(always);
+        let (source, car) = test_registered_vehicle(&store);
+        feed_owner_samples(
+            &store,
+            &source,
+            &car,
+            &[
+                parked(1, T0, 10.0, Some(1000.0)),
+                driving(2, T0 + 10_000, 10.0002, Some(1000.02)),
+                parked(3, T0 + 12_000, 10.0003, Some(1000.02 + delta)),
+            ],
+        );
+        let rows = store.materialised_history(car.vehicle_id).unwrap();
+        assert_eq!(
+            rows.drives.len(),
+            usize::from(keep),
+            "mode {always}, miles {delta}"
+        );
+        assert_eq!(rows.positions.len(), 3);
+    }
+}

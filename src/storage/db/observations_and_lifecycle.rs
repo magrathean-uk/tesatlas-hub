@@ -605,6 +605,19 @@ impl HubStore {
             .map_err(StoreError::Query)
     }
 
+    #[cfg(target_os = "linux")]
+    fn track_continuous_trip(
+        &self,
+        mut step: crate::lifecycle::LifecycleStep,
+    ) -> crate::lifecycle::LifecycleStep {
+        // Only for_recording_run(true) sets this handle. It is present
+        // even if reserving space failed or the reserve was released.
+        if self.recording_space.is_some() {
+            step.record_first_endpoint();
+        }
+        step
+    }
+
     fn accept_stream_observation_and_lifecycle_on(
         &self,
         connection: &mut Connection,
@@ -656,6 +669,8 @@ impl HubStore {
             };
             let step = crate::lifecycle::apply_sample(state, car_id, &sample)
                 .map_err(StoreError::LifecycleProjection)?;
+            #[cfg(target_os = "linux")]
+            let step = self.track_continuous_trip(step);
             state = step.state;
             quarantined |= step.quarantined;
             crate::lifecycle::merge_step_delta(&mut delta, step.delta);
@@ -783,6 +798,8 @@ impl HubStore {
                 offline_drive_timeout,
             )
             .map_err(StoreError::LifecycleProjection)?;
+            #[cfg(target_os = "linux")]
+            let step = self.track_continuous_trip(step);
             state = step.state;
             quarantined |= step.quarantined;
             crate::lifecycle::merge_step_delta(&mut delta, step.delta);

@@ -259,6 +259,7 @@ impl OpenDrive {
             outside_temp_sum: 0.0,
             outside_temp_count: 0,
             position_count: 0,
+            recorded_endpoints: None,
             last_position_date_ms: None,
             last_latitude: None,
             last_longitude: None,
@@ -335,6 +336,9 @@ fn fold_drive_point(
     );
     if let Some(position) = emitted {
         open.position_count = open.position_count.saturating_add(1);
+        if let Some(endpoints) = &mut open.recorded_endpoints {
+            endpoints.last_km = position.odometer;
+        }
         open.last_position_date_ms = Some(position.date_ms);
         open.last_latitude = Some(position.latitude);
         open.last_longitude = Some(position.longitude);
@@ -829,9 +833,13 @@ fn finalize_drive(
         || distance_km.is_some_and(|distance| distance >= K_DMIN_KM)
         || ((distance_km.is_none() || open.odometer_coarse)
             && open.max_displacement_m >= K_DMIN_KM * 1000.0);
-    if !kept {
+    let distance_km = if kept {
+        distance_km
+    } else if let Some(measured) = open.measured_short_distance() {
+        Some(measured)
+    } else {
         return Ok(None);
-    }
+    };
     let duration_min = duration_minutes(open.start_date_ms, end_date_ms);
     let mean =
         |sum: f64, count: u32| (count > 0).then(|| round_to_precision(sum / f64::from(count), 1));
@@ -2921,4 +2929,47 @@ fn parked_snapshot_step(state: &mut OpenSessionState, observation: &Observation<
             at.max(parsed.charge_timestamp_ms)
         }));
     }
+}
+
+/// Compare two parked readings from full polls. A stream can round
+/// up or down and must neither supply nor overwrite the fine anchor.
+/// The count describes evidence of movement without a saved journey.
+/// It is never an inferred trip, route point or start time.
+fn note_unaccounted_movement(
+    state: &mut OpenSessionState,
+    observation: &Observation<'_>,
+    delta: &LifecycleDelta,
+) {
+    if !delta.drives.is_empty() || state.service_mode == Some(true) {
+        state.parked_odometer = None;
+    }
+    if state.open_drive.is_some()
+        || state.service_mode == Some(true)
+        || observation.drive != DriveEvidence::Park
+        || observation.parsed.kind != SourceKind::Full
+        || !observation.fresh.odometer
+    {
+        return;
+    }
+    let Some(km) = observation
+        .parsed
+        .odometer
+        .filter(|v| v.is_finite() && *v >= 0.0)
+    else {
+        return;
+    };
+    let at = observation.parsed.vehicle_timestamp_ms;
+    if let Some((previous_at_ms, previous)) = state.parked_odometer
+        && at > previous_at_ms
+        && km - previous >= K_DMIN_KM
+    {
+        state.unaccounted_movement = Some(UnaccountedMovement {
+            count: state
+                .unaccounted_movement
+                .map_or(1, |m| m.count.saturating_add(1)),
+            previous_at_ms,
+            observed_at_ms: at,
+        });
+    }
+    state.parked_odometer = Some((at, km));
 }

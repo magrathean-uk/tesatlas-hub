@@ -55,11 +55,21 @@ struct VehicleWatch {
     alarm: Option<&'static str>,
     pending: Option<(i64, std::time::Instant)>,
     blocked: bool,
+    movement: Option<crate::lifecycle::UnaccountedMovement>,
 }
 
 impl VehicleWatch {
     fn observe(&mut self, car: &crate::db::RecorderVehicleProgress, now: std::time::Instant) {
         let vehicle_id = car.vehicle_id;
+        if car.unaccounted_movement != self.movement {
+            self.movement = car.unaccounted_movement;
+            if let Some(interval) = self.movement {
+                tracing::warn!(target: "recorder.freshness", %vehicle_id,
+                    count = interval.count, previous_at_ms = interval.previous_at_ms,
+                    observed_at_ms = interval.observed_at_ms,
+                    "parked odometer advanced without a recorded drive");
+            }
+        }
         let alarm = match car.capture_state {
             "stalled" | "clock_skew" | "quarantined" => Some(car.capture_state),
             _ => None,
@@ -188,6 +198,7 @@ mod tests {
             open_drive_since_ms: Some(1),
             open_charge_since_ms: None,
             last_completed_drive_ms: None,
+            unaccounted_movement: None,
             last_completed_charge_ms: None,
             last_live_publication_ms: None,
             reader_head_sequence: None,
@@ -208,11 +219,17 @@ mod tests {
         car.oldest_pending_revision = Some(4);
         watch.observe(&car, now + Duration::from_secs(61));
         assert!(!watch.blocked);
+        car.unaccounted_movement = Some(crate::lifecycle::UnaccountedMovement {
+            count: 1,
+            previous_at_ms: 50,
+            observed_at_ms: 400,
+        });
         car.capture_state = "asleep";
         car.oldest_pending_revision = None;
         watch.observe(&car, now + Duration::from_secs(500));
         assert_eq!(watch.alarm, None);
         assert_eq!(watch.pending, None);
+        assert_eq!(watch.movement, car.unaccounted_movement);
         assert!(!watch.blocked);
         for state in ["clock_skew", "quarantined"] {
             car.capture_state = state;

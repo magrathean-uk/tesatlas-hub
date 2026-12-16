@@ -582,6 +582,13 @@ const LEDGER: &[Pin] = &[
             "Build the first physical snapshot for recorder-only vehicles without changing source history. The recorder path excludes import heads, intents, revisions and kept stages, retains the source car key for every import and leaves existing capture and projected rows intact.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "73b78207c1e6a7a3d50e1afce9c93cc9c34466daf73675395cc0e7ef485a13c3",
+        decision: Decision::NoOutputChange(
+            "Issue 326: only new continuous observations gain short trips measured between emitted positions. Parked odometer diagnostics remain local. No change to projection, checkpoints or physical capture of the same imported rows.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -648,6 +655,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "ae95cb395491300f09c2d18454e3c39831b0af5938aa8ab39d74fffe2d8a9d6a",
     "b10d358b7e42b8f3ac4a665bb8c3bb377659051e6fddb2b9f2e952f25681d633",
     "eba950702c8286a50ebe7c9637a8bb605a75f2d15a8907de14551bdf867de79c",
+    "c4ecdbbc806af75890ccc12361168dd9cdcb5cd9ef282fdaacb1845fd6f5e839",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

@@ -731,6 +731,7 @@ fn apply_lifecycle_steps(
     // Step 8: standalone position, parked snapshot.
     standalone_position_step(state, observation, delta)?;
     parked_snapshot_step(state, observation);
+    note_unaccounted_movement(state, observation, delta);
     // A drive that closed with an untrusted odometer does not hand its
     // closing reading to the next drive as a lead. The next observation can
     // establish a fresh parked odometer normally.

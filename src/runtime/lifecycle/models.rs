@@ -9,6 +9,16 @@ pub struct LifecycleSample {
     pub payload: Value,
 }
 
+/// A rise between fine parked odometers without an intervening saved drive.
+/// Only the most recent pair of observation times and the count are exposed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnaccountedMovement {
+    pub count: u64,
+    pub previous_at_ms: i64,
+    pub observed_at_ms: i64,
+}
+
 /// Durable open-session state. Crash recovery reloads this exactly.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct OpenSessionState {
@@ -92,6 +102,12 @@ pub struct OpenSessionState {
     /// baseline: [`ChargeLedger`] does.
     #[serde(default)]
     pub parked_snapshot: Option<ParkedSnapshot>,
+    /// Last unambiguous parked poll (vehicle timestamp, odometer in km).
+    /// Diagnostic only. Never use this to extend a drive beyond its gap limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked_odometer: Option<(i64, f64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unaccounted_movement: Option<UnaccountedMovement>,
     /// The session ledger of the car's current Tesla charging session
     /// (DESIGN-CHARGE-CONTINUITY 2.1). `None` is the `Unseeded` slot of a blob
     /// written before the ledger existed (and of a state no observation has
@@ -548,6 +564,7 @@ fn open_drive_from_source(row: &SourceDbDrive, positions: &[SourceDbPosition]) -
         outside_temp_sum: 0.0,
         outside_temp_count: 0,
         position_count: 0,
+        recorded_endpoints: None,
         last_position_date_ms: None,
         last_latitude: None,
         last_longitude: None,
@@ -866,6 +883,8 @@ pub struct OpenDrive {
     /// must not grow with telemetry volume.
     #[serde(default)]
     pub position_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recorded_endpoints: Option<RecordedEndpoints>,
     #[serde(default)]
     pub last_position_date_ms: Option<i64>,
     /// Bounded state for stream frames overtaken by moving polls.
@@ -1674,4 +1693,56 @@ pub struct LifecycleStep {
     pub state: OpenSessionState,
     pub delta: LifecycleDelta,
     pub quarantined: bool,
+}
+
+/// Endpoints from positions actually emitted during continuous recording.
+/// The pre-drive parked odometer can be much older and is never an endpoint.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct RecordedEndpoints {
+    first_ms: i64,
+    first_km: f64,
+    last_km: Option<f64>,
+}
+
+impl LifecycleStep {
+    /// Called on the continuous writer after the fold that produced a
+    /// drive's first position. This choice follows that drive across a
+    /// restart or a handback, including when the reserve is exhausted.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn record_first_endpoint(&mut self) {
+        let Some(drive) = self.state.open_drive.as_mut() else {
+            return;
+        };
+        if drive.position_count == 1
+            && drive.recorded_endpoints.is_none()
+            && let Some(first) = self
+                .delta
+                .open_drive_positions
+                .iter()
+                .find(|p| p.drive_id == Some(drive.id))
+            && let Some(km) = first.odometer.filter(|v| v.is_finite() && *v >= 0.0)
+        {
+            drive.recorded_endpoints = Some(RecordedEndpoints {
+                first_ms: first.date_ms,
+                first_km: km,
+                last_km: None,
+            });
+        }
+    }
+}
+
+impl OpenDrive {
+    /// The source recorder keeps two or more positions with at least
+    /// ten metres of measured odometer advance. Keep our normal rule
+    /// for every other drive, including those without both readings.
+    fn measured_short_distance(&self) -> Option<f64> {
+        let endpoints = self.recorded_endpoints.as_ref()?;
+        let km = endpoints.last_km? - endpoints.first_km;
+        (self.position_count >= 2
+            && self.last_position_date_ms? > endpoints.first_ms
+            && self.odometer_is_known()
+            && km.is_finite()
+            && km >= 0.01)
+            .then_some(km)
+    }
 }
