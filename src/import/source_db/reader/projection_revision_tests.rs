@@ -554,6 +554,13 @@ const LEDGER: &[Pin] = &[
             "Owner edits now merge with the latest settings in one writer transaction. The settings payload format and the projection of a given source history are unchanged.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "3092c7e9509244c2bd5c41530831b80ae6866669b408e5022899bccf8431cca7",
+        decision: Decision::NoOutputChange(
+            "Pin the existing temporary comparison name and recognise abandoned SQLite scratch and rollback journals during gated cleanup. The compared rows and published bytes do not change.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -616,6 +623,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "56da4dca5b5283211192a533f71e11f1fa0d5fd4cbc4bf5998cca75a6628b413",
     "43c34ff8f7b1c1a4e5fe895ad35623465b5455f48493704df37dd207b93f97ea",
     "8049ad86a0e89db9c70e9f8eebd9d33c875064a5d60c8fbb8715d3c508390db8",
+    "b21357a59a80156112274c67167cf9a405bfb575db0d4972dc23f903ae24249f",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

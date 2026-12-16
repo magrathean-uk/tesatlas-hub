@@ -267,14 +267,17 @@ fn is_owned_staging_name(name: &std::ffi::OsStr) -> bool {
         return false;
     };
     // Match the names already written by the physical changed-set builder.
-    if name
-        .strip_prefix("physical-delta-")
-        .and_then(|name| name.split_once('.'))
-        .is_some_and(|(random, extension)| {
-            random.len() == PHYSICAL_DELTA_TEMP_RANDOM_BYTES
-                && random.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                && matches!(extension, "sqlite" | "zst")
-        })
+    let physical = |prefix: &str, suffix: &str| {
+        name.strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(suffix))
+            .is_some_and(|random| {
+                random.len() == PHYSICAL_DELTA_TEMP_RANDOM_BYTES
+                    && random.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+    };
+    if physical("physical-delta-", ".sqlite")
+        || physical("physical-delta-", ".zst")
+        || physical("physical-compare-", ".sqlite")
     {
         return true;
     }
@@ -284,6 +287,7 @@ fn is_owned_staging_name(name: &std::ffi::OsStr) -> bool {
         ".projection-2-2.sqlite.tmp",
         ".projection-2-2.zst.tmp",
         ".projection-delta.sqlite.tmp",
+        ".projection-delta.sqlite.tmp-journal",
         ".projection-delta.zst.tmp",
         ".physical-admission.sqlite.tmp",
         ".physical-scan.sqlite.tmp",
