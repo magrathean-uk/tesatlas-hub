@@ -367,15 +367,53 @@ async fn native_complete_corpus_publishes_a_durable_manifest_when_configured() {
     .await
     .expect("full native publication");
 
-    // car + drive + 3 positions + charging process + charge + state +
-    // update + 2 addresses + geofence
-    assert_eq!(report.projected_rows, 13);
+    let projection = &report.projection;
+    assert_eq!(projection.completed_drives, 1);
+    assert_eq!(projection.projected_positions, 2);
+    assert_eq!(projection.held_open_session_positions, 1);
+    assert_eq!(projection.detached_positions, 0);
+    assert_eq!(projection.skipped_unattached_positions, 0);
+    // The thirteenth row is the open drive's position. It stays in the
+    // lifecycle until closure instead of appearing in a completed pack.
+    let held = |catalogue: &HubStore| {
+        let db = catalogue.open().unwrap();
+        let mut stmt = db
+            .prepare(
+                "SELECT p.source_row_id, p.parent_source_row_id, p.row_json
+   FROM lifecycle_open_rows p
+   JOIN lifecycle_open_rows d ON d.source_id=p.source_id
+     AND d.vehicle_id=p.vehicle_id AND d.car_id=p.car_id
+     AND d.domain='drive' AND d.source_row_id=p.parent_source_row_id
+   WHERE p.domain='position' AND p.vehicle_id=?1 AND p.car_id=1
+   ORDER BY p.source_row_id",
+            )
+            .unwrap();
+        let rows = stmt
+            .query_map([report.vehicle_id.to_string()], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        rows.into_iter().next().unwrap()
+    };
+    let open = held(&store);
+    assert_eq!(report.projected_rows, 12);
+    assert_eq!(
+        report.projected_rows + projection.held_open_session_positions,
+        13
+    );
     let manifest = store
         .manifest_for_vehicle(report.vehicle_id)
         .expect("manifest query")
         .expect("published manifest");
     assert_eq!(manifest.snapshot_id, report.snapshot_id);
-    assert_eq!(manifest.total_rows, 13);
+    assert_eq!(manifest.total_rows, report.projected_rows);
     assert!(!manifest.chunks.is_empty());
     assert_eq!(store.repair().expect("Hub repair check").status, "ok");
 
@@ -389,16 +427,42 @@ async fn native_complete_corpus_publishes_a_durable_manifest_when_configured() {
         .expect("restored manifest query")
         .expect("restored manifest");
     assert_eq!(restored_manifest, manifest);
-    for chunk in restored_manifest.chunks {
-        assert!(
-            restored
-                .pack_for_digest(chunk.sha256)
-                .expect("restored pack lookup")
-                .expect("restored pack")
-                .path
-                .is_file()
-        );
+    assert_eq!(held(&restored), open);
+    let inspection = crate::private_tempdir().unwrap();
+    let mut positions = std::collections::BTreeSet::new();
+    for (index, chunk) in restored_manifest.chunks.iter().enumerate() {
+        let pack = restored
+            .pack_for_digest(chunk.sha256)
+            .unwrap()
+            .expect("restored pack");
+        assert!(pack.path.is_file());
+        chunk
+            .verify_reader(File::open(&pack.path).unwrap(), ProtocolLimits::default())
+            .unwrap();
+        let path = inspection.path().join(format!("pack-{index}.sqlite"));
+        fs::write(
+            &path,
+            zstd::stream::decode_all(File::open(&pack.path).unwrap()).unwrap(),
+        )
+        .unwrap();
+        let db =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        let mut stmt = db
+            .prepare("SELECT id, drive_id, car_id FROM positions")
+            .unwrap();
+        let mut rows = stmt.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let id = row.get::<_, i64>(0).unwrap();
+            assert_eq!(row.get::<_, i64>(2).unwrap(), 1);
+            assert_ne!(id, open.0);
+            assert_ne!(row.get::<_, i64>(1).unwrap(), open.1);
+            assert!(positions.insert(id));
+        }
     }
+    assert_eq!(positions.len(), 2);
+    assert!(positions.insert(open.0));
+    assert_eq!(positions.len(), 3);
 }
 
 #[tokio::test]

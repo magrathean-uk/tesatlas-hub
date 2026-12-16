@@ -315,6 +315,7 @@
         "tests/fixtures/recovery-flags-7.bin",
         "fixtures/history-recorder/schema.sql",
         "fixtures/history-recorder/two-car.sql",
+        "fixtures/history-recorder/native-corpus.sql",
         "fixtures/history-recorder/two-car-advance.sql",
         "fixtures/history-recorder/two-car-advance-2.sql",
         "fixtures/history-recorder/scale.sql",
