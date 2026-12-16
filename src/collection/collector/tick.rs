@@ -1080,7 +1080,7 @@ async fn commit_tick(
     commit: &TickCommit<'_>,
     identities: &mut IdentityCache,
     scheduler: &mut VehicleScheduler,
-    batch: TickBatch,
+    mut batch: TickBatch,
     now: Instant,
 ) -> Result<TickOutcome, CollectorError> {
     // The test seam may hold the commit before anything is written.
@@ -1206,6 +1206,9 @@ async fn commit_tick(
     }
     let mut rows = tick.to_rows_write(now_ms);
     scheduler.check_write("tick-transaction")?;
+    // Resolve the current car and account first. The fresh read closes
+    // the outage. Retrying an earlier poll cannot itself prove recovery.
+    scheduler.prepend_volume_retries(&mut batch);
     let guard = scheduler.write_guard();
     // The intake latency (M04-T11) is measured only for a run that knows its window
     // and a batch that accepted an observation.
@@ -1302,6 +1305,16 @@ async fn commit_tick(
         Err(error) => {
             log_commit_failure(&error);
             scheduler.failed_capture_tick(tick, &batch, now);
+            if scheduler.is_direct_recorder()
+                && let CollectorError::Store(
+                    StoreError::LifecycleWrite(sql)
+                    | StoreError::AppendObservation(sql)
+                    | StoreError::Begin(sql),
+                ) = &error
+                && sql.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
+            {
+                scheduler.hold_full_volume_polls(batch);
+            }
             return Ok(TickOutcome::Failed);
         }
     };
@@ -1531,6 +1544,81 @@ fn recover_deferred_publications(
     }
     identities.defer_publication(found);
     identities.deferred_recovered = true;
+}
+
+/// A poll whose transaction ran out of space. Only the current direct
+/// recorder can retry it, through the next receipt for this same vehicle.
+struct HeldPoll {
+    item: SnapshotItem,
+    admitted_at: Option<Instant>,
+}
+
+impl VehicleScheduler {
+    fn hold_full_volume_polls(&mut self, batch: TickBatch) {
+        // Store backoff limits how many replies can arrive. Bound memory
+        // independently of backoff and leave room for a second car. Keep
+        // only the existing, projected replies, never a transport buffer.
+        const PER_CAR: usize = 8;
+        const TOTAL: usize = 16;
+        let mut dropped = 0;
+        for (index, item) in batch.snapshots.into_iter().enumerate() {
+            let waiting = &mut self.full_volume_polls;
+            if waiting.len() >= TOTAL
+                || waiting
+                    .iter()
+                    .filter(|p| p.item.vehicle.id == item.vehicle.id)
+                    .count()
+                    >= PER_CAR
+            {
+                dropped += 1;
+                continue;
+            }
+            let admitted_at = batch
+                .snapshot_admissions
+                .iter()
+                .find(|a| a.index == index)
+                .map(|a| a.admitted_at);
+            waiting.push(HeldPoll { item, admitted_at });
+        }
+        if dropped != 0 {
+            tracing::warn!(target: "recorder.capacity", dropped,
+                "recorder poll retry limit reached while storage is full");
+        }
+    }
+
+    fn prepend_volume_retries(&mut self, batch: &mut TickBatch) {
+        if self.full_volume_polls.is_empty() || batch.snapshots.is_empty() {
+            return;
+        }
+        let mut snapshots = Vec::new();
+        let mut admissions = Vec::new();
+        for held in std::mem::take(&mut self.full_volume_polls) {
+            let car = &held.item.vehicle;
+            let Some(fresh) = batch.snapshots.iter().find(|s| s.vehicle.id == car.id) else {
+                self.full_volume_polls.push(held);
+                continue;
+            };
+            if fresh.vehicle.vin != car.vin {
+                tracing::warn!(target: "recorder.capacity",
+                    "discarded a deferred poll after a vehicle identity change");
+                continue;
+            }
+            if let Some(start) = held.admitted_at {
+                // A rolled-back insert must not count as a successful one.
+                admissions.push(IntakeAdmission::new(snapshots.len(), start));
+            }
+            snapshots.push(held.item);
+        }
+        if !snapshots.is_empty() {
+            for admission in &mut batch.snapshot_admissions {
+                admission.index += snapshots.len();
+            }
+            snapshots.append(&mut batch.snapshots);
+            admissions.append(&mut batch.snapshot_admissions);
+            batch.snapshots = snapshots;
+            batch.snapshot_admissions = admissions;
+        }
+    }
 }
 
 impl VehicleScheduler {

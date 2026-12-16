@@ -182,3 +182,159 @@ async fn store_backoff_accounts_for_a_due_active_car_even_without_a_second_poll(
         })
         .await;
 }
+
+fn moving_or_charging_poll(bed: &mut TickBed, car: u64, time: i64) -> SnapshotItem {
+    let mut fields = parked_fields();
+    fields["drive_state"]["timestamp"] = json!(time);
+    fields["drive_state"]["latitude"] = json!(51.0);
+    fields["drive_state"]["longitude"] = json!(-2.0);
+    fields["charge_state"]["timestamp"] = json!(time);
+    fields["charge_state"]["battery_level"] = json!(55);
+    if car == 1 {
+        fields["drive_state"]["shift_state"] = json!("D");
+        fields["drive_state"]["speed"] = json!(25);
+    } else {
+        fields["charge_state"]["charging_state"] = json!("Charging");
+        fields["charge_state"]["charge_energy_added"] = json!(0.5);
+        fields["charge_state"]["charger_power"] = json!(7);
+    }
+    bed.read_item(car, fields)
+}
+
+#[tokio::test]
+async fn full_volume_retries_each_cars_polls_once_on_its_own_recovery() {
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .scope(seam.clone(), async {
+            let mut bed = TickBed::owner();
+            bed.scheduler.continuous_recording = true;
+            bed.list(vec![core_vehicle(1, "online"), core_vehicle(2, "online")])
+                .await;
+            bed.scheduler.begin_tick();
+            let now = bed.wall();
+            let initial = TickBatch {
+                snapshots: vec![
+                    moving_or_charging_poll(&mut bed, 1, now),
+                    moving_or_charging_poll(&mut bed, 2, now),
+                ],
+                ..TickBatch::default()
+            };
+            assert!(matches!(
+                bed.commit(initial).await,
+                TickOutcome::Committed { wrote: true, .. }
+            ));
+
+            // The charging car loses a commit. Both cars are affected on
+            // the next attempt. Their replies predate receipt by 27 ms.
+            seam.tick_volume_full.store(true, Ordering::SeqCst);
+            let mut lost = Vec::new();
+            for (seconds, cars) in [(3, &[2_u64][..]), (9, &[1, 2][..])] {
+                bed.advance(Duration::from_secs(seconds));
+                bed.scheduler.begin_tick();
+                let mut batch = TickBatch::default();
+                let time = bed.wall() - 27;
+                for &car in cars {
+                    lost.push((car, time));
+                    batch.admit_snapshot(moving_or_charging_poll(&mut bed, car, time), bed.now());
+                }
+                assert!(matches!(bed.commit(batch).await, TickOutcome::Failed));
+            }
+            assert_eq!(bed.query::<i64>("SELECT count(*) FROM collection_gaps"), 0);
+            seam.tick_volume_full.store(false, Ordering::SeqCst);
+            for (car, inserted) in [(1, 2), (2, 3), (1, 1), (2, 1)] {
+                bed.advance(Duration::from_secs(11));
+                bed.scheduler.begin_tick();
+                let mut batch = TickBatch::default();
+                let time = bed.wall() - 27;
+                batch.admit_snapshot(moving_or_charging_poll(&mut bed, car, time), bed.now());
+                let TickOutcome::Committed {
+                    report: Some(report),
+                    ..
+                } = bed.commit(batch).await
+                else {
+                    panic!("expected durable recovery");
+                };
+                assert_eq!(
+                    report.observations_inserted, inserted,
+                    "missing poll for car {car}"
+                );
+                assert_eq!(report.observations_already_present, 0);
+            }
+            assert_eq!(bed.store.collection_gaps(8).unwrap().len(), 2);
+            for (car, time) in lost {
+                let hub = bed.scheduler.vehicles[&core_id(car)].hub_id.unwrap();
+                let field = if car == 1 { "date_ms" } else { "timestamp_ms" };
+                let seen: i64 = bed
+                    .store
+                    .open()
+                    .unwrap()
+                    .query_row(
+                        "SELECT count(*) FROM lifecycle_open_rows
+                     WHERE vehicle_id = ?1 AND json_extract(row_json, ?2) = ?3",
+                        rusqlite::params![hub.to_string(), format!("$.{field}"), time],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(seen, 1, "lost the original sample time for car {car}");
+            }
+        })
+        .await;
+}
+
+#[test]
+fn full_volume_retries_are_bounded_and_require_the_same_vehicle() {
+    let mut bed = TickBed::owner();
+    let make = |car, index| SnapshotItem {
+        vehicle: core_vehicle(car, "online"),
+        snapshot: VehicleData::for_test(car, parked_fields()),
+        received_at_ms: index,
+    };
+    let mut batch = TickBatch::default();
+    for car in [1, 2, 3] {
+        for i in 0..10 {
+            batch.admit_snapshot(make(car, i), bed.now());
+        }
+    }
+    bed.scheduler.hold_full_volume_polls(batch);
+    assert_eq!(bed.scheduler.full_volume_polls.len(), 16);
+
+    let mut fresh = TickBatch::default();
+    let mut different = make(1, 10);
+    different.vehicle.vin = "replacement".into();
+    fresh.admit_snapshot(different, bed.now());
+    bed.scheduler.prepend_volume_retries(&mut fresh);
+    assert_eq!(fresh.snapshots.len(), 1);
+    assert_eq!(bed.scheduler.full_volume_polls.len(), 8);
+
+    let mut fresh = TickBatch::default();
+    fresh.admit_snapshot(make(2, 10), bed.now());
+    bed.scheduler.prepend_volume_retries(&mut fresh);
+    assert!(bed.scheduler.full_volume_polls.is_empty());
+    assert_eq!(fresh.snapshots.len(), 9);
+    assert!(fresh.snapshots.iter().all(|p| p.vehicle.id == core_id(2)));
+    for (n, a) in fresh.snapshot_admissions.iter().enumerate() {
+        assert_eq!(a.index, n);
+        assert!(!a.inserted.load(Ordering::Relaxed));
+    }
+    assert_eq!(fresh.snapshots.last().unwrap().received_at_ms, 10);
+}
+
+#[tokio::test]
+async fn full_volume_does_not_hold_window_polls_or_other_write_failures() {
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .scope(seam.clone(), async {
+            for continuous in [false, true] {
+                let mut bed = TickBed::owner();
+                bed.scheduler.continuous_recording = continuous;
+                bed.list(vec![core_vehicle(1, "online")]).await;
+                seam.tick_volume_full.store(!continuous, Ordering::SeqCst);
+                seam.set_tick_commit_fault(continuous);
+                assert!(matches!(bed.read_due().await.1, TickOutcome::Failed));
+                assert!(bed.scheduler.full_volume_polls.is_empty());
+                seam.tick_volume_full.store(false, Ordering::SeqCst);
+                seam.set_tick_commit_fault(false);
+            }
+        })
+        .await;
+}

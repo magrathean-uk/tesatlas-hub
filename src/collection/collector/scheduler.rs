@@ -1530,6 +1530,9 @@ struct VehicleScheduler {
     /// Earliest failed receipt or active poll withheld by a storage fault.
     /// This evidence survives each rollback, outside the tick baseline.
     failed_snapshots: BTreeMap<VehicleId, i64>,
+    /// Same-run retries for polled replies lost to SQLITE_FULL. Like the
+    /// outage evidence, these survive rollback but never a change of owner.
+    full_volume_polls: Vec<HeldPoll>,
     /// The cars whose stream power gate the loop must revoke (C3 R36): the
     /// dispatcher's events and every transition into Suspended. The scheduler only
     /// records them; the loop owns the gates.
@@ -1612,6 +1615,7 @@ impl VehicleScheduler {
             stream_delivery: mode == crate::config::CollectorMode::Legacy,
             continuous_recording: false,
             failed_snapshots: BTreeMap::new(),
+            full_volume_polls: Vec::new(),
             gate_revocations: BTreeSet::new(),
             write_guard: None,
         }

@@ -105,8 +105,16 @@ currently available, excluding any held reserve. Publishing may need more
 free space than capture.
 
 If a continuous polling tick fails to store a snapshot, the running
-collector remembers its earliest failed receipt for that car. Store backoff
-also blocks polling other cars. For an active drive or charge, the first
+collector remembers its earliest failed receipt for that car. On a full
+volume, the direct always-on recorder also holds up to eight failed poll
+replies per car and sixteen in total in memory. It retries them in order
+with the next full read of the same car, using the original sample and
+receipt times. This sends no additional requests. The buffer cannot
+survive a process exit, a change of recorder or a change of vehicle
+identity. Excess replies are lost. Check the gap even if replay succeeds.
+A poll that could not run has no sample to recover.
+
+Store backoff also blocks polling other cars. For an active drive or charge, the first
 poll deadline missed during this wait starts a gap even if there was no
 response to store. Sleeping cars receive no such alert. A successful tick
 with a fresh snapshot or discovery for the affected car records an alerting
