@@ -50,30 +50,40 @@ use report::charge_gate_report;
 /// The directory the runner reads (C2 R75 (b)).
 const HISTORICAL_DIR_VAR: &str = "TESATLAS_G2_10_HISTORICAL_DIR";
 
-fn open_export(dir: &Path, file: &str) -> Result<Option<BufReader<fs::File>>, GateReadError> {
-    let path = dir.join(file);
-    if !path.exists() {
-        return Ok(None);
-    }
-    fs::File::open(&path)
-        .map(|handle| Some(BufReader::new(handle)))
-        .map_err(|error| GateReadError::Io(format!("{file}: {error}")))
+/// Hash the same stream the bounded CSV reader consumes. Reopening
+/// the export path can instead hash the next export generation.
+struct ExportReader {
+    input: fs::File,
+    digest: Sha256,
 }
 
-/// The SHA-256 of a file, as lower-case hex, read in chunks.
-fn file_digest(dir: &Path, file: &str) -> Result<String, GateReadError> {
-    let io = |error: std::io::Error| GateReadError::Io(format!("{file}: {error}"));
-    let mut handle = fs::File::open(dir.join(file)).map_err(io)?;
-    let mut hasher = Sha256::new();
-    let mut chunk = vec![0_u8; 1 << 16];
-    loop {
-        let read = handle.read(&mut chunk).map_err(io)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&chunk[..read]);
+impl Read for ExportReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.input.read(out)?;
+        self.digest.update(&out[..n]);
+        Ok(n)
     }
-    Ok(hex::encode(hasher.finalize()))
+}
+
+fn read_export<T>(
+    dir: &Path,
+    file: &str,
+    parse: impl FnOnce(&mut BufReader<ExportReader>) -> Result<T, GateReadError>,
+    count: impl FnOnce(&T) -> u64,
+) -> Result<Option<(T, Value)>, GateReadError> {
+    let input = match fs::File::open(dir.join(file)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(GateReadError::Io(format!("{file}: {error}"))),
+    };
+    let mut reader = BufReader::new(ExportReader {
+        input,
+        digest: Sha256::new(),
+    });
+    let data = parse(&mut reader)?;
+    let digest = hex::encode(reader.into_inner().digest.finalize());
+    let receipt = json!({"sha256": digest, "rows": count(&data)});
+    Ok(Some((data, receipt)))
 }
 
 /// Read the export in `dir`, report each car and write `report-<car_id>.json`
@@ -81,30 +91,25 @@ fn file_digest(dir: &Path, file: &str) -> Result<String, GateReadError> {
 /// Nothing is written to a Hub store and no network connection is opened (C2 R75
 /// (d)). `cars.csv` and `operators.csv` are optional. Returns the paths written.
 fn run_historical_gates(dir: &Path) -> Result<Vec<PathBuf>, GateReadError> {
-    let sessions = open_export(dir, SESSIONS_FILE)?.ok_or_else(|| {
-        GateReadError::Io(format!(
-            "{SESSIONS_FILE}: not found in the export directory"
-        ))
-    })?;
-    let sessions = read_sessions(sessions)?;
-    let cars = match open_export(dir, CARS_FILE)? {
-        Some(input) => Some(read_cars(input)?),
-        None => None,
-    };
-    let answers = match open_export(dir, OPERATORS_FILE)? {
-        Some(input) => Some(read_operators(input)?),
-        None => None,
-    };
-    let export = |file: &str, rows: Option<u64>| -> Result<Value, GateReadError> {
-        Ok(match rows {
-            Some(rows) => json!({"sha256": file_digest(dir, file)?, "rows": rows}),
-            None => Value::Null,
-        })
-    };
+    let (sessions, session_receipt) =
+        read_export(dir, SESSIONS_FILE, |r| read_sessions(r), |s| s.rows)?.ok_or_else(|| {
+            GateReadError::Io(format!(
+                "{SESSIONS_FILE}: not found in the export directory"
+            ))
+        })?;
+    let (cars, car_receipt) = read_export(dir, CARS_FILE, |r| read_cars(r), |c| c.len() as u64)?
+        .map_or((None, Value::Null), |(rows, value)| (Some(rows), value));
+    let (answers, operator_receipt) = read_export(
+        dir,
+        OPERATORS_FILE,
+        |r| read_operators(r),
+        |a| a.len() as u64,
+    )?
+    .map_or((None, Value::Null), |(rows, value)| (Some(rows), value));
     let export = json!({
-        SESSIONS_FILE: export(SESSIONS_FILE, Some(sessions.rows))?,
-        CARS_FILE: export(CARS_FILE, cars.as_ref().map(|cars| cars.len() as u64))?,
-        OPERATORS_FILE: export(OPERATORS_FILE, answers.as_ref().map(|answers| answers.len() as u64))?,
+        SESSIONS_FILE: session_receipt,
+        CARS_FILE: car_receipt,
+        OPERATORS_FILE: operator_receipt,
     });
     let car_ids = sessions
         .processes
@@ -155,4 +160,62 @@ fn g2_10_historical_charge_gates() {
     for path in written {
         println!("wrote {}", path.display());
     }
+}
+
+#[test]
+fn historical_receipts_follow_the_bytes_measured_across_replacement() {
+    let dir = crate::private_tempdir().unwrap();
+    let path = dir.path().join(CARS_FILE);
+    let measured = "car_id,lfp_battery\r\n1,t\r\n".to_owned() + &"2,f\r\n".repeat(6000);
+    fs::write(&path, &measured).unwrap();
+    let (cars, receipt) = read_export(
+        dir.path(),
+        CARS_FILE,
+        |input| {
+            let rows = read_cars(input)?;
+            // A new export replaced this path before report assembly.
+            fs::rename(&path, dir.path().join("previous.csv")).unwrap();
+            fs::write(&path, b"car_id,lfp_battery\n9,t\n").unwrap();
+            Ok(rows)
+        },
+        |cars| cars.len() as u64,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(cars.len(), 6001);
+    assert_eq!(
+        receipt,
+        json!({"sha256":hex::encode(Sha256::digest(measured.as_bytes())),"rows":6001})
+    );
+}
+
+#[test]
+fn historical_receipts_preserve_optional_inputs_and_exact_file_hashes() {
+    let dir = crate::private_tempdir().unwrap();
+    let d = dir.path();
+    let sessions = format!(
+        "{}\n1,7,100000,3700000,1,100000,50,0.2,20,2,0,,200.00,12.5,f,,t,Supercharger,Tesla\n",
+        reader::SESSIONS_HEADER.join(",")
+    );
+    let cars = "car_id,lfp_battery\n1,t";
+    let operators = "charging_process_id,operator\r\n7,tesla\r\n";
+    let report = || {
+        let paths = run_historical_gates(d).unwrap();
+        assert_eq!(paths.len(), 1);
+        let doc: Value = serde_json::from_slice(&fs::read(&paths[0]).unwrap()).unwrap();
+        doc["export"].clone()
+    };
+    let receipt =
+        |text: &str| json!({"rows":1,"sha256":hex::encode(Sha256::digest(text.as_bytes()))});
+    fs::write(d.join(SESSIONS_FILE), &sessions).unwrap();
+    assert_eq!(
+        report(),
+        json!({SESSIONS_FILE:receipt(&sessions),CARS_FILE:null,OPERATORS_FILE:null})
+    );
+    fs::write(d.join(CARS_FILE), cars).unwrap();
+    fs::write(d.join(OPERATORS_FILE), operators).unwrap();
+    assert_eq!(
+        report(),
+        json!({SESSIONS_FILE:receipt(&sessions),CARS_FILE:receipt(cars),OPERATORS_FILE:receipt(operators)})
+    );
 }
