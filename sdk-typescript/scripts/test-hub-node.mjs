@@ -13,10 +13,7 @@ const packedSdk = await verifyPackedSdk({
 const descriptor = JSON.parse(await readFile(descriptorPath, "utf8"));
 const invitation = JSON.parse(await readFile(descriptor.invitation_path, "utf8"));
 const driveLimit = integerOption(
-  descriptor.drive_limit ??
-    descriptor.driveLimit ??
-    process.env.TESATLAS_HUB_DRIVE_PAGE_LIMIT ??
-    2,
+  descriptor.drive_limit ?? descriptor.driveLimit ?? process.env.TESATLAS_HUB_DRIVE_PAGE_LIMIT ?? 2,
   "drive page limit",
 );
 const expectedDriveCount = optionalInteger(
