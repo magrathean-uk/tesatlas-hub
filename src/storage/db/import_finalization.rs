@@ -1102,8 +1102,7 @@ impl HubStore {
                     &transaction,
                     vehicle_id,
                     selected_car_id,
-                    materialisation.car,
-                    materialisation.drives,
+                    materialisation,
                     ImportedProjectionRows::Attached,
                     PriorImportedDriveRows::Legacy,
                 )
@@ -2100,8 +2099,7 @@ impl HubStore {
                     &transaction,
                     vehicle_id,
                     car_id,
-                    materialisation.car,
-                    materialisation.drives,
+                    materialisation,
                     ImportedProjectionRows::Attached,
                     PriorImportedDriveRows::None,
                 )?;
@@ -2631,8 +2629,7 @@ impl HubStore {
                 &transaction,
                 vehicle_id,
                 car_id,
-                materialisation.car,
-                materialisation.drives,
+                materialisation,
                 ImportedProjectionRows::Durable,
                 PriorImportedDriveRows::Durable,
             )?;

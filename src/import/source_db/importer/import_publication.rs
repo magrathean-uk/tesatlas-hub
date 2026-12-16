@@ -12,6 +12,52 @@
 // dropped, and a capture that cannot be used is refused, with the physical
 // head kept refused until the next import.
 
+// A SQLite stage can move with the import future. A shared reference
+// cannot cross the asynchronous observation of the second snapshot.
+fn standalone_cutover_digest(
+    history: &Option<crate::source_db_stage::OwnedSourceDbStage>,
+    policy: CaptureCutoverPolicy<'_>,
+) -> Result<Option<Sha256Digest>, SourceDbImportError> {
+    match (policy, history) {
+        (CaptureCutoverPolicy::RequireSettled, Some(owned)) => {
+            Ok(Some(owned.stage().sealed_content_digest()?))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The active-session comparison cannot see edits to archived detached
+/// positions. Compare the ordered row identities and values as well as
+/// membership, even when every source watermark is unchanged.
+fn require_same_standalone_history(
+    captured: Option<Sha256Digest>,
+    observed: Option<&crate::source_db_stage::SourceDbStage>,
+) -> Result<(), SourceDbImportError> {
+    let digest = crate::source_db_stage::SourceDbStage::sealed_content_digest;
+    if captured != observed.map(digest).transpose()? {
+        return Err(SourceDbImportError::CutoverUnsettled);
+    }
+    Ok(())
+}
+
+async fn observe_import_cutover(
+    store: &HubStore,
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    selected_car_id: i64,
+    limits: SourceDbReadLimits,
+    standalone_history: Option<Sha256Digest>,
+) -> Result<SourceDbOpenSession, SourceDbImportError> {
+    let dir = store.imports_dir();
+    let observed =
+        read_import_session(source, password, selected_car_id, limits, Some(&dir)).await?;
+    require_same_standalone_history(
+        standalone_history,
+        observed.standalone.as_ref().map(|owned| owned.stage()),
+    )?;
+    Ok(observed.session)
+}
+
 struct ImportGenerationGuard<'a> {
     store: &'a HubStore,
     run_id: Option<Uuid>,

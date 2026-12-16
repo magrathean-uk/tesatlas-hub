@@ -123,6 +123,7 @@ pub(crate) struct DirectSnapshotCapture {
     pub materialised_charges: Vec<ProjectionCharge>,
     pub updates_v2_2: DirectUpdatesSourceV2_2,
     pub open_session: SourceDbOpenSession,
+    pub standalone_history: Option<OwnedSourceDbStage>,
     pub physical_stage: Option<crate::source_db_stage::OwnedSourceDbStage>,
     pub compatibility_charge_samples: Option<crate::source_db_stage::OwnedSourceDbStage>,
     pub position_checkpoint: Option<crate::source_db_reader::SourceDbPositionCheckpoint>,
@@ -457,6 +458,10 @@ where
                 schema.clone(),
                 progress.clone(),
                 physical_stage.as_mut().map(OwnedSourceDbStage::stage_mut),
+                match stage_capture {
+                    DirectStageCapture::None => None,
+                    DirectStageCapture::ChargeSamples(dir) | DirectStageCapture::PhysicalHistory(dir) => Some(dir),
+                },
             )
             .await
             {
@@ -539,6 +544,7 @@ async fn write_direct_full_snapshot_once(
     schema: SourceDbSchemaInfo,
     progress: SourceDbMigrationProgressReporter,
     physical_positions: Option<&mut SourceDbStage>,
+    imports_dir: Option<&Path>,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError> {
     let total_rows = direct_source_row_count(source_counts)?;
     progress.report(SourceDbMigrationPhase::Metadata, 0, total_rows);
@@ -671,6 +677,7 @@ async fn write_direct_full_snapshot_once(
         schema,
         progress,
         physical_positions,
+        imports_dir,
     )
     .await;
     let lane_finish = lane.finish().await;
@@ -1142,9 +1149,11 @@ async fn write_from_session(
     schema: SourceDbSchemaInfo,
     progress: SourceDbMigrationProgressReporter,
     physical_positions: Option<&mut SourceDbStage>,
+    imports_dir: Option<&Path>,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError> {
-    let open_session =
-        read_open_session_in_client(client, selected_car_id_i16, read_limits).await?;
+    let captured_session =
+        read_open_session_in_client(client, selected_car_id_i16, read_limits, imports_dir).await?;
+    let open_session = captured_session.session;
     let mut schema_22_retained_rows = 0_usize;
     let global_settings =
         read_settings_v2_2(client, read_limits, &mut schema_22_retained_rows).await?;
@@ -1446,6 +1455,7 @@ async fn write_from_session(
         materialised_charges,
         updates_v2_2,
         open_session,
+        standalone_history: captured_session.standalone,
         physical_stage: None,
         compatibility_charge_samples: None,
         position_checkpoint: None,

@@ -234,6 +234,7 @@ fn refresh(fixture: &Fixture, root: &Path, name: &str, history: &SourceDbHistory
             materialised_car: &fixture.car,
             materialised_drives: &projected.snapshot.drives,
             materialised_charges: &projected.snapshot.charges,
+            standalone_history: None,
             charge_sample_stage: Some(samples.stage()),
         },
         &fixture.binding,

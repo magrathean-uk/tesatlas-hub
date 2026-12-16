@@ -484,6 +484,13 @@ const LEDGER: &[Pin] = &[
             "Check the pack map, physical catalogue and compatibility lineage under one read-only snapshot. No projector, publication, row or wire changes.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "92d3739c63251e1979fde8b200dfcedc2bb2260d98d8e264a6a1f17ee349ff42",
+        decision: Decision::NoOutputChange(
+            "Standalone positions already travel in the direct position stream and the physical snapshot. Page their duplicate local import seed and compare the sealed rows at cutover. Neither the source projection nor any pack row changes.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -536,6 +543,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "ccb48dfd778173d9be8351b0b9660860d2e7a24dde3562909b220badc975308b",
     "52d766fff1fb5095865b918ab2534a04351db9beff0e70becc2733f63bd7793a",
     "6265255482c29338adaf28bf38e86b6d8277366070ccef3659524bd334a102eb",
+    "a8600442730ea8e279bb23236f564645c6264da8963eb1acfb252a9f38eba115",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

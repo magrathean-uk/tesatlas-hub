@@ -422,6 +422,7 @@ fn publish_captured(
             materialised_car: &fixture.car,
             materialised_drives: &projected.snapshot.drives,
             materialised_charges: &projected.snapshot.charges,
+            standalone_history: None,
             charge_sample_stage: None,
         },
         &fixture.binding,

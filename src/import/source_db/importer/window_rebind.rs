@@ -40,6 +40,7 @@ fn publish_window_rebind(
         car: run.materialised_car,
         drives: run.materialised_drives,
         charges: run.materialised_charges,
+        standalone_history: run.standalone_history,
         charge_sample_stage: run.charge_sample_stage,
     };
     // The base state is transferred without the seam rows its lens held.

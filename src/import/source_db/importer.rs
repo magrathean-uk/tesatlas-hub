@@ -64,7 +64,7 @@ use crate::{
     },
     source_db_projection::{SourceDbOpenSession, SourceDbWatermark},
     source_db_reader::{
-        SourceDbReadLimits, read_open_session, read_selected_car,
+        SourceDbReadLimits, read_import_session, read_selected_car,
     },
     source_db_stage::{SourceDbStage, SourceDbStageFormat, SourceDbStageTable},
     updates_delivery::{
@@ -253,9 +253,7 @@ async fn settle_captured_session<F, Fut>(
 ) -> Result<SourceDbCutoverReconciliation, SourceDbImportError>
 where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<
-            Output = Result<SourceDbOpenSession, crate::source_db_reader::SourceDbReaderError>,
-        >,
+    Fut: std::future::Future<Output = Result<SourceDbOpenSession, SourceDbImportError>>,
 {
     captured
         .validate()
@@ -1135,6 +1133,7 @@ async fn import_pass(
         return Err(StoreError::ImportGenerationConflict.into());
     }
     let open_session = first_capture.open_session;
+    let captured_digest = standalone_cutover_digest(&first_capture.standalone_history, cutover_policy)?;
     let materialised_car = first_capture.materialised_car;
     let materialised_drives = first_capture.materialised_drives;
     let materialised_charges = first_capture.materialised_charges;
@@ -1150,7 +1149,14 @@ async fn import_pass(
         .map(|_| (materialised_drives.clone(), materialised_charges.clone()));
     let source_basis = SourceDbImportBasis::of(&materialised_drives, &materialised_charges);
     let cutover = match settle_captured_session(open_session, cutover_policy, || {
-        read_open_session(source, password, selected_car_id, limits)
+        observe_import_cutover(
+            store,
+            source,
+            password,
+            selected_car_id,
+            limits,
+            captured_digest,
+        )
     })
     .await
     {
@@ -1160,6 +1166,7 @@ async fn import_pass(
             return Err(error);
         }
     };
+    let standalone_history = first_capture.standalone_history.as_ref().map(|owned| owned.stage());
     // The tail always comes from the history snapshot. Credential/collector
     // handover additionally requires a settled source; explicit history-only
     // publication needs no ownership transfer or later source observation.
@@ -1292,6 +1299,7 @@ async fn import_pass(
                     drives: &materialised_drives,
                     charges: Some(&materialised_charges),
                     charge_sample_stage,
+                    standalone_history,
                     sample_pack_plan: physical_seam.as_ref(),
                     sample_stage_planned: history.is_some(),
                 },
@@ -1357,6 +1365,7 @@ async fn import_pass(
                 drives: &materialised_drives,
                 charges: Some(&materialised_charges),
                 charge_sample_stage,
+                standalone_history,
                 sample_pack_plan: physical_seam.as_ref(),
                 sample_stage_planned: history.is_some(),
             }),
@@ -1486,6 +1495,7 @@ async fn import_pass(
                     materialised_car: &materialised_car,
                     materialised_drives: &materialised_drives,
                     materialised_charges: &materialised_charges,
+                    standalone_history,
                     charge_sample_stage: physical_stage
                         .as_ref()
                         .map(|stage| stage.stage())
@@ -1575,6 +1585,7 @@ async fn import_pass(
                 materialised_car: &materialised_car,
                 materialised_drives: &materialised_drives,
                 materialised_charges: &materialised_charges,
+                standalone_history,
                 charge_sample_stage: physical_stage.as_ref().map(|stage| stage.stage()).or_else(
                     || {
                         compatibility_charge_samples
@@ -1731,6 +1742,7 @@ async fn import_pass(
                 drives: &materialised_drives,
                 charges: Some(&materialised_charges),
                 charge_sample_stage,
+                standalone_history,
                 sample_pack_plan: physical_seam.as_ref(),
                 sample_stage_planned: history.is_some(),
             },
@@ -1754,6 +1766,7 @@ async fn import_pass(
                 drives: &materialised_drives,
                 charges: Some(&materialised_charges),
                 charge_sample_stage,
+                standalone_history,
                 sample_pack_plan: physical_seam.as_ref(),
                 sample_stage_planned: history.is_some(),
             },
@@ -1778,6 +1791,7 @@ async fn import_pass(
                 drives: &materialised_drives,
                 charges: Some(&materialised_charges),
                 charge_sample_stage,
+                standalone_history,
                 sample_pack_plan: physical_seam.as_ref(),
                 sample_stage_planned: history.is_some(),
             },
