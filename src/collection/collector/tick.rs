@@ -275,6 +275,16 @@ fn store_inventory_in_transaction(
     Ok(created || changed)
 }
 
+/// SQLite refused the write lock before the capture transaction began.
+/// A failed write or commit has different recovery rules.
+fn busy_capture_begin(error: &CollectorError) -> bool {
+    matches!(
+        error,
+        CollectorError::Store(StoreError::Begin(sql))
+            if sql.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+    )
+}
+
 /// An error that ends the run rather than failing one tick's store write: the loss
 /// of the admission (C3 R47) or the end of the collection window (M04-T01).
 fn ends_the_run(error: &CollectorError) -> bool {
@@ -320,7 +330,7 @@ struct TickBatch {
     inventory: Option<Vec<Vehicle>>,
     discoveries: Vec<DiscoveryItem>,
     snapshots: Vec<SnapshotItem>,
-    /// Earlier full-volume replies prepended to this tick, before its fresh reads.
+    /// Earlier held replies prepended to this tick, before its fresh reads.
     retried: usize,
     hub_events: Vec<HubEventItem>,
     failures: Vec<VehicleCollectionFailure>,
@@ -1158,7 +1168,7 @@ async fn commit_tick(
     }
     // Only fresh replies can end an outage. Include the earlier polls in
     // gate selection, identity resolution and publication like any full read.
-    scheduler.prepend_volume_retries(&mut batch);
+    scheduler.prepend_held_polls(&mut batch);
     let other_writes = !recovered.is_empty() || tick_needs_transaction(scheduler, &batch, &tick);
     // The request counters join the tick (C3 R5, R25): Fleet polling writes them in
     // every commit that has any change, the Owner-wire counts ride on a commit that
@@ -1347,15 +1357,16 @@ async fn commit_tick(
         Err(error) if ends_the_run(&error) => return Err(error),
         Err(error) => {
             log_commit_failure(&error);
-            let full = scheduler.is_direct_recorder()
-                && matches!(&error,
-                    CollectorError::Store(
-                        StoreError::LifecycleWrite(sql)
-                        | StoreError::AppendObservation(sql)
-                        | StoreError::Begin(sql)
-                    ) if sql.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
-                );
-            scheduler.failed_capture_tick(tick, batch, now, full);
+            let retry_polls = scheduler.is_direct_recorder()
+                && (busy_capture_begin(&error)
+                    || matches!(&error,
+                        CollectorError::Store(
+                            StoreError::LifecycleWrite(sql)
+                            | StoreError::AppendObservation(sql)
+                            | StoreError::Begin(sql)
+                        ) if sql.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
+                    ));
+            scheduler.failed_capture_tick(tick, batch, now, retry_polls);
             return Ok(TickOutcome::Failed);
         }
     };
@@ -1593,7 +1604,7 @@ impl VehicleScheduler {
         tick: PendingTick,
         mut batch: TickBatch,
         now: Instant,
-        volume_full: bool,
+        retry_polls: bool,
     ) {
         if self.continuous_recording {
             for item in &batch.snapshots {
@@ -1605,11 +1616,11 @@ impl VehicleScheduler {
         }
         self.commit_failed(tick, now);
         // An unrelated failure before commit must not consume a retry.
-        if !volume_full {
+        if !retry_polls {
             batch.snapshots.truncate(batch.retried);
         }
         if !batch.snapshots.is_empty() {
-            self.hold_full_volume_polls(batch);
+            self.hold_failed_polls(batch);
         }
     }
 }

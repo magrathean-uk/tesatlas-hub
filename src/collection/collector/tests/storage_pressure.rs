@@ -203,6 +203,15 @@ fn moving_or_charging_poll(bed: &mut TickBed, car: u64, time: i64) -> SnapshotIt
 
 #[tokio::test]
 async fn full_volume_recovers_before_sleep_without_another_poll() {
+    recover_before_sleep(false).await;
+}
+
+#[tokio::test]
+async fn busy_writer_recovers_both_polls_before_sleep_without_another_poll() {
+    recover_before_sleep(true).await;
+}
+
+async fn recover_before_sleep(busy_writer: bool) {
     let seam = Arc::new(SupervisedCollectorTestSeam::default());
     SUPERVISED_COLLECTOR_TEST_SEAM
         .scope(seam.clone(), async {
@@ -231,27 +240,36 @@ async fn full_volume_recovers_before_sleep_without_another_poll() {
             for car in [1, 2] {
                 batch.admit_snapshot(moving_or_charging_poll(&mut bed, car, time), bed.now());
             }
-            seam.tick_volume_full.store(true, Ordering::SeqCst);
+            let blocked = busy_writer.then(|| {
+                let db = rusqlite::Connection::open(bed.store.database_path()).unwrap();
+                db.execute_batch("BEGIN IMMEDIATE").unwrap();
+                db
+            });
+            seam.tick_volume_full.store(!busy_writer, Ordering::SeqCst);
             assert!(matches!(bed.commit(batch).await, TickOutcome::Failed));
+            if let Some(db) = blocked {
+                db.execute_batch("ROLLBACK").unwrap();
+                seam.tick_volume_full.store(true, Ordering::SeqCst);
+            }
             bed.advance(Duration::from_secs(120));
             // The first discovery can hit the same storage fault. No car
             // should have to wake up to supply another full response.
             let asleep = || vec![core_vehicle(1, "asleep"), core_vehicle(2, "asleep")];
             assert!(matches!(bed.list(asleep()).await, TickOutcome::Failed));
-            assert_eq!(bed.scheduler.full_volume_polls.len(), 2);
+            assert_eq!(bed.scheduler.held_polls.len(), 2);
             seam.tick_volume_full.store(false, Ordering::SeqCst);
             // A different rollback on recovery must leave the pending
             // replies intact, without duplicating them on the next try.
             bed.advance(Duration::from_secs(60));
             seam.set_tick_commit_fault(true);
             assert!(matches!(bed.list(asleep()).await, TickOutcome::Failed));
-            assert_eq!(bed.scheduler.full_volume_polls.len(), 2);
+            assert_eq!(bed.scheduler.held_polls.len(), 2);
             seam.set_tick_commit_fault(false);
             bed.advance(Duration::from_secs(60));
             let sleep = bed.list(asleep()).await;
             assert!(matches!(sleep, TickOutcome::Committed { wrote: true, .. }));
             assert_eq!(
-                bed.scheduler.full_volume_polls.len(),
+                bed.scheduler.held_polls.len(),
                 0,
                 "recovery depended on waking the cars"
             );
@@ -385,21 +403,21 @@ fn full_volume_retries_are_bounded_and_require_the_same_vehicle() {
             batch.admit_snapshot(make(car, i), bed.now());
         }
     }
-    bed.scheduler.hold_full_volume_polls(batch);
-    assert_eq!(bed.scheduler.full_volume_polls.len(), 16);
+    bed.scheduler.hold_failed_polls(batch);
+    assert_eq!(bed.scheduler.held_polls.len(), 16);
 
     let mut fresh = TickBatch::default();
     let mut different = make(1, 10);
     different.vehicle.vin = "replacement".into();
     fresh.admit_snapshot(different, bed.now());
-    bed.scheduler.prepend_volume_retries(&mut fresh);
+    bed.scheduler.prepend_held_polls(&mut fresh);
     assert_eq!(fresh.snapshots.len(), 1);
-    assert_eq!(bed.scheduler.full_volume_polls.len(), 8);
+    assert_eq!(bed.scheduler.held_polls.len(), 8);
 
     let mut fresh = TickBatch::default();
     fresh.admit_snapshot(make(2, 10), bed.now());
-    bed.scheduler.prepend_volume_retries(&mut fresh);
-    assert!(bed.scheduler.full_volume_polls.is_empty());
+    bed.scheduler.prepend_held_polls(&mut fresh);
+    assert!(bed.scheduler.held_polls.is_empty());
     assert_eq!(fresh.snapshots.len(), 9);
     assert!(fresh.snapshots.iter().all(|p| p.vehicle.id == core_id(2)));
     for (n, a) in fresh.snapshot_admissions.iter().enumerate() {
@@ -410,7 +428,7 @@ fn full_volume_retries_are_bounded_and_require_the_same_vehicle() {
 
     let mut failed = TickBatch::default();
     failed.admit_snapshot(make(1, 11), bed.now());
-    bed.scheduler.hold_full_volume_polls(failed);
+    bed.scheduler.hold_failed_polls(failed);
     let mut listed = TickBatch::default();
     let mut replacement = core_vehicle(1, "asleep");
     replacement.vin = "replacement".into();
@@ -418,9 +436,9 @@ fn full_volume_retries_are_bounded_and_require_the_same_vehicle() {
         vehicle: replacement,
         received_at_ms: 12,
     });
-    bed.scheduler.prepend_volume_retries(&mut listed);
+    bed.scheduler.prepend_held_polls(&mut listed);
     assert!(listed.snapshots.is_empty());
-    assert!(bed.scheduler.full_volume_polls.is_empty());
+    assert!(bed.scheduler.held_polls.is_empty());
 }
 
 #[tokio::test]
@@ -435,7 +453,7 @@ async fn full_volume_does_not_hold_window_polls_or_other_write_failures() {
                 seam.tick_volume_full.store(!continuous, Ordering::SeqCst);
                 seam.set_tick_commit_fault(continuous);
                 assert!(matches!(bed.read_due().await.1, TickOutcome::Failed));
-                assert!(bed.scheduler.full_volume_polls.is_empty());
+                assert!(bed.scheduler.held_polls.is_empty());
                 seam.tick_volume_full.store(false, Ordering::SeqCst);
                 seam.set_tick_commit_fault(false);
             }
@@ -473,7 +491,7 @@ async fn empty_ticks_cannot_extend_a_storage_outage_or_lose_the_pending_gap() {
             assert_eq!(seam.tick_commit_attempts.load(Ordering::SeqCst), attempts);
             assert_eq!(bed.scheduler.account.wait, Some(first));
             assert_eq!(bed.scheduler.account.store_failures, 1);
-            assert_eq!(bed.scheduler.full_volume_polls.len(), 1);
+            assert_eq!(bed.scheduler.held_polls.len(), 1);
             seam.tick_volume_full.store(false, Ordering::SeqCst);
             // A longer account wait must not postpone local recovery.
             bed.scheduler.account.wait =
@@ -484,14 +502,14 @@ async fn empty_ticks_cannot_extend_a_storage_outage_or_lose_the_pending_gap() {
                 (0, TickOutcome::Committed { wrote: true, .. })
             ));
             assert_eq!(bed.scheduler.account.store_failures, 0);
-            assert_eq!(bed.scheduler.full_volume_polls.len(), 1);
+            assert_eq!(bed.scheduler.held_polls.len(), 1);
             let (reads, outcome) = bed.read_due().await;
             assert_eq!(reads, 1);
             assert!(matches!(
                 outcome,
                 TickOutcome::Committed { wrote: true, .. }
             ));
-            assert!(bed.scheduler.full_volume_polls.is_empty());
+            assert!(bed.scheduler.held_polls.is_empty());
             assert_eq!(bed.scheduler.account.store_failures, 0);
             assert_eq!(bed.store.collection_gaps(8).unwrap().len(), 2);
         })

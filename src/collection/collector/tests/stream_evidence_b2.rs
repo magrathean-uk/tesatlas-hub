@@ -688,6 +688,126 @@ async fn ct31g_a_prior_delivered_discovery_advances_the_evidence() {
 }
 
 #[tokio::test]
+async fn continuous_stream_retries_the_same_frame_after_a_busy_begin() {
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .scope(seam.clone(), async {
+            let mut bed = StreamBed::new();
+            bed.core.scheduler.continuous_recording = true;
+            let start = StreamBed::now_ms();
+            let moving = |stamp| frame(stamp, Some("D"), Some(23), Some(10));
+            bed.dispatch(bed.telemetry(moving(start)));
+            let other = rusqlite::Connection::open(bed.store.database_path()).unwrap();
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            // Release only after the first attempt returns, even on a slow builder.
+            let blocker = std::sync::Mutex::new(Some(other));
+            seam.set_stream_commit_hook(Arc::new(move || {
+                if let Some(db) = blocker.lock().unwrap().take() {
+                    db.execute_batch("ROLLBACK").unwrap();
+                }
+            }));
+            for stamp in [start + 250, start + 500] {
+                bed._events.try_send(bed.telemetry(moving(stamp))).unwrap();
+            }
+            let result = drain_stream_events_with_cache(
+                &bed.store,
+                &mut bed.core.scheduler,
+                std::slice::from_mut(&mut bed.runtime),
+                &mut bed.cache,
+            )
+            .await
+            .expect("retain the blocked frame");
+            assert!(!result.backlog);
+            let db = bed.store.open().unwrap();
+            let mut rows = db
+                .prepare(
+                    "SELECT row_json FROM lifecycle_open_rows WHERE source_table = 'positions'",
+                )
+                .unwrap();
+            let mut stamps = rows
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .map(|row| {
+                    serde_json::from_str::<serde_json::Value>(&row.unwrap()).unwrap()["date_ms"]
+                        .as_i64()
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            stamps.sort_unstable();
+            assert_eq!(stamps, [start, start + 250, start + 500]);
+        })
+        .await;
+}
+
+fn busy_frame_begin() -> CollectorError {
+    CollectorError::Store(StoreError::Begin(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+        None,
+    )))
+}
+
+#[tokio::test]
+async fn continuous_stream_keeps_the_head_on_cancellation_and_honours_admission_loss() {
+    let mut bed = StreamBed::new();
+    bed.core.scheduler.continuous_recording = true;
+    let fence = AdmissionFence::default();
+    bed.core.scheduler.guard_writes_with(fence.clone());
+    let queued = bed.core.clock.mono_now();
+    let stamp = StreamBed::now_ms();
+    bed.runtime
+        .hold_front(Box::new(frame(stamp, Some("D"), Some(12), Some(4))), queued);
+    {
+        // Dropping the drain at its only await must leave the frame for the stop.
+        let mut waiting = std::pin::pin!(retry_busy_stream_frame(
+            &bed.store,
+            &mut bed.core.scheduler,
+            &mut bed.runtime,
+            &mut bed.cache,
+            busy_frame_begin(),
+        ));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+    }
+    let held = bed
+        .runtime
+        .held_frame
+        .as_ref()
+        .unwrap()
+        .refused
+        .as_ref()
+        .unwrap();
+    assert_eq!((held.0.timestamp_ms, held.1), (stamp, queued));
+    fence.set();
+    let error = retry_busy_stream_frame(
+        &bed.store,
+        &mut bed.core.scheduler,
+        &mut bed.runtime,
+        &mut bed.cache,
+        busy_frame_begin(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, CollectorError::SensitiveAccessUnavailable));
+    assert_eq!(bed.stored_frames(), 0);
+}
+
+#[test]
+fn continuous_stream_does_not_retry_failed_writes_or_other_begin_errors() {
+    assert!(busy_capture_begin(&busy_frame_begin()));
+    assert!(!busy_capture_begin(&CollectorError::Store(
+        StoreError::LifecycleWrite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            None,
+        ),)
+    )));
+    assert!(!busy_capture_begin(&CollectorError::Store(
+        StoreError::Begin(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
+            None,
+        ),)
+    )));
+}
+
+#[tokio::test]
 async fn stream_pace_a_slow_commit_is_logged_with_its_duration() {
     // STREAM-PACE: the collector loop stalled for tens of seconds and the log could
     // not say whether the commits were the cause. A commit over 500 ms is logged with

@@ -1093,7 +1093,7 @@ impl VehicleScheduler {
     }
 }
 
-/// A poll whose transaction ran out of space. Only the current direct
+/// A poll held for lack of space or a busy writer. Only the current direct
 /// recorder can retry it, through the next receipt for this same vehicle.
 struct HeldPoll {
     item: SnapshotItem,
@@ -1101,7 +1101,7 @@ struct HeldPoll {
 }
 
 impl VehicleScheduler {
-    fn hold_full_volume_polls(&mut self, batch: TickBatch) {
+    fn hold_failed_polls(&mut self, batch: TickBatch) {
         // Store backoff limits how many replies can arrive. Bound memory
         // independently of backoff and leave room for a second car. Keep
         // only the existing, projected replies, never a transport buffer.
@@ -1109,7 +1109,7 @@ impl VehicleScheduler {
         const TOTAL: usize = 16;
         let mut dropped = 0;
         for (index, item) in batch.snapshots.into_iter().enumerate() {
-            let waiting = &mut self.full_volume_polls;
+            let waiting = &mut self.held_polls;
             if waiting.len() >= TOTAL
                 || waiting
                     .iter()
@@ -1129,19 +1129,19 @@ impl VehicleScheduler {
         }
         if dropped != 0 {
             tracing::warn!(target: "recorder.capacity", dropped,
-                "recorder poll retry limit reached while storage is full");
+                "recorder poll retry limit reached while storage is unavailable");
         }
     }
 
-    fn prepend_volume_retries(&mut self, batch: &mut TickBatch) {
-        if self.full_volume_polls.is_empty()
+    fn prepend_held_polls(&mut self, batch: &mut TickBatch) {
+        if self.held_polls.is_empty()
             || (batch.snapshots.is_empty() && batch.discoveries.is_empty())
         {
             return;
         }
         let mut snapshots = Vec::new();
         let mut admissions = Vec::new();
-        for held in std::mem::take(&mut self.full_volume_polls) {
+        for held in std::mem::take(&mut self.held_polls) {
             let car = &held.item.vehicle;
             let mut fresh = batch
                 .snapshots
@@ -1151,7 +1151,7 @@ impl VehicleScheduler {
                 .filter(|v| v.id == car.id)
                 .peekable();
             if fresh.peek().is_none() {
-                self.full_volume_polls.push(held);
+                self.held_polls.push(held);
                 continue;
             }
             if fresh.any(|vehicle| vehicle.vin != car.vin) {
