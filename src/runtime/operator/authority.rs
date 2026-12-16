@@ -1857,9 +1857,11 @@ impl SupervisorThread {
                             retry.outcome(),
                         );
                     }
-                    // A request for a fresh compatibility base (issue #106) that
-                    // is due starts the publication thread when none runs.
-                    if lineage_rebase_spawn_due(controller.lineage_rebase_due(), &mut publications)
+                    // Publish a newly registered recorder even before the
+                    // first closure. Leave a failed publication on its own
+                    // retry timer. Explicit rebase requests retain theirs.
+                    let bootstrap = retry.wait(std::time::Instant::now()).is_none();
+                    if lineage_rebase_spawn_due(controller.publication_due(bootstrap), &mut publications)
                     {
                         spawn_handback_publication(
                             controller.data_dir(),

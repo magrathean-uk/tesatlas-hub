@@ -415,7 +415,7 @@ impl HubStore {
         &self,
         candidate: &crate::sync::physical_fragments::StagedPhysicalProjectionV3,
     ) -> Result<PendingPhysicalV3Admission, StoreError> {
-        if self.v2_projection_binding(candidate.binding.vehicle_id)? != candidate.binding {
+        if self.physical_projection_binding(candidate.binding.vehicle_id)? != candidate.binding {
             return Err(StoreError::PhysicalV3AdmissionInvalid);
         }
         self.verify_physical_v3_candidate(candidate)
@@ -1501,7 +1501,7 @@ impl HubStore {
         if !stored_matches {
             return Err(StoreError::PhysicalV3AdmissionConflict);
         }
-        let current_binding = Self::v2_projection_binding_in(&transaction, vehicle_id)
+        let current_binding = Self::physical_projection_binding_in(&transaction, vehicle_id)
             .map_err(|_| StoreError::PhysicalV3AdmissionInvalid)?;
         if self.installation_id()? != computed.installation_id
             || !self.vehicle_is_active(vehicle_id)?
@@ -1764,7 +1764,7 @@ impl HubStore {
             return Err(StoreError::PhysicalV3AdmissionConflict);
         }
         let current_binding = self
-            .v2_projection_binding(vehicle_id)
+            .physical_projection_binding(vehicle_id)
             .map_err(|_| StoreError::PhysicalV3AdmissionInvalid)?;
         if self.installation_id()? != computed.installation_id
             || !self.vehicle_is_active(vehicle_id)?
@@ -2103,7 +2103,7 @@ impl HubStore {
                 |row| row.get(0),
             )
             .map_err(StoreError::Query)?;
-        let binding = Self::v2_projection_binding_in(&transaction, vehicle_id).ok();
+        let binding = Self::physical_projection_binding_in(&transaction, vehicle_id).ok();
         let seam_present = import_seam_present_in_connection(&transaction, &vehicle)?;
         let repair_layer = drive_repair_layer_in(&transaction, vehicle_id)?;
         let repair_pre_rows = active_drive_repair_keys_in(&transaction, &vehicle)?
@@ -2851,3 +2851,5 @@ impl ServedHeadCache {
         Ok(head)
     }
 }
+
+include!("recorder_history.rs");

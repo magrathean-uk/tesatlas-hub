@@ -752,7 +752,13 @@ pub(crate) fn publish_physical_handback(
     }
 
     let mut outcomes = Vec::new();
-    for vehicle_id in store.physical_v3_kept_vehicles()? {
+    let mut vehicles = store.physical_v3_kept_vehicles()?;
+    for vehicle_id in store.recorder_physical_vehicles()? {
+        if !vehicles.contains(&vehicle_id) {
+            vehicles.push(vehicle_id);
+        }
+    }
+    for vehicle_id in vehicles {
         let before = clock.held_ms();
         let outcome = publish_vehicle_handback(store, cursor_key, run, clock, vehicle_id);
         let gate_held_ms = clock.held_ms().saturating_sub(before);
@@ -929,9 +935,6 @@ fn publish_vehicle_handback(
             };
             let _phase = crate::physical_publication::HandbackPhase::start(vehicle_id, "checks");
             let basis = store.plan_basis(vehicle_id)?;
-            let Some(kept) = basis.kept.as_ref() else {
-                return Ok(HandbackPhysicalOutcome::Pruned);
-            };
             if basis.import_publication_pending {
                 return Ok(withheld_handback("an import's publication is pending"));
             }
@@ -940,32 +943,58 @@ fn publish_vehicle_handback(
                     "a window's handback has not reached the store's coverage yet",
                 ));
             }
-            let Some(head) = &basis.head else {
-                return Ok(match forget_physical_kept(store, &gate, vehicle_id) {
-                    Ok(()) => HandbackPhysicalOutcome::Pruned,
-                    Err(reason) => {
-                        withheld_handback(format!("the kept record was not forgotten: {reason}"))
-                    }
-                });
-            };
-            if !head.blocked && store.physical_v3_current_head_served(vehicle_id)? == Some(true) {
-                return Ok(HandbackPhysicalOutcome::Current);
+            if basis.kept.is_some() {
+                let Some(head) = &basis.head else {
+                    return Ok(match forget_physical_kept(store, &gate, vehicle_id) {
+                        Ok(()) => HandbackPhysicalOutcome::Pruned,
+                        Err(reason) => withheld_handback(format!(
+                            "the kept record was not forgotten: {reason}"
+                        )),
+                    });
+                };
+                if !head.blocked && store.physical_v3_current_head_served(vehicle_id)? == Some(true)
+                {
+                    return Ok(HandbackPhysicalOutcome::Current);
+                }
             }
             if !basis.vehicle_active || basis.binding.is_none() {
                 return Ok(withheld_handback(
                     "the vehicle has no active projection binding",
                 ));
             }
-            if basis.import_revision.as_ref().is_some_and(|revision| {
-                revision.kept.is_none()
-                    || revision.kept != kept.archive.as_ref().map(|archive| archive.generation)
-                    || basis.import_intent.is_some()
-            }) {
-                return Ok(withheld_handback(
-                    "the kept base is not the committed import's",
-                ));
+            if let Some(kept) = &basis.kept {
+                if basis.import_revision.as_ref().is_some_and(|revision| {
+                    revision.kept.is_none()
+                        || revision.kept != kept.archive.as_ref().map(|archive| archive.generation)
+                        || basis.import_intent.is_some()
+                }) {
+                    return Ok(withheld_handback(
+                        "the kept base is not the committed import's",
+                    ));
+                }
+                remove_superseded_kept_files(store, vehicle_id, Some(kept));
+            } else {
+                // A failed or incomplete import must never fall back to a
+                // projection containing just the recorder's local rows.
+                if basis.import_intent.is_some()
+                    || basis.import_revision.is_some()
+                    || store.recorder_car_created(vehicle_id)?.is_none()
+                {
+                    return Ok(HandbackPhysicalOutcome::Pruned);
+                }
+                if basis
+                    .binding
+                    .as_ref()
+                    .is_some_and(|binding| binding.selected_car_id > i64::from(i16::MAX))
+                {
+                    if basis.head.is_some() {
+                        return Ok(withheld_handback("the recorder head has no local car key"));
+                    }
+                    store.assign_recorder_car_id(&gate, vehicle_id)?;
+                    // Recheck all preconditions with the persisted key.
+                    continue;
+                }
             }
-            remove_superseded_kept_files(store, vehicle_id, Some(kept));
             store.record_handback_candidate(
                 run,
                 &gate,
@@ -979,7 +1008,7 @@ fn publish_vehicle_handback(
             basis
         };
 
-        let kept = basis.kept.as_ref().expect("PREFLIGHT admitted a kept base");
+        let kept = basis.kept.as_ref();
         let mut built = Some(clock.build(|| {
             build_vehicle_handback(store, cursor_key, kept, &basis, &mut scratch, now)
         }));
@@ -1124,7 +1153,7 @@ fn cleanup_handback_attempt(
 fn build_vehicle_handback(
     store: &HubStore,
     cursor_key: &CursorKey,
-    kept: &crate::db::PhysicalV3Kept,
+    kept: Option<&crate::db::PhysicalV3Kept>,
     basis: &crate::db::PlanBasis,
     scratch: &mut HandbackScratch,
     now: i64,
@@ -1135,34 +1164,57 @@ fn build_vehicle_handback(
         .expect("PREFLIGHT admitted a binding");
     let vehicle_id = binding.vehicle_id;
     let refuse = |reason| Ok(HandbackBuildResult::Answer(withheld_handback(reason)));
-    let source_bytes = match std::fs::read(kept_source_path(store, vehicle_id, kept)) {
-        Ok(bytes) if Sha256Digest::of_bytes(&bytes).to_string() == kept.source => bytes,
-        Ok(_) => return refuse("the kept source sessions differ from their record".to_owned()),
-        Err(error) => return refuse(format!("the kept source sessions: {error}")),
+    let (source, source_bytes, packs, stored, roots) = if let Some(kept) = kept {
+        let source_bytes = match std::fs::read(kept_source_path(store, vehicle_id, kept)) {
+            Ok(bytes) if Sha256Digest::of_bytes(&bytes).to_string() == kept.source => bytes,
+            Ok(_) => return refuse("the kept source sessions differ from their record".to_owned()),
+            Err(error) => return refuse(format!("the kept source sessions: {error}")),
+        };
+        let source: KeptPhysicalSource = match serde_json::from_slice(&source_bytes) {
+            Ok(source) => source,
+            Err(error) => return refuse(format!("the kept source sessions: {error}")),
+        };
+        if source.binding != *binding {
+            return refuse("the kept source sessions name another projection binding".to_owned());
+        }
+        let seam = crate::physical_publication::HandbackPhase::start(vehicle_id, "seam");
+        let (dry, stored) = store.dry_run_handback_with_rows(
+            vehicle_id,
+            binding.selected_car_id,
+            &source.drives,
+            &source.charges,
+        )?;
+        drop(seam);
+        if !dry.ahead.restated_drives.is_empty() || !dry.ahead.restated_charges.is_empty() {
+            return Ok(HandbackBuildResult::Answer(
+                HandbackPhysicalOutcome::Restates,
+            ));
+        }
+        let packs = dry.ahead.packs;
+        (source, source_bytes, packs, stored, None)
+    } else {
+        use crate::import::source_db::seam::{HubCoverage, SeamPackPlan, SeamPlan};
+        let source = KeptPhysicalSource {
+            binding: binding.clone(),
+            drives: Vec::new(),
+            charges: Vec::new(),
+        };
+        let packs = SeamPackPlan::for_plan(&HubCoverage::default(), &SeamPlan::default());
+        let (roots, stored) = RecorderRoots::read(store, vehicle_id)?;
+        if stored.charge_samples.iter().any(|s| {
+            s.charger_power_kw.is_none()
+                || s.charge_energy_added_kwh.is_none()
+                || s.ideal_range_km.is_none()
+        }) {
+            return refuse("a recorded charge sample lacks a required schema 2.2 value".to_owned());
+        }
+        (source, Vec::new(), packs, stored, Some(roots))
     };
-    let source: KeptPhysicalSource = match serde_json::from_slice(&source_bytes) {
-        Ok(source) => source,
-        Err(error) => return refuse(format!("the kept source sessions: {error}")),
-    };
-    if source.binding != *binding {
-        return refuse("the kept source sessions name another projection binding".to_owned());
-    }
-    let seam = crate::physical_publication::HandbackPhase::start(vehicle_id, "seam");
-    let (dry, stored) = store.dry_run_handback_with_rows(
-        vehicle_id,
-        binding.selected_car_id,
-        &source.drives,
-        &source.charges,
-    )?;
-    drop(seam);
-    if !dry.ahead.restated_drives.is_empty() || !dry.ahead.restated_charges.is_empty() {
-        return Ok(HandbackBuildResult::Answer(
-            HandbackPhysicalOutcome::Restates,
-        ));
-    }
-    let packs = dry.ahead.packs;
     let early_phase = crate::physical_publication::HandbackPhase::start(vehicle_id, "early_answer");
-    let early = if basis.seam_present && basis.head.as_ref().is_some_and(|head| !head.blocked) {
+    let early = if let Some(kept) = kept
+        && basis.seam_present
+        && basis.head.as_ref().is_some_and(|head| !head.blocked)
+    {
         store
             .physical_v3_handback_plan(vehicle_id)?
             .filter(|recorded| {
@@ -1207,7 +1259,12 @@ fn build_vehicle_handback(
         let open_phase = crate::physical_publication::HandbackPhase::start(vehicle_id, "open");
         let (mut working, legacy) = match scratch
             .create()
-            .and_then(|()| open_kept_working_in_scratch(store, kept, binding, &scratch.path))
+            .and_then(|()| match kept {
+                Some(kept) => open_kept_working_in_scratch(store, kept, binding, &scratch.path),
+                None => open_recorder_stage(
+                    store, binding, &scratch.path, roots.ok_or("no recorder roots")?
+                ).map(|stage| (stage,None)),
+            })
         {
             Ok(opened) => opened,
             Err(error) => return refuse(error),
@@ -1231,7 +1288,7 @@ fn build_vehicle_handback(
         };
         if planned.stale_repairs.is_empty() {
             let span = planned.facts.as_ref().and_then(|facts| facts.span);
-            let inputs = planned.facts.as_ref().map(|facts| {
+            let inputs = planned.facts.as_ref().zip(kept).map(|(facts, kept)| {
                 handback_plan_inputs_layered(
                     handback_plan_inputs(&kept.stage, binding, &packs, span, &facts.stored, now),
                     layer_identity(planned.layer.as_ref()),
@@ -1253,7 +1310,7 @@ fn build_vehicle_handback(
                 }
                 Err(error) => return Err(error.into()),
             };
-            let conversion = legacy.and_then(|legacy| {
+            let conversion = legacy.zip(kept).and_then(|(legacy, kept)| {
                 let _phase =
                     crate::physical_publication::HandbackPhase::start(vehicle_id, "conversion");
                 match build_legacy_conversion(&scratch.path, kept, binding, &legacy, &source_bytes)
@@ -1426,7 +1483,7 @@ fn finish_vehicle_handback(
     gate: &PublicationGate,
     run_id: Uuid,
     basis: &crate::db::PlanBasis,
-    kept: &crate::db::PhysicalV3Kept,
+    kept: Option<&crate::db::PhysicalV3Kept>,
     build: &mut HandbackBuild,
     scratch: &Path,
 ) -> Result<Option<HandbackPhysicalOutcome>, SourceDbImportError> {
@@ -1449,7 +1506,7 @@ fn finish_vehicle_handback(
         return Ok(None);
     }
     let seam = HandbackPhase::start(vehicle_id, "seam");
-    let committed = store.commit_handback_seam(
+    let committed = kept.is_none() || store.commit_handback_seam(
         gate,
         vehicle_id,
         binding.selected_car_id,
@@ -1471,7 +1528,11 @@ fn finish_vehicle_handback(
     if FAIL_AFTER_HANDBACK_COMMIT.with(|fail| fail.replace(false)) {
         return Err(StoreError::InvalidImportGeneration.into());
     }
-    let coverage = crate::db::coverage_digest(build.packs.coverage().intervals());
+    let coverage = if kept.is_some() {
+        crate::db::coverage_digest(build.packs.coverage().intervals())
+    } else {
+        basis.closed_coverage_digest.clone()
+    };
     let outcome = match &mut build.plan {
         HandbackPlan::Supersede(keys) => {
             let superseded = store.supersede_stale_drive_repairs(gate, vehicle_id, keys, final_now)?;
@@ -1537,7 +1598,7 @@ fn finish_vehicle_handback(
                     tracing::warn!(%error, %vehicle_id, "the head's plan inputs were not recorded");
                 }
             }
-            if let Some(archive) = changed.conversion.take() {
+            if let (Some(archive), Some(kept)) = (changed.conversion.take(), kept) {
                 let _phase = HandbackPhase::start(vehicle_id, "conversion");
                 if let Err(reason) =
                     finish_legacy_conversion(store, gate, vehicle_id, kept, scratch, archive)
@@ -1949,7 +2010,7 @@ fn prepare_month_of_served_head(
     store: &HubStore,
     cursor_key: &CursorKey,
     clock: &HandbackGateClock<'_>,
-    kept: &crate::db::PhysicalV3Kept,
+    kept: Option<&crate::db::PhysicalV3Kept>,
     build: &mut HandbackBuild,
     scratch: &mut HandbackScratch,
     admission: &crate::db::PendingPhysicalV3Admission,
@@ -1973,6 +2034,7 @@ fn prepare_month_of_served_head(
                 &scratch.path,
             ),
             HandbackPlan::Same(_) => {
+                let kept = kept.ok_or("missing kept source for the unchanged plan")?;
                 let (mut working, _) =
                     open_kept_working_in_scratch(store, kept, binding, &scratch.path)?;
                 let stage = working.stage_mut();
@@ -2142,6 +2204,7 @@ fn lower_handback_thread_priority() {
 }
 
 // The import publication intent and its restart (issue #60).
+include!("recorder_history.rs");
 include!("import_publication.rs");
 
 #[cfg(test)]

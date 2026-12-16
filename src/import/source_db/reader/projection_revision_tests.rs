@@ -575,6 +575,13 @@ const LEDGER: &[Pin] = &[
             "Watermark counts, writer space limits, rollback cleanup, recorder gaps and lease recovery affect accounting or failed writes. Repair capture retains the same candidate rows, and the bounded SQLite writer produces identical successful packs. The imported projection and capture are unchanged.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "d67b99874ea95359eab5b2c0a976b02f5b9228df0a7f8262644dad5948190d4e",
+        decision: Decision::NoOutputChange(
+            "Build the first physical snapshot for recorder-only vehicles without changing source history. The recorder path excludes import heads, intents, revisions and kept stages, retains the source car key for every import and leaves existing capture and projected rows intact.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -640,6 +647,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "b21357a59a80156112274c67167cf9a405bfb575db0d4972dc23f903ae24249f",
     "ae95cb395491300f09c2d18454e3c39831b0af5938aa8ab39d74fffe2d8a9d6a",
     "b10d358b7e42b8f3ac4a665bb8c3bb377659051e6fddb2b9f2e952f25681d633",
+    "eba950702c8286a50ebe7c9637a8bb605a75f2d15a8907de14551bdf867de79c",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

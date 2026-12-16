@@ -2996,3 +2996,4 @@ fn intake_latency_belongs_to_one_window_and_survives_its_retries() {
 }
 
 include!("storage_pressure.rs");
+include!("recorder_history.rs");

@@ -245,6 +245,13 @@ fn v2_lineage_rebase_requests_in(
 /// catalogue path the store's own admission refuses (a symlink, a foreign
 /// owner or mode), as the read-only opener does (REV-CX-ISS106 finding 7).
 pub fn v2_lineage_rebase_due(data_dir: &Path, now_ms: i64) -> bool {
+    lineage_publication_due(data_dir, now_ms, false)
+}
+
+/// Use the supervisor's existing read-only probe for a newly discovered
+/// recorder car. Its first base can arrive after startup and before any
+/// session closes. A failed build obeys the normal publication backoff.
+pub(crate) fn lineage_publication_due(data_dir: &Path, now_ms: i64, bootstrap: bool) -> bool {
     let database = data_dir.join("hub.sqlite");
     if !matches!(admit_catalogue_paths(&database), Ok(CatalogueAdmission::Admitted)) {
         return false;
@@ -260,6 +267,7 @@ pub fn v2_lineage_rebase_due(data_dir: &Path, now_ms: i64) -> bool {
     }
     v2_lineage_rebase_requests_in(&connection)
         .is_ok_and(|requests| requests.iter().any(|(_, request)| request.is_due(now_ms)))
+        || (bootstrap && recorder_bootstrap_due_in(&connection))
 }
 
 // The fresh base itself (issue #106, task b). Under the publication gate the
