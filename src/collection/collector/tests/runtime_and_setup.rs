@@ -1888,3 +1888,67 @@ async fn stream_pace_a_stalled_consumer_with_2000_frames_queued_commits_every_fr
     drop(sender);
     stop_and_clear_manual_probe_streams(&mut streams).await;
 }
+
+#[tokio::test]
+async fn fleet_reconnect_rejects_a_partial_list_before_retiring_a_configured_car() {
+    let temporary = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temporary.path()).unwrap();
+    let key = crate::legacy_owner_credentials::load_or_create_cursor_key(temporary.path()).unwrap();
+    let cars = vec![
+        Vehicle::for_test(70, "5YJ3E1EA7KF000001", "online"),
+        Vehicle::for_test(90, "5YJ3E1EA7KF000002", "asleep"),
+    ];
+    finish_collection_for_provider(
+        &store,
+        &key,
+        &ManualCollection {
+            vehicles: cars.clone(),
+            snapshots: Vec::new(),
+            failures: Vec::new(),
+        },
+        CollectorProvider::Fleet,
+    )
+    .await
+    .unwrap();
+    let configured = || store.configured_tesla_vehicles().unwrap();
+    let original = configured();
+    assert_eq!(original.len(), 2);
+    for selection in [
+        OwnerCarSelection::All,
+        OwnerCarSelection::Implicit,
+        OwnerCarSelection::Vehicle(70),
+    ] {
+        let result = fleet_setup_inventory(&store, Ok(vec![cars[0].clone()]), selection);
+        assert_eq!(
+            configured(),
+            original,
+            "incomplete inventory changed eligibility for {selection:?}"
+        );
+        assert!(matches!(
+            result,
+            Err(CollectorError::FleetSetupInventoryMismatch)
+        ));
+    }
+    let selected =
+        fleet_setup_inventory(&store, Ok(cars.clone()), OwnerCarSelection::Vehicle(90)).unwrap();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].id.get(), 90);
+    assert_eq!(configured(), original);
+    // An invalid selection must not even reactivate a retired car.
+    accept_complete_provider_inventory(&store, CollectorProvider::Fleet, Ok(vec![cars[0].clone()]))
+        .unwrap();
+    let single = configured();
+    assert_eq!(single.len(), 1);
+    assert!(matches!(
+        fleet_setup_inventory(&store, Ok(cars.clone()), OwnerCarSelection::Vehicle(99)),
+        Err(CollectorError::NativeSetupVehicleNotFound(99))
+    ));
+    assert_eq!(configured(), single);
+    assert_eq!(
+        fleet_setup_inventory(&store, Ok(cars), OwnerCarSelection::All)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(configured(), original);
+}
