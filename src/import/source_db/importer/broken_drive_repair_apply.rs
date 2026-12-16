@@ -125,20 +125,42 @@ fn apply_drive_repairs_bounded(
         )),
         _ => Ok(DriveRepairApplyOutcome::Idle(activation)),
     };
-    let candidates = store.drive_repair_activation_candidates(vehicle_id, max_changed_rows)?;
-    if candidates.is_empty() {
-        return finish_idle(crate::db::DriveRepairActivation::default());
-    }
-    let pre_rows =
-        match drive_repair_dry_run_pre_rows(store, publication_gate, vehicle_id, &candidates)? {
-            Ok(pre_rows) => pre_rows,
-            Err(reason) => return Ok(DriveRepairApplyOutcome::Refused(reason)),
-        };
-    drive_repair_hook(store, DriveRepairHookPoint::BeforeActivation)?;
-    let activation = store.activate_drive_repairs(publication_gate, vehicle_id, &pre_rows, now_ms)?;
-    if activation.import_pending {
-        return Ok(import_pending());
-    }
+    // A later pass plans from the same input again. If this whole
+    // changed-row allowance was spent on unrepresentable totals, move
+    // past those now-superseded keys before returning to the scheduler.
+    // At most one batch can activate and publish. Never loop on a
+    // transient refusal, a changed base or a waiting component.
+    let mut retired = crate::db::DriveRepairActivation::default();
+    let mut seen = std::collections::HashSet::new();
+    let mut activation = loop {
+        let candidates = store.drive_repair_activation_candidates(vehicle_id, max_changed_rows)?;
+        if candidates.is_empty() {
+            return finish_idle(retired);
+        }
+        if candidates.iter().any(|candidate| !seen.insert(candidate.component_key)) {
+            return Ok(DriveRepairApplyOutcome::Refused(
+                "the repair plan changed during activation".into(),
+            ));
+        }
+        let pre_rows =
+            match drive_repair_dry_run_pre_rows(store, publication_gate, vehicle_id, &candidates)? {
+                Ok(pre_rows) => pre_rows,
+                Err(reason) => return Ok(DriveRepairApplyOutcome::Refused(reason)),
+            };
+        drive_repair_hook(store, DriveRepairHookPoint::BeforeActivation)?;
+        let activation = store.activate_drive_repairs(publication_gate, vehicle_id, &pre_rows, now_ms)?;
+        if activation.import_pending {
+            return Ok(import_pending());
+        }
+        if activation.unrepresentable.len() != candidates.len() {
+            break activation;
+        }
+        retired.layer = activation.layer;
+        retired.superseded.extend(activation.superseded);
+        retired.unrepresentable.extend(activation.unrepresentable);
+    };
+    activation.superseded.splice(..0, retired.superseded);
+    activation.unrepresentable.splice(..0, retired.unrepresentable);
     let Some(batch_id) = activation.batch_id else {
         return finish_idle(activation);
     };

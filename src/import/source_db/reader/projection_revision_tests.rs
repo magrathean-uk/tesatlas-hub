@@ -540,6 +540,13 @@ const LEDGER: &[Pin] = &[
             "Only the free-space check and checkpoint retry after the v81 import state migration change. Source decoding, durable history and published projections are unchanged.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "810eef99a30627e7554693b5a3a941c801708a61e079a826b80f1265418d5f29",
+        decision: Decision::NoOutputChange(
+            "Only repair admission and reporting change. An unrepresentable planned component leaves other candidates eligible. The source projection and each successful repair produce the same rows.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -600,6 +607,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "570c9a0d3ffd02d007a802174cb41d40e864a7bc85a51647bced7eaa66399294",
     "d8512171160afc5b974cb0c03a2e072985ad76ba68f594b1397313923b2d40ce",
     "56da4dca5b5283211192a533f71e11f1fa0d5fd4cbc4bf5998cca75a6628b413",
+    "43c34ff8f7b1c1a4e5fe895ad35623465b5455f48493704df37dd207b93f97ea",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

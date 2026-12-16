@@ -29,6 +29,8 @@ pub(crate) struct DriveRepairActivation {
     pub(crate) activated: Vec<[u8; 32]>,
     /// Refused by revalidation; they leave the plan.
     pub(crate) superseded: Vec<[u8; 32]>,
+    /// The subset superseded because a combined total could not be represented.
+    pub(crate) unrepresentable: Vec<([u8; 32], &'static str)>,
     /// Still planned: their materialised rows are not the dry run's.
     pub(crate) waiting: Vec<[u8; 32]>,
     /// Materialised rows written, one `sync_mutations` row each.
@@ -647,6 +649,10 @@ impl HubStore {
             let layered = match crate::import::broken_drive_repair::layer::layer_component(planned, pre, None) {
                 Ok(layered) => layered,
                 Err(error) => {
+                    use crate::import::broken_drive_repair::layer::LayerError;
+                    if let LayerError::TotalUnrepresentable(field) = error {
+                        report.unrepresentable.push((*key, field));
+                    }
                     tracing::info!(%vehicle_id, component = %hex::encode(key), %error,
                         "a planned repair cannot be layered; it leaves the plan");
                     supersede_planned_in(&transaction, &vehicle, key, now_ms)?;
