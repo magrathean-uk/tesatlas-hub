@@ -250,6 +250,42 @@ class PhysicalChangedSetProfileTests(unittest.TestCase):
         self.assertEqual(noop["receipt"]["manifest_schema"], "2.2")
         self.assertEqual(self.contract.verify_bundle()["previous_profile"], "hub-sync-v1@1.3.0")
 
+    def test_wire_alias_resolves_before_validation_and_signed_retry_uses_profile_token(self):
+        request = self.request
+        hint = json.loads((PROFILE / "examples/changes-since-physical-rebase.json").read_bytes())["hint"]
+        target = (PROFILE / "examples/signed-full-manifest-43.json").read_bytes()
+        vehicle = self.receipt["vehicle_id"]
+        alias = "tesatlas-physical-v3-delta-v1"
+        newer = {**request, "accepted_changed_set_formats": [alias]}
+        for offered in (request, newer):
+            raw = json.dumps(offered).encode()
+            self.assertTrue(self.contract.verify_rebase_body(raw, json.dumps(hint).encode(), vehicle, target))
+            self.assertEqual(self.contract.validate_request_body(raw), request)
+        # Only the input has an alias. The published signature and schema still
+        # require the single negotiated token in a retry.
+        bad = copy.deepcopy(hint)
+        bad["retry_request"]["accepted_changed_set_formats"] = [alias]
+        with self.assertRaisesRegex(self.contract.ContractError, "rebase violates"):
+            self.contract.verify_rebase_body(json.dumps(newer), json.dumps(bad), vehicle, target)
+        for tokens in ([alias, alias], [alias.upper()], [alias, *request["accepted_changed_set_formats"]]):
+            with self.assertRaises(self.contract.ContractError):
+                self.contract.validate_request_body(json.dumps({**request, "accepted_changed_set_formats": tokens}))
+
+    def test_wire_request_requires_integer_tokens_without_changing_signed_number_canonicalisation(self):
+        request = self.request
+        raw = json.dumps(request)
+        self.assertEqual(self.contract.validate_request_body(raw), request)
+        for key in ("from_sequence", "generation", "selected_car_id"):
+            value = request[key] if key in request else request["source"][key]
+            field = f'"{key}": {value}'
+            self.assertEqual(raw.count(field), 1)
+            for spelling in (f"{value}.0", f"{value}e0"):
+                encoded = raw.replace(field, f'"{key}": {spelling}')
+                self.assertEqual(json.loads(encoded), request)
+                with self.subTest(field=key, spelling=spelling), self.assertRaisesRegex(
+                        self.contract.ContractError, "integer token"):
+                    self.contract.validate_request_body(encoded)
+
     def test_signed_rebase_carries_exact_14_retry(self):
         hint = json.loads((PROFILE / "examples/changes-since-physical-rebase.json").read_text())["hint"]
         target = (PROFILE / "examples/signed-full-manifest-43.json").read_bytes()

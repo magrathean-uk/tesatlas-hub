@@ -84,7 +84,7 @@ def validate_request(request, root=PROFILE):
 
 
 def validate_request_body(raw, root=PROFILE):
-    return validate_request(inherited._bounded_json(raw, MAX_REQUEST_BYTES, "request"), root)
+    return validate_request(inherited.physical_request_body(raw), root)
 
 
 def classify_request(request, root=PROFILE):

@@ -952,6 +952,39 @@ class LiveOverlayProfileTests(unittest.TestCase):
 
     # Rebase
 
+    def test_wire_alias_resolves_before_validation_and_signed_retry_uses_profile_token(self):
+        request, hint, target, vehicle = self.stale, self.head_changed, self.head_raw, self.vehicle
+        alias = "tesatlas-physical-v3-delta-v1"
+        newer = {**request, "accepted_changed_set_formats": [alias]}
+        for offered in (request, newer):
+            raw = json.dumps(offered).encode()
+            self.assertTrue(self.contract.verify_rebase_body(raw, json.dumps(hint).encode(), vehicle, target))
+            self.assertEqual(self.contract.validate_request_body(raw), request)
+        # Only the input has an alias. The published signature and schema still
+        # require the single negotiated token in a retry.
+        bad = copy.deepcopy(hint)
+        bad["retry_request"]["accepted_changed_set_formats"] = [alias]
+        with self.assertRaisesRegex(self.contract.ContractError, "rebase violates"):
+            self.contract.verify_rebase_body(json.dumps(newer), json.dumps(bad), vehicle, target)
+        for tokens in ([alias, alias], [alias.upper()], [alias, *request["accepted_changed_set_formats"]]):
+            with self.assertRaises(self.contract.ContractError):
+                self.contract.validate_request_body(json.dumps({**request, "accepted_changed_set_formats": tokens}))
+
+    def test_wire_request_requires_integer_tokens_without_changing_signed_number_canonicalisation(self):
+        request = self.request
+        raw = json.dumps(request)
+        self.assertEqual(self.contract.validate_request_body(raw), request)
+        for key in ("from_sequence", "generation", "selected_car_id", "base_live_sequence"):
+            value = request[key] if key in request else request["source"][key]
+            field = f'"{key}": {value}'
+            self.assertEqual(raw.count(field), 1)
+            for spelling in (f"{value}.0", f"{value}e0"):
+                encoded = raw.replace(field, f'"{key}": {spelling}')
+                self.assertEqual(json.loads(encoded), request)
+                with self.subTest(field=key, spelling=spelling), self.assertRaisesRegex(
+                        self.contract.ContractError, "integer token"):
+                    self.contract.validate_request_body(encoded)
+
     def test_rebase_after_import_and_after_retention_name_a_newer_head_and_retry_from_zero(self):
         self.assertTrue(self.contract.verify_rebase(self.stale, self.head_changed, self.vehicle, self.head_raw))
         self.assertTrue(self.contract.verify_rebase(self.retained, self.retention, self.vehicle, self.next_raw))

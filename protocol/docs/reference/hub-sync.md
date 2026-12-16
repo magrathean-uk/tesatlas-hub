@@ -10,6 +10,22 @@ sequence and source binding, and advertises
 `physical_changed_set` response kind. The 1.3 signed no-op remains valid; a
 1.4 signed 409 replacement supplies the exact 1.4 retry request.
 
+The raw 1.4 and 1.5 changes-since requests use unsigned decimal integer
+tokens for `source.generation`, `source.selected_car_id`, `from_sequence` and
+the optional live profile's `base_live_sequence`. Fractional and exponential
+spellings such as `42.0` and `42e0` receive `422`, even though JSON Schema
+considers those values integral. Apply the profile ranges after checking the
+original tokens. This restriction concerns request parsing only. The signed
+response's canonical number rules are unchanged.
+
+The Hub accepts the single input alias `tesatlas-physical-v3-delta-v1` for
+the physical changed-set format. Before applying the profile schema it
+maps that alias to the published token above. The signed `retry_request`
+always uses the published spelling. Never rewrite a signed response before
+verification. The executable wire checks are `validate_request_body` in
+[the 1.4 checker](../../conformance/hub_sync_14.py) and
+[the 1.5 checker](../../conformance/hub_sync_15.py).
+
 The 1.4 selector admits only a signed schema 2.2 PhysicalV3 bootstrap; the
 retained `2.1,2.2` header spelling does not permit a 2.1 base. Before a signed
 no-op or changed set, the Hub checks the base manifest ID, SHA-256 of the exact
