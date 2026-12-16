@@ -3,8 +3,8 @@ import {
   copyFile,
   lstat,
   mkdir,
-  readFile,
   readdir,
+  readFile,
   realpath,
   rm,
   unlink,
@@ -41,11 +41,9 @@ if (outputArgument >= 0) {
     throw new Error("Explicit output must be below the managed build root");
   }
   const ownerPath = `${distributionDirectory}.tesatlas-sdk-owner.json`;
-  const owner = JSON.stringify({
-    product: "@tesatlas/sdk",
-    sourceRoot: repositoryRoot,
-    outputRoot: distributionDirectory,
-  });
+  const ownership = (product) =>
+    JSON.stringify({ product, sourceRoot: repositoryRoot, outputRoot: distributionDirectory });
+  const owner = ownership("@tesatlas/sdk");
   const physicalBuildRoot = await realpath(buildRoot);
   let parent = dirname(distributionDirectory);
   let physicalParent;
@@ -70,21 +68,31 @@ if (outputArgument >= 0) {
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
   }
-  let marker;
-  try {
-    const stat = await lstat(ownerPath);
-    if (!stat.isFile() || stat.isSymbolicLink())
-      throw new Error("Invalid SDK output ownership marker");
-    marker = await readFile(ownerPath, "utf8");
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-  if (exists || marker !== undefined) {
-    if (marker !== owner) {
-      throw new Error("Refusing to replace external output without SDK ownership marker");
+  async function readMarker(path) {
+    try {
+      const stat = await lstat(path);
+      if (!stat.isFile() || stat.isSymbolicLink())
+        throw new Error("Invalid SDK output ownership marker");
+      return await readFile(path, "utf8");
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+      return undefined;
     }
-  } else {
+  }
+
+  const marker = await readMarker(ownerPath);
+  if (marker === undefined) {
+    // Only the pre-rename SDK in this same checkout and output path can
+    // establish ownership when the current marker is absent.
+    if (exists) {
+      const previous = await readMarker(`${distributionDirectory}.teslatlas-sdk-owner.json`);
+      if (previous !== ownership("@teslatlas/sdk")) {
+        throw new Error("Refusing to replace external output without SDK ownership marker");
+      }
+    }
     await writeFile(ownerPath, owner, { flag: "wx" });
+  } else if (marker !== owner) {
+    throw new Error("Refusing to replace external output without SDK ownership marker");
   }
 }
 

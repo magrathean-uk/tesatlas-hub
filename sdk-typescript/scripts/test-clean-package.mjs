@@ -26,7 +26,50 @@ function run(executable, args, cwd) {
   return execFileSync(executable, args, { cwd, encoding: "utf8", stdio: "pipe" });
 }
 
+async function checkPreviousOutput() {
+  const buildRoot = join(temporaryRoot, "managed");
+  const outputRoot = join(buildRoot, "client");
+  const previous = `${outputRoot}.teslatlas-sdk-owner.json`;
+  const current = `${outputRoot}.tesatlas-sdk-owner.json`;
+  const sentinel = join(outputRoot, "prior.txt");
+  const owner = { product: "@teslatlas/sdk", sourceRoot: repositoryRoot, outputRoot };
+  const build = () =>
+    execFileSync(process.execPath, ["scripts/build.mjs", "--out-dir", outputRoot], {
+      cwd: repositoryRoot,
+      env: { ...process.env, CLEAN_DEVELOPMENT_BUILD_ROOT: buildRoot },
+      stdio: "pipe",
+    });
+
+  await mkdir(outputRoot, { recursive: true });
+  await writeFile(sentinel, "preserve");
+  const refusal = /Refusing to replace external output/;
+  assert.throws(build, refusal);
+  for (const mismatch of [
+    { sourceRoot: temporaryRoot },
+    { outputRoot: buildRoot },
+    { product: "@tesatlas/sdk" },
+  ]) {
+    await writeFile(previous, JSON.stringify({ ...owner, ...mismatch }));
+    assert.throws(build, refusal);
+    assert.equal(await readFile(sentinel, "utf8"), "preserve");
+  }
+  await writeFile(previous, JSON.stringify(owner));
+  build();
+  await access(join(outputRoot, "index.js"));
+  await assert.rejects(access(sentinel), { code: "ENOENT" });
+  assert.deepEqual(JSON.parse(await readFile(current, "utf8")), {
+    ...owner,
+    product: "@tesatlas/sdk",
+  });
+
+  // A stale legacy marker cannot override a different current owner.
+  await writeFile(current, JSON.stringify({ ...owner, sourceRoot: temporaryRoot }));
+  assert.throws(build, refusal);
+  await access(join(outputRoot, "index.js"));
+}
+
 try {
+  await checkPreviousOutput();
   const tarballs = [];
   const tarballPaths = [];
   for (const variant of ["clean", "stale"]) {
@@ -38,6 +81,7 @@ try {
       "scripts",
       "docs",
       "LICENSE",
+      "NOTICE",
       "README.md",
       "package.json",
       "package-lock.json",
@@ -70,6 +114,10 @@ try {
     const installed = join(consumer, "node_modules/@tesatlas/sdk");
     await mkdir(installed, { recursive: true });
     run("tar", ["-xzf", tarball, "--strip-components=1", "-C", installed], consumer);
+    assert.deepEqual(
+      await readFile(join(installed, "NOTICE")),
+      await readFile(join(repositoryRoot, "NOTICE")),
+    );
     await writeFile(join(consumer, "package.json"), '{"private":true,"type":"module"}\n');
     await cp(
       join(repositoryRoot, "tests/typecheck/public-package-api.ts"),
@@ -155,33 +203,36 @@ console.log(JSON.stringify(Object.keys(validators).sort()));`,
     "--no-fund",
     tarballPaths[0],
   ];
-  run(npmExecutable, installArguments, lifecycleConsumer);
   const importCheck = `
     const root = await import("@tesatlas/sdk");
     const node = await import("@tesatlas/sdk/node");
     if (typeof root.TesatlasError !== "function" || typeof root.createHubClient !== "undefined") throw new Error("invalid root exports");
     if (typeof node.createHubClient !== "function") throw new Error("invalid Node exports");
   `;
-  run(process.execPath, ["--input-type=module", "--eval", importCheck], lifecycleConsumer);
-  run(npmExecutable, installArguments, lifecycleConsumer);
-  run(process.execPath, ["--input-type=module", "--eval", importCheck], lifecycleConsumer);
-  run(
-    npmExecutable,
-    [
-      "uninstall",
-      "--no-save",
-      "--package-lock=false",
-      "--ignore-scripts",
-      "--no-audit",
-      "--no-fund",
-      "@tesatlas/sdk",
-    ],
-    lifecycleConsumer,
-  );
-  await assert.rejects(access(join(lifecycleConsumer, "node_modules/@tesatlas/sdk")));
-  assert.throws(() =>
-    run(process.execPath, ["--input-type=module", "--eval", importCheck], lifecycleConsumer),
-  );
+  const installed = join(lifecycleConsumer, "node_modules/@tesatlas/sdk");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(access(installed), { code: "ENOENT" });
+    run(npmExecutable, installArguments, lifecycleConsumer);
+    await access(join(installed, "package.json"));
+    run(process.execPath, ["--input-type=module", "--eval", importCheck], lifecycleConsumer);
+    run(
+      npmExecutable,
+      [
+        "uninstall",
+        "--no-save",
+        "--package-lock=false",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        "@tesatlas/sdk",
+      ],
+      lifecycleConsumer,
+    );
+    await assert.rejects(access(installed), { code: "ENOENT" });
+    assert.throws(() =>
+      run(process.execPath, ["--input-type=module", "--eval", importCheck], lifecycleConsumer),
+    );
+  }
   console.log(
     `Clean and stale builds produced identical packs; packed declaration and native install/reinstall/removal consumers passed. SHA-256: ${createHash("sha256").update(tarballs[0]).digest("hex")}`,
   );

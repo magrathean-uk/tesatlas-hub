@@ -19,6 +19,7 @@ if (
 const files = new Set(report.files.map((entry) => entry.path));
 const required = [
   "LICENSE",
+  "NOTICE",
   "README.md",
   "docs/api.md",
   "docs/architecture.md",
