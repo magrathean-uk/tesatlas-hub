@@ -2,7 +2,7 @@
 
 Hub is distributed as source. There are no current prebuilt GitHub installers.
 Existing tags and release notes describe historical source states. The current
-manifest is `2026.36.2`, with Rust edition 2024 and a minimum Rust version of 1.98.
+manifest is `2026.36.2`, with Rust edition 2024 and a minimum Rust version of 1.98.1.
 A successful build does not establish live collection or platform acceptance.
 
 ## Develop the Rust service
@@ -108,7 +108,7 @@ insufficient. The lock covers the proxy component only. It does not establish a
 working app or installed Hub.
 
 The packaging source checks select exactly the maintained Rust 1.98.1 toolchain
-for `Cargo.toml`'s `1.98` minimum and reject incompatible minimum changes. That
+for `Cargo.toml`'s `1.98.1` minimum and reject incompatible minimum changes. That
 check proves the source-level toolchain selection only; a successful local
 app build and ordinary-user install or upgrade acceptance remain required.
 

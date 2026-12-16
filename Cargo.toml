@@ -2,7 +2,7 @@
 name = "tesatlas-hub"
 version = "2026.36.2"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.98.1"
 license = "AGPL-3.0-only"
 authors = ["György Bolyki <contact@magrathean.uk>"]
 description = "Self-hosted vehicle telemetry collector and local Tesatlas sync hub"
