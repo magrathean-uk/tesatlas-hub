@@ -85,6 +85,19 @@ HTML_LINK_RE = re.compile(r'(?:href|src)="([^"]+)"')
 REMOTE_PREFIXES = ("#", "http://", "https://", "mailto:")
 # Owner-controlled legal files and their approved SHA-256 digests (owner, 2026-09-27).
 LEGAL_LOCK = "docs/legal/owner-controlled-files.sha256"
+# Keep the required paths independent of the inventory being checked.
+LEGAL_LOCK_REQUIRED = {
+    ".github/CONTRIBUTING.md",
+    "LICENSE",
+    "NOTICE",
+    "docs/governance/corporate-contributor-assignment-agreement.md",
+    "docs/governance/developer-certificate-of-origin-1.1.md",
+    "docs/governance/governance.md",
+    "docs/governance/individual-contributor-assignment-agreement.md",
+    "docs/legal/additional-terms.md",
+    "docs/legal/overview.md",
+    "docs/legal/trademarks.md",
+}
 LEGAL_LOCK_ENTRY_RE = re.compile(r"^([0-9a-f]{64})  (\S+)$")
 
 
@@ -181,12 +194,13 @@ def verify_links(repo: Path, paths: set[str]) -> list[str]:
 def verify_legal_lock(repo: Path, paths: set[str]) -> list[str]:
     """Owner-controlled legal files must match their owner-approved digests."""
     if LEGAL_LOCK not in paths:
-        return []
+        return [f"missing owner-controlled file inventory: {LEGAL_LOCK}"]
     try:
         lines = regular_file(repo, LEGAL_LOCK).read_text(encoding="utf-8", errors="strict").splitlines()
     except (LayoutError, OSError, UnicodeError):
         return [f"legal lock is unreadable: {LEGAL_LOCK}"]
     errors: list[str] = []
+    seen: set[str] = set()
     for number, line in enumerate(lines, 1):
         if not line.strip() or line.startswith("#"):
             continue
@@ -195,6 +209,10 @@ def verify_legal_lock(repo: Path, paths: set[str]) -> list[str]:
             errors.append(f"malformed legal lock entry: {LEGAL_LOCK}:{number}")
             continue
         digest, relative = match.groups()
+        if relative in seen:
+            errors.append(f"duplicate legal lock entry: {LEGAL_LOCK}:{number}: {relative}")
+            continue
+        seen.add(relative)
         if relative not in paths:
             errors.append(f"owner-controlled legal file is not tracked: {relative}")
             continue
@@ -208,6 +226,8 @@ def verify_legal_lock(repo: Path, paths: set[str]) -> list[str]:
                 f"owner-controlled legal file changed: {relative}; change it, "
                 f"and {LEGAL_LOCK}, only on the owner's explicit instruction"
             )
+    for missing in sorted(LEGAL_LOCK_REQUIRED - seen):
+        errors.append(f"missing legal lock entry: {missing}")
     return errors
 
 
