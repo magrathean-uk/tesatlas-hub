@@ -1045,3 +1045,73 @@ fn continuous_recorder_uses_a_recent_parked_odometer_without_adding_an_early_poi
         drive.distance_km
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn continuous_recorder_reports_travel_before_the_first_point_when_the_parked_reading_expired() {
+    use crate::lifecycle::drive_tests::{T0, driving, frame, parked};
+    for (delay, lead, coarse, expected) in [
+        (615_815, 0.014583, false, true),
+        (615_815, 0.006, false, false),
+        (615_815, 0.0, false, false),
+        (615_815, 0.1, true, false),
+        (314_815, 0.014583, false, false),
+    ] {
+        let directory = crate::private_tempdir().unwrap();
+        let store = HubStore::initialize(directory.path())
+            .unwrap()
+            .for_recording_run(true);
+        let (source, car) = test_registered_vehicle(&store);
+        let first = T0 + delay;
+        let latest = first + 6_399;
+        feed_owner_samples(&store, &source, &car, &[parked(1, T0, 10.0, Some(1000.0))]);
+        if coarse {
+            feed_stream_samples(
+                &store,
+                &source,
+                &car,
+                &[frame(
+                    2,
+                    first,
+                    Some("D"),
+                    Some(30),
+                    10.0002,
+                    Some(1000.0 + lead),
+                )],
+            );
+        } else {
+            let opening = driving(2, first, 10.0002, Some(1000.0 + lead));
+            feed_owner_samples(&store, &source, &car, &[opening.clone(), opening]);
+        }
+        drop(store);
+        let store = HubStore::initialize(directory.path())
+            .unwrap()
+            .for_recording_run(true);
+        feed_owner_samples(
+            &store,
+            &source,
+            &car,
+            &[
+                parked(3, latest, 10.0009, Some(1000.0 + lead + 0.052084)),
+                parked(4, latest + 15_000, 10.0009, Some(1000.0 + lead + 0.052084)),
+            ],
+        );
+        let saved = store.load_lifecycle_state(car.vehicle_id).unwrap().unwrap();
+        let state = crate::lifecycle::OpenSessionState::decode(&saved.open_session_json).unwrap();
+        assert_eq!(
+            state
+                .unaccounted_movement
+                .map(|m| (m.count, m.previous_at_ms, m.observed_at_ms)),
+            expected.then_some((1, T0, first)),
+            "delay {delay}, lead {lead}, coarse {coarse}"
+        );
+        if !coarse {
+            let history = store.materialised_history(car.vehicle_id).unwrap();
+            assert_eq!(history.drives.len(), 1);
+            let drive = &history.drives[0];
+            assert_eq!((drive.start_date_ms, drive.end_date_ms), (first, latest));
+            let miles = 0.052084 + if delay < 600_000 { lead } else { 0.0 };
+            assert!((drive.distance_km.unwrap() - miles * 1.609344).abs() < 1.0e-6);
+        }
+    }
+}

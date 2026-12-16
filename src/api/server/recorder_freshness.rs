@@ -67,7 +67,7 @@ impl VehicleWatch {
                 tracing::warn!(target: "recorder.freshness", %vehicle_id,
                     count = interval.count, previous_at_ms = interval.previous_at_ms,
                     observed_at_ms = interval.observed_at_ms,
-                    "parked odometer advanced without a recorded drive");
+                    "parked odometer advanced outside recorded drive distance");
             }
         }
         let alarm = match car.capture_state {

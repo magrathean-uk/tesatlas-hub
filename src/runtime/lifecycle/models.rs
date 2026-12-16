@@ -9,7 +9,7 @@ pub struct LifecycleSample {
     pub payload: Value,
 }
 
-/// A rise between fine parked odometers without an intervening saved drive.
+/// A rise between fine odometers outside any recorded drive distance.
 /// Only the most recent pair of observation times and the count are exposed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1727,6 +1727,16 @@ impl LifecycleStep {
                 first_km: km,
                 last_km: None,
             });
+            // A valid parked lead is already included in the drive.
+            // A full opening poll after a long sleep can instead prove
+            // travel before the first point. Do not assign it to this
+            // trip or let a rounded stream odometer trigger an alert.
+            if !drive.odometer_coarse
+                && drive.first_odometer == Some(km)
+                && let Some(at) = self.state.last_odometer_fact_ms
+            {
+                note_parked_advance(&mut self.state, at, km);
+            }
         }
     }
 }

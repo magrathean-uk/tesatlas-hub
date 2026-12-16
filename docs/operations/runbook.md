@@ -48,9 +48,12 @@ summary separates the following signals.
   within the same freshness limit as a longer drive. This adds no route
   points. The start time still comes from the first observed movement.
 - Check `unaccountedMovement` even when the car is current or sleeping.
-  The recorder warns if two fresh, full parked readings show at least
-  10 metres of odometer advance without a saved drive. Compare `count`
-  with the last check. The latest `previousAtMs` and `observedAtMs`
+  The recorder warns when full readings show at least 10 metres of
+  travel after parking that no drive accounts for. The next reading
+  can be a parked car or the first point of a drive after a long sleep.
+  An expired parked reading cannot establish which trip owns the
+  distance. Compare `count` with the last check.
+  The latest `previousAtMs` and `observedAtMs`
   bound the discrepancy. These are reading times. They cannot tell you
   the route or the number of journeys. Reconcile the interval before
   proceeding with a handover. Sparse stream readings do not establish

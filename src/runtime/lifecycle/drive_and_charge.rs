@@ -2966,10 +2966,19 @@ fn note_unaccounted_movement(
         return;
     };
     let at = observation.parsed.vehicle_timestamp_ms;
+    note_parked_advance(state, at, km);
+    state.parked_odometer = Some((at, km));
+}
+
+/// A later fine reading can prove travel outside the recorded route.
+/// Consume the parked anchor on a warning so that closing the drive
+/// cannot count the same interval twice.
+fn note_parked_advance(state: &mut OpenSessionState, at: i64, km: f64) {
     if let Some((previous_at_ms, previous)) = state.parked_odometer
         && at > previous_at_ms
         && km - previous >= MIN_MEASURED_TRIP_KM
     {
+        state.parked_odometer = None;
         state.unaccounted_movement = Some(UnaccountedMovement {
             count: state
                 .unaccounted_movement
@@ -2978,5 +2987,4 @@ fn note_unaccounted_movement(
             observed_at_ms: at,
         });
     }
-    state.parked_odometer = Some((at, km));
 }

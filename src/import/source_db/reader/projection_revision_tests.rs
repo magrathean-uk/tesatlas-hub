@@ -610,6 +610,13 @@ const LEDGER: &[Pin] = &[
             "PR 317: identical read-only coordinate checks on completed delta packs now use fixed SELECT statements. Same columns, validity rules and import output.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "eb9575f9c76cb131e18cd73716e51bc11bb23d6ac37dd2070ee0b02602bc49a2",
+        decision: Decision::NoOutputChange(
+            "Issue 326: disclose distance outside recorded drive boundaries only in Linux continuous recording. No changes to imported rows, route points or published projection.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -680,6 +687,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "5eaf67e86188f2a6c941eae2cde9ad2e1f2f60e7adba2a416bf96ac54993b083",
     "17202b0b41883eec49a57e9348b26a877f5d9f70d1ba7b41ba040a57e40700ef",
     "088257003a3acffc13c1a7e109cada4088820875a06e217242b38b853aa5397a",
+    "fdb2de77fff1f534481f81ce05130f5b4e8f00521327d81af496c488c09b7db5",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
