@@ -1808,3 +1808,155 @@ fn supervised_collector_restart_requires_new_owner_of_the_same_local_lock() {
         );
     }
 }
+
+#[test]
+fn import_state_compaction_reserves_both_files_on_one_volume() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = compaction_scratch_directory(&Connection::open_in_memory().unwrap()).unwrap();
+    let temporary = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(scratch)
+        .unwrap();
+    let store = HubStore::initialize(temporary.path()).unwrap();
+    let connection = store.open().unwrap();
+    connection
+        .pragma_update(None, "temp_store", "FILE")
+        .unwrap();
+    let pages: i64 = connection
+        .query_row(
+            "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(pages > 0);
+    let bytes = u64::try_from(pages).unwrap() + IMPORT_STATE_COMPACTION_MARGIN_BYTES;
+    connection
+        .execute(
+            "INSERT INTO hub_metadata(key,value) VALUES(?1,'v81')",
+            [IMPORT_STATE_COMPACTION_OWED_KEY],
+        )
+        .unwrap();
+    let version = || {
+        connection
+            .query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    set_import_state_compaction_available_bytes(Some(bytes));
+    let result = import_state_compaction_rung(&connection);
+    set_import_state_compaction_available_bytes(None);
+    assert!(
+        matches!(result,Err(StoreError::Migrate(rusqlite::Error::SqliteFailure(e,_))) if e.code==rusqlite::ErrorCode::DiskFull),
+        "{result:?}"
+    );
+    assert_eq!(version(), before);
+    assert!(import_state_compaction_owed(&connection).unwrap());
+}
+
+#[test]
+fn import_state_compaction_keeps_distinct_volumes_and_sequential_phases_separate() {
+    let vacuum = CompactionStepBudget::Vacuum;
+    let rebuild = CompactionStepBudget::Rebuild;
+    assert_eq!(
+        vacuum.copies(false),
+        (1, 1, IMPORT_STATE_REFUSAL_AFTER_CUT_OVER)
+    );
+    assert_eq!(
+        vacuum.copies(true),
+        (2, 0, IMPORT_STATE_REFUSAL_AFTER_CUT_OVER)
+    );
+    assert_eq!(
+        rebuild.copies(false),
+        (2, 1, IMPORT_STATE_REFUSAL_BEFORE_CUT_OVER)
+    );
+    assert_eq!(rebuild.copies(true), rebuild.copies(false));
+}
+
+#[test]
+fn import_state_compaction_retries_a_busy_checkpoint_without_vacuum() {
+    let (temporary, store) = try_test_store().unwrap();
+    let connection = store.open().unwrap();
+    connection.busy_timeout(std::time::Duration::ZERO).unwrap();
+    assert_eq!(
+        connection
+            .query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "wal"
+    );
+    connection
+        .execute(
+            "INSERT INTO hub_metadata(key,value) VALUES(?1,'v81')",
+            [IMPORT_STATE_COMPACTION_OWED_KEY],
+        )
+        .unwrap();
+    let reader = import_state_raw_catalogue(temporary.path());
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM hub_metadata;")
+        .unwrap();
+    let result = import_state_compaction_rung(&connection);
+    assert!(
+        matches!(result, Err(StoreError::CatalogueCheckpointIncomplete)),
+        "{result:?}"
+    );
+    assert!(import_state_compaction_owed(&connection).unwrap());
+    let version = |c: &Connection| {
+        c.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let compacted = version(&connection);
+    reader.execute_batch("COMMIT;").unwrap();
+    let next = import_state_raw_catalogue(temporary.path());
+    set_import_state_compaction_available_bytes(Some(0));
+    let retry = import_state_compaction_rung(&next);
+    set_import_state_compaction_available_bytes(None);
+    retry.expect("retry just the busy checkpoint");
+    assert_eq!(version(&next), compacted);
+    assert!(!import_state_compaction_owed(&next).unwrap());
+    assert_eq!(
+        std::fs::metadata(temporary.path().join("hub.sqlite-wal"))
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        next.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
+fn import_state_compaction_charges_the_catalogue_and_sqlite_scratch_devices() {
+    let (directory, store) = try_test_store().unwrap();
+    let connection = store.open().unwrap();
+    connection
+        .pragma_update(None, "temp_store", "FILE")
+        .unwrap();
+    let scratch = compaction_scratch_directory(&connection).unwrap();
+    let shared =
+        fs::metadata(directory.path()).unwrap().dev() == fs::metadata(&scratch).unwrap().dev();
+    let size = connection
+        .query_row(
+            "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap();
+    let bytes = u64::try_from(size).unwrap();
+    assert!(bytes > 0);
+    let budget = |copies| {
+        set_import_state_compaction_available_bytes(Some(
+            bytes * copies + IMPORT_STATE_COMPACTION_MARGIN_BYTES,
+        ));
+        let result =
+            admit_import_state_compaction_budget(&connection, CompactionStepBudget::Vacuum);
+        set_import_state_compaction_available_bytes(None);
+        result
+    };
+    eprintln!("SQLite scratch shares catalogue filesystem: {shared}");
+    assert!(budget(0u64).is_err());
+    let one = budget(1u64);
+    assert_eq!(one.is_ok(), !shared, "{one:?}");
+    budget(2u64).unwrap();
+}

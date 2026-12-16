@@ -533,6 +533,13 @@ const LEDGER: &[Pin] = &[
             "Expose the existing store directory validator to read-only startup preflight. No history inputs, materialised rows or published bytes change.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "dbb9d741561bfa7e37887554e27bf06b6c96a45caa98374398e3aeca7438c90c",
+        decision: Decision::NoOutputChange(
+            "Only the free-space check and checkpoint retry after the v81 import state migration change. Source decoding, durable history and published projections are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -592,6 +599,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "a2684406aa6320c2c3a66fa16e606c2f93dbb72f92b8dca3ff14286b18c6b7dd",
     "570c9a0d3ffd02d007a802174cb41d40e864a7bc85a51647bced7eaa66399294",
     "d8512171160afc5b974cb0c03a2e072985ad76ba68f594b1397313923b2d40ce",
+    "56da4dca5b5283211192a533f71e11f1fa0d5fd4cbc4bf5998cca75a6628b413",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

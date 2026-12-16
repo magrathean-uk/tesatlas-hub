@@ -746,6 +746,10 @@ impl HubStore {
     /// immutable `doctor` and service preflight can inspect immediately.
     pub fn checkpoint_catalogue_for_immutable_read(&self) -> Result<(), StoreError> {
         let connection = self.open()?;
+        Self::truncate_catalogue_wal(&connection)
+    }
+
+    fn truncate_catalogue_wal(connection: &Connection) -> Result<(), StoreError> {
         let (busy, log_frames, checkpointed): (i64, i64, i64) = connection
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))

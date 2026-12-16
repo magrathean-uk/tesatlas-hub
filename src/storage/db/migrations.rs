@@ -535,9 +535,9 @@ fn import_state_compaction_checkpoint(
 ///    interruption anywhere rolls the whole step back: the store keeps its
 ///    v80 table and version, and the next writable open runs it again.
 /// 2. The cut-over also leaves a marker in `hub_metadata`; while the marker
-///    exists, every writable open compacts the catalogue
-///    (`VACUUM`) and then removes the marker. An interruption before the
-///    marker is removed compacts once more on the next open.
+///    exists, the next writable open resumes compaction. Once VACUUM
+///    succeeds the marker advances to the checkpoint stage. A reader
+///    holding the journal open can only defer that last stage.
 ///
 /// The old catalogue, the replacement and the journal stay on disk together
 /// until the verified cut-over, and the compaction writes a further copy of
@@ -570,12 +570,7 @@ fn rebuild_import_state_rows(connection: &Connection) -> Result<(), StoreError> 
     if state_rows != 0 {
         // Replacement and journal each up to one catalogue beside the old
         // one, then the compaction's copy in the temporary directory.
-        admit_import_state_compaction_budget(
-            connection,
-            2,
-            1,
-            IMPORT_STATE_REFUSAL_BEFORE_CUT_OVER,
-        )?;
+        admit_import_state_compaction_budget(connection, CompactionStepBudget::Rebuild)?;
     }
     let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
         .map_err(StoreError::Migrate)?;
@@ -687,38 +682,120 @@ fn import_state_compaction_owed(connection: &Connection) -> Result<bool, StoreEr
         .map_err(StoreError::Migrate)
 }
 
-/// Compacts the catalogue once the cut-over has committed: `VACUUM` rewrites
-/// it without the v80 table's free pages, a checkpoint moves the result into
-/// the database file and empties the journal, and the marker goes last.
+/// Preserve a checkpoint-only retry in the existing compaction marker.
+/// A reader can block TRUNCATE after VACUUM has already committed.
 fn compact_catalogue_after_import_state_rebuild(connection: &Connection) -> Result<(), StoreError> {
-    // The copy in the temporary directory and the journal beside the
-    // catalogue, each up to one catalogue.
-    admit_import_state_compaction_budget(connection, 1, 1, IMPORT_STATE_REFUSAL_AFTER_CUT_OVER)?;
-    connection
-        .execute_batch("VACUUM;")
-        .map_err(StoreError::Migrate)?;
-    import_state_compaction_checkpoint(ImportStateCompactionStep::Compacted)?;
+    const CHECKPOINT: &str = "v81-checkpoint";
+    let Some(checkpoint_only) = connection
+        .query_row(
+            "SELECT value = ?2 FROM hub_metadata WHERE key = ?1",
+            params![IMPORT_STATE_COMPACTION_OWED_KEY, CHECKPOINT],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()
+        .map_err(StoreError::Migrate)?
+    else {
+        return Ok(());
+    };
+    if !checkpoint_only {
+        admit_import_state_compaction_budget(connection, CompactionStepBudget::Vacuum)?;
+        connection
+            .execute_batch("VACUUM;")
+            .map_err(StoreError::Migrate)?;
+        connection
+            .execute(
+                "UPDATE hub_metadata SET value = ?2 WHERE key = ?1",
+                params![IMPORT_STATE_COMPACTION_OWED_KEY, CHECKPOINT],
+            )
+            .map_err(StoreError::Migrate)?;
+        import_state_compaction_checkpoint(ImportStateCompactionStep::Compacted)?;
+    }
+    HubStore::truncate_catalogue_wal(connection)?;
     connection
         .execute(
             "DELETE FROM hub_metadata WHERE key = ?1",
             params![IMPORT_STATE_COMPACTION_OWED_KEY],
         )
         .map_err(StoreError::Migrate)?;
-    connection
-        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-        .map_err(StoreError::Migrate)
+    // The marker deletion itself writes a final frame. A new reader might
+    // have acquired a snapshot after the first successful checkpoint.
+    if let Err(error) = HubStore::truncate_catalogue_wal(connection) {
+        connection
+            .execute(
+                "INSERT INTO hub_metadata(key,value) VALUES(?1,?2) ON CONFLICT(key) DO NOTHING",
+                params![IMPORT_STATE_COMPACTION_OWED_KEY, CHECKPOINT],
+            )
+            .map_err(StoreError::Migrate)?;
+        return Err(error);
+    }
+    Ok(())
 }
 
-/// Refuses, before anything is written, when the catalogue's file system
-/// cannot hold `beside` further catalogues plus the margin, or the temporary
-/// directory `temporary` of them. The catalogue's size is its page count
-/// times its page size; the journal already on disk counts against the free
-/// space the file system reports.
+/// SQLite's bundled Unix VFS chooses the first writable, searchable
+/// directory. In particular, SQLITE_TMPDIR takes priority over TMPDIR.
+/// Do not change these process-wide settings or create a probe file.
+fn compaction_scratch_directory(connection: &Connection) -> Result<PathBuf, StoreError> {
+    use rustix::fs::{Access, access};
+    let configured = connection
+        .query_row("PRAGMA temp_store_directory", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()
+        .map_err(StoreError::Migrate)?;
+    let candidates = [
+        configured.map(PathBuf::from),
+        std::env::var_os("SQLITE_TMPDIR").map(PathBuf::from),
+        std::env::var_os("TMPDIR").map(PathBuf::from),
+        Some(PathBuf::from("/var/tmp")),
+        Some(PathBuf::from("/usr/tmp")),
+        Some(PathBuf::from("/tmp")),
+        Some(PathBuf::from(".")),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .find(|path| path.is_dir() && access(path, Access::WRITE_OK | Access::EXEC_OK).is_ok())
+        .ok_or_else(|| {
+            StoreError::Migrate(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+                Some("no usable SQLite scratch directory for import compaction".into()),
+            ))
+        })
+}
+
+fn compaction_device(path: &Path) -> Result<u64, StoreError> {
+    fs::metadata(path).map(|m| m.dev()).map_err(|error| {
+        StoreError::Migrate(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some(format!(
+                "cannot determine the filesystem of {}: {error}",
+                path.display()
+            )),
+        ))
+    })
+}
+
+/// Rebuilding the table and compacting it are sequential. During VACUUM
+/// the scratch copy and the copy-back journal may both be fully allocated.
+#[derive(Clone, Copy)]
+enum CompactionStepBudget {
+    Rebuild,
+    Vacuum,
+}
+
+impl CompactionStepBudget {
+    fn copies(self, shared: bool) -> (u64, u64, &'static str) {
+        match self {
+            Self::Rebuild => (2, 1, IMPORT_STATE_REFUSAL_BEFORE_CUT_OVER),
+            Self::Vacuum if shared => (2, 0, IMPORT_STATE_REFUSAL_AFTER_CUT_OVER),
+            Self::Vacuum => (1, 1, IMPORT_STATE_REFUSAL_AFTER_CUT_OVER),
+        }
+    }
+}
+
 fn admit_import_state_compaction_budget(
     connection: &Connection,
-    beside: u64,
-    temporary: u64,
-    outcome: &str,
+    step: CompactionStepBudget,
 ) -> Result<(), StoreError> {
     let Some(path) = connection.path().filter(|path| !path.is_empty()) else {
         // An in-memory catalogue has no file system to budget.
@@ -735,7 +812,13 @@ fn admit_import_state_compaction_budget(
     let directory = Path::new(path)
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    for (location, catalogues) in [(directory, beside), (std::env::temp_dir(), temporary)] {
+    let scratch = compaction_scratch_directory(connection)?;
+    let shared = compaction_device(&directory)? == compaction_device(&scratch)?;
+    let (beside, temporary, outcome) = step.copies(shared);
+    for (location, catalogues) in [(directory, beside), (scratch, temporary)] {
+        if catalogues == 0 {
+            continue;
+        }
         let needed = catalogue_bytes
             .saturating_mul(catalogues)
             .saturating_add(IMPORT_STATE_COMPACTION_MARGIN_BYTES);
