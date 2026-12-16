@@ -90,3 +90,95 @@ async fn failed_snapshot_cannot_recover_on_another_cars_publication() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn store_backoff_accounts_for_a_due_active_car_even_without_a_second_poll() {
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .scope(seam.clone(), async {
+            let mut bed = TickBed::owner();
+            bed.scheduler.continuous_recording = true;
+            bed.list(vec![
+                core_vehicle(1, "online"),
+                core_vehicle(2, "online"),
+                core_vehicle(3, "asleep"),
+            ])
+            .await;
+            bed.scheduler.begin_tick();
+            let mut charging = parked_fields();
+            charging["charge_state"]["charging_state"] = json!("Charging");
+            let start = TickBatch {
+                snapshots: vec![
+                    bed.read_item(1, parked_fields()),
+                    bed.read_item(2, charging.clone()),
+                ],
+                ..TickBatch::default()
+            };
+            assert!(matches!(
+                bed.commit(start).await,
+                TickOutcome::Committed { wrote: true, .. }
+            ));
+            let charge_hub = bed.scheduler.vehicles[&core_id(2)].hub_id.unwrap();
+            assert_eq!(
+                bed.scheduler.vehicles[&core_id(2)].phase,
+                PollPhase::Charging
+            );
+            seam.set_tick_commit_fault(true);
+            bed.advance(Duration::from_secs(1));
+            bed.scheduler.begin_tick();
+            let failed = TickBatch {
+                snapshots: vec![bed.read_item(1, parked_fields())],
+                ..TickBatch::default()
+            };
+            assert!(matches!(bed.commit(failed).await, TickOutcome::Failed));
+            // A continuing storage outage withholds requests for the entire
+            // account. No synthetic response arrives for car two in this time.
+            bed.scheduler.account.wait =
+                Some((bed.now() + Duration::from_secs(210), WaitReason::Store));
+            bed.advance(Duration::from_secs(180));
+            let missed = bed.wall();
+            let store_wait = bed.scheduler.account.wait;
+            for reason in [
+                WaitReason::RateLimited,
+                WaitReason::TeslaUnreachable,
+                WaitReason::AuthWait,
+            ] {
+                bed.scheduler.account.wait = Some((bed.now() + Duration::from_secs(30), reason));
+                assert!(bed.scheduler.due_vehicles(bed.now()).is_empty());
+                assert!(!bed.scheduler.failed_snapshots.contains_key(&core_id(2)));
+            }
+            bed.scheduler.account.wait = store_wait;
+            assert!(bed.scheduler.due_vehicles(bed.now()).is_empty());
+            assert!(!bed.scheduler.failed_snapshots.contains_key(&core_id(3)));
+            seam.set_tick_commit_fault(false);
+            bed.advance(Duration::from_secs(31));
+            let resumed = bed.wall();
+            bed.scheduler.begin_tick();
+            let recovered = TickBatch {
+                snapshots: vec![
+                    bed.read_item(1, parked_fields()),
+                    bed.read_item(2, charging),
+                ],
+                ..TickBatch::default()
+            };
+            assert!(matches!(
+                bed.commit(recovered).await,
+                TickOutcome::Committed { wrote: true, .. }
+            ));
+            let gaps = bed.store.collection_gaps(8).unwrap();
+            assert_eq!(
+                gaps.len(),
+                2,
+                "the missed active poll and the failed write both need coverage"
+            );
+            let gap = gaps
+                .iter()
+                .find(|g| g.vehicle_id == Some(charge_hub))
+                .unwrap();
+            assert_eq!(gap.kind, "hub_down");
+            assert!(gap.started_at_ms <= missed);
+            assert_eq!(gap.ended_at_ms, Some(resumed));
+            assert!(gap.alert);
+        })
+        .await;
+}

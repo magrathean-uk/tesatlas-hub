@@ -1508,8 +1508,8 @@ struct VehicleScheduler {
     /// A continuous recorder must watch a parked online car even if
     /// repeated transport failures leave its stream unavailable.
     continuous_recording: bool,
-    /// Earliest local receipt lost to a failed storage tick, by car. This
-    /// evidence must survive each rollback, outside the tick baseline.
+    /// Earliest failed receipt or active poll withheld by a storage fault.
+    /// This evidence survives each rollback, outside the tick baseline.
     failed_snapshots: BTreeMap<VehicleId, i64>,
     /// The cars whose stream power gate the loop must revoke (C3 R36): the
     /// dispatcher's events and every transition into Suspended. The scheduler only
@@ -2032,6 +2032,27 @@ impl VehicleScheduler {
         // whether or not the account may send one (C3 R31, R33, R41).
         self.advance_timers(now);
         if !self.requests_allowed(now) {
+            // A storage failure blocks the whole account. A second active
+            // car can miss a due poll without ever returning a snapshot.
+            // Keep its first missed deadline even if this tick rolls back.
+            if self.continuous_recording
+                && self.account.state == AccountState::Collecting
+                && matches!(self.account.wait, Some((_, WaitReason::Store)))
+            {
+                let wall = self.wall_or_last();
+                for (&id, car) in &self.vehicles {
+                    if matches!(car.phase, PollPhase::Driving | PollPhase::Charging)
+                        && car.hold == VehicleHold::None
+                        && !car.in_flight
+                        && let Some(due) = car.next_read_due
+                        && due <= now
+                    {
+                        self.failed_snapshots
+                            .entry(id)
+                            .or_insert_with(|| wall_of_instant(now, wall, due));
+                    }
+                }
+            }
             return Vec::new();
         }
         let in_flight = self

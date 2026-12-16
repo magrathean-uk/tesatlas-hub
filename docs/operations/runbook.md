@@ -85,9 +85,12 @@ currently available, excluding any held reserve. Publishing may need more
 free space than capture.
 
 If a continuous polling tick fails to store a snapshot, the running
-collector remembers its earliest failed receipt for that car. A successful
-tick with a fresh snapshot or discovery for the same car records an alerting
-`hub_down` gap. These are local receipt times. A process lost before recovery
+collector remembers its earliest failed receipt for that car. Store backoff
+also blocks polling other cars. For an active drive or charge, the first
+poll deadline missed during this wait starts a gap even if there was no
+response to store. Sleeping cars receive no such alert. A successful tick
+with a fresh snapshot or discovery for the affected car records an alerting
+`hub_down` gap using local times. A process lost before recovery
 can lose that pending evidence. Check the run-wide downtime record, service
 log and source evidence as well. A resumed session cannot supply missing
 measurements by itself.
