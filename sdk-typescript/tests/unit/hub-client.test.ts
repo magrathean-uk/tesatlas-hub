@@ -132,6 +132,45 @@ async function discoveryResponse(capabilities?: readonly string[]): Promise<Resp
 }
 
 describe("current Hub client", () => {
+  it("preserves an empty readiness timeout and validates structured and malformed replies", async () => {
+    const unavailable = { status: "not_ready", reason: "collector_stale" };
+    const queue = queuedFetch([
+      new Response(null, { status: 503 }),
+      new Response(new Uint8Array(), { status: 503 }),
+      new Response(JSON.stringify(unavailable), { status: 503, headers: jsonHeaders }),
+      new Response("{", { status: 503, headers: jsonHeaders }),
+      new Response(new Uint8Array([32]), { status: 503 }),
+      new Response(null, { status: 200 }),
+      new Response(await example("ready"), { status: 200, headers: jsonHeaders }),
+    ]);
+    const client = createHubClient({
+      endpoint,
+      expectedHubId: hubId,
+      credentials: new MemoryCredentials(),
+      fetch: queue.fetch,
+    });
+
+    for (let i = 0; i < 2; i++) {
+      await expect(client.readiness()).rejects.toMatchObject({
+        status: 503,
+        code: "hub_http_error",
+      });
+    }
+    await expect(client.readiness()).resolves.toMatchObject({
+      value: unavailable,
+      metadata: { status: 503 },
+    });
+    for (let i = 0; i < 3; i++) {
+      await expect(client.readiness()).rejects.toMatchObject({ code: "protocol_validation" });
+    }
+    await expect(client.readiness()).resolves.toMatchObject({ value: { status: "ready" } });
+    expect(queue.requests).toHaveLength(7);
+    for (const request of queue.requests) {
+      expect(new URL(request.url).pathname).toBe("/readyz");
+      expect(request.headers.has("Authorization")).toBe(false);
+    }
+  });
+
   it("refuses pairing before network when no pin-capable claim transport is available", async () => {
     const requests: Request[] = [];
     const client = createCoreHubClient({

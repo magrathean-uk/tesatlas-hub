@@ -737,6 +737,13 @@ class StaticHubClient implements HubClient {
           operation,
         );
       }
+      // The handler budget can expire before the readiness document is built.
+      // Only a truly empty reply without a media type has this form.
+      if (path === "/readyz" && response.status === 503 && !response.headers.has("Content-Type")) {
+        await requireEmptyResponseBody(response, operation.signal, validatorName);
+        this.#assertOperation(operation);
+        throw new HubHttpError(response.status, "hub_http_error");
+      }
       const value = await decodeResponse(response, validator, validatorName, operation.signal);
       this.#assertOperation(operation);
       return {
