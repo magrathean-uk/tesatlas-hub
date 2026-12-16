@@ -1864,3 +1864,68 @@ fn continuous_progress_publishes_only_transactional_marks() {
     tx.rollback().unwrap();
     assert!(metadata_value_in(&connection, &mark).unwrap().is_none());
 }
+
+#[test]
+fn restarting_with_only_a_vehicle_stop_records_account_downtime() {
+    let (_temporary, store) = cs_store();
+    let vehicle = cs_vehicle(&store, "1");
+    cs_write(
+        &store,
+        &CollectorRowsWrite {
+            now_ms: CS_W0,
+            gap_inserts: vec![CollectorGapInsert {
+                vehicle_id: Some(vehicle),
+                kind: "hub_stopped".to_owned(),
+                started_at_ms: CS_W0,
+                ended_at_ms: None,
+                alert: false,
+            }],
+            ..CollectorRowsWrite::default()
+        },
+    );
+    let start = CS_W0 + 601_000;
+    let resumed = store
+        .begin_collector_run(&CollectorRunStartRequest {
+            mode: "legacy",
+            config_fingerprint: CS_FP_A,
+            start_ms: start,
+            previous_heartbeat_ms: Some(CS_W0),
+            gap_min_ms: 65_000,
+            gap_alert_ms: 600_000,
+        })
+        .unwrap();
+    assert!(
+        !resumed.stopped_gap_closed,
+        "the account had no stop to close"
+    );
+    assert!(resumed.hub_down_inserted);
+    let rows = cs_gaps(&store);
+    assert_eq!(rows.len(), 2);
+    let stop = rows.iter().find(|r| r.vehicle_id == Some(vehicle)).unwrap();
+    assert_eq!(
+        (stop.kind.as_str(), stop.ended_at_ms),
+        ("hub_stopped", None)
+    );
+    let down = rows.iter().find(|r| r.vehicle_id.is_none()).unwrap();
+    assert_eq!(
+        (down.kind.as_str(), down.started_at_ms, down.ended_at_ms),
+        ("hub_down", CS_W0, Some(start))
+    );
+    assert!(down.alert);
+}
+
+#[test]
+fn lifecycle_snapshot_only_opens_a_reader() {
+    let (_temporary, store) = cs_store();
+    let vehicle = cs_vehicle(&store, "1");
+    let before = store.sink_attempts();
+    store.instrumentation().reset();
+    assert_eq!(
+        store.collector_lifecycle_snapshot(vehicle).unwrap(),
+        CollectorLifecycleSnapshot::default()
+    );
+    let counts = store.instrumentation().snapshot();
+    assert_eq!(counts.writable_opens, 0);
+    assert_eq!(counts.read_only_opens, 1);
+    assert_eq!(store.sink_attempts(), before);
+}

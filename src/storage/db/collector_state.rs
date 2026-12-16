@@ -1045,7 +1045,7 @@ impl HubStore {
         let open_stop: Option<i64> = transaction
             .query_row(
                 "SELECT gap_id FROM collection_gaps
-                  WHERE kind = 'hub_stopped' AND ended_at_ms IS NULL
+                  WHERE kind = 'hub_stopped' AND vehicle_id IS NULL AND ended_at_ms IS NULL
                   ORDER BY gap_id LIMIT 1",
                 [],
                 |row| row.get(0),
@@ -1414,7 +1414,7 @@ impl HubStore {
         &self,
         vehicle_id: Uuid,
     ) -> Result<CollectorLifecycleSnapshot, StoreError> {
-        let mut connection = self.open()?;
+        let mut connection = self.open_read_only_connection()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Deferred)
             .map_err(StoreError::Begin)?;
