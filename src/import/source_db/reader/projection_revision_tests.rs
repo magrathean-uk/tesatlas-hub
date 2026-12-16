@@ -402,6 +402,13 @@ const LEDGER: &[Pin] = &[
             "Handback reports a local admission refusal and continues with other vehicles. This changes no source row, projection or checkpoint.",
         ),
     },
+    Pin {
+        revision: 4,
+        sources: "6f67551f4bcb38ef4fa77cf66fffe14dfa1ba9f5aaa8892a1a83b46c0362cd73",
+        decision: Decision::NoOutputChange(
+            "Pending source routes return a retryable read response. Public reads share a snapshot without changing the projection, import checkpoints or stored positions.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -442,6 +449,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "9d1604a336defa4d66935b87b019b18d5414a697c01c528b61c06742af5921be",
     "729e68aeb9972b250e75f2821256061350f9dd9c28ada9b2334d27c1f824796e",
     "0596c0a75d5fbc00fd1fe8501257a5a44bf7bddc6328dcd55880a782f43229e4",
+    "da573140dae33e2c5079bc1ec0dd799c30132024417d68121fd634c28f85926d",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

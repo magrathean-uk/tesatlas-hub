@@ -1358,6 +1358,20 @@ impl HubStore {
         let (after_date_ms, after_id) =
             validate_public_page_arguments(from_ms, to_ms, after, limit, MAXIMUM_FETCH, (-1, 0))?;
         let connection = self.open_read_only_connection()?;
+        Self::collected_position_page_in(
+            &connection, vehicle_id, drive_id, from_ms, to_ms, (after_date_ms, after_id), limit,
+        )
+    }
+
+    fn collected_position_page_in(
+        connection: &Connection,
+        vehicle_id: Uuid,
+        drive_id: i64,
+        from_ms: i64,
+        to_ms: i64,
+        (after_date_ms, after_id): (i64, i64),
+        limit: u32,
+    ) -> Result<Vec<PublicPositionRow>, StoreError> {
         let mut statement = connection
             .prepare(PUBLIC_POSITIONS_PAGE_SQL)
             .map_err(StoreError::Query)?;

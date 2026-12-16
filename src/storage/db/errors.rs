@@ -461,6 +461,8 @@ pub enum StoreError {
     InvalidDriveProjectionIdentity,
     #[error("drive position page limit {0} is invalid")]
     InvalidDrivePositionPageLimit(u32),
+    #[error("the imported drive route is awaiting backfill")]
+    DriveRoutePending,
     #[error("public page query is invalid: {0}")]
     InvalidPublicPageQuery(&'static str),
     #[error("materialised {0} identity differs from its catalogue key")]
@@ -824,6 +826,7 @@ mod n1_src_storage_db_errors_rs_display_tests {
                 StoreError::InvalidDrivePositionPageLimit(..) => (),
                 StoreError::InvalidPublicPageQuery(..) => (),
                 StoreError::InvalidPublicProjectionIdentity(..) => (),
+                StoreError::DriveRoutePending => (),
                 StoreError::InvalidChargeId => (),
                 StoreError::InvalidChargeCost => (),
                 StoreError::UnknownCharge(..) => (),
@@ -1121,6 +1124,7 @@ mod n1_src_storage_db_errors_rs_display_tests {
         check_store_error(StoreError::InvalidDrivePositionPageLimit(example()));
         check_store_error(StoreError::InvalidPublicPageQuery(example()));
         check_store_error(StoreError::InvalidPublicProjectionIdentity(example()));
+        check_store_error(StoreError::DriveRoutePending);
         check_store_error(StoreError::InvalidChargeId);
         check_store_error(StoreError::InvalidChargeCost);
         check_store_error(StoreError::UnknownCharge(example()));

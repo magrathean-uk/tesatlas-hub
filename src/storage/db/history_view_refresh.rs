@@ -1048,8 +1048,10 @@ impl HubStore {
     /// `(date_ms, id)` order inside the half-open window `[from_ms, to_ms)`,
     /// after the keyset `after`, with the arguments and limits of
     /// `drive_positions_window_page`. A drive with a stored route is served
-    /// from it; any other drive (one the Hub collected itself) from its
-    /// collected positions. The caller looks the parent drive up first.
+    /// from it. A collected drive uses its own positions. An imported
+    /// drive awaiting its first route is unavailable until the backfill
+    /// records the result, including a genuinely empty route. The caller
+    /// looks the parent drive up first.
     pub fn public_drive_positions_page(
         &self,
         vehicle_id: Uuid,
@@ -1067,8 +1069,11 @@ impl HubStore {
         }
         let (after_date_ms, after_id) =
             validate_public_page_arguments(from_ms, to_ms, after, limit, PUBLIC_POSITIONS_MAXIMUM_FETCH, (-1, 0))?;
-        let stored: Option<(i64, i64, Vec<u8>)> = self
-            .open_read_only_connection()?
+        let mut connection = self.open_read_only_connection()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(StoreError::Begin)?;
+        let stored: Option<(i64, i64, Vec<u8>)> = transaction
             .query_row(
                 "SELECT position_count, json_bytes, positions FROM drive_route_positions
                   WHERE vehicle_id = ?1 AND drive_id = ?2",
@@ -1078,8 +1083,26 @@ impl HubStore {
             .optional()
             .map_err(StoreError::Query)?;
         let Some((count, json_bytes, blob)) = stored else {
-            return self.drive_positions_window_page(vehicle_id, drive_id, from_ms, to_ms, after, limit);
+            let page = Self::collected_position_page_in(
+                &transaction, vehicle_id, drive_id, from_ms, to_ms, (after_date_ms, after_id), limit,
+            )?;
+            // Decide on the same snapshot as both reads. A filtered empty
+            // page is valid if the collector has positions outside the window.
+            if page.is_empty()
+                && !hub_ids::is_hub_id(drive_id)
+                && transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM hub_metadata WHERE key = ?1)
+                        AND NOT EXISTS(SELECT 1 FROM materialised_positions INDEXED BY materialised_positions_drive
+                                        WHERE vehicle_id = ?2 AND drive_id = ?3)",
+                    params![history_position_checkpoint_key(vehicle_id), vehicle_id.to_string(), drive_id],
+                    |row| row.get::<_, bool>(0),
+                ).map_err(StoreError::Query)?
+            {
+                return Err(StoreError::DriveRoutePending);
+            }
+            return Ok(page);
         };
+        drop(transaction);
         let mut positions = decode_drive_route(&blob, json_bytes, count, drive_id)?;
         positions.retain(|position| {
             position.date_ms >= from_ms
