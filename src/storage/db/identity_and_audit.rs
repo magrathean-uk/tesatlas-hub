@@ -921,14 +921,125 @@ impl HubStore {
         Ok(changed)
     }
 
-    /// Return the stable Hub identity for a collector source, creating it the
-    /// first time the caller presents this non-secret identity pair.
-    ///
-    /// `source_key` is an opaque stable identifier such as an account or
-    /// migration installation id. It must never be a bearer token, URL with a
-    /// password, or other secret.
+    /// Register the source and the selected vehicle under one writer lock.
+    /// A bad first vehicle must not pin the source key before the importer
+    /// has a rollback checkpoint. No source reads run inside this transaction.
+    fn with_import_source<T>(
+        &self,
+        descriptor: &SourceDescriptor,
+        registered_at_ms: i64,
+        new_import_source: bool,
+        bind: impl FnOnce(&Transaction<'_>, SourceRecord, bool) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        #[cfg(test)]
+        StoreInstrumentation::bump(&self.instrumentation.source_registration_calls);
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::Begin)?;
+        let (source, created) = Self::register_source_in_transaction_with(
+            &transaction,
+            descriptor,
+            registered_at_ms,
+            None,
+            Some(new_import_source),
+        )?;
+        let result = bind(&transaction, source, created)?;
+        transaction.commit().map_err(StoreError::RegisterVehicle)?;
+        Ok(result)
+    }
+
+    /// A staged or complete history already has the authoritative car.
+    pub(crate) fn register_import_vehicle(
+        &self,
+        descriptor: &SourceDescriptor,
+        registered_at_ms: i64,
+        new_import_source: bool,
+        vehicle: impl FnOnce(Uuid) -> VehicleDescriptor,
+    ) -> Result<(SourceRecord, VehicleRecord), StoreError> {
+        self.with_import_source(
+            descriptor,
+            registered_at_ms,
+            new_import_source,
+            |tx, source, _| {
+                let hint = vehicle(source.source_id);
+                if hint.source_id != source.source_id {
+                    return Err(StoreError::VehicleIdentityConflict);
+                }
+                let id = Uuid::new_v5(&source.source_id, hint.source_vehicle_key.as_bytes());
+                #[cfg(test)]
+                StoreInstrumentation::bump(&self.instrumentation.vehicle_registration_calls);
+                let registered =
+                    Self::register_vehicle_in_transaction(tx, &hint, registered_at_ms, Some(id))?;
+                Ok((source, registered))
+            },
+        )
+    }
+
+    /// A direct import has only a preliminary car. Strong aliases still
+    /// wait for validation in the exported repeatable-read snapshot.
+    pub(crate) fn provision_import_vehicle(
+        &self,
+        descriptor: &SourceDescriptor,
+        registered_at_ms: i64,
+        new_import_source: bool,
+        vehicle: impl FnOnce(Uuid) -> VehicleDescriptor,
+    ) -> Result<
+        (
+            SourceRecord,
+            VehicleRecord,
+            SourceDbIdentityRegistrationCheckpoint,
+        ),
+        StoreError,
+    > {
+        self.with_import_source(
+            descriptor,
+            registered_at_ms,
+            new_import_source,
+            |tx, source, created| {
+                let hint = vehicle(source.source_id);
+                let id = Uuid::new_v5(&source.source_id, hint.source_vehicle_key.as_bytes());
+                let (registered, checkpoint) = Self::provision_import_vehicle_in_transaction(
+                    tx,
+                    &source,
+                    created,
+                    &hint,
+                    registered_at_ms,
+                    id,
+                )?;
+                Ok((source, registered, checkpoint))
+            },
+        )
+    }
+
+    // Exercise the original two-step path for catalogues with older provisional rows.
+    #[cfg(test)]
     pub(crate) fn provision_source_db_import_identity(
         &self,
+        source: &SourceRecord,
+        source_created: bool,
+        identity_hint: &VehicleDescriptor,
+        registered_at_ms: i64,
+        expected_vehicle_id: Uuid,
+    ) -> Result<(VehicleRecord, SourceDbIdentityRegistrationCheckpoint), StoreError> {
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::Begin)?;
+        let result = Self::provision_import_vehicle_in_transaction(
+            &transaction,
+            source,
+            source_created,
+            identity_hint,
+            registered_at_ms,
+            expected_vehicle_id,
+        )?;
+        transaction.commit().map_err(StoreError::RegisterVehicle)?;
+        Ok(result)
+    }
+
+    fn provision_import_vehicle_in_transaction(
+        transaction: &Transaction<'_>,
         source: &SourceRecord,
         source_created: bool,
         identity_hint: &VehicleDescriptor,
@@ -943,18 +1054,14 @@ impl HubStore {
         if expected_vehicle_id.is_nil() {
             return Err(StoreError::NilVehicleId);
         }
-        let mut connection = self.open()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(StoreError::Begin)?;
-        ensure_source_exists(&transaction, source.source_id)?;
+        ensure_source_exists(transaction, source.source_id)?;
         let source_vehicle = find_vehicle(
-            &transaction,
+            transaction,
             source.source_id,
             &identity_hint.source_vehicle_key,
         )?;
-        let identity_vehicle = find_identity_vehicle(&transaction, identity_hint)?
-            .map(|vehicle_id| find_vehicle_by_id(&transaction, vehicle_id))
+        let identity_vehicle = find_identity_vehicle(transaction, identity_hint)?
+            .map(|vehicle_id| find_vehicle_by_id(transaction, vehicle_id))
             .transpose()?
             .flatten();
         let (vehicle, vehicle_created) = match (source_vehicle, identity_vehicle) {
@@ -1042,7 +1149,6 @@ impl HubStore {
                 )
             }
         };
-        transaction.commit().map_err(StoreError::RegisterVehicle)?;
         let checkpoint = SourceDbIdentityRegistrationCheckpoint {
             source: source.clone(),
             source_created,
@@ -1263,8 +1369,13 @@ impl HubStore {
         let vehicle: Option<String> = transaction
             .query_row(
                 "SELECT vehicle_id FROM vehicle_identity_aliases
-                  WHERE alias_kind = 'source_key' AND alias_value = ?1",
-                params![format!("{}:{source_vehicle_key}", source.source_id)],
+                  WHERE alias_kind = 'source_key' AND alias_value = ?1
+                    AND source_id = ?2 AND source_vehicle_key = ?3",
+                params![
+                    source_key_index(source.source_id, source_vehicle_key),
+                    source.source_id.to_string(),
+                    source_vehicle_key
+                ],
                 |row| row.get(0),
             )
             .optional()
@@ -1299,12 +1410,17 @@ impl HubStore {
         descriptor.source_id = found_source.source_id;
         descriptor.validate()?;
 
-        let source_key_alias = format!("{}:{}", descriptor.source_id, descriptor.source_vehicle_key);
+        let source_key_alias = source_key_index(descriptor.source_id, &descriptor.source_vehicle_key);
         let aliased: Option<String> = transaction
             .query_row(
                 "SELECT vehicle_id FROM vehicle_identity_aliases
-                  WHERE alias_kind = 'source_key' AND alias_value = ?1",
-                params![source_key_alias],
+                  WHERE alias_kind = 'source_key' AND alias_value = ?1
+                    AND source_id = ?2 AND source_vehicle_key = ?3",
+                params![
+                    source_key_alias,
+                    descriptor.source_id.to_string(),
+                    descriptor.source_vehicle_key
+                ],
                 |row| row.get(0),
             )
             .optional()

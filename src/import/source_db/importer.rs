@@ -960,32 +960,23 @@ async fn import_pass(
     } else {
         None
     };
-    let (registered_source, source_created) = store.register_source_db_import_source(
+    // The preliminary car is only a hint. Keep the source and its
+    // provisional row atomic until the exported snapshot proves identity.
+    let (registered_source, vehicle, registration_checkpoint) = store.provision_import_vehicle(
         &source_descriptor,
         request.imported_at_ms,
         request.new_import_source,
+        |source_id| VehicleDescriptor {
+            source_id,
+            source_vehicle_key: source_vehicle_key.clone(),
+            vin: nonblank(car.vin.as_deref()).map(ToOwned::to_owned),
+            display_name: nonblank(car.name.as_deref()).map(ToOwned::to_owned),
+            tesla_eid: (car.eid > 0).then_some(car.eid),
+            tesla_vid: car.vid.filter(|value| *value > 0),
+        },
     )?;
     let deterministic_vehicle_id =
         Uuid::new_v5(&registered_source.source_id, source_vehicle_key.as_bytes());
-    let identity_hint = VehicleDescriptor {
-        source_id: registered_source.source_id,
-        source_vehicle_key: source_vehicle_key.clone(),
-        vin: nonblank(car.vin.as_deref()).map(ToOwned::to_owned),
-        display_name: nonblank(car.name.as_deref()).map(ToOwned::to_owned),
-        tesla_eid: (car.eid > 0).then_some(car.eid),
-        tesla_vid: car.vid.filter(|value| *value > 0),
-    };
-    // The pre-read car selects the deterministic local key, but it is not yet
-    // trusted to create VIN/EID/VID aliases.  Persist only an alias-free row;
-    // the exported repeatable-read snapshot below must prove the exact tuple
-    // before any strong identity becomes visible.
-    let (vehicle, registration_checkpoint) = store.provision_source_db_import_identity(
-        &registered_source,
-        source_created,
-        &identity_hint,
-        request.imported_at_ms,
-        deterministic_vehicle_id,
-    )?;
     let mut identity_registration_guard = SourceDbIdentityRegistrationGuard {
         store,
         checkpoint: Some(registration_checkpoint),
@@ -1925,24 +1916,19 @@ fn publish_staged_history_with_limits(
     let car = stage
         .get::<SourceDbCar>(SourceDbStageTable::Cars, selected_car_id)?
         .ok_or(SourceDbImportError::SelectedCarMissing)?;
-    let (source, _) = store.register_source_db_import_source(
+    let source_vehicle_key = stable_vehicle_key_for_car(&car)?;
+    let (source, vehicle) = store.register_import_vehicle(
         &SourceDescriptor::new(IMPORT_SOURCE_KIND, request.source_key.clone()),
         request.imported_at_ms,
         request.new_import_source,
-    )?;
-    let source_vehicle_key = stable_vehicle_key_for_car(&car)?;
-    let deterministic_vehicle_id = Uuid::new_v5(&source.source_id, source_vehicle_key.as_bytes());
-    let vehicle = store.register_vehicle_with_id(
-        &VehicleDescriptor {
-            source_id: source.source_id,
+        |source_id| VehicleDescriptor {
+            source_id,
             source_vehicle_key,
             vin: nonblank(car.vin.as_deref()).map(ToOwned::to_owned),
             display_name: nonblank(car.name.as_deref()).map(ToOwned::to_owned),
             tesla_eid: Some(car.eid),
             tesla_vid: car.vid,
         },
-        request.imported_at_ms,
-        deterministic_vehicle_id,
     )?;
     // Staged publication has no later lifecycle writer to materialise the
     // selected car. Persist the car/settings before the immutable base is
@@ -2416,11 +2402,6 @@ pub fn publish_history(
         .cars
         .first()
         .expect("projection guarantees one selected car");
-    let (source, _) = store.register_source_db_import_source(
-        &SourceDescriptor::new(IMPORT_SOURCE_KIND, request.source_key.clone()),
-        request.imported_at_ms,
-        request.new_import_source,
-    )?;
     let source_vehicle_key = stable_vehicle_key_for_car(
         history
             .cars
@@ -2428,18 +2409,18 @@ pub fn publish_history(
             .find(|candidate| candidate.id == selected_car_id)
             .ok_or(SourceDbImportError::SelectedCarMissing)?,
     )?;
-    let deterministic_vehicle_id = Uuid::new_v5(&source.source_id, source_vehicle_key.as_bytes());
-    let vehicle = store.register_vehicle_with_id(
-        &VehicleDescriptor {
-            source_id: source.source_id,
+    let (source, vehicle) = store.register_import_vehicle(
+        &SourceDescriptor::new(IMPORT_SOURCE_KIND, request.source_key.clone()),
+        request.imported_at_ms,
+        request.new_import_source,
+        |source_id| VehicleDescriptor {
+            source_id,
             source_vehicle_key,
             vin: nonblank(car.vin.as_deref()).map(ToOwned::to_owned),
             display_name: Some(car.name.clone()),
             tesla_eid: car.source_eid,
             tesla_vid: car.source_vid,
         },
-        request.imported_at_ms,
-        deterministic_vehicle_id,
     )?;
     let inventory = SourceDbImportProjectionInventory {
         source_id: source.source_id,

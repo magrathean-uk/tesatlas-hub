@@ -661,3 +661,104 @@ async fn direct_import_standalone_cutover_compares_values_and_enforces_budgets()
         Err(SourceDbReaderError::MaterializedOpenPositionLimitExceeded { maximum: 100000 })
     ));
 }
+
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn direct_import_invalid_first_identity_does_not_pin_the_source() {
+    let fixture = view_fixture("identity-precondition").await;
+    let root = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(root.path()).unwrap();
+    let before = identity_registry_image(&store);
+    let run = async |key: &str| {
+        let request = view_request(key);
+        assert!(!request.new_import_source);
+        import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+            &store,
+            &fixture.source,
+            &fixture.password,
+            &fixture.cursor_key,
+            &request,
+            view_import_limits(),
+            Default::default(),
+        )
+        .await
+    };
+    fixture
+        .change(
+            "invalid first display name",
+            "UPDATE public.cars SET name=repeat('x',257) WHERE id=101",
+        )
+        .await;
+    let rejected = run("mistyped-key").await;
+    assert!(
+        matches!(
+            rejected,
+            Err(SourceDbImportError::Store(StoreError::IdentityTooLong {
+                field: "vehicle display name",
+                ..
+            }))
+        ),
+        "unexpected first import result: {:?}",
+        rejected.err()
+    );
+    assert_eq!(identity_registry_image(&store), before);
+    fixture
+        .change(
+            "restore supported name",
+            "UPDATE public.cars SET name='corrected' WHERE id=101",
+        )
+        .await;
+    run("corrected-key")
+        .await
+        .expect("retry without allowing another source");
+    let after = identity_registry_image(&store);
+    assert_ne!(after, before);
+    assert!(run("mistyped-key").await.is_err());
+    assert_eq!(identity_registry_image(&store), after);
+}
+
+#[test]
+fn failing_vehicle_insert_cannot_reserve_the_first_import_key() {
+    for staged in [false, true] {
+        let temp = crate::private_tempdir().unwrap();
+        let store = HubStore::initialize(temp.path().join("hub")).unwrap();
+        let before = identity_registry_image(&store);
+        let cursor_key = CursorKey::from_bytes([72; 32]);
+        let source = history();
+        let stage = broken_drive_stage(&source, &temp.path().join("stage"));
+        let run = |key: &str| {
+            let request = SourceDbImportRequest {
+                new_import_source: false,
+                source_key: key.to_owned(),
+                scope: SourceDbImportScope::Selected(1),
+                imported_at_ms: 1_700_000_000_000,
+            };
+            if staged {
+                publish_staged_history(&store, &cursor_key, &request, &stage)
+            } else {
+                publish_history(&store, &cursor_key, &request, &source)
+            }
+        };
+        let db = store.open().unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_first_vehicle BEFORE INSERT ON vehicles
+ BEGIN SELECT RAISE(ABORT, 'test vehicle write failure'); END;",
+        )
+        .unwrap();
+        let rejected = run("mistyped");
+        assert!(
+            matches!(
+                rejected,
+                Err(SourceDbImportError::Store(StoreError::RegisterVehicle(_)))
+            ),
+            "expected a database refusal, received {rejected:?}"
+        );
+        assert_eq!(identity_registry_image(&store), before, "staged {staged}");
+        db.execute_batch("DROP TRIGGER reject_first_vehicle")
+            .unwrap();
+        let admitted = run("corrected").unwrap();
+        assert_eq!(run("corrected").unwrap().vehicle_id, admitted.vehicle_id);
+        assert!(store.check_current_import_source_key("mistyped").is_err());
+        store.check_current_import_source_key("corrected").unwrap();
+    }
+}

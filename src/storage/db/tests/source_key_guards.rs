@@ -89,3 +89,121 @@ fn read_only_import_preflight_preserves_current_store_and_absent_root() {
     HubStore::preflight_import_source_key(temporary.path(), "other-source", true).unwrap();
     assert_eq!(fs::read(store.database_path()).unwrap(), before);
 }
+
+#[test]
+fn key_only_registration_accepts_every_valid_byte_length_and_repairs_missing_aliases() {
+    let root = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(root.path()).unwrap();
+    let source = SourceDescriptor::new("owner_api_compat", "long-keys");
+    let owner = store.register_source(&source, 1000).unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for key in [
+        "a".repeat(219),
+        "a".repeat(220),
+        "a".repeat(256),
+        "é".repeat(128),
+    ] {
+        let descriptor = VehicleDescriptor::new(owner.source_id, key.clone());
+        let vehicle = store.register_vehicle(&descriptor, 1100).unwrap();
+        assert!(seen.insert(vehicle.vehicle_id));
+        let first = ObservationInput {
+            source_id: owner.source_id,
+            vehicle_id: vehicle.vehicle_id,
+            observed_at_ms: 1200,
+            payload: serde_json::json!({"speed":0}),
+        };
+        assert!(store.append_observation(&first, 1201).unwrap().inserted);
+        assert_eq!(
+            store.history_vehicle_for_source(&source, &key).unwrap(),
+            Some(vehicle.vehicle_id)
+        );
+        assert!(
+            store
+                .registered_vehicle_unchanged(&source, &descriptor)
+                .unwrap()
+                .is_some()
+        );
+        let db = store.open().unwrap();
+        let alias:String=db.query_row("SELECT alias_value FROM vehicle_identity_aliases WHERE vehicle_id=?1 AND alias_kind='source_key'",[vehicle.vehicle_id.to_string()],|r|r.get(0)).unwrap();
+        if key.len() == 219 {
+            assert_eq!(alias, format!("{}:{key}", owner.source_id));
+        }
+        assert_eq!(db.execute("DELETE FROM vehicle_identity_aliases WHERE vehicle_id=?1 AND alias_kind='source_key'",[vehicle.vehicle_id.to_string()]).unwrap(),1);
+        drop(db);
+        let recovered = HubStore::initialize(root.path()).unwrap();
+        assert_eq!(
+            recovered
+                .register_vehicle(&descriptor, 1300)
+                .unwrap()
+                .vehicle_id,
+            vehicle.vehicle_id
+        );
+        assert!(!recovered.append_observation(&first, 1301).unwrap().inserted);
+        assert!(
+            recovered
+                .append_observation(
+                    &ObservationInput {
+                        observed_at_ms: 1400,
+                        ..first
+                    },
+                    1401
+                )
+                .unwrap()
+                .inserted
+        );
+        assert_eq!(
+            recovered.history_vehicle_for_source(&source, &key).unwrap(),
+            Some(vehicle.vehicle_id)
+        );
+    }
+    let rejected = VehicleDescriptor::new(owner.source_id, "a".repeat(257));
+    assert!(matches!(
+        store.register_vehicle(&rejected, 1500),
+        Err(StoreError::IdentityTooLong { .. })
+    ));
+}
+
+#[test]
+fn long_source_keys_preserve_scope_and_require_an_exact_binding() {
+    let root = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(root.path()).unwrap();
+    let key = "x".repeat(256);
+    let first = SourceDescriptor::new("owner_api_compat", "first");
+    let second = SourceDescriptor::new("owner_api_compat", "second");
+    let create = |s: &SourceDescriptor| {
+        let source = store.register_source(s, 1000).unwrap();
+        let descriptor = VehicleDescriptor::new(source.source_id, key.clone());
+        let vehicle = store.register_vehicle(&descriptor, 1100).unwrap();
+        assert_eq!(
+            store.history_vehicle_for_source(s, &key).unwrap(),
+            Some(vehicle.vehicle_id)
+        );
+        (descriptor, vehicle.vehicle_id)
+    };
+    let (desc, a) = create(&first);
+    let (_, b) = create(&second);
+    assert_ne!(a, b);
+    let db = store.open().unwrap();
+    // An index hit alone must never grant another source or key a match.
+    assert_eq!(db.execute("UPDATE vehicle_identity_aliases SET source_vehicle_key='different' WHERE alias_kind='source_key' AND vehicle_id=?1",[a.to_string()]).unwrap(),1);
+    assert!(
+        store
+            .history_vehicle_for_source(&first, &key)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .registered_vehicle_unchanged(&first, &desc)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        store.register_vehicle(&desc, 1200),
+        Err(StoreError::VehicleIdentityConflict)
+    ));
+    assert_eq!(
+        store.history_vehicle_for_source(&second, &key).unwrap(),
+        Some(b)
+    );
+}

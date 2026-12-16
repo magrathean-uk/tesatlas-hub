@@ -283,6 +283,19 @@ fn find_identity_vehicle(
     Ok(secondary.into_iter().next())
 }
 
+/// The catalogue indexes aliases in at most 256 bytes. Keep every
+/// existing UUID:key index verbatim. For keys that never fitted, use a
+/// distinct index prefix and keep the exact source and key in their own
+/// columns. Lookups must match those columns too.
+fn source_key_index(source: Uuid, key: &str) -> String {
+    let value = format!("{source}:{key}");
+    if value.len() <= MAX_VEHICLE_KEY_BYTES {
+        value
+    } else {
+        format!("sha256:{}", hex::encode(Sha256::digest(value.as_bytes())))
+    }
+}
+
 fn register_vehicle_aliases(
     transaction: &rusqlite::Transaction<'_>,
     vehicle_id: Uuid,
@@ -314,7 +327,7 @@ fn register_vehicle_aliases(
     }
     let mut aliases = vec![(
         "source_key",
-        format!("{}:{}", descriptor.source_id, descriptor.source_vehicle_key),
+        source_key_index(descriptor.source_id, &descriptor.source_vehicle_key),
     )];
     if let Some(eid) = descriptor.tesla_eid {
         aliases.push(("tesla_eid", eid.to_string()));
@@ -326,13 +339,20 @@ fn register_vehicle_aliases(
         aliases.push(("tesla_vid", vid.to_string()));
     }
     for (kind, value) in aliases {
-        let conflict: Option<String> = transaction
+        let conflict: Option<(String, String, String)> = transaction
             .query_row(
-                "SELECT vehicle_id FROM vehicle_identity_aliases WHERE alias_kind = ?1 AND alias_value = ?2",
-                params![kind, value], |row| row.get(0),
-            ).optional().map_err(StoreError::Query)?;
-        if let Some(existing) = conflict
-            && existing != vehicle_id.to_string()
+                "SELECT vehicle_id, source_id, source_vehicle_key FROM vehicle_identity_aliases
+                  WHERE alias_kind = ?1 AND alias_value = ?2",
+                params![kind, value],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(StoreError::Query)?;
+        if let Some((existing, source, key)) = conflict
+            && (existing != vehicle_id.to_string()
+                || (kind == "source_key"
+                    && (source != descriptor.source_id.to_string()
+                        || key != descriptor.source_vehicle_key)))
         {
             if kind == "tesla_vid" && (descriptor.tesla_eid.is_some() || descriptor.vin.is_some()) {
                 continue;
@@ -341,9 +361,10 @@ fn register_vehicle_aliases(
         }
         transaction
             .execute(
-                "INSERT OR IGNORE INTO vehicle_identity_aliases
+                "INSERT INTO vehicle_identity_aliases
              (alias_kind, alias_value, vehicle_id, source_id, source_vehicle_key)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(alias_kind, alias_value) DO NOTHING",
                 params![
                     kind,
                     value,

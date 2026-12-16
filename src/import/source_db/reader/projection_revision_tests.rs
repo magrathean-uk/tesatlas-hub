@@ -519,6 +519,13 @@ const LEDGER: &[Pin] = &[
             "Clarify the storage comment on repeated online discovery. Collector ordering changes do not affect imported projections or existing rows.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "70b5c17ffc292dbeb88b380d685f9fec8524ce5fb892102d82564a6ba9d04239",
+        decision: Decision::NoOutputChange(
+            "Register the exact source and vehicle together. Only local identity admission changes, with no change to imported rows or published projections.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -576,6 +583,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "60f84e3cdcede987080ac39eb8e03fb9e72f3a34e7e8f23b165472b34f860be8",
     "394b4187292bbfe9e1c4b85e42cf0a8b01ef451305c8fc04c3d125122a6e40e7",
     "a2684406aa6320c2c3a66fa16e606c2f93dbb72f92b8dca3ff14286b18c6b7dd",
+    "570c9a0d3ffd02d007a802174cb41d40e864a7bc85a51647bced7eaa66399294",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
