@@ -1102,13 +1102,8 @@ impl WindowController {
             at: wall,
             mono,
         })?;
-        inner.state.phase = Phase::Open;
-        inner.state.opened_at = Some(wall);
-        inner.state.watermark = inner.state.watermark.max(wall);
         let guard = ClockGuard::anchored(wall, mono, grant.expires_at, inner.state.watermark);
-        inner.state.anchor_wall = wall;
-        inner.state.anchor_mono = mono;
-        inner.state.deadline_mono = guard.deadline_mono;
+        Self::apply_opening(&mut inner.state, &guard);
         inner.guard = Some(guard);
         self.store.write_state(&inner.state)?;
         self.gate.open(grant.seq, grant.expires_at, guard.deadline_mono);
@@ -1116,6 +1111,16 @@ impl WindowController {
             self.gate.arm_drive_grace(arm);
         }
         Ok(())
+    }
+
+    /// Reflect a durable Opened receipt in state. Gate admission is separate.
+    fn apply_opening(state: &mut WindowState, guard: &ClockGuard) {
+        state.phase = Phase::Open;
+        state.opened_at = Some(guard.anchor_wall);
+        state.watermark = guard.watermark;
+        state.anchor_wall = guard.anchor_wall;
+        state.anchor_mono = guard.anchor_mono;
+        state.deadline_mono = guard.deadline_mono;
     }
 
     /// A failure after the grant was consumed: it stays dead, the window never
@@ -1861,8 +1866,11 @@ impl WindowController {
                 }
             }
             Phase::Pending | Phase::Open => {
-                if self.verify_persisted(inner, &loaded).is_err() {
+                let Ok(opening) = self.verify_persisted(inner, &loaded) else {
                     return self.fault_locked(inner);
+                };
+                if let Some(guard) = opening {
+                    Self::apply_opening(&mut inner.state, &guard);
                 }
                 // The drive grace journal is adopted before the restart gap is
                 // measured, so the gap runs to the grace's end, not the
@@ -1941,8 +1949,9 @@ impl WindowController {
     /// consumption must be this grant; Pending and Open must have no close
     /// after it, a monotonic deadline that follows from the anchor and the
     /// signed expiry, and, when Open, an `opened` line repeating the anchor.
+    /// Returns the opening anchor if the state replacement was interrupted.
     /// A parseable but inconsistent state is refused.
-    fn verify_persisted(&self, inner: &Inner, loaded: &Loaded) -> Result<(), Refusal> {
+    fn verify_persisted(&self, inner: &Inner, loaded: &Loaded) -> Result<Option<ClockGuard>, Refusal> {
         let bad = Refusal::StateUnverifiable;
         let trust = inner.trust.as_ref().ok_or(bad)?;
         let state = &inner.state;
@@ -2031,7 +2040,29 @@ impl WindowController {
                         && opened == Some((state.anchor_wall, state.anchor_mono))
                 }
             };
-        if consistent { Ok(()) } else { Err(bad) }
+        if !consistent {
+            return Err(bad);
+        }
+        if state.phase != Phase::Pending || after.is_empty() {
+            return Ok(None);
+        }
+        // Opened was synced before the Open state replacement. A second
+        // crash can also leave Resumed lines before that replacement.
+        // Recover the original anchor and use the ordinary Open restart
+        // checks and gap accounting. Never issue a second opening.
+        let HubEntry::Opened { seq, at, mono } = after[0].entry else {
+            return Err(bad);
+        };
+        if seq != body.seq
+            || !(body.starts_at..body.expires_at).contains(&at)
+            || mono < state.anchor_mono
+            || !after[1..].iter().all(|line| {
+                matches!(line.entry, HubEntry::Resumed { seq, .. } if seq == body.seq)
+            })
+        {
+            return Err(bad);
+        }
+        Ok(Some(ClockGuard::anchored(at, mono, body.expires_at, state.watermark)))
     }
 
     /// The consumption anchor outside the data directory must name this
