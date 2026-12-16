@@ -218,6 +218,12 @@ car_id = 42
 password_file = "/private/source-postgres-password"
 ```
 
+Use one slash before an ordinary database name. A second leading
+slash belongs to the database name, so `//archive` and `/%2Farchive`
+both select a database named `/archive`. Older builds stripped extra
+leading slashes. Check the intended database before upgrading a URL
+that contains them.
+
 `checkpoint_statement_timeout_seconds` under `[import_source]` (default `30`,
 from `1` to `3600`) limits each statement of the position checkpoint that a
 history import reads to detect changed positions. The checkpoint is read in

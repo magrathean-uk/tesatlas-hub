@@ -631,6 +631,13 @@ const LEDGER: &[Pin] = &[
             "Issue 249 changes only nearest-position lookup in the sorted per-car handback list. The minimum absolute time difference, earlier time and lowest ID are unchanged, including duplicates, extremes and the empty-list source fallback.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "cc5fbfbe2e56b88bbd2a370c0158013b1a0f8776d226675ed0e8eda79f53e9ff",
+        decision: Decision::NoOutputChange(
+            "Issue 234 preserves the database path before connection, reports the integer type already required by pinned car settings, and discards an unpublished stage on cancellation. Given the same source rows, successful capture, decoding and publication are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -704,6 +711,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "fdb2de77fff1f534481f81ce05130f5b4e8f00521327d81af496c488c09b7db5",
     "0f38769d9eb92a8466569707da2318dcc7b8b9eac6c79afc18af297d1b3d346a",
     "31736ed9c7f8ca83b50b5e1998729f3628fcb3ae6d01e4389a8b6335d709e519",
+    "81016f8000c054a84e4efb39d64097d7b98257b95e4a43d67811f63ff362375b",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

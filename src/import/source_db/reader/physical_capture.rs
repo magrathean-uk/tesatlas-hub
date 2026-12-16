@@ -38,7 +38,7 @@ where
     .await?;
     if let Err(error) = post_export().await {
         let _ = owner.finish().await;
-        return Err(discard_stage_after_error(stage, error));
+        return Err(discard_stage_after_error(stage.take(), error));
     }
     finish_physical_v3_capture(
         stage,
@@ -57,7 +57,14 @@ async fn begin_physical_v3_capture(
     selected_car_id: i64,
     limits: SourceDbReadLimits,
     imports_dir: &Path,
-) -> Result<(SourceDbStage, ExportedSnapshotLease, i16), SourceDbReaderError> {
+) -> Result<
+    (
+        crate::source_db_stage::OwnedSourceDbStage,
+        ExportedSnapshotLease,
+        i16,
+    ),
+    SourceDbReaderError,
+> {
     limits.validate()?;
     if selected_car_id <= 0 {
         return Err(SourceDbReaderError::InvalidSelectedCarId);
@@ -71,6 +78,9 @@ async fn begin_physical_v3_capture(
             minimum_free_bytes: limits.minimum_free_bytes,
         },
     )?;
+    // Hold cleanup ownership across every await, including connection
+    // setup and the final snapshot release. Cancellation has no error path.
+    let stage = crate::source_db_stage::OwnedSourceDbStage::new(stage);
     let (owner, selected_car_id, _schema) = match open_exported_snapshot_lease(
         source,
         password,
@@ -80,13 +90,13 @@ async fn begin_physical_v3_capture(
     .await
     {
         Ok(value) => value,
-        Err(error) => return Err(discard_stage_after_error(stage, error)),
+        Err(error) => return Err(discard_stage_after_error(stage.take(), error)),
     };
     Ok((stage, owner, selected_car_id))
 }
 
 async fn finish_physical_v3_capture(
-    mut stage: SourceDbStage,
+    mut stage: crate::source_db_stage::OwnedSourceDbStage,
     owner: ExportedSnapshotLease,
     source: &ReadOnlySource,
     password: &SourceDbPassword,
@@ -99,25 +109,25 @@ async fn finish_physical_v3_capture(
         password,
         selected_car_id,
         limits,
-        &mut stage,
+        stage.stage_mut(),
         None,
         None,
     )
     .await;
     let owner_result = owner.finish().await;
     if let Err(error) = capture {
-        return Err(discard_stage_after_error(stage, error));
+        return Err(discard_stage_after_error(stage.take(), error));
     }
     if let Err(error) = owner_result {
-        return Err(discard_stage_after_error(stage, error));
+        return Err(discard_stage_after_error(stage.take(), error));
     }
-    if let Err(error) = stage.seal() {
+    if let Err(error) = stage.stage_mut().seal() {
         return Err(discard_stage_after_error(
-            stage,
+            stage.take(),
             SourceDbReaderError::Stage(error),
         ));
     }
-    Ok(stage)
+    Ok(stage.take())
 }
 
 /// A compatibility import needs the charge samples from the same snapshot

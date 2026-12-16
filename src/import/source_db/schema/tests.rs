@@ -219,7 +219,7 @@ fn all_queries_are_fixed_qualified_and_keyset_paginated() {
                 "source"
             };
             let expected_expression = if column.source_table == Some(SourceTable::CarSettings)
-                && column.value_type == ValueType::SmallInt
+                && column.value_type == ValueType::Integer
             {
                 format!(
                     "\"{}\".\"{}\"::integer AS \"{}\"",
@@ -745,20 +745,25 @@ fn legacy_car_settings_integer_columns_accept_int4_but_not_unrelated_types() {
     }
     assert_eq!(validate_observed_schema(&legacy_schema), Ok(()));
 
-    let mut unrelated_type = legacy_schema;
-    unrelated_type
-        .iter_mut()
-        .find(|column| column.table == "car_settings" && column.name == "suspend_min")
-        .expect("suspend_min exists")
-        .type_name = "int8";
-    assert_eq!(
-        validate_observed_schema(&unrelated_type),
-        Err(SchemaCompatibilityError::IncompatibleColumnType {
-            table: "car_settings",
-            column: "suspend_min",
-            expected: ValueType::SmallInt,
-        })
-    );
+    for name in ["suspend_min", "suspend_after_idle_min"] {
+        for rejected in ["int2", "int8", "text"] {
+            let mut unrelated_type = legacy_schema.clone();
+            unrelated_type
+                .iter_mut()
+                .find(|column| column.table == "car_settings" && column.name == name)
+                .expect("the joined setting exists")
+                .type_name = rejected;
+            assert_eq!(
+                validate_observed_schema(&unrelated_type),
+                Err(SchemaCompatibilityError::IncompatibleColumnType {
+                    table: "car_settings",
+                    column: name,
+                    expected: ValueType::Integer,
+                }),
+                "{name} as {rejected}"
+            );
+        }
+    }
 }
 
 #[test]

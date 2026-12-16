@@ -361,6 +361,42 @@ async fn postgres_ssl_probe_only_accepts_the_server_s_and_n_responses() {
 }
 
 #[tokio::test]
+async fn cancelling_physical_capture_during_connection_discards_only_its_own_stage() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let source = ReadOnlySource::parse(&format!("postgresql://reader@127.0.0.1:{port}/sourcedb"))
+        .expect("private source URL");
+    let password = SourceDbPassword::from_bytes(b"fixture-password").unwrap();
+    let root = crate::private_tempdir().unwrap();
+    let keep = root.path().join("keep");
+    std::fs::write(&keep, b"unrelated").unwrap();
+    let entries = || {
+        std::fs::read_dir(root.path().join(".staging"))
+            .unwrap()
+            .count()
+    };
+    let capture = capture_physical_v3_to_stage(
+        &source,
+        &password,
+        1,
+        SourceDbReadLimits::default(),
+        root.path(),
+    );
+    let mut capture = Box::pin(capture);
+    // Keep the peer open so neither a returned error nor the normal
+    // success path can discard the stage on behalf of the cancelled caller.
+    let (_peer, _) = tokio::select! {
+        incoming = listener.accept() => incoming.unwrap(),
+        _ = &mut capture => panic!("capture ended before connection"),
+        _ = tokio::time::sleep(Duration::from_secs(10)) => panic!("no connection"),
+    };
+    assert!(entries() > 0, "a private stage must have been created");
+    drop(capture);
+    assert_eq!(entries(), 0, "cancelled capture left a stage behind");
+    assert_eq!(std::fs::read(keep).unwrap(), b"unrelated");
+}
+
+#[tokio::test]
 async fn a_private_postgres_server_that_declines_ssl_accepts_the_plaintext_startup() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -669,10 +705,17 @@ async fn non_cooperative_connection_abort_is_owned_until_drained() {
         std::future::pending::<()>().await;
     });
     started_rx.await.expect("non-cooperative task started");
+    let id = task.id();
     let mut task = Some(task);
+    let (drain, mut drained) = tokio::sync::mpsc::unbounded_channel();
 
     assert!(matches!(
-        finish_connection_task(&mut task, Duration::from_millis(20)).await,
+        DRAINED_CONNECTION
+            .scope(
+                drain,
+                finish_connection_task(&mut task, Duration::from_millis(20))
+            )
+            .await,
         Err(SourceDbReaderError::SnapshotConnectionAbortTimedOut)
     ));
     assert!(task.is_none(), "the runtime drain task owns the JoinHandle");
@@ -683,6 +726,15 @@ async fn non_cooperative_connection_abort_is_owned_until_drained() {
         .await
         .expect("owned connection task eventually drains")
         .expect("blocking drop witness");
+    // Dropping a JoinHandle also runs the aborted task's destructor.
+    // Only an actual join returns the terminal result for this task ID.
+    assert_eq!(
+        timeout(Duration::from_secs(5), drained.recv())
+            .await
+            .expect("runtime drain has not completed"),
+        Some(id),
+        "the aborted connection was detached before it was joined"
+    );
 }
 
 #[test]
@@ -1633,6 +1685,29 @@ async fn physical_v3_capture_uses_one_exported_snapshot_and_discards_hook_failur
     let stage_path = stage.path().to_path_buf();
     stage.discard().expect("discard successful test stage");
     assert!(!stage_path.exists());
+
+    let cancelled_dir = temporary.path().join("cancelled-after-export");
+    let (sent, reached) = tokio::sync::oneshot::channel();
+    let mut capture = Box::pin(capture_physical_v3_to_stage_with_post_export(
+        &source,
+        &password,
+        1,
+        limits,
+        &cancelled_dir,
+        || async move {
+            sent.send(()).expect("the caller is waiting for the lease");
+            std::future::pending().await
+        },
+    ));
+    tokio::select! {
+        result = reached => result.expect("capture reached the post-export hook"),
+        _ = &mut capture => panic!("capture ended before cancellation"),
+        _ = tokio::time::sleep(Duration::from_secs(30)) => panic!("no exported snapshot"),
+    }
+    let staging = cancelled_dir.join(".staging");
+    assert!(std::fs::read_dir(&staging).unwrap().next().is_some());
+    drop(capture);
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
 
     let cap_dir = temporary.path().join("cap-failure");
     let cap_failure = capture_physical_v3_to_stage(
