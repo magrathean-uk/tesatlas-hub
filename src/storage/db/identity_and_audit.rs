@@ -1973,12 +1973,14 @@ impl HubStore {
         // Each table uses AUTOINCREMENT. Snapshot the request sequence inside
         // the session transaction so a backwards clock step cannot invalidate
         // an unsubscribe or admit an older attempt's receipt.
-        transaction.execute(
-            "INSERT INTO hub_metadata(key, value)
+        transaction
+            .execute(
+                "INSERT INTO hub_metadata(key, value)
              SELECT 'stream_request_floor:' || ?1, CAST(COALESCE(MAX(id), 0) AS TEXT)
              FROM outbound_request_receipts",
-            [receipt_id],
-        ).map_err(StoreError::StreamSessionReceipt)?;
+                [receipt_id],
+            )
+            .map_err(StoreError::StreamSessionReceipt)?;
         transaction
             .commit()
             .map_err(StoreError::StreamSessionReceipt)?;
@@ -2012,12 +2014,16 @@ impl HubStore {
             session.ok_or(StoreError::StreamSessionReceiptNotStarted)?;
         // A missing fence (including a session opened by an older build)
         // cannot establish ordering. Keep the incomplete receipt for audit.
-        let floor: Option<String> = transaction.query_row(
-            "SELECT value FROM hub_metadata WHERE key = 'stream_request_floor:' || ?1",
-            [session_id.0],
-            |row| row.get(0),
-        ).optional().map_err(StoreError::StreamSessionReceipt)?;
-        let floor = floor.and_then(|value| value.parse::<i64>().ok())
+        let floor: Option<String> = transaction
+            .query_row(
+                "SELECT value FROM hub_metadata WHERE key = 'stream_request_floor:' || ?1",
+                [session_id.0],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::StreamSessionReceipt)?;
+        let floor = floor
+            .and_then(|value| value.parse::<i64>().ok())
             .filter(|value| *value >= 0)
             .ok_or(StoreError::StreamSessionUnsubscribeNotCompleted)?;
         let unsubscribe_ok: Option<i64> = transaction
@@ -2062,10 +2068,12 @@ impl HubStore {
                 ],
             )
             .map_err(StoreError::StreamSessionReceipt)?;
-        transaction.execute(
-            "DELETE FROM hub_metadata WHERE key = 'stream_request_floor:' || ?1",
-            [session_id.0],
-        ).map_err(StoreError::StreamSessionReceipt)?;
+        transaction
+            .execute(
+                "DELETE FROM hub_metadata WHERE key = 'stream_request_floor:' || ?1",
+                [session_id.0],
+            )
+            .map_err(StoreError::StreamSessionReceipt)?;
         prune_expired_stream_session_receipts(&transaction)?;
         transaction
             .commit()
@@ -2116,10 +2124,12 @@ impl HubStore {
         if updated != 1 {
             return Err(StoreError::StreamSessionReceiptNotStarted);
         }
-        transaction.execute(
-            "DELETE FROM hub_metadata WHERE key = 'stream_request_floor:' || ?1",
-            [session_id.0],
-        ).map_err(StoreError::StreamSessionReceipt)?;
+        transaction
+            .execute(
+                "DELETE FROM hub_metadata WHERE key = 'stream_request_floor:' || ?1",
+                [session_id.0],
+            )
+            .map_err(StoreError::StreamSessionReceipt)?;
         prune_expired_stream_session_receipts(&transaction)?;
         transaction
             .commit()

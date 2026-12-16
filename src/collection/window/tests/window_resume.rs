@@ -1287,7 +1287,9 @@ fn window_resume_interrupted_open_preserves_the_only_receipt_and_coverage() {
             // A second interruption just after the resume receipt must
             // not create a fresh window or discard the first gap.
             let seq = pending.grant.as_ref().unwrap().body.seq;
-            store.append(HubEntry::Resumed { seq, at: T0 + 75 }).unwrap();
+            store
+                .append(HubEntry::Resumed { seq, at: T0 + 75 })
+                .unwrap();
         }
         rig.clock.advance(if expired { 650 } else { 30 });
         let (hub, outcome) = rig.start_hub();

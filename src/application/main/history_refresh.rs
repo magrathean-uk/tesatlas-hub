@@ -299,9 +299,13 @@ fn start_history_service_refresh(
             // history. Keep going on a quiet source without advancing the
             // separate deadline the rebuilder enforces for another rebuild.
             if outcome == HistoryRefreshOutcome::Current
-                && store.drive_route_backfill_pending(saved.vehicle_id).unwrap_or(false)
+                && store
+                    .drive_route_backfill_pending(saved.vehicle_id)
+                    .unwrap_or(false)
             {
-                retry_after = Some(retry_after.map_or(EARLIEST_REBUILD_RETRY, |wait| wait.min(EARLIEST_REBUILD_RETRY)));
+                retry_after = Some(retry_after.map_or(EARLIEST_REBUILD_RETRY, |wait| {
+                    wait.min(EARLIEST_REBUILD_RETRY)
+                }));
             }
             record_refresh_result(&store, outcome, reason);
             tracing::info!(?outcome, "history refresh finished");
@@ -452,7 +456,14 @@ async fn run_selected_history_pipeline(
             "history rebuild running the full import pipeline"
         );
         tesatlas_hub::source_db_import::rebuild_selected_history_with_routes(
-            &store, &source, &password, &cursor_key, &request, limits, reporter, &stop,
+            &store,
+            &source,
+            &password,
+            &cursor_key,
+            &request,
+            limits,
+            reporter,
+            &stop,
         )
         .await
     })

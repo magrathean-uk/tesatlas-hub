@@ -133,10 +133,8 @@ where
         .supervised_collector_lease_status()?
         .map(|lease| lease.heartbeat_at_ms);
     write_guard.check("start-lease")?;
-    let collector_lease = store.acquire_admitted_collector_lease(
-        current_epoch_millis()?,
-        runtime_admission.as_deref(),
-    )?;
+    let collector_lease = store
+        .acquire_admitted_collector_lease(current_epoch_millis()?, runtime_admission.as_deref())?;
     // Prove identity before the start transaction can reset any refusal. The
     // lease guard remains the first start boundary, including on admission loss.
     write_guard.check("credential-identity")?;
@@ -252,7 +250,8 @@ where
     }
     let mut scheduler =
         VehicleScheduler::new_for_mode(cadence, collector_start.mode, Instant::now());
-    scheduler.continuous_recording = config.collector.mode == crate::config::CollectionMode::AlwaysOn;
+    scheduler.continuous_recording =
+        config.collector.mode == crate::config::CollectionMode::AlwaysOn;
     scheduler.guard_writes_with(write_guard.clone());
     // C3 R2: every read of time in the loop goes through the scheduler's clock.
     let clock = Arc::clone(&scheduler.clock);

@@ -1717,7 +1717,9 @@ impl VehicleScheduler {
     fn list_interval(&self) -> Duration {
         self.vehicles
             .values()
-            .filter(|vehicle| vehicle.needs_state_check() || vehicle.watch_online(self.continuous_recording))
+            .filter(|vehicle| {
+                vehicle.needs_state_check() || vehicle.watch_online(self.continuous_recording)
+            })
             .map(|vehicle| self.timing.state_interval(vehicle.phase))
             .min()
             .unwrap_or(self.timing.inventory)

@@ -1233,7 +1233,14 @@ fn recorder_gap_coarse_parked_reading_survives_restart_and_battery_correction() 
     let first = run(&samples);
     assert!(first.delta.charges.is_empty());
     let restored = OpenSessionState::decode(&first.state.encode().unwrap()).unwrap();
-    let corrected = cv(5, t + MIN, "Disconnected", Some(30.0), Some(85), Some(1000.08));
+    let corrected = cv(
+        5,
+        t + MIN,
+        "Disconnected",
+        Some(30.0),
+        Some(85),
+        Some(1000.08),
+    );
     let result = step_one(restored, &corrected);
     assert_eq!(result.delta.charges.len(), 1);
     assert_eq!(result.delta.charges[0].charge_energy_added, Some(30.0));
@@ -2288,7 +2295,14 @@ fn recorder_gap_fine_parked_reading_after_coarse_motion_still_detects_movement()
     assert_eq!(parked.delta.drives.len(), 1);
     let snapshot = parked.state.parked_snapshot.unwrap();
     assert!(snapshot.odometer_km.is_some());
-    samples.push(cv(4, T0 + 9 * HOUR, "Disconnected", Some(30.0), Some(85), Some(1000.3)));
+    samples.push(cv(
+        4,
+        T0 + 9 * HOUR,
+        "Disconnected",
+        Some(30.0),
+        Some(85),
+        Some(1000.3),
+    ));
     assert!(run(&samples).delta.charges.is_empty());
     assert!(!snapshot.odometer_coarse);
 }

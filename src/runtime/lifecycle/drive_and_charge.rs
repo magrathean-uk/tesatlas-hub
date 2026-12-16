@@ -809,12 +809,16 @@ fn finalize_drive(
     // A first reading fills both extrema. Only a later fold (including
     // a fold after a parked lead) has a previous maximum to compare with.
     // Keep a measured nonzero span from older or imported state.
-    let fine_pair = open.odometer_history.as_ref()
+    let fine_pair = open
+        .odometer_history
+        .as_ref()
         .is_some_and(|history| history.fine.maximum_before_previous.is_some());
     // R46: odometer-based only; GPS path length is never substituted.
     let distance_km = match (open.first_odometer, open.last_odometer) {
         (Some(first), Some(last))
-            if first.is_finite() && last.is_finite() && open.odometer_is_known()
+            if first.is_finite()
+                && last.is_finite()
+                && open.odometer_is_known()
                 && (last > first || open.odometer_coarse || fine_pair) =>
         {
             Some((last - first).max(0.0))
@@ -1975,9 +1979,10 @@ fn record_drive_close_references(state: &mut OpenSessionState, open: &OpenDrive)
         odometer_km: open.last_odometer.filter(|_| open.odometer_is_known()),
         // The drive flag remembers any coarse sample for displacement
         // fallback. The parked comparison needs the retained reading's class.
-        odometer_coarse: open.odometer_coarse && !open.odometer_history.as_ref()
-            .is_some_and(|history| history.fine.previous.is_some()
-                && history.fine.previous == open.last_odometer),
+        odometer_coarse: open.odometer_coarse
+            && !open.odometer_history.as_ref().is_some_and(|history| {
+                history.fine.previous.is_some() && history.fine.previous == open.last_odometer
+            }),
         latitude: open.last_latitude.or(open.start_latitude),
         longitude: open.last_longitude.or(open.start_longitude),
         energy_added_kwh: open.last_charge_energy_added,
@@ -2596,7 +2601,8 @@ fn charge_open_step(
             let Some(snapshot) = snapshot else {
                 return Ok(());
             };
-            let Some(after_gap) = after_gap_charge(snapshot, parsed, observation.charge, unmoved) else {
+            let Some(after_gap) = after_gap_charge(snapshot, parsed, observation.charge, unmoved)
+            else {
                 // Retain one rejected completed sample. Only its very next
                 // fresh battery reading may contradict the fall; persistent
                 // changes are never removed from derived history.

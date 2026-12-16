@@ -251,13 +251,21 @@ impl HubStore {
     }
 
     pub(crate) fn stable_chunks_match_head(
-        &self, vehicle_id: Uuid, snapshot_id: Uuid, bound: &[TransportPack], chunks: &[StableChunk],
+        &self,
+        vehicle_id: Uuid,
+        snapshot_id: Uuid,
+        bound: &[TransportPack],
+        chunks: &[StableChunk],
     ) -> Result<bool, StoreError> {
         let connection = self.open_read_only_connection()?;
-        let witness: Option<String> = connection.query_row(
-            "SELECT value FROM hub_metadata WHERE key = ?1",
-            [stable_witness_key(vehicle_id, snapshot_id)], |row| row.get(0),
-        ).optional().map_err(StoreError::Query)?;
+        let witness: Option<String> = connection
+            .query_row(
+                "SELECT value FROM hub_metadata WHERE key = ?1",
+                [stable_witness_key(vehicle_id, snapshot_id)],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::Query)?;
         Ok(witness.as_deref() == Some(stable_witness(bound, chunks).as_str()))
     }
 
@@ -269,24 +277,41 @@ impl HubStore {
         vehicle_id: Uuid,
         snapshot_id: Uuid,
     ) -> Result<Option<Vec<StableChunk>>, StoreError> {
-        let Some(chunks) = stable_chunks_in(&self.open_read_only_connection()?, vehicle_id, snapshot_id)? else {
+        let Some(chunks) =
+            stable_chunks_in(&self.open_read_only_connection()?, vehicle_id, snapshot_id)?
+        else {
             return Ok(None);
         };
         for chunk in &chunks {
-            let path = self.packs_dir.join("sha256").join(format!("{}.sqlite.zst", chunk.sha256));
-            let Ok(descriptor) = open(&path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty()) else {
+            let path = self
+                .packs_dir
+                .join("sha256")
+                .join(format!("{}.sqlite.zst", chunk.sha256));
+            let Ok(descriptor) = open(
+                &path,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+            ) else {
                 return Ok(None);
             };
             let mut file = File::from(descriptor);
-            let Ok(before) = file.metadata() else { return Ok(None) };
+            let Ok(before) = file.metadata() else {
+                return Ok(None);
+            };
             if !before.is_file() || before.len() != chunk.compressed_bytes {
                 return Ok(None);
             }
             let key = LineageDigestKey::new(&before, chunk.sha256);
             if !lineage_digest_verified(&key) {
-                let Ok(digest) = sha256_open_file_hex(&mut file) else { return Ok(None) };
-                let Ok(after) = file.metadata() else { return Ok(None) };
-                if LineageDigestKey::new(&after, chunk.sha256) != key || digest != chunk.sha256.to_string() {
+                let Ok(digest) = sha256_open_file_hex(&mut file) else {
+                    return Ok(None);
+                };
+                let Ok(after) = file.metadata() else {
+                    return Ok(None);
+                };
+                if LineageDigestKey::new(&after, chunk.sha256) != key
+                    || digest != chunk.sha256.to_string()
+                {
                     return Ok(None);
                 }
                 remember_verified_lineage_digest(key);
@@ -366,20 +391,27 @@ impl HubStore {
         if !physical_v3_stable_chunks_present(&tx)? {
             return Ok(Some(BundleShape::HeadBound));
         }
-        let present: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+        let present: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema
               WHERE type='table' AND name='device_bundle_selections')",
-            [], |row| row.get(0),
-        ).map_err(StoreError::Query)?;
-        if present && let Some(shape) = recorded_bundle_shape(&tx, device_id, vehicle_id, snapshot_id)? {
+                [],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Query)?;
+        if present
+            && let Some(shape) = recorded_bundle_shape(&tx, device_id, vehicle_id, snapshot_id)?
+        {
             return Ok(Some(shape));
         }
-        let ambiguous: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM physical_v3_stable_chunks
+        let ambiguous: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM physical_v3_stable_chunks
               WHERE vehicle_id = ?1 AND snapshot_id = ?2)",
-            params![vehicle_id.to_string(), snapshot_id.to_string()],
-            |row| row.get(0),
-        ).map_err(StoreError::Query)?;
+                params![vehicle_id.to_string(), snapshot_id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Query)?;
         Ok((!ambiguous).then_some(BundleShape::HeadBound))
     }
 }
@@ -390,10 +422,23 @@ fn recorded_bundle_shape(
     vehicle_id: Uuid,
     snapshot_id: Uuid,
 ) -> Result<Option<BundleShape>, StoreError> {
-    connection.query_row(
-        "SELECT stable FROM device_bundle_selections
+    connection
+        .query_row(
+            "SELECT stable FROM device_bundle_selections
           WHERE device_id=?1 AND vehicle_id=?2 AND snapshot_id=?3",
-        params![device_id.to_string(), vehicle_id.to_string(), snapshot_id.to_string()],
-        |row| Ok(if row.get(0)? { BundleShape::Stable } else { BundleShape::HeadBound }),
-    ).optional().map_err(StoreError::Query)
+            params![
+                device_id.to_string(),
+                vehicle_id.to_string(),
+                snapshot_id.to_string()
+            ],
+            |row| {
+                Ok(if row.get(0)? {
+                    BundleShape::Stable
+                } else {
+                    BundleShape::HeadBound
+                })
+            },
+        )
+        .optional()
+        .map_err(StoreError::Query)
 }

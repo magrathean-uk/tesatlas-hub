@@ -114,13 +114,16 @@ fn apply_drive_repairs_bounded(
     }
     // A protection can supersede the active layer even if nothing else
     // activates. The scheduler treats Idle as a successful full check.
-    let finish_idle = |activation| {
-        match republish_drive_repair_head(store, cursor_key, publication_gate, vehicle_id)? {
-            Some(false) => Ok(DriveRepairApplyOutcome::Refused(
-                "the current repair head is still unavailable after republication".into(),
-            )),
-            _ => Ok(DriveRepairApplyOutcome::Idle(activation)),
-        }
+    let finish_idle = |activation| match republish_drive_repair_head(
+        store,
+        cursor_key,
+        publication_gate,
+        vehicle_id,
+    )? {
+        Some(false) => Ok(DriveRepairApplyOutcome::Refused(
+            "the current repair head is still unavailable after republication".into(),
+        )),
+        _ => Ok(DriveRepairApplyOutcome::Idle(activation)),
     };
     let candidates = store.drive_repair_activation_candidates(vehicle_id, max_changed_rows)?;
     if candidates.is_empty() {

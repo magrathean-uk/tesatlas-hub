@@ -674,7 +674,10 @@ fn full_lineage_recovery(collector_suffix: bool) {
         // Keep the mixed case with one previously published change.
         rebase_test_grow_to(&store, vehicle_id, &binding, &mut lineage, limit - 1);
         rebase_test_queue_mutation(&store, vehicle_id, &binding, true);
-        assert!(matches!(rebase_test_replay(&store, rebase_test_now_ms()), Ok(1)));
+        assert!(matches!(
+            rebase_test_replay(&store, rebase_test_now_ms()),
+            Ok(1)
+        ));
     } else {
         // The original failure has no collector spans to compact.
         rebase_test_grow_to(&store, vehicle_id, &binding, &mut lineage, limit);
@@ -714,7 +717,11 @@ fn full_lineage_recovery(collector_suffix: bool) {
     // Crash table, request written: a restart finds it due and the step
     // rebases.
     store = recovery_test_restart(store, path);
-    assert_eq!(recovery_test_kept(&store), queued, "closed interval and pending change");
+    assert_eq!(
+        recovery_test_kept(&store),
+        queued,
+        "closed interval and pending change"
+    );
     assert_eq!(recovery_test_lineage(&store, vehicle_id), full);
     let now = rebase_test_now_ms();
     assert!(crate::db::v2_lineage_rebase_due(path, now), "the start spawns the step");

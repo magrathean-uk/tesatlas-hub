@@ -1951,7 +1951,11 @@ impl WindowController {
     /// signed expiry, and, when Open, an `opened` line repeating the anchor.
     /// Returns the opening anchor if the state replacement was interrupted.
     /// A parseable but inconsistent state is refused.
-    fn verify_persisted(&self, inner: &Inner, loaded: &Loaded) -> Result<Option<ClockGuard>, Refusal> {
+    fn verify_persisted(
+        &self,
+        inner: &Inner,
+        loaded: &Loaded,
+    ) -> Result<Option<ClockGuard>, Refusal> {
         let bad = Refusal::StateUnverifiable;
         let trust = inner.trust.as_ref().ok_or(bad)?;
         let state = &inner.state;
@@ -2056,13 +2060,18 @@ impl WindowController {
         if seq != body.seq
             || !(body.starts_at..body.expires_at).contains(&at)
             || mono < state.anchor_mono
-            || !after[1..].iter().all(|line| {
-                matches!(line.entry, HubEntry::Resumed { seq, .. } if seq == body.seq)
-            })
+            || !after[1..]
+                .iter()
+                .all(|line| matches!(line.entry, HubEntry::Resumed { seq, .. } if seq == body.seq))
         {
             return Err(bad);
         }
-        Ok(Some(ClockGuard::anchored(at, mono, body.expires_at, state.watermark)))
+        Ok(Some(ClockGuard::anchored(
+            at,
+            mono,
+            body.expires_at,
+            state.watermark,
+        )))
     }
 
     /// The consumption anchor outside the data directory must name this

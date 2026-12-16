@@ -1003,9 +1003,15 @@ impl FleetApi {
         // The REST id can be absent, and vehicle_id is a different
         // (streaming) identity. Check the VIN supplied by the provider
         // before projection can discard a malformed value or scrub it.
-        if let Some(supplied) = raw_json.get("response").and_then(|response| response.get("vin"))
+        if let Some(supplied) = raw_json
+            .get("response")
+            .and_then(|response| response.get("vin"))
             && !supplied.is_null()
-            && supplied.as_str().and_then(|value| VehicleVin::parse(value).ok()).as_ref() != Some(vin)
+            && supplied
+                .as_str()
+                .and_then(|value| VehicleVin::parse(value).ok())
+                .as_ref()
+                != Some(vin)
         {
             return Err(FleetApiError::InvalidResponse);
         }

@@ -299,7 +299,9 @@ fn handback_refuses_a_damaged_pack_of_the_current_head() {
     let mut bytes = std::fs::read(&path).expect("pack");
     let middle = bytes.len() / 2;
     bytes[middle] ^= 0x55;
-    let permissions = std::fs::metadata(&path).expect("pack metadata").permissions();
+    let permissions = std::fs::metadata(&path)
+        .expect("pack metadata")
+        .permissions();
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("writable");
@@ -317,11 +319,14 @@ fn handback_refuses_a_damaged_pack_of_the_current_head() {
         fixture.binding.vehicle_id,
     );
     assert!(
-        matches!(result, Err(SourceDbImportError::PhysicalPublication(
-            crate::physical_publication::SourceDbPhysicalPublicationError::Store(
-                crate::db::StoreError::PhysicalV3AdmissionConflict
-            )
-        ))),
+        matches!(
+            result,
+            Err(SourceDbImportError::PhysicalPublication(
+                crate::physical_publication::SourceDbPhysicalPublicationError::Store(
+                    crate::db::StoreError::PhysicalV3AdmissionConflict
+                )
+            ))
+        ),
         "a damaged pack of the current head is refused: {result:?}"
     );
     // The check this test names refused it: the first state lookup, before
@@ -333,10 +338,14 @@ fn handback_refuses_a_damaged_pack_of_the_current_head() {
     assert_eq!(failed.len(), 1, "{log:#?}");
     assert_eq!(failed[0].place, "admission-pack-digest");
     assert_eq!(failed[0].object, damaged);
-    let first_hash = log
-        .iter()
-        .position(|verification| verification.place == "admission-pack-digest" && verification.object == damaged);
-    assert_eq!(first_hash, Some(log.len() - 1), "the first hash of that pack refused it, last: {log:#?}");
+    let first_hash = log.iter().position(|verification| {
+        verification.place == "admission-pack-digest" && verification.object == damaged
+    });
+    assert_eq!(
+        first_hash,
+        Some(log.len() - 1),
+        "the first hash of that pack refused it, last: {log:#?}"
+    );
     assert!(
         !log.iter().any(|verification| matches!(
             verification.place,
@@ -349,7 +358,11 @@ fn handback_refuses_a_damaged_pack_of_the_current_head() {
         handback(&fixture),
         HandbackPhysicalOutcome::Withheld("the current physical head failed admission".into())
     );
-    assert_eq!(current_snapshot(&fixture), head, "a sweep also refuses the damaged pack");
+    assert_eq!(
+        current_snapshot(&fixture),
+        head,
+        "a sweep also refuses the damaged pack"
+    );
     assert_eq!(
         PhysicalClient::bootstrap(&env, &fixture).err(),
         Some(axum::http::StatusCode::NOT_ACCEPTABLE)

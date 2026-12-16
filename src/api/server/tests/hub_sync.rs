@@ -252,7 +252,8 @@ async fn hub_sync_14_serves_immediate_physical_delta_and_keeps_13_rebase() {
         }),
     ] {
         let mut alias = request.clone();
-        alias["accepted_changed_set_formats"] = serde_json::json!(["tesatlas-physical-v3-delta-v1"]);
+        alias["accepted_changed_set_formats"] =
+            serde_json::json!(["tesatlas-physical-v3-delta-v1"]);
         let response = app.clone().oneshot(post(request)).await.unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let response = response_json(response).await;
@@ -2364,12 +2365,20 @@ async fn hub_sync_15_live_routes_follow_the_profile_rules_for_a_head_without_liv
 
     // Only a discovery profile that defines the live token may name it.
     let assert_discovery = async |enabled: bool| {
-        for profile in [None, Some(hub_sync_v1::HUB_SYNC_PROFILE_15), Some("hub-sync-v1@1.7.0")] {
+        for profile in [
+            None,
+            Some(hub_sync_v1::HUB_SYNC_PROFILE_15),
+            Some("hub-sync-v1@1.7.0"),
+        ] {
             let mut request = Request::builder().uri("/.well-known/tesatlas-hub");
             if let Some(profile) = profile {
                 request = request.header(SYNC_PROFILE_HEADER, profile);
             }
-            let response = app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             let discovery = response_json(response).await;
             let capabilities = discovery["capabilities"].as_array().unwrap();
@@ -2508,7 +2517,10 @@ async fn hub_sync_15_live_rebase_names_the_head_that_replaced_the_base() {
     let post = |value: &serde_json::Value| {
         Request::builder()
             .method("POST")
-            .uri(format!("/v1/vehicles/{}/sync/changes-since", binding.vehicle_id))
+            .uri(format!(
+                "/v1/vehicles/{}/sync/changes-since",
+                binding.vehicle_id
+            ))
             .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(serde_json::to_vec(value).unwrap()))

@@ -108,7 +108,9 @@ fn resolve_head(
         Ok(crate::db::ServedHeadState::Served(head)) if head.snapshot_id == manifest_id => {
             match store.device_bundle_shape(device_id, vehicle_id, manifest_id) {
                 Ok(Some(crate::db::BundleShape::HeadBound)) => {}
-                Ok(Some(crate::db::BundleShape::Stable)) => return stable_chunks(store, vehicle_id, manifest_id),
+                Ok(Some(crate::db::BundleShape::Stable)) => {
+                    return stable_chunks(store, vehicle_id, manifest_id);
+                }
                 Ok(None) => return HeadLookup::Unknown,
                 Err(error) => {
                     tracing::error!(%error, %vehicle_id, "cannot tell which manifest a bundle follows");
@@ -144,16 +146,26 @@ fn resolve_head(
 fn stable_chunks(store: &HubStore, vehicle_id: Uuid, manifest_id: Uuid) -> HeadLookup {
     match store.physical_v3_stable_chunks(vehicle_id, manifest_id) {
         Ok(Some(chunks)) => {
-            let admission = match store.pending_physical_v3_control_admission_for_vehicle(vehicle_id) {
-                Ok(Some(admission)) if admission.snapshot_id == manifest_id
-                    && crate::db::physical_v3_admission_is_public(&admission) => admission,
-                Ok(_) => return HeadLookup::Unknown,
-                Err(error) => {
-                    tracing::error!(%error, %vehicle_id, "cannot load stable bundle head");
-                    return HeadLookup::Unavailable;
-                }
-            };
-            match store.stable_chunks_match_head(vehicle_id, manifest_id, &admission.manifest.chunks, &chunks) {
+            let admission =
+                match store.pending_physical_v3_control_admission_for_vehicle(vehicle_id) {
+                    Ok(Some(admission))
+                        if admission.snapshot_id == manifest_id
+                            && crate::db::physical_v3_admission_is_public(&admission) =>
+                    {
+                        admission
+                    }
+                    Ok(_) => return HeadLookup::Unknown,
+                    Err(error) => {
+                        tracing::error!(%error, %vehicle_id, "cannot load stable bundle head");
+                        return HeadLookup::Unavailable;
+                    }
+                };
+            match store.stable_chunks_match_head(
+                vehicle_id,
+                manifest_id,
+                &admission.manifest.chunks,
+                &chunks,
+            ) {
                 Ok(true) => {}
                 Ok(false) => return HeadLookup::Unknown,
                 Err(error) => {

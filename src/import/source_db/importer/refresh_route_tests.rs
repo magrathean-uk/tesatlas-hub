@@ -10,7 +10,8 @@ impl ViewFixture {
     /// to mistake it for a completed route containing zero positions.
     fn assert_route_pending(&self, drive: i64) {
         assert!(matches!(
-            self.store.public_drive_positions_page(self.vehicle, drive, 0, i64::MAX, None, 2_049),
+            self.store
+                .public_drive_positions_page(self.vehicle, drive, 0, i64::MAX, None, 2_049),
             Err(crate::db::StoreError::DriveRoutePending)
         ));
     }
@@ -90,7 +91,12 @@ async fn imported_drives_get_their_routes_from_the_backfill_and_the_route_serves
     assert_eq!(fixture.store.drive_route_totals(fixture.vehicle).unwrap(), (drives.len() as u64, positions as u64));
     assert!(positions >= 124_800, "{positions}");
     // A second pass has nothing left to do.
-    assert!(!fixture.store.drive_route_backfill_pending(fixture.vehicle).unwrap());
+    assert!(
+        !fixture
+            .store
+            .drive_route_backfill_pending(fixture.vehicle)
+            .unwrap()
+    );
     assert_eq!(fixture.backfill_all().await, 0);
 }
 

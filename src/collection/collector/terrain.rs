@@ -798,7 +798,8 @@ impl TickRefresh {
     }
 
     fn note(&self) {
-        self.refreshed.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.refreshed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

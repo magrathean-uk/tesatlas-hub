@@ -1328,7 +1328,10 @@ fn coverage_offer_guard(
 ) -> Option<std::sync::MutexGuard<'static, UnreconciledCoverage>> {
     let key = unreconciled_coverage_key(database);
     let registry = unreconciled_coverage();
-    if registry.get(&key).is_some_and(|pending| !pending.is_empty()) {
+    if registry
+        .get(&key)
+        .is_some_and(|pending| !pending.is_empty())
+    {
         return None;
     }
     Some(registry)

@@ -22,14 +22,26 @@ pub async fn rebuild_selected_history_with_routes(
     stop: &tokio_util::sync::CancellationToken,
 ) -> Result<SourceDbSelectedImportReport, SourceDbImportError> {
     if !source.verifies_history_role() || request.new_import_source {
-        return Err(SourceDbDirectError::HistoryCheckpointRequired(HistoryRefreshLimit::DifferentHistory).into());
+        return Err(SourceDbDirectError::HistoryCheckpointRequired(
+            HistoryRefreshLimit::DifferentHistory,
+        )
+        .into());
     }
     let selected = import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
         store, source, password, cursor_key, request, limits, progress,
     )
     .await?;
     if !stop.is_cancelled() {
-        backfill_drive_routes(store, source, password, request, selected.import.vehicle_id, limits, stop).await;
+        backfill_drive_routes(
+            store,
+            source,
+            password,
+            request,
+            selected.import.vehicle_id,
+            limits,
+            stop,
+        )
+        .await;
     }
     Ok(selected)
 }

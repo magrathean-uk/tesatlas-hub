@@ -1170,8 +1170,18 @@ fn always_on_status_and_doctor_name_the_mode_and_ready_follows_the_collector() {
 #[cfg(not(target_os = "macos"))]
 fn continuous_progress_reports_active_lease_and_only_for_enabled_continuous_collection() {
     let (temporary, store) = private_hub();
-    let config = load(temporary.path(), "on.toml", "interval_seconds = 300\nmode = 'always_on'");
-    lease(&store, NOW_MS - 10_000, NOW_MS - 1_000, NOW_MS + 29_000, "active");
+    let config = load(
+        temporary.path(),
+        "on.toml",
+        "interval_seconds = 300\nmode = 'always_on'",
+    );
+    lease(
+        &store,
+        NOW_MS - 10_000,
+        NOW_MS - 1_000,
+        NOW_MS + 29_000,
+        "active",
+    );
     let active = status(temporary.path(), &config, NOW_MS);
     let progress = &active["recorderProgress"];
     assert_eq!(progress["leaseCurrent"], true);
@@ -1184,6 +1194,10 @@ fn continuous_progress_reports_active_lease_and_only_for_enabled_continuous_coll
     assert_eq!(expired["collectorRunning"], false);
     for collector in ["interval_seconds = 300", "interval_seconds = 0"] {
         let other = load(temporary.path(), "off.toml", collector);
-        assert!(status(temporary.path(), &other, NOW_MS).get("recorderProgress").is_none());
+        assert!(
+            status(temporary.path(), &other, NOW_MS)
+                .get("recorderProgress")
+                .is_none()
+        );
     }
 }

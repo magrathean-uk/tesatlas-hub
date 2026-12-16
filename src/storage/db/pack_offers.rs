@@ -250,10 +250,22 @@ impl HubStore {
 
     #[cfg(test)]
     pub(crate) fn record_pack_offers_at(
-        &self, device_id: Uuid, vehicle_id: Uuid, receipt_id: &str, offers: &[PackOffer], now_ms: i64,
+        &self,
+        device_id: Uuid,
+        vehicle_id: Uuid,
+        receipt_id: &str,
+        offers: &[PackOffer],
+        now_ms: i64,
     ) -> Result<PackOfferRecord, StoreError> {
         self.record_response_offers_at(
-            device_id, vehicle_id, OfferHead { receipt_id, bootstrap: None }, offers, now_ms,
+            device_id,
+            vehicle_id,
+            OfferHead {
+                receipt_id,
+                bootstrap: None,
+            },
+            offers,
+            now_ms,
         )
     }
 
@@ -300,7 +312,9 @@ impl HubStore {
             .optional()
             .map_err(StoreError::Query)?;
         let Some((snapshot, generation)) = head.and_then(|(id, generation)| {
-            id.parse::<Uuid>().ok().map(|snapshot| (snapshot, generation))
+            id.parse::<Uuid>()
+                .ok()
+                .map(|snapshot| (snapshot, generation))
         }) else {
             tracing::info!(%vehicle_id, "pack offer refused: the selected head is no longer served");
             return Ok(PackOfferRecord::HeadMoved);
@@ -333,7 +347,10 @@ impl HubStore {
         // A rebase can renew physical leases without selecting a new
         // bootstrap. Preserve the choice across the rollback guard.
         let choice = match selected.bootstrap {
-            None if offers.iter().any(|offer| matches!(offer.kind, PackOfferKind::Physical)) => {
+            None if offers
+                .iter()
+                .any(|offer| matches!(offer.kind, PackOfferKind::Physical)) =>
+            {
                 recorded_bundle_shape(&transaction, device_id, vehicle_id, snapshot)?
             }
             other => other,
@@ -696,7 +713,9 @@ fn forget_removed_pack_offers(
             && std::fs::symlink_metadata(directory.join(format!("{digest}.sqlite.zst")))
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
         {
-            forget.execute([digest]).map_err(StoreError::LineageCatalog)?;
+            forget
+                .execute([digest])
+                .map_err(StoreError::LineageCatalog)?;
         }
     }
     Ok(())

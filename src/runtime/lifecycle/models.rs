@@ -457,9 +457,10 @@ pub fn seed_imported_open_session_state(
     }
     // A retained native parent can defer just one part of a snapshot.
     // On replay preserve any other parent that has already advanced or closed.
-    let prior = state.imported_open.as_ref().filter(|old| {
-        old.source_id == refs.source_id && old.content_sha256 == refs.content_sha256
-    });
+    let prior = state
+        .imported_open
+        .as_ref()
+        .filter(|old| old.source_id == refs.source_id && old.content_sha256 == refs.content_sha256);
     if prior.is_none_or(|old| old.drive_source_row_id != refs.drive_source_row_id) {
         state.open_drive = session
             .drive

@@ -484,8 +484,13 @@ fn recorder_gap_single_fine_reading_does_not_discard_a_displaced_drive() {
         let result = run(&samples);
         assert_eq!(result.delta.drives.len(), 1, "reading {reading}");
         assert_eq!(result.delta.open_drive_positions.len(), 3);
-        assert!(result.delta.open_drive_positions.iter()
-            .all(|position| position.drive_id == Some(result.delta.drives[0].id)));
+        assert!(
+            result
+                .delta
+                .open_drive_positions
+                .iter()
+                .all(|position| position.drive_id == Some(result.delta.drives[0].id))
+        );
         assert_eq!(result.delta.drives[0].distance_km, None);
         assert!(result.delta.discarded_drive_ids.is_empty());
     }

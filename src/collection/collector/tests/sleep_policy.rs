@@ -1373,12 +1373,19 @@ fn recorder_gap_continuous_stream_failure_finds_a_short_online_trip() {
     // between this and the next 60 s online poll if both reconnects fail.
     clock_to(&bed.core, t0 + Duration::from_secs(2));
     bed.dispatch(StreamEvent::TransportUnavailable);
-    assert_eq!(bed.core.scheduler.vehicles[&id].next_read_due, Some(t0 + Duration::from_secs(60)));
+    assert_eq!(
+        bed.core.scheduler.vehicles[&id].next_read_due,
+        Some(t0 + Duration::from_secs(60))
+    );
     clock_to(&bed.core, t0 + Duration::from_secs(4));
     bed.dispatch(StreamEvent::TransportUnavailable);
     assert_eq!(bed.core.scheduler.list_interval(), Duration::from_secs(30));
-    assert!(bed.core.scheduler.delay_until_next_action(t0 + Duration::from_secs(4))
-        <= Duration::from_secs(6));
+    assert!(
+        bed.core
+            .scheduler
+            .delay_until_next_action(t0 + Duration::from_secs(4))
+            <= Duration::from_secs(6)
+    );
     for sec in [10, 20, 30, 40] {
         let due = t0 + Duration::from_secs(sec);
         let early = due - Duration::from_millis(1);
@@ -1386,7 +1393,11 @@ fn recorder_gap_continuous_stream_failure_finds_a_short_online_trip() {
         assert!(bed.core.scheduler.due_vehicles(early).is_empty());
         clock_to(&bed.core, due);
         assert_eq!(bed.core.scheduler.due_vehicles(due), [id], "second {sec}");
-        let phase = if sec == 10 { PollPhase::Online } else { PollPhase::Driving };
+        let phase = if sec == 10 {
+            PollPhase::Online
+        } else {
+            PollPhase::Driving
+        };
         bed.core.scheduler.vehicle_succeeded(id, phase, true, due);
     }
 }
@@ -1402,14 +1413,18 @@ fn recorder_gap_watch_respects_backoff_sleep_and_stream_recovery() {
         bed.dispatch(StreamEvent::TransportUnavailable);
         match stop {
             "asleep" | "offline" => {
-                bed.core.scheduler.accept_discovery(vec![core_vehicle(1, stop)], t0);
+                bed.core
+                    .scheduler
+                    .accept_discovery(vec![core_vehicle(1, stop)], t0);
             }
             "backoff" => {
                 let record = bed.core.scheduler.vehicles.get_mut(&id).unwrap();
                 record.consecutive_failures = 1;
                 record.next_read_due = Some(t0 + Duration::from_secs(120));
             }
-            "healthy" => { bed.dispatch(StreamEvent::Healthy); }
+            "healthy" => {
+                bed.dispatch(StreamEvent::Healthy);
+            }
             _ => {}
         }
         let t = t0 + Duration::from_secs(45);

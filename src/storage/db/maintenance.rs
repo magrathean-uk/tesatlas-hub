@@ -1003,8 +1003,13 @@ impl HubStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
         if let Some(owner) = admission {
-            let directory = self.database_path.parent().expect("catalogue data directory");
-            owner.assert_store_path(directory).map_err(|_| StoreError::SupervisedCollectorLeaseHeld)?;
+            let directory = self
+                .database_path
+                .parent()
+                .expect("catalogue data directory");
+            owner
+                .assert_store_path(directory)
+                .map_err(|_| StoreError::SupervisedCollectorLeaseHeld)?;
         }
         #[cfg(target_os = "linux")]
         let witness = admission.and_then(|owner| owner.collector_lock_witness());
@@ -1058,7 +1063,12 @@ impl HubStore {
                     heartbeat_at_ms = excluded.heartbeat_at_ms,
                     lease_until_ms = excluded.lease_until_ms
                  WHERE supervised_collector_lease.lease_until_ms <= excluded.heartbeat_at_ms OR ?4",
-                params![lease.instance_id.to_string(), now_ms, lease_until_ms, restarted],
+                params![
+                    lease.instance_id.to_string(),
+                    now_ms,
+                    lease_until_ms,
+                    restarted
+                ],
             )
             .map_err(StoreError::SupervisedCollectorLeaseWrite)?;
         if changed == 1 {
@@ -1236,14 +1246,19 @@ impl HubStore {
         self.verify_published_metadata_with(|| {})
     }
 
-    fn verify_published_metadata_with(&self, after_pack_map: impl FnOnce()) -> Result<(), StoreError> {
+    fn verify_published_metadata_with(
+        &self,
+        after_pack_map: impl FnOnce(),
+    ) -> Result<(), StoreError> {
         type PackCatalogueEntry = (String, i64, String, i64, i64);
 
         // A writer may publish a successor between any two reads. Bind
         // every manifest, physical admission and lineage to the pack map
         // of the same read transaction, without taking the writer gate.
         let catalogue_reader = self.open_read_only_connection()?;
-        let connection = catalogue_reader.unchecked_transaction().map_err(StoreError::Begin)?;
+        let connection = catalogue_reader
+            .unchecked_transaction()
+            .map_err(StoreError::Begin)?;
         let pack_rows = connection
             .prepare(
                 "SELECT sha256, snapshot_id, ordinal, relative_path,

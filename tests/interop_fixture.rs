@@ -278,8 +278,16 @@ async fn physical_v3_fixture_rotates_and_completes_the_retained_rebase_journey()
     // The first device has an unexpired offer for the pre-rotation
     // manifest. It must be able to finish, with the original bytes.
     assert_eq!(retained_pack.status(), 200);
-    let body = retained_pack.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(Sha256Digest::of_bytes(&body).to_string(), retained_first_digest);
+    let body = retained_pack
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes();
+    assert_eq!(
+        Sha256Digest::of_bytes(&body).to_string(),
+        retained_first_digest
+    );
 
     // A later device has access to this car but never received that
     // offer. The old digest alone must not grant it the same access.

@@ -262,8 +262,13 @@ async fn an_upgrade_without_new_data_keeps_the_basis_and_a_projection_bump_rebui
     // A quiet source may not trigger another comparison until the next
     // integrity sweep. The rebuild must restore the route in this turn.
     assert_eq!(store.drive_route_totals(vehicle).unwrap(), (1, 2));
-    let page = store.public_drive_positions_page(vehicle, 1101, 0, i64::MAX, None, 16).unwrap();
-    assert_eq!(page.iter().map(|row| row.position.id).collect::<Vec<_>>(), [1301, 1302]);
+    let page = store
+        .public_drive_positions_page(vehicle, 1101, 0, i64::MAX, None, 16)
+        .unwrap();
+    assert_eq!(
+        page.iter().map(|row| row.position.id).collect::<Vec<_>>(),
+        [1301, 1302]
+    );
     // Neither the source nor the decoder changed, so the rebuild may find the
     // legacy history unchanged (heads are checked with a changed decoder in
     // a_projection_revision_never_publishes_positions_the_earlier_decoder_staged).

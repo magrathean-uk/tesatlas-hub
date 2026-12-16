@@ -1655,7 +1655,9 @@ fn process_stream_event(
                 if stream.transport_failures >= 2 && !stream.unusable {
                     match vehicle.phase {
                         PollPhase::Online => stream.unusable = true,
-                        PollPhase::Suspended => schedule_stream_state_check(scheduler, vehicle_id, now),
+                        PollPhase::Suspended => {
+                            schedule_stream_state_check(scheduler, vehicle_id, now)
+                        }
                         _ => {}
                     }
                 }

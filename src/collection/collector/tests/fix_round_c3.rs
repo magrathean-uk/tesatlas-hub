@@ -1745,11 +1745,15 @@ async fn collect_gate_a_held_gate_puts_off_the_export_replay_and_the_owner_loop_
 // itself is healthy. Refuse just the publication claim after intake, in both
 // paths used by the recorder. Every committed row must remain retriable.
 fn refuse_publication_claim(store: &HubStore, id: Uuid) {
-    store.open().unwrap().execute_batch(&format!(
-        "CREATE TRIGGER deny_claim BEFORE UPDATE OF claimed_until_ms ON sync_mutations
+    store
+        .open()
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TRIGGER deny_claim BEFORE UPDATE OF claimed_until_ms ON sync_mutations
          WHEN NEW.vehicle_id = '{id}' AND NEW.claimed_until_ms > 0
          BEGIN SELECT RAISE(ABORT, 'publication storage unavailable'); END;"
-    )).unwrap();
+        ))
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1772,7 +1776,11 @@ async fn collect_gate_failed_publication_keeps_recording_and_retries() {
         assert_eq!(bed.collect_gate_packs(), packs);
         assert_eq!(bed.scheduler.account.store_failures, 0);
     }
-    bed.store.open().unwrap().execute_batch("DROP TRIGGER deny_claim").unwrap();
+    bed.store
+        .open()
+        .unwrap()
+        .execute_batch("DROP TRIGGER deny_claim")
+        .unwrap();
     bed.collect_gate_empty_tick().await;
     assert!(!bed.store.has_unpublished_sync_mutations(car).unwrap());
     assert!(bed.identities.deferred_publication.is_empty());
@@ -1788,7 +1796,8 @@ async fn collect_gate_failed_outbox_claim_defers_without_stopping_intake() {
     refuse_publication_claim(&bed.store, car);
     let now = bed.wall();
     let result = replay_export_outbox_guarded(&bed.store, &bed.cursor_key, &[], now, false, None)
-        .await.expect("publication failure left the run alive");
+        .await
+        .expect("publication failure left the run alive");
     assert_eq!(result, Some(0));
     assert!(bed.store.has_unpublished_sync_mutations(car).unwrap());
     let rows = drain_outbox(&bed.store);
@@ -1796,9 +1805,15 @@ async fn collect_gate_failed_outbox_claim_defers_without_stopping_intake() {
     assert!(rows[0].3 > now, "retry is backed off");
     assert_eq!(rows[0].4, 0, "lease released");
     assert_eq!(rows[0].5.as_deref(), Some("publication_failed"));
-    bed.store.open().unwrap().execute_batch("DROP TRIGGER deny_claim").unwrap();
-    let retried = replay_export_outbox_guarded(&bed.store, &bed.cursor_key, &[], rows[0].3, false, None)
-        .await.unwrap();
+    bed.store
+        .open()
+        .unwrap()
+        .execute_batch("DROP TRIGGER deny_claim")
+        .unwrap();
+    let retried =
+        replay_export_outbox_guarded(&bed.store, &bed.cursor_key, &[], rows[0].3, false, None)
+            .await
+            .unwrap();
     assert_eq!(retried, Some(1));
     assert!(!bed.store.has_unpublished_sync_mutations(car).unwrap());
     assert!(drain_outbox(&bed.store).is_empty());
@@ -1828,7 +1843,11 @@ async fn collect_gate_failed_vehicle_leaves_the_other_vehicle_publishable() {
     assert!(!bed.store.has_unpublished_sync_mutations(second).unwrap());
     assert_eq!(bed.identities.deferred_publication.len(), 1);
     assert_eq!(bed.identities.deferred_publication[0].hub_id, first);
-    bed.store.open().unwrap().execute_batch("DROP TRIGGER deny_claim").unwrap();
+    bed.store
+        .open()
+        .unwrap()
+        .execute_batch("DROP TRIGGER deny_claim")
+        .unwrap();
     // Recovery has no dependency on the old process's in-memory queue.
     bed.collect_gate_restart();
     bed.list(cars.to_vec()).await;
@@ -1842,14 +1861,25 @@ async fn collect_gate_failed_pack_commit_keeps_the_supervised_outbox_retriable()
     let car = bed.collect_gate_published_car().await;
     bed.collect_gate_pending_change(car, false);
     drain_mark_outbox(&bed.store, car);
-    bed.store.open().unwrap().execute_batch(
-        "CREATE TRIGGER deny_delta BEFORE INSERT ON sync_deltas
-         BEGIN SELECT RAISE(ABORT, 'publication storage unavailable'); END;"
-    ).unwrap();
+    bed.store
+        .open()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER deny_delta BEFORE INSERT ON sync_deltas
+         BEGIN SELECT RAISE(ABORT, 'publication storage unavailable'); END;",
+        )
+        .unwrap();
     let guard = RunWriteGuard::new(AdmissionFence::default(), None);
     let result = replay_export_outbox_guarded(
-        &bed.store, &bed.cursor_key, &[], bed.wall(), false, Some(&guard),
-    ).await.expect("a pack failure must not restart the supervised recorder");
+        &bed.store,
+        &bed.cursor_key,
+        &[],
+        bed.wall(),
+        false,
+        Some(&guard),
+    )
+    .await
+    .expect("a pack failure must not restart the supervised recorder");
     assert_eq!(result, Some(0));
     assert!(bed.store.has_unpublished_sync_mutations(car).unwrap());
     let rows = drain_outbox(&bed.store);

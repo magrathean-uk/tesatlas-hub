@@ -906,12 +906,14 @@ pub(crate) fn reserve_repair_pass(
     use crate::collection::window::Refusal;
     #[cfg(test)]
     before_reservation();
-    let guard = window.repair_guard(data_dir).map_err(|refusal| match refusal {
-        Refusal::ImportRunning => Deferral::Import,
-        Refusal::HandbackPending => Deferral::HandBack,
-        Refusal::WindowActive => Deferral::Window,
-        _ => Deferral::NotReady,
-    })?;
+    let guard = window
+        .repair_guard(data_dir)
+        .map_err(|refusal| match refusal {
+            Refusal::ImportRunning => Deferral::Import,
+            Refusal::HandbackPending => Deferral::HandBack,
+            Refusal::WindowActive => Deferral::Window,
+            _ => Deferral::NotReady,
+        })?;
     if window.coverage_unreconciled() {
         return Err(Deferral::HandBack);
     }

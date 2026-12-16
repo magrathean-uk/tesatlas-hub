@@ -993,7 +993,11 @@ fn late_odometer_replays_the_measured_prefix_even_below_a_tentative_floor() {
         let opened = run_window(reload(&a.state), &samples[..2]);
         let closed = run_window(reload(&opened.state), &samples[2..]);
         let row = &closed.delta.charges[0];
-        (row.charge_energy_added, row.charge_energy_used_kwh, row.continues_plug_in)
+        (
+            row.charge_energy_added,
+            row.charge_energy_used_kwh,
+            row.continues_plug_in,
+        )
     };
     // A short prefix is counted at ratio one. The gap-free 2 min at
     // 6 kW contributes exactly 0.20 kWh. An unknown prefix stays unknown.

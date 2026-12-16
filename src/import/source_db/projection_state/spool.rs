@@ -467,11 +467,15 @@ fn validate_owned_import_run_fd(
     // ever be reclaimed without a complete, matching owner record.
     if !children.is_empty() {
         if !children.iter().any(|name| name == OWNER_FILE_NAME)
-            || sidecar_attempts.iter().any(|attempt| !main_attempts.contains(attempt))
+            || sidecar_attempts
+                .iter()
+                .any(|attempt| !main_attempts.contains(attempt))
         {
-            return Err(SourceDbProjectionStateError::UnsafeImportGenerationNamespace(
-                run_path.to_path_buf(),
-            ));
+            return Err(
+                SourceDbProjectionStateError::UnsafeImportGenerationNamespace(
+                    run_path.to_path_buf(),
+                ),
+            );
         }
         let owner_path = run_path.join(OWNER_FILE_NAME);
         let owner_fd = openat(
@@ -485,10 +489,11 @@ fn validate_owned_import_run_fd(
             source,
         })?;
         let file = std::fs::File::from(owner_fd);
-        let stat = fstat(&file).map_err(|source| SourceDbProjectionStateError::ScopedFilesystem {
-            path: owner_path.clone(),
-            source,
-        })?;
+        let stat =
+            fstat(&file).map_err(|source| SourceDbProjectionStateError::ScopedFilesystem {
+                path: owner_path.clone(),
+                source,
+            })?;
         validate_private_regular_file_stat(&owner_path, stat)?;
         // create_new can succeed just before the process stops. An empty
         // marker on its own authorises no other file.
@@ -497,7 +502,9 @@ fn validate_owned_import_run_fd(
         }
     }
     children.sort_unstable_by(|a, b| {
-        removal_phase(a).cmp(&removal_phase(b)).then_with(|| a.cmp(b))
+        removal_phase(a)
+            .cmp(&removal_phase(b))
+            .then_with(|| a.cmp(b))
     });
     if let Some(expected) = expected_children
         && children.as_slice() != expected

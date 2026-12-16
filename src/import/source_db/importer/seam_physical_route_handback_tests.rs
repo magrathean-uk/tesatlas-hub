@@ -1304,13 +1304,23 @@ fn seam_physical_route_import_after_windows_rebases_a_window_client_onto_a_multi
     // A known internal head cannot be represented as a single 2.1 pack.
     let (status, raw) = ask(lineage.base.digest.to_string(), lineage.base.sequence);
     assert_eq!(status, axum::http::StatusCode::NOT_ACCEPTABLE);
-    assert_eq!(serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["code"], "schema_range_unsupported");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["code"],
+        "schema_range_unsupported"
+    );
     // Both an unissued digest and an opaque receipt token are legal inputs.
     // Neither can refer to a checkpoint in the current or retired lineage.
-    for receipt in [Sha256Digest::of_bytes(b"never issued").to_string(), "other_2.1-receipt".to_owned()] {
+    for receipt in [
+        Sha256Digest::of_bytes(b"never issued").to_string(),
+        "other_2.1-receipt".to_owned(),
+    ] {
         let (status, raw) = ask(receipt, window_lineage.head_sequence);
         let answer: serde_json::Value = serde_json::from_slice(&raw).expect("unknown receipt JSON");
-        assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert_eq!(
+            status,
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "{answer}"
+        );
         assert_eq!(answer["code"], "unknown_base_receipt");
         assert!(answer.get("signature").is_none());
         assert!(answer.get("retry_request").is_none());

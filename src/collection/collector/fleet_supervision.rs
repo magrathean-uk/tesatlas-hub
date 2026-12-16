@@ -52,10 +52,8 @@ where
         .supervised_collector_lease_status()?
         .map(|lease| lease.heartbeat_at_ms);
     write_guard.check("start-lease")?;
-    let collector_lease = store.acquire_admitted_collector_lease(
-        current_epoch_millis()?,
-        Some(&admission),
-    )?;
+    let collector_lease =
+        store.acquire_admitted_collector_lease(current_epoch_millis()?, Some(&admission))?;
     // C3 R7 step 1 and R8, before any other start step. Fleet polling has no
     // stream endpoint.
     write_guard.check("start-run")?;

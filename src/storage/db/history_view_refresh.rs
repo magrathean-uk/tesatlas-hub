@@ -958,7 +958,8 @@ impl HubStore {
     /// A bounded route pass may leave work even when no recorder rows
     /// change. Only request another pass if the read model permits one.
     pub fn drive_route_backfill_pending(&self, vehicle_id: Uuid) -> Result<bool, StoreError> {
-        Ok(self.can_backfill_drive_routes(vehicle_id)? && !self.drive_ids_missing_route(vehicle_id, 1)?.is_empty())
+        Ok(self.can_backfill_drive_routes(vehicle_id)?
+            && !self.drive_ids_missing_route(vehicle_id, 1)?.is_empty())
     }
 
     /// Source drives of the vehicle that have no stored route yet, newest
@@ -1090,7 +1091,13 @@ impl HubStore {
             .map_err(StoreError::Query)?;
         let Some((count, json_bytes, blob)) = stored else {
             let page = Self::collected_position_page_in(
-                &transaction, vehicle_id, drive_id, from_ms, to_ms, (after_date_ms, after_id), limit,
+                &transaction,
+                vehicle_id,
+                drive_id,
+                from_ms,
+                to_ms,
+                (after_date_ms, after_id),
+                limit,
             )?;
             // Decide on the same snapshot as both reads. A filtered empty
             // page is valid if the collector has positions outside the window.

@@ -1064,7 +1064,9 @@ mod tests {
             .expect("second archive");
         let again = crate::source_db_stage::PARENT_SYNCS.with(|syncs| syncs.borrow().clone());
         assert!(
-            again.iter().any(|path| std::fs::canonicalize(path).ok().as_deref() == Some(parent.as_path())),
+            again
+                .iter()
+                .any(|path| std::fs::canonicalize(path).ok().as_deref() == Some(parent.as_path())),
             "{again:?}"
         );
     }
@@ -1085,7 +1087,9 @@ mod tests {
             assert!(directory.is_dir());
             assert!(!archive.exists());
         }
-        stage.write_kept_archive(&directory, "base.kept", IDENTITY).expect("safe retry");
+        stage
+            .write_kept_archive(&directory, "base.kept", IDENTITY)
+            .expect("safe retry");
         assert!(archive.is_file());
     }
 

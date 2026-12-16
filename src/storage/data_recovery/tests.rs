@@ -94,7 +94,10 @@ fn tree_snapshot(root: &Path) -> Vec<SnapshotEntry> {
 // parent is private. Create valid test targets independently of the umask.
 fn private_backup_destination(path: &Path) {
     use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().mode(0o700).create(path).expect("private backup destination");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .expect("private backup destination");
 }
 
 fn create_fixture() -> (tempfile::TempDir, HubStore) {

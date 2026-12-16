@@ -63,9 +63,7 @@ use crate::{
         project_vehicle,
     },
     source_db_projection::{SourceDbOpenSession, SourceDbWatermark},
-    source_db_reader::{
-        SourceDbReadLimits, read_import_session, read_selected_car,
-    },
+    source_db_reader::{SourceDbReadLimits, read_import_session, read_selected_car},
     source_db_stage::{SourceDbStage, SourceDbStageFormat, SourceDbStageTable},
     updates_delivery::{
         ProductionUpdatesPublication, UpdatesDeliveryError,
@@ -1133,7 +1131,8 @@ async fn import_pass(
         return Err(StoreError::ImportGenerationConflict.into());
     }
     let open_session = first_capture.open_session;
-    let captured_digest = standalone_cutover_digest(&first_capture.standalone_history, cutover_policy)?;
+    let captured_digest =
+        standalone_cutover_digest(&first_capture.standalone_history, cutover_policy)?;
     let materialised_car = first_capture.materialised_car;
     let materialised_drives = first_capture.materialised_drives;
     let materialised_charges = first_capture.materialised_charges;
@@ -1166,7 +1165,10 @@ async fn import_pass(
             return Err(error);
         }
     };
-    let standalone_history = first_capture.standalone_history.as_ref().map(|owned| owned.stage());
+    let standalone_history = first_capture
+        .standalone_history
+        .as_ref()
+        .map(|owned| owned.stage());
     // The tail always comes from the history snapshot. Credential/collector
     // handover additionally requires a settled source; explicit history-only
     // publication needs no ownership transfer or later source observation.

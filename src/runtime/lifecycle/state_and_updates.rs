@@ -248,7 +248,11 @@ fn movement_between(earlier_km: Option<f64>, later_km: Option<f64>) -> Movement 
     movement_with_tolerance(earlier_km, later_km, K_DMIN_KM)
 }
 
-fn movement_with_tolerance(earlier_km: Option<f64>, later_km: Option<f64>, tolerance: f64) -> Movement {
+fn movement_with_tolerance(
+    earlier_km: Option<f64>,
+    later_km: Option<f64>,
+    tolerance: f64,
+) -> Movement {
     match (
         earlier_km.filter(|value| value.is_finite()),
         later_km.filter(|value| value.is_finite()),
@@ -514,7 +518,9 @@ fn charge_ledger_late_odometer(state: &mut OpenSessionState, observation: &Obser
         // A missing first counter gives no prefix. Older blobs keep only
         // the floored value, except when the sole reading is still known.
         let baseline = open.first_energy_added.unwrap_or(0.0);
-        if open.sample_count == 1 && let Some(counter) = open.last_energy_added {
+        if open.sample_count == 1
+            && let Some(counter) = open.last_energy_added
+        {
             open.max_energy_added = Some(counter);
             open.pre_sample_kwh = open.pre_sample_kwh.map(|_| counter);
         } else {

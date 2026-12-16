@@ -568,7 +568,8 @@ async fn direct_import_standalone_cutover_compares_values_and_enforces_budgets()
     assert_eq!(first.session.drive_positions.len(), 1);
     let stage = first.standalone.as_ref().unwrap().stage();
     assert_eq!(stage.stats().unwrap().row_count, 10001);
-    let digest = standalone_cutover_digest(&first.standalone, CaptureCutoverPolicy::RequireSettled).unwrap();
+    let digest =
+        standalone_cutover_digest(&first.standalone, CaptureCutoverPolicy::RequireSettled).unwrap();
     assert!(digest.is_some());
     let observe = || {
         observe_import_cutover(

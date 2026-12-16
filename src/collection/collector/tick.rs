@@ -1403,7 +1403,11 @@ fn publish_deferred(
     let mut published = 0;
     let mut pending = Vec::new();
     for car in &identities.deferred_publication {
-        if identities.publication_retry.get(&car.hub_id).is_some_and(|due| now < *due) {
+        if identities
+            .publication_retry
+            .get(&car.hub_id)
+            .is_some_and(|due| now < *due)
+        {
             pending.push(car.clone());
             continue;
         }
@@ -1421,10 +1425,9 @@ fn publish_deferred(
             }
             Err(error) => {
                 note_vehicle_failure(car.hub_id, "publication_failed", error)?;
-                identities.publication_retry.insert(
-                    car.hub_id,
-                    deadline_after(now, Duration::from_secs(5)),
-                );
+                identities
+                    .publication_retry
+                    .insert(car.hub_id, deadline_after(now, Duration::from_secs(5)));
                 pending.push(car.clone());
             }
         }

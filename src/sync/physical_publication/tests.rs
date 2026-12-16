@@ -1424,18 +1424,41 @@ async fn stable_catalogue_declines_missing_and_corrupt_objects() {
     let binding = registered_admission_binding(&store);
     let key = CursorKey::from_bytes([0x40; 32]);
     let head = publish_sealed_physical_v3_stage_at(
-        &store, &key, binding.clone(), physical_stage(temp.path(), "stable-check", &[10]), 1_000,
-    ).await.unwrap().admission;
-    let chunks = store.physical_v3_stable_chunks(binding.vehicle_id, head.snapshot_id).unwrap().unwrap();
+        &store,
+        &key,
+        binding.clone(),
+        physical_stage(temp.path(), "stable-check", &[10]),
+        1_000,
+    )
+    .await
+    .unwrap()
+    .admission;
+    let chunks = store
+        .physical_v3_stable_chunks(binding.vehicle_id, head.snapshot_id)
+        .unwrap()
+        .unwrap();
     let chunk = chunks[0];
-    let path = store.packs_dir().join("sha256").join(format!("{}.sqlite.zst", chunk.sha256));
+    let path = store
+        .packs_dir()
+        .join("sha256")
+        .join(format!("{}.sqlite.zst", chunk.sha256));
     let original = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
-    assert!(store.physical_v3_stable_chunks(binding.vehicle_id, head.snapshot_id).unwrap().is_none());
+    assert!(
+        store
+            .physical_v3_stable_chunks(binding.vehicle_id, head.snapshot_id)
+            .unwrap()
+            .is_none()
+    );
     let mut corrupt = original;
     corrupt[0] ^= 1;
     std::fs::write(&path, corrupt).unwrap();
-    assert!(store.physical_v3_stable_chunks(binding.vehicle_id, head.snapshot_id).unwrap().is_none());
+    assert!(
+        store
+            .physical_v3_stable_chunks(binding.vehicle_id, head.snapshot_id)
+            .unwrap()
+            .is_none()
+    );
     TEST_STABLE_CHUNKS.with(|enabled| enabled.set(None));
 }
 
@@ -1447,14 +1470,31 @@ async fn unchanged_head_does_not_backfill_sidecar_from_current_projection() {
     let binding = registered_admission_binding(&store);
     let key = CursorKey::from_bytes([0x41; 32]);
     let first = publish_sealed_physical_v3_stage_at(
-        &store, &key, binding.clone(), physical_stage(temp.path(), "old", &[10]), 1_000,
-    ).await.unwrap();
+        &store,
+        &key,
+        binding.clone(),
+        physical_stage(temp.path(), "old", &[10]),
+        1_000,
+    )
+    .await
+    .unwrap();
     TEST_STABLE_CHUNKS.with(|enabled| enabled.set(Some(true)));
     let second = publish_sealed_physical_v3_stage_at(
-        &store, &key, binding.clone(), physical_stage(temp.path(), "new", &[10]), 2_000,
-    ).await.unwrap();
+        &store,
+        &key,
+        binding.clone(),
+        physical_stage(temp.path(), "new", &[10]),
+        2_000,
+    )
+    .await
+    .unwrap();
     assert_eq!(first.admission.snapshot_id, second.admission.snapshot_id);
-    assert!(store.physical_v3_stable_chunks(binding.vehicle_id, second.admission.snapshot_id).unwrap().is_none());
+    assert!(
+        store
+            .physical_v3_stable_chunks(binding.vehicle_id, second.admission.snapshot_id)
+            .unwrap()
+            .is_none()
+    );
     TEST_STABLE_CHUNKS.with(|enabled| enabled.set(None));
 }
 
@@ -1466,14 +1506,56 @@ async fn stable_witness_rejects_unwitnessed_or_mixed_pack_sets() {
     let binding = registered_admission_binding(&store);
     let key = CursorKey::from_bytes([0x42; 32]);
     let head = publish_sealed_physical_v3_stage_at(
-        &store, &key, binding.clone(), physical_stage(temp.path(), "witness", &[10]), 1_000,
-    ).await.unwrap().admission;
-    let chunks = store.physical_v3_stable_chunks(binding.vehicle_id, head.snapshot_id).unwrap().unwrap();
-    assert!(store.stable_chunks_match_head(binding.vehicle_id, head.snapshot_id, &head.manifest.chunks, &chunks).unwrap());
+        &store,
+        &key,
+        binding.clone(),
+        physical_stage(temp.path(), "witness", &[10]),
+        1_000,
+    )
+    .await
+    .unwrap()
+    .admission;
+    let chunks = store
+        .physical_v3_stable_chunks(binding.vehicle_id, head.snapshot_id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        store
+            .stable_chunks_match_head(
+                binding.vehicle_id,
+                head.snapshot_id,
+                &head.manifest.chunks,
+                &chunks
+            )
+            .unwrap()
+    );
     let mut mixed = head.manifest.chunks.clone();
     mixed[0].sha256 = crate::protocol::Sha256Digest::of_bytes(b"different projection");
-    assert!(!store.stable_chunks_match_head(binding.vehicle_id, head.snapshot_id, &mixed, &chunks).unwrap());
-    store.open().unwrap().execute("DELETE FROM hub_metadata WHERE key = ?1", [format!("physical_v3_stable_witness:{}:{}", binding.vehicle_id, head.snapshot_id)]).unwrap();
-    assert!(!store.stable_chunks_match_head(binding.vehicle_id, head.snapshot_id, &head.manifest.chunks, &chunks).unwrap());
+    assert!(
+        !store
+            .stable_chunks_match_head(binding.vehicle_id, head.snapshot_id, &mixed, &chunks)
+            .unwrap()
+    );
+    store
+        .open()
+        .unwrap()
+        .execute(
+            "DELETE FROM hub_metadata WHERE key = ?1",
+            [format!(
+                "physical_v3_stable_witness:{}:{}",
+                binding.vehicle_id, head.snapshot_id
+            )],
+        )
+        .unwrap();
+    assert!(
+        !store
+            .stable_chunks_match_head(
+                binding.vehicle_id,
+                head.snapshot_id,
+                &head.manifest.chunks,
+                &chunks
+            )
+            .unwrap()
+    );
     TEST_STABLE_CHUNKS.with(|enabled| enabled.set(None));
 }

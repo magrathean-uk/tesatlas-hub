@@ -118,11 +118,13 @@ fn watermark_and_verification_use_only_durable_observation_metadata() {
     transaction.commit().unwrap();
     let id = event.observation.observation_id;
     assert_eq!(id, 3);
-    let cached: i64 = connection.query_row(
-        "SELECT max(observation_id) FROM current_observations WHERE vehicle_id = ?1",
-        [vehicle.vehicle_id.to_string()],
-        |row| row.get(0),
-    ).unwrap();
+    let cached: i64 = connection
+        .query_row(
+            "SELECT max(observation_id) FROM current_observations WHERE vehicle_id = ?1",
+            [vehicle.vehicle_id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(cached, 2);
     let latest = read_only.observation_watermark(17).unwrap();
     let after = read_only.verify_observation_after(17, cached).unwrap();

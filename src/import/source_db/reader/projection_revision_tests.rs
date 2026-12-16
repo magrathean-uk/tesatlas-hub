@@ -491,6 +491,13 @@ const LEDGER: &[Pin] = &[
             "Standalone positions already travel in the direct position stream and the physical snapshot. Page their duplicate local import seed and compare the sealed rows at cutover. Neither the source projection nor any pack row changes.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "7ee9cf8b175a2b6f5a3b0c63c2cb67330495f5fd510a43d85d0705b9a00a922d",
+        decision: Decision::NoOutputChange(
+            "Rustfmt only on changed code. Formatting each source before and after gives identical bytes. No change to projected history or wire format.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -544,6 +551,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "52d766fff1fb5095865b918ab2534a04351db9beff0e70becc2733f63bd7793a",
     "6265255482c29338adaf28bf38e86b6d8277366070ccef3659524bd334a102eb",
     "a8600442730ea8e279bb23236f564645c6264da8963eb1acfb252a9f38eba115",
+    "413c47b53baab1f52e1b373e88f220c9426d0766085d0624d388aa3b3828d3dc",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

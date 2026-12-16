@@ -1359,7 +1359,13 @@ impl HubStore {
             validate_public_page_arguments(from_ms, to_ms, after, limit, MAXIMUM_FETCH, (-1, 0))?;
         let connection = self.open_read_only_connection()?;
         Self::collected_position_page_in(
-            &connection, vehicle_id, drive_id, from_ms, to_ms, (after_date_ms, after_id), limit,
+            &connection,
+            vehicle_id,
+            drive_id,
+            from_ms,
+            to_ms,
+            (after_date_ms, after_id),
+            limit,
         )
     }
 

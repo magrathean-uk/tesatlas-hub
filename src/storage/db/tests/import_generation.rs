@@ -863,19 +863,26 @@ fn recorder_gap_stream_receipt_order_is_independent_of_wall_clock() {
     let (_temp, store) = try_test_store().unwrap();
     let correlation = Uuid::new_v4();
     let unsubscribe = |car| {
-        let receipt = store.begin_outbound_request(&OutboundRequestStart {
-            correlation_id: correlation,
-            vehicle_tesla_id: Some(car),
-            transport: OutboundRequestTransport::Stream,
-            operation: OutboundRequestOperation::StreamUnsubscribe,
-            safety_class: OutboundRequestSafetyClass::NonWakeEndpoint,
-            precondition: OutboundRequestPrecondition::NotRequired,
-        }).unwrap();
-        store.complete_outbound_request(receipt, &OutboundRequestCompletion {
-            outcome: OutboundRequestOutcome::Success,
-            http_status: None,
-            retry_after_seconds: None,
-        }).unwrap();
+        let receipt = store
+            .begin_outbound_request(&OutboundRequestStart {
+                correlation_id: correlation,
+                vehicle_tesla_id: Some(car),
+                transport: OutboundRequestTransport::Stream,
+                operation: OutboundRequestOperation::StreamUnsubscribe,
+                safety_class: OutboundRequestSafetyClass::NonWakeEndpoint,
+                precondition: OutboundRequestPrecondition::NotRequired,
+            })
+            .unwrap();
+        store
+            .complete_outbound_request(
+                receipt,
+                &OutboundRequestCompletion {
+                    outcome: OutboundRequestOutcome::Success,
+                    http_status: None,
+                    retry_after_seconds: None,
+                },
+            )
+            .unwrap();
         receipt
     };
     let previous = store.begin_stream_session(correlation, 123).unwrap();
@@ -883,18 +890,26 @@ fn recorder_gap_stream_receipt_order_is_independent_of_wall_clock() {
     let current = store.begin_stream_session(correlation, 123).unwrap();
     // Both starts predate a backwards clock adjustment. The later attempt
     // also started at an earlier wall time than its predecessor.
-    store.open().unwrap().execute(
-        "UPDATE stream_session_receipts SET started_at_ms = started_at_ms +
+    store
+        .open()
+        .unwrap()
+        .execute(
+            "UPDATE stream_session_receipts SET started_at_ms = started_at_ms +
          CASE WHEN id = ?1 THEN 7200000 ELSE 3600000 END",
-        [previous.0],
-    ).unwrap();
+            [previous.0],
+        )
+        .unwrap();
     let wrong = unsubscribe(456);
     let own = unsubscribe(123);
     for (session, receipt) in [(previous, own), (current, stale), (current, wrong)] {
-        assert!(matches!(store.complete_stream_session_orderly(session, receipt),
-            Err(StoreError::StreamSessionUnsubscribeNotCompleted)));
+        assert!(matches!(
+            store.complete_stream_session_orderly(session, receipt),
+            Err(StoreError::StreamSessionUnsubscribeNotCompleted)
+        ));
     }
     store.complete_stream_session_orderly(current, own).unwrap();
-    assert!(matches!(store.complete_stream_session_orderly(current, own),
-        Err(StoreError::StreamSessionReceiptNotStarted)));
+    assert!(matches!(
+        store.complete_stream_session_orderly(current, own),
+        Err(StoreError::StreamSessionReceiptNotStarted)
+    ));
 }

@@ -568,9 +568,15 @@ fn deferred_after_handback(legacy: bool) {
         ..Default::default()
     };
     let publish = || {
-        let run = store.begin_import_generation(binding.account_id, vehicle.vehicle_id, car_id, 3_000).unwrap();
-        store.stage_import_generation_session(run, &session).unwrap();
-        store.promote_import_generation(run, binding.account_id, vehicle.vehicle_id, car_id, 3_000).unwrap();
+        let run = store
+            .begin_import_generation(binding.account_id, vehicle.vehicle_id, car_id, 3_000)
+            .unwrap();
+        store
+            .stage_import_generation_session(run, &session)
+            .unwrap();
+        store
+            .promote_import_generation(run, binding.account_id, vehicle.vehicle_id, car_id, 3_000)
+            .unwrap();
     };
     publish();
     assert_eq!(seam_repair_open_drive(&store, &vehicle), Some(OPEN_DRIVE));
@@ -582,21 +588,33 @@ fn deferred_after_handback(legacy: bool) {
         let refs = state.imported_open.as_mut().unwrap();
         refs.drive_source_row_id = Some(90);
         refs.drive_position_count = 3;
-        store.open().unwrap().execute(
-            "UPDATE vehicle_lifecycle_state SET open_session_json=?1 WHERE vehicle_id=?2",
-            params![state.encode().unwrap(), vehicle.vehicle_id.to_string()],
-        ).unwrap();
+        store
+            .open()
+            .unwrap()
+            .execute(
+                "UPDATE vehicle_lifecycle_state SET open_session_json=?1 WHERE vehicle_id=?2",
+                params![state.encode().unwrap(), vehicle.vehicle_id.to_string()],
+            )
+            .unwrap();
     }
     seam_window(&store, 2, SEAM_T + 61 * SEAM_MINUTE, None);
-    assert_eq!(seal_restored_open_windows(&store.open().unwrap(), None).unwrap(), 1);
+    assert_eq!(
+        seal_restored_open_windows(&store.open().unwrap(), None).unwrap(),
+        1
+    );
     assert_eq!(seam_repair_open_drive(&store, &vehicle), None);
     for _ in 0..2 {
         publish();
         let (_, state) = seam_repair_handback_lifecycle(&store, &vehicle);
         assert_eq!(state.open_drive.as_ref().map(|drive| drive.id), Some(90));
         assert_eq!(state.phase, crate::lifecycle::VehiclePhase::Driving);
-        assert_eq!(seam_repair_open_rows(&store, &vehicle).iter()
-            .filter(|(_, domain, parent)| domain == "position" && *parent == Some(90)).count(), 3);
+        assert_eq!(
+            seam_repair_open_rows(&store, &vehicle)
+                .iter()
+                .filter(|(_, domain, parent)| domain == "position" && *parent == Some(90))
+                .count(),
+            3
+        );
     }
 }
 
@@ -607,15 +625,24 @@ fn recorder_gap_corrected_inherited_drive_is_not_reopened_after_handback() {
     let start = SEAM_T + 30 * SEAM_MINUTE;
     let mut session = SourceDbOpenSession {
         car_id,
-        drive: Some(serde_json::from_value(serde_json::json!({
-            "id": 90, "car_id": car_id, "start_date_ms": start
-        })).unwrap()),
+        drive: Some(
+            serde_json::from_value(serde_json::json!({
+                "id": 90, "car_id": car_id, "start_date_ms": start
+            }))
+            .unwrap(),
+        ),
         ..Default::default()
     };
     let publish = |snapshot: &SourceDbOpenSession| {
-        let run = store.begin_import_generation(binding.account_id, vehicle.vehicle_id, car_id, 3_000).unwrap();
-        store.stage_import_generation_session(run, snapshot).unwrap();
-        store.promote_import_generation(run, binding.account_id, vehicle.vehicle_id, car_id, 3_000).unwrap();
+        let run = store
+            .begin_import_generation(binding.account_id, vehicle.vehicle_id, car_id, 3_000)
+            .unwrap();
+        store
+            .stage_import_generation_session(run, snapshot)
+            .unwrap();
+        store
+            .promote_import_generation(run, binding.account_id, vehicle.vehicle_id, car_id, 3_000)
+            .unwrap();
     };
     publish(&session);
     seam_window(&store, 1, SEAM_T, Some(SEAM_T + 60 * SEAM_MINUTE));
@@ -626,7 +653,10 @@ fn recorder_gap_corrected_inherited_drive_is_not_reopened_after_handback() {
     let (_, state) = seam_repair_handback_lifecycle(&store, &vehicle);
     assert_eq!(state.imported_open.unwrap().drive_source_row_id, Some(90));
     seam_window(&store, 2, SEAM_T + 61 * SEAM_MINUTE, None);
-    assert_eq!(seal_restored_open_windows(&store.open().unwrap(), None).unwrap(), 1);
+    assert_eq!(
+        seal_restored_open_windows(&store.open().unwrap(), None).unwrap(),
+        1
+    );
     assert_eq!(seam_repair_open_drive(&store, &vehicle), None);
     assert_eq!(seam_stored_drives(&store, &vehicle).len(), 1);
     publish(&session);
@@ -646,21 +676,41 @@ fn recorder_gap_retained_charge_yields_to_deferred_samples_exactly_once() {
         let later = SEAM_T + 70 * SEAM_MINUTE;
         let session = SourceDbOpenSession {
             car_id,
-            charge: Some(serde_json::from_value(serde_json::json!({
-                "id": 91, "car_id": car_id, "start_date_ms": later,
-                "start_battery_level": 40, "charge_energy_added": 2.0
-            })).unwrap()),
-            charge_samples: (0..3).map(|k| serde_json::from_value(serde_json::json!({
-                "id": 910 + k, "charging_process_id": 91,
-                "date_ms": later + k * SEAM_MINUTE, "charge_energy_added_kwh": k,
-                "battery_level": 40 + k
-            })).unwrap()).collect(),
+            charge: Some(
+                serde_json::from_value(serde_json::json!({
+                    "id": 91, "car_id": car_id, "start_date_ms": later,
+                    "start_battery_level": 40, "charge_energy_added": 2.0
+                }))
+                .unwrap(),
+            ),
+            charge_samples: (0..3)
+                .map(|k| {
+                    serde_json::from_value(serde_json::json!({
+                        "id": 910 + k, "charging_process_id": 91,
+                        "date_ms": later + k * SEAM_MINUTE, "charge_energy_added_kwh": k,
+                        "battery_level": 40 + k
+                    }))
+                    .unwrap()
+                })
+                .collect(),
             ..Default::default()
         };
         let promote = || {
-            let run = store.begin_import_generation(binding.account_id, vehicle.vehicle_id, car_id, 3_000).unwrap();
-            store.stage_import_generation_session(run, &session).unwrap();
-            store.promote_import_generation(run, binding.account_id, vehicle.vehicle_id, car_id, 3_000).unwrap();
+            let run = store
+                .begin_import_generation(binding.account_id, vehicle.vehicle_id, car_id, 3_000)
+                .unwrap();
+            store
+                .stage_import_generation_session(run, &session)
+                .unwrap();
+            store
+                .promote_import_generation(
+                    run,
+                    binding.account_id,
+                    vehicle.vehicle_id,
+                    car_id,
+                    3_000,
+                )
+                .unwrap();
         };
         promote();
         assert_eq!(seam_repair_open_charge(&store, &vehicle), Some(OPEN_CHARGE));
@@ -671,22 +721,31 @@ fn recorder_gap_retained_charge_yields_to_deferred_samples_exactly_once() {
         if legacy {
             refs.charge_source_row_id = Some(91);
             refs.charge_sample_count = 3;
-            store.open().unwrap().execute(
-                "UPDATE vehicle_lifecycle_state SET open_session_json=?1 WHERE vehicle_id=?2",
-                params![state.encode().unwrap(), vehicle.vehicle_id.to_string()],
-            ).unwrap();
+            store
+                .open()
+                .unwrap()
+                .execute(
+                    "UPDATE vehicle_lifecycle_state SET open_session_json=?1 WHERE vehicle_id=?2",
+                    params![state.encode().unwrap(), vehicle.vehicle_id.to_string()],
+                )
+                .unwrap();
         }
         seam_window(&store, 2, SEAM_T + 61 * SEAM_MINUTE, None);
-        assert_eq!(seal_restored_open_windows(&store.open().unwrap(), None).unwrap(), 1);
+        assert_eq!(
+            seal_restored_open_windows(&store.open().unwrap(), None).unwrap(),
+            1
+        );
         assert_eq!(seam_repair_open_charge(&store, &vehicle), None);
         for _ in 0..2 {
             promote();
             let (_, state) = seam_repair_handback_lifecycle(&store, &vehicle);
             assert_eq!(state.open_charge.as_ref().map(|charge| charge.id), Some(91));
             assert_eq!(state.phase, crate::lifecycle::VehiclePhase::Charging);
-            let ids: Vec<_> = seam_repair_open_rows(&store, &vehicle).into_iter()
+            let ids: Vec<_> = seam_repair_open_rows(&store, &vehicle)
+                .into_iter()
                 .filter(|(_, domain, parent)| domain == "charge_sample" && *parent == Some(91))
-                .map(|(id, _, _)| id).collect();
+                .map(|(id, _, _)| id)
+                .collect();
             assert_eq!(ids, [910, 911, 912]);
             assert_eq!(seam_repair_charge_rows(&store, &vehicle).len(), 1);
         }

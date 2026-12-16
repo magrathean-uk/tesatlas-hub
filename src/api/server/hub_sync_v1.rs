@@ -366,9 +366,11 @@ pub(super) async fn bootstrap_manifest_stable(
     vehicle_id: Uuid,
     layout: StableLayout,
 ) -> Response {
-    state.sync_control_response(move |state| {
-        verified_stable_manifest(&state, scope, vehicle_id, layout)
-    }).await
+    state
+        .sync_control_response(move |state| {
+            verified_stable_manifest(&state, scope, vehicle_id, layout)
+        })
+        .await
 }
 
 fn verified_stable_manifest(
@@ -412,7 +414,10 @@ fn verified_stable_manifest(
             return unavailable_bootstrap_manifest();
         }
         match state.store.stable_chunks_match_head(
-            vehicle_id, admission.snapshot_id, &admission.manifest.chunks, &chunks,
+            vehicle_id,
+            admission.snapshot_id,
+            &admission.manifest.chunks,
+            &chunks,
         ) {
             Ok(true) => {}
             Ok(false) => return unavailable_bootstrap_manifest(),
@@ -1123,8 +1128,12 @@ pub(super) fn bootstrap_manifest_live(state: &AppState, scope: VehicleScope, veh
             }
         };
         match record_pack_offers(
-            state, scope, vehicle_id, &admission.receipt_id,
-            Some(crate::db::BundleShape::HeadBound), physical_offers(&admission),
+            state,
+            scope,
+            vehicle_id,
+            &admission.receipt_id,
+            Some(crate::db::BundleShape::HeadBound),
+            physical_offers(&admission),
         ) {
             Ok(true) => {}
             Ok(false) if !reselected => {

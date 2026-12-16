@@ -2237,15 +2237,27 @@ fn always_on_mode_parses_defaults_to_windows_and_is_refused_on_macos() {
 #[test]
 fn always_on_guide_enables_the_collector_only_with_an_explicit_interval() {
     let guide = include_str!("../../../docs/operations/collection-windows.md");
-    let (_, section) = guide.split_once("## Always-on collection (Linux)").expect("guide section");
+    let (_, section) = guide
+        .split_once("## Always-on collection (Linux)")
+        .expect("guide section");
     let (_, example) = section.split_once("```toml\n").expect("recorder example");
     let (table, _) = example.split_once("```").expect("end of example");
     let base = valid_config(Path::new("/var/lib/tesatlas"));
     let parse = |table: &str| {
-        HubConfig::from_exact_bytes(format!("{base}{table}").as_bytes()).expect("valid configuration").0
+        HubConfig::from_exact_bytes(format!("{base}{table}").as_bytes())
+            .expect("valid configuration")
+            .0
     };
     let config = parse(table);
     assert_eq!(config.collector.mode, CollectionMode::AlwaysOn);
-    assert!(config.collector.interval_seconds > 0, "an open window alone does not poll");
-    assert_eq!(parse("[collector]\nmode = \"always_on\"\n").collector.interval_seconds, 0);
+    assert!(
+        config.collector.interval_seconds > 0,
+        "an open window alone does not poll"
+    );
+    assert_eq!(
+        parse("[collector]\nmode = \"always_on\"\n")
+            .collector
+            .interval_seconds,
+        0
+    );
 }

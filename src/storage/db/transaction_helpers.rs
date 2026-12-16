@@ -271,8 +271,18 @@ fn promote_imported_open_session_in_transaction(
                     AND NOT EXISTS(SELECT 1 FROM materialised_charges WHERE vehicle_id=?1 AND charge_id=?2)
                     AND NOT EXISTS(SELECT 1 FROM import_seam_links WHERE vehicle_id=?1 AND entity='charge' AND loser_id=?2)",
             };
-            transaction.query_row(sql, params![vehicle_key, id, retained.is_some(), crate::db::hub_ids::HUB_ID_BASE],
-                |row| row.get(0)).map_err(StoreError::Query)
+            transaction
+                .query_row(
+                    sql,
+                    params![
+                        vehicle_key,
+                        id,
+                        retained.is_some(),
+                        crate::db::hub_ids::HUB_ID_BASE
+                    ],
+                    |row| row.get(0),
+                )
+                .map_err(StoreError::Query)
         };
         if let Some(id) = refs.drive_source_row_id
             && session.drive.as_ref().is_some_and(|drive| drive.id == id)
@@ -283,8 +293,14 @@ fn promote_imported_open_session_in_transaction(
             refs.drive_position_count = 0;
         }
         if let Some(id) = refs.charge_source_row_id
-            && session.charge.as_ref().is_some_and(|charge| charge.id == id)
-            && state.open_charge.as_ref().is_none_or(|charge| charge.id != id)
+            && session
+                .charge
+                .as_ref()
+                .is_some_and(|charge| charge.id == id)
+            && state
+                .open_charge
+                .as_ref()
+                .is_none_or(|charge| charge.id != id)
             && deferred("charge", id, kept_open_charge)?
         {
             refs.charge_source_row_id = None;
@@ -301,15 +317,23 @@ fn promote_imported_open_session_in_transaction(
     // were admitted. An unchanged retry can then adopt a deferred parent
     // after handback without resurrecting a previously adopted one.
     if let Some(refs) = seeded.imported_open.as_mut() {
-        let prior = previous_state.as_ref().and_then(|state| state.imported_open.as_ref())
-            .filter(|old| old.source_id == refs.source_id && old.content_sha256 == refs.content_sha256);
-        if kept_open.is_some() && kept_open != refs.drive_source_row_id
-            && prior.and_then(|old| old.drive_source_row_id).is_none() {
+        let prior = previous_state
+            .as_ref()
+            .and_then(|state| state.imported_open.as_ref())
+            .filter(|old| {
+                old.source_id == refs.source_id && old.content_sha256 == refs.content_sha256
+            });
+        if kept_open.is_some()
+            && kept_open != refs.drive_source_row_id
+            && prior.and_then(|old| old.drive_source_row_id).is_none()
+        {
             refs.drive_source_row_id = None;
             refs.drive_position_count = 0;
         }
-        if kept_open_charge.is_some() && kept_open_charge != refs.charge_source_row_id
-            && prior.and_then(|old| old.charge_source_row_id).is_none() {
+        if kept_open_charge.is_some()
+            && kept_open_charge != refs.charge_source_row_id
+            && prior.and_then(|old| old.charge_source_row_id).is_none()
+        {
             refs.charge_source_row_id = None;
             refs.charge_sample_count = 0;
         }
@@ -366,10 +390,16 @@ fn promote_imported_open_session_in_transaction(
     // lower how far an imported class reaches (for `charging_processes`, C2
     // R5's import bound W(V)).
     let mut inserted = 0;
-    let adopt_drive = kept_open.is_none() && seeded.open_drive.as_ref()
-        .is_some_and(|open| session.drive.as_ref().is_some_and(|row| row.id == open.id));
-    let adopt_charge = kept_open_charge.is_none() && seeded.open_charge.as_ref()
-        .is_some_and(|open| session.charge.as_ref().is_some_and(|row| row.id == open.id));
+    let adopt_drive = kept_open.is_none()
+        && seeded
+            .open_drive
+            .as_ref()
+            .is_some_and(|open| session.drive.as_ref().is_some_and(|row| row.id == open.id));
+    let adopt_charge = kept_open_charge.is_none()
+        && seeded
+            .open_charge
+            .as_ref()
+            .is_some_and(|open| session.charge.as_ref().is_some_and(|row| row.id == open.id));
     if let Some(row) = session.drive.as_ref().filter(|_| adopt_drive) {
         inserted += insert_open_row(
             transaction,

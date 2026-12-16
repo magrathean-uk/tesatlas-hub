@@ -834,7 +834,9 @@ fn checked_handback_outcome(
     match result {
         Err(error) if handback_admission_conflict(&error) => {
             tracing::warn!(%vehicle_id, "current physical head failed admission during handback");
-            Ok(withheld_handback("the current physical head failed admission"))
+            Ok(withheld_handback(
+                "the current physical head failed admission",
+            ))
         }
         other => other,
     }

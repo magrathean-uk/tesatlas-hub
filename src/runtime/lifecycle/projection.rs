@@ -337,11 +337,13 @@ impl OpenDrive {
         }
         let mut gap = prior
             .filter(|gap| gap.frames.back().is_some_and(|&(at, _)| at == before))
-            .unwrap_or_else(|| Box::new(StreamPositionGap {
-                after_ms: before,
-                before: self.elevation_walk(),
-                frames: std::collections::VecDeque::new(),
-            }));
+            .unwrap_or_else(|| {
+                Box::new(StreamPositionGap {
+                    after_ms: before,
+                    before: self.elevation_walk(),
+                    frames: std::collections::VecDeque::new(),
+                })
+            });
         if gap.frames.len() == RECENT_STREAM_POSITIONS
             && let Some((at, height)) = gap.frames.pop_front()
         {
@@ -447,7 +449,9 @@ fn retain_overtaken_position(
     let crossed = match parsed.kind {
         SourceKind::Stream => open.poll_gap.is_some_and(|gap| t > gap.after_ms),
         SourceKind::Full => {
-            open.stream_gap.as_ref().is_some_and(|gap| gap.accepts(t, end))
+            open.stream_gap
+                .as_ref()
+                .is_some_and(|gap| gap.accepts(t, end))
                 && !(parsed.charge_timestamp_ms > t
                     && classify_charge(parsed, parsed.carried.charge_session).is_plugged())
         }

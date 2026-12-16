@@ -631,7 +631,15 @@ fn design_later_98_offer_byte_budgets_cap_each_device_and_the_store() {
     let offer = |device: Uuid, budgets: PackOfferBudgets| {
         store
             .record_pack_offers_with_budgets_at(
-                device, vehicle_id, OfferHead { receipt_id: &head, bootstrap: None }, &objects, at, budgets,
+                device,
+                vehicle_id,
+                OfferHead {
+                    receipt_id: &head,
+                    bootstrap: None,
+                },
+                &objects,
+                at,
+                budgets,
             )
             .expect("offer is served")
     };
@@ -720,7 +728,10 @@ fn design_later_98_byte_budgets_count_expired_leases_inside_their_grace() {
             .record_pack_offers_with_budgets_at(
                 device,
                 vehicle_id,
-                OfferHead { receipt_id: &head, bootstrap: None },
+                OfferHead {
+                    receipt_id: &head,
+                    bootstrap: None,
+                },
                 &objects[object..=object],
                 at,
                 budgets,
@@ -823,7 +834,8 @@ fn another_offer_keeps_the_expired_rotated_pack_out_of_encrypted_backup() {
         !leased(&f, f.device, old, 1),
         "a clock step cannot revive the expired lease"
     );
-    let expired = || expired_lease_only_pack_digests(&store.open().unwrap(), f.now_ms + 30).unwrap();
+    let expired =
+        || expired_lease_only_pack_digests(&store.open().unwrap(), f.now_ms + 30).unwrap();
     assert!(expired().contains(&old.to_string()));
     store.reclaim_storage_at(f.now_ms + 30).unwrap();
     assert!(!object(store, old).exists());
