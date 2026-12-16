@@ -505,6 +505,13 @@ const LEDGER: &[Pin] = &[
             "Expose verified local lease recovery in operator status only. The diagnostic metadata never changes published rows, sessions or the protocol.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "ac194210a869fb5a8e985ba9957525f423d8d57cf9da629db59279a3d64732fd",
+        decision: Decision::NoOutputChange(
+            "Retain measured live stream points across moving polls. No change to source database projection or stored historical rows.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -560,6 +567,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "a8600442730ea8e279bb23236f564645c6264da8963eb1acfb252a9f38eba115",
     "413c47b53baab1f52e1b373e88f220c9426d0766085d0624d388aa3b3828d3dc",
     "60f84e3cdcede987080ac39eb8e03fb9e72f3a34e7e8f23b165472b34f860be8",
+    "394b4187292bbfe9e1c4b85e42cf0a8b01ef451305c8fc04c3d125122a6e40e7",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

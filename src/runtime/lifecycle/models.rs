@@ -868,12 +868,12 @@ pub struct OpenDrive {
     pub position_count: u32,
     #[serde(default)]
     pub last_position_date_ms: Option<i64>,
-    /// Bounded state for a stream frame overtaken by one moving poll.
+    /// Bounded state for stream frames overtaken by moving polls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     poll_gap: Option<PollPositionGap>,
     /// Recent moving frames that can overtake a slower full poll.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    stream_gap: Option<Box<StreamPositionGap>>,
+    stream_gap: Option<Box<RecentPositions>>,
     #[serde(default)]
     pub last_latitude: Option<f64>,
     #[serde(default)]

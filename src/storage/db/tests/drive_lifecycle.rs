@@ -693,3 +693,61 @@ fn a_stream_position_overtaken_by_a_newer_poll_survives_restart_and_close() {
     assert_eq!(drive.speed_max, retained.speed);
     assert_eq!(open_position_rows(&store, &vehicle), 0);
 }
+
+#[test]
+fn replay_after_moving_polls_is_durable_across_both_restarts() {
+    use crate::lifecycle::drive_tests::{T0, driving, frame, parked};
+    let temp = crate::private_tempdir().expect("tempdir");
+    let store = HubStore::initialize(temp.path()).expect("store");
+    let (source, vehicle) = test_registered_vehicle(&store);
+    let first = frame(1, T0, Some("D"), Some(30), 10.0, Some(100.0));
+    let queued = frame(2, T0 + 250, Some("D"), Some(35), 10.0001, Some(100.01));
+    feed_stream_samples(&store, &source, &vehicle, &[first]);
+    // Restored polling can get ahead of stream replay by several samples.
+    drop(store);
+    let store = HubStore::open_existing(temp.path()).expect("first restart");
+    feed_owner_samples(
+        &store,
+        &source,
+        &vehicle,
+        &[
+            driving(3, T0 + 11_500, 10.001, Some(100.1)),
+            driving(4, T0 + 13_000, 10.002, Some(100.2)),
+            driving(5, T0 + 14_500, 10.003, Some(100.3)),
+        ],
+    );
+    let late = drive_store_input(&source, &vehicle, &queued);
+    assert!(matches!(
+        store
+            .accept_stream_observation_and_lifecycle(&late, T0 + 14_600, 1)
+            .unwrap(),
+        StreamObservationResult::Committed { .. }
+    ));
+    assert_eq!(open_position_rows(&store, &vehicle), 5);
+    drop(store);
+    let store = HubStore::open_existing(temp.path()).expect("second restart");
+    assert!(matches!(
+        store
+            .accept_stream_observation_and_lifecycle(&late, T0 + 14_700, 1)
+            .unwrap(),
+        StreamObservationResult::IgnoredDuplicate
+    ));
+    let stop = parked(6, T0 + 60_000, 10.006, Some(100.5));
+    feed_owner_samples(&store, &source, &vehicle, &[stop]);
+    drop(store);
+    let store = HubStore::open_existing(temp.path()).expect("closed drive");
+    let history = store.materialised_history(vehicle.vehicle_id).unwrap();
+    assert_eq!(history.drives.len(), 1);
+    let drive = &history.drives[0];
+    let mut positions = history.positions.iter().collect::<Vec<_>>();
+    positions.sort_unstable_by_key(|p| p.date_ms);
+    assert_eq!(
+        positions.iter().map(|p| p.date_ms - T0).collect::<Vec<_>>(),
+        [0, 250, 11_500, 13_000, 14_500, 60_000]
+    );
+    assert!(positions.iter().all(|p| p.drive_id == Some(drive.id)));
+    assert_eq!(positions[1].latitude, 10.0001);
+    assert_eq!(drive.speed_max, positions[1].speed);
+    assert_eq!(drive.end_date_ms, T0 + 60_000);
+    assert_eq!(open_position_rows(&store, &vehicle), 0);
+}

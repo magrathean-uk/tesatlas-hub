@@ -279,27 +279,36 @@ fn carry_forward(state: &mut OpenSessionState, parsed: &mut ParsedSample, fresh:
     );
 }
 
-// A full response can spend several stream intervals in transit. Remember
-// only the times and heights needed to place that response in the open
-// drive. The lower bound moves with the stream, or past an inserted poll.
-// At four frames per second this covers the latest eight seconds.
-const RECENT_STREAM_POSITIONS: usize = 32;
+// Remember only the times and heights needed to insert late positions
+// from the other source. Bound both tails by count. At four frames per
+// second the stream tail covers eight seconds.
+const RECENT_MOVING_POSITIONS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct StreamPositionGap {
+struct RecentPositions {
     after_ms: i64,
     before: ElevationWalk,
     frames: std::collections::VecDeque<(i64, Option<i64>)>,
 }
 
-impl StreamPositionGap {
+impl RecentPositions {
     fn accepts(&self, t: i64, end: i64) -> bool {
         self.after_ms < t
             && self.frames.back().is_some_and(|&(last, _)| last == end)
             && !self.frames.iter().any(|&(at, _)| at == t)
     }
 
-    fn insert_poll(&mut self, t: i64, elevation: Option<i64>) -> ElevationWalk {
+    fn push(&mut self, at: i64, elevation: Option<i64>) {
+        if self.frames.len() >= RECENT_MOVING_POSITIONS
+            && let Some((at, height)) = self.frames.pop_front()
+        {
+            self.after_ms = at;
+            self.before.step(height);
+        }
+        self.frames.push_back((at, elevation));
+    }
+
+    fn insert_late(&mut self, t: i64, elevation: Option<i64>) -> ElevationWalk {
         while let Some(&(at, height)) = self.frames.front() {
             if at >= t {
                 break;
@@ -338,36 +347,67 @@ impl OpenDrive {
         let mut gap = prior
             .filter(|gap| gap.frames.back().is_some_and(|&(at, _)| at == before))
             .unwrap_or_else(|| {
-                Box::new(StreamPositionGap {
+                Box::new(RecentPositions {
                     after_ms: before,
                     before: self.elevation_walk(),
                     frames: std::collections::VecDeque::new(),
                 })
             });
-        if gap.frames.len() == RECENT_STREAM_POSITIONS
-            && let Some((at, height)) = gap.frames.pop_front()
-        {
-            gap.after_ms = at;
-            gap.before.step(height);
-        }
-        gap.frames.push_back((position.date_ms, position.elevation));
+        gap.push(position.date_ms, position.elevation);
         self.stream_gap = Some(gap);
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct PollPositionGap {
+    // Keep the latest interval independently readable by older stores.
     after_ms: i64,
     before_poll: ElevationWalk,
     poll_elevation: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    earlier: Option<Box<RecentPositions>>,
+}
+
+impl PollPositionGap {
+    fn through(self, at: i64) -> Box<RecentPositions> {
+        let mut earlier = self.earlier.unwrap_or_else(|| {
+            Box::new(RecentPositions {
+                after_ms: self.after_ms,
+                before: self.before_poll,
+                frames: std::collections::VecDeque::new(),
+            })
+        });
+        earlier.push(at, self.poll_elevation);
+        earlier
+    }
+
+    fn accepts(&self, t: i64) -> bool {
+        t > self.after_ms
+            || self
+                .earlier
+                .as_ref()
+                .is_some_and(|earlier| earlier.accepts(t, self.after_ms))
+    }
+
+    fn insert_stream(&mut self, t: i64, elevation: Option<i64>) -> ElevationWalk {
+        if t > self.after_ms {
+            self.earlier = None;
+            self.after_ms = t;
+            self.before_poll.step(elevation);
+        } else if let Some(earlier) = self.earlier.as_mut() {
+            self.before_poll = earlier.insert_late(t, elevation);
+        }
+        let mut walk = self.before_poll;
+        walk.step(self.poll_elevation);
+        walk
+    }
 }
 
 impl OpenDrive {
-    // A poll can commit while the stream writer is draining its queue. Only
-    // two consecutive moving positions of this drive may bracket a delayed
-    // frame. Any subsequent fold replaces or closes that interval.
+    // After restart several moving polls can commit before the stream
+    // reconnects. Only consecutive moving positions can extend this gap.
     fn poll_position_gap(
-        &self,
+        &mut self,
         observation: &Observation<'_>,
         position: Option<&ProjectionPosition>,
     ) -> Option<PollPositionGap> {
@@ -382,6 +422,7 @@ impl OpenDrive {
                 after_ms: before,
                 before_poll: self.elevation_walk(),
                 poll_elevation: position.elevation,
+                earlier: self.poll_gap.take().map(|gap| gap.through(before)),
             })
     }
 
@@ -447,7 +488,7 @@ fn retain_overtaken_position(
         return Ok(());
     }
     let crossed = match parsed.kind {
-        SourceKind::Stream => open.poll_gap.is_some_and(|gap| t > gap.after_ms),
+        SourceKind::Stream => open.poll_gap.as_ref().is_some_and(|gap| gap.accepts(t)),
         SourceKind::Full => {
             open.stream_gap
                 .as_ref()
@@ -470,13 +511,9 @@ fn retain_overtaken_position(
         return Ok(());
     };
     let walk = if let Some(gap) = &mut open.stream_gap {
-        gap.insert_poll(t, position.elevation)
+        gap.insert_late(t, position.elevation)
     } else if let Some(gap) = &mut open.poll_gap {
-        gap.after_ms = t;
-        gap.before_poll.step(position.elevation);
-        let mut walk = gap.before_poll;
-        walk.step(gap.poll_elevation);
-        walk
+        gap.insert_stream(t, position.elevation)
     } else {
         return Ok(());
     };
