@@ -874,9 +874,8 @@ pub fn hold_window_and_turn(
 /// The service's deferral check: the first reason a due run must wait, or
 /// what the pass holds while it runs.
 ///
-/// The window controller's import guard answers an open, pending or closing
-/// window and an unsynced hand-back; then the window lock and the
-/// maintenance turn are taken for the pass ([`hold_window_and_turn`]).
+/// Reserve the closed window exclusively, check its handback and then
+/// take the maintenance turn. The pass holds both until it returns.
 /// `not_ready` comes from the recovery gate.
 pub fn service_deferral(
     window: Arc<crate::collection::window::WindowController>,
@@ -884,22 +883,40 @@ pub fn service_deferral(
     maintenance: MaintenanceExclusion,
     not_ready: Box<dyn Fn() -> bool + Send + Sync>,
 ) -> DeferralCheck {
-    use crate::collection::window::Refusal;
     Box::new(move || {
         if not_ready() {
             return Err(Deferral::NotReady);
         }
-        match window.import_guard() {
-            Ok(guard) => drop(guard),
-            Err(Refusal::HandbackPending) => return Err(Deferral::HandBack),
-            Err(Refusal::WindowActive) => return Err(Deferral::Window),
-            Err(_) => return Err(Deferral::NotReady),
-        }
-        if window.coverage_unreconciled() {
-            return Err(Deferral::HandBack);
-        }
-        hold_window_and_turn(&data_dir, &maintenance)
+        reserve_repair_pass(
+            &window,
+            &data_dir,
+            &maintenance,
+            #[cfg(test)]
+            || {},
+        )
     })
+}
+
+pub(crate) fn reserve_repair_pass(
+    window: &crate::collection::window::WindowController,
+    data_dir: &std::path::Path,
+    maintenance: &MaintenanceExclusion,
+    #[cfg(test)] before_reservation: impl FnOnce(),
+) -> Result<PassHold, Deferral> {
+    use crate::collection::window::Refusal;
+    #[cfg(test)]
+    before_reservation();
+    let guard = window.repair_guard(data_dir).map_err(|refusal| match refusal {
+        Refusal::ImportRunning => Deferral::Import,
+        Refusal::HandbackPending => Deferral::HandBack,
+        Refusal::WindowActive => Deferral::Window,
+        _ => Deferral::NotReady,
+    })?;
+    if window.coverage_unreconciled() {
+        return Err(Deferral::HandBack);
+    }
+    let turn = maintenance.try_take().ok_or(Deferral::Backup)?;
+    Ok(PassHold::none().with(guard).with(turn))
 }
 
 /// What a repair publication needs: the cursor key (only loaded when it

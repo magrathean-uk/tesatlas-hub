@@ -2290,6 +2290,19 @@ impl WindowController {
     /// import, so `window open` is refused `import_running` meanwhile; import
     /// during Pending, Open or Closing is refused `window_active`.
     pub fn import_guard(&self) -> Result<ImportGuard, Refusal> {
+        self.closed_guard(LockMode::Shared)
+    }
+
+    /// A repair needs the same closed phase and synced ledger as an
+    /// import, but must exclude imports as well as window openings.
+    pub(crate) fn repair_guard(&self, data_dir: &Path) -> Result<ImportGuard, Refusal> {
+        if self.data_dir().as_deref() != Some(data_dir) {
+            return Err(Refusal::StateUnverifiable);
+        }
+        self.closed_guard(LockMode::Exclusive)
+    }
+
+    fn closed_guard(&self, mode: LockMode) -> Result<ImportGuard, Refusal> {
         // Always-on collection is a window that never closes: no import,
         // repair pass or recovery runs beside it under this lock.
         if self.always_on {
@@ -2303,14 +2316,27 @@ impl WindowController {
             return Err(Refusal::WindowActive);
         }
         self.store.ensure_dir()?;
-        if inner.trust.is_some() {
+        // Keep the controller mutex from the phase check through flock.
+        // Window opening takes both in this order. Keep the same file
+        // reservation from the ledger check to the end of the pass.
+        let lock = FileLock::acquire(&self.store.lock_path(), mode, false)?.ok_or(match mode {
+            LockMode::Shared => Refusal::WindowActive,
+            LockMode::Exclusive => Refusal::ImportRunning,
+        })?;
+        if inner.trust.is_some() || mode == LockMode::Exclusive {
             let loaded = self.store.load()?;
+            if mode == LockMode::Exclusive {
+                if loaded.trust != inner.trust {
+                    return Err(Refusal::StateUnverifiable);
+                }
+                if loaded.state.phase != Phase::Closed {
+                    return Err(Refusal::WindowActive);
+                }
+            }
             if !ledger_synced(&loaded.ledger) {
                 return Err(Refusal::HandbackPending);
             }
         }
-        let lock = FileLock::acquire(&self.store.lock_path(), LockMode::Shared, false)?
-            .ok_or(Refusal::WindowActive)?;
         Ok(ImportGuard { _lock: lock })
     }
 }

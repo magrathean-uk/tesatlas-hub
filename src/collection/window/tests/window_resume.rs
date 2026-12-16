@@ -1199,3 +1199,69 @@ fn m08_t39_restart_gap_is_not_guessed_when_the_store_cannot_say() {
     assert!(handback.gaps.is_empty(), "no Hub row is tombstoned on a guess");
     assert_eq!(handback.coverage_seconds, 800);
 }
+
+#[test]
+fn repair_reservation_excludes_a_window_open_in_both_orders() {
+    use crate::runtime::broken_drive_repair::{
+        Deferral, MaintenanceExclusion, reserve_repair_pass,
+    };
+    let rig = Rig::new();
+    let hub = Arc::new(rig.trusted_hub());
+    let turn = MaintenanceExclusion::default();
+    let data = hub.data_dir().unwrap();
+    let grant = rig.grant(0, 600);
+    let import = hub.import_guard().unwrap();
+    assert!(matches!(
+        reserve_repair_pass(&hub, &data, &turn, || {}),
+        Err(Deferral::Import)
+    ));
+    drop(import);
+    let hold = reserve_repair_pass(&hub, &data, &turn, || {}).expect("closed and reconciled");
+    assert_eq!(hub.open(&grant).unwrap_err(), Refusal::ImportRunning);
+    assert!(turn.try_take().is_none());
+    drop(hold);
+    let result = reserve_repair_pass(&hub, &data, &turn, || {
+        assert_eq!(hub.open(&grant).unwrap().phase, Phase::Open);
+    });
+    assert!(
+        matches!(result, Err(Deferral::Window)),
+        "an open immediately before the exclusive reservation must defer repair"
+    );
+    assert!(turn.try_take().is_some());
+    hub.close(CloseReason::OperatorClose);
+    assert!(matches!(
+        reserve_repair_pass(&hub, &data, &turn, || {}),
+        Err(Deferral::Window)
+    ));
+    let mut supervisor = Supervisor::new(hub.clone(), FakeSlot::default());
+    supervisor.step();
+    let _pass = reserve_repair_pass(&hub, &data, &turn, || {}).expect("admitted after handback");
+}
+
+#[test]
+fn repair_refuses_a_changed_trust_record_or_a_different_store() {
+    let rig = Rig::new();
+    let (before, _) = rig.start_hub();
+    let data = before.data_dir().unwrap();
+    let guard = before
+        .repair_guard(&data)
+        .expect("unconfigured closed window");
+    drop(guard);
+    let configured = rig.trusted_hub();
+    assert_eq!(
+        before.repair_guard(&data).unwrap_err(),
+        Refusal::StateUnverifiable
+    );
+    assert_eq!(
+        configured
+            .repair_guard(&rig.tmp.path().join("other"))
+            .unwrap_err(),
+        Refusal::StateUnverifiable
+    );
+    let (second, _) = rig.start_hub();
+    configured.open(&rig.grant(0, 600)).unwrap();
+    assert_eq!(
+        second.repair_guard(&data).unwrap_err(),
+        Refusal::WindowActive
+    );
+}
