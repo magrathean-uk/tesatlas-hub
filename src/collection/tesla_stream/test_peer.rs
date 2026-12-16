@@ -1079,6 +1079,10 @@ impl Rig {
 
     /// Builds the supervisor with the test seams and starts its run as a task.
     pub(super) fn start(self) -> Running {
+        self.start_after_wake(false)
+    }
+
+    pub(super) fn start_after_wake(self, short_jitter: bool) -> Running {
         let (events_tx, events) = mpsc::channel(self.capacity);
         let (shutdown, shutdown_rx) = oneshot::channel();
         let (quiet, quiet_rx) = oneshot::channel();
@@ -1136,7 +1140,8 @@ impl Rig {
                 }
                 hook_events.lock().expect("hook lock").push(event);
             }));
-        let task = tokio::spawn(supervisor.run_with_quiet_stop(shutdown_rx, Some(quiet_rx)));
+        let task =
+            tokio::spawn(supervisor.run_with_quiet_stop(shutdown_rx, Some(quiet_rx), short_jitter));
         Running {
             events,
             shutdown: Some(shutdown),

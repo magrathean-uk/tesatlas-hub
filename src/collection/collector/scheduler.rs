@@ -909,6 +909,9 @@ struct ScheduledVehicle {
     /// A wake read (R34 b) is due or in flight: its result starts the wake watch
     /// (R31).
     wake_read_pending: bool,
+    /// A second wake from sleep must rely on the stream while R35
+    /// forbids another full read. Consumed once, never persisted.
+    wake_stream_pending: bool,
     /// The read at the end of a suspension (R33) is due or in flight.
     suspension_read: bool,
     /// When a parked power frame last made a read due: at most one per Online
@@ -972,6 +975,7 @@ impl ScheduledVehicle {
             placeholder: false,
             gated_read: None,
             wake_read_pending: false,
+            wake_stream_pending: false,
             suspension_read: false,
             last_power_trigger: None,
             stream_wanted: false,

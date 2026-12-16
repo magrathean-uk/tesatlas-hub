@@ -1106,7 +1106,7 @@ impl TeslaStreamSupervisor {
         self,
         shutdown: oneshot::Receiver<()>,
     ) -> Result<(), StreamSupervisorError> {
-        self.run_with_quiet_stop(shutdown, None).await
+        self.run_with_quiet_stop(shutdown, None, false).await
     }
 
     /// The run with a quiet stop (#86): see `Shutdown`.
@@ -1114,6 +1114,7 @@ impl TeslaStreamSupervisor {
         self,
         shutdown: oneshot::Receiver<()>,
         quiet: Option<oneshot::Receiver<()>>,
+        short_wake_jitter: bool,
     ) -> Result<(), StreamSupervisorError> {
         // R50: revoked at run start and whenever the run ends, even by an abort.
         let _gate = GateGuard::new(self.power_gate.clone());
@@ -1135,6 +1136,12 @@ impl TeslaStreamSupervisor {
             moving: false,
         };
         let mut delay = start_delay(self.draw());
+        // A two-second state check plus another full second of startup
+        // jitter can hide all of a three-second drive. Keep a random
+        // spread of up to 100 ms for this first wake attempt only (#326).
+        if short_wake_jitter {
+            delay /= 10;
+        }
         loop {
             let stopped = tokio::select! {
                 biased;

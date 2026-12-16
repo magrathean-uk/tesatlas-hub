@@ -171,6 +171,7 @@ fn is_stream_power_not_confirmed(error: &CollectorError) -> bool {
 fn clear_pending_reads(vehicle: &mut ScheduledVehicle) {
     vehicle.next_read_due = None;
     vehicle.wake_read_pending = false;
+    vehicle.wake_stream_pending = false;
     vehicle.gated_read = None;
     vehicle.suspension_read = false;
 }
@@ -315,6 +316,7 @@ fn online_after_sleep(
         );
         return false;
     }
+    let from_sleep = vehicle.phase == PollPhase::Asleep;
     let until = vehicle
         .last_wake_read
         .map_or(now, |last| deadline_after(last, suspend));
@@ -327,6 +329,7 @@ fn online_after_sleep(
         "wake_read_limited",
         false,
     );
+    vehicle.wake_stream_pending = from_sleep;
     true
 }
 
@@ -754,6 +757,23 @@ impl VehicleScheduler {
             }
             VehicleHold::Disabled | VehicleHold::Removed => false,
         }
+    }
+
+    /// Only a confirmed sleep-to-online transition qualifies. Consume the
+    /// signal even if a hold, an outage or a disabled stream prevents the
+    /// start. A later run must retain its normal spacing.
+    fn take_wake_stream_start(&mut self, id: VehicleId) -> bool {
+        let Some(car) = self.vehicles.get_mut(&id) else {
+            return false;
+        };
+        std::mem::take(&mut car.wake_stream_pending)
+            && self.continuous_recording
+            && self.mode == crate::config::CollectorMode::Legacy
+            && car.phase == PollPhase::Suspended
+            && car.hold == VehicleHold::None
+            && car.stream.task_failures == 0
+            && car.stream.restart_not_before.is_none()
+            && self.should_start_stream(id)
     }
 
     /// The cars for which `should_start_stream` turned false since the last call:

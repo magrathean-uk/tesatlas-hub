@@ -274,6 +274,7 @@ fn ensure_vehicle_stream(
     stream_endpoint: Option<&str>,
     write_guard: Option<&RunWriteGuard>,
     telemetry_queued: Arc<tokio::sync::Notify>,
+    short_wake_jitter: bool,
 ) -> bool {
     let CollectionAuth::Legacy {
         manager,
@@ -366,7 +367,7 @@ fn ensure_vehicle_stream(
     let worker_sensitive_access_failure = Arc::clone(&sensitive_access_failure);
     let (quiet, quiet_stop) = oneshot::channel();
     let task = tokio::spawn(async move {
-        let run = supervisor.run_with_quiet_stop(stop, Some(quiet_stop));
+        let run = supervisor.run_with_quiet_stop(stop, Some(quiet_stop), short_wake_jitter);
         tokio::pin!(run);
         let result = if let Some(refresh) = refresh_failure {
             tokio::select! {
@@ -2015,8 +2016,13 @@ async fn reconcile_streams(
         budget,
     )
     .await?;
+    // Limit the shorter delay to one start per reconciliation. Keep
+    // the normal spread when the service starts a fleet together.
+    let mut used_short_jitter = false;
     for vehicle in scheduler.vehicles() {
+        let short_wake_jitter = scheduler.take_wake_stream_start(vehicle.id) && !used_short_jitter;
         if scheduler.should_start_stream(vehicle.id) {
+            used_short_jitter |= short_wake_jitter;
             // Carry the existing Hub label into the stream task, never a Tesla id.
             let span =
                 tracing::info_span!(target: "collector.decision", "legacy_stream", vehicle = %scheduler.hub_label(vehicle.id));
@@ -2032,6 +2038,7 @@ async fn reconcile_streams(
                 Some(stream_endpoint),
                 scheduler.write_guard(),
                 Arc::clone(&budget.telemetry_queued),
+                short_wake_jitter,
             );
         }
     }

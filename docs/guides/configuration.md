@@ -576,6 +576,11 @@ What each interval is for:
   drive. The two-second setting caught it. List checks ask for state without
   vehicle data. The next successful check must still discover a wake.
   Network delays, backoff and provider state lag add to the interval.
+  If a car wakes again inside the suspension period, the recorder keeps
+  the limit on full reads. When the shared list reports the sleeping car
+  online, its first stream connection can start after up to 100 ms of
+  random delay. This applies to one direct Owner wake per check. Normal
+  startup, retries and other cars retain their usual delay.
   There is no sample for motion before the first returned reading.
 - `max_backoff_seconds`: the longest wait after repeated failures (exponential with
   jitter, between half and all of the nominal delay).

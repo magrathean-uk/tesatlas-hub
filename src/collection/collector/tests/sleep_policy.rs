@@ -572,6 +572,63 @@ fn ct25_a_wake_read_inside_the_suspension_length_is_limited() {
 }
 
 #[test]
+fn continuous_recorder_shortens_a_single_stream_start_only_on_a_read_limited_wake() {
+    for case in [
+        "wake", "offline", "windowed", "provider", "retry", "service", "disabled",
+    ] {
+        let mut core = Core::owner();
+        core.scheduler.continuous_recording = case != "windowed";
+        if case == "provider" {
+            core.scheduler.mode = crate::config::CollectorMode::Provider;
+        }
+        let id = core_id(1);
+        let t1 = core.at(600);
+        asleep_then_online(&mut core, t1);
+        assert!(!core.scheduler.take_wake_stream_start(id));
+        assert_eq!(core.scheduler.due_vehicles(t1), vec![id]);
+        core.scheduler.stream_healthy(id, t1);
+        core.scheduler
+            .vehicle_succeeded(id, PollPhase::Online, true, t1);
+        let sleep = t1 + Duration::from_secs(120);
+        let state = if case == "offline" {
+            "offline"
+        } else {
+            "asleep"
+        };
+        clock_to(&core, sleep);
+        core.scheduler
+            .accept_discovery(vec![core_vehicle(1, state)], sleep);
+        let now = sleep + Duration::from_secs(120);
+        clock_to(&core, now);
+        core.scheduler
+            .accept_discovery(vec![core_vehicle(1, "online")], now);
+        assert_eq!(
+            core.scheduler.vehicles[&id].reason, "wake_read_limited",
+            "{case}"
+        );
+        assert!(core.scheduler.due_vehicles(now).is_empty());
+        let vehicle = core.scheduler.vehicles.get_mut(&id).unwrap();
+        match case {
+            "retry" => vehicle.stream.task_failures = 1,
+            "service" => vehicle.hold = VehicleHold::Service,
+            "disabled" => vehicle.settings.use_streaming_api = false,
+            _ => {}
+        }
+        assert_eq!(
+            core.scheduler.take_wake_stream_start(id),
+            case == "wake",
+            "{case}"
+        );
+        let vehicle = core.scheduler.vehicles.get_mut(&id).unwrap();
+        vehicle.stream.task_failures = 0;
+        vehicle.hold = VehicleHold::None;
+        vehicle.settings.use_streaming_api = true;
+        assert!(!core.scheduler.take_wake_stream_start(id), "{case}");
+        assert!(core.scheduler.due_vehicles(now).is_empty());
+    }
+}
+
+#[test]
 fn ct25_stream_evidence_still_triggers_a_gated_read_inside_the_limit() {
     let mut core = Core::owner();
     let id = core_id(1);
