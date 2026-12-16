@@ -36,6 +36,12 @@ assert spec.loader is not None
 spec.loader.exec_module(module)
 lock = json.loads((root / "scripts" / "tesla-proxy-lock.json").read_text())
 
+for target, graph in lock["targets"].items():
+    inventory = module.dependency_inventory(lock, "1" * 64, target)
+    expected = graph["runtime_module_paths"]
+    assert inventory["runtime_dependency_count"] == len(expected)
+    assert [item["path"] for item in inventory["runtime_dependencies"]] == expected
+
 cleanup_race = test_root / "cleanup-race"
 cleanup_race.mkdir()
 (cleanup_race / "created-during-cleanup").write_text("temporary")
@@ -293,8 +299,8 @@ for item in manifest["components"]:
 assert (evidence / "tesla-http-proxy.unsigned").read_bytes() == proxy.read_bytes()
 
 inventory = json.loads((evidence / "go-dependency-inventory.json").read_text())
-assert inventory["runtime_dependency_count"] == 20
-assert len(inventory["runtime_dependencies"]) == 20
+assert inventory["runtime_dependency_count"] == manifest["runtime_dependency_count"] == 18
+assert len(inventory["runtime_dependencies"]) == 18
 replacement = next(
     item for item in inventory["runtime_dependencies"]
     if item["path"] == "github.com/JuulLabs-OSS/cbgo"
@@ -380,6 +386,8 @@ for offset in (1, 5):
     assert manifest["subject"]["size"] == binary.stat().st_size
     assert manifest["source_module_count"] == 21
     assert manifest["runtime_dependency_count"] == dependency_count
+    inventory = json.loads((evidence / "go-dependency-inventory.json").read_text())
+    assert inventory["runtime_dependency_count"] == len(inventory["runtime_dependencies"]) == dependency_count
     assert receipt["target"] == target
     assert receipt["proxy"]["target"] == target
     assert receipt["proxy"]["minimum_macos"] is None

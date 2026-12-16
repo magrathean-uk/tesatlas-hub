@@ -1282,9 +1282,11 @@ def parse_source_archive(
     return sources
 
 
-def dependency_inventory(lock: dict[str, Any], lock_sha: str) -> dict[str, Any]:
+def dependency_inventory(lock: dict[str, Any], lock_sha: str, target: str) -> dict[str, Any]:
+    # The source archive and notices span all supported targets. Only the
+    # selected binary's verified graph belongs in its runtime inventory.
     dependencies: list[dict[str, Any]] = []
-    for item in lock["modules"]:
+    for item in runtime_lock_items(lock, target):
         entry = {
             "path": item["path"],
             "version": item["version"],
@@ -1664,7 +1666,7 @@ def verify_published_evidence(repo: Path, directory: Path) -> dict[str, Any]:
     sources = parse_source_archive(
         component_data["tesla-http-proxy-go-sources.tar.gz"], lock_data, lock, overlay
     )
-    expected_inventory = json_bytes(dependency_inventory(lock, lock_sha))
+    expected_inventory = json_bytes(dependency_inventory(lock, lock_sha, target))
     if component_data["go-dependency-inventory.json"] != expected_inventory:
         raise GateError("Go dependency inventory does not match the exact lock")
     expected_sbom = json_bytes(spdx_document(lock, sources, lock_sha))
@@ -1730,7 +1732,7 @@ def evidence(
         create_source_archive(source_archive, sources, lock_data, overlay)
         write_output(
             stage / "go-dependency-inventory.json",
-            json_bytes(dependency_inventory(lock, lock_sha)),
+            json_bytes(dependency_inventory(lock, lock_sha, target)),
         )
         write_output(
             stage / "go-sbom.spdx.json",
