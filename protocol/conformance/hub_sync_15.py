@@ -203,13 +203,16 @@ def verify_live_step_unique(first, second):
 def resolve_base(rules, ledger, request):
     """The answer live_rules.base_resolution gives a request: first matching row wins.
 
-    ledger: {"heads": {receipt_id: {manifest_id, manifest_sha256, sequence, position, high_water_mark}},
+    ledger: {"heads": {receipt_id: {manifest_id, manifest_sha256, sequence, source, position, high_water_mark}},
              "serve": the receipt_id of the head to serve, "paused": True while a rotation is pending}.
     An unknown condition name is refused, so the table cannot drift from the model unnoticed.
     """
     head = ledger["heads"].get(request["base_receipt_id"])
-    recorded = head is not None and all(head[key] == request[name] for key, name in (
-        ("manifest_id", "base_manifest_id"), ("manifest_sha256", "base_manifest_sha256"), ("sequence", "from_sequence")))
+    recorded = (
+        head is not None and isinstance(head.get("source"), dict) and head["source"] == request.get("source")
+        and all(head[key] == request[name] for key, name in (
+            ("manifest_id", "base_manifest_id"), ("manifest_sha256", "base_manifest_sha256"), ("sequence", "from_sequence")))
+    )
     served = request["base_receipt_id"] == ledger["serve"]
     live = request["base_live_sequence"]
     conditions = {

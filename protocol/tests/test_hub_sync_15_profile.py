@@ -1381,8 +1381,9 @@ class LiveOverlayProfileTests(unittest.TestCase):
         def ledger(position, mark, serve_head, paused, other_position=2):
             return {"heads": {
                 base["base_receipt_id"]: {"manifest_id": base["base_manifest_id"], "manifest_sha256": base["base_manifest_sha256"],
-                                          "sequence": base["from_sequence"], "position": position, "high_water_mark": mark},
-                "receipt_demo_000044": {"manifest_id": "manifest_demo_000044", "manifest_sha256": "a" * 64, "sequence": 44,
+                                          "sequence": base["from_sequence"], "source": dict(base["source"]),
+                                          "position": position, "high_water_mark": mark},
+                "receipt_demo_000044": {"manifest_id": "manifest_demo_000044", "manifest_sha256": "a" * 64, "sequence": 44, "source": dict(base["source"]),
                                         "position": other_position, "high_water_mark": other_position}},
                 "serve": base["base_receipt_id"] if serve_head else "receipt_demo_000044", "paused": paused}
         answers = {"unsigned_422": UNSIGNED_422, "rebase": rules["base_resolution"][1]["answer"]}
@@ -1435,6 +1436,29 @@ class LiveOverlayProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(self.contract.ContractError, "base resolution is not total"):
             self.contract.resolve_base({"base_resolution": rules["base_resolution"][:2]}, ledger(1, 1, True, False), base)
 
+    def test_old_source_metadata_is_unknown_before_current_retired_or_paused_resolution(self):
+        rules = json.loads((PROFILE / "profile.json").read_text())["live_rules"]
+        base = self.request
+        receipt = base["base_receipt_id"]
+        row = {"manifest_id": base["base_manifest_id"], "manifest_sha256": base["base_manifest_sha256"],
+               "sequence": base["from_sequence"], "source": dict(base["source"]),
+               "position": base["base_live_sequence"], "high_water_mark": base["base_live_sequence"]}
+        changes = {}
+        for key, value in base["source"].items():
+            changes[key] = value + 1 if isinstance(value, int) else ("0" if value[0] != "0" else "1") + value[1:]
+        self.assertEqual(set(changes), {"installation_id", "account_id", "vehicle_id", "generation", "selected_car_id"})
+        for served in (receipt, "newer-head"):
+            for paused in (False, True):
+                ledger = {"heads": {receipt: row}, "serve": served, "paused": paused}
+                for key, changed in changes.items():
+                    request = {**base, "source": {**base["source"], key: changed}}
+                    with self.subTest(served=served, paused=paused, key=key):
+                        self.contract.validate_request(request)
+                        self.assertEqual(self.contract.resolve_base(rules, ledger, request), UNSIGNED_422)
+                incomplete = {k: v for k, v in row.items() if k != "source"}
+                self.assertEqual(self.contract.resolve_base(rules, {**ledger, "heads": {receipt: incomplete}}, base),
+                                 UNSIGNED_422)
+
     def test_a_backup_restore_turns_no_legitimate_base_into_a_dead_end(self):
         profile = json.loads((PROFILE / "profile.json").read_text())
         rules = profile["live_rules"]
@@ -1442,8 +1466,8 @@ class LiveOverlayProfileTests(unittest.TestCase):
         # The restored ledger rolled head 43 back to position 3 and mark 5, and the Hub rotated to head 44 before resuming.
         restored = {"heads": {
             base["base_receipt_id"]: {"manifest_id": base["base_manifest_id"], "manifest_sha256": base["base_manifest_sha256"],
-                                      "sequence": 43, "position": 3, "high_water_mark": 5},
-            "receipt_demo_000044": {"manifest_id": "manifest_demo_000044", "manifest_sha256": "a" * 64, "sequence": 44,
+                                      "sequence": 43, "source": dict(base["source"]), "position": 3, "high_water_mark": 5},
+            "receipt_demo_000044": {"manifest_id": "manifest_demo_000044", "manifest_sha256": "a" * 64, "sequence": 44, "source": dict(base["source"]),
                                     "position": 0, "high_water_mark": 0}},
             "serve": "receipt_demo_000044", "paused": False}
         # A client of the superseded head, above even the restored mark, is told the head changed: a signed rebase.
