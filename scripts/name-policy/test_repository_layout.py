@@ -50,9 +50,13 @@ class LayoutTests(unittest.TestCase):
         result = subprocess.run([sys.executable, '-B', str(VERIFIER), '--repo', str(self.root), '--candidate-manifest', str(manifest)],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual(result.returncode == 0, expected, result.stdout + result.stderr)
+        return result
 
     def test_valid(self):
-        self.check(True)
+        self.assertIn('0 root Markdown', self.check(True).stdout)
+        for name in ['AGENTS.md', 'CLAUDE.md']:
+            self.put(name, '# Instructions\n')
+        self.assertIn('2 root Markdown', self.check(True).stdout)
 
     def test_every_gate_file_is_required(self):
         for name in REQUIRED:

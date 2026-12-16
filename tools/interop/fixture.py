@@ -222,7 +222,20 @@ def subprocess_diagnostic(stage, command, timeout):
 
 
 def write_fixture_diagnostic(output_dir, diagnostic):
-    write_private_json(Path(output_dir).parent / "fixture-diagnostic.json", diagnostic)
+    parent = Path(output_dir).parent
+    path = parent / "fixture-diagnostic.json"
+    try:
+        write_private_json(path, diagnostic)
+    except FileExistsError:
+        # Preserve the first run's established path and allocate a private,
+        # exclusive sibling for every subsequent or concurrent failure.
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=parent, prefix="fixture-diagnostic-", suffix=".json", delete=False
+        ) as stream:
+            json.dump(diagnostic, stream, indent=2)
+            stream.write("\n")
+            path = Path(stream.name)
+    return path
 
 
 def subprocess_failed(diagnostic):
@@ -406,8 +419,8 @@ def run(config):
                 "seed", seed_command(config, seed_binary, config["output_dir"], port), 60
             )
             if subprocess_failed(seeded):
-                write_fixture_diagnostic(config["output_dir"], seeded)
-                raise RuntimeError("synthetic seed failed (%s)" % seeded["termination"])
+                diagnostic = write_fixture_diagnostic(config["output_dir"], seeded)
+                raise RuntimeError("synthetic seed failed (%s), see %s" % (seeded["termination"], diagnostic.name))
         root = Path(config["output_dir"])
         descriptor = read_private_json(root / "connection.json")
         validate_seeded_descriptor(config, descriptor, port)

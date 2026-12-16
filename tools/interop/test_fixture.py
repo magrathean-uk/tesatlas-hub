@@ -188,6 +188,20 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn("never-persist-this", json.dumps(saved))
         self.assertNotIn("stderr", saved)
 
+    def test_sibling_seed_failures_keep_both_private_diagnostics(self):
+        for name, code in [("one", 7), ("two", 11)]:
+            self.config["output_dir"] = str(self.root / name)
+            self.executable.write_text(f"#!/bin/sh\necho private-test >&2\nexit {code}\n")
+            self.executable.chmod(0o700)
+            with self.assertRaisesRegex(RuntimeError, "synthetic seed failed"):
+                fixture.run(self.load())
+        paths = list(self.root.glob("fixture-diagnostic*.json"))
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(sorted(json.loads(p.read_text())["exit_code"] for p in paths), [7, 11])
+        for path in paths:
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn("private-test", path.read_text())
+
     def test_missing_profile_binding_fails_before_state_creation(self):
         del self.config["profile_id"]
         with self.assertRaises(ValueError):

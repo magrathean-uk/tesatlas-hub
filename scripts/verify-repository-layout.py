@@ -289,10 +289,11 @@ def verify(repo: Path, source_paths: set[str] | None = None) -> None:
     if errors:
         raise LayoutError("\n".join(errors))
     markdown_count = sum(path.endswith(".md") for path in paths)
+    root_count = len(paths & ALLOWED_ROOT_MARKDOWN)
     print(
         f"repository layout passed: {len(paths)} "
         f"{'candidate files' if source_paths is not None else 'tracked files'}, "
-        f"{markdown_count} Markdown files, zero root Markdown, "
+        f"{markdown_count} Markdown files, {root_count} root Markdown, "
         f"{len(SOURCE_DOMAINS)} source domains, Rust files <= {MAX_RUST_SOURCE_LINES} lines"
     )
 
