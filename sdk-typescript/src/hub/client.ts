@@ -279,7 +279,7 @@ class StaticHubClient implements HubClient {
 
   async readiness(options: HubRequestOptions = {}) {
     const operation = this.#beginOperation(options.signal);
-    return this.#read(
+    const result = await this.#read(
       this.#unauthenticatedTransport,
       "/readyz",
       validateHubReady,
@@ -287,6 +287,10 @@ class StaticHubClient implements HubClient {
       operation,
       [200, 503],
     );
+    if (result.value.status !== (result.metadata.status === 200 ? "ready" : "not_ready")) {
+      throw new ProtocolValidationError("HubReadiness.status");
+    }
+    return result;
   }
 
   async claimPairing(

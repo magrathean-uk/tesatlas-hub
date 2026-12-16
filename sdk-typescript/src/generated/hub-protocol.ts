@@ -284,7 +284,7 @@ export interface components {
             status: "ready";
         } | {
             /** @enum {unknown} */
-            reason: "catalogue_unavailable" | "lifecycle_quarantined" | "published_content_unservable" | "collector_absent" | "collector_stale" | "collector_auth_terminal";
+            reason: "catalogue_unavailable" | "lifecycle_quarantined" | "published_content_unservable" | "collector_absent" | "collector_stale" | "collector_auth_terminal" | "credential_store_error";
             /** @constant */
             status: "not_ready";
         };
