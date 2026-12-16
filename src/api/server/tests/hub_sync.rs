@@ -165,6 +165,12 @@ async fn hub_sync_14_serves_immediate_physical_delta_and_keeps_13_rebase() {
             .body(Body::from(serde_json::to_vec(&payload).unwrap()))
             .unwrap()
     };
+    let mut decimal = request14.clone();
+    decimal["from_sequence"] = serde_json::json!(first.head_sequence as f64);
+    assert_eq!(
+        app.clone().oneshot(post(decimal)).await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     let changed = app.clone().oneshot(post(request14.clone())).await.unwrap();
     assert_eq!(changed.status(), StatusCode::OK);
     let changed = response_json(changed).await;
@@ -245,9 +251,20 @@ async fn hub_sync_14_serves_immediate_physical_delta_and_keeps_13_rebase() {
             })
         }),
     ] {
+        let mut alias = request.clone();
+        alias["accepted_changed_set_formats"] = serde_json::json!(["tesatlas-physical-v3-delta-v1"]);
         let response = app.clone().oneshot(post(request)).await.unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let response = response_json(response).await;
+        let renamed = app.clone().oneshot(post(alias)).await.unwrap();
+        assert_eq!(renamed.status(), StatusCode::CONFLICT);
+        let renamed = response_json(renamed).await;
+        assert_hub_sync_signature(&renamed, &key);
+        assert_eq!(renamed["retry_request"], response["retry_request"]);
+        assert_eq!(
+            response["retry_request"]["accepted_changed_set_formats"],
+            serde_json::json!([hub_sync_v1::PHYSICAL_DELTA_FORMAT])
+        );
         assert_eq!(response["kind"], "rebase_required");
         assert_eq!(response["requested_base"]["receipt_id"], base.receipt_id);
         assert_eq!(response["replacement"]["receipt_id"], third.receipt_id);
@@ -2345,10 +2362,29 @@ async fn hub_sync_15_live_routes_follow_the_profile_rules_for_a_head_without_liv
             .unwrap()
     };
 
+    // Only a discovery profile that defines the live token may name it.
+    let assert_discovery = async |enabled: bool| {
+        for profile in [None, Some(hub_sync_v1::HUB_SYNC_PROFILE_15), Some("hub-sync-v1@1.7.0")] {
+            let mut request = Request::builder().uri("/.well-known/tesatlas-hub");
+            if let Some(profile) = profile {
+                request = request.header(SYNC_PROFILE_HEADER, profile);
+            }
+            let response = app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let discovery = response_json(response).await;
+            let capabilities = discovery["capabilities"].as_array().unwrap();
+            assert_eq!(
+                capabilities.iter().any(|name| name == "sync.live"),
+                enabled && profile == Some("hub-sync-v1@1.7.0"),
+                "{profile:?}"
+            );
+        }
+    };
     // A Hub that does not serve the overlay does not know the profile or the member.
     let _turn = LIVE_SLOT_TURN.lock().await;
     let _slot = UninstallLiveOverlay;
     crate::runtime::live_overlay::uninstall();
+    assert_discovery(false).await;
     let selected = app.clone().oneshot(get_manifest()).await.unwrap();
     assert_eq!(selected.status(), StatusCode::NOT_ACCEPTABLE);
     assert!(selected.into_body().collect().await.unwrap().to_bytes().is_empty());
@@ -2359,6 +2395,7 @@ async fn hub_sync_15_live_routes_follow_the_profile_rules_for_a_head_without_liv
     // live sequence 0.
     let overlay = crate::runtime::live_overlay::LiveOverlay::open(&temp.path().join("overlay")).expect("overlay");
     crate::runtime::live_overlay::install(overlay);
+    assert_discovery(true).await;
     let selected = app.clone().oneshot(get_manifest()).await.unwrap();
     assert_eq!(selected.status(), StatusCode::OK);
     let raw = selected.into_body().collect().await.unwrap().to_bytes();
@@ -2468,19 +2505,22 @@ async fn hub_sync_15_live_rebase_names_the_head_that_replaced_the_base() {
         "schema_version_range":{"minimum":"2.2","maximum":"2.2"},
         "accepted_changed_set_formats":[hub_sync_v1::PHYSICAL_DELTA_FORMAT],
     });
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri(format!("/v1/vehicles/{}/sync/changes-since", binding.vehicle_id))
-                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(serde_json::to_vec(&request).unwrap()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    let post = |value: &serde_json::Value| {
+        Request::builder()
+            .method("POST")
+            .uri(format!("/v1/vehicles/{}/sync/changes-since", binding.vehicle_id))
+            .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(value).unwrap()))
+            .unwrap()
+    };
+    let mut decimal = request.clone();
+    decimal["base_live_sequence"] = serde_json::json!(0.0);
+    assert_eq!(
+        app.clone().oneshot(post(&decimal)).await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let response = app.clone().oneshot(post(&request)).await.unwrap();
     let status = response.status();
     let hint = response_json(response).await;
     assert_eq!(status, StatusCode::CONFLICT, "{hint}");
@@ -2497,6 +2537,13 @@ async fn hub_sync_15_live_rebase_names_the_head_that_replaced_the_base() {
     assert_eq!(hint["retry_request"]["base_live_sequence"], 0);
     assert_eq!(hint["retry_request"]["source"], source);
     assert_hub_sync_signature(&hint, &key);
+    let mut alias = request.clone();
+    alias["accepted_changed_set_formats"] = serde_json::json!(["tesatlas-physical-v3-delta-v1"]);
+    let renamed = app.oneshot(post(&alias)).await.unwrap();
+    assert_eq!(renamed.status(), StatusCode::CONFLICT);
+    let renamed = response_json(renamed).await;
+    assert_hub_sync_signature(&renamed, &key);
+    assert_eq!(renamed["retry_request"], hint["retry_request"]);
 }
 
 /// A head published by a 1.4 changed set, and the signed commitment a 1.4

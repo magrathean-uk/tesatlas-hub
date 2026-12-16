@@ -688,7 +688,7 @@ fn parse_live_changes_since_request(
 }
 
 fn validate_physical_changes_since_request(
-    request: PhysicalChangesSinceRequest,
+    mut request: PhysicalChangesSinceRequest,
 ) -> Result<PhysicalChangesSinceRequest, RequestValidationError> {
     if request.base_manifest_schema != "2.2"
         || request.schema_version_range.minimum != "2.2"
@@ -710,6 +710,13 @@ fn validate_physical_changes_since_request(
         || !(1..=MAX_I_JSON_INTEGER as i64).contains(&request.source.selected_car_id)
     {
         return Err(RequestValidationError::InvalidRequest);
+    }
+    // Both spellings identify the same format. Signed 1.4 and 1.5 retry
+    // instructions must use the spelling in the published profile.
+    if let [format] = request.accepted_changed_set_formats.as_mut_slice()
+        && format != PHYSICAL_DELTA_FORMAT
+    {
+        PHYSICAL_DELTA_FORMAT.clone_into(format);
     }
     Ok(request)
 }
