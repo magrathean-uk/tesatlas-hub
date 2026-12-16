@@ -114,14 +114,40 @@ or deployment instructions.
 
 ## Getting started
 
-Python 3.11 or later and [uv](https://docs.astral.sh/uv/) are required. From
-the repository root, install the locked environment and run the complete
-local gate:
+Python 3.11 or later and [uv](https://docs.astral.sh/uv/) are required. Run
+these commands from this package. The portable conformance run checks the
+published fixtures without generating new ones.
 
 ```sh
 uv sync --locked
-./tools/check
+./conformance/run
 ```
+
+### Exact fixture writer
+
+The complete gate also regenerates the compressed Sync 1.3 and 1.4 packs.
+Their SQLite headers record the writer version. Both generators require
+SQLite **3.53.1** before writing or comparing bytes. This requirement only
+applies to fixture generation. Keep the existing files when the interpreter
+reports another version.
+
+The Protocol Dockerfile builds this library from a digest-checked archive.
+With a dynamically linked system Python on Linux, a C compiler and curl,
+the following runs the same writer in a temporary directory.
+
+```sh
+writer=$(mktemp -d)
+curl --fail --location --proto '=https' \
+    https://sqlite.org/2026/sqlite-amalgamation-3530100.zip -o "$writer/sqlite.zip"
+python3 tools/fixture_sqlite.py "$writer/sqlite.zip" "$writer/lib"
+uv sync --locked --python /usr/bin/python3
+LD_LIBRARY_PATH="$writer/lib" ./tools/check
+```
+
+Use a dedicated checkout if it already has an environment using a different
+Python. An interpreter that links SQLite statically needs the container or a
+different interpreter. On any platform where the locked Python environment
+already uses 3.53.1, run `./tools/check` directly.
 
 The gate checks that each retained generator reproduces its profile byte for
 byte, runs the unit suite, and runs the 65 `hub-sync-v1@1.3.0` fixture cases.

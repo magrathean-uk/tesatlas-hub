@@ -14,6 +14,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import zstandard
 
+from fixture_sqlite import require_writer
+
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / "profiles/hub-sync-v1/1.3.0"
 PROFILE_ID = "hub-sync-v1@1.3.0"
@@ -415,6 +417,7 @@ def sign_fixture(value):
 
 
 def bundle():
+    require_writer()
     fixture_public_key = base64.b64encode(FIXTURE_PUBLIC_KEY_BYTES).decode()
     vehicle_id = "11111111-1111-4111-8111-111111111111"
     request = document("changes-since-request", {"$defs": {

@@ -31,6 +31,31 @@ class HubSyncProfileTests(unittest.TestCase):
     def fixture(self, name):
         return json.loads((PROFILE / "examples" / (name + ".json")).read_text())
 
+    def test_exact_builders_name_the_required_sqlite_writer_before_opening_a_database(self):
+        for name in ("build_hub_sync_profile.py", "build_hub_sync_14_profile.py"):
+            with self.subTest(name=name):
+                script = ROOT / "tools" / name
+                # Present a different runtime to both real entry points. Even a
+                # write invocation must fail before creating a database.
+                code = (
+                    "import runpy, sqlite3, sys\n"
+                    "sys.path.insert(0,sys.argv[1])\n"
+                    "sqlite3.sqlite_version = '3.54.0'\n"
+                    "def refuse_open(*args, **kwargs): raise AssertionError('database opened')\n"
+                    "sqlite3.connect = refuse_open\n"
+                    "sys.argv = sys.argv[2:]\n"
+                    "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+                )
+                for flag in ([], ["--check"]):
+                    result = subprocess.run(
+                        [sys.executable, "-B", "-c", code, str(script.parent), str(script), *flag],
+                        capture_output=True, text=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("requires SQLite 3.53.1", result.stderr)
+                    self.assertIn("found 3.54.0", result.stderr)
+                    self.assertNotIn("database opened", result.stderr)
+
     def test_bundle_is_deterministic_and_has_no_product_version_pin(self):
         result = subprocess.run([sys.executable, str(ROOT / "tools/build_hub_sync_profile.py"), "--check"], capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
