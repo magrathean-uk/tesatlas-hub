@@ -173,7 +173,7 @@ EOF
 want_snapshot() { # EXPECTED_JSON SECONDS NAME: poll the paired API until it equals EXPECTED_JSON
     local expected=$1 limit=$2 name=$3 got='' waited=0
     while :; do
-        got=$(snapshot 2>/dev/null | tail -n 1) || true
+        got=$(snapshot 2>>"$OUT/snapshot-errors.log" | tail -n 1) || true
         [ "$got" != "$expected" ] || break
         [ "$waited" -lt "$limit" ] || break
         sleep 10; waited=$((waited + 10))
@@ -210,9 +210,9 @@ print("EQUAL" if ok else "DIFFERENT")
 PY
 }
 
-fixture_expected='{"vehicles": [{"charges": [1201], "drives": [1101], "name": "Fixture 101"}]}'
-expected_1='{"vehicles": [{"charges": [1201, 1202], "drives": [1101, 1102], "name": "Fixture 101"}]}'
-expected_2='{"vehicles": [{"charges": [1201, 1202, 1203], "drives": [1101, 1102, 1103], "name": "Fixture 101"}]}'
+fixture_expected='{"vehicles": [{"charges": [1201], "drives": [1101], "name": "Fixture 101", "positions": [[1301, 1302]], "samples": [[1401, 1402]]}]}'
+expected_1='{"vehicles": [{"charges": [1201, 1202], "drives": [1101, 1102], "name": "Fixture 101", "positions": [[1301, 1302], [1303, 1304]], "samples": [[1401, 1402], [1403, 1404]]}]}'
+expected_2='{"vehicles": [{"charges": [1201, 1202, 1203], "drives": [1101, 1102, 1103], "name": "Fixture 101", "positions": [[1301, 1302], [1303, 1304], [1305, 1306]], "samples": [[1401, 1402], [1403, 1404], [1405, 1406]]}]}'
 probe_unit() { # print owner, listeners and unit state of the running service
     gr <<'EOF'
 pid=$(systemctl show -p MainPID --value tesatlas-hub)
@@ -335,7 +335,7 @@ yes_no "control pair prints a pairing link" '[ "$pair_rc" = 0 ] && [ -n "$pairin
 gr <<EOF
 python3 /root/pkg/journey-probe.py pair '$pairing_uri' $guest_ip 8443 /root/pkg/api-state.json
 EOF
-want_snapshot "$fixture_expected" 0 "API: car 101 only, completed drive 1101 and charge 1201 (open drive 1102 and car 202 absent)"
+want_snapshot "$fixture_expected" 0 "API: car 101 only, completed drive 1101 with positions and charge 1201 with samples (open drive 1102 and car 202 absent)"
 
 # ---------------------------------------------------------------------------------------------
 step "the recorder moves on while the Hub runs: a refresh, each new ID once"
