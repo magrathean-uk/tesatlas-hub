@@ -2,6 +2,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import shutil
 from pathlib import Path
 import sqlite3
 import struct
@@ -45,6 +46,44 @@ class HubSyncProfileTests(unittest.TestCase):
         self.assertEqual(check(json.dumps(receipt).encode(), "noop", 200, VEHICLE_ID), [])
         self.assertEqual(check(b"", "noop", 200, VEHICLE_ID), ["response body is not valid JSON"])
         self.assertEqual(check(b"", "manifest", status, VEHICLE_ID), ["response body is not valid JSON"])
+
+    def test_extra_fixture_and_unlisted_profile_files_are_not_admitted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profile = root / "profiles/hub-sync-v1/1.3.0"
+            shutil.copytree(PROFILE, profile)
+            tools = root / "tools"
+            tools.mkdir()
+            for name in ("build_hub_sync_profile.py", "fixture_sqlite.py"):
+                shutil.copy(ROOT / "tools" / name, tools)
+            check = [sys.executable, str(tools / "build_hub_sync_profile.py"), "--check"]
+            extra = profile / "examples/extra-valid.json"
+            document = self.fixture("changes-since-request")
+            document["fixture_id"] = "independent-unlisted-example"
+            extra.write_text(json.dumps(document))
+            for loader in (self.sync.load_profile, self.sync.load_fixtures, self.sync.run_fixture_cases):
+                with self.subTest(loader=loader.__name__), self.assertRaises(self.sync.ContractError):
+                    loader(profile)
+            result = subprocess.run(check, capture_output=True, timeout=90)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"unlisted", result.stderr)
+            extra.rename(profile / "unexpected.txt")
+            with self.assertRaises(self.sync.ContractError):
+                self.sync.load_profile(profile)
+            (profile / "unexpected.txt").unlink()
+            self.assertEqual(self.sync.load_profile(profile), self.sync.load_profile())
+            self.assertEqual(self.sync.load_fixtures(profile), self.sync.load_fixtures())
+            self.assertNotIn(document["fixture_id"], self.sync.load_fixtures(profile))
+            marker = profile / "examples/SHA256SUMS"
+            marker.write_text("")
+            with self.assertRaises(self.sync.ContractError):
+                self.sync.load_profile(profile)
+            marker.unlink()
+            target = profile / "examples/changes-since-request.json"
+            target.unlink()
+            target.symlink_to(PROFILE / "examples/changes-since-request.json")
+            with self.assertRaises(self.sync.ContractError):
+                self.sync.load_profile(profile)
 
     def test_exact_builders_name_the_required_sqlite_writer_before_opening_a_database(self):
         for name in ("build_hub_sync_profile.py", "build_hub_sync_14_profile.py"):

@@ -1397,6 +1397,11 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     files = bundle()
+    for entry in PROFILE.rglob("*"):
+        if entry.is_symlink() or not (entry.is_dir() or entry.is_file()):
+            raise SystemExit("invalid Hub sync profile entry")
+        if entry.is_file() and entry.relative_to(PROFILE).as_posix() not in files:
+            raise SystemExit("unlisted Hub sync artifact")
     stale = [name for name, value in files.items() if not (PROFILE / name).is_file() or (PROFILE / name).read_bytes() != value]
     if args.check:
         if stale:

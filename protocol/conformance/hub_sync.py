@@ -51,23 +51,42 @@ def strict_json(raw):
 
 
 def load_profile(root=PROFILE):
-    root = Path(root)
+    return _verified_profile(Path(root))[0]
+
+
+def _verified_profile(root):
+    actual = set()
+    for path in root.rglob("*"):
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise ContractError("invalid profile entry")
+        if path.is_file():
+            actual.add(path.relative_to(root).as_posix())
+    if "SHA256SUMS" not in actual:
+        raise ContractError("missing profile manifest")
+    actual.remove("SHA256SUMS")
     manifest = (root / "SHA256SUMS").read_bytes()
     listed = {}
-    for line in manifest.decode("ascii").splitlines():
-        digest, name = line.split("  ", 1)
-        if not re.fullmatch("[0-9a-f]{64}", digest) or name in listed or name.startswith("/") or ".." in Path(name).parts:
+    try:
+        lines = manifest.decode("ascii").splitlines()
+    except UnicodeDecodeError:
+        raise ContractError("invalid profile manifest") from None
+    for line in lines:
+        digest, separator, name = line.partition("  ")
+        if not separator or not re.fullmatch("[0-9a-f]{64}", digest) or name in listed or name not in actual:
             raise ContractError("invalid profile manifest")
+        listed[name] = digest
+    if set(listed) != actual:
+        raise ContractError("unlisted profile file")
+    for name, digest in listed.items():
         if hashlib.sha256((root / name).read_bytes()).hexdigest() != digest:
             raise ContractError("profile file digest mismatch")
-        listed[name] = digest
     required = {"profile.json", "changes-since-request.schema.json", "changed-set-receipt.schema.json", "rebase-hint.schema.json", "sync-manifest.schema.json", "noop.schema.json", "prepared-artefact.schema.json", "prepared-pack-v1-contract.json", "prepared-pack-v1.sql", "signing-keys.schema.json", "fixture-signing-keys.json", "sync-error.schema.json", "status-tables.schema.json", "status-tables.json", "openapi.json", "cases.json"}
     if not required <= set(listed):
         raise ContractError("incomplete profile manifest")
     profile = strict_json((root / "profile.json").read_bytes())
     if profile.get("profile_id") != PROFILE_ID:
         raise ContractError("unsupported profile identity")
-    return dict(profile, profile_sha256=hashlib.sha256(manifest).hexdigest())
+    return dict(profile, profile_sha256=hashlib.sha256(manifest).hexdigest()), listed
 
 
 def _schema(root, name, definition):
@@ -112,9 +131,19 @@ def load_signing_keys(root=PROFILE):
 
 
 def load_fixtures(root=PROFILE):
+    _, listed = _verified_profile(Path(root))
+    return _fixtures(Path(root), listed)
+
+
+def _fixtures(root, listed):
     fixtures = {}
-    for path in sorted((Path(root) / "examples").glob("*.json")):
-        value = strict_json(path.read_bytes())
+    for name, digest in sorted(listed.items()):
+        if Path(name).parent != Path("examples") or not name.endswith(".json"):
+            continue
+        raw = (root / name).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ContractError("fixture digest mismatch")
+        value = strict_json(raw)
         fixture_id = value.get("fixture_id") if isinstance(value, dict) else None
         if not isinstance(fixture_id, str) or not fixture_id or fixture_id in fixtures:
             raise ContractError("invalid fixture identifier")
@@ -1217,14 +1246,14 @@ def _case_errors(case, fixtures, root):
 
 
 def run_fixture_cases(root=PROFILE):
-    profile = load_profile(root)
+    profile, listed = _verified_profile(Path(root))
     cases_document = strict_json((Path(root) / "cases.json").read_bytes())
     if not isinstance(cases_document, dict) or cases_document.get("profile_id") != profile["profile_id"]:
         raise ContractError("fixture cases profile mismatch")
     cases = cases_document.get("cases")
     if not isinstance(cases, list) or not cases:
         raise ContractError("fixture cases are invalid")
-    fixtures = load_fixtures(root)
+    fixtures = _fixtures(Path(root), listed)
     results = []
     seen = set()
     for case in cases:
