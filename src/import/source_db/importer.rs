@@ -2550,6 +2550,35 @@ pub fn publish_history(
     })
 }
 
+fn capture_projection_digests(
+    capture: &mut SourceDbProjectionStateCapture,
+    projected: &SourceDbProjection,
+    selected_car_id: i64,
+) -> Result<(), SourceDbProjectionStateError> {
+    for car in &projected.snapshot.cars {
+        capture.record_car(car)?;
+    }
+    for drive in &projected.snapshot.drives {
+        capture.record_drive(drive)?;
+    }
+    for position in &projected.snapshot.positions {
+        capture.record_position(position)?;
+    }
+    for charge in &projected.snapshot.charges {
+        capture.record_charge(charge)?;
+    }
+    for sample in &projected.snapshot.charge_samples {
+        capture.record_charge_sample(selected_car_id, sample)?;
+    }
+    for state in &projected.states {
+        capture.record_state(state)?;
+    }
+    for update in &projected.updates {
+        capture.record_update(update)?;
+    }
+    Ok(())
+}
+
 /// After an immutable base exists, changed source database history is published as a
 /// typed delta under the base snapshot identity — never as a second base.
 fn publish_history_as_import_delta(
@@ -2575,6 +2604,21 @@ fn publish_history_as_import_delta(
         selected_car_id,
     )?;
     let tombstones = source_db_inventory_tombstones(&prior_inventory.rows, &inventory.rows)?;
+    // This compatibility path has the complete projection. When a direct
+    // importer already owns digests, replace those too or its next diff can
+    // skip a row that this delta removed and the source later restored.
+    let digests = if store.source_db_import_projection_state_exists(vehicle_id)? {
+        let state = crate::import_projection_state::SourceDbProjectionState::create(
+            store.database_path().parent().expect("Hub data directory"),
+            SourceDbProjectionStateLimits::default(),
+        )?;
+        let mut capture = SourceDbProjectionStateCapture::for_initial_base(state);
+        capture_projection_digests(&mut capture, projected, selected_car_id)?;
+        capture.seal()?;
+        Some(capture.into_state())
+    } else {
+        None
+    };
     let to_sequence = store.reserve_next_full_snapshot_sequence(publication_gate, vehicle_id)?;
     if to_sequence <= from_sequence {
         return Err(crate::db::StoreError::LineageCatalogConflict.into());
@@ -2652,15 +2696,28 @@ fn publish_history_as_import_delta(
         },
     )
     .map_err(crate::db::StoreError::Manifest)?;
-    store.finalize_source_db_import_delta_successor(
-        vehicle_id,
-        &lineage_delta,
-        cursor_key,
-        &terminal_cursor,
-        fingerprint,
-        geofences,
-        inventory,
-    )?;
+    if let Some(digests) = digests {
+        store.finalize_source_db_import_delta_successor_with_projection_state(
+            vehicle_id,
+            &lineage_delta,
+            cursor_key,
+            &terminal_cursor,
+            fingerprint,
+            geofences,
+            inventory,
+            &digests,
+        )?;
+    } else {
+        store.finalize_source_db_import_delta_successor(
+            vehicle_id,
+            &lineage_delta,
+            cursor_key,
+            &terminal_cursor,
+            fingerprint,
+            geofences,
+            inventory,
+        )?;
+    }
     Ok(SourceDbImportReport {
         source_id: source.source_id,
         vehicle_id,

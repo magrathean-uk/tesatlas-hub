@@ -1,41 +1,81 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+/// A bridge keeps its deletion inventory alongside the durable digests.
+/// A direct import can advance only the digests and a compatibility import
+/// can advance only the inventory. Compare their import sequences, not the
+/// live head, which can also advance through ordinary collection. Preserve
+/// legacy ownership when both import sequences tie.
+struct ImportInventoryHead {
+    source_id: String,
+    base_snapshot_id: String,
+    selected_car_id: i64,
+    use_digest_state: bool,
+    head_sequence: i64,
+}
+
+fn latest_import_inventory_head(
+    connection: &Connection,
+    vehicle_id: &str,
+) -> Result<Option<ImportInventoryHead>, StoreError> {
+    connection
+        .prepare_cached(concat!(
+            "SELECT source_id, base_snapshot_id, selected_car_id, 0 AS digest_state, head_sequence
+               FROM ",
+            crate::db::import_table_names::import_projection_heads_table!(),
+            " WHERE vehicle_id = ?1
+              UNION ALL
+             SELECT source_id, base_snapshot_id, selected_car_id, 1, head_sequence
+               FROM ",
+            crate::db::import_table_names::import_projection_state_heads_table!(),
+            " WHERE vehicle_id = ?1
+              ORDER BY head_sequence DESC, digest_state ASC LIMIT 1"
+        ))
+        .map_err(StoreError::LineageCatalog)?
+        .query_row([vehicle_id], |row| {
+            Ok(ImportInventoryHead {
+                source_id: row.get(0)?,
+                base_snapshot_id: row.get(1)?,
+                selected_car_id: row.get(2)?,
+                use_digest_state: row.get(3)?,
+                head_sequence: row.get(4)?,
+            })
+        })
+        .optional()
+        .map_err(StoreError::LineageCatalog)
+}
+
 /// C9 R40: inventory membership identifies copied closed drives even when empty.
 fn import_inventory_contains_closed_drive(
     transaction: &Transaction<'_>,
     vehicle_id: &str,
     drive_id: i64,
 ) -> Result<bool, StoreError> {
+    let Some(head) = latest_import_inventory_head(transaction, vehicle_id)? else {
+        return Ok(false);
+    };
+    let query = if head.use_digest_state {
+        concat!(
+            "SELECT EXISTS(SELECT 1 FROM ",
+            crate::db::import_table_names::import_projection_state_rows_table!(),
+            " r JOIN sources s ON s.source_id = ?3
+              WHERE r.vehicle_id = ?1 AND r.entity_ordinal = 1 AND r.entity_id = ?2
+                AND s.source_kind = ?4)"
+        )
+    } else {
+        concat!(
+            "SELECT EXISTS(SELECT 1 FROM ",
+            crate::db::import_table_names::import_projection_rows_table!(),
+            " r JOIN sources s ON s.source_id = ?3
+              WHERE r.vehicle_id = ?1 AND r.entity = 'drive' AND r.entity_id = ?2
+                AND s.source_kind = ?4)"
+        )
+    };
     transaction
+        .prepare_cached(query)
+        .map_err(StoreError::Query)?
         .query_row(
-            concat!(
-                "SELECT EXISTS(
-                SELECT 1 FROM ",
-                crate::db::import_table_names::import_projection_rows_table!(),
-                " r
-                JOIN ",
-                crate::db::import_table_names::import_projection_heads_table!(),
-                " h USING(vehicle_id)
-                JOIN sources s ON s.source_id = h.source_id
-                WHERE r.vehicle_id = ?1 AND r.entity = 'drive' AND r.entity_id = ?2
-                  AND s.source_kind = ?3
-                UNION ALL
-                SELECT 1 FROM ",
-                crate::db::import_table_names::import_projection_state_rows_table!(),
-                " r
-                JOIN ",
-                crate::db::import_table_names::import_projection_state_heads_table!(),
-                " h USING(vehicle_id)
-                JOIN sources s ON s.source_id = h.source_id
-                WHERE r.vehicle_id = ?1 AND r.entity_ordinal = 1 AND r.entity_id = ?2
-                  AND s.source_kind = ?3 AND NOT EXISTS(
-                    SELECT 1 FROM ",
-                crate::db::import_table_names::import_projection_heads_table!(),
-                " legacy
-                    WHERE legacy.vehicle_id = r.vehicle_id))"
-            ),
-            params![vehicle_id, drive_id, IMPORT_SOURCE_KIND],
-            |r| r.get(0),
+            params![vehicle_id, drive_id, head.source_id, IMPORT_SOURCE_KIND],
+            |row| row.get(0),
         )
         .map_err(StoreError::Query)
 }
@@ -574,7 +614,10 @@ impl HubStore {
                 delta.pack.snapshot_id,
                 delta.to_sequence,
                 inventory,
-                false,
+                // A direct-only base has no legacy table entry. Creation is
+                // safe only alongside replacement of its verified existing
+                // digest state in this very transaction.
+                projection_state.is_some(),
             )?;
         }
         if let Some(projection_state) = projection_state {
@@ -633,57 +676,17 @@ impl HubStore {
         if source_id.is_nil() || selected_car_id <= 0 {
             return Err(StoreError::LineageCatalogConflict);
         }
-        let connection = self.open()?;
-        let legacy_header: Option<(String, String, i64)> = connection
-            .query_row(
-                concat!(
-                    "SELECT source_id, base_snapshot_id, selected_car_id
-                   FROM ",
-                    crate::db::import_table_names::import_projection_heads_table!(),
-                    " WHERE vehicle_id = ?1"
-                ),
-                params![vehicle_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .map_err(StoreError::LineageCatalog)?;
-        let (stored_source_id, base_snapshot_id, stored_selected_car_id, use_digest_state) =
-            if let Some((stored_source_id, base_snapshot_id, stored_selected_car_id)) =
-                legacy_header
-            {
-                (
-                    stored_source_id,
-                    base_snapshot_id,
-                    stored_selected_car_id,
-                    false,
-                )
-            } else {
-                let state_header: Option<(String, String, i64)> = connection
-                    .query_row(
-                        concat!(
-                            "SELECT source_id, base_snapshot_id, selected_car_id
-                           FROM ",
-                            crate::db::import_table_names::import_projection_state_heads_table!(),
-                            "
-                          WHERE vehicle_id = ?1"
-                        ),
-                        params![vehicle_id.to_string()],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                    )
-                    .optional()
-                    .map_err(StoreError::LineageCatalog)?;
-                let Some((stored_source_id, base_snapshot_id, stored_selected_car_id)) =
-                    state_header
-                else {
-                    return Err(StoreError::SourceDbImportInventoryMissing(vehicle_id));
-                };
-                (
-                    stored_source_id,
-                    base_snapshot_id,
-                    stored_selected_car_id,
-                    true,
-                )
-            };
+        // Choose the header and read every key on the same SQLite snapshot.
+        let mut database = self.open_read_only_connection()?;
+        let connection = database.transaction().map_err(StoreError::Begin)?;
+        let ImportInventoryHead {
+            source_id: stored_source_id,
+            base_snapshot_id,
+            selected_car_id: stored_selected_car_id,
+            use_digest_state,
+            ..
+        } = latest_import_inventory_head(&connection, &vehicle_id.to_string())?
+            .ok_or(StoreError::SourceDbImportInventoryMissing(vehicle_id))?;
         if stored_source_id != source_id.to_string()
             || stored_selected_car_id != selected_car_id
             || !connection
@@ -802,6 +805,13 @@ impl HubStore {
             .map_err(|_| StoreError::InvalidStoredUuid("projection-state source id"))?;
         let base_snapshot_id = Uuid::parse_str(&stored_base_snapshot_id)
             .map_err(|_| StoreError::InvalidStoredUuid("projection-state base snapshot id"))?;
+        // Older compatibility writers could advance the inventory alone.
+        // Its keys cannot prove the contents needed for a sparse diff.
+        if latest_import_inventory_head(&connection, &vehicle_id.to_string())?
+            .is_some_and(|head| head.head_sequence > head_sequence)
+        {
+            return Err(StoreError::SourceDbImportProjectionStateMissing(vehicle_id));
+        }
         let head_sequence =
             u64::try_from(head_sequence).map_err(|_| StoreError::InvalidStoredSequence)?;
         let header = SourceDbImportProjectionStateHeader {

@@ -332,10 +332,18 @@ in the immutable physical capture with their original null end times.
 When an earlier state closes, the next import includes it in the compatibility
 history as well.
 
-Projection revision 4 applies this rule to existing imports. The first
-refresh from an earlier projection revision makes one full pass even if
-the source is unchanged. Allow space for the rebuild. Later refreshes
-can reuse the new checkpoint.
+Projection revision 4 applied the open-state rule to existing imports.
+Revision 5 uses the most recent completed import to identify copied drives
+and source deletions when switching between direct and compatibility
+imports. The first refresh from another projection revision makes one
+full pass even if the source is unchanged. Allow space for the rebuild.
+Later refreshes can reuse the new checkpoint.
+
+A compatibility import made by an older release can leave a list of
+source IDs newer than the stored row digests. Hub refuses a sparse direct
+update in that case. Preserve the existing database and reconcile the
+published history with the source before rebasing. A new import cannot
+prove that an earlier client received every deletion.
 
 Source row identity, per-table watermarks, and a content fingerprint make a
 retry idempotent. Re-importing an unchanged capture skips a new history
