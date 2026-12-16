@@ -778,7 +778,27 @@ async fn a_blocked_frame_gives_a_due_charge_poll_a_turn_without_losing_order() {
     .await
     .unwrap();
     assert_eq!(bed.stored_frames(), 0, "let the due poll run first");
-    assert!(bed.core.scheduler.due_vehicles(due).contains(&charger));
+    let held = bed.runtime.busy_retry().unwrap();
+    assert_eq!(held.remaining, 7);
+    assert_eq!(held.vehicle, charger);
+    assert!(held.awaiting_poll(&bed.core.scheduler, due));
+    assert!(!held.awaiting_poll(&bed.core.scheduler, held.deadline));
+    // The owner loop can spend another SQLite busy timeout on unrelated
+    // work between the stream drain and the next dispatch.
+    bed.core.clock.advance(Duration::from_secs(5));
+    let delayed = drain_stream_events_with_cache(
+        &bed.store,
+        &mut bed.core.scheduler,
+        std::slice::from_mut(&mut bed.runtime),
+        &mut bed.cache,
+    )
+    .await
+    .unwrap();
+    assert!(!delayed.backlog);
+    assert_eq!(bed.stored_frames(), 0, "wait for the actual dispatch");
+    let sent = bed.core.clock.mono_now();
+    assert!(bed.core.scheduler.due_vehicles(sent).contains(&charger));
+    bed.core.clock.advance(Duration::from_secs(2));
     let pumping = drain_stream_events_with_cache(
         &bed.store,
         &mut bed.core.scheduler,
@@ -792,10 +812,10 @@ async fn a_blocked_frame_gives_a_due_charge_poll_a_turn_without_losing_order() {
         "do not spin while the request is in flight"
     );
     assert_eq!(bed.stored_frames(), 0);
+    let received = bed.core.clock.mono_now();
     bed.core
         .scheduler
-        .vehicle_succeeded(charger, PollPhase::Charging, true, due);
-    bed.core.clock.advance(Duration::from_secs(3));
+        .vehicle_succeeded(charger, PollPhase::Charging, true, received);
     let drained = drain_stream_events_with_cache(
         &bed.store,
         &mut bed.core.scheduler,

@@ -159,8 +159,49 @@ struct HeldEvents {
 // The scheduler has already accepted this frame. Persist it before
 // processing the tail, without replaying its motion or health signals.
 struct BusyFrameRetry {
-    after: Instant,
+    vehicle: VehicleId,
+    due: Instant,
+    deadline: Instant,
     remaining: u8,
+}
+
+impl BusyFrameRetry {
+    fn for_due_poll(scheduler: &VehicleScheduler, now: Instant, remaining: u8) -> Option<Self> {
+        if !scheduler.requests_allowed(now) {
+            return None;
+        }
+        let (due, vehicle) = scheduler
+            .vehicles
+            .iter()
+            .filter(|(_, car)| {
+                matches!(car.phase, PollPhase::Charging | PollPhase::Online)
+                    && car.hold == VehicleHold::None
+                    && !car.in_flight
+            })
+            .filter_map(|(&id, car)| {
+                let at = car.read_due_at(true)?;
+                (at <= now).then_some((at, id))
+            })
+            .min()?;
+        Some(Self {
+            vehicle,
+            due,
+            // Bound an abandoned dispatch independently of the retry count.
+            deadline: deadline_after(now, Duration::from_secs(15)),
+            remaining,
+        })
+    }
+
+    // A drain can run before dispatch, and again while its request is
+    // pending. A fixed delay can expire inside a single SQLite wait.
+    fn awaiting_poll(&self, scheduler: &VehicleScheduler, now: Instant) -> bool {
+        now < self.deadline
+            && scheduler.requests_allowed(now)
+            && scheduler.vehicles.get(&self.vehicle).is_some_and(|car| {
+                car.hold == VehicleHold::None
+                    && (car.in_flight || car.read_due_at(true) == Some(self.due))
+            })
+    }
 }
 
 impl HeldEvents {
@@ -1731,22 +1772,14 @@ async fn retry_busy_stream_frame(
         let now = scheduler.clock.mono_now();
         if can_yield
             && allow_poll
-            && scheduler.requests_allowed(now)
-            && scheduler.vehicles.values().any(|car| {
-                matches!(car.phase, PollPhase::Charging | PollPhase::Online)
-                    && car.hold == VehicleHold::None
-                    && !car.in_flight
-                    && car.read_due_at(true).is_some_and(|due| due <= now)
-            })
+            && let Some(retry) = BusyFrameRetry::for_due_poll(scheduler, now, remaining)
         {
-            stream
-                .held_frame
-                .as_mut()
-                .expect("retained busy frame")
-                .busy = Some(BusyFrameRetry {
-                after: deadline_after(now, Duration::from_secs(1)),
+            let head = stream.held_frame.as_mut().expect("retained busy frame");
+            tracing::debug!(
                 remaining,
-            });
+                "yielding a busy stream write for a scheduled poll"
+            );
+            head.busy = Some(retry);
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1853,11 +1886,12 @@ async fn drain_stream_events_while_stopping(
     let mut terminal_error = None;
     let mut ended = Vec::new();
     let allow_poll = stop_time.is_none() && stopping.is_empty();
+    let now = scheduler.clock.mono_now();
     let mut yielding = allow_poll
         && streams.iter().any(|stream| {
             stream
                 .busy_retry()
-                .is_some_and(|retry| retry.after > scheduler.clock.mono_now())
+                .is_some_and(|retry| retry.awaiting_poll(scheduler, now))
         });
     for stream in streams.iter_mut() {
         let winding_down = stopping.contains(&stream.vehicle_id);
