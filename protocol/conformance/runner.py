@@ -12,9 +12,10 @@ from threading import TIMEOUT_MAX
 from typing import Any
 
 try:
-    from . import hub_sync
+    from . import hub_sync, hub_sync_noop
 except ImportError:
     import hub_sync
+    import hub_sync_noop
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -97,23 +98,26 @@ def run() -> int:
     if args.adapter is not None:
         raise ConformanceError("conformance runs use no adapter executable")
     selected = args.profile or [HUB_SYNC_PROFILE]
-    unknown = [item for item in selected if item != HUB_SYNC_PROFILE]
+    suites = {HUB_SYNC_PROFILE: hub_sync, hub_sync_noop.PROFILE_ID: hub_sync_noop}
+    unknown = [item for item in selected if item not in suites]
     if unknown:
         raise ConformanceError(f"unknown profile: {', '.join(unknown)}")
 
     runs = 0
     passed = 0
     failures: list[dict[str, Any]] = []
-    for result in hub_sync.run_fixture_cases():
+    cases = ((name, result) for name in dict.fromkeys(selected)
+             for result in suites[name].run_fixture_cases())
+    for name, result in cases:
         runs += 1
         if result["passed"]:
             passed += 1
             if not args.json:
-                print(f"PASS {HUB_SYNC_PROFILE} {result['case_id']}")
+                print(f"PASS {name} {result['case_id']}")
         else:
             failures.append(
                 {
-                    "profile": HUB_SYNC_PROFILE,
+                    "profile": name,
                     "case_id": result["case_id"],
                     "fixture_ids": result["fixture_ids"],
                     "errors": result["errors"],
@@ -121,7 +125,7 @@ def run() -> int:
                 }
             )
             if not args.json:
-                print(f"FAIL {HUB_SYNC_PROFILE} {result['case_id']}: {result['errors']}")
+                print(f"FAIL {name} {result['case_id']}: {result['errors']}")
 
     summary = {
         "profiles": selected,
@@ -140,7 +144,7 @@ def run() -> int:
 def main() -> int:
     try:
         return run()
-    except (ConformanceError, OSError, subprocess.SubprocessError) as error:
+    except (ConformanceError, hub_sync.ContractError, OSError, subprocess.SubprocessError) as error:
         print(json.dumps({"error": str(error)}, separators=(",", ":")))
         return 2
 

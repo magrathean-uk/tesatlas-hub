@@ -60,6 +60,10 @@ changed sets and typed delta packs, and the candidate `hub-sync-v1@1.5.0` adds
 a live overlay. These are protocol profiles, not claims that a particular Hub
 or SDK release has shipped.
 
+The [1.3.1 correction](hub-sync.md#standalone-get-no-op-state) describes
+the existing schema 2.2 GET no-op state. Distribute it alongside the digest-bound
+1.3.0 directory. Keep the 1.3.0 wire selector and POST receipt unchanged.
+
 ## Capabilities
 
 Clients use only capabilities advertised by discovery. A capability token

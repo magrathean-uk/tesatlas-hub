@@ -103,6 +103,9 @@ or deployment instructions.
   relative path.
 - `profiles/hub-sync-v1/1.4.0/` — negotiated schema 2.2 PhysicalV3 changed
   sets, typed delta packs, bounded admission, no-op and full-replacement rebase.
+- [Standalone GET state](docs/reference/hub-sync.md#standalone-get-no-op-state)
+  uses the `1.3.1` contract correction and a detached signature. The POST
+  receipt and wire selectors retain their existing versions.
 - `profiles/hub-sync-v1/1.3.0/` - served changes-since, no-op, key discovery,
   schema 2.2 multi-chunk manifests, and signed prepared map months.
 - `profiles/receiver-v1/1.0.0/` — the receiver envelope schema, examples and

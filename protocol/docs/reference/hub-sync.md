@@ -414,6 +414,50 @@ repository publication size is `8 + sum(40 + segment bytes)` and is at most
 Prepared route identifiers and route payloads are not admitted by
 `teslatlas-prepared-v1`. They require a separate contract decision.
 
+## Standalone GET no-op state
+
+Use the [1.3.1 contract correction](../../profiles/hub-sync-v1/1.3.1/openapi.json)
+for `GET /v1/vehicles/{vehicle_id}/sync/noop`. The original 1.3.0 OpenAPI
+entry incorrectly referenced the receipt returned by POST. The correction
+inherits the pinned 1.3.0 files. It adds no wire selector. Keep using the
+original version values for bootstrap and changes-since.
+
+A paired reader sends its bearer and `x-teslatlas-supported-schemas: 2.1,2.2`.
+The list must include 2.2. The Hub returns an empty unsigned `406` with
+`Cache-Control: no-store` for missing, invalid or incompatible schemas or
+when the signed pair is unavailable. Keep the previous checkpoint in that
+case. Never infer that the current snapshot is unchanged from an error.
+
+A successful response has a [state body](../../profiles/hub-sync-v1/1.3.1/noop-state.schema.json)
+and one `x-teslatlas-manifest-signature` header. Decode the standard base64
+signature and verify Ed25519 over the exact JSON bytes with the
+`manifestPublicKey` pinned through authenticated discovery. Do this for both
+the state and the admitted single-pack schema 2.2 manifest obtained with
+the same schema list and **no** bootstrap profile selector. The state has
+no embedded signature. Reject duplicate fields and ambiguous headers.
+Use integer tokens for counts, identifiers and sequence numbers.
+
+Match the route vehicle and the installation, account, vehicle, generation,
+snapshot, head sequence and opaque terminal cursor against that manifest.
+Match `pack_sha256` against the only chunk's digest. A mismatch requires a
+fresh snapshot check before reusing local data. This GET does not advance
+a changes-since receipt or prove live recorder freshness.
+
+Some responses include the legacy `sourceWitness` field. Its head, pack
+digest and SHA-256 of the UTF-8 cursor must identify this state. The source
+and Hub summaries must agree. Completed plus open rows must equal all rows.
+Null and empty version counts together must fit within that total. Start
+bounds are present and ordered for nonempty data, end bounds for completed
+rows. Otherwise the respective bounds are null. The producer checks the
+source revision and migrations against its supported sources. A reader
+cannot prove source provenance from a matching signature alone.
+
+Run `./conformance/run --profile hub-sync-v1@1.3.1` for the six offline cases.
+The [checker](../../conformance/hub_sync_noop.py) also accepts captured response
+bytes and header pairs for both requests and an independently pinned key.
+The examples use an opaque test cursor and a placeholder digest. They
+exercise the binding only and carry no installable history.
+
 ## Checking discovery with a Sync selector
 
 Keep the plain HTTP 1.3 validator for the unselected response. Discovery

@@ -1,0 +1,323 @@
+{
+  "$defs": {
+    "source_witness": {
+      "additionalProperties": false,
+      "properties": {
+        "carIdentitySha256": {
+          "not": {
+            "const": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "headSequence": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hubCompletedRowCount": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hubEmptyVersionRowCount": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hubEndMaxPgUs": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hubEndMinPgUs": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hubLogicalSha256": {
+          "not": {
+            "const": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "hubNullVersionRowCount": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hubOpenRowCount": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hubRowCount": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hubStartMaxPgUs": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hubStartMinPgUs": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "observedMigrationCount": {
+          "maximum": 18446744073709551615,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "observedMigrationVersion": {
+          "maximum": 18446744073709551615,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "packSha256": {
+          "not": {
+            "const": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "pinnedMigrationSetSha256": {
+          "not": {
+            "const": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "postgresSnapshotSha256": {
+          "not": {
+            "const": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "schema": {
+          "const": "teslatlas-pg-source-witness-v1"
+        },
+        "selectedCarId": {
+          "maximum": 32767,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "sourceCaptureSha256": {
+          "not": {
+            "const": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "sourceCompletedRowCount": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sourceEmptyVersionRowCount": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sourceEndMaxPgUs": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sourceEndMinPgUs": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sourceLogicalSha256": {
+          "not": {
+            "const": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "sourceNullVersionRowCount": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sourceOpenRowCount": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sourceRevision": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "sourceRowCount": {
+          "maximum": 18446744073709551615,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sourceSchemaFingerprint": {
+          "not": {
+            "const": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "sourceStartMaxPgUs": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sourceStartMinPgUs": {
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sourceTransaction": {
+          "const": "read_only_repeatable_read_exported_snapshot"
+        },
+        "terminalCursorSha256": {
+          "not": {
+            "const": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "carIdentitySha256",
+        "headSequence",
+        "hubCompletedRowCount",
+        "hubEmptyVersionRowCount",
+        "hubEndMaxPgUs",
+        "hubEndMinPgUs",
+        "hubLogicalSha256",
+        "hubNullVersionRowCount",
+        "hubOpenRowCount",
+        "hubRowCount",
+        "hubStartMaxPgUs",
+        "hubStartMinPgUs",
+        "observedMigrationCount",
+        "observedMigrationVersion",
+        "packSha256",
+        "pinnedMigrationSetSha256",
+        "postgresSnapshotSha256",
+        "schema",
+        "selectedCarId",
+        "sourceCaptureSha256",
+        "sourceCompletedRowCount",
+        "sourceEmptyVersionRowCount",
+        "sourceEndMaxPgUs",
+        "sourceEndMinPgUs",
+        "sourceLogicalSha256",
+        "sourceNullVersionRowCount",
+        "sourceOpenRowCount",
+        "sourceRevision",
+        "sourceRowCount",
+        "sourceSchemaFingerprint",
+        "sourceStartMaxPgUs",
+        "sourceStartMinPgUs",
+        "sourceTransaction",
+        "terminalCursorSha256"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "account_id": {
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "generation": {
+      "maximum": 18446744073709551615,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "head_sequence": {
+      "maximum": 18446744073709551615,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "installation_id": {
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "pack_sha256": {
+      "not": {
+        "const": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "projection_schema": {
+      "const": "2.2"
+    },
+    "schema": {
+      "const": "teslatlas-hub-schema-22-noop-v1"
+    },
+    "snapshot_id": {
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "sourceWitness": {
+      "$ref": "#/$defs/source_witness"
+    },
+    "terminal_cursor": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._~-]+$",
+      "type": "string"
+    },
+    "vehicle_id": {
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "account_id",
+    "generation",
+    "head_sequence",
+    "installation_id",
+    "pack_sha256",
+    "projection_schema",
+    "schema",
+    "snapshot_id",
+    "terminal_cursor",
+    "vehicle_id"
+  ],
+  "title": "Standalone no-op state",
+  "type": "object"
+}

@@ -1,0 +1,31 @@
+{
+  "base_profile_sha256": "f7e990ccf62f3b7462838d583777694819bfa63b5f71cf8a30e3ce4e39bf6013",
+  "body_schema": "noop-state.schema.json",
+  "manifest": {
+    "chunk_count": 1,
+    "match": [
+      "installation_id",
+      "account_id",
+      "vehicle_id",
+      "generation",
+      "snapshot_id",
+      "head_sequence",
+      "terminal_cursor"
+    ],
+    "pack_sha256": "chunks[0].sha256",
+    "schema": "2.2",
+    "selector": null
+  },
+  "max_body_bytes": 2097152,
+  "method": "GET",
+  "path": "/v1/vehicles/{vehicle_id}/sync/noop",
+  "profile_id": "hub-sync-v1@1.3.1",
+  "signature": {
+    "algorithm": "Ed25519",
+    "encoding": "base64",
+    "header": "x-teslatlas-manifest-signature",
+    "input": "exact_body_bytes",
+    "key": "manifestPublicKey"
+  },
+  "wire_profile_id": "hub-sync-v1@1.3.0"
+}
