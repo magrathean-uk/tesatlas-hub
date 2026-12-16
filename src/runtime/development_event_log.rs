@@ -449,10 +449,15 @@ mod tests {
             .map(|x| x.unwrap().path())
             .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
             .collect();
-        assert!(files.len() <= 5);
+        // An empty directory or a single unrotated file proves nothing.
+        assert!((2..=5).contains(&files.len()));
+        for i in 0..files.len() {
+            assert!(files.contains(&p.join(segment(i))));
+        }
         for p in files {
             assert_eq!(p.metadata().unwrap().mode() & 0o777, 0o600);
             let content = std::fs::read_to_string(p).unwrap();
+            assert!(!content.is_empty() && content.len() <= 450);
             for line in content.lines() {
                 let v: serde_json::Value = serde_json::from_str(line).unwrap();
                 assert_eq!(v["kind"], "import");

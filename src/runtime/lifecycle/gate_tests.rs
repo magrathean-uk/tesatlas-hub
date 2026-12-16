@@ -131,7 +131,7 @@ fn run_historical_gates(dir: &Path) -> Result<Vec<PathBuf>, GateReadError> {
         );
         let document = json!({
             "measurement": "g2_10_historical_charge_gates",
-            "fold": "C2-A fold (C2 sections 11 and 17 with C2 R76: counter tolerance, signed intervals, final declines); C2-B and C2-C amendments and C1 ST-G4 are not claimed",
+            "fold": "C2-A fold applies R76 to counter tolerance, signed intervals and final declines. G6 applies C2-B R78 to brand evidence and operator checks. C2-C and C1 ST-G4 are not claimed.",
             "export": export,
             "report": report.to_json(),
         });
@@ -203,6 +203,10 @@ fn historical_receipts_preserve_optional_inputs_and_exact_file_hashes() {
         let paths = run_historical_gates(d).unwrap();
         assert_eq!(paths.len(), 1);
         let doc: Value = serde_json::from_slice(&fs::read(&paths[0]).unwrap()).unwrap();
+        let scope = doc["fold"].as_str().unwrap();
+        assert!(scope.contains("C2-A"));
+        assert!(scope.contains("G6 applies C2-B R78"));
+        assert!(scope.contains("C2-C and C1 ST-G4 are not claimed"));
         doc["export"].clone()
     };
     let receipt =
