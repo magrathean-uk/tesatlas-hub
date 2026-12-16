@@ -22,6 +22,7 @@ pub(crate) struct WindowRebindBase<'a> {
     pub(crate) car: &'a ProjectionCar,
     pub(crate) drives: &'a [ProjectionDrive],
     pub(crate) charges: &'a [crate::hub_pack::ProjectionCharge],
+    pub(crate) standalone_history: Option<&'a crate::source_db_stage::SourceDbStage>,
     pub(crate) charge_sample_stage: Option<&'a crate::source_db_stage::SourceDbStage>,
 }
 
@@ -40,6 +41,7 @@ impl<'a> WindowRebindBase<'a> {
                 car: self.car,
                 drives: self.drives,
                 charges: Some(self.charges),
+                standalone_history: self.standalone_history,
                 charge_sample_stage: self.charge_sample_stage,
                 sample_pack_plan: None,
                 sample_stage_planned: false,
@@ -250,6 +252,7 @@ impl HubStore {
                 car: base.car,
                 drives: base.drives,
                 charges: Some(base.charges),
+                standalone_history: base.standalone_history,
                 charge_sample_stage: base.charge_sample_stage,
                 sample_pack_plan: Some(seam.pack_plan),
                 sample_stage_planned: false,

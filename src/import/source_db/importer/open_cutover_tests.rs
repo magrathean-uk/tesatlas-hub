@@ -42,14 +42,14 @@ async fn online_history_does_not_query_a_source_that_disconnected_after_capture(
     let history = settle_captured_session(
         captured.clone(),
         CaptureCutoverPolicy::HistorySnapshot,
-        || async { Err(crate::source_db_reader::SourceDbReaderError::ConnectTimedOut) },
+        || async { Err(crate::source_db_reader::SourceDbReaderError::ConnectTimedOut.into()) },
     )
     .await
     .unwrap();
     assert_eq!(history.session, captured);
     assert!(matches!(
         settle_captured_session(captured, CaptureCutoverPolicy::RequireSettled, || async {
-            Err(crate::source_db_reader::SourceDbReaderError::ConnectTimedOut)
+            Err(crate::source_db_reader::SourceDbReaderError::ConnectTimedOut.into())
         })
         .await,
         Err(SourceDbImportError::Reader(

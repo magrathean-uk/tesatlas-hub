@@ -239,8 +239,7 @@ fn publish_delta_successors_in_transaction(
                 transaction,
                 vehicle_id,
                 car_id,
-                materialisation.car,
-                materialisation.drives,
+                materialisation,
                 ImportedProjectionRows::Attached,
                 PriorImportedDriveRows::Durable,
             )?;

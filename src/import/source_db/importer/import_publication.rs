@@ -12,6 +12,38 @@
 // dropped, and a capture that cannot be used is refused, with the physical
 // head kept refused until the next import.
 
+/// The active-session comparison cannot see edits to archived detached
+/// positions. Compare the ordered row identities and values as well as
+/// membership, even when every source watermark is unchanged.
+fn require_same_standalone_history(
+    captured: Option<&crate::source_db_stage::SourceDbStage>,
+    observed: Option<&crate::source_db_stage::SourceDbStage>,
+) -> Result<(), SourceDbImportError> {
+    let digest = crate::source_db_stage::SourceDbStage::sealed_content_digest;
+    if captured.map(digest).transpose()? != observed.map(digest).transpose()? {
+        return Err(SourceDbImportError::CutoverUnsettled);
+    }
+    Ok(())
+}
+
+async fn observe_import_cutover(
+    store: &HubStore,
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    selected_car_id: i64,
+    limits: SourceDbReadLimits,
+    standalone_history: Option<&crate::source_db_stage::SourceDbStage>,
+) -> Result<SourceDbOpenSession, SourceDbImportError> {
+    let dir = store.imports_dir();
+    let observed =
+        read_import_session(source, password, selected_car_id, limits, Some(&dir)).await?;
+    require_same_standalone_history(
+        standalone_history,
+        observed.standalone.as_ref().map(|owned| owned.stage()),
+    )?;
+    Ok(observed.session)
+}
+
 struct ImportGenerationGuard<'a> {
     store: &'a HubStore,
     run_id: Option<Uuid>,

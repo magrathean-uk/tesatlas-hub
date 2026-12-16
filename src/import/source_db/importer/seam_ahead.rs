@@ -525,6 +525,7 @@ struct PlannedSuccessorRun<'a> {
     materialised_car: &'a ProjectionCar,
     materialised_drives: &'a [ProjectionDrive],
     materialised_charges: &'a [ProjectionCharge],
+    standalone_history: Option<&'a crate::source_db_stage::SourceDbStage>,
     charge_sample_stage: Option<&'a crate::source_db_stage::SourceDbStage>,
 }
 
@@ -733,6 +734,7 @@ fn publish_planned_direct_successor_to(
             run.materialised_car,
             run.materialised_drives,
             run.materialised_charges,
+            run.standalone_history,
             charge_sample_stage,
             &planned.seam.packs,
             history.is_some(),

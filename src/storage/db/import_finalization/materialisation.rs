@@ -7,6 +7,7 @@ pub(crate) struct DirectImportMaterialisation<'a> {
     pub(crate) car: &'a ProjectionCar,
     pub(crate) drives: &'a [ProjectionDrive],
     pub(crate) charges: Option<&'a [crate::hub_pack::ProjectionCharge]>,
+    pub(crate) standalone_history: Option<&'a crate::source_db_stage::SourceDbStage>,
     pub(crate) charge_sample_stage: Option<&'a crate::source_db_stage::SourceDbStage>,
     pub(crate) sample_pack_plan: Option<&'a crate::import::source_db::seam::SeamPackPlan>,
     pub(crate) sample_stage_planned: bool,
@@ -19,6 +20,7 @@ impl<'a> DirectImportMaterialisation<'a> {
             car,
             drives,
             charges: None,
+            standalone_history: None,
             charge_sample_stage: None,
             sample_pack_plan: None,
             sample_stage_planned: false,
@@ -46,11 +48,12 @@ fn reconcile_imported_materialisation_in_transaction(
     transaction: &Transaction<'_>,
     vehicle_id: Uuid,
     car_id: i64,
-    car: &ProjectionCar,
-    drives: &[ProjectionDrive],
+    materialisation: DirectImportMaterialisation<'_>,
     current_rows: ImportedProjectionRows,
     prior_rows: PriorImportedDriveRows,
 ) -> Result<(), StoreError> {
+    let car = materialisation.car;
+    let drives = materialisation.drives;
     if vehicle_id.is_nil() || car_id <= 0 || car.id != car_id {
         return Err(StoreError::InvalidImportGeneration);
     }
@@ -197,6 +200,44 @@ fn reconcile_imported_materialisation_in_transaction(
         drives,
         &prior_imported_drive_ids,
     )?;
+    if let Some(stage) = materialisation.standalone_history {
+        let coverage = import_seam_coverage_in_transaction(transaction, &vehicle_key)?;
+        let stage_error = |error: crate::source_db_stage::SourceDbStageError| {
+            StoreError::SourceDbStage(error.to_string())
+        };
+        let expected = stage.stats().map_err(stage_error)?.row_count;
+        let mut visited = 0_u64;
+        let mut after = 0;
+        loop {
+            let page = stage
+                .page::<crate::source_db_projection::SourceDbPosition>(
+                    crate::source_db_stage::SourceDbStageTable::Positions,
+                    after,
+                    512,
+                )
+                .map_err(stage_error)?;
+            for row in &page.rows {
+                if row.source_id <= after || row.source_id != row.value.id {
+                    return Err(StoreError::InvalidImportGeneration);
+                }
+                after = row.source_id;
+                visited += 1;
+            }
+            materialise_standalone_positions(
+                transaction,
+                &vehicle_key,
+                car_id,
+                &coverage,
+                page.rows.iter().map(|row| &row.value),
+            )?;
+            if page.next_after_id.is_none() {
+                break;
+            }
+        }
+        if visited != expected {
+            return Err(StoreError::InvalidImportGeneration);
+        }
+    }
     // This import reconciles the whole read model: its committed checkpoint
     // is the next refresh's basis again (H6 P2).
     supersede_history_refresh_view_in(transaction, &vehicle_key)

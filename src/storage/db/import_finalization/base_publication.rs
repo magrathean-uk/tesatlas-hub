@@ -89,8 +89,7 @@ fn publish_import_base_in_transaction(
             transaction,
             vehicle_id,
             car_id,
-            materialisation.car,
-            materialisation.drives,
+            materialisation,
             ImportedProjectionRows::Attached,
             if let Some(BaseReplacement::Import(_)) = replacement {
                 PriorImportedDriveRows::Durable

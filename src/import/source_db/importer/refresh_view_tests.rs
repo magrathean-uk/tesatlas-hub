@@ -458,3 +458,203 @@ async fn incremental_view_drive_removal_is_not_journalled_and_a_full_import_leav
     );
     fixture.assert_checkpoint_only("after the full import").await;
 }
+
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn direct_import_pages_standalone_history_separately_from_the_active_drive() {
+    let fixture = view_fixture("large-standalone-positions").await;
+    fixture.change("detached history", "INSERT INTO public.positions(id, car_id, drive_id, date, latitude, longitude, odometer)
+SELECT 1000000+n,101,NULL,'2024-01-01'::timestamp+n*interval '4 minutes',-38.1-n*0.0000002,-15.1,1.0+n*0.0001 FROM generate_series(1,100001) a(n);
+INSERT INTO public.positions(id, car_id, drive_id, date, latitude, longitude, odometer)
+SELECT 2000000+n,202,NULL,'2024-01-01'::timestamp+n*interval '4 minutes',-39.1,-16.1,2.0+n*0.0001 FROM generate_series(1,509) a(n);").await;
+    let (root, store, vehicle) = import_view_store(
+        &fixture.source,
+        &fixture.password,
+        &fixture.cursor_key,
+        &fixture.request,
+    )
+    .await;
+    let db = rusqlite::Connection::open_with_flags(
+        store.database_path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let summary: (i64, i64, i64, i64) = db
+        .query_row(
+            "SELECT COUNT(*), MIN(position_id), MAX(position_id), COUNT(DISTINCT position_id)
+           FROM materialised_positions WHERE drive_id IS NULL AND vehicle_id=?1",
+            [vehicle.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(summary, (100_001, 1_000_001, 1_100_001, 100_001));
+    let other: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM materialised_positions WHERE car_id<>101 OR position_id>2000000",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(other, 0);
+    let held: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM lifecycle_open_rows
+             WHERE domain='position' AND parent_source_row_id=1102",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(held, 1);
+    let parked: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM lifecycle_open_rows WHERE domain='standalone_position'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(parked, 1);
+    drop(db);
+    drop(store);
+    let reopened = HubStore::initialize(root.path().join("hub")).unwrap();
+    reopened.readiness_check().unwrap();
+    let again = rusqlite::Connection::open_with_flags(
+        reopened.database_path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let count: i64 = again
+        .query_row(
+            "SELECT COUNT(*) FROM materialised_positions WHERE drive_id IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 100_001);
+}
+
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn direct_import_standalone_cutover_compares_values_and_enforces_budgets() {
+    use crate::source_db_reader::SourceDbReaderError;
+    use crate::source_db_stage::SourceDbStageError;
+    let fixture = view_fixture("paged-standalone-cutover").await;
+    fixture
+        .change(
+            "paged history",
+            "INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude)
+        SELECT 1000000+n,101,NULL,'2025-01-01'::timestamp+n*interval '1 minute',-38.1,-15.1
+        FROM generate_series(1,10001) AS sample(n)",
+        )
+        .await;
+    // The highest ID need not be the most recent observation. Preserve
+    // the time anchor used to seed last_observed_at_ms on handover.
+    fixture
+        .change(
+            "newest by time",
+            "UPDATE public.positions SET date='2026-12-02 09:00'
+        WHERE id=1000973 AND car_id=101",
+        )
+        .await;
+    let dir = fixture.store.imports_dir();
+    let limits = SourceDbReadLimits {
+        page_size: 513,
+        ..view_import_limits()
+    };
+    let first = read_import_session(&fixture.source, &fixture.password, 101, limits, Some(&dir))
+        .await
+        .unwrap();
+    assert_eq!(first.session.standalone_positions.len(), 1);
+    assert_eq!(first.session.standalone_positions[0].id, 1_000_973);
+    assert_eq!(first.session.drive_positions.len(), 1);
+    let stage = first.standalone.as_ref().unwrap().stage();
+    assert_eq!(stage.stats().unwrap().row_count, 10001);
+    let observe = || {
+        observe_import_cutover(
+            &fixture.store,
+            &fixture.source,
+            &fixture.password,
+            101,
+            limits,
+            Some(stage),
+        )
+    };
+    assert_eq!(observe().await.unwrap(), first.session);
+    fixture
+        .change(
+            "edit old value without moving any watermark",
+            "UPDATE public.positions SET latitude=-39.0 WHERE car_id=101 AND id=1004097",
+        )
+        .await;
+    let edited = read_import_session(&fixture.source, &fixture.password, 101, limits, Some(&dir))
+        .await
+        .unwrap();
+    assert_eq!(first.session, edited.session);
+    assert!(matches!(
+        settle_captured_session(
+            first.session.clone(),
+            CaptureCutoverPolicy::RequireSettled,
+            observe
+        )
+        .await,
+        Err(SourceDbImportError::CutoverUnsettled)
+    ));
+    assert!(matches!(
+        require_same_standalone_history(Some(stage), None),
+        Err(SourceDbImportError::CutoverUnsettled)
+    ));
+    drop(edited);
+    drop(first);
+    let before = std::fs::read_dir(dir.join(".staging")).unwrap().count();
+    assert!(matches!(
+        read_import_session(
+            &fixture.source,
+            &fixture.password,
+            101,
+            SourceDbReadLimits {
+                maximum_rows: 7000,
+                ..limits
+            },
+            Some(&dir)
+        )
+        .await,
+        Err(SourceDbReaderError::MaximumRowsExceeded { maximum: 7000 })
+    ));
+    let small = read_import_session(
+        &fixture.source,
+        &fixture.password,
+        101,
+        SourceDbReadLimits {
+            maximum_stage_bytes: 256 * 1024,
+            ..limits
+        },
+        Some(&dir),
+    )
+    .await;
+    assert!(
+        matches!(
+            small,
+            Err(SourceDbReaderError::Stage(
+                SourceDbStageError::PayloadByteLimitExceeded { .. }
+                    | SourceDbStageError::DatabaseByteLimitExceeded { .. }
+            ))
+        ),
+        "unexpected small stage result {:?}",
+        small.err()
+    );
+    assert_eq!(
+        std::fs::read_dir(dir.join(".staging")).unwrap().count(),
+        before
+    );
+    fixture
+        .change(
+            "active drive still has a hard bound",
+            "INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude)
+        SELECT 2000000+n,101,1102,'2026-12-01 12:10'::timestamp+n*interval '1 second',-38.1,-15.1
+        FROM generate_series(1,100000) AS sample(n)",
+        )
+        .await;
+    assert!(matches!(
+        read_import_session(&fixture.source, &fixture.password, 101, limits, Some(&dir)).await,
+        Err(SourceDbReaderError::MaterializedOpenPositionLimitExceeded { maximum: 100000 })
+    ));
+}

@@ -457,31 +457,13 @@ fn promote_imported_open_session_in_transaction(
     // not written; outside it the source's is. Source ids never reach the
     // Hub's range, so no source position can take a Hub row's key.
     let coverage = import_seam_coverage_in_transaction(transaction, &vehicle)?;
-    let mut standalone_positions_inserted = 0;
-    for row in &session.standalone_positions {
-        if crate::db::hub_ids::is_hub_id(row.id) || row.id > crate::db::hub_ids::HUB_ID_MAX {
-            return Err(StoreError::InvalidImportGeneration);
-        }
-        if coverage.contains(row.date_ms) {
-            continue;
-        }
-        let position = crate::lifecycle::imported_position(row);
-        let json = serde_json::to_string(&position).map_err(StoreError::SerializeLifecycleRow)?;
-        standalone_positions_inserted += transaction.execute(
-            "INSERT INTO materialised_positions(vehicle_id, position_id, drive_id, car_id, position_json,
-                speed, power, est_battery_range_km, fan_status, driver_temp_setting, passenger_temp_setting,
-                is_climate_on, is_rear_defroster_on, is_front_defroster_on, battery_heater, battery_heater_on,
-                battery_heater_no_power, tpms_pressure_fl, tpms_pressure_fr, tpms_pressure_rl, tpms_pressure_rr)
-             VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
-             ON CONFLICT(vehicle_id, position_id) DO NOTHING",
-            params![vehicle, position.id, car_id, json, position.speed, position.power, position.est_battery_range_km,
-                position.fan_status, position.driver_temp_setting, position.passenger_temp_setting,
-                position.is_climate_on.map(i64::from), position.is_rear_defroster_on.map(i64::from),
-                position.is_front_defroster_on.map(i64::from), position.battery_heater.map(i64::from),
-                position.battery_heater_on.map(i64::from), position.battery_heater_no_power.map(i64::from),
-                position.tpms_pressure_fl, position.tpms_pressure_fr, position.tpms_pressure_rl, position.tpms_pressure_rr],
-        ).map_err(StoreError::LifecycleWrite)?;
-    }
+    let standalone_positions_inserted = materialise_standalone_positions(
+        transaction,
+        &vehicle,
+        car_id,
+        &coverage,
+        &session.standalone_positions,
+    )?;
     // C2 R80 (g), C2 R80 (d), C1 R84 (b), C1 R90, C9 R58: raise-only merge,
     // all-source cursor raise, then the boundary hook for changed Positions.
     // #76: the stored drive reach is the reach the seam admitted; the raw
@@ -574,6 +556,66 @@ fn admitted_import_watermarks_in_transaction(
         admitted.drives.max_timestamp_ms = None;
     }
     Ok(admitted)
+}
+
+/// Retained session rows and paged history use the same ownership rule
+/// and the same projection. No statement or history page spans a commit.
+fn materialise_standalone_positions<'a>(
+    transaction: &Transaction<'_>,
+    vehicle: &str,
+    car_id: i64,
+    coverage: &crate::import::source_db::seam::HubCoverage,
+    rows: impl IntoIterator<Item = &'a crate::source_db_projection::SourceDbPosition>,
+) -> Result<usize, StoreError> {
+    let mut statement = transaction.prepare_cached(
+        "INSERT INTO materialised_positions(vehicle_id, position_id, drive_id, car_id, position_json,
+                speed, power, est_battery_range_km, fan_status, driver_temp_setting, passenger_temp_setting,
+                is_climate_on, is_rear_defroster_on, is_front_defroster_on, battery_heater, battery_heater_on,
+                battery_heater_no_power, tpms_pressure_fl, tpms_pressure_fr, tpms_pressure_rl, tpms_pressure_rr)
+             VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+             ON CONFLICT(vehicle_id, position_id) DO NOTHING",
+    ).map_err(StoreError::LifecycleWrite)?;
+    let mut standalone_positions_inserted = 0;
+    for row in rows {
+        if row.id <= 0
+            || row.car_id != car_id
+            || row.drive_id.is_some()
+            || crate::db::hub_ids::is_hub_id(row.id)
+            || row.id > crate::db::hub_ids::HUB_ID_MAX
+        {
+            return Err(StoreError::InvalidImportGeneration);
+        }
+        if coverage.contains(row.date_ms) {
+            continue;
+        }
+        let position = crate::lifecycle::imported_position(row);
+        let json = serde_json::to_string(&position).map_err(StoreError::SerializeLifecycleRow)?;
+        standalone_positions_inserted += statement
+            .execute(params![
+                vehicle,
+                position.id,
+                car_id,
+                json,
+                position.speed,
+                position.power,
+                position.est_battery_range_km,
+                position.fan_status,
+                position.driver_temp_setting,
+                position.passenger_temp_setting,
+                position.is_climate_on.map(i64::from),
+                position.is_rear_defroster_on.map(i64::from),
+                position.is_front_defroster_on.map(i64::from),
+                position.battery_heater.map(i64::from),
+                position.battery_heater_on.map(i64::from),
+                position.battery_heater_no_power.map(i64::from),
+                position.tpms_pressure_fl,
+                position.tpms_pressure_fr,
+                position.tpms_pressure_rl,
+                position.tpms_pressure_rr
+            ])
+            .map_err(StoreError::LifecycleWrite)?;
+    }
+    Ok(standalone_positions_inserted)
 }
 
 /// The collection coverage of one vehicle, read inside a publication
