@@ -8,10 +8,15 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / 'profiles/hub-sync-v1/1.7.0'
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from conformance import hub_http_13 as http  # noqa: E402
 
 
 def load(name):
@@ -45,6 +50,65 @@ def decide(hub, query):
     if head is not None and hub['head_sequence'] != head:
         return dict(hub)
     return None
+
+
+class SelectedDiscoveryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.http = http.Profile()
+        cls.base = cls.http.document('examples/discovery.json')
+
+    def check(self, headers, suffix, *, live=False, base=None, changes=None):
+        plain = self.base if base is None else base
+        value = {**plain, 'capabilities': plain['capabilities'] + suffix, **(changes or {})}
+        return http.check_sync_discovery(self.http, plain, value, sync_headers=headers, serves_live_overlay=live)
+
+    def test_selected_discovery_composes_only_the_exact_suffix(self):
+        bundle = ['sync.pack_bundle']
+        wait = bundle + ['sync.live_wait']
+        cases = [
+            ([], True, []),
+            (['hub-sync-v1@1.5.0'], True, []),
+            (['hub-sync-v1@1.6.0'], True, bundle),
+            (['hub-sync-v1@1.7.0'], False, wait),
+            (['hub-sync-v1@1.7.0'], True, wait + ['sync.live']),
+            (['hub-sync-v1@1.8.0'], True, []),
+            (['hub-sync-v1@1.9.0'], True, []),
+        ]
+        for headers, live, suffix in cases:
+            with self.subTest(headers=headers, live=live):
+                self.assertEqual(self.check(headers, suffix, live=live), [])
+                self.assertTrue(self.check(headers, suffix + ['sync.unknown_extra'], live=live))
+        # The original HTTP grammar stays frozen, even for a known extension.
+        extended = {**self.base, 'capabilities': self.base['capabilities'] + wait}
+        self.assertTrue(http.check_discovery(extended))
+        self.assertTrue(http.schema_problems(self.http.validator('discovery.schema.json'), extended))
+
+    def test_discovery_overlay_is_conditional_and_ordered(self):
+        request = ['hub-sync-v1@1.7.0']
+        wait = ['sync.pack_bundle', 'sync.live_wait']
+        for live, wrong in [(False, wait + ['sync.live']), (True, wait), (False, []),
+                            (True, ['sync.live', *wait]), (False, wait[::-1]), (False, [*wait, wait[1]])]:
+            with self.subTest(live=live, suffix=wrong):
+                self.assertTrue(self.check(request, wrong, live=live))
+        for changed in [{'profile': 'hub-http-v1@1.2.0'}, {'protocol_major': True},
+                        {'capabilities': None}, {'capabilities': [*wait]}, {'version': 'different'}]:
+            self.assertTrue(self.check(request, wait, changes=changed))
+
+    def test_no_unrequested_suffix_or_mutated_base(self):
+        bundle = ['sync.pack_bundle']
+        selector = 'hub-sync-v1@1.6.0'
+        for headers in [[], [selector, selector], [selector + ', ' + selector], [selector + ' '], [selector.upper()]]:
+            self.assertEqual(self.check(headers, []), [])
+            self.assertTrue(self.check(headers, bundle))
+        unsigned = self.http.document('examples/discovery-unsigned.json')
+        self.assertEqual(self.check([selector], [], base=unsigned), [])
+        self.assertTrue(self.check([selector], bundle, base=unsigned))
+        for invalid in [None, [], ['sync.packs'], [*self.base['capabilities'], 'sync.live'],
+                        [*self.base['capabilities'], 'unexpected'], ['query.current', 'query.current']]:
+            plain = {**self.base, 'capabilities': invalid}
+            self.assertTrue(http.check_sync_discovery(self.http, plain, plain,
+                                                     sync_headers=[], serves_live_overlay=False))
 
 
 class HubSync17ProfileTests(unittest.TestCase):

@@ -397,3 +397,28 @@ repository publication size is `8 + sum(40 + segment bytes)` and is at most
 8 MiB.
 Prepared route identifiers and route payloads are not admitted by
 `teslatlas-prepared-v1`. They require a separate contract decision.
+
+## Checking discovery with a Sync selector
+
+Keep the plain HTTP 1.3 validator for the unselected response. Discovery
+extends the capability list for a single exact 1.6.0 or 1.7.0 Sync selector
+on a Hub with `sync.packs`. The exact additional tokens are defined in
+[1.6.0](../../profiles/hub-sync-v1/1.6.0/profile.json) and
+[1.7.0](../../profiles/hub-sync-v1/1.7.0/profile.json). A 1.7.0 selection
+includes `sync.live` only when the Hub serves the live overlay.
+
+Use `conformance.hub_http_13.check_sync_discovery` with decoded discovery
+bodies from the same Hub and the same HTTP options. Pass each selector
+header value separately, including duplicates. Establish the overlay state
+independently from the running service. An empty list of problems means the
+base document passed the HTTP checks and only the specified capabilities
+were appended.
+
+```python
+from conformance import hub_http_13 as http
+
+problems = http.check_sync_discovery(
+    http.Profile(), plain, selected,
+    sync_headers=["hub-sync-v1@1.7.0"], serves_live_overlay=True,
+)
+```

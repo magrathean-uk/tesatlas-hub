@@ -371,6 +371,44 @@ def check_discovery(value, *, profile_id=None, tokens=None):
     return problems
 
 
+def check_sync_discovery(profile, unselected, selected, *, sync_headers, serves_live_overlay):
+    """Compare two discoveries of the same Hub with the same HTTP options.
+
+    Pass each x-teslatlas-sync-profile field value separately, including duplicates.
+    The selected Sync 1.6 and 1.7 extensions append a specific list to HTTP 1.3.
+    Check the original document independently. No extension relaxes its token
+    grammar or changes any of its fields.
+    """
+    profile = as_profile(profile)
+    validator = profile.reference_validator(profile.body_reference('discovery'))
+    problems = schema_problems(validator, unselected)
+    problems += check_discovery(unselected, profile_id=PROFILE_ID, tokens=profile.profile['capabilities'])
+    if problems:
+        return problems
+    if not isinstance(selected, dict) or not isinstance(selected.get('capabilities'), list):
+        return ['selected discovery lacks a capability list']
+    base = unselected['capabilities']
+    actual = selected['capabilities']
+    if len(actual) > profile.profile['capability_grammar']['max_items']:
+        return ['selected discovery exceeds the capability limit']
+    extension = []
+    if 'sync.packs' in base and len(sync_headers) == 1:
+        if sync_headers[0] == 'hub-sync-v1@1.6.0':
+            extension = ['sync.pack_bundle']
+        elif sync_headers[0] == 'hub-sync-v1@1.7.0':
+            extension = ['sync.pack_bundle', 'sync.live_wait']
+            if serves_live_overlay:
+                extension.append('sync.live')
+    if actual != base + extension:
+        return ['selected discovery capabilities differ from the negotiated list']
+    # Compare JSON types too (in Python True == 1). The plain document has
+    # already passed both the schema and the capability-advertisement rules.
+    plain = {**selected, 'capabilities': base}
+    if json.dumps(plain, sort_keys=True) != json.dumps(unselected, sort_keys=True):
+        return ['selected discovery changed the HTTP document']
+    return []
+
+
 def check_page(profile, kind, page, *, vehicle_id=None, scope_id=None, from_ms=0, to_ms=I64_MAX, limit=None):
     """Order, window, ownership and cursor-structure rules for one page (labels only)."""
     route = profile.routes[kind]
