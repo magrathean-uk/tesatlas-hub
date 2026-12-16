@@ -84,6 +84,8 @@ pub(crate) fn check(point: DurabilityFaultPoint) -> io::Result<()> {
 #[cfg(test)]
 pub(crate) struct FaultGuard {
     prior: Option<DurabilityFaultPoint>,
+    // Dropping the guard must restore ARMED on the thread that set it.
+    local: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 #[cfg(test)]
@@ -96,7 +98,10 @@ impl Drop for FaultGuard {
 #[cfg(test)]
 pub(crate) fn inject(point: DurabilityFaultPoint) -> FaultGuard {
     let prior = ARMED.with(|armed| armed.replace(Some(point)));
-    FaultGuard { prior }
+    FaultGuard {
+        prior,
+        local: std::marker::PhantomData,
+    }
 }
 
 #[cfg(test)]
