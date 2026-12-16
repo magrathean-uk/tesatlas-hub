@@ -1247,9 +1247,9 @@ fn seam_physical_route_import_after_windows_restates_a_widened_source_drive() {
 /// Review finding 4: a large history's base has several packs, more than a
 /// 2.1 base admits. A 2.1 client of the retired window lineage still gets
 /// the signed `rebase_required`, with the public 2.2 checkpoint as its
-/// replacement and a 2.2 retry, never 406; that retry is served. A receipt
-/// the Hub never issued keeps 406 on such a base, and so does a 2.1-only
-/// requested range (REV2-CX-M03-T23).
+/// replacement and a 2.2 retry. An absent receipt gets 422 even on this
+/// lineage. An existing checkpoint whose replacement cannot be served in
+/// the requested range still gets 406 (REV2-CX-M03-T23).
 #[test]
 fn seam_physical_route_import_after_windows_rebases_a_window_client_onto_a_multi_pack_base() {
     let (fixture, window_lineage) = window_only_fixture();
@@ -1298,8 +1298,20 @@ fn seam_physical_route_import_after_windows_rebases_a_window_client_onto_a_multi
     assert_eq!(answer["retry_request"]["from_sequence"], admission.head_sequence);
     let fresh = PhysicalClient::bootstrap(&env, &fixture).expect("the replacement is served");
     assert_eq!(fresh.mirror.drives, client(&fixture).drives, "the replacement holds the lineage");
-    let (status, _) = ask(Sha256Digest::of_bytes(b"never issued").to_string(), window_lineage.head_sequence);
-    assert_eq!(status, axum::http::StatusCode::NOT_ACCEPTABLE, "an unknown receipt keeps 406");
+    // A known internal head cannot be represented as a single 2.1 pack.
+    let (status, raw) = ask(lineage.base.digest.to_string(), lineage.base.sequence);
+    assert_eq!(status, axum::http::StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["code"], "schema_range_unsupported");
+    // Both an unissued digest and an opaque receipt token are legal inputs.
+    // Neither can refer to a checkpoint in the current or retired lineage.
+    for receipt in [Sha256Digest::of_bytes(b"never issued").to_string(), "other_2.1-receipt".to_owned()] {
+        let (status, raw) = ask(receipt, window_lineage.head_sequence);
+        let answer: serde_json::Value = serde_json::from_slice(&raw).expect("unknown receipt JSON");
+        assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        assert_eq!(answer["code"], "unknown_base_receipt");
+        assert!(answer.get("signature").is_none());
+        assert!(answer.get("retry_request").is_none());
+    }
     // REV2-CX-M03-T23: a client that accepts only 2.1 is never offered the
     // 2.2 replacement, whose retry its own range would refuse.
     let (status, raw) = ask_in(window_lineage.head_digest.to_string(), window_lineage.head_sequence, "2.1");

@@ -829,9 +829,13 @@ fn serve_changes_since(
         }
     };
     // A base too large for one 2.1 pack serves no 2.1 checkpoint of its
-    // own, but a retired 2.1 checkpoint still gets its signed rebase.
+    // own. Distinguish a known but unservable head from a retired
+    // checkpoint (signed rebase) and a receipt never issued (422).
     let base_pack = admitted_schema_21_base(&lineage);
-    if let Some(checkpoint) = base_pack.and_then(|_| resolve_current_checkpoint(&lineage, &request)) {
+    if let Some(checkpoint) = resolve_current_checkpoint(&lineage, &request) {
+        if base_pack.is_none() {
+            return schema_range_unsupported();
+        }
         return match checkpoint {
             CurrentCheckpoint::Changed(delta) => {
                 if !pack_is_admitted(&delta.pack) || !sequence_is_admitted(delta.to_sequence) {
@@ -871,7 +875,6 @@ fn serve_changes_since(
 
     let receipt = match request.base_receipt_id.parse::<Sha256Digest>() {
         Ok(receipt) => receipt,
-        Err(_) if base_pack.is_none() => return schema_range_unsupported(),
         Err(_) => return unknown_base_receipt(),
     };
     match state.store.retired_lineage_contains_checkpoint(
@@ -882,7 +885,6 @@ fn serve_changes_since(
         Ok(true) if base_pack.is_none() => {
             retired_21_checkpoint_physical_rebase(state, scope, vehicle_id, &lineage, request, signing)
         }
-        Ok(false) if base_pack.is_none() => schema_range_unsupported(),
         Ok(true) => {
             let Some(base_pack) = base_pack else {
                 return schema_range_unsupported();
