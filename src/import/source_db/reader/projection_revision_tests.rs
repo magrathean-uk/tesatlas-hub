@@ -650,6 +650,13 @@ const LEDGER: &[Pin] = &[
             "Use the same serde_json encoder to count bytes without retaining them. The direct charge recorder still hashes before the same fragment check. The changed-row spool rejection describes the existing ceiling.",
         ),
     },
+    Pin {
+        revision: 6,
+        sources: "248ad5a440d3173e947e143b204a108ce48963863cebdc9f9f30acfb4e792bab",
+        decision: Decision::NoOutputChange(
+            "A changed compatibility commit retires the superseded publication intent that restart already discarded. Only backup and sweep holds change. The revision, projected history and physical head are identical.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -726,6 +733,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "81016f8000c054a84e4efb39d64097d7b98257b95e4a43d67811f63ff362375b",
     "4075e327165d1ce7c0ab6add1b4ececbf146458845e2b8eccd728b8a17b99103",
     "85eb6d10b71a780791cb259509cf807cf22f55506867a62be2627bd792806292",
+    "4217fc54922e70919da194fb629d7307ff20426bfb9aa7f120ecf0300ac2e00c",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

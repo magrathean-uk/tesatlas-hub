@@ -1153,6 +1153,75 @@ fn design_later_60_uncommitted_retry_keeps_the_earlier_committed_intent() {
     }
 }
 
+/// A compatibility import supersedes a committed but unfinished direct
+/// publication. Backups must be possible without restarting the Hub.
+#[test]
+fn a_changed_compatibility_commit_releases_only_the_superseded_backup_hold() {
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    let vehicle = fixture.binding.vehicle_id;
+    publish_physical(
+        &fixture,
+        history_stage(root.path(), "base", &base_history()),
+        None,
+    )
+    .expect("base head")
+    .expect("served base");
+
+    let mut history = successor_history();
+    let (pending, stage, _) =
+        commit_captured_import(&fixture, root.path(), "pending", &history, T + 3 * HOUR);
+    drop(stage);
+    let (fixture, blocked) =
+        with_gate_released(fixture, |store| store.begin_backup_snapshot().err());
+    assert!(matches!(
+        blocked,
+        Some(crate::db::StoreError::BackupImportPublicationPending(id)) if id == vehicle
+    ));
+
+    history
+        .drives
+        .push(source_drive(14, T + 3 * HOUR, T + 3 * HOUR + 10 * MINUTE));
+    let projected = project_vehicle(&history, CAR).expect("projection");
+    let mut planned = plan(&fixture, &projected);
+    let run_id = begin_run(&fixture, T + 4 * HOUR);
+    fixture
+        .store
+        .record_uncaptured_import_publication(&fixture.gate, run_id, vehicle)
+        .expect("compatibility marker");
+    let capture = capture_everything(&fixture, run_id, &projected);
+    assert_eq!(
+        fixture
+            .store
+            .import_publication_intent(vehicle)
+            .unwrap()
+            .unwrap()
+            .run_id,
+        pending.run_id,
+        "staging alone must not release the previous hold"
+    );
+    publish_captured(&fixture, &projected, run_id, capture, &mut planned)
+        .expect("changed lineage commit");
+    let revision = fixture
+        .store
+        .physical_v3_import_revision(vehicle)
+        .unwrap()
+        .unwrap();
+    assert_eq!((revision.run_id, revision.head), (run_id, None));
+    assert_eq!(client(&fixture).drives.len(), 5);
+    let (fixture, backup) =
+        with_gate_released(fixture, |store| store.begin_backup_snapshot().map(drop));
+    backup.expect("the superseded capture is no longer required by this backup");
+    assert!(
+        fixture
+            .store
+            .import_publication_intent(vehicle)
+            .unwrap()
+            .is_none()
+    );
+    assert!(resume(&fixture).is_empty());
+}
+
 /// Review finding 3: a compatibility import records no capture and commits
 /// changed history into a vehicle without the seam. Its commit makes it the
 /// vehicle's import revision with no head, so the older 1.4 head is refused

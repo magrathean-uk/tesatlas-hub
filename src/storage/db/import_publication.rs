@@ -228,10 +228,13 @@ fn commit_import_publication_revision_in(
             )
             .map_err(StoreError::Query)?;
     }
+    let mut superseded = None;
     if let Some(vehicle) = uncaptured.filter(|_| changes_history) {
         let vehicle_id = vehicle
             .parse::<Uuid>()
             .map_err(|_| StoreError::ImportGenerationConflict)?;
+        superseded = physical_v3_import_revision_in(connection, vehicle_id)?
+            .map(|previous| (vehicle_id, previous.run_id));
         put_physical_v3_import_revision_in(
             connection,
             vehicle_id,
@@ -244,9 +247,27 @@ fn commit_import_publication_revision_in(
         )?;
     }
     for (vehicle_id, intent) in import_publication_intents_in(connection)? {
-        let Some(mut intent) = intent.filter(|intent| intent.run_id == run_id) else {
+        let Some(mut intent) = intent else {
             continue;
         };
+        if intent.run_id != run_id {
+            // Restart would discard this publication. Release its backup
+            // hold in the same transaction that supersedes its revision.
+            // A staged, inconsistent or unreadable intent stays protected.
+            if superseded == Some((vehicle_id, intent.run_id))
+                && intent.binding.vehicle_id == vehicle_id
+                && intent.committed
+                && intent.superseding.is_none()
+            {
+                connection
+                    .execute(
+                        "DELETE FROM hub_metadata WHERE key = ?1",
+                        params![import_publication_intent_key(vehicle_id)],
+                    )
+                    .map_err(StoreError::Query)?;
+            }
+            continue;
+        }
         intent.committed = true;
         intent.superseding = None;
         let value = serde_json::to_string(&intent).map_err(StoreError::SerializeLifecycleRow)?;
