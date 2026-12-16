@@ -529,7 +529,7 @@ mod tests {
             let before = before.expect_err("no catalogue to check");
             assert!(
                 matches!(before.downcast_ref(), Some(crate::db::StoreError::InspectCatalogue(_))),
-                "{before}"
+                "missing catalogue must fail inspection"
             );
             assert_eq!(
                 after.expect_err("no configured car").to_string(),

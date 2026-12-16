@@ -1350,7 +1350,10 @@ fn restore_refuses_existing_destination_and_leaves_it_untouched() {
     fs::write(destination.join("owner-file"), b"preserve").expect("owner file");
 
     let error = restore_data_backup(&backup, &destination).expect_err("existing destination");
-    assert!(error.to_string().contains("destination_exists"), "{error}");
+    assert!(
+        error.to_string().contains("destination_exists"),
+        "expected existing destination refusal"
+    );
     assert_eq!(
         fs::read(destination.join("owner-file")).expect("preserved owner file"),
         b"preserve"
@@ -1398,8 +1401,8 @@ fn restore_names_a_missing_destination_parent_and_its_repair() {
 
     let error = restore_data_backup(&backup, &destination).expect_err("missing parent");
     let text = error.to_string();
-    assert!(text.contains("destination_parent_missing"), "{text}");
-    assert!(text.contains("no-such-folder"), "{text}");
+    assert!(text.contains("destination_parent_missing"), "expected missing destination parent refusal");
+    assert!(text.contains("no-such-folder"), "repair guidance must identify the missing parent");
     assert!(!temporary.path().join("no-such-folder").exists(), "nothing is created");
 }
 

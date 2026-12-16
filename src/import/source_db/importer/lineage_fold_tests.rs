@@ -38,7 +38,7 @@ fn a_full_sync_history_is_folded_so_the_import_fits_and_keeps_the_hubs_rows() {
             SourceDbImportError::ImportBaseReplacementRefused { used: reported, limit: ceiling }
                 if reported == used && ceiling == limit
         ),
-        "{refused:?}"
+        "full base must report the used slots and limit"
     );
     let held = client_of(&fixture.store, vehicle_id);
     assert!(held.drives.contains_key(&h1) && held.drives.contains_key(&h2));
@@ -228,7 +228,7 @@ fn a_capacity_refusal_below_the_fold_trigger_folds_and_the_import_runs_again() {
     let limit = used + 1;
     let projected = project_vehicle(&successor_history(), CAR).expect("projection");
     let refused = import_successor(&fixture, &projected, T + 3 * HOUR, limit).expect_err("the import does not fit");
-    assert!(matches!(refused, SourceDbImportError::ImportBaseReplacementRefused { .. }), "{refused:?}");
+    assert!(matches!(refused, SourceDbImportError::ImportBaseReplacementRefused { .. }), "expected a full base before folding");
     // At the reviewer's numbers too, the full import's refusal on a foldable
     // lineage asks for the fold rather than standing.
     assert_eq!(capacity_route(&fixture, 503, ceiling, false), "fold and run again");
@@ -267,7 +267,7 @@ fn a_bounded_refresh_capacity_refusal_on_a_foldable_lineage_goes_to_the_full_reb
             .expect_err("a change of two or more batches does not fit");
         assert!(
             matches!(refused, SourceDbImportError::ImportBaseReplacementRefused { used: u, limit: l } if u == used && l == limit),
-            "{label}: {refused:?}"
+            "{label} must report the used slots and limit"
         );
         assert_eq!(capacity_route(&fixture, used, limit, true), "too many changes", "{label}");
         assert_eq!(capacity_route(&fixture, ceiling - slots, ceiling, true), "too many changes", "{label}");
