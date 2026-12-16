@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Private staging shared by both restore formats and directory backups.
-//! Each run creates and holds its own container. Names reserved for staging
-//! are not evidence of who made an entry, so later runs leave them alone.
+//! Each run creates and holds its own container. Plaintext retries require
+//! a matching record and an exclusive lock before reclaiming space.
+
+mod plaintext_retry;
+pub(in crate::storage::data_recovery) use plaintext_retry::PlaintextRetry;
 
 use std::{
     ffi::OsStr,

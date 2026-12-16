@@ -573,8 +573,15 @@ pub fn restore_data_backup(
     let (member_count, payload_bytes) = manifest_totals(&manifest)?;
     let parent = backup_admission::admit_plaintext_destination(&parent)?;
     backup_admission::refuse_inside(&parent, &source)?;
+    let retry = encrypted_backup::restore_staging::PlaintextRetry::before_admission(
+        &parent,
+        &source,
+        &manifest_bytes,
+        &destination,
+    );
     admit_member_capacity(&parent.path, payload_bytes, member_count as u64)?;
     let staging = HeldStaging::create(parent)?;
+    retry.record(&staging)?;
     let root = staging.root();
     let streamed = if backup_format(&manifest)? == BackupFormat::StreamedDirectory {
         Some(streamed_directory::copy_streamed_directory(&source, root, &manifest)?)

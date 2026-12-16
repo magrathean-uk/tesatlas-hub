@@ -546,10 +546,18 @@ the restore checks space for the files and their allocation and metadata
 overhead. Encrypted restore also checks before each file that the rest will
 fit with a reserve to spare. If the volume fills, the restore reports an error.
 A refused restore leaves pre-existing output intact and discards its own
-staging where possible. A crash can leave private staging behind. Later
-restores and directory backups leave existing staging entries in place.
-Inspect and remove leftovers you recognise after confirming the original
-operation has stopped. A backup without any signed sync state gets its key
+staging where possible. A crash can leave private staging behind.
+
+For a plaintext directory restore, retry with the same source and destination.
+After verifying the generation, the Hub checks for its own interrupted copy
+before measuring free space. It requires an exclusive lock and a matching
+record of the source path, manifest, destination and staging directories.
+Active copies, older unmarked staging, changed trees and completed outputs
+stay in place. Encrypted restores and directory backups keep their existing
+staging rules. If space is still short, inspect the remaining entries and
+confirm the original operation has stopped before intervening.
+
+A backup without any signed sync state gets its key
 when the restored Hub first starts.
 
 Every device paired before the restore is refused afterwards: its bearer no
