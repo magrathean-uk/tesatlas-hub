@@ -2990,5 +2990,8 @@ fn source_takeover_write_gate_pairs_provenance_and_origin() {
     let fenced = f.pair_with(CredentialSlot::OwnerApi, 1, CredentialOrigin::SourceToken, RefreshOwner::Hub, b"access-0001", b"refresh-0001");
     refused(&mut f, &fenced, ReplacePolicy::OnlyIfEmpty, |error| matches!(error, StoreError::FreshSignInRequired), "opaque fence");
 }
+#[path = "g24_m2_s/owner_progress.rs"]
+mod owner_progress;
+
 #[path = "g24_m2_s/migration_addition.rs"]
 mod migration_addition;

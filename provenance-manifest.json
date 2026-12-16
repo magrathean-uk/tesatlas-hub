@@ -382,6 +382,7 @@
         "src/auth/credential_migration/tests/cases_b.rs",
         "src/auth/credential_recovery/tests/g24_m2_recovery.rs",
         "src/storage/data_recovery/encrypted_backup/restore_staging/plaintext_retry.rs",
+        "src/storage/db/tests/g24_m2_s/owner_progress.rs",
         "src/storage/db/tests/g24_m2_s/migration_addition.rs",
         "src/storage/db/tests/g24_m2_s/migration_addition/atomic.rs",
         "src/storage/db/tests/g24_m2_s/migration_addition/cleanup.rs",
