@@ -285,7 +285,11 @@ full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the 
   to a build with another history projection revision (or after a source schema
   change) finds that the stored basis cannot be compared, reports `basis_changed`
   and rebuilds in the background at once, unless the last rebuild failed or
-  crashed, which still waits. Refusals that
+  crashed, which still waits. A second missing basis immediately after a
+  successful rebuild for either of these reasons also waits for the
+  interval. This can happen after a downgrade and a second upgrade. It
+  prevents an incompatible basis from starting rebuilds in a loop. The last
+  published history remains readable during the wait. Refusals that
   arrive while a rebuild runs join it. A rebuild a clean stop interrupted runs again
   at the next start, without waiting. A rebuild found still running at start ended
   without a stop (a kill, an out-of-memory exit, a power loss); the first such end

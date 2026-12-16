@@ -99,6 +99,23 @@ vehicle on every route; its value never causes a 503.
 
 ## Physical history and prepared maps
 
+For the full selected-car history, send both
+`x-teslatlas-sync-profile: hub-sync-v1@1.4.0` and
+`x-teslatlas-supported-schemas: 2.1,2.2` on the bootstrap manifest request,
+or select another supported bootstrap profile with the same schema list.
+A schema header alone can select the legacy vehicle software-updates
+snapshot. Its car and settings rows can be the entire snapshot on a car
+without software updates. Its sequence is independent of physical history.
+
+A 1.8.0 bootstrap request can receive a common roots-only layout. For a
+head with month chunks a client that supports rootless months explicitly
+selects 1.9.0. On an empty 406 for 1.8.0 a reader can retry the head-bound
+1.5.0 manifest if the Hub advertised the live overlay, or 1.4.0 otherwise.
+After an interrupted bundle, a Hub that cannot establish which layout
+the device selected returns an empty 404. Use the digest paths from the
+verified manifest while the objects are still available, or request a new
+manifest and check its identity before reusing any chunks.
+
 The selected-car import publishes a complete signed PhysicalV3 schema-2.2 head.
 The authenticated `changes-since` request negotiates the supported Hub Sync
 profile; existing Protocol 1.3 requests retain their original response format.
