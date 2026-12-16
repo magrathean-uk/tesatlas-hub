@@ -304,10 +304,12 @@ pub(super) fn spawn_terrain_worker_with(
                 }
             };
             // C9 R24: cursor-only writes also change the bounded backlog.
+            let mut forward_remaining = false;
             if !counted {
                 match store.terrain_backlog(now, crate::db::K_STATUS_COUNT_CAP) {
                     Ok(backlog) => {
                         counted = true;
+                        forward_remaining = backlog.rows_unexamined > 0;
                         publisher.update(|status| {
                             status.rows_unexamined = backlog.rows_unexamined;
                             status.retries_due = backlog.retries_due;
@@ -327,20 +329,29 @@ pub(super) fn spawn_terrain_worker_with(
                 condition = Some(code);
                 continue;
             }
+            // A pass advances at most one forward cursor. After durable
+            // progress another car can still have a short window. Use the
+            // post-commit count and retain idle/backoff on a stalled pass.
             let breaker = state.breaker_open_until(now);
+            let more = report.full_batch
+                || (config.enabled
+                    && report.wrote
+                    && forward_remaining
+                    && breaker.is_none()
+                    && !report.local_deferred);
             publisher.phase(if !config.enabled {
                 TerrainWorkerPhase::Disabled
             } else if report.access_denied {
                 TerrainWorkerPhase::WaitingForAccess
             } else if let Some(until_ms) = breaker {
                 TerrainWorkerPhase::BreakerOpen { until_ms }
-            } else if report.full_batch {
+            } else if more {
                 TerrainWorkerPhase::Working
             } else {
                 TerrainWorkerPhase::Idle
             });
             // C9 R3, C9 R59: completed disabled tidy returns to idle timing.
-            let continuation = report.full_batch
+            let continuation = more
                 && (config.enabled || !state.tidy_complete)
                 && (report.wrote
                     || !state.tidy_complete
