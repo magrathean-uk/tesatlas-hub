@@ -459,7 +459,7 @@ impl WindowController {
         }
         {
             let mut inner = controller.lock();
-            if controller.claim_always_on(&mut inner) {
+            if controller.claim_always_on(&mut inner, false) {
                 controller.record_always_on_era(&mut inner);
             }
         }
@@ -469,6 +469,21 @@ impl WindowController {
     /// Whether this controller runs always-on collection.
     pub fn is_always_on(&self) -> bool {
         self.always_on
+    }
+
+    /// Setup and recovery can replace the login just after a tick. Never
+    /// launch a collector on a cached claim or before its import fence is
+    /// durable. With no login the gate stays available for setup.
+    pub(super) fn prepare_collector_start(&self) -> bool {
+        if !self.always_on || self.login_claims.is_none() {
+            return true;
+        }
+        let mut inner = self.lock();
+        if !self.claim_always_on(&mut inner, true) {
+            return false;
+        }
+        self.record_always_on_era(&mut inner);
+        inner.always_on.era_recorded
     }
 
     /// Whether always-on collection sealed coverage since the last call: the
@@ -481,7 +496,7 @@ impl WindowController {
     /// when this controller does not hold it yet, and keeps the gate open
     /// while it does. Without it the gate is shut: another Hub of this user
     /// collects. Returns whether the claim is held.
-    fn claim_always_on(&self, inner: &mut Inner) -> bool {
+    fn claim_always_on(&self, inner: &mut Inner, starting: bool) -> bool {
         if inner.claim.is_none() {
             let claimed = if always_on_permitted() {
                 HostClaim::acquire(&self.claim_path)
@@ -510,7 +525,7 @@ impl WindowController {
                 }
             }
         }
-        if !self.claim_login(inner) {
+        if !self.claim_login(inner, starting) {
             self.gate.close();
             inner.always_on.until = None;
             return false;
@@ -523,17 +538,18 @@ impl WindowController {
     /// [`super::login_claim`]), checked at start and then once per
     /// [`ALWAYS_ON_SEAL_CHECK_SECONDS`]. Returns whether this Hub may use it:
     /// no login stored, or the claim held and the login this data
-    /// directory's. A store that cannot be read keeps the last answer, and
-    /// refuses when no claim was ever held.
-    fn claim_login(&self, inner: &mut Inner) -> bool {
+    /// directory's. An unreadable store can keep an established run on its
+    /// last answer. Starting a new run always needs a fresh check.
+    fn claim_login(&self, inner: &mut Inner, starting: bool) -> bool {
         let Some(claims) = &self.login_claims else {
             return true;
         };
         let mono = self.clock.mono();
-        if inner
-            .always_on
-            .login_checked_mono
-            .is_some_and(|checked| mono.saturating_sub(checked) < ALWAYS_ON_SEAL_CHECK_SECONDS)
+        if !starting
+            && inner
+                .always_on
+                .login_checked_mono
+                .is_some_and(|checked| mono.saturating_sub(checked) < ALWAYS_ON_SEAL_CHECK_SECONDS)
         {
             return !inner.always_on.login_blocked;
         }
@@ -551,7 +567,7 @@ impl WindowController {
             Ok(login) => login,
             Err(error) => {
                 tracing::warn!(%error, "always-on collection: the stored login could not be read");
-                if inner.always_on.login.is_none() {
+                if starting || inner.always_on.login.is_none() {
                     inner.always_on.login_blocked = true;
                 }
                 return !inner.always_on.login_blocked;
@@ -1317,7 +1333,7 @@ impl WindowController {
             // No clock guard, time probe or deadline: the gate is kept open
             // while the collection claim is held, and what the collector
             // stored is sealed for the 1.4 heads.
-            if !self.claim_always_on(&mut inner) {
+            if !self.claim_always_on(&mut inner, false) {
                 return Ok(Phase::Closed);
             }
             self.seal_always_on(&mut inner);

@@ -224,14 +224,16 @@ impl<S: CollectorSlot> Supervisor<S> {
                         // Save its final report before start replaces it.
                         self.record_slot_stalls(grant_digest, &mut report);
                         let deadline = status.drive_grace_until.or(status.deadline).unwrap_or(wall);
-                        match self.slot.start(deadline) {
-                            Ok(()) => {
-                                self.slot_grant_digest = grant_digest.map(str::to_owned);
-                                self.end_gap(now);
-                                self.started_at_mono = Some(mono);
-                                self.grace_run |= status.in_drive_grace;
-                            }
-                            Err(_) => self.note_failure(wall, mono),
+                        if self.controller.prepare_collector_start()
+                            && self.slot.start(deadline).is_ok()
+                        {
+                            self.slot_grant_digest = grant_digest.map(str::to_owned);
+                            self.end_gap(now);
+                            self.started_at_mono = Some(mono);
+                            self.grace_run |= status.in_drive_grace;
+                        } else {
+                            report.phase = self.controller.status().phase;
+                            self.note_failure(wall, mono);
                         }
                     } else {
                         self.gap_start.get_or_insert(wall);
