@@ -53,3 +53,21 @@ numbered names are forbidden by convention.
 Tests follow the same rule. Shared fixtures remain in the parent test module,
 and named fragments group database migration, pairing, projection, scheduler,
 terrain, pack-contract, and delta cases.
+
+## Packages in this repository
+
+| Directory | Package | Licence | Status |
+|---|---|---|---|
+| `compute/` | [Compute library](../../compute/README.md) | Apache-2.0 | Built with the Hub |
+| `protocol/` | [Protocol](../../protocol/README.md) | Apache-2.0 | Wire contract |
+| `sdk-typescript/` | [TypeScript client](../../sdk-typescript/README.md) | Apache-2.0 | Client for the Hub API |
+| `home-assistant/` | [Home Assistant integration](../../home-assistant/README.md) | Apache-2.0 | Parked, kept working |
+| `edge/` | [Edge](../../edge/README.md) | AGPL-3.0-only | Retired, source preserved, not built or tested by the hub gates |
+| `sdk-swift/` | [Swift SDK](../../sdk-swift/README.md) | Apache-2.0 | Retired, source preserved, not built or tested by the hub gates |
+| `viewer/` | [Viewer](../../viewer/README.md) | Apache-2.0 | Retired, source preserved, not built or tested by the hub gates |
+
+## Distribution
+
+The signed Mac download, once released, is distributed on the Magrathean product site. This
+repository contains the Rust service, the native Mac app and
+[source build instructions](../guides/build-from-source.md).
