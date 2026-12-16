@@ -127,6 +127,12 @@ them yourself once nothing needs them.
 
 ### Installing an older package over newer data
 
+The current Debian maintainer scripts preserve the contents of the installed
+`config.toml`. They still set its owner and permissions. In this build and
+the tagged 1.0.0 and 2026.36.1 builds, geocoding and terrain lookups default
+to off when omitted. Keep a private copy of the file before changing
+versions. An older package may rewrite settings during configuration.
+
 Calendar versions make no downgrade promise. Once a newer build has migrated
 the data, an older package cannot read it. Installing one anyway is refused and
 leaves the data untouched. This build and later ones say so in these words, and
@@ -137,13 +143,13 @@ name the few other things that did change (an older build printed only
 TESATLAS_DATA_NEWER_THAN_BUILD: the Hub data in /var/lib/tesatlas-hub is newer than this package can read.
   tesatlas-hub: unsupported hub schema version 85: the data is newer than this build ...
   The data itself was not changed, and the service is left stopped.
-  What did change: /etc/tesatlas-hub/config.toml may have been rewritten with offline defaults (root:tesatlas, 0640),
+  What did change: /etc/tesatlas-hub/config.toml ownership and mode were set to root:tesatlas and 0640,
   the owner and mode of /var/lib/tesatlas-hub were set to tesatlas and 0700, and the files kept to roll back
   to the older build were removed.
 ```
 
 The package is left unconfigured, the data is untouched, and the service stays
-stopped (the three changes above are to settings and rollback files only). If you start it anyway it does not restart forever: after five
+stopped (the changes above affect permissions and rollback files). If you start it anyway it does not restart forever: after five
 starts in five minutes the unit ends `failed` and the journal shows the same
 refusal. Either install the newer package again, or
 go back to the older build with the backup you made before upgrading. The

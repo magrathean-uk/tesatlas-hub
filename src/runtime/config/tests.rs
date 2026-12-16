@@ -2098,6 +2098,37 @@ fn source_credential_disabled_config_rejects_credential_shaped_keys() {
     }
 }
 
+/// These mirror the Debian installer fixtures. Missing settings must be safe
+/// without a maintainer script editing an operator's configuration.
+#[test]
+fn debian_local_config_defaults_offline_and_preserves_explicit_settings() {
+    let base = valid_config(Path::new("/var/lib/tesatlas-hub"));
+    for (settings, geocoder, terrain) in [
+        ("", false, false),
+        ("[geocoder]\n[terrain]\n", false, false),
+        (
+            "[geocoder]\nlanguage = \"en\"\n[terrain]\nenabled = true\n",
+            false,
+            true,
+        ),
+        (
+            "[geocoder]\n\"enabled\" = false # local\n[terrain]\n'enabled' = true\n",
+            false,
+            true,
+        ),
+        (
+            "geocoder.enabled = false\nterrain = { enabled = true }\n",
+            false,
+            true,
+        ),
+    ] {
+        let input = format!("{base}{settings}");
+        let (parsed, _) = HubConfig::from_exact_bytes(input.as_bytes()).expect("local config");
+        assert_eq!(parsed.geocoder.enabled, geocoder);
+        assert_eq!(parsed.terrain.enabled, terrain);
+    }
+}
+
 /// The history-only example the Debian package ships must load and validate as
 /// it stands, so the guide's copy step cannot hand an operator a refused file.
 #[test]

@@ -313,7 +313,8 @@ assert_sidecars_absent() {
         [ ! -e "$sidecar_file" ] || fail "$1: $sidecar_file is still there"
     done
 }
-printf '%s\n' 'data_dir = "/var/lib/tesatlas-hub"' > "$config_file"
+printf '%s\n' 'data_dir = "/var/lib/tesatlas-hub"' 'bind = "127.0.0.1:8080"' > "$config_file"
+cp "$config_file" "$test_root/minimal-config"
 
 : > "$systemctl_log"
 PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
@@ -361,28 +362,38 @@ PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
 grep -Fq 'imports folder is not a plain directory' "$test_root/imports-file-output" \
     || fail 'a file at imports has no stable warning'
 rm -f "$test_root/data/imports"
-grep -Fqx '[geocoder]' "$config_file" || fail 'minimal config did not disable geocoder explicitly'
-grep -Fqx '[terrain]' "$config_file" || fail 'minimal config did not disable terrain explicitly'
+cmp "$test_root/minimal-config" "$config_file" || fail 'configure changed the minimal config'
 
-printf '%s\n' \
-    'data_dir = "/srv/tesatlas-custom"' \
-    '[geocoder]' \
-    'provider = "offline"' \
-    '[terrain]' \
-    'enabled = true' > "$config_file"
-: > "$systemctl_log"
-PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
-    sh "$test_root/postinst" configure ''
-[ "$(grep -Ec '^[[:space:]]*enabled[[:space:]]*=' "$config_file")" -eq 2 ] \
-    || fail 'existing offline sections did not receive exactly one missing default'
+# Fresh installations still ship both explicit offline defaults. Configurations
+# that omit them are checked with the real Hub parser in the config tests.
 awk '
     /^\[geocoder\]$/ { section = "geocoder"; next }
     /^\[terrain\]$/ { section = "terrain"; next }
     /^\[/ { section = "" }
-    section == "geocoder" && /^[[:space:]]*enabled[[:space:]]*=[[:space:]]*false/ { geocoder = 1 }
-    section == "terrain" && /^[[:space:]]*enabled[[:space:]]*=[[:space:]]*true/ { terrain = 1 }
-    END { exit !(geocoder && terrain) }
-' "$config_file" || fail 'offline defaults did not preserve explicit settings'
+    section == "geocoder" && /^enabled = false$/ { geocoder++ }
+    section == "terrain" && /^enabled = false$/ { terrain++ }
+    END { exit !(geocoder == 1 && terrain == 1) }
+' "$root/packaging/linux/config.toml" || fail 'fresh config lacks explicit offline defaults'
+
+# Repeated configuration preserves even settings that a line filter
+# cannot reliably recognise, and never adds a duplicate key.
+for form in partial quoted dotted; do
+    {
+        cat "$test_root/minimal-config"
+        case "$form" in
+            partial) printf '%s\n' '[geocoder]' 'language = "en"' '[terrain]' 'enabled = true' ;;
+            quoted) printf '%s\n' '[geocoder]' '"enabled" = false # local' '[terrain]' "'enabled' = true" ;;
+            dotted) printf '%s\n' 'geocoder.enabled = false' 'terrain = { enabled = true }' ;;
+        esac
+    } > "$test_root/local-settings"
+    cp "$test_root/local-settings" "$config_file"
+    for attempt in 1 2; do
+        PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
+            sh "$test_root/postinst" configure ''
+        cmp "$test_root/local-settings" "$config_file" \
+            || fail "configure rewrote $form settings on attempt $attempt"
+    done
+done
 
 : > "$systemctl_log"
 printf '%s\n' old-binary > "$installed_binary"
@@ -935,8 +946,11 @@ grep -Fq 'The data itself was not changed' "$test_root/data-newer-output" \
     || fail 'older build over newer data does not say the data itself is untouched'
 grep -Fq 'What did change:' "$test_root/data-newer-output" \
     || fail 'older build over newer data does not say what did change'
-grep -Fq 'may have been rewritten with offline defaults' "$test_root/data-newer-output" \
-    || fail 'older build over newer data does not name the configuration rewrite'
+grep -Fq "$config_file ownership and mode were set to root:tesatlas and 0640" "$test_root/data-newer-output" \
+    || fail 'older build over newer data does not name the configuration permissions'
+if grep -Fq 'rewritten with offline defaults' "$test_root/data-newer-output"; then
+    fail 'downgrade warning still claims configuration changes'
+fi
 if grep -Fiq 'nothing was changed' "$test_root/data-newer-output"; then
     fail 'older build over newer data claims that nothing was changed'
 fi

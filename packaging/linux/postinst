@@ -159,54 +159,6 @@ remove_stale_library_folder() {
     find "$stale_library" -depth -delete 2>/dev/null || true
 }
 
-ensure_offline_defaults() {
-    [ -f "$config_file" ] && [ ! -L "$config_file" ] || return 0
-    offline_tmp="${config_file}.tesatlas.$$"
-    (umask 077 && awk '
-        function flush_default() {
-            if (current != "" && !has_enabled) {
-                print "enabled = false"
-            }
-        }
-        {
-            header = $0
-            sub(/[[:space:]]*#.*/, "", header)
-            sub(/^[[:space:]]*/, "", header)
-            sub(/[[:space:]]*$/, "", header)
-            if (header ~ /^\[\[?[^]]+\]\]?$/) {
-                flush_default()
-                current = ""
-                has_enabled = 0
-                if (header == "[geocoder]") {
-                    current = "geocoder"
-                    found_geocoder = 1
-                } else if (header == "[terrain]") {
-                    current = "terrain"
-                    found_terrain = 1
-                }
-            }
-            if (current != "" && $0 ~ /^[[:space:]]*enabled[[:space:]]*=/) {
-                has_enabled = 1
-            }
-            print
-        }
-        END {
-            flush_default()
-            if (!found_geocoder) {
-                print ""
-                print "[geocoder]"
-                print "enabled = false"
-            }
-            if (!found_terrain) {
-                print ""
-                print "[terrain]"
-                print "enabled = false"
-            }
-        }
-    ' "$config_file" > "$offline_tmp")
-    mv -f "$offline_tmp" "$config_file"
-}
-
 remove_upgrade_backup() {
     [ ! -e "$backup_dir" ] && [ ! -L "$backup_dir" ] && return 0
     [ -d "$backup_dir" ] && [ ! -L "$backup_dir" ] || return 1
@@ -318,8 +270,7 @@ begin_forward_only() {
 # The installed data was written by a newer build than this package. The data
 # is untouched and the service stays stopped, and the operator gets the way
 # back. Other things did change before this point, and the message says so: the
-# configuration was rewritten with offline defaults where it lacked them (and
-# set to root:tesatlas 0640), the data folder's own owner and mode were set, and
+# configuration and data folder ownership and permissions were set, and
 # the files kept for rolling back to the older build were removed.
 fail_data_newer() {
     newer_detail=$(printf '%s\n' "$bootstrap_output" | grep -F 'unsupported hub schema version' | head -n 1)
@@ -328,7 +279,7 @@ fail_data_newer() {
         echo "TESATLAS_DATA_NEWER_THAN_BUILD: the Hub data in $data_dir is newer than this package can read."
         [ -z "$newer_detail" ] || echo "  $newer_detail"
         echo "  The data itself was not changed, and the service is left stopped."
-        echo "  What did change: $config_file may have been rewritten with offline defaults (root:tesatlas, 0640),"
+        echo "  What did change: $config_file ownership and mode were set to root:tesatlas and 0640,"
         echo "  the owner and mode of $data_dir were set to tesatlas and 0700, and the files kept to roll back"
         echo "  to the older build were removed."
         echo "  To go back to this build, restore a pre-upgrade backup into $data_dir with this build's"
@@ -407,7 +358,8 @@ if [ -e "$config_file" ] || [ -L "$config_file" ]; then
         echo "Tesatlas Hub configuration is not a regular file" >&2
         exit 1
     }
-    ensure_offline_defaults
+    # The Hub disables both optional lookups by default. Preserve local TOML
+    # verbatim, including quoted keys, dotted paths and inline tables.
     chown root:tesatlas "$config_file"
     chmod 0640 "$config_file"
 fi
