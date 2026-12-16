@@ -7,6 +7,30 @@ use rusqlite::Connection;
 use super::*;
 
 #[test]
+fn projected_json_size_matches_escaped_text_and_propagates_encoding_errors() {
+    let rows = [
+        serde_json::json!(null),
+        serde_json::json!({"raw": "\u{0}\n\t\"\\é🛰", "amount": 11.125}),
+        serde_json::json!([i64::MIN, -0.0, "a".repeat(32 * 1024), u64::MAX]),
+    ];
+    for row in rows {
+        let encoded = serde_json::to_vec(&row).unwrap();
+        assert_eq!(serialized_bytes(&row).unwrap(), encoded.len() as u64);
+    }
+
+    struct Reject;
+    impl Serialize for Reject {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("synthetic serialization failure"))
+        }
+    }
+    assert!(matches!(
+        serialized_bytes(&Reject),
+        Err(SourceDbFragmentError::SerializeProjectedValue(_))
+    ));
+}
+
+#[test]
 fn dense_stage_starts_at_the_first_bounded_retry_target() {
     let default = SourceDbFragmentLimits::default();
     assert_eq!(

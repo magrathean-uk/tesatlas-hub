@@ -741,10 +741,8 @@ fn fingerprint_test_charge(id: i64, text: &str) -> ProjectionCharge {
     }
 }
 
-/// Mirrors the empty-charge fragment layout in `write_charges` without
-/// building packs. The returned count proves the exact limits chose a
-/// different physical layout; it is intentionally not an input to the
-/// direct logical digest.
+/// Use the same logical charge recorder, accumulator and pack writer
+/// as direct import. Count the physical packs that actually reached disk.
 fn logical_fingerprint_for_empty_charge_fragments(
     limits: SourceDbFragmentLimits,
 ) -> (Sha256Digest, u64) {
@@ -766,46 +764,58 @@ fn logical_fingerprint_for_empty_charge_fragments(
         .record(DirectProjectionFingerprintFact::State, &state)
         .expect("serialize test state");
 
-    let car_bytes = serialized_bytes(&car).expect("size test car");
-    let mut fragment_rows = 1_u64;
-    let mut fragment_bytes = car_bytes;
-    let mut fragments = 0_u64;
-    let text = "x".repeat(crate::hub_pack::MAX_TEXT_BYTES);
+    let temporary = crate::private_tempdir().expect("test pack directory");
+    let writer = ProjectionPackWriter::new(temporary.path());
+    let mut sink = PackSink::new_with_schema_2_1(
+        &writer,
+        ProjectionBinding {
+            installation_id: Uuid::new_v4(),
+            account_id: Uuid::new_v4(),
+            vehicle_id: Uuid::new_v4(),
+            generation: 1,
+            selected_car_id: 1,
+        },
+        Uuid::new_v4(),
+        SequenceRange {
+            from_exclusive: 0,
+            to_inclusive: 1,
+        },
+        vec![state],
+        true,
+    );
+    let mut empty = FragmentAccumulator::new(car, limits).expect("test fragment");
+    let mut report = ProjectionReport::default();
+    // Keep both layouts within the reader's expansion ratio limit.
+    // Reuse the same deterministic sequence on each retry.
+    let mut seed = 17_u32;
     for id in 1..=CHARGE_COUNT {
+        let text: String = (0..crate::hub_pack::MAX_TEXT_BYTES)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                char::from(b'a' + ((seed >> 24) % 26) as u8)
+            })
+            .collect();
         let charge = fingerprint_test_charge(id, &text);
-        let charge_bytes = serialized_bytes(&charge).expect("size test charge");
-        let would_exceed = fragment_rows.checked_add(1).expect("test row count")
-            > limits.max_rows_per_fragment
-            || fragment_bytes
-                .checked_add(charge_bytes)
-                .expect("test byte count")
-                > limits.max_projected_json_bytes;
-        if would_exceed && fragment_rows > 1 {
-            fragments = fragments.checked_add(1).expect("test fragment count");
-            fragment_rows = 1;
-            fragment_bytes = car_bytes;
-        }
-        assert!(
-            fragment_rows.checked_add(1).expect("test row count") <= limits.max_rows_per_fragment
-                && fragment_bytes
-                    .checked_add(charge_bytes)
-                    .expect("test byte count")
-                    <= limits.max_projected_json_bytes,
-            "one test charge fits after a fragment reset"
-        );
-        fragment_rows = fragment_rows.checked_add(1).expect("test row count");
-        fragment_bytes = fragment_bytes
-            .checked_add(charge_bytes)
-            .expect("test byte count");
-        fingerprint
-            .record(DirectProjectionFingerprintFact::Charge, &charge)
-            .expect("serialize test charge");
+        record_direct_charge(
+            &charge,
+            false,
+            &mut empty,
+            &mut sink,
+            &mut fingerprint,
+            &mut report,
+        )
+        .expect("record the logical charge and prepare its fragment");
     }
-    if fragment_rows > 1 {
-        fragments = fragments.checked_add(1).expect("test fragment count");
-    }
-
-    (fingerprint.finish(), fragments)
+    empty
+        .flush(&mut sink)
+        .expect("write the last charge fragment");
+    let (chunks, _, _) = sink.into_parts();
+    assert_eq!(report.projected_charges, CHARGE_COUNT as u64);
+    assert!(chunks.iter().all(|pack| pack.path.is_file()));
+    // One car per pack and one state in the first pack.
+    let rows: u64 = chunks.iter().map(|pack| pack.metadata.row_count).sum();
+    assert_eq!(rows, CHARGE_COUNT as u64 + chunks.len() as u64 + 1);
+    (fingerprint.finish(), chunks.len() as u64)
 }
 
 #[test]
@@ -976,6 +986,7 @@ fn projection_state_admission_uses_exact_rows_and_bounds_successor_payload() {
         successor.max_changed_payload_bytes,
         DIRECT_SUCCESSOR_CHANGED_PAYLOAD_BYTES
     );
+    assert_eq!(successor.max_changed_payload_bytes, 256 * 1024 * 1024);
     assert!(successor.max_state_bytes > initial.max_state_bytes);
     let projected_output =
         direct_projected_output_estimate(counts).expect("selected-car output estimate");

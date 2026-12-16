@@ -643,6 +643,13 @@ const LEDGER: &[Pin] = &[
         sources: "fb6021c39dfaef246a4e82f2a32bdc4de9b779b11bad023313bad651423f1e43",
         decision: Decision::Bumped,
     },
+    Pin {
+        revision: 6,
+        sources: "85f1ebb10b08509a7947fa728107e6970687fb09a0eabed40c8eeb241d16e861",
+        decision: Decision::NoOutputChange(
+            "Use the same serde_json encoder to count bytes without retaining them. The direct charge recorder still hashes before the same fragment check. The changed-row spool rejection describes the existing ceiling.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -718,6 +725,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "31736ed9c7f8ca83b50b5e1998729f3628fcb3ae6d01e4389a8b6335d709e519",
     "81016f8000c054a84e4efb39d64097d7b98257b95e4a43d67811f63ff362375b",
     "4075e327165d1ce7c0ab6add1b4ececbf146458845e2b8eccd728b8a17b99103",
+    "85eb6d10b71a780791cb259509cf807cf22f55506867a62be2627bd792806292",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

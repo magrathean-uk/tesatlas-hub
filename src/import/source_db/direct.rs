@@ -2252,6 +2252,25 @@ pub(super) fn observe_charge_for_process(
         .observe(sample);
 }
 
+/// Record the logical row before a possible physical split. A process
+/// with samples travels with its samples on the next pass.
+fn record_direct_charge(
+    projected: &ProjectionCharge,
+    has_samples: bool,
+    empty: &mut FragmentAccumulator,
+    sink: &mut PackSink<'_>,
+    logical_fingerprint: &mut DirectProjectionFingerprint,
+    report: &mut ProjectionReport,
+) -> Result<(), SourceDbDirectError> {
+    logical_fingerprint.record(DirectProjectionFingerprintFact::Charge, projected)?;
+    report.projected_charges = checked_increment(report.projected_charges)?;
+    if !has_samples {
+        empty.prepare(sink, |_| Ok((1, serialized_bytes(projected)?)))?;
+        empty.charges.push(projected.clone());
+    }
+    Ok(())
+}
+
 async fn write_charges(
     client: &Client,
     selected_car_id: i64,
@@ -2362,12 +2381,14 @@ async fn write_charges(
             related(geofences, process.geofence_id),
             facts.get(&process.id).unwrap_or(&empty_charge_facts),
         )?;
-        logical_fingerprint.record(DirectProjectionFingerprintFact::Charge, &projected)?;
-        report.projected_charges = checked_increment(report.projected_charges)?;
-        if sample_counts.get(&process.id).copied().unwrap_or(0) == 0 {
-            empty.prepare(sink, |_| Ok((1, serialized_bytes(&projected)?)))?;
-            empty.charges.push(projected.clone());
-        }
+        record_direct_charge(
+            &projected,
+            sample_counts.get(&process.id).copied().unwrap_or(0) != 0,
+            &mut empty,
+            sink,
+            logical_fingerprint,
+            report,
+        )?;
         let process_id = process.id;
         insert_direct_bounded_map(
             "projected_charges",

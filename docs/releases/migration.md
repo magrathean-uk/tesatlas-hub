@@ -346,6 +346,12 @@ The first refresh from another projection revision makes one
 full pass even if the source is unchanged. Allow space for the rebuild.
 Later refreshes can reuse the new checkpoint.
 
+A direct refresh stores changed rows in a temporary spool before it
+selects the publication path. The spool holds at most 256 MiB of changed
+row data, or less when the staging budget leaves less space. The error
+gives the applicable byte limit. Free pack capacity cannot increase it.
+Keep the previous history intact if the refresh stops at this limit.
+
 A compatibility import made by an older release can leave a list of
 source IDs newer than the stored row digests. Hub refuses a sparse direct
 update in that case. Preserve the existing database and reconcile the

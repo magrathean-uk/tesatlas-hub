@@ -1961,9 +1961,28 @@ impl FragmentAccumulator {
 }
 
 pub(crate) fn serialized_bytes<T: Serialize>(value: &T) -> Result<u64, SourceDbFragmentError> {
-    serde_json::to_vec(value)
-        .map(|encoded| u64::try_from(encoded.len()).expect("usize fits u64"))
-        .map_err(SourceDbFragmentError::SerializeProjectedValue)
+    #[derive(Default)]
+    struct Size(u64);
+
+    impl std::io::Write for Size {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let len = u64::try_from(bytes.len()).expect("usize fits u64");
+            self.0 = self
+                .0
+                .checked_add(len)
+                .ok_or_else(|| std::io::Error::other("projected JSON byte count overflow"))?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut size = Size::default();
+    serde_json::to_writer(&mut size, value)
+        .map_err(SourceDbFragmentError::SerializeProjectedValue)?;
+    Ok(size.0)
 }
 
 #[derive(Debug, Error)]
