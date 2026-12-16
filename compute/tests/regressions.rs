@@ -263,16 +263,37 @@ fn paged_generation_visits_once_and_reports_all_original_drive_and_point_counts(
     let first = vec![drive(17, &[]), drive(23, &[(51.50, -0.14), (51.51, -0.13)])];
     let second = vec![drive(29, &[(51.52, -0.12)])];
     let direct = generate(&[first[0].clone(), first[1].clone(), second[0].clone()]);
+    let generating = AtomicBool::new(false);
+    let packing = AtomicBool::new(false);
+    let progress = |value: Progress| {
+        match value.stage {
+            ProgressStage::GeneratingTier => {
+                assert_eq!(value.drive_count, 0);
+                if value.drives_completed > 0 {
+                    generating.store(true, Ordering::Relaxed);
+                }
+            }
+            ProgressStage::PackingPayload => {
+                assert_eq!((value.drives_completed, value.drive_count), (3, 3));
+                packing.store(true, Ordering::Relaxed);
+            }
+            ProgressStage::ParsingPositions => panic!("typed pages need no parsing"),
+        }
+        Ok(())
+    };
     let mut visitor_calls = 0;
-    let paged = generate_tile_payload_v1_from_pages(&AtomicBool::new(false), None, |consume| {
-        visitor_calls += 1;
-        consume(&[])?;
-        consume(&first)?;
-        consume(&second)?;
-        consume(&[])
-    })
-    .unwrap();
+    let paged =
+        generate_tile_payload_v1_from_pages(&AtomicBool::new(false), Some(&progress), |consume| {
+            visitor_calls += 1;
+            consume(&[])?;
+            consume(&first)?;
+            consume(&second)?;
+            consume(&[])
+        })
+        .unwrap();
     assert_eq!(visitor_calls, 1);
+    assert!(generating.load(Ordering::Relaxed));
+    assert!(packing.load(Ordering::Relaxed));
     assert_eq!(
         ready_data_payload(&paged, 3, 3),
         ready_data_payload(&direct, 3, 3)

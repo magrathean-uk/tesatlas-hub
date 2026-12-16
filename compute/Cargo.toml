@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.98.1"
 license = "Apache-2.0"
 description = "Deterministic shared compute kernels for Tesatlas"
-repository = "https://github.com/magrathean-uk/tesatlas-compute"
+repository = "https://github.com/magrathean-uk/tesatlas-hub"
 
 [lib]
 path = "src/lib.rs"
