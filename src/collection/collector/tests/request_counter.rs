@@ -2840,3 +2840,75 @@ fn a_request_still_in_flight_at_a_commit_is_not_in_the_stored_sent() {
 }
 
 include!("request_counter_terminal.rs");
+
+#[test]
+fn month_end_preserves_completed_requests_until_the_flush_commits() {
+    for fail_first in [false, true] {
+        let temporary = crate::private_tempdir().unwrap();
+        let store = HubStore::initialize(temporary.path()).unwrap();
+        let bed = LedgerBed::fleet(1000, utc_ms(2026, 10, 31, 23));
+        bed.ledger
+            .record_fleet_result(RequestCategory::State, &Ok::<(), FleetApiError>(()));
+        bed.clock.advance(Duration::from_secs(3601));
+        assert!(matches!(
+            bed.ledger.refresh_month(),
+            MonthEvent::Rolled { .. }
+        ));
+        assert_eq!(bed.sent(RequestCategory::State), 0);
+        bed.ledger.record_completed(RequestCategory::Data, true);
+        if fail_first {
+            let connection = rusqlite::Connection::open(store.database_path()).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TRIGGER refuse_new_month BEFORE INSERT ON collector_request_counters
+                WHEN NEW.month = '2026-11' BEGIN SELECT RAISE(ABORT,'one failed commit'); END;",
+                )
+                .unwrap();
+            assert!(bed.ledger.flush_to_store(&store).is_err());
+            assert!(
+                store
+                    .load_collector_state_rows()
+                    .unwrap()
+                    .counters
+                    .is_empty()
+            );
+            connection
+                .execute_batch("DROP TRIGGER refuse_new_month")
+                .unwrap();
+        }
+        bed.ledger.flush_to_store(&store).unwrap();
+        assert!(bed.ledger.rows().is_empty());
+        bed.ledger.flush_to_store(&store).unwrap();
+        assert_eq!(
+            store.load_collector_state_rows().unwrap().counters,
+            vec![
+                counter_row("2026-10", "fleet_polling", "state", 1, 1, 1),
+                counter_row("2026-11", "fleet_polling", "data", 1, 1, 1),
+            ],
+            "retry={fail_first}"
+        );
+    }
+}
+
+#[test]
+fn month_end_acknowledges_only_the_exact_rows_written() {
+    let bed = LedgerBed::fleet(1000, utc_ms(2026, 10, 31, 23));
+    bed.ledger.record_completed(RequestCategory::State, true);
+    let earlier = bed.ledger.rows();
+    bed.ledger.record_completed(RequestCategory::State, false);
+    bed.clock.advance(Duration::from_secs(3601));
+    bed.ledger.refresh_month();
+    bed.ledger.mark_persisted(&earlier);
+    assert_eq!(
+        bed.ledger.rows(),
+        vec![counter_row("2026-10", "fleet_polling", "state", 2, 1, 1)]
+    );
+    assert!(bed.ledger.lock().dirty());
+    let closed = bed.ledger.rows();
+    bed.ledger.record_completed(RequestCategory::State, true);
+    bed.ledger.mark_persisted(&closed);
+    assert_eq!(
+        bed.ledger.rows(),
+        vec![counter_row("2026-11", "fleet_polling", "state", 1, 1, 1)]
+    );
+}

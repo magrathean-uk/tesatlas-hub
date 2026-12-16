@@ -316,6 +316,8 @@ struct LedgerState {
     deferred_logged: bool,
     counts: [CategoryCount; 4],
     persisted: [CounterView; 4],
+    /// Final, dirty rows for closed months. They never fund a new request.
+    closed: Vec<crate::db::CollectorCounterRow>,
     /// Requests started by this process, never reset by a month change: the size of
     /// the next reservation block follows it (C3 R27).
     started_since_start: [u64; 4],
@@ -592,6 +594,9 @@ impl LedgerState {
             return MonthEvent::Unchanged;
         };
         if candidate.key > self.span.key {
+            // Snapshot completed outcomes under the old key. In-flight
+            // requests carry over and are counted on completion as before.
+            self.closed.extend(self.current_rows());
             let from = std::mem::replace(&mut self.span, candidate).key;
             self.anchor = (mono, wall);
             self.frozen = false;
@@ -642,14 +647,22 @@ impl LedgerState {
     }
 
     fn dirty(&self) -> bool {
-        self.counts
-            .iter()
-            .zip(&self.persisted)
-            .any(|(count, persisted)| Self::view_of(count) != *persisted)
+        !self.closed.is_empty()
+            || self
+                .counts
+                .iter()
+                .zip(&self.persisted)
+                .any(|(count, persisted)| Self::view_of(count) != *persisted)
     }
 
     /// The rows whose values differ from the store's.
     fn rows(&self) -> Vec<crate::db::CollectorCounterRow> {
+        let mut rows = self.closed.clone();
+        rows.extend(self.current_rows());
+        rows
+    }
+
+    fn current_rows(&self) -> Vec<crate::db::CollectorCounterRow> {
         let signed = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
         RequestCategory::ALL
             .into_iter()
@@ -670,6 +683,9 @@ impl LedgerState {
     /// The rows committed: the store now holds them, and the reservation they carry
     /// is the one sends may use (C3 R27).
     fn mark_persisted(&mut self, rows: &[crate::db::CollectorCounterRow]) {
+        // A tick prepared before rollover may acknowledge an older count
+        // for this same key. Keep the final row until that exact value lands.
+        self.closed.retain(|pending| !rows.contains(pending));
         let unsigned = |value: i64| u64::try_from(value).unwrap_or(0);
         for row in rows {
             if row.month != self.span.key || row.mode != self.mode.code() {
@@ -852,6 +868,7 @@ impl RequestLedger {
                 deferred_logged: false,
                 counts: [CategoryCount::default(); 4],
                 persisted: [CounterView::default(); 4],
+                closed: Vec::new(),
                 started_since_start: [0; 4],
                 warned: false,
                 last_flush: now,
