@@ -1856,3 +1856,70 @@ async fn collect_gate_failed_pack_commit_keeps_the_supervised_outbox_retriable()
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].5.as_deref(), Some("publication_failed"));
 }
+
+#[tokio::test(start_paused = true)]
+async fn queued_motion_is_durable_before_the_next_timer_while_waiting_or_asleep() {
+    for sleeping in [true, false] {
+        let mut bed = PumpBed::new();
+        let (mut streams, events) = idle_stream();
+        let mut cache = HashMap::new();
+        let mut pending = StreamDrainResult::default();
+        let t0 = Instant::now();
+        let mut budget = DrainBudget::new(t0);
+        let signal = Arc::clone(&budget.telemetry_queued);
+        let mut pump = StreamPump {
+            store: &bed.store,
+            streams: &mut streams,
+            projection_car_ids: &mut cache,
+            pending: &mut pending,
+            budget: &mut budget,
+        };
+        let seam = Arc::new(SupervisedCollectorTestSeam::default());
+        let stamp = current_epoch_millis().unwrap() - 1_000;
+        let observer = async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            for offset in [0, 1] {
+                events
+                    .try_send(StreamEvent::Telemetry {
+                        update: Box::new(frame(stamp + offset, Some("D"), Some(30), Some(10))),
+                        queued_at: Instant::now(),
+                    })
+                    .expect("frame queued");
+                signal.notify_one();
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            for offset in [0, 1] {
+                assert_eq!(
+                    commits_of_the_frame(&seam, stamp + offset),
+                    1,
+                    "both frames committed before the 100 ms drain deadline, sleeping={sleeping}"
+                );
+            }
+        };
+        let wait = async {
+            if sleeping {
+                end_iteration_sleep(pump, &mut bed.scheduler, K_STREAM_DRAIN_CAP, t0, true)
+                    .await
+                    .unwrap();
+            } else {
+                pump.while_waiting(&mut bed.scheduler, tokio::time::sleep(K_STREAM_DRAIN_CAP))
+                    .await
+                    .unwrap();
+            }
+        };
+        SUPERVISED_COLLECTOR_TEST_SEAM
+            .scope(Arc::clone(&seam), async {
+                tokio::join!(wait, observer);
+            })
+            .await;
+        assert_instant_near(
+            Instant::now(),
+            t0 + K_STREAM_DRAIN_CAP,
+            "the schedule is unchanged",
+        );
+        assert!(streams[0].events.is_empty());
+        for offset in [0, 1] {
+            assert_eq!(commits_of_the_frame(&seam, stamp + offset), 1);
+        }
+    }
+}

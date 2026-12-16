@@ -273,6 +273,7 @@ fn ensure_vehicle_stream(
     health_timeout: Duration,
     stream_endpoint: Option<&str>,
     write_guard: Option<&RunWriteGuard>,
+    telemetry_queued: Arc<tokio::sync::Notify>,
 ) -> bool {
     let CollectionAuth::Legacy {
         manager,
@@ -353,6 +354,7 @@ fn ensure_vehicle_stream(
     };
     let mut supervisor = supervisor
         .with_health_timeout(health_timeout)
+        .with_telemetry_wake(telemetry_queued)
         .with_power_gate(Arc::clone(&power_gate));
     // The run's audit rows are store mutations too (B2 fix round, P3b fix 2,
     // R-P3bF2-1): the stream's session and request receipts are written only while
@@ -1186,6 +1188,9 @@ struct StreamPump<'a> {
 /// read the scheduler's clock.
 #[derive(Clone, Debug)]
 struct DrainBudget {
+    // Shared only by the current run. A permit also survives a send
+    // just before the scheduler begins waiting.
+    telemetry_queued: Arc<tokio::sync::Notify>,
     last: Instant,
     /// A backlog stayed in a queue: the next drain is due now.
     backlog: bool,
@@ -1214,6 +1219,7 @@ fn frame_writes_fenced(guard: Option<&RunWriteGuard>) -> bool {
 impl DrainBudget {
     fn new(now: Instant) -> Self {
         Self {
+            telemetry_queued: Arc::default(),
             last: now,
             backlog: false,
             write_fence: None,
@@ -1359,7 +1365,7 @@ impl StreamPump<'_> {
         Ok(())
     }
 
-    /// Waits for `work` while draining the queues at their shared deadline.
+    /// Waits for `work` while draining incoming telemetry and servicing the shared deadline.
     /// An expired deadline takes priority when the wait begins. If a drain leaves a
     /// backlog, poll `work` before the next batch.
     /// `work` must not use the scheduler. A store fault ends the wait and drops
@@ -1385,6 +1391,7 @@ impl StreamPump<'_> {
                 () = tokio::time::sleep_until(drain_at), if !drained_backlog => {}
                 output = &mut work => return Ok(output),
                 () = tokio::time::sleep_until(drain_at), if drained_backlog => {}
+                () = self.budget.telemetry_queued.notified() => {}
             }
             self.drain(scheduler).await?;
             drained_backlog = self.backlog();
@@ -1410,8 +1417,22 @@ async fn end_iteration_sleep(
 ) -> Result<(), CollectorError> {
     let began = loop_now();
     let sleep_for = drain_bounded_sleep(planned, pump.budget.remaining(began), pump.armed());
+    #[cfg(test)]
+    let drain_mark = pump.budget.last;
     if !sleep_for.is_zero() {
-        cadence_sleep(sleep_for).await;
+        // Keep the scheduled wake and the idle floor. A stream frame can
+        // commit during this wait without starting a new provider poll.
+        let sleep = cadence_sleep(sleep_for);
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut sleep => break,
+                () = pump.budget.telemetry_queued.notified(), if pump.armed() => {
+                    pump.drain(scheduler).await?;
+                }
+            }
+        }
     }
     #[cfg(test)]
     {
@@ -1419,7 +1440,7 @@ async fn end_iteration_sleep(
         supervised_test_iteration_slept(IterationSleep {
             planned,
             armed: pump.armed(),
-            drain_mark: pump.budget.last,
+            drain_mark,
             began,
             slept_for: sleep_for,
             ended,
@@ -2008,6 +2029,7 @@ async fn reconcile_streams(
                 health_timeout,
                 Some(stream_endpoint),
                 scheduler.write_guard(),
+                Arc::clone(&budget.telemetry_queued),
             );
         }
     }

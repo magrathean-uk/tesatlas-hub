@@ -1217,12 +1217,20 @@ impl TeslaStreamSupervisor {
 
     /// Puts one event on the channel, waiting at most 10 s for room (R49).
     async fn emit(&self, event: StreamEvent, shutdown: &mut Shutdown) -> Emit {
+        let telemetry = matches!(event, StreamEvent::Telemetry { .. });
         let sent = until(shutdown, timeout(EVENT_QUEUE_WAIT, self.events.send(event))).await;
         match sent {
             None => Emit::Shutdown,
             Some(Err(_elapsed)) => Emit::QueueFull,
             Some(Ok(Err(_closed))) => Emit::ReceiverClosed,
-            Some(Ok(Ok(()))) => Emit::Sent,
+            Some(Ok(Ok(()))) => {
+                // One wake can cover several frames, including other cars.
+                // The per-car queues remain the only source of ordered events.
+                if telemetry && let Some(wake) = &self.telemetry_queued {
+                    wake.notify_one();
+                }
+                Emit::Sent
+            }
         }
     }
 

@@ -154,6 +154,7 @@ pub(crate) struct TeslaStreamSupervisor {
     endpoint_host: String,
     events: mpsc::Sender<StreamEvent>,
     power_gate: Option<Arc<StreamPowerGate>>,
+    telemetry_queued: Option<Arc<tokio::sync::Notify>>,
     audit_store: Option<HubStore>,
     /// The run's write guard (B2 fix round, P3b fix 2, R-P3bF2-1): `true` once the
     /// audit rows may no longer be written. The audit's session and request receipts
@@ -286,6 +287,7 @@ impl TeslaStreamSupervisor {
             endpoint_host,
             events,
             power_gate: None,
+            telemetry_queued: None,
             audit_store,
             write_guard: None,
             health_timeout: DEFAULT_HEALTH_TIMEOUT,
@@ -306,6 +308,11 @@ impl TeslaStreamSupervisor {
     /// receipt is written (nor completed) once it refuses.
     pub(crate) fn with_write_guard(mut self, guard: WriteRefusal) -> Self {
         self.write_guard = Some(guard);
+        self
+    }
+
+    pub(crate) fn with_telemetry_wake(mut self, wake: Arc<tokio::sync::Notify>) -> Self {
+        self.telemetry_queued = Some(wake);
         self
     }
 
