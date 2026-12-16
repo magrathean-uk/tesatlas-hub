@@ -851,3 +851,57 @@ fn offer_rechecks_coverage_after_selecting_a_seam_head() {
     assert!(!offered(after));
     assert!(offered(before));
 }
+
+#[test]
+fn a_failed_handback_after_the_offer_check_rolls_back_lease_and_bundle_selection() {
+    let (temporary, store) = try_test_store().unwrap();
+    let gate = store.try_acquire_publication_gate().unwrap();
+    let head = planned_head(temporary.path(), &store, &gate);
+    drop(gate);
+    let invite = store.create_pairing("seam", 30_000, i64::MAX).unwrap();
+    let device = store
+        .claim_pairing(invite.pairing_id, invite.secret(), "seam", 30_001)
+        .unwrap()
+        .device_id;
+    let digest = head.manifest.chunks[0].sha256;
+    let record = || {
+        store
+            .record_response_offers_at(
+                device,
+                head.vehicle_id,
+                OfferHead {
+                    receipt_id: &head.receipt_id,
+                    bootstrap: Some(BundleShape::HeadBound),
+                },
+                &[PackOffer {
+                    digest,
+                    kind: PackOfferKind::Physical,
+                }],
+                30_002,
+            )
+            .unwrap()
+    };
+    FAILED_HAND_BACK_BEFORE_OFFER_COMMIT.set(Some(2));
+    let outcome = record();
+    assert!(FAILED_HAND_BACK_BEFORE_OFFER_COMMIT.take().is_none());
+    assert!(store.collection_coverage_unreconciled().unwrap());
+    close_window(&store, 2);
+    assert!(!store.collection_coverage_unreconciled().unwrap());
+    assert_eq!(outcome, PackOfferRecord::HeadMoved);
+    assert!(
+        store
+            .offered_pack_for_digest_at(device, digest, 30_003)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        recorded_bundle_shape(
+            &store.open().unwrap(),
+            device,
+            head.vehicle_id,
+            head.snapshot_id
+        )
+        .unwrap()
+        .is_none()
+    );
+}

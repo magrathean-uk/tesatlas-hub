@@ -470,6 +470,13 @@ const LEDGER: &[Pin] = &[
             "Retry temporary source I/O and ambiguous SQLite space failures while rebasing. No changes to the fold, projection rows or encoded packs.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "db67df661409e702f7018c04dff4cae751bc0a686112e1f0dbb11883fcc985a2",
+        decision: Decision::NoOutputChange(
+            "Order the final seam lease commit with failed coverage writes. Only admission and rollback of offers change, never projected rows or packs.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -520,6 +527,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "a2a55ef11745a9ce3b7db3fbf6a7ccbcf3771196688b7120270120f244436a86",
     "ad9da342ab1ed46b4cb8a460103486f23560fedecb510e1d4f93390595825d21",
     "ccb48dfd778173d9be8351b0b9660860d2e7a24dde3562909b220badc975308b",
+    "52d766fff1fb5095865b918ab2534a04351db9beff0e70becc2733f63bd7793a",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

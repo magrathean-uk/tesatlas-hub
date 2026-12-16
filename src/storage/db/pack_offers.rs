@@ -110,6 +110,12 @@ fn device_pack_offers_table(connection: &Connection) -> Result<(), StoreError> {
     transaction.commit().map_err(StoreError::Migrate)
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAILED_HAND_BACK_BEFORE_OFFER_COMMIT: std::cell::Cell<Option<i64>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Only a bootstrap selects the representation for a subsequent bundle.
 /// Changes, rebases and prepared receipts can also lease physical packs.
 #[derive(Debug, Clone, Copy)]
@@ -415,7 +421,22 @@ impl HubStore {
                 params![device, vehicle, snapshot.to_string(), matches!(shape, BundleShape::Stable)],
             ).map_err(StoreError::Query)?;
         }
+        #[cfg(test)]
+        if let Some(seq) = FAILED_HAND_BACK_BEFORE_OFFER_COMMIT.take() {
+            mark_coverage_unreconciled(self.database_path.parent().unwrap(), seq);
+        }
+        // A failed coverage write can withhold the head in memory even
+        // while this transaction has exclusive access to persisted state.
+        let guard = if import_seam_present_in_connection(&transaction, &vehicle)? {
+            let Some(guard) = coverage_offer_guard(&self.database_path) else {
+                return Ok(PackOfferRecord::HeadMoved);
+            };
+            Some(guard)
+        } else {
+            None
+        };
         transaction.commit().map_err(StoreError::Query)?;
+        drop(guard);
         if unleased > 0 {
             tracing::info!(
                 %vehicle_id,

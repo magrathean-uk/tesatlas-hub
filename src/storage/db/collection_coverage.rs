@@ -1319,6 +1319,21 @@ fn unreconciled_coverage_key(database: &Path) -> PathBuf {
     std::fs::canonicalize(database).unwrap_or_else(|_| database.to_path_buf())
 }
 
+/// Order the last seam admission check and lease commit with a failed
+/// handback. The caller already owns the immediate SQLite transaction,
+/// which pins persisted coverage. Take this lock only for the commit,
+/// after resolving any older marks, and never wait for a writer under it.
+fn coverage_offer_guard(
+    database: &Path,
+) -> Option<std::sync::MutexGuard<'static, UnreconciledCoverage>> {
+    let key = unreconciled_coverage_key(database);
+    let registry = unreconciled_coverage();
+    if registry.get(&key).is_some_and(|pending| !pending.is_empty()) {
+        return None;
+    }
+    Some(registry)
+}
+
 /// Records that the handback of window `seq` did not reach the coverage of
 /// the store in `data_dir` (M03-T22).
 pub fn mark_coverage_unreconciled(data_dir: &Path, seq: i64) {
