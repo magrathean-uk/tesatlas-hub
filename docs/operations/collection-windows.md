@@ -162,6 +162,11 @@ window alone cannot establish that the car is being recorded.
   car's drives. A record ends after the newest stored row of the car's closed
   sessions and before any of its sessions still open, which the collector
   carries on (also across a restart).
+- For a car recorded from scratch, a change of state such as going to
+  sleep can arrive after the last session closes. The service checks
+  which state the signed history contains and schedules a refresh if it
+  falls behind. A transition during a build remains due for the next
+  pass. This check does not extend session coverage or contact the car.
 - Before each collector launch the service checks the stored login claim
   again, including immediately after setup. The store must record the Hub's
   role before capture starts. If that write fails, the supervisor retries

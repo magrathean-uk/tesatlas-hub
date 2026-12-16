@@ -96,6 +96,17 @@ async fn recorded_cars_without_a_database_import_offer_a_physical_bootstrap() {
         observed.states
     );
     let reopened = HubStore::open_existing(bed._dir.path()).unwrap();
+    // No drive or charge closed. A new state still needs to reach the
+    // physical reader without a second journey, wake or service restart.
+    assert!(!crate::db::lineage_publication_due(
+        bed._dir.path(),
+        bed.wall(),
+        false
+    ));
+    assert!(
+        crate::db::lineage_publication_due(bed._dir.path(), bed.wall(), true),
+        "unpublished recorder sleep is invisible to the supervisor"
+    );
     let changed = publish_physical_handback(&reopened, &bed.cursor_key, &run, &clock).unwrap();
     let updated = reopened
         .pending_physical_v3_control_admission_for_vehicle(cars[0])
@@ -104,6 +115,11 @@ async fn recorded_cars_without_a_database_import_offer_a_physical_bootstrap() {
     assert_ne!(updated.receipt_id, receipts[0], "{changed:?}");
     assert_eq!(updated.selected_car_id, mapping[0]);
     assert_eq!(updated.head_sequence, 2);
+    assert!(!crate::db::lineage_publication_due(
+        bed._dir.path(),
+        bed.wall(),
+        true
+    ));
     let now = i64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

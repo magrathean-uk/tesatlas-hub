@@ -903,6 +903,7 @@ struct HandbackBuild {
     packs: crate::import::source_db::seam::SeamPackPlan,
     stored: crate::db::ImportSeamStoredRows,
     plan: HandbackPlan,
+    recorder_state_id: Option<i64>,
     month_for: Option<crate::db::PendingPhysicalV3Admission>,
 }
 
@@ -1210,6 +1211,11 @@ fn build_vehicle_handback(
         }
         (source, Vec::new(), packs, stored, Some(roots))
     };
+    // Derive the marker from the same snapshot as the signed roots. If
+    // another transition arrives during packing, it still needs a pass.
+    let recorder_state_id = roots
+        .as_ref()
+        .map(|r| r.states.iter().map(|state| state.id).max().unwrap_or(0));
     let early_phase = crate::physical_publication::HandbackPhase::start(vehicle_id, "early_answer");
     let early = if let Some(kept) = kept
         && basis.seam_present
@@ -1340,6 +1346,7 @@ fn build_vehicle_handback(
         packs,
         stored,
         plan,
+        recorder_state_id,
         month_for: None,
     })))
 }
@@ -1583,6 +1590,14 @@ fn finish_vehicle_handback(
             }
             let published = head.publish(store, gate, vehicle_id, final_now)?;
             handback_crash_point("handback-rotated");
+            if let Some(state_id) = build.recorder_state_id {
+                store.record_published_recorder_state(
+                    gate,
+                    vehicle_id,
+                    &published.admission.receipt_id,
+                    state_id,
+                )?;
+            }
             build.month_for = Some(published.admission);
             if let Some(inputs) = changed.inputs.take() {
                 let _phase = HandbackPhase::start(vehicle_id, "inputs");

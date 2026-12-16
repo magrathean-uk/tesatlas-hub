@@ -23,14 +23,46 @@ const RECORDER_VEHICLES: &str = "FROM vehicles v
             'physical_v3_import_revision:' || v.vehicle_id,
             'import_publication_intent:' || v.vehicle_id))";
 
+// The recorder allocates a new, increasing state ID on each transition.
+// Compare the last state actually packed, never the clock or a later read
+// of a live table. The primary key supplies the last ID without a scan.
+const RECORDER_STATE_KEY: &str = "recorder_physical_state:";
+
 fn recorder_bootstrap_due_in(connection: &Connection) -> bool {
-    connection.query_row(&format!(
+    let sql = format!(
         "SELECT EXISTS(SELECT 1 {RECORDER_VEHICLES}
-            AND NOT EXISTS (SELECT 1 FROM pending_physical_v3_admissions WHERE vehicle_id=v.vehicle_id))"),
-        [],|row|row.get(0)).unwrap_or(false)
+           AND NOT EXISTS (
+               SELECT 1 FROM pending_physical_v3_admissions p
+                 JOIN hub_metadata m ON m.key = ?1 || p.vehicle_id
+                WHERE p.vehicle_id = v.vehicle_id
+                  AND m.value = p.receipt_id || ':' || COALESCE((
+                      SELECT state_id FROM materialised_states
+                       WHERE vehicle_id = p.vehicle_id ORDER BY state_id DESC LIMIT 1
+                  ), 0)))"
+    );
+    connection
+        .query_row(&sql, params![RECORDER_STATE_KEY], |row| row.get(0))
+        .unwrap_or(false)
 }
 
 impl HubStore {
+    /// Only acknowledge a recorder state after the corresponding signed
+    /// head is visible. A crash before this write leaves the refresh due.
+    pub(crate) fn record_published_recorder_state(
+        &self,
+        _gate: &PublicationGate,
+        vehicle_id: Uuid,
+        receipt: &str,
+        last_state_id: i64,
+    ) -> Result<(), StoreError> {
+        let connection = self.open()?;
+        put_metadata_in(
+            &connection,
+            &format!("{RECORDER_STATE_KEY}{vehicle_id}"),
+            &format!("{receipt}:{last_state_id}"),
+        )
+    }
+
     pub(crate) fn recorder_physical_vehicles(&self) -> Result<Vec<Uuid>, StoreError> {
         let connection = self.open_read_only_connection()?;
         let mut query = connection

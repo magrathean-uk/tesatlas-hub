@@ -248,9 +248,9 @@ pub fn v2_lineage_rebase_due(data_dir: &Path, now_ms: i64) -> bool {
     lineage_publication_due(data_dir, now_ms, false)
 }
 
-/// Use the supervisor's existing read-only probe for a newly discovered
-/// recorder car. Its first base can arrive after startup and before any
-/// session closes. A failed build obeys the normal publication backoff.
+/// Check a new recorder car and state transitions such as sleep that can
+/// follow the last session. Use the same read-only probe and publication
+/// backoff. Neither a state transition nor a probe seals any coverage.
 pub(crate) fn lineage_publication_due(data_dir: &Path, now_ms: i64, bootstrap: bool) -> bool {
     let database = data_dir.join("hub.sqlite");
     if !matches!(admit_catalogue_paths(&database), Ok(CatalogueAdmission::Admitted)) {
