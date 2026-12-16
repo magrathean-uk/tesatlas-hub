@@ -1844,3 +1844,30 @@ fn history_only_serve_refuses_a_failed_handback_before_binding() {
     }
     assert_eq!(hub.endpoint.connections(), 0);
 }
+
+#[test]
+fn non_unicode_cli_paths_reach_the_normal_parser_and_bad_migration_flags_are_usage_errors() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::OsStr::from_bytes(b"fixture-\xff.toml");
+    let help = Command::new(BIN)
+        .arg("--config")
+        .arg(path)
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(help.status.success(), "{help:?}");
+    assert!(
+        String::from_utf8_lossy(&help.stdout)
+            .to_ascii_lowercase()
+            .contains("usage:")
+    );
+    let invalid = Command::new(BIN)
+        .arg("migrate-names")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+    let report: serde_json::Value = serde_json::from_slice(&invalid.stdout).unwrap();
+    assert!(report.to_string().contains("usage: migrate-names"));
+    assert!(!String::from_utf8_lossy(&invalid.stderr).contains("panicked"));
+}
