@@ -863,12 +863,25 @@ fn rotate(
     let mut kept: Vec<Held> = Vec::new();
     let mut removed = 0;
     let mut failure: Option<String> = None;
-    for candidate in candidates {
+    // Select the newest authenticated generations from the front.
+    // Once protected, exhaust the remaining surplus from the back, so
+    // an interruption leaves the most recent recoverable copies in place.
+    let mut remaining = candidates.into_iter();
+    loop {
+        let retaining = kept.len() + 1 < keep;
+        let next = if retaining {
+            remaining.next()
+        } else {
+            remaining.next_back()
+        };
+        let Some(candidate) = next else {
+            break;
+        };
         if cancelled(cancel).is_err() {
             note("rotation was cancelled; no further generation was removed".to_owned());
             break;
         }
-        if kept.len() + 1 < keep {
+        if retaining {
             match hold_authenticated(
                 &destination.fd,
                 &destination.path,

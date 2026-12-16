@@ -1471,3 +1471,54 @@ fn design_later_98_encrypted_backup_leaves_out_a_pack_whose_expiry_a_fetch_obser
     );
     assert_eq!(pin_rows(store), 0, "the run released its pins");
 }
+
+#[test]
+fn data_recovery_rotation_interruption_removes_the_oldest_surplus_first() {
+    let rig = rig();
+    let oldest = rig.backup();
+    tick();
+    let middle = rig.backup();
+    tick();
+    let recent = rig.backup();
+    tick();
+    let retained = rig.backup();
+    tick();
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let trigger = cancel.clone();
+    let retained_path = retained.path.clone();
+    let checked = Rc::new(Cell::new(false));
+    let observed = checked.clone();
+    let attempts = Cell::new(0);
+    set_hook(move |stage, path| {
+        if stage == "rotation_member" && path == retained_path {
+            observed.set(true);
+        }
+        if stage == "rotate_remove" {
+            assert!(
+                observed.get(),
+                "authenticate the retained set before removing any surplus"
+            );
+            attempts.set(attempts.get() + 1);
+            if attempts.get() == 2 {
+                trigger.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        HookAction::Continue
+    });
+    let mut request = rig.request();
+    request.keep = std::num::NonZeroUsize::new(2);
+    request.cancel = Some(cancel.clone());
+    let latest = create_encrypted_backup(&rig.store, &request)
+        .expect("generation saved before cancellation");
+    clear_hook();
+    assert!(cancel.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(checked.get());
+    assert_eq!(latest.rotated_generations, 1);
+    assert!(latest.rotation_error.is_some());
+    assert!(
+        !oldest.path.exists(),
+        "only the oldest surplus should be gone"
+    );
+    rig.assert_only_good(&[&middle, &recent, &retained, &latest]);
+}
