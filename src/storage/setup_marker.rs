@@ -110,7 +110,9 @@ pub fn read(data_dir: &Path) -> Result<Option<Uuid>, SetupMarkerError> {
 /// installation is refused. Written 0600 through a synced temporary file.
 pub fn record(data_dir: &Path, installation_id: Uuid) -> Result<(), SetupMarkerError> {
     match read(data_dir)? {
-        Some(recorded) if recorded == installation_id => return Ok(()),
+        // A previous rename may have landed just before its directory
+        // sync failed. Visibility alone cannot complete that setup.
+        Some(recorded) if recorded == installation_id => return sync_marker_directory(data_dir),
         Some(_) => return Err(SetupMarkerError::CatalogueReplaced),
         None => {}
     }
@@ -131,13 +133,16 @@ pub fn record(data_dir: &Path, installation_id: Uuid) -> Result<(), SetupMarkerE
             file.write_all(b"\n")?;
             file.sync_all()
         })
-        .and_then(|()| fs::rename(&staged, marker_path(data_dir)))
-        .and_then(|()| fs::File::open(data_dir)?.sync_all());
+        .and_then(|()| fs::rename(&staged, marker_path(data_dir)));
     if let Err(error) = written {
         let _ = fs::remove_file(&staged);
         return Err(unavailable(error));
     }
-    Ok(())
+    sync_marker_directory(data_dir)
+}
+
+fn sync_marker_directory(data_dir: &Path) -> Result<(), SetupMarkerError> {
+    durable_directory(data_dir).map_err(SetupMarkerError::MarkerUnavailable)
 }
 
 /// The check before `hub.sqlite` is created or initialised: with a marker,
@@ -195,7 +200,7 @@ fn check_catalogue_with(data_dir: &Path, lock: LifetimeLock<'_>) -> Result<(), S
     if found != recorded {
         return Err(SetupMarkerError::CatalogueReplaced);
     }
-    Ok(())
+    sync_marker_directory(data_dir)
 }
 
 /// Without a marker (DEC-120): a Hub from before the marker, or one that lost
@@ -416,6 +421,13 @@ fn durable_directory(directory: &Path) -> Result<(), String> {
 /// `secrets/` itself, made durable again: a start after a failed barrier, or
 /// after a stop before it, completes it before the Hub starts as a new one.
 fn make_quarantines_durable(data_dir: &Path) -> Result<(), SetupMarkerError> {
+    inspect_quarantines(data_dir, |path| fs::symlink_metadata(path))
+}
+
+fn inspect_quarantines(
+    data_dir: &Path,
+    inspect: impl Fn(&Path) -> io::Result<fs::Metadata>,
+) -> Result<(), SetupMarkerError> {
     let secrets = data_dir.join("secrets");
     let entries = match fs::read_dir(&secrets) {
         Ok(entries) => entries,
@@ -426,11 +438,18 @@ fn make_quarantines_durable(data_dir: &Path) -> Result<(), SetupMarkerError> {
     for entry in entries {
         let entry = entry.map_err(|error| SetupMarkerError::EarlierSetupUnknown(error.kind().to_string()))?;
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
-        let holds_keyring = name.starts_with(KEYRING_QUARANTINE_PREFIX)
-            && fs::symlink_metadata(entry.path().join(crate::auth::credential_keys::KEYRING_NAME))
-                .is_ok_and(|metadata| metadata.file_type().is_file());
-        if holds_keyring && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            moved.push(name);
+        if !name.starts_with(KEYRING_QUARANTINE_PREFIX) {
+            continue;
+        }
+        let unknown = |error: io::Error| SetupMarkerError::EarlierSetupUnknown(error.kind().to_string());
+        if !entry.file_type().map_err(unknown)?.is_dir() {
+            continue;
+        }
+        match inspect(&entry.path().join(crate::auth::credential_keys::KEYRING_NAME)) {
+            Ok(metadata) if metadata.file_type().is_file() => moved.push(name),
+            Ok(_) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(unknown(error)),
         }
     }
     moved.sort();
@@ -1137,6 +1156,52 @@ mod tests {
             .iter()
             .filter(|(operation, regular, _, found)| *operation == expected && !regular && *found == inode)
             .count()
+    }
+
+    #[test]
+    fn matching_setup_marker_retries_the_parent_barrier_before_setup_or_startup() {
+        use crate::platform::private_directory::{with_directory_sync_faults, with_sync_observations};
+        let folder = crate::private_tempdir().unwrap();
+        let store = crate::db::HubStore::initialize(folder.path()).unwrap();
+        let id = store.installation_id().unwrap();
+        drop(store);
+        let (first, _) = with_directory_sync_faults(|| record(folder.path(), id));
+        assert_eq!(read(folder.path()), Ok(Some(id)), "the rename landed");
+        let (retry, _) = with_directory_sync_faults(|| record(folder.path(), id));
+        let (start, _) = with_directory_sync_faults(|| check_catalogue(folder.path()));
+        assert!(
+            [&first, &retry, &start].into_iter().all(|result|
+                matches!(result, Err(SetupMarkerError::MarkerUnavailable(_)))),
+            "first={first:?} retry={retry:?} start={start:?}"
+        );
+        assert_eq!(record(folder.path(), Uuid::new_v4()), Err(SetupMarkerError::CatalogueReplaced));
+        let (accepted, events) = with_sync_observations(|| check_catalogue(folder.path()));
+        assert_eq!(accepted, Ok(()));
+        assert!(directory_barriers(&events, folder.path()) >= 1);
+        let (retry, events) = with_sync_observations(|| record(folder.path(), id));
+        assert_eq!(retry, Ok(()));
+        assert!(directory_barriers(&events, folder.path()) >= 1);
+    }
+
+    #[test]
+    fn quarantine_scan_distinguishes_absent_children_from_inspection_errors() {
+        use crate::platform::private_directory::with_sync_observations;
+        let folder = catalogue_beside(true);
+        check_catalogue(folder.path()).unwrap();
+        let moved = quarantine_folders(folder.path());
+        assert_eq!(moved.len(), 1);
+        let damaged_read = inspect_quarantines(folder.path(), |_| {
+            Err(io::Error::other("temporary inspection failure"))
+        });
+        assert!(matches!(damaged_read, Err(SetupMarkerError::EarlierSetupUnknown(_))),
+            "unexpected inspection result {damaged_read:?}");
+        let missing = folder.path().join("secrets").join(format!("{KEYRING_QUARANTINE_PREFIX}empty"));
+        fs::create_dir(&missing).unwrap();
+        let (checked, events) = with_sync_observations(|| check_catalogue(folder.path()));
+        assert_eq!(checked, Ok(()));
+        assert!(directory_barriers(&events, &moved[0]) >= 1);
+        assert!(directory_barriers(&events, &folder.path().join("secrets")) >= 1);
+        assert_eq!(directory_barriers(&events, &missing), 0);
     }
 
     #[test]
