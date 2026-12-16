@@ -551,6 +551,7 @@
       "paths": [
         "examples/interop_fixture.rs",
         "examples/sentry_test_event.rs",
+        "tests/interop/native_http.rs",
         "tests/interop/scenario.json",
         "tests/interop/seed.rs",
         "tools/interop/README.md",
