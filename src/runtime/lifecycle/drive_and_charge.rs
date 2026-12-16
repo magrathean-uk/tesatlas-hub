@@ -70,6 +70,10 @@ fn position_from_sample(
 /// movement trigger, so the unit has one notion of "moved".
 pub(crate) const K_DMIN_KM: f64 = 0.1;
 
+/// The source recorder's minimum measured distance. Use the same
+/// threshold for the discrepancy warning when no trip was retained.
+const MIN_MEASURED_TRIP_KM: f64 = 0.01;
+
 /// Longest time between two standalone positions of a parked car (C1 R53):
 /// 15 minutes.
 ///
@@ -836,7 +840,10 @@ fn finalize_drive(
     let distance_km = if kept {
         distance_km
     } else if let Some(measured) = open.measured_short_distance() {
-        Some(measured)
+        // Admission depends on the actual emitted endpoints. Once they
+        // qualify, keep the same trusted, time-bounded parked odometer
+        // as a longer drive without moving the first position or time.
+        distance_km.filter(|km| *km >= measured).or(Some(measured))
     } else {
         return Ok(None);
     };
@@ -2961,7 +2968,7 @@ fn note_unaccounted_movement(
     let at = observation.parsed.vehicle_timestamp_ms;
     if let Some((previous_at_ms, previous)) = state.parked_odometer
         && at > previous_at_ms
-        && km - previous >= K_DMIN_KM
+        && km - previous >= MIN_MEASURED_TRIP_KM
     {
         state.unaccounted_movement = Some(UnaccountedMovement {
             count: state

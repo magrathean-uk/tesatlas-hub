@@ -1742,7 +1742,7 @@ impl OpenDrive {
             && self.last_position_date_ms? > endpoints.first_ms
             && self.odometer_is_known()
             && km.is_finite()
-            && km >= 0.01)
+            && km >= MIN_MEASURED_TRIP_KM)
             .then_some(km)
     }
 }

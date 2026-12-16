@@ -596,6 +596,13 @@ const LEDGER: &[Pin] = &[
             "Issue 239: capacity admission previews the exact same published seam forms, then rolls back the spool. It neither changes the emitted rows of an admitted successor nor invalidates a prior projection.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "dfdc9b738d4f617f33bd52af1fc2e015cca2d6fdfff9d62fff2caaf5c910d038",
+        decision: Decision::NoOutputChange(
+            "Issue 326: only continuous recorder short trips and their per-car movement diagnostic change. Source rows and imported projection snapshots use neither rule.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -664,6 +671,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "eba950702c8286a50ebe7c9637a8bb605a75f2d15a8907de14551bdf867de79c",
     "c4ecdbbc806af75890ccc12361168dd9cdcb5cd9ef282fdaacb1845fd6f5e839",
     "5eaf67e86188f2a6c941eae2cde9ad2e1f2f60e7adba2a416bf96ac54993b083",
+    "17202b0b41883eec49a57e9348b26a877f5d9f70d1ba7b41ba040a57e40700ef",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

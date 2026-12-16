@@ -961,3 +961,87 @@ fn continuous_recorder_uses_measured_trip_endpoints_without_counting_a_parked_le
         assert_eq!(rows.positions.len(), 3);
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn continuous_recorder_warns_about_short_motion_without_inventing_a_parked_lead() {
+    use crate::lifecycle::drive_tests::{T0, driving, parked};
+    for (seen, miles, gap) in [
+        (false, 0.006, false),
+        (false, 0.0063, true),
+        (false, 0.033333, true),
+        (true, 0.033333, true),
+    ] {
+        let dir = crate::private_tempdir().unwrap();
+        let store = HubStore::initialize(dir.path())
+            .unwrap()
+            .for_recording_run(true);
+        let (source, car) = test_registered_vehicle(&store);
+        let mut samples = vec![parked(1, T0, 10.0, Some(1000.0))];
+        if seen {
+            // A single moving observation in a four-second wake. Only
+            // 3.35 m of the odometer advance follow that observation.
+            samples.push(driving(2, T0 + 317_904, 10.00043, Some(1000.03125)));
+        }
+        samples.push(parked(3, T0 + 319_087, 10.00046, Some(1000.0 + miles)));
+        feed_owner_samples(&store, &source, &car, &samples);
+        assert!(
+            store
+                .materialised_history(car.vehicle_id)
+                .unwrap()
+                .drives
+                .is_empty()
+        );
+        let record = store.load_lifecycle_state(car.vehicle_id).unwrap().unwrap();
+        let state = crate::lifecycle::OpenSessionState::decode(&record.open_session_json).unwrap();
+        assert_eq!(
+            state
+                .unaccounted_movement
+                .map(|m| (m.count, m.previous_at_ms, m.observed_at_ms)),
+            gap.then_some((1, T0, T0 + 319_087)),
+            "seen {seen}, miles {miles}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn continuous_recorder_uses_a_recent_parked_odometer_without_adding_an_early_point() {
+    use crate::lifecycle::drive_tests::{T0, driving, parked};
+    let directory = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(directory.path())
+        .unwrap()
+        .for_recording_run(true);
+    let (source, car) = test_registered_vehicle(&store);
+    let first = T0 + 114_000;
+    let stop = first + 3_000;
+    feed_owner_samples(
+        &store,
+        &source,
+        &car,
+        &[
+            parked(1, T0, 10.0, Some(1000.0)),
+            driving(2, first, 10.0002, Some(1000.015)),
+            parked(3, stop, 10.00046, Some(1000.033333)),
+        ],
+    );
+    let rows = store.materialised_history(car.vehicle_id).unwrap();
+    assert_eq!(rows.drives.len(), 1);
+    let drive = &rows.drives[0];
+    assert_eq!((drive.start_date_ms, drive.end_date_ms), (first, stop));
+    let mut times = rows
+        .positions
+        .iter()
+        .filter(|p| p.drive_id == Some(drive.id))
+        .map(|p| p.date_ms)
+        .collect::<Vec<_>>();
+    times.sort_unstable();
+    assert_eq!(times, [first, stop]);
+    // A valid parked origin contributes the same measured distance
+    // as it would for a longer trip. No earlier route point is known.
+    assert!(
+        (drive.distance_km.unwrap() - 0.033333 * 1.609344).abs() < 1.0e-6,
+        "{:?}",
+        drive.distance_km
+    );
+}
