@@ -178,6 +178,8 @@ struct SourceDbMigrationProgressState {
     completed_rows: u64,
     source_total_rows: Option<u64>,
     progress_total_rows: Option<u64>,
+    pending: std::collections::VecDeque<SourceDbMigrationProgressEvent>,
+    delivering: bool,
 }
 
 const FINALIZATION_PROGRESS_DIVISOR: u64 = 4;
@@ -190,6 +192,47 @@ fn progress_total_rows(source_total_rows: u64) -> u64 {
 struct SourceDbMigrationProgressReporterInner {
     state: Mutex<SourceDbMigrationProgressState>,
     callback: Box<dyn Fn(SourceDbMigrationProgressEvent) + Send + Sync>,
+}
+
+impl SourceDbMigrationProgressReporterInner {
+    /// Enqueue under the same lock that orders row counts. One caller
+    /// drains the queue without holding the lock across user code. A
+    /// concurrent or reentrant report joins the queue in that order.
+    fn update(
+        &self,
+        apply: impl FnOnce(
+            &mut SourceDbMigrationProgressState,
+        ) -> Option<SourceDbMigrationProgressEvent>,
+    ) {
+        let lock = || {
+            self.state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let mut state = lock();
+        let Some(event) = apply(&mut state) else {
+            return;
+        };
+        state.pending.push_back(event);
+        if state.delivering {
+            return;
+        }
+        state.delivering = true;
+        while let Some(next) = state.pending.pop_front() {
+            drop(state);
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.callback)(next)));
+            state = lock();
+            if let Err(payload) = result {
+                // Preserve queued reports for the next caller and propagate
+                // the observer's failure without poisoning the state lock.
+                state.delivering = false;
+                drop(state);
+                std::panic::resume_unwind(payload);
+            }
+        }
+        state.delivering = false;
+    }
 }
 
 /// Cloneable optional progress sink shared by the capture and finalization
@@ -219,11 +262,7 @@ impl SourceDbMigrationProgressReporter {
         let Some(inner) = &self.inner else {
             return;
         };
-        let event = {
-            let mut state = inner
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.update(|state| {
             if state
                 .source_total_rows
                 .is_some_and(|established| established != total_rows)
@@ -233,7 +272,7 @@ impl SourceDbMigrationProgressReporter {
                     rejected_total_rows = total_rows,
                     "ignored inconsistent source database migration progress total"
                 );
-                return;
+                return None;
             }
             state.source_total_rows = Some(total_rows);
             let progress_total_rows = progress_total_rows(total_rows);
@@ -242,26 +281,26 @@ impl SourceDbMigrationProgressReporter {
             state.completed_rows = state
                 .completed_rows
                 .max(completed_rows.min(maximum_incomplete_rows));
-            SourceDbMigrationProgressEvent::new(phase, state.completed_rows, progress_total_rows)
-        };
-        (inner.callback)(event);
+            Some(SourceDbMigrationProgressEvent::new(
+                phase,
+                state.completed_rows,
+                progress_total_rows,
+            ))
+        });
     }
 
     pub fn transition(&self, phase: SourceDbMigrationPhase) {
         let Some(inner) = &self.inner else {
             return;
         };
-        let event = {
-            let state = inner
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(total_rows) = state.progress_total_rows else {
-                return;
-            };
-            SourceDbMigrationProgressEvent::new(phase, state.completed_rows, total_rows)
-        };
-        (inner.callback)(event);
+        inner.update(|state| {
+            let total_rows = state.progress_total_rows?;
+            Some(SourceDbMigrationProgressEvent::new(
+                phase,
+                state.completed_rows,
+                total_rows,
+            ))
+        });
     }
 
     pub fn advance_finalizing(&self, numerator: u64, denominator: u64) {
@@ -271,16 +310,9 @@ impl SourceDbMigrationProgressReporter {
         let Some(inner) = &self.inner else {
             return;
         };
-        let event = {
-            let mut state = inner
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (Some(source_total_rows), Some(progress_total_rows)) =
-                (state.source_total_rows, state.progress_total_rows)
-            else {
-                return;
-            };
+        inner.update(|state| {
+            let source_total_rows = state.source_total_rows?;
+            let progress_total_rows = state.progress_total_rows?;
             let finalization_rows = progress_total_rows.saturating_sub(source_total_rows);
             let bounded_numerator = numerator.min(denominator);
             let advanced = ((u128::from(finalization_rows) * u128::from(bounded_numerator))
@@ -289,31 +321,25 @@ impl SourceDbMigrationProgressReporter {
                 .saturating_add(advanced)
                 .min(progress_total_rows.saturating_sub(1));
             state.completed_rows = state.completed_rows.max(target);
-            SourceDbMigrationProgressEvent::new(
+            Some(SourceDbMigrationProgressEvent::new(
                 SourceDbMigrationPhase::Finalizing,
                 state.completed_rows,
                 progress_total_rows,
-            )
-        };
-        (inner.callback)(event);
+            ))
+        });
     }
 
     pub fn complete(&self, phase: SourceDbMigrationPhase) {
         let Some(inner) = &self.inner else {
             return;
         };
-        let event = {
-            let mut state = inner
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(total_rows) = state.progress_total_rows else {
-                return;
-            };
+        inner.update(|state| {
+            let total_rows = state.progress_total_rows?;
             state.completed_rows = total_rows;
-            SourceDbMigrationProgressEvent::new(phase, total_rows, total_rows)
-        };
-        (inner.callback)(event);
+            Some(SourceDbMigrationProgressEvent::new(
+                phase, total_rows, total_rows,
+            ))
+        });
     }
 }
 
@@ -361,6 +387,82 @@ mod tests {
             serde_json::to_string(&event).expect("progress JSON"),
             r#"{"event":"migration_progress","completedRows":123,"totalRows":456,"phase":"positions"}"#
         );
+    }
+
+    #[test]
+    fn overlapping_reports_deliver_every_phase_in_order() {
+        use SourceDbMigrationPhase::{Complete, Finalizing, Positions};
+        use std::sync::mpsc::channel;
+
+        let (entered, first) = channel();
+        let (resume, blocked) = channel();
+        let blocked = Mutex::new(blocked);
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&observed);
+        let reporter = SourceDbMigrationProgressReporter::new(move |event| {
+            if event.completed_rows == 1 {
+                entered.send(()).unwrap();
+                blocked
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+            }
+            captured
+                .lock()
+                .unwrap()
+                .push((event.phase, event.completed_rows));
+        });
+        std::thread::scope(|scope| {
+            scope.spawn(|| reporter.report(Positions, 1, 80));
+            first.recv_timeout(Duration::from_secs(5)).unwrap();
+            reporter.report(Positions, 70, 80);
+            reporter.transition(Finalizing);
+            reporter.advance_finalizing(1, 2);
+            reporter.complete(Complete);
+            resume.send(()).unwrap();
+        });
+        assert_eq!(
+            *observed.lock().unwrap(),
+            [
+                (Positions, 1),
+                (Positions, 70),
+                (Finalizing, 70),
+                (Finalizing, 90),
+                (Complete, 100)
+            ],
+        );
+    }
+
+    #[test]
+    fn progress_callback_can_report_again_and_recover_from_a_panic() {
+        use SourceDbMigrationPhase::Charges;
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::sync::OnceLock;
+
+        let handle = Arc::new(OnceLock::<SourceDbMigrationProgressReporter>::new());
+        let weak = Arc::downgrade(&handle);
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&observed);
+        let reporter = handle.get_or_init(|| {
+            SourceDbMigrationProgressReporter::new(move |event| {
+                if event.completed_rows == 1 {
+                    weak.upgrade()
+                        .unwrap()
+                        .get()
+                        .unwrap()
+                        .report(Charges, 2, 80);
+                }
+                if event.completed_rows == 3 {
+                    panic!("synthetic observer failure");
+                }
+                captured.lock().unwrap().push(event.completed_rows);
+            })
+        });
+        reporter.report(Charges, 1, 80);
+        assert!(catch_unwind(AssertUnwindSafe(|| reporter.report(Charges, 3, 80))).is_err());
+        reporter.report(Charges, 4, 80);
+        assert_eq!(*observed.lock().unwrap(), [1, 2, 4]);
     }
 
     #[test]
