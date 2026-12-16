@@ -240,14 +240,30 @@ fn write_projection_sqlite(
         insert_legacy_positions(&transaction, &request.snapshot.positions)?;
     } else {
         insert_cars(&transaction, &request.snapshot.cars, true)?;
-        insert_drives(&transaction, &request.snapshot.drives)?;
-        insert_charges(&transaction, &request.snapshot.charges)?;
-        insert_positions(&transaction, &request.snapshot.positions)?;
+        insert_drives(
+            &transaction,
+            &request.snapshot.drives,
+            PackPageWrites::Automatic,
+        )?;
+        insert_charges(
+            &transaction,
+            &request.snapshot.charges,
+            PackPageWrites::Automatic,
+        )?;
+        insert_positions(
+            &transaction,
+            &request.snapshot.positions,
+            PackPageWrites::Automatic,
+        )?;
     }
-    insert_charge_samples(&transaction, &request.snapshot.charge_samples)?;
+    insert_charge_samples(
+        &transaction,
+        &request.snapshot.charge_samples,
+        PackPageWrites::Automatic,
+    )?;
     if schema == HUB_PROJECTION_SCHEMA_V2 {
-        insert_states(&transaction, states)?;
-        insert_updates(&transaction, updates)?;
+        insert_states(&transaction, states, PackPageWrites::Automatic)?;
+        insert_updates(&transaction, updates, PackPageWrites::Automatic)?;
     }
     crate::durability_fault::check(crate::durability_fault::DurabilityFaultPoint::PackSqliteCommit)
         .map_err(ProjectionPackError::Durability)?;

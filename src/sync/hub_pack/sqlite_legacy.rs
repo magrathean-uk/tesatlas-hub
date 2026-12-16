@@ -41,6 +41,83 @@ fn insert_metadata(
     Ok(())
 }
 
+// A data INSERT at max_page_count and a physical write to a full disk
+// both return SQLITE_FULL. Keep the journal in memory and disable automatic
+// dirty-page writes during each batch. Only an INSERT in this phase can
+// classify FULL as a protocol limit. Real writes are explicit, and keep
+// their original SQLite error. Staging files are private and disposable.
+#[derive(Clone, Copy)]
+enum PackPageWrites {
+    Automatic,
+    Delta,
+}
+
+impl PackPageWrites {
+    fn before_row(
+        self,
+        tx: &rusqlite::Transaction<'_>,
+        index: usize,
+    ) -> Result<(), ProjectionPackError> {
+        if matches!(self, Self::Delta) && index != 0 && index.is_multiple_of(256) {
+            // Bound dirty memory without changing canonical insertion order,
+            // transaction boundaries or the published schema.
+            tx.pragma_update(None, "cache_spill", true)
+                .map_err(ProjectionPackError::ConfigureSqlite)?;
+            tx.cache_flush().map_err(ProjectionPackError::Commit)?;
+            tx.pragma_update(None, "cache_spill", false)
+                .map_err(ProjectionPackError::ConfigureSqlite)?;
+        }
+        Ok(())
+    }
+}
+
+fn delta_capacity_error(error: ProjectionPackError) -> ProjectionPackError {
+    match &error {
+        ProjectionPackError::Insert(source) | ProjectionPackError::CreateSchema(source)
+            if source.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) =>
+        {
+            ProjectionPackError::Protocol(ProtocolError::PackTooLarge)
+        }
+        _ => error,
+    }
+}
+
+fn bound_delta_pages(
+    connection: &Connection,
+    limits: ProtocolLimits,
+) -> Result<(), ProjectionPackError> {
+    let page_bytes: u32 = connection
+        .pragma_query_value(None, "page_size", |row| row.get(0))
+        .map_err(ProjectionPackError::ConfigureSqlite)?;
+    let pages = limits
+        .max_uncompressed_pack_bytes
+        .checked_div(u64::from(page_bytes))
+        .ok_or_else(|| invalid("delta database has a zero page size"))?;
+    if pages == 0 {
+        return Err(ProjectionPackError::Protocol(ProtocolError::PackTooLarge));
+    }
+    let applied: u32 = connection
+        .pragma_update_and_check(
+            None,
+            "max_page_count",
+            i64::try_from(pages).unwrap_or(i64::MAX),
+            |row| row.get(0),
+        )
+        .map_err(ProjectionPackError::ConfigureSqlite)?;
+    // SQLite silently lifts an undersized cap to the existing schema size.
+    if applied == 0 || u64::from(applied) > pages {
+        return Err(ProjectionPackError::Protocol(ProtocolError::PackTooLarge));
+    }
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             PRAGMA synchronous = FULL;
+             PRAGMA journal_mode = MEMORY;
+             PRAGMA cache_spill = OFF;",
+        )
+        .map_err(ProjectionPackError::ConfigureSqlite)
+}
+
 fn write_delta_rows(
     path: &Path,
     request: &ProjectionDeltaPackRequest<'_>,
@@ -52,39 +129,33 @@ fn write_delta_rows(
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(ProjectionPackError::OpenSqlite)?;
-    connection
+    bound_delta_pages(&connection, limits)?;
+    let schema = connection
+        .unchecked_transaction()
+        .map_err(ProjectionPackError::BeginTransaction)?;
+    schema
         .execute_batch(
-            "PRAGMA foreign_keys = OFF;
-             PRAGMA synchronous = FULL;
-             CREATE TABLE tombstones (
+            "CREATE TABLE tombstones (
                  entity TEXT NOT NULL,
                  entity_id INTEGER NOT NULL CHECK(entity_id > 0),
                  car_id INTEGER NOT NULL CHECK(car_id > 0),
                  PRIMARY KEY(entity, entity_id)
              ) STRICT, WITHOUT ROWID;",
         )
-        .map_err(ProjectionPackError::CreateSchema)?;
+        .map_err(ProjectionPackError::CreateSchema)
+        .map_err(delta_capacity_error)?;
+    schema.commit().map_err(ProjectionPackError::Commit)?;
     let transaction = connection
         .unchecked_transaction()
         .map_err(ProjectionPackError::BeginTransaction)?;
-    transaction
-        .execute("DELETE FROM hub_pack_metadata", [])
-        .map_err(ProjectionPackError::Insert)?;
-    insert_delta_metadata(&transaction, request, row_count)?;
-    insert_cars(&transaction, &request.delta.cars, true)?;
-    insert_car_settings(&transaction, &request.delta.car_settings)?;
-    insert_drives(&transaction, &request.delta.drives)?;
-    insert_charges(&transaction, &request.delta.charges)?;
-    insert_positions(&transaction, &request.delta.positions)?;
-    insert_charge_samples(&transaction, &request.delta.charge_samples)?;
-    insert_states(&transaction, &request.delta.states)?;
-    insert_updates(&transaction, &request.delta.updates)?;
-    insert_tombstones(&transaction, &request.delta.tombstones)?;
+    insert_delta_contents(&transaction, request, row_count).map_err(delta_capacity_error)?;
     crate::durability_fault::check(crate::durability_fault::DurabilityFaultPoint::PackSqliteCommit)
         .map_err(ProjectionPackError::Durability)?;
     transaction.commit().map_err(ProjectionPackError::Commit)?;
     connection
-        .execute_batch("PRAGMA optimize; VACUUM;")
+        .execute_batch(
+            "PRAGMA cache_spill = ON; PRAGMA journal_mode = DELETE; PRAGMA optimize; VACUUM;",
+        )
         .map_err(ProjectionPackError::FinalizeSqlite)?;
     connection
         .pragma_update(None, "application_id", SQLITE_HUB_PROJECTION_APPLICATION_ID)
@@ -102,7 +173,31 @@ fn write_delta_rows(
     if integrity != "ok" {
         return Err(ProjectionPackError::IntegrityFailure);
     }
-    let _ = limits;
+    Ok(())
+}
+
+fn insert_delta_contents(
+    transaction: &rusqlite::Transaction<'_>,
+    request: &ProjectionDeltaPackRequest<'_>,
+    row_count: u64,
+) -> Result<(), ProjectionPackError> {
+    transaction
+        .execute("DELETE FROM hub_pack_metadata", [])
+        .map_err(ProjectionPackError::Insert)?;
+    insert_delta_metadata(transaction, request, row_count)?;
+    insert_cars(transaction, &request.delta.cars, true)?;
+    insert_car_settings(transaction, &request.delta.car_settings)?;
+    insert_drives(transaction, &request.delta.drives, PackPageWrites::Delta)?;
+    insert_charges(transaction, &request.delta.charges, PackPageWrites::Delta)?;
+    insert_positions(transaction, &request.delta.positions, PackPageWrites::Delta)?;
+    insert_charge_samples(
+        transaction,
+        &request.delta.charge_samples,
+        PackPageWrites::Delta,
+    )?;
+    insert_states(transaction, &request.delta.states, PackPageWrites::Delta)?;
+    insert_updates(transaction, &request.delta.updates, PackPageWrites::Delta)?;
+    insert_tombstones(transaction, &request.delta.tombstones)?;
     Ok(())
 }
 
@@ -186,7 +281,11 @@ fn insert_tombstones(
              VALUES (?1, ?2, ?3)",
         )
         .map_err(ProjectionPackError::Prepare)?;
-    for row in source_owned_tombstones_in_canonical_order(values) {
+    for (index, row) in source_owned_tombstones_in_canonical_order(values)
+        .into_iter()
+        .enumerate()
+    {
+        PackPageWrites::Delta.before_row(transaction, index)?;
         statement
             .execute(params![row.entity.as_str(), row.id, row.car_id])
             .map_err(ProjectionPackError::Insert)?;
@@ -197,6 +296,7 @@ fn insert_tombstones(
 fn insert_states(
     transaction: &rusqlite::Transaction<'_>,
     values: &[ProjectionState],
+    writes: PackPageWrites,
 ) -> Result<(), ProjectionPackError> {
     let mut rows = values.iter().collect::<Vec<_>>();
     rows.sort_unstable_by_key(|row| row.id);
@@ -206,7 +306,8 @@ fn insert_states(
              VALUES (?1, ?2, ?3, ?4, ?5)",
         )
         .map_err(ProjectionPackError::Prepare)?;
-    for row in rows {
+    for (index, row) in rows.into_iter().enumerate() {
+        writes.before_row(transaction, index)?;
         statement
             .execute(params![
                 row.id,
@@ -223,6 +324,7 @@ fn insert_states(
 fn insert_updates(
     transaction: &rusqlite::Transaction<'_>,
     values: &[ProjectionUpdate],
+    writes: PackPageWrites,
 ) -> Result<(), ProjectionPackError> {
     let mut rows = values.iter().collect::<Vec<_>>();
     rows.sort_unstable_by_key(|row| row.id);
@@ -232,7 +334,8 @@ fn insert_updates(
              VALUES (?1, ?2, ?3, ?4, ?5)",
         )
         .map_err(ProjectionPackError::Prepare)?;
-    for row in rows {
+    for (index, row) in rows.into_iter().enumerate() {
+        writes.before_row(transaction, index)?;
         statement
             .execute(params![
                 row.id,
@@ -613,6 +716,7 @@ fn insert_cars(
 fn insert_drives(
     transaction: &rusqlite::Transaction<'_>,
     values: &[ProjectionDrive],
+    writes: PackPageWrites,
 ) -> Result<(), ProjectionPackError> {
     let mut rows = values.iter().collect::<Vec<_>>();
     rows.sort_unstable_by_key(|row| row.id);
@@ -632,7 +736,8 @@ fn insert_drives(
              )",
         )
         .map_err(ProjectionPackError::Prepare)?;
-    for row in rows {
+    for (index, row) in rows.into_iter().enumerate() {
+        writes.before_row(transaction, index)?;
         statement
             .execute(params![
                 row.id,
@@ -673,6 +778,7 @@ fn insert_drives(
 fn insert_charges(
     transaction: &rusqlite::Transaction<'_>,
     values: &[ProjectionCharge],
+    writes: PackPageWrites,
 ) -> Result<(), ProjectionPackError> {
     let mut rows = values.iter().collect::<Vec<_>>();
     rows.sort_unstable_by_key(|row| row.id);
@@ -692,7 +798,8 @@ fn insert_charges(
              )",
         )
         .map_err(ProjectionPackError::Prepare)?;
-    for row in rows {
+    for (index, row) in rows.into_iter().enumerate() {
+        writes.before_row(transaction, index)?;
         statement
             .execute(params![
                 row.id,
@@ -731,6 +838,7 @@ fn insert_charges(
 fn insert_positions(
     transaction: &rusqlite::Transaction<'_>,
     values: &[ProjectionPosition],
+    writes: PackPageWrites,
 ) -> Result<(), ProjectionPackError> {
     let mut rows = values.iter().collect::<Vec<_>>();
     rows.sort_unstable_by_key(|row| row.id);
@@ -751,7 +859,8 @@ fn insert_positions(
              )",
         )
         .map_err(ProjectionPackError::Prepare)?;
-    for row in rows {
+    for (index, row) in rows.into_iter().enumerate() {
+        writes.before_row(transaction, index)?;
         statement
             .execute(params![
                 row.id,
@@ -793,6 +902,7 @@ fn insert_positions(
 fn insert_charge_samples(
     transaction: &rusqlite::Transaction<'_>,
     values: &[ProjectionChargeSample],
+    writes: PackPageWrites,
 ) -> Result<(), ProjectionPackError> {
     let mut rows = values.iter().collect::<Vec<_>>();
     rows.sort_unstable_by_key(|row| row.id);
@@ -811,7 +921,8 @@ fn insert_charge_samples(
              )",
         )
         .map_err(ProjectionPackError::Prepare)?;
-    for row in rows {
+    for (index, row) in rows.into_iter().enumerate() {
+        writes.before_row(transaction, index)?;
         statement
             .execute(params![
                 row.id,
