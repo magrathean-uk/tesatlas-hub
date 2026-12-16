@@ -794,6 +794,23 @@ impl VehicleScheduler {
         } else {
             Some(deadline_after(now, delay))
         };
+        // An open stream can go silent when a parked vehicle falls
+        // asleep. A transient response is not proof of sleep. Ask for
+        // the account state once, respecting the ordinary state cadence
+        // and the shared list floor, without moving the data retry.
+        if self.continuous_recording
+            && vehicle.phase == PollPhase::Online
+            && vehicle.hold == VehicleHold::None
+            && vehicle.reported_state.as_deref() == Some("online")
+            && class == ErrorClass::Transient
+            && http_status != Some(408)
+        {
+            let due = self.account.last_discovery.map_or(now, |last| {
+                deadline_after(last, timing.state_interval(vehicle.phase)).max(now)
+            });
+            self.account.list_wanted =
+                Some(self.account.list_wanted.map_or(due, |old| old.min(due)));
+        }
         log_read_failure(vehicle, http_status, now);
         self.pause_if_persistent(id, now);
     }

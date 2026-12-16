@@ -1432,3 +1432,95 @@ fn recorder_gap_watch_respects_backoff_sleep_and_stream_recovery() {
         assert!(bed.core.scheduler.due_vehicles(t).is_empty(), "{stop}");
     }
 }
+
+#[test]
+fn recorder_parked_transient_refreshes_state_before_retrying_a_silent_car() {
+    for continuous in [true, false] {
+        let mut core = Core::owner();
+        core.scheduler.continuous_recording = continuous;
+        first_read_parked(&mut core);
+        let id = core_id(1);
+        let failed = core.at(60);
+        clock_to(&core, failed);
+        assert_eq!(core.scheduler.due_vehicles(failed), vec![id]);
+        core.scheduler
+            .vehicle_class_failure(id, ErrorClass::Transient, Some(503), failed);
+        assert_eq!(core.scheduler.vehicles[&id].phase, PollPhase::Online);
+        assert_eq!(
+            core.scheduler.vehicles[&id].next_read_due,
+            Some(core.at(120))
+        );
+        assert_eq!(core.scheduler.discovery_due(failed), continuous);
+        if !continuous {
+            continue;
+        }
+        core.scheduler
+            .accept_discovery(vec![core_vehicle(1, "asleep")], failed);
+        assert_eq!(core.scheduler.vehicles[&id].phase, PollPhase::Asleep);
+        let later = core.at(300);
+        clock_to(&core, later);
+        assert!(core.scheduler.due_vehicles(later).is_empty());
+        core.scheduler
+            .accept_discovery(vec![core_vehicle(1, "online")], later);
+        assert_eq!(core.scheduler.due_vehicles(later), vec![id]);
+    }
+}
+
+#[test]
+fn recorder_parked_transient_preserves_retry_and_does_not_delay_charging() {
+    let mut core = Core::owner();
+    core.scheduler.continuous_recording = true;
+    let (one, two) = (core_id(1), core_id(2));
+    let online = || vec![core_vehicle(1, "online"), core_vehicle(2, "online")];
+    core.scheduler.accept_discovery(online(), core.t0);
+    assert_eq!(core.scheduler.due_vehicles(core.t0).len(), 2);
+    core.scheduler
+        .vehicle_succeeded(one, PollPhase::Online, true, core.t0);
+    core.scheduler
+        .vehicle_succeeded(two, PollPhase::Charging, false, core.t0);
+    let first = core.at(30);
+    clock_to(&core, first);
+    assert_eq!(core.scheduler.due_vehicles(first), vec![two]);
+    core.scheduler
+        .vehicle_succeeded(two, PollPhase::Charging, false, first);
+    let retry = core.at(60);
+    clock_to(&core, retry);
+    assert_eq!(core.scheduler.due_vehicles(retry).len(), 2);
+    core.scheduler
+        .vehicle_class_failure(one, ErrorClass::Transient, Some(503), retry);
+    core.scheduler
+        .vehicle_succeeded(two, PollPhase::Charging, false, retry);
+    assert!(core.scheduler.discovery_due(retry));
+    core.scheduler.accept_discovery(online(), retry);
+    assert_eq!(
+        core.scheduler.vehicles[&one].next_read_due,
+        Some(core.at(120))
+    );
+    let next = core.at(90);
+    clock_to(&core, next);
+    assert_eq!(core.scheduler.due_vehicles(next), vec![two]);
+}
+
+#[test]
+fn recorder_parked_transient_shares_state_cadence_and_respects_list_floor() {
+    let mut core = Core::owner();
+    core.scheduler.continuous_recording = true;
+    first_read_parked(&mut core);
+    let recent = core.at(54);
+    clock_to(&core, recent);
+    core.scheduler
+        .accept_discovery(vec![core_vehicle(1, "online")], recent);
+    let failed = core.at(60);
+    clock_to(&core, failed);
+    let id = core_id(1);
+    assert_eq!(core.scheduler.due_vehicles(failed), vec![id]);
+    core.scheduler
+        .vehicle_class_failure(id, ErrorClass::Transient, Some(503), failed);
+    assert_eq!(core.scheduler.list_due_at(), Some(core.at(84)));
+    core.scheduler.account.list_floor = Some(core.at(111));
+    assert_eq!(core.scheduler.list_due_at(), Some(core.at(111)));
+    assert_eq!(
+        core.scheduler.vehicles[&id].next_read_due,
+        Some(core.at(120))
+    );
+}
