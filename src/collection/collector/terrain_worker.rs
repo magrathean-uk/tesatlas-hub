@@ -332,11 +332,15 @@ pub(super) fn spawn_terrain_worker_with(
             // A pass advances at most one forward cursor. After durable
             // progress another car can still have a short window. Use the
             // post-commit count and retain idle/backoff on a stalled pass.
+            // If a tile was deferred before the breaker expired during
+            // this pass, its forward row still counts. Respect the
+            // minimum retry gap below even if a different tile succeeded.
             let breaker = state.breaker_open_until(now);
             let more = report.full_batch
                 || (config.enabled
                     && report.wrote
                     && forward_remaining
+                    && !report.breaker_deferred
                     && breaker.is_none()
                     && !report.local_deferred);
             publisher.phase(if !config.enabled {
