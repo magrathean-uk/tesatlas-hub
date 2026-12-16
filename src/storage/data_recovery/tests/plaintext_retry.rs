@@ -137,6 +137,10 @@ fn plaintext_retry_reclaims_its_killed_copy_before_capacity() {
     fs::copy(&payload, decoy.join("data/hub.sqlite")).unwrap();
     let decoy_before = tree_snapshot(&decoy);
 
+    // A stop inside VACUUM INTO leaves both of these beside the input.
+    for name in ["hub.sqlite.rebuilt", "hub.sqlite.rebuilt-journal"] {
+        fs::copy(&payload, data.join(name)).unwrap();
+    }
     let _scope = Capacity;
     space_seam::set(move |_| Some(if payload.exists() { 0 } else { u64::MAX }));
     restore_data_backup(&source, &target)
@@ -149,4 +153,92 @@ fn plaintext_retry_reclaims_its_killed_copy_before_capacity() {
         immutable_database_identity(&target).unwrap(),
         store.installation_id().unwrap()
     );
+}
+
+#[test]
+fn plaintext_restore_reserves_catalogue_rebuild_space() {
+    let (root, store) = create_fixture();
+    let source = root.path().join("generation");
+    let target = root.path().join("retry");
+    create_data_backup(&store, &source).unwrap();
+    let before = tree_snapshot(&source);
+    let (manifest, _, _) = read_backup_envelope(&source).unwrap();
+    let (count, payload) = manifest_totals(&manifest).unwrap();
+    let block = allocation_block_bytes(root.path()).unwrap();
+    let storage = member_storage_bytes(payload, count as u64, block).unwrap();
+    let one_copy = staging_required_bytes(storage).unwrap();
+    let _scope = Capacity;
+    space_seam::set(move |_| Some(one_copy));
+    let result = restore_data_backup(&source, &target);
+    assert!(
+        matches!(result, Err(DataRecoveryError::InsufficientFreeSpace { required, .. }) if required > one_copy),
+        "{result:?}"
+    );
+    assert!(!target.exists());
+    assert_eq!(tree_snapshot(&source), before);
+}
+
+#[test]
+fn plaintext_backup_reserves_catalogue_rebuild_space() {
+    let (root, store) = create_fixture();
+    let target = root.path().join("generation");
+    let (payload, count) = store
+        .begin_backup_snapshot()
+        .unwrap()
+        .copy_admission()
+        .unwrap();
+    let block = allocation_block_bytes(root.path()).unwrap();
+    let storage = member_storage_bytes(payload, count as u64, block).unwrap();
+    let one_copy = staging_required_bytes(storage).unwrap();
+    let _scope = Capacity;
+    space_seam::set(move |_| Some(one_copy));
+    let result = create_data_backup(&store, &target);
+    assert!(
+        matches!(result, Err(DataRecoveryError::InsufficientFreeSpace { required, .. }) if required > one_copy),
+        "{result:?}"
+    );
+    assert!(!target.exists());
+}
+
+#[test]
+fn plaintext_restore_rechecks_free_space_before_rebuild() {
+    let (root, store) = create_fixture();
+    let source = root.path().join("generation");
+    let target = root.path().join("retry");
+    create_data_backup(&store, &source).unwrap();
+    let before = tree_snapshot(&source);
+    let _scope = Capacity;
+    let mut initial = true;
+    space_seam::set(move |_| {
+        Some(if std::mem::take(&mut initial) {
+            u64::MAX
+        } else {
+            0
+        })
+    });
+    let result = restore_data_backup(&source, &target);
+    assert!(
+        matches!(
+            result,
+            Err(DataRecoveryError::InsufficientFreeSpace { available: 0, .. })
+        ),
+        "{result:?}"
+    );
+    assert!(!target.exists());
+    assert_eq!(tree_snapshot(&source), before);
+}
+
+#[test]
+fn catalogue_rebuild_space_counts_only_one_additional_catalogue() {
+    let block = 4096;
+    assert_eq!(
+        sealing_storage_bytes(100_000, 8, block, 20_000).unwrap(),
+        member_storage_bytes(120_000, 9, block).unwrap()
+    );
+    for (payload, count, catalogue) in [(u64::MAX, 1, 1), (0, u64::MAX, 0), (1, 0, u64::MAX)] {
+        assert!(matches!(
+            sealing_storage_bytes(payload, count, block, catalogue),
+            Err(DataRecoveryError::CapacityOverflow)
+        ));
+    }
 }

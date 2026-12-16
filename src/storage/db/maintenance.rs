@@ -535,7 +535,7 @@ impl HubStore {
         &self,
         _publication_gate: &PublicationGate,
         selection_time_ms: i64,
-    ) -> Result<(u64, usize), StoreError> {
+    ) -> Result<(u64, usize, u64), StoreError> {
         let connection = self.open()?;
         let page_count: i64 = connection
             .query_row("PRAGMA page_count", [], |row| row.get(0))
@@ -543,7 +543,7 @@ impl HubStore {
         let page_size: i64 = connection
             .query_row("PRAGMA page_size", [], |row| row.get(0))
             .map_err(StoreError::Query)?;
-        let mut total = u64::try_from(page_count)
+        let catalogue_bytes = u64::try_from(page_count)
             .ok()
             .and_then(|pages| {
                 u64::try_from(page_size)
@@ -551,6 +551,7 @@ impl HubStore {
                     .and_then(|size| pages.checked_mul(size))
             })
             .ok_or(StoreError::BackupCapacityOverflow)?;
+        let mut total = catalogue_bytes;
         let rows = referenced_pack_rows_at(&connection, selection_time_ms)?;
         let mut members = rows
             .len()
@@ -612,7 +613,7 @@ impl HubStore {
                 )
                 .ok_or(StoreError::BackupCapacityOverflow)?;
         }
-        Ok((total, members))
+        Ok((total, members, catalogue_bytes))
     }
 
     pub(crate) fn begin_backup_snapshot(&self) -> Result<HubBackupSnapshot<'_>, StoreError> {

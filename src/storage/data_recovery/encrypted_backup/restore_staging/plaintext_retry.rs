@@ -179,7 +179,12 @@ fn member(dir: &str, name: &str) -> bool {
     match dir {
         "data" => matches!(
             name,
-            "hub.sqlite" | "hub.sqlite-wal" | "hub.sqlite-shm" | "hub.sqlite-journal"
+            "hub.sqlite"
+                | "hub.sqlite-wal"
+                | "hub.sqlite-shm"
+                | "hub.sqlite-journal"
+                | "hub.sqlite.rebuilt"
+                | "hub.sqlite.rebuilt-journal"
         ),
         "secrets" => name == "hub-cursor.key",
         "sha256" => canonical_pack_filename(name),

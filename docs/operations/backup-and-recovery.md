@@ -543,8 +543,15 @@ be on a volume that enforces ownership and permit writes only by that user.
 Both restore formats write into a new owner-only staging tree and publish it
 under the requested name without replacing an existing entry. Before writing,
 the restore checks space for the files and their allocation and metadata
-overhead. Encrypted restore also checks before each file that the rest will
-fit with a reserve to spare. If the volume fills, the restore reports an error.
+overhead. Allow room for a second copy of the catalogue while SQLite rebuilds
+it. The packs need space only once. A plaintext directory backup also needs
+this extra catalogue space.
+
+For a streamed encrypted archive the catalogue size becomes known at its
+file record. The Hub includes it in the budget before writing that file.
+Encrypted restore also checks before each file that the rest will fit with
+a reserve to spare. Both restore formats recheck space just before rebuilding
+the catalogue. If the volume fills, the restore reports an error.
 A refused restore leaves pre-existing output intact and discards its own
 staging where possible. A crash can leave private staging behind.
 

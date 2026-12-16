@@ -44,7 +44,14 @@ impl HubBackupSnapshot<'_> {
         self.copy_admission().map(|(bytes, _)| bytes)
     }
 
+    #[cfg(test)]
     pub(crate) fn copy_admission(&self) -> Result<(u64, usize), StoreError> {
+        self.staging_admission()
+            .map(|(payload, count, _)| (payload, count))
+    }
+
+    /// Payload bytes, member count and the catalogue portion that sealing rebuilds.
+    pub(crate) fn staging_admission(&self) -> Result<(u64, usize, u64), StoreError> {
         self.store
             .backup_copy_admission_with_gate(&self.publication_gate, self.selection_time_ms)
     }

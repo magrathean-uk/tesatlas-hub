@@ -139,7 +139,7 @@ use super::{
     checked_capacity_add, current_epoch_ms, current_noop_manifest,
     current_schema_22_noop_pairs_in, excluded_host_state_strings, expected_protocol,
     finalize_restore, immutable_database_identity_at_schema, invalid, io_error,
-    manifest_totals, member_storage_bytes, open_regular_nonblocking, parse_canonical_json,
+    manifest_totals, open_regular_nonblocking, parse_canonical_json, sealing_storage_bytes,
     prepare_new_destination, report, schema_22_noop_member_filename, seal_backup_credentials, seal_backup_credentials_checked,
     seal_host_authority, staging_required_bytes, vacuum_sealed_catalogue, validate_manifest,
     validate_member, validate_restored_data_tree, validate_schema_22_noop_bytes, VolumeFile,
@@ -2273,9 +2273,22 @@ pub fn restore_encrypted_backup(
     let (member_count, payload_bytes) = manifest_totals(&opened.manifest)?;
     let (member_count, payload_bytes) = (member_count as u64, payload_bytes);
     let block = allocation_block_bytes(&parent.path)?;
+    // Listed archives tell us the catalogue size here. A streamed archive
+    // authenticates that size in the catalogue record, before the first write.
+    let mut catalogue_bytes = opened
+        .manifest
+        .members
+        .iter()
+        .find(|member| member.path == CATALOGUE_MEMBER)
+        .map(|member| member.size);
     admit_staging_capacity(
         &parent.path,
-        member_storage_bytes(payload_bytes, member_count, block)?,
+        sealing_storage_bytes(
+            payload_bytes,
+            member_count,
+            block,
+            catalogue_bytes.unwrap_or(0),
+        )?,
     )?;
     let space = parent.path.clone();
     let mut staging = restore_staging::HeldStaging::create(parent)?;
@@ -2285,13 +2298,22 @@ pub fn restore_encrypted_backup(
         hook("restore_member", &root)?;
         // The rest of the bundle, with its overhead, plus the reserve must
         // still fit before another file is made.
-        let remaining = member_storage_bytes(
+        let first_catalogue = member.path == CATALOGUE_MEMBER && catalogue_bytes.is_none();
+        if first_catalogue {
+            catalogue_bytes = Some(member.size);
+        }
+        let remaining = sealing_storage_bytes(
             payload_bytes.saturating_sub(created_bytes),
             member_count.saturating_sub(created),
             block,
-        )
-        .and_then(|bytes| checked_capacity_add(bytes, COPY_CAPACITY_FIXED_HEADROOM_BYTES))?;
-        admit_known_capacity(&space, remaining, available_bytes(&space)?)?;
+            catalogue_bytes.unwrap_or(0),
+        )?;
+        if first_catalogue {
+            admit_staging_capacity(&space, remaining)?;
+        } else {
+            let required = checked_capacity_add(remaining, COPY_CAPACITY_FIXED_HEADROOM_BYTES)?;
+            admit_known_capacity(&space, required, available_bytes(&space)?)?;
+        }
         let file = staging.create_member(member)?;
         created += 1;
         created_bytes = created_bytes.saturating_add(member.size);

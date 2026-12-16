@@ -397,13 +397,13 @@ fn create_data_backup_admitted(
     store.catalogue_check()?;
     let backup_snapshot = store.begin_backup_snapshot()?;
     check_backup_admission(&backup_snapshot)?;
-    let (copy_bytes, members) = backup_snapshot.copy_admission()?;
+    let (copy_bytes, members, catalogue_bytes) = backup_snapshot.staging_admission()?;
     if member_limit.is_some_and(|limit| members > limit) {
         return Err(invalid("backup contains too many members"));
     }
     let parent = backup_admission::admit_plaintext_destination(&parent)?;
     backup_admission::refuse_inside(&parent, &live_data)?;
-    admit_member_capacity(&parent.path, copy_bytes, members as u64)?;
+    admit_member_capacity(&parent.path, copy_bytes, members as u64, catalogue_bytes)?;
     let staging = StagingDirectory::create(parent)?;
     let payload = staging.path.join(DATA_DIRECTORY);
     let sealed = backup_snapshot
@@ -579,7 +579,14 @@ pub fn restore_data_backup(
         &manifest_bytes,
         &destination,
     );
-    admit_member_capacity(&parent.path, payload_bytes, member_count as u64)?;
+    let catalogue_bytes =
+        require_regular_file(&source.join(CATALOGUE_MEMBER), "backup catalogue")?.len();
+    admit_member_capacity(
+        &parent.path,
+        payload_bytes,
+        member_count as u64,
+        catalogue_bytes,
+    )?;
     let staging = HeldStaging::create(parent)?;
     retry.record(&staging)?;
     let root = staging.root();
@@ -800,14 +807,32 @@ fn member_storage_bytes(
     checked_capacity_add(payload_bytes, overhead)
 }
 
-/// Admit staging `members` files of `payload_bytes` in all under `parent`.
+/// VACUUM INTO keeps the staged input until the replacement is complete.
+/// Only the catalogue is rebuilt. Pack files occupy the volume once.
+fn sealing_storage_bytes(
+    payload_bytes: u64,
+    members: u64,
+    block: u64,
+    catalogue_bytes: u64,
+) -> Result<u64, DataRecoveryError> {
+    member_storage_bytes(
+        checked_capacity_add(payload_bytes, catalogue_bytes)?,
+        checked_capacity_add(members, 1)?,
+        block,
+    )
+}
+
 fn admit_member_capacity(
     parent: &Path,
     payload_bytes: u64,
     members: u64,
+    catalogue_bytes: u64,
 ) -> Result<(), DataRecoveryError> {
     let block = allocation_block_bytes(parent)?;
-    admit_staging_capacity(parent, member_storage_bytes(payload_bytes, members, block)?)
+    admit_staging_capacity(
+        parent,
+        sealing_storage_bytes(payload_bytes, members, block, catalogue_bytes)?,
+    )
 }
 
 /// A test seam for the free space a volume reports, and for a volume that
@@ -1178,6 +1203,22 @@ fn rebuild_staged_catalogue(
     catalogue: &Path,
     connection: Connection,
 ) -> Result<Connection, DataRecoveryError> {
+    // Migrations and other users of this volume may have changed the peak
+    // since admission. Include pages still in the WAL before creating output.
+    let pages: u32 = connection
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .map_err(DataRecoveryError::CatalogueIdentity)?;
+    let size: u32 = connection
+        .query_row("PRAGMA page_size", [], |row| row.get(0))
+        .map_err(DataRecoveryError::CatalogueIdentity)?;
+    let bytes = u64::from(pages) * u64::from(size);
+    let parent = catalogue
+        .parent()
+        .ok_or_else(|| invalid("missing catalogue parent"))?;
+    admit_staging_capacity(
+        parent,
+        member_storage_bytes(bytes, 1, allocation_block_bytes(parent)?)?,
+    )?;
     let mut rebuilt_name = catalogue.as_os_str().to_os_string();
     rebuilt_name.push(".rebuilt");
     let rebuilt = PathBuf::from(rebuilt_name);
