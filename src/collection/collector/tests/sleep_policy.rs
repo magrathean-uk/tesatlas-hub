@@ -572,6 +572,69 @@ fn ct25_a_wake_read_inside_the_suspension_length_is_limited() {
 }
 
 #[test]
+fn only_confirmed_sleep_can_rearm_an_idle_direct_recorder_on_a_fresh_wake() {
+    use crate::config::CollectorMode;
+    for (case, mode, continuous, read) in [
+        ("list", CollectorMode::Legacy, true, true),
+        ("record", CollectorMode::Legacy, true, true),
+        ("short", CollectorMode::Legacy, true, false),
+        ("unconfirmed", CollectorMode::Legacy, true, false),
+        ("offline", CollectorMode::Legacy, true, false),
+        ("windowed", CollectorMode::Legacy, false, false),
+        ("custom", CollectorMode::Provider, true, false),
+    ] {
+        let mut core = Core::owner();
+        core.scheduler.mode = mode;
+        core.scheduler.continuous_recording = continuous;
+        core.scheduler.timing.state_other = Duration::from_secs(2);
+        core.scheduler.timing.state_suspended = Duration::from_secs(45);
+        let id = core_id(1);
+        let t1 = core.at(600);
+        asleep_then_online(&mut core, t1);
+        assert_eq!(core.scheduler.due_vehicles(t1), vec![id]);
+        core.scheduler.stream_healthy(id, t1);
+        core.scheduler
+            .vehicle_succeeded(id, PollPhase::Online, true, t1);
+        let mut reports = vec![(10, "asleep")];
+        if case != "unconfirmed" {
+            reports.push((if case == "short" { 54 } else { 55 }, "asleep"));
+        }
+        if case == "offline" {
+            reports.push((58, "offline"));
+        }
+        reports.push((120, "online"));
+        for (seconds, state) in reports {
+            let now = t1 + Duration::from_secs(seconds);
+            clock_to(&core, now);
+            if case == "record" {
+                core.scheduler
+                    .accept_vehicle_state(id, state.to_owned(), now);
+            } else {
+                core.scheduler
+                    .accept_discovery(vec![core_vehicle(1, state)], now);
+            }
+            let expected = if read && state == "online" {
+                vec![id]
+            } else {
+                vec![]
+            };
+            assert_eq!(core.scheduler.due_vehicles(now), expected, "{case} {state}");
+            if state == "online" {
+                assert_eq!(
+                    core.scheduler.vehicles[&id].reason,
+                    if read {
+                        "wake_read"
+                    } else {
+                        "wake_read_limited"
+                    }
+                );
+                assert!(core.scheduler.due_vehicles(now).is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn continuous_recorder_rechecks_a_fresh_wake_after_a_confirmed_drive_or_charge() {
     // A parked stream can show zero power throughout a charge. The next
     // independent wake must get a snapshot, even inside the idle guard.

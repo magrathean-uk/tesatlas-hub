@@ -912,6 +912,9 @@ struct ScheduledVehicle {
     /// A second wake from sleep must rely on the stream while R35
     /// forbids another full read. Consumed once, never persisted.
     wake_stream_pending: bool,
+    /// Still asleep on a later state check. Consumed on the next state
+    /// change. A restart must get new evidence before lifting an idle limit.
+    sleep_reconfirmed: bool,
     /// The read at the end of a suspension (R33) is due or in flight.
     suspension_read: bool,
     /// When a parked power frame last made a read due: at most one per Online
@@ -976,6 +979,7 @@ impl ScheduledVehicle {
             gated_read: None,
             wake_read_pending: false,
             wake_stream_pending: false,
+            sleep_reconfirmed: false,
             suspension_read: false,
             last_power_trigger: None,
             stream_wanted: false,
@@ -1374,7 +1378,18 @@ fn apply_reported_state(
     state: &str,
     now: Instant,
     wall_ms: i64,
+    direct_recorder: bool,
 ) -> bool {
+    let from_sleep = vehicle.phase == PollPhase::Asleep
+        && vehicle.reported_state.as_deref() == Some("asleep")
+        && vehicle.hold == VehicleHold::None
+        && !vehicle.in_flight
+        && direct_recorder;
+    let confirmed_sleep = from_sleep && vehicle.sleep_reconfirmed;
+    vehicle.sleep_reconfirmed = from_sleep
+        && state == "asleep"
+        && now.saturating_duration_since(vehicle.phase_since.0)
+            >= timing.state_suspended.max(timing.state_other);
     let previously_online = vehicle.reported_state.as_deref() == Some("online");
     // A listed change of a paused car's state to `online` is new evidence that the
     // fault may have cleared, so its probe is due at once (C3 R51). The first list
@@ -1457,7 +1472,7 @@ fn apply_reported_state(
                 && matches!(vehicle.phase, PollPhase::Asleep | PollPhase::Offline)
             {
                 // R34 (b) wake read and (e) session return, or R35's limit.
-                return online_after_sleep(timing, vehicle, now, wall_ms);
+                return online_after_sleep(timing, vehicle, now, wall_ms, confirmed_sleep);
             }
         }
         _ => {}
@@ -1528,6 +1543,10 @@ struct VehicleScheduler {
 }
 
 impl VehicleScheduler {
+    fn is_direct_recorder(&self) -> bool {
+        self.continuous_recording && self.mode == crate::config::CollectorMode::Legacy
+    }
+
     /// The Owner-wire constructor the Owner loop calls: Legacy mode, the system
     /// clock and an operating-system seeded jitter (C3 R3a). The loops call
     /// `new_for_mode`; this constructor is the tests'.
@@ -1913,6 +1932,7 @@ impl VehicleScheduler {
     /// phase only through its probe (R51, R52); a successful list is the answer
     /// that ends a billing suspension (R50).
     fn accept_discovery(&mut self, vehicles: Vec<Vehicle>, now: Instant) -> Vec<Vehicle> {
+        let direct_recorder = self.is_direct_recorder();
         let wall_ms = self.wall_or_last();
         let timing = self.timing;
         let mut candidates = Vec::new();
@@ -1950,7 +1970,7 @@ impl VehicleScheduler {
             vehicle.vehicle = incoming;
             vehicle.vehicle.settings = settings;
             Self::note_listed(vehicle, now, wall_ms);
-            if apply_reported_state(&timing, vehicle, &state, now, wall_ms) {
+            if apply_reported_state(&timing, vehicle, &state, now, wall_ms, direct_recorder) {
                 revoke.push(id);
             }
             if Self::settle_unavailable(vehicle, &state) {
@@ -1983,6 +2003,7 @@ impl VehicleScheduler {
         state: String,
         now: Instant,
     ) -> Vec<Vehicle> {
+        let direct_recorder = self.is_direct_recorder();
         let wall_ms = self.wall_or_last();
         let timing = self.timing;
         let Some(vehicle) = self.vehicles.get_mut(&vehicle_id) else {
@@ -1991,7 +2012,7 @@ impl VehicleScheduler {
         vehicle.next_check_due = None;
         vehicle.stream_state_check_pending = false;
         Self::note_listed(vehicle, now, wall_ms);
-        let revoke = apply_reported_state(&timing, vehicle, &state, now, wall_ms);
+        let revoke = apply_reported_state(&timing, vehicle, &state, now, wall_ms, direct_recorder);
         let unavailable_online = Self::settle_unavailable(vehicle, &state);
         let candidates = if vehicle.is_inactive() {
             Vec::new()
@@ -2121,6 +2142,7 @@ impl VehicleScheduler {
         sleep_eligible: bool,
         now: Instant,
     ) -> Option<Vehicle> {
+        let direct_recorder = self.is_direct_recorder();
         let wall_ms = self.wall_or_last();
         let timing = self.timing;
         self.note_success(now);
@@ -2146,10 +2168,7 @@ impl VehicleScheduler {
         // A snapshot proving real use ends the idle wake guard for this
         // car. A separate charge after its next sleep may have no power
         // signal in the stream. Idle wake flaps still share one read.
-        if self.continuous_recording
-            && self.mode == crate::config::CollectorMode::Legacy
-            && matches!(phase, PollPhase::Driving | PollPhase::Charging)
-        {
+        if direct_recorder && matches!(phase, PollPhase::Driving | PollPhase::Charging) {
             vehicle.last_wake_read = None;
         }
         if phase.is_session() {

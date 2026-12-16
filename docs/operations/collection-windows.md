@@ -93,9 +93,16 @@ After the vehicle list reports a car awake, a full read can catch a charge
 even when the parked stream shows zero power. For a direct Owner login in
 always-on mode a confirmed drive or charge clears the previous idle wake
 limit for that car. A new sleep and wake can then trigger another read.
-Repeated idle wakes still share the configured suspension interval. A
-charge with no stream signal entirely inside that idle interval can be
-missed. The Hub sends no wake command.
+After an idle response, a new sleep cycle also qualifies when the car is
+reported asleep again at least one state-check interval after the first
+asleep report. This uses the longer of the suspended and sleeping
+intervals (30 seconds by default). Only a subsequent online report
+allows the read. A restart discards this evidence.
+
+Brief state changes, a single asleep report or going offline still share
+the idle limit. In those cases a charge with no stream signal entirely
+inside the suspension interval can be missed. The Hub sends no wake
+command.
 
 Verify that the collector holds its lease and the selected car's durable
 observation advances when the car is in use. A responsive service or an open

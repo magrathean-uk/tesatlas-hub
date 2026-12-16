@@ -282,12 +282,15 @@ fn end_suspension_for_unusable_stream(
 ///   with it their Fleet cost. In direct Owner continuous recording a
 ///   snapshot confirming a drive or charge ends that idle guard. The next
 ///   independent wake then qualifies for a read even if parked stream
-///   power stays at zero. Idle responses leave the guard in force.
+///   power stays at zero. After an idle response a second asleep report
+///   at least one state-check interval later also proves a separate sleep
+///   cycle. A single report, a brief flap or going offline cannot do this.
 fn online_after_sleep(
     timing: &Timing,
     vehicle: &mut ScheduledVehicle,
     now: Instant,
     wall_ms: i64,
+    confirmed_sleep: bool,
 ) -> bool {
     if vehicle.phase == PollPhase::Offline && vehicle.offline_from_session {
         vehicle.next_read_due = Some(now);
@@ -302,9 +305,10 @@ fn online_after_sleep(
         return false;
     }
     let suspend = vehicle.settings.suspend;
-    let allowed = vehicle
-        .last_wake_read
-        .is_none_or(|last| now.saturating_duration_since(last) >= suspend);
+    let allowed = confirmed_sleep
+        || vehicle
+            .last_wake_read
+            .is_none_or(|last| now.saturating_duration_since(last) >= suspend);
     if allowed {
         vehicle.last_wake_read = Some(now);
         vehicle.wake_read_pending = true;
