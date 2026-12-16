@@ -213,8 +213,9 @@ impl HubStore {
     /// Commit a lease for each offered digest before the signed response that
     /// names them is returned. `head_receipt_id` is the head the response was
     /// selected from; the write binds the offer to it: if it is no longer the
-    /// vehicle's public head under the source's generation and the issue #60
-    /// import revision, nothing is recorded and the answer is `HeadMoved`.
+    /// vehicle's public head under the source generation, import revision,
+    /// repair layer and coverage, nothing is recorded and the answer is
+    /// `HeadMoved`.
     /// Refused (and nothing recorded) when the device is revoked or
     /// ungranted, a digest is not catalogued for that head, or the lease caps
     /// are reached. Re-offering a digest while it is current keeps the later
@@ -292,15 +293,17 @@ impl HubStore {
             )
             .optional()
             .map_err(StoreError::Query)?;
-        let head = head.and_then(|(snapshot, generation)| {
-            let snapshot = snapshot.parse::<Uuid>().ok()?;
-            physical_v3_import_revision_serves_in(&transaction, vehicle_id, snapshot)
-                .then_some((snapshot, generation))
-        });
-        let Some((snapshot, generation)) = head else {
+        let Some((snapshot, generation)) = head.and_then(|(id, generation)| {
+            id.parse::<Uuid>().ok().map(|snapshot| (snapshot, generation))
+        }) else {
             tracing::info!(%vehicle_id, "pack offer refused: the selected head is no longer served");
             return Ok(PackOfferRecord::HeadMoved);
         };
+        // A handback can change closed coverage before the receipt moves.
+        // Use the selector's full check inside the same immediate transaction.
+        if !self.physical_v3_admission_served_in(&transaction, vehicle_id, snapshot)? {
+            return Ok(PackOfferRecord::HeadMoved);
+        }
         let bound: bool = transaction
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM paired_devices AS device
