@@ -2424,7 +2424,7 @@ fn validate_public_page_arguments(
 /// Decimals of a manual unit price (C2 R55 (b)): the scale of a Hub-saved
 /// fence price (C8 section 1.1), so one rate policy holds on a fence and on a
 /// charge.
-const MANUAL_RATE_DECIMALS: i32 = 4;
+const MANUAL_RATE_DECIMALS: u32 = 4;
 
 /// Largest manual unit price (C2 R55 (b)), the upper bound of a Hub-saved fence
 /// price (C8 R8): a typing slip of a whole order of magnitude is refused
@@ -2433,23 +2433,15 @@ const MANUAL_RATE_MAX: f64 = 99_999.999_9;
 
 /// Decimals of a manual total (C2 R55 (c)): the scale of the cost column
 /// (R4), so the stored value does not change on a pack round trip.
-const MANUAL_TOTAL_DECIMALS: i32 = 2;
+const MANUAL_TOTAL_DECIMALS: u32 = 2;
 
 /// Round `value` half away from zero to `decimals` places, with a result of
 /// `-0.0` written `0.0` (C2 R55 (b) and (c)). `None` when the value or the
 /// scaled value is not finite, so an overflowing entry is refused instead of
 /// being stored as infinity.
-fn round_manual_amount(value: f64, decimals: i32) -> Option<f64> {
-    if !value.is_finite() {
-        return None;
-    }
-    let scale = 10_f64.powi(decimals);
-    let scaled = value * scale;
-    if !scaled.is_finite() {
-        return None;
-    }
-    let rounded = scaled.round() / scale;
-    Some(if rounded == 0.0 { 0.0 } else { rounded })
+fn round_manual_amount(value: f64, decimals: u32) -> Option<f64> {
+    let rounded = crate::lifecycle::round_to_precision(value, decimals);
+    rounded.is_finite().then_some(rounded + 0.0)
 }
 
 /// Whether the stored imported open session already equals the snapshot as the

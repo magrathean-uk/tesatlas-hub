@@ -817,11 +817,22 @@ pub(crate) fn miles_to_km_rounded(miles: f64, precision: u32) -> f64 {
     round_to_precision(miles_to_km(miles), precision)
 }
 
-/// Round half away from zero to `precision` decimal places (C1 R34). The
-/// standard nearest rounding of `f64::round`, deterministic across replays.
+/// Round half away from zero to `precision` decimal places (C1 R34).
+/// Compare the reading with the midpoint in its original units. Scaling
+/// the reading first can put a decimal tie such as 1.265 just below 126.5
+/// or move the preceding float onto a tie. For the accepted field ranges
+/// the half-integer numerator and power of ten are both exact, so a parsed
+/// decimal midpoint and this division yield the same float.
 pub(crate) fn round_to_precision(value: f64, precision: u32) -> f64 {
     let scale = 10f64.powi(precision as i32);
-    (value * scale).round() / scale
+    let scaled = value.abs() * scale;
+    let lower = scaled.floor();
+    let units = if scaled != lower && value.abs() >= (lower + 0.5) / scale {
+        lower + 1.0
+    } else {
+        lower
+    };
+    (units / scale).copysign(value)
 }
 
 /// Miles per hour to whole kilometres per hour (C1 R34).

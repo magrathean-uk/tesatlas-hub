@@ -1367,3 +1367,13 @@ fn c6_st_s52_fractional_stream() {
     assert_eq!(offline_drive_timeout_ms(120), 120_000);
     assert_eq!(offline_drive_timeout_ms(u64::MAX), i64::MAX);
 }
+
+#[test]
+fn decimal_midpoint_is_the_same_in_current_and_history() {
+    for value in [json!(1.265), json!("1.265")] {
+        let response = with(p0(), "charge_state", "charge_energy_added", value);
+        let rows = [vd(1, T0, response)];
+        let s = summary(&rows, Some(&l_on()));
+        assert_eq!(s.charge_energy_added, Some(1.27));
+    }
+}

@@ -1298,3 +1298,28 @@ fn t44_close_fill_and_manual_entry_log_no_name_coordinate_or_vin() {
         );
     }
 }
+
+#[test]
+fn decimal_midpoint_manual_totals_and_rates_keep_their_scale_after_readback() {
+    let (_directory, store, _source, vehicle) = fill_store();
+    let v = vehicle.vehicle_id;
+    fill_put_row(&store, v, &manual_row(7));
+    for sign in [1.0, -1.0] {
+        let tie = 1.005_f64;
+        for (raw, expected) in [(tie.next_down(), 1.00), (tie, 1.01), (tie.next_up(), 1.01)] {
+            let row = store.set_charge_cost(v, 7, sign * raw).expect("total");
+            assert_eq!(row.cost, Some(sign * expected));
+            assert_eq!(fill_read(&store, v, 7), row);
+        }
+    }
+    let tie = 0.00015_f64;
+    for (raw, expected) in [
+        (tie.next_down(), 0.0001),
+        (tie, 0.0002),
+        (tie.next_up(), 0.0002),
+    ] {
+        let row = store.set_charge_cost_rate(v, 7, raw, kwh()).expect("rate");
+        assert_eq!(row.cost_per_unit, Some(expected));
+        assert_eq!(fill_read(&store, v, 7), row);
+    }
+}

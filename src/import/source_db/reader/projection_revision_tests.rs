@@ -435,6 +435,13 @@ const LEDGER: &[Pin] = &[
         sources: "591e5793b9dbe3b6eb7140191e75ca9e30274b22ea27a42093f445570051eaf8",
         decision: Decision::Bumped,
     },
+    Pin {
+        revision: 5,
+        sources: "52b2456dd45d7c10986c4d52c29bc65106f314a7327af51c58557373678ef9e2",
+        decision: Decision::NoOutputChange(
+            "Decimal midpoint checks apply to new native observations and owner entries. Closed source sessions still copy the supplied counters and costs, and the shared import fold only selects charger fields. Importing the same rows produces the same digests and packs.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -480,6 +487,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "a71aa6669584432ad255e2ae4acf0d24d4a143953a6981bcce6ba9fbe05035fc",
     "1a49efc63ff7027a2562e1efe5663162069917464cbf58f2381a30638e472dcb",
     "0dbcc00c3ebe82ae09fcb810530dbaaf45d117954627e0a4d3f5f1c20c55ab8f",
+    "6204a1c20ed8c8a0045bc8c761e46b0349ca0d73319ecbc1500e7b262196df99",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
