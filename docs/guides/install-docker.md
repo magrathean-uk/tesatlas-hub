@@ -67,12 +67,13 @@ ARM64 base-image digests. The Compose route is not limited by it.
 
 ## Who owns the mounted files
 
-The container runs as UID/GID `10001:10001`. The Hub refuses a configuration
-file that is neither owned by that user (or root) nor free of group and other
-write bits (`configuration file is unsafe`), and refuses a TLS key or password
-file that it does not own with private modes. A file you created with `cp` is
-owned by your own account, so the container restarts forever until the owner is
-corrected.
+The container runs as UID/GID `10001:10001`. This user needs permission
+to enter `tls/` and read each mounted file. It must own both `server.pem`
+and `server-key.pem`, as well as any database password file. Keep the key
+and password private (mode `0600`). The configuration and probe CA can
+also belong to root if the service can read them. A root-owned configuration
+with mode `0600` will prevent startup. Keep group and other write bits
+off all these files.
 
 Which host id is container UID 10001 depends on the Docker host: 10001 on a
 standard host, 110000 or similar with `userns-remap`. Do not guess. After the
