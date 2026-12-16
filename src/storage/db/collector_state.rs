@@ -848,8 +848,14 @@ impl HubStore {
         let Some((heartbeat_ms, lease_until_ms)) = predecessor else {
             return Ok(false);
         };
-        if lease_until_ms > now_ms && !predecessor_exited {
-            return Ok(false);
+        if lease_until_ms > now_ms {
+            if !predecessor_exited || heartbeat_ms > now_ms {
+                return Ok(false);
+            }
+            // The same-directory lifetime proof survives neither a clean
+            // release nor expiry. Record each replacement even when an
+            // existing gap spans it or a brief silence will be suppressed.
+            RecorderLocalRecovery::record(transaction, heartbeat_ms, now_ms)?;
         }
         let open_account_gap: bool = transaction
             .query_row(

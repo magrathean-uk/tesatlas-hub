@@ -50,6 +50,8 @@ impl RecorderTiming {
 #[serde(rename_all = "camelCase")]
 pub struct RecorderProgress {
     pub heartbeat_at_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_local_recovery: Option<RecorderLocalRecovery>,
     pub lease_current: bool,
     pub account_state: Option<String>,
     pub consecutive_unreachable: u32,
@@ -57,6 +59,43 @@ pub struct RecorderProgress {
     pub unreachable_until_ms: Option<i64>,
     pub available_bytes: Option<u64>,
     pub vehicles: Vec<RecorderVehicleProgress>,
+}
+
+/// The previous heartbeat bounds the interruption. It does not establish
+/// when the other process exited or whether any observations were lost.
+#[derive(Debug, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecorderLocalRecovery {
+    pub count: u64,
+    pub previous_heartbeat_at_ms: i64,
+    pub replaced_at_ms: i64,
+}
+
+impl RecorderLocalRecovery {
+    const KEY: &'static str = "collector_local_recovery_v1";
+
+    fn read(connection: &Connection) -> Result<Option<Self>, StoreError> {
+        // Invalid advisory metadata cannot authorise a lease transfer or
+        // prevent the next verified replacement from being counted.
+        Ok(metadata_value_in(connection, Self::KEY)?
+            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
+            .filter(|item| item.count > 0 && item.previous_heartbeat_at_ms <= item.replaced_at_ms))
+    }
+
+    fn record(
+        transaction: &Transaction<'_>,
+        previous_heartbeat_at_ms: i64,
+        replaced_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        let count = Self::read(transaction)?.map_or(1, |last| last.count.saturating_add(1));
+        let record = Self {
+            count,
+            previous_heartbeat_at_ms,
+            replaced_at_ms,
+        };
+        let value = serde_json::to_string(&record).map_err(StoreError::SerializeLifecycleRow)?;
+        put_metadata_in(transaction, Self::KEY, &value)
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -291,8 +330,14 @@ impl HubStore {
         let available_bytes = rustix::fs::statvfs(self.database_path())
             .ok()
             .map(|stats| stats.f_bavail.saturating_mul(stats.f_frsize));
+        let last_local_recovery = if include_history {
+            RecorderLocalRecovery::read(&tx)?
+        } else {
+            None
+        };
         Ok(RecorderProgress {
             heartbeat_at_ms,
+            last_local_recovery,
             lease_current,
             account_state,
             consecutive_unreachable,

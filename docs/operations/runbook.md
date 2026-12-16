@@ -27,6 +27,14 @@ summary separates the following signals.
   `accountState`, `consecutiveUnreachable`, `rateLimitedUntilMs` and
   `unreachableUntilMs` describe provider back-off. `availableBytes` estimates
   space available to the service on the database volume.
+- On Linux, `lastLocalRecovery` records a new process taking over the same
+  locked directory before the previous lease expired. Check `count` even
+  after capture returns to normal. Compare the last `previousHeartbeatAtMs`
+  and `replacedAtMs` with the observation timeline. These times bound a
+  possible interruption. They cannot prove when capture stopped or whether
+  a frame was missed. A short interruption may leave no downtime gap.
+  The count excludes clean releases, expired leases and unverified changes
+  of owner. A missing field gives no evidence of uninterrupted capture.
 - Each entry in `vehicles` carries a Hub vehicle ID. Compare
   `lastObservedAtMs` (provider time) with `lastReceivedAtMs` (Hub receipt)
   and `lastDurableWriteMs` (local write time within the committed transaction).

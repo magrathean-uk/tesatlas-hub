@@ -498,6 +498,13 @@ const LEDGER: &[Pin] = &[
             "Rustfmt only on changed code. Formatting each source before and after gives identical bytes. No change to projected history or wire format.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "b2f062833571a7bebf90f6fe0cc715933f114f413fcb9e0bc6f0e97a193705de",
+        decision: Decision::NoOutputChange(
+            "Expose verified local lease recovery in operator status only. The diagnostic metadata never changes published rows, sessions or the protocol.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -552,6 +559,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "6265255482c29338adaf28bf38e86b6d8277366070ccef3659524bd334a102eb",
     "a8600442730ea8e279bb23236f564645c6264da8963eb1acfb252a9f38eba115",
     "413c47b53baab1f52e1b373e88f220c9426d0766085d0624d388aa3b3828d3dc",
+    "60f84e3cdcede987080ac39eb8e03fb9e72f3a34e7e8f23b165472b34f860be8",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

@@ -1626,8 +1626,21 @@ fn supervised_collector_restart_requires_new_owner_of_the_same_local_lock() {
     use crate::hub_user_process::AdmittedUserHub;
     use crate::user_lifetime_lock::LOCK_FILE_NAME;
 
+    let timing = RecorderTiming {
+        cadence: crate::config::CollectorConfig::default().cadence().unwrap(),
+        owner_wire: true,
+    };
+    let local_recovery = |store: &HubStore, now, details| {
+        let report = store.read_recorder_progress(timing, now, details).unwrap();
+        let report = serde_json::to_value(report).unwrap();
+        let recovery = report.get("lastLocalRecovery").cloned();
+        assert_ne!(recovery, Some(serde_json::Value::Null));
+        recovery.unwrap_or_default()
+    };
     for scenario in [
         "same_lock",
+        "released",
+        "expired",
         "replaced_lock",
         "unwitnessed",
         "other_directory",
@@ -1657,7 +1670,10 @@ fn supervised_collector_restart_requires_new_owner_of_the_same_local_lock() {
         store
             .heartbeat_supervised_collector_lease(first, SupervisedCollectorState::Active, 3_000)
             .unwrap();
-        drop(owner); // the OS released the process lock without a lease DELETE
+        if scenario == "released" {
+            store.release_supervised_collector_lease(first).unwrap();
+        }
+        drop(owner);
         if scenario == "replaced_lock" {
             fs::rename(dir.join(LOCK_FILE_NAME), dir.join("old-instance-lock")).unwrap();
         }
@@ -1682,13 +1698,19 @@ fn supervised_collector_restart_requires_new_owner_of_the_same_local_lock() {
             ).unwrap(),
             _ => {}
         }
-        let now = if scenario == "clock_reversed" {
-            2_000
-        } else {
-            10_000
+        let now = match scenario {
+            "clock_reversed" => 2_000,
+            "expired" => 3_000 + SUPERVISED_COLLECTOR_LEASE_MS,
+            _ => 10_000,
         };
         let outcome = reopened.acquire_admitted_collector_lease(now, Some(&next));
+        assert!(local_recovery(&store, now, false).is_null());
         if scenario != "same_lock" {
+            assert!(local_recovery(&store, now, true).is_null(), "{scenario}");
+            if matches!(scenario, "released" | "expired") {
+                outcome.unwrap();
+                continue;
+            }
             if scenario == "failed_commit" {
                 assert!(matches!(outcome, Err(StoreError::Query(_))));
             } else {
@@ -1742,6 +1764,47 @@ fn supervised_collector_restart_requires_new_owner_of_the_same_local_lock() {
         assert_eq!(
             start_ms, 3_000,
             "durable outage starts at the last heartbeat"
+        );
+        assert_eq!(
+            local_recovery(&store, now, true),
+            serde_json::json!({
+                "count": 1,
+                "previousHeartbeatAtMs": 3_000,
+                "replacedAtMs": 10_000,
+            })
+        );
+
+        // Another crash while the first downtime record is still open.
+        drop(next);
+        let third = AdmittedUserHub::admit(dir).unwrap();
+        store
+            .acquire_admitted_collector_lease(12_000, Some(&third))
+            .unwrap();
+        assert_eq!(
+            local_recovery(&reopened, 12_000, true),
+            serde_json::json!({
+                "count": 2,
+                "previousHeartbeatAtMs": 10_000,
+                "replacedAtMs": 12_000,
+            })
+        );
+
+        // The status record conveys no ownership. A damaged counter must
+        // not obstruct capture or leak invalid timing into the operator view.
+        put_metadata_in(&store.open().unwrap(), "collector_local_recovery_v1", "{").unwrap();
+        assert!(local_recovery(&store, 13_000, true).is_null());
+        drop(third);
+        let fourth = AdmittedUserHub::admit(dir).unwrap();
+        store
+            .acquire_admitted_collector_lease(14_000, Some(&fourth))
+            .unwrap();
+        assert_eq!(
+            local_recovery(&reopened, 14_000, true),
+            serde_json::json!({
+                "count": 1,
+                "previousHeartbeatAtMs": 12_000,
+                "replacedAtMs": 14_000,
+            })
         );
     }
 }
