@@ -1014,3 +1014,110 @@ async fn delta_v2_rejects_unknown_unavailable_and_corrupt_requests_without_v1_fa
         .expect("corrupt response");
     assert_eq!(corrupt.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
+
+#[tokio::test]
+async fn schema_22_retirement_leaves_http_responsive_and_pair_reads_bounded() {
+    use rustix::fs::{FlockOperation, flock};
+    use std::time::Duration;
+    let temp = crate::private_tempdir().expect("temp directory");
+    let store = HubStore::initialize(temp.path()).expect("store");
+    let cursor_key = CursorKey::from_bytes([75; 32]);
+    let (built, snapshot) =
+        write_updates_schema_22_pack(store.packs_dir(), Vec::new()).expect("schema 2.2 pack");
+    let request = updates_pack_request(&snapshot);
+    let signed = sign_updates_schema_22_manifest(&request, &built, &cursor_key).unwrap();
+    let noop = sign_updates_schema_22_noop(
+        &request.binding,
+        request.snapshot_id,
+        request.sequence.to_inclusive,
+        &built.metadata.sha256.to_string(),
+        &cursor_key,
+    )
+    .unwrap();
+    let id = request.binding.vehicle_id;
+    seed_active_vehicle_identity(&store, request.binding.account_id, id);
+    publish_updates_schema_22(&store, &signed, &noop).expect("publish pair");
+    let state = AppState::new(
+        store.clone(),
+        false,
+        false,
+        false,
+        Some(ManifestSigning::from_cursor_key(&cursor_key)),
+        Some(cursor_key),
+        None,
+        None,
+    );
+    let app = Router::new()
+        .route("/healthz", get(health))
+        .route("/v1/vehicles/{vehicle_id}/sync/manifest", get(manifest))
+        .route("/v1/vehicles/{vehicle_id}/sync/noop", get(schema_22_noop))
+        .with_state(state.clone());
+    for (endpoint, expected) in [
+        ("manifest", serde_json::to_vec(&signed).unwrap()),
+        ("noop", serde_json::to_vec(&noop).unwrap()),
+    ] {
+        // The cleanup pin is on the directory's descriptor. Release from
+        // outside this single-thread runtime even if a reader blocks it.
+        let dir = fs::File::open(store.packs_dir().join("noop")).unwrap();
+        flock(&dir, FlockOperation::LockExclusive).unwrap();
+        let (release, rx) = std::sync::mpsc::channel::<()>();
+        let guard = std::thread::spawn(move || {
+            let signalled = rx.recv_timeout(Duration::from_secs(5)).is_ok();
+            drop(dir);
+            signalled
+        });
+        let read = || {
+            app.clone().oneshot(
+                Request::builder()
+                    .uri(format!("/v1/vehicles/{id}/sync/{endpoint}"))
+                    .header(SUPPORTED_SCHEMAS_HEADER, "2.2")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let mut pending = std::pin::pin!(read());
+        assert!(
+            futures_util::poll!(pending.as_mut()).is_pending(),
+            "{endpoint} blocked HTTP until the cleanup pin timed out"
+        );
+        assert_eq!(state.sync_control_slots.available_permits(), 0);
+        let health = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), read())
+                .await
+                .is_err()
+        );
+        assert_eq!(state.sync_control_slots.available_permits(), 0);
+        release
+            .send(())
+            .expect("HTTP ran while cleanup held the pin");
+        assert!(guard.join().unwrap());
+        let response = tokio::time::timeout(Duration::from_secs(5), pending)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().contains_key(MANIFEST_SIGNATURE_HEADER));
+        assert_eq!(
+            response
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .as_ref(),
+            expected.as_slice()
+        );
+        assert_eq!(state.sync_control_slots.available_permits(), 1);
+    }
+}

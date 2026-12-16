@@ -2013,35 +2013,27 @@ async fn manifest(
             })
             .await;
     }
+    // Retirement may hold the schema 2.2 pin through a directory sync.
+    state
+        .sync_control_response(move |state| legacy_manifest(&state, vehicle_id, &headers))
+        .await
+}
+
+fn legacy_manifest(state: &AppState, vehicle_id: Uuid, headers: &HeaderMap) -> Response {
     match state.store.manifest_for_vehicle(vehicle_id) {
         Ok(Some(manifest)) => {
-            if let Err(error) = negotiate_hub_projection_schema(&headers, manifest.schema) {
+            if let Err(error) = negotiate_hub_projection_schema(headers, manifest.schema) {
                 return match error {
-                    SchemaNegotiationError::InvalidHeader => {
-                        StatusCode::BAD_REQUEST.into_response()
-                    }
-                    SchemaNegotiationError::NoCompatibleSchema => {
-                        StatusCode::NOT_ACCEPTABLE.into_response()
-                    }
-                };
+                    SchemaNegotiationError::InvalidHeader => StatusCode::BAD_REQUEST,
+                    SchemaNegotiationError::NoCompatibleSchema => StatusCode::NOT_ACCEPTABLE,
+                }
+                .into_response();
             }
             if manifest.schema == HUB_PROJECTION_SCHEMA_V3 {
-                let Some(cursor_key) = state.cursor_key.as_deref() else {
-                    tracing::error!("schema 2.2 serving requires the active cursor key");
-                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
-                };
-                return match crate::updates_delivery::schema_22_signed_artifacts(
-                    &state.store,
-                    vehicle_id,
-                    cursor_key,
-                ) {
-                    Ok((manifest_bytes, _)) => {
-                        no_store_json_bytes(manifest_bytes, state.manifest_signing.as_deref())
-                    }
-                    Err(error) => {
-                        tracing::error!(%error, "schema 2.2 manifest/no-op pair is unavailable");
-                        StatusCode::SERVICE_UNAVAILABLE.into_response()
-                    }
+                let signing = state.manifest_signing.as_deref();
+                return match schema_22_pair(state, vehicle_id) {
+                    Some((bytes, _)) => no_store_json_bytes(bytes, signing),
+                    None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
                 };
             }
             match no_store_manifest(manifest, state.manifest_signing.as_deref()) {
@@ -2281,18 +2273,22 @@ async fn schema_22_noop(State(state): State<AppState>, uri: Uri, headers: Header
     if negotiate_hub_projection_schema(&headers, HUB_PROJECTION_SCHEMA_V3).is_err() {
         return unavailable_schema_22_noop();
     }
-    let Some(cursor_key) = state.cursor_key.as_deref() else {
-        tracing::error!("schema 2.2 no-op serving requires the active cursor key");
-        return unavailable_schema_22_noop();
+    state
+        .sync_control_response(move |state| match schema_22_pair(&state, vehicle_id) {
+            Some((_, bytes)) => no_store_json_bytes(bytes, state.manifest_signing.as_deref()),
+            None => unavailable_schema_22_noop(),
+        })
+        .await
+}
+
+fn schema_22_pair(state: &AppState, vehicle_id: Uuid) -> Option<(Vec<u8>, Vec<u8>)> {
+    let Some(key) = state.cursor_key.as_deref() else {
+        tracing::error!("schema 2.2 serving requires the active cursor key");
+        return None;
     };
-    match crate::updates_delivery::schema_22_signed_artifacts(&state.store, vehicle_id, cursor_key)
-    {
-        Ok((_, noop_bytes)) => no_store_json_bytes(noop_bytes, state.manifest_signing.as_deref()),
-        Err(error) => {
-            tracing::error!(%error, "schema 2.2 no-op pair is unavailable");
-            unavailable_schema_22_noop()
-        }
-    }
+    crate::updates_delivery::schema_22_signed_artifacts(&state.store, vehicle_id, key)
+        .inspect_err(|error| tracing::error!(%error, "schema 2.2 pair unavailable"))
+        .ok()
 }
 
 fn unavailable_schema_22_noop() -> Response {
