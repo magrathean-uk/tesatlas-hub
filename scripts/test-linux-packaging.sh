@@ -1015,6 +1015,30 @@ done
 [ "$(cat "$maintainer_state")" = '1 1 1 0 0 0 0 0 0' ] \
     || fail 'remove did not preserve active/enabled Hub state'
 
+# A retry needs today's presence even when the first attempt saved a
+# different active/enabled state for a later abort-remove.
+cp "$maintainer_state" "$test_root/first-removal"
+for action in remove deconfigure; do
+    : > "$systemctl_log"
+    PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
+        SYSTEMCTL_HUB_PRESENT=1 SYSTEMCTL_ACTIVE=0 SYSTEMCTL_ENABLED=0 \
+        sh "$test_root/prerm" "$action"
+    require_log 'stop tesatlas-hub.service'
+    require_log 'disable tesatlas-hub.service'
+    cmp "$maintainer_state" "$test_root/first-removal" \
+        || fail "$action replaced the recovery receipt"
+
+    : > "$systemctl_log"
+    PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
+        SYSTEMCTL_HUB_PRESENT=0 sh "$test_root/prerm" "$action"
+    require_log 'cat tesatlas-hub.service'
+    if grep -Eq '^(stop|disable) ' "$systemctl_log"; then
+        fail "$action acted on a unit that has since disappeared"
+    fi
+    cmp "$maintainer_state" "$test_root/first-removal" \
+        || fail "$action lost the original receipt after removal"
+done
+
 : > "$systemctl_log"
 PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
     SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
