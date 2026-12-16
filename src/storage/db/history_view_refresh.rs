@@ -955,6 +955,12 @@ fn invalidate_retained_drive_routes_in(
 }
 
 impl HubStore {
+    /// A bounded route pass may leave work even when no recorder rows
+    /// change. Only request another pass if the read model permits one.
+    pub fn drive_route_backfill_pending(&self, vehicle_id: Uuid) -> Result<bool, StoreError> {
+        Ok(self.can_backfill_drive_routes(vehicle_id)? && !self.drive_ids_missing_route(vehicle_id, 1)?.is_empty())
+    }
+
     /// Source drives of the vehicle that have no stored route yet, newest
     /// first (the drives an App needs first), at most `limit`.
     pub(crate) fn drive_ids_missing_route(&self, vehicle_id: Uuid, limit: u32) -> Result<Vec<i64>, StoreError> {

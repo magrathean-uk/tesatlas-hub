@@ -416,6 +416,13 @@ const LEDGER: &[Pin] = &[
             "Check disk space and constrain main-file growth before editing a sealed stage. Admitted edits apply the same rows in the same transaction.",
         ),
     },
+    Pin {
+        revision: 4,
+        sources: "687f7778734cc788e88dbacc9794c64f6aad6b50bbf3499007a64a163b216c4b",
+        decision: Decision::NoOutputChange(
+            "After service rebuild, use the existing bounded read-model route pass and retry if more are due. No capture, session projection or pack output changes.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -458,6 +465,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "0596c0a75d5fbc00fd1fe8501257a5a44bf7bddc6328dcd55880a782f43229e4",
     "da573140dae33e2c5079bc1ec0dd799c30132024417d68121fd634c28f85926d",
     "9dcce69b0c6ca39cf8b7d73d37c6e47b9a7a8202f8e8ffba068a9c443eb1b06f",
+    "a71aa6669584432ad255e2ae4acf0d24d4a143953a6981bcce6ba9fbe05035fc",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

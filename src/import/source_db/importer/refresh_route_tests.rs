@@ -6,6 +6,15 @@
 // positions for car 101).
 
 impl ViewFixture {
+    /// A known drive with no route yet is retryable. Never allow a reader
+    /// to mistake it for a completed route containing zero positions.
+    fn assert_route_pending(&self, drive: i64) {
+        assert!(matches!(
+            self.store.public_drive_positions_page(self.vehicle, drive, 0, i64::MAX, None, 2_049),
+            Err(crate::db::StoreError::DriveRoutePending)
+        ));
+    }
+
     /// Every position of one drive as the JSON route serves it, in page order.
     fn served_route(&self, drive: i64) -> Vec<crate::db::PublicPositionRow> {
         let mut all = Vec::new();
@@ -63,6 +72,7 @@ impl ViewFixture {
 #[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
 async fn imported_drives_get_their_routes_from_the_backfill_and_the_route_serves_the_source_count() {
     let fixture = view_fixture("route-backfill").await;
+    assert!(fixture.store.drive_route_backfill_pending(fixture.vehicle).unwrap());
     assert_eq!(fixture.store.drive_route_totals(fixture.vehicle).unwrap(), (0, 0), "an import stores no route");
     let drives = view_ids(&view_read_model(&fixture.store, fixture.vehicle), "drives");
     assert!(drives.len() > 1000, "the scale history is imported");
@@ -80,6 +90,7 @@ async fn imported_drives_get_their_routes_from_the_backfill_and_the_route_serves
     assert_eq!(fixture.store.drive_route_totals(fixture.vehicle).unwrap(), (drives.len() as u64, positions as u64));
     assert!(positions >= 124_800, "{positions}");
     // A second pass has nothing left to do.
+    assert!(!fixture.store.drive_route_backfill_pending(fixture.vehicle).unwrap());
     assert_eq!(fixture.backfill_all().await, 0);
 }
 
@@ -143,7 +154,7 @@ async fn an_edited_route_is_replaced_and_a_full_path_change_drops_it_until_the_b
     .await
     .expect("refresh");
     assert!(taken.is_none(), "the full path is left to run");
-    assert!(fixture.served_route(drive).is_empty(), "no stale route is served");
+    fixture.assert_route_pending(drive);
     // Every drive the changed position range names loses its route, not only
     // the edited one (their positions share the range).
     let dropped = fixture.store.drive_ids_missing_route(fixture.vehicle, 50).unwrap();
