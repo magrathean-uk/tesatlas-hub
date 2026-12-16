@@ -1589,3 +1589,54 @@ fn design_later_38_backup_stop_is_bounded_by_the_budget_and_starts_no_new_run() 
     assert!(schedule.thread.lock().unwrap().is_none());
     assert_eq!(runner.runs.load(Ordering::SeqCst), 1, "no run after the stop");
 }
+
+#[test]
+fn backup_schedule_warns_when_rotation_fails_without_leaking_the_report_or_retrying() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = Arc::new(Script::default());
+    let schedule = scheduler(settings(true), script.clone(), dir.path(), 0);
+    let trace = dir.path().join("scheduler.log");
+    let sink = Arc::new(fs::File::create(&trace).unwrap());
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(sink)
+        .finish();
+    // Keep callsite interest per-dispatcher while other tests install subscribers.
+    let _anchor = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _capture = tracing::subscriber::set_default(subscriber);
+    let first = 2 * 60 * 1000;
+    for (index, rotation_error) in [
+        Some("permission denied at /private/generations"),
+        Some("skipped at /private/volume"),
+        None,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let generation = format!("saved-{index}");
+        script.next(Ok(json!({"generation": generation, "path": "/private/backup", "rotationError": rotation_error})));
+        let due = first + i64::try_from(index).unwrap() * 6 * HOUR;
+        assert!(matches!(schedule.tick(due), Tick::Ran(Ok(()))));
+        assert!(matches!(
+            schedule.tick(due + 15 * 60 * 1000),
+            Tick::NotDue { .. }
+        ));
+        assert_eq!(schedule.last().last_success_ms, Some(due));
+        assert_eq!(
+            schedule.last().last_generation.as_deref(),
+            Some(generation.as_str())
+        );
+        let log = fs::read_to_string(&trace).unwrap();
+        assert!(
+            !log.contains("/private")
+                && !log.contains("permission denied")
+                && !log.contains("skipped at")
+        );
+        assert_eq!(
+            log.matches("backup_retention_incomplete").count(),
+            (index + 1).min(2)
+        );
+    }
+}

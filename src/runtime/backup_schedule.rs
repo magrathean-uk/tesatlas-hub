@@ -438,8 +438,17 @@ impl Shared {
         };
         match self.execute(&job, now_ms, true) {
             Err(refusal) if refusal.code == BACKUP_RUNNING => Tick::Busy,
-            Ok(_) => {
-                tracing::info!("scheduled backup finished");
+            Ok(report) => {
+                // The archive was verified. A retention failure needs attention
+                // without retrying a successful run or logging paths in the error.
+                if report.get("rotationError").is_some_and(Value::is_string) {
+                    tracing::warn!(
+                        code = "backup_retention_incomplete",
+                        "scheduled backup saved, but retention was incomplete. Check destination space and permissions"
+                    );
+                } else {
+                    tracing::info!("scheduled backup finished");
+                }
                 Tick::Ran(Ok(()))
             }
             Err(refusal) => {
