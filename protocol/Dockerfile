@@ -33,7 +33,13 @@ COPY profiles ./profiles
 COPY tests ./tests
 COPY tools ./tools
 COPY docs ./docs
+COPY generators/README.md ./generators/README.md
 COPY Dockerfile VERSION LICENSE NOTICE README.md ./
+
+# A checkout extracted with umask 077 supplies mode 0600/0700 files.
+# Keep the sources root-owned and readable by the unprivileged runner.
+RUN chmod a+r Dockerfile VERSION LICENSE NOTICE README.md pyproject.toml uv.lock \
+    && chmod -R a+rX conformance profiles tests tools docs generators
 
 ENV PATH="/workspace/tesatlas-protocol/.venv/bin:${PATH}" \
     UV_OFFLINE=1
