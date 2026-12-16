@@ -306,6 +306,46 @@ impl LegacyAuthManager {
             .map(stop_error)
     }
 
+    /// A scheduled renewal can fail while the previous access still works.
+    /// A renewal forced by a confirmed account rejection cannot rely on that
+    /// fallback. Match the access digest too, since a successor can retain the
+    /// refresh token and its generation.
+    pub(super) fn rejected_access_pending(&self, now: i64) -> bool {
+        self.fuse.consecutive != 0
+            && self.holder() == HolderKind::Managed
+            && crate::legacy_auth::state::fuse_owes_forced_refresh(
+                &self.fuse,
+                self.generation(),
+                crate::source_token_envelope::legacy_access_token_digest(self.auth.access_token()),
+                now,
+                clock_is_valid(now),
+            )
+    }
+
+    /// R39 applies equally to the scheduler, a direct read and stream admission.
+    pub(super) fn available_access(&self, now: i64) -> Result<(), LegacyAuthError> {
+        self.auth.token_available(now)?;
+        if self.rejected_access_pending(now) {
+            return Err(self.unavailable_error(now));
+        }
+        Ok(())
+    }
+
+    /// R43 permits continued collection only with independently usable access.
+    /// Apply the same stop whichever refusal arrived first. The caller publishes
+    /// this together with the exchange result or restored state.
+    pub(super) fn stop_rejected_pair(&mut self, now: i64) -> Option<SignOutReason> {
+        if let Some(AuthStop::SignInRequired(reason)) = self.auth.stop
+            && self.rejected_access_pending(now)
+        {
+            self.auth.set_stop(AuthStop::SignedOut(reason));
+            self.auth.hold_until = None;
+            self.auth.forced_after_hold = false;
+            return Some(reason);
+        }
+        None
+    }
+
     /// R39: what the collector may do with its next request. The answer reads
     /// the unit's own state and the time given, sends nothing and changes
     /// nothing.
@@ -318,7 +358,7 @@ impl LegacyAuthManager {
                 at_most: EXCHANGE_WAIT_AT_MOST,
             };
         }
-        match self.auth.token_available(now) {
+        match self.available_access(now) {
             Ok(()) => AuthWait::Ready,
             Err(LegacyAuthError::AuthUnavailable { retry_at }) => {
                 // The time is the unit's own (a retry, the pause, the next write

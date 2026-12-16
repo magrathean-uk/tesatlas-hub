@@ -896,6 +896,9 @@ impl LegacyAuthManager {
                 }
             }
         }
+        // Older rows can still describe a refused renewal as collecting, even
+        // though the same access token was already refused by the account.
+        manager.stop_rejected_pair(now);
         // C3 R7, B2 clarification 3: a stored refusal that the restore dropped for
         // another mode belongs to the ordinary start's transaction, which lifts it
         // (or not) from the rows as they stand. Publishing here would clear it
@@ -1043,7 +1046,7 @@ impl LegacyAuthManager {
                 .unwrap_or_else(|| configuration_error_of(reason))
                 .into());
         }
-        self.auth.token_available(now)?;
+        self.available_access(now)?;
         Ok(self.auth.access_token())
     }
     /// The live refresh token, behind the same admission check as the access
@@ -1151,6 +1154,7 @@ impl LegacyAuthManager {
                 fuse: self.fuse,
                 clock_skew: self.auth.clock_skew,
             },
+            None if self.rejected_access_pending(now) => status.with_usability(false),
             None => status,
         }
     }
@@ -1314,10 +1318,14 @@ impl LegacyAuthManager {
             ExchangeKind::Persisted(successor) => Some(successor.output),
             _ => None,
         };
+        let now = result.finished_at;
         let spread = self.env.spread_unit();
         match self.auth.apply_result(result, spread) {
             Applied::Done(error) => {
                 if let (Some(generation), LegacyAuthPersistence::Hub(persistence)) = (new_generation, &self.persistence) { persistence.set_generation(generation); }
+                if let Some(reason) = self.stop_rejected_pair(now) {
+                    return Some(LegacyAuthError::SignedOut { reason }.into());
+                }
                 error.map(LegacyAuthManagerError::Auth)
             }
             Applied::Adopt { external } => self
