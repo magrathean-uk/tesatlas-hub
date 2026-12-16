@@ -1142,6 +1142,21 @@ fn open_owned_fixture(root: &Path) -> Result<(HubStore, Uuid)> {
     Ok((store, expected_source_id))
 }
 
+// The default primary is the secondary in a custom fixture. Check the
+// selected car against the stored charge before consuming the one update.
+// The independent raw-row check after reopen still verifies every field.
+fn primary_charge_matches(
+    root: &Path,
+    vehicle_id: Uuid,
+    expected: &serde_json::Value,
+) -> Result<bool> {
+    let store = HubStore::open_read_only(root.join("hub"))?;
+    let Some(charge) = store.materialised_charge_for_vehicle(vehicle_id, 201)? else {
+        return Ok(false);
+    };
+    Ok(expected["id"] == charge.id && expected["car_id"] == charge.car_id)
+}
+
 /// Harness-only single later observation; never exposed through product HTTP.
 /// Reopen the catalogue both before and after writing, and verify independent
 /// scenario literals for the already-seeded charge before reporting success.
@@ -1158,10 +1173,15 @@ pub fn advance(root: &Path) -> Result<()> {
         serde_json::from_slice(&fs::read(root.join("connection.json"))?)?;
     let expected: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join("scenario.json"))?)?;
+    let [vehicle_id, secondary]: [Uuid; 2] =
+        serde_json::from_value(connection["vehicle_ids"].clone())?;
     if !matches!(
         expected["name"].as_str(),
         Some("two-vehicles-five-drives") | Some("viewer-r1-51-drives")
     ) || expected["provenance"] != "synthetic-only"
+        || vehicle_id == secondary
+        || expected["vehicle_ids"] != connection["vehicle_ids"]
+        || !primary_charge_matches(root, vehicle_id, &expected["charge"])?
     {
         return Err("synthetic scenario required".into());
     }
@@ -1175,7 +1195,6 @@ pub fn advance(root: &Path) -> Result<()> {
         &SourceDescriptor::new("owner_api_compat", "local_installation_v1"),
         OBSERVED_AT_MS,
     )?;
-    let vehicle_id = Uuid::parse_str("11111111-1111-4111-8111-111111111111")?;
     store.append_observation(&ObservationInput {
         source_id: source.source_id, vehicle_id, observed_at_ms: LATER_OBSERVED_AT_MS,
         payload: json!({"record_type":"owner_api_vehicle_data_v1","source_vehicle_state":"online",
