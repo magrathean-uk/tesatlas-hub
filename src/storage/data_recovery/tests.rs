@@ -1897,3 +1897,44 @@ fn encrypted_backup_refuses_a_kept_archive_changed_or_missing() {
     assert!(create_data_backup(&store, &temporary.path().join("kept-missing")).is_err());
     assert!(!temporary.path().join("kept-missing").exists());
 }
+
+#[test]
+fn streamed_kept_directory_is_bounded_by_the_catalogue_inventory() {
+    let temp = crate::private_tempdir().unwrap();
+    let data = temp.path();
+    let folder = data.join("packs/physical-kept");
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut files = kept_archive::KeptFiles::new();
+    let generation = Uuid::from_u128(10_001);
+    let content = b"kept";
+    let digest = sha256_bytes_hex(content);
+    for id in 1..=LISTED_FORMAT_MAX_MEMBERS / 2 + 9 {
+        let vehicle = Uuid::from_u128(id as u128);
+        for suffix in ["kept", "source.json"] {
+            let name = format!("{vehicle}.{generation}.{suffix}");
+            let path = folder.join(&name);
+            fs::write(&path, content).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            files.insert(
+                name.clone(),
+                crate::db::PhysicalV3KeptFile {
+                    name,
+                    bytes: Some(4),
+                    sha256: digest.clone(),
+                },
+            );
+        }
+    }
+    assert_eq!(
+        kept_archive::validate_kept_directory(data, &files).unwrap(),
+        4 * files.len() as u64
+    );
+    let extra = folder.join("extra");
+    fs::write(&extra, content).unwrap();
+    assert!(kept_archive::validate_kept_directory(data, &files).is_err());
+    fs::remove_file(extra).unwrap();
+    let known = folder.join(files.first_key_value().unwrap().0);
+    fs::write(&known, b"lost").unwrap();
+    assert!(kept_archive::validate_kept_directory(data, &files).is_err());
+}

@@ -45,7 +45,10 @@ pub(super) fn require_directory_entry_set(
         if !actual.insert(name) {
             return Err(invalid(format!("{description} contains a duplicate name")));
         }
-        if actual.len() > LISTED_FORMAT_MAX_MEMBERS + 16 {
+        // A streamed inventory can legitimately contain more kept files
+        // than a listed manifest. Only the validated inventory can raise
+        // the bound. Unknown entries never expand it.
+        if actual.len() > (LISTED_FORMAT_MAX_MEMBERS + 16).max(expected.len()) {
             return Err(invalid(
                 "data-backup directory entry count exceeds its bound",
             ));
