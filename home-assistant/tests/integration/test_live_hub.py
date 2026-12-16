@@ -46,6 +46,8 @@ from custom_components.tesatlas_hub.current_hub_client import (
     PROFILE_ID,
     PROFILE_SHA256,
     CurrentHubClient,
+    pinned_request_class,
+    tls_pin_bytes,
 )
 from custom_components.tesatlas_hub.models import HubEndpoint, VehicleState
 
@@ -291,6 +293,7 @@ async def test_installed_config_entry_polls_and_unloads_real_hub(
         _integration_files, integration_root
     )
     requests: list[tuple[str, str, dict[str, str]]] = []
+    vehicle_reads: list[int] = []
     original_request = aiohttp.ClientSession._request
 
     async def instrumented_request(
@@ -303,7 +306,10 @@ async def test_installed_config_entry_polls_and_unloads_real_hub(
             str(key): str(value) for key, value in kwargs.get("headers", {}).items()
         }
         requests.append((method, str(url), headers))
-        return await original_request(session, method, url, **kwargs)
+        response = await original_request(session, method, url, **kwargs)
+        if method == "GET" and urlsplit(str(url)).path == "/v1/vehicles":
+            vehicle_reads.append(response.status)
+        return response
 
     monkeypatch.setattr(aiohttp.ClientSession, "_request", instrumented_request)
 
@@ -390,8 +396,34 @@ async def test_installed_config_entry_polls_and_unloads_real_hub(
     old_access_token = entry.data[CONF_ACCESS_TOKEN]
     rotated = await entry.runtime_data.client.async_rotate()
     _require_credential_changed(old_access_token, rotated.access_token)
+    # Rotation gives the previous token a grace period. Prove a normal read
+    # still succeeds, then revoke only this synthetic device with its successor.
+    mark = len(vehicle_reads)
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
+    assert vehicle_reads[mark:] == [200]
+    if not secrets.compare_digest(entry.data[CONF_ACCESS_TOKEN], old_access_token):
+        pytest.fail("Grace read changed the saved credential", pytrace=False)
+    assert ready["provenance"] == "synthetic-real-process"
+    assert "auth.revoke" in rotated.info.capabilities
+    assert rotated.device_id == entry.data[CONF_DEVICE_ID]
+    async with (
+        aiohttp.ClientSession(
+            request_class=pinned_request_class(tls_pin_bytes(invitation["tlsPin"])),
+        ) as session,
+        session.post(
+            invitation["endpoint"] + "/v1/device/revoke",
+            headers={"Authorization": f"Bearer {rotated.access_token}"},
+            allow_redirects=False,
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as response,
+    ):
+        assert response.status == 204
+        assert await response.read() == b""
+    mark = len(vehicle_reads)
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert vehicle_reads[mark:] == [401]
     assert entry.state in {ConfigEntryState.LOADED, ConfigEntryState.SETUP_ERROR}
     reauth_flows = [
         flow
