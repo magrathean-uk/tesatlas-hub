@@ -442,6 +442,13 @@ const LEDGER: &[Pin] = &[
             "Decimal midpoint checks apply to new native observations and owner entries. Closed source sessions still copy the supplied counters and costs, and the shared import fold only selects charger fields. Importing the same rows produces the same digests and packs.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "b5aba3e19d42798a9ae9e641f4d8bac5cd2e6455e1ffff63b864aa8e071da4ec",
+        decision: Decision::NoOutputChange(
+            "Reusing prepared statements while materialising closed sessions leaves the SQL, row bindings, iteration order and transaction boundaries unchanged. Identical source rows still yield identical packs.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -488,6 +495,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "1a49efc63ff7027a2562e1efe5663162069917464cbf58f2381a30638e472dcb",
     "0dbcc00c3ebe82ae09fcb810530dbaaf45d117954627e0a4d3f5f1c20c55ab8f",
     "6204a1c20ed8c8a0045bc8c761e46b0349ca0d73319ecbc1500e7b262196df99",
+    "a747e88587524d66aedaf60e88d78c9f3a50a4ebdbbb7f5a9d4cde2ff1c7bdf2",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

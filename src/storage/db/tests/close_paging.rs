@@ -504,3 +504,84 @@ fn r46_the_close_folds_stored_and_delta_samples_by_id_with_the_delta_first() {
         Some(3.00)
     );
 }
+
+#[test]
+fn closing_sessions_reuses_child_and_sync_statements() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for charging in [false, true] {
+        let temp = crate::private_tempdir().unwrap();
+        let store = HubStore::initialize(temp.path()).unwrap();
+        let (_, vehicle) = test_registered_vehicle(&store);
+        let mut connection = store.open().unwrap();
+        // SQLite calls the authorizer at preparation. Count recompilations,
+        // independently of the elapsed time, then check all changes reached disk.
+        let prepares = std::sync::Arc::new([const { AtomicUsize::new(0) }; 3]);
+        let counts = prepares.clone();
+        connection
+            .authorizer(Some(move |ctx: AuthContext<'_>| {
+                if let AuthAction::Insert { table_name } = ctx.action {
+                    let i = match table_name {
+                        "materialised_positions" | "materialised_charge_samples" => 0,
+                        "sync_mutation_sequences" => 1,
+                        "sync_mutations" => 2,
+                        _ => return Authorization::Allow,
+                    };
+                    counts[i].fetch_add(1, Ordering::Relaxed);
+                }
+                Authorization::Allow
+            }))
+            .unwrap();
+        let delta = if charging {
+            crate::lifecycle::LifecycleDelta {
+                charges: vec![r88_charge_row(7, R88_T0, R88_T0 + 120_000)],
+                charge_samples: (1..=120)
+                    .map(|i| r88_sample(i, 7, R88_T0 + 1000 * (i - 1)))
+                    .collect(),
+                ..Default::default()
+            }
+        } else {
+            crate::lifecycle::LifecycleDelta {
+                drives: vec![r88_drive_row(1, R88_T0, R88_T0 + 120_000)],
+                positions: (1..=120)
+                    .map(|i| r88_position(i, Some(1), R88_T0 + 1_000 * (i - 1)))
+                    .collect(),
+                ..Default::default()
+            }
+        };
+        let tx = connection.transaction().unwrap();
+        let stored = HubStore::commit_lifecycle_delta_in_transaction(
+            &tx,
+            &LifecycleCommit {
+                vehicle_id: vehicle.vehicle_id,
+                car_id: 1,
+                open_session_json: &crate::lifecycle::OpenSessionState::new().encode().unwrap(),
+                last_observation_id: 1,
+                quarantined: false,
+                updated_at_ms: R88_T0 + 120_000,
+                delta: &delta,
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let expected = if charging { (0, 120) } else { (120, 0) };
+        assert_eq!(stored, expected);
+        let tables = read_close_tables(&store, &vehicle);
+        assert_eq!((tables.positions.len(), tables.samples.len()), expected);
+        let entity = if charging {
+            "charge_sample"
+        } else {
+            "position"
+        };
+        let child_changes: Vec<_> = tables
+            .mutations
+            .iter()
+            .filter(|row| row.0 == entity)
+            .map(|row| row.1)
+            .collect();
+        assert_eq!(child_changes, (1..=120).collect::<Vec<_>>());
+        let observed = prepares.each_ref().map(|n| n.load(Ordering::Relaxed));
+        assert_eq!(observed, [1, 1, 1], "{entity}");
+    }
+}

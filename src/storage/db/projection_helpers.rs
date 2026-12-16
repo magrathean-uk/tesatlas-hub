@@ -41,21 +41,27 @@ fn record_sync_mutation_in_transaction(
     payload_json: &str,
 ) -> Result<(), StoreError> {
     let next_revision: i64 = transaction
-        .query_row(
+        .prepare_cached(
             "INSERT INTO sync_mutation_sequences(vehicle_id, next_revision)
              VALUES (?1, 2)
              ON CONFLICT(vehicle_id) DO UPDATE SET next_revision = next_revision + 1
              RETURNING next_revision - 1",
+        )
+        .map_err(StoreError::LineageCatalog)?
+        .query_row(
             params![vehicle_id.to_string()],
             |row| row.get(0),
         )
         .map_err(StoreError::LineageCatalog)?;
     transaction
-        .execute(
+        .prepare_cached(
             "INSERT INTO sync_mutations(
                 vehicle_id, revision, entity, entity_id, car_id,
                 operation, payload_json, published, claimed_until_ms
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0)",
+        )
+        .map_err(StoreError::LineageCatalog)?
+        .execute(
             params![
                 vehicle_id.to_string(),
                 next_revision,

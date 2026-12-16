@@ -689,8 +689,11 @@ impl HubStore {
     ) -> Result<TerrainRewriteApplied, StoreError> {
         let position_json =
             serde_json::to_string(position).map_err(StoreError::SerializeLifecycleRow)?;
+        // A long trip closes thousands of rows under the recorder's writer
+        // lock. Reuse statements on this connection while retaining the
+        // per-row terrain check, mutation order and single commit.
         transaction
-            .execute(
+            .prepare_cached(
                 "INSERT INTO materialised_positions(
                     vehicle_id, position_id, drive_id, car_id, position_json,
                     speed, power, est_battery_range_km, fan_status,
@@ -720,6 +723,9 @@ impl HubStore {
                     tpms_pressure_fr = excluded.tpms_pressure_fr,
                     tpms_pressure_rl = excluded.tpms_pressure_rl,
                     tpms_pressure_rr = excluded.tpms_pressure_rr",
+            )
+            .map_err(StoreError::LifecycleWrite)?
+            .execute(
                 params![
                     commit.vehicle_id.to_string(),
                     position.id,
@@ -784,13 +790,16 @@ impl HubStore {
         let sample_json =
             serde_json::to_string(sample).map_err(StoreError::SerializeLifecycleRow)?;
         transaction
-            .execute(
+            .prepare_cached(
                 "INSERT INTO materialised_charge_samples(
                     vehicle_id, sample_id, charge_id, sample_json
                 ) VALUES (?1, ?2, ?3, ?4)
                 ON CONFLICT(vehicle_id, sample_id) DO UPDATE SET
                     charge_id = excluded.charge_id,
                     sample_json = excluded.sample_json",
+            )
+            .map_err(StoreError::LifecycleWrite)?
+            .execute(
                 params![
                     commit.vehicle_id.to_string(),
                     sample.id,
