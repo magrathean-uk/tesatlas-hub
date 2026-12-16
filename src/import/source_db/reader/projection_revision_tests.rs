@@ -526,6 +526,13 @@ const LEDGER: &[Pin] = &[
             "Register the exact source and vehicle together. Only local identity admission changes, with no change to imported rows or published projections.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "5ee751895268a0ed858f89cf5cb423ce40cec4d215d1ff7646e0be8a099bf60e",
+        decision: Decision::NoOutputChange(
+            "Expose the existing store directory validator to read-only startup preflight. No history inputs, materialised rows or published bytes change.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -584,6 +591,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "394b4187292bbfe9e1c4b85e42cf0a8b01ef451305c8fc04c3d125122a6e40e7",
     "a2684406aa6320c2c3a66fa16e606c2f93dbb72f92b8dca3ff14286b18c6b7dd",
     "570c9a0d3ffd02d007a802174cb41d40e864a7bc85a51647bced7eaa66399294",
+    "d8512171160afc5b974cb0c03a2e072985ad76ba68f594b1397313923b2d40ce",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

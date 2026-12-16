@@ -303,7 +303,16 @@ pub fn start_preflight(config: &crate::config::HubConfig) -> Result<serde_json::
 fn start_folders_usable(data_dir: &Path) -> Result<(), crate::db::StoreError> {
     use crate::db::StoreError;
     let own_uid = rustix::process::geteuid().as_raw();
-    let staging = data_dir.join("packs").join(".staging");
+    // Startup checks the root even when the staging directory is absent.
+    // A missing root is created by startup, never by this read-only check.
+    let packs = data_dir.join("packs");
+    match fs::symlink_metadata(&packs) {
+        Ok(_) => crate::db::validate_private_store_directory(&packs)
+            .map_err(|()| StoreError::UnsafePacksDir(packs.clone()))?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(StoreError::InspectCatalogPack { path: packs, source }),
+    }
+    let staging = packs.join(".staging");
     // The old `preflight`'s words for a pack folder it could not inspect.
     let inspect = |source: io::Error| StoreError::InspectCatalogPack { path: data_dir.join("packs").join(".staging"), source };
     match fs::symlink_metadata(&staging) {
@@ -394,6 +403,32 @@ mod tests {
             backup: Default::default(),
         history: Default::default(),
         }
+    }
+
+    #[test]
+    fn preflight_checks_the_existing_pack_root_before_staging_exists() {
+        use std::fs;
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        let directory = crate::private_tempdir().expect("data directory");
+        let data = directory.path();
+        let packs = data.join("packs");
+        super::start_folders_usable(data).expect("runtime can create missing packs");
+        assert!(!packs.exists());
+        fs::DirBuilder::new().mode(0o700).create(&packs).unwrap();
+        super::start_folders_usable(data).expect("private packs");
+        fs::set_permissions(&packs, fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(!packs.join(".staging").exists());
+        assert!(
+            matches!(super::start_folders_usable(data),Err(crate::db::StoreError::UnsafePacksDir(p)) if p==packs)
+        );
+        assert_eq!(
+            fs::metadata(&packs).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+        assert!(fs::read_dir(&packs).unwrap().next().is_none());
+        assert!(
+            matches!(HubStore::initialize(data),Err(crate::db::StoreError::UnsafePacksDir(p)) if p==packs)
+        );
     }
 
     /// The owner's daily hand-back: a store that collected always-on keeps the

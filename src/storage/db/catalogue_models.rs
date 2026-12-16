@@ -58,7 +58,7 @@ impl HubBackupSnapshot<'_> {
     }
 }
 
-fn validate_private_store_directory(path: &Path) -> Result<(), ()> {
+pub(crate) fn validate_private_store_directory(path: &Path) -> Result<(), ()> {
     let metadata = fs::symlink_metadata(path).map_err(|_| ())?;
     if metadata.file_type().is_symlink()
         || !metadata.is_dir()

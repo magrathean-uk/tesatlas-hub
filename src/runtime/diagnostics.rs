@@ -462,13 +462,18 @@ pub fn inspect_hub(store: &HubStore, config: &HubConfig) -> Result<HubDoctorRepo
         && !fleet.present;
     let collector_required = config.collector.interval_seconds > 0 && !init_only;
     let direct_provider_credentials_required = collector_required;
-    let can_start = collector_required && !configured.is_empty() && selected_credentials_present;
+    // A valid stored pair cannot override the Legacy startup switch.
+    // Keep the current lease and credential diagnostics independent.
+    let legacy_disabled = collector_required
+        && config.collector.provider == CollectorProvider::Legacy
+        && !config.collector.legacy_auth.enabled;
+    let start_configured = collector_required && !configured.is_empty() && !legacy_disabled;
+    let can_start = start_configured && selected_credentials_present;
     // The doctor's own start check judges admission, not operational validity: an
     // owner-resolvable condition (a refusal, a credential-unit configuration
     // fault, an identified unresolved Fleet refresh) is attention, so it must not
     // fail the report, while `can_start` keeps its prerequisite meaning.
-    let diagnostic_can_start =
-        collector_required && !configured.is_empty() && selected_credentials_admitted;
+    let diagnostic_can_start = start_configured && selected_credentials_admitted;
     let selected_credentials_configured = match config.collector.provider {
         CollectorProvider::Legacy => legacy.present,
         CollectorProvider::Fleet => fleet.present,
@@ -575,11 +580,16 @@ pub fn inspect_hub(store: &HubStore, config: &HubConfig) -> Result<HubDoctorRepo
             detail
         },
     };
+    let start_refusal = if legacy_disabled {
+        " Legacy collection requires collector.legacy_auth.enabled = true"
+    } else {
+        ""
+    };
     let collector_check = DoctorCheck {
         name: "collectorReadiness".to_owned(),
         passed: collector_readiness_passes(collector_required, diagnostic_can_start, &readiness),
         detail: format!(
-            "mode={} required={} initOnly={} canStart={} readiness={} attention={} detail={}",
+            "mode={} required={} initOnly={} canStart={} readiness={} attention={} detail={}{start_refusal}",
             config.collector.mode.code(),
             collector_required,
             init_only,
