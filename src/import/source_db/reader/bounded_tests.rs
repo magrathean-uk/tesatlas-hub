@@ -1051,11 +1051,37 @@ async fn live_a_copy_over_its_row_budget_stops_the_server() {
     .await;
 }
 
+// A three-row statement can finish before its out-of-band cancel is
+// processed. The driver flushes the request without waiting for server
+// acknowledgement. Like a refused import, end that session before
+// starting independent work. Check that PostgreSQL releases the backend.
+// The throttled query above still proves reuse after an observed stop.
+async fn retire_over_budget(client: Client, observer: &Client, pid: i32) {
+    drop(client);
+    timeout(LIVE_QUIET_WINDOW, async {
+        loop {
+            let present: bool = observer
+                .query_one("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1)", &[&pid])
+                .await
+                .expect("observe the refused read's backend")
+                .get(0);
+            if !present {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the refused read's backend did not exit");
+}
+
 #[tokio::test]
 #[ignore = "needs PostgreSQL: set TESATLAS_HUB_BOUNDED_READ_TEST_POSTGRES_URL (run with --ignored)"]
 async fn live_rows_inside_every_budget_are_returned_and_each_budget_is_enforced() {
     within_live_limit(async {
+        let observer = live_client().await;
         let client = live_client().await;
+        let pid = backend_pid(&client).await;
         let series = "SELECT g::int AS value FROM generate_series(1, 3) AS g";
 
         // The session carries the statement timeout that bounds a broken run.
@@ -1096,6 +1122,9 @@ async fn live_rows_inside_every_budget_are_returned_and_each_budget_is_enforced(
             }
         ));
 
+        retire_over_budget(client, &observer, pid).await;
+        let client = live_client().await;
+        let pid = backend_pid(&client).await;
         // One 5000 byte value against a 1000 byte page, and so per-row, budget.
         let wide = query_bounded(
             &client,
@@ -1115,6 +1144,9 @@ async fn live_rows_inside_every_budget_are_returned_and_each_budget_is_enforced(
             }
         ));
 
+        retire_over_budget(client, &observer, pid).await;
+        let client = live_client().await;
+        let pid = backend_pid(&client).await;
         // The same three rows through COPY, then over the page byte budget:
         // each INT8 row is 2 + 4 + 8 = 14 bytes, so 42 bytes fit 42 but not 41.
         let copy_sql = "COPY (SELECT g::bigint FROM generate_series(1, 3) AS g) \
@@ -1160,6 +1192,9 @@ async fn live_rows_inside_every_budget_are_returned_and_each_budget_is_enforced(
                 ..
             }
         ));
+        drop(copy);
+        retire_over_budget(client, &observer, pid).await;
+        assert_eq!(observer.query_one("SELECT 1", &[]).await.unwrap().get::<_, i32>(0), 1);
     })
     .await;
 }
