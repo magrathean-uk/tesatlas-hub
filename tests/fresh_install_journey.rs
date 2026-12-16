@@ -21,13 +21,17 @@
 //! counting endpoint, so any other connection the binary tries is counted.
 #![cfg(target_os = "macos")]
 
+#[path = "support/serve_child.rs"]
+mod serve_child;
+use serve_child::ServeChild;
+
 use std::{
     fs,
     io::Write,
     net::{SocketAddr, TcpListener},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Output, Stdio},
+    process::{Command, Output, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -357,14 +361,15 @@ impl Hub {
     }
 
     /// `serve` exactly as the LaunchAgent runs it: production admission.
-    fn spawn_serve(&self, label: &str) -> Child {
+    fn spawn_serve(&self, label: &str) -> ServeChild {
         let log = |name: &str| fs::File::create(self.path(&format!("{label}.{name}"))).expect("log");
-        self.command(&["serve"])
+        let child = self.command(&["serve"])
             .stdin(Stdio::null())
             .stdout(log("out"))
             .stderr(log("err"))
             .spawn()
-            .expect("serve starts")
+            .expect("serve starts");
+        ServeChild(child)
     }
 
     /// The service's log (it logs to standard output) and its standard error.
@@ -405,7 +410,7 @@ impl Hub {
         )
     }
 
-    fn await_window_status(&self, serve: &mut Child, label: &str) -> serde_json::Value {
+    fn await_window_status(&self, serve: &mut ServeChild, label: &str) -> serde_json::Value {
         let started = Instant::now();
         loop {
             if let Some(status) = serve.try_wait().expect("serve state") {
@@ -420,21 +425,6 @@ impl Hub {
         }
     }
 
-    fn stop(&self, mut serve: Child) {
-        let _ = Command::new("/bin/kill")
-            .args(["-TERM", &serve.id().to_string()])
-            .status();
-        let started = Instant::now();
-        while serve.try_wait().expect("serve state").is_none() {
-            if started.elapsed() > SERVE_START_LIMIT {
-                let _ = serve.kill();
-                let _ = serve.wait();
-                panic!("serve did not stop on SIGTERM");
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
-
     /// Serve is refused by its own admission: it exits unsuccessfully.
     fn expect_serve_refused(&self, label: &str) -> String {
         let mut serve = self.spawn_serve(label);
@@ -444,7 +434,7 @@ impl Hub {
                 break status;
             }
             if started.elapsed() > SERVE_START_LIMIT {
-                self.stop(serve);
+                serve.stop(SERVE_START_LIMIT);
                 panic!("{label}: a Hub that must be refused kept serving");
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -639,7 +629,7 @@ fn fresh_install_journey_sign_in_sets_the_interval_and_collects_only_inside_the_
     let after_close = hub.tesla.traffic();
     std::thread::sleep(QUIET_PERIOD);
     assert_eq!(hub.tesla.traffic(), after_close, "nothing is collected outside a window");
-    hub.stop(serve);
+    serve.stop(SERVE_START_LIMIT);
 
     // Stopped and started again (a reboot or KeepAlive): still configured,
     // through the full admission, and with no window nothing is sent.
@@ -652,7 +642,7 @@ fn fresh_install_journey_sign_in_sets_the_interval_and_collects_only_inside_the_
     assert!(serve.try_wait().expect("serve state").is_none(), "{}", hub.serve_log("restart"));
     assert_eq!(hub.tesla.traffic(), after_close, "a restart with no window sends nothing");
     assert!(hub.collector_lease().is_none());
-    hub.stop(serve);
+    serve.stop(SERVE_START_LIMIT);
 
     // Only the interval was added: no other configuration write.
     let mut expected: toml::Table = default_config.parse().expect("default configuration");
@@ -684,7 +674,7 @@ fn fresh_install_journey_lost_catalogue_is_refused() {
     assert_eq!(report["vehicleDiscovery"], "failed", "{report}");
     assert!(interval_line(&hub.config()).is_none(), "collection stays off: {}", hub.config());
     hub.close_window();
-    hub.stop(serve);
+    serve.stop(SERVE_START_LIMIT);
     let marker = fs::read(hub.data().join("hub-setup.json")).expect("the setup marker");
 
     let catalogue = hub.data().join("hub.sqlite");

@@ -18,13 +18,17 @@
 //! `tests/fresh_install_journey.rs`.
 #![cfg(target_os = "macos")]
 
+#[path = "support/serve_child.rs"]
+mod serve_child;
+use serve_child::ServeChild;
+
 use std::{
     fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     os::unix::fs::PermissionsExt,
     path::PathBuf,
-    process::{Child, Command, Output, Stdio},
+    process::{Command, Output, Stdio},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -162,14 +166,15 @@ impl Hub {
 
     /// `serve` exactly as the LaunchAgent runs it: production admission, no
     /// development opt-in.
-    fn spawn_serve(&self, label: &str) -> Child {
+    fn spawn_serve(&self, label: &str) -> ServeChild {
         let log = |name: &str| fs::File::create(self.path(&format!("{label}.{name}"))).expect("log");
-        self.command(&["serve"])
+        let child = self.command(&["serve"])
             .stdin(Stdio::null())
             .stdout(log("out"))
             .stderr(log("err"))
             .spawn()
-            .expect("serve starts")
+            .expect("serve starts");
+        ServeChild(child)
     }
 
     fn serve_log(&self, label: &str) -> String {
@@ -178,7 +183,7 @@ impl Hub {
 
     /// Waits until the running service answers `window status` on its
     /// operator channel; a service that exits first fails the test.
-    fn await_window_status(&self, serve: &mut Child, label: &str) -> serde_json::Value {
+    fn await_window_status(&self, serve: &mut ServeChild, label: &str) -> serde_json::Value {
         let started = Instant::now();
         loop {
             if let Some(status) = serve.try_wait().expect("serve state") {
@@ -190,22 +195,6 @@ impl Hub {
             }
             assert!(started.elapsed() < SERVE_START_LIMIT, "{label}: no answer: {}", stderr(&output));
             std::thread::sleep(Duration::from_millis(200));
-        }
-    }
-
-    /// Stops `serve` with SIGTERM, as launchd does, and waits for it.
-    fn stop(&self, mut serve: Child) {
-        let _ = Command::new("/bin/kill")
-            .args(["-TERM", &serve.id().to_string()])
-            .status();
-        let started = Instant::now();
-        while serve.try_wait().expect("serve state").is_none() {
-            if started.elapsed() > SERVE_START_LIMIT {
-                let _ = serve.kill();
-                let _ = serve.wait();
-                panic!("serve did not stop on SIGTERM");
-            }
-            std::thread::sleep(Duration::from_millis(100));
         }
     }
 
@@ -259,7 +248,7 @@ fn expect_serve_refused(hub: &Hub, label: &str) {
             break status;
         }
         if started.elapsed() > SERVE_START_LIMIT {
-            hub.stop(serve);
+            serve.stop(SERVE_START_LIMIT);
             panic!("{label}: a Hub that must be refused kept serving");
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -375,7 +364,7 @@ fn idle_start_real_binary_starts_idle_and_is_configured_only_by_sign_in() {
     std::thread::sleep(QUIET_PERIOD);
     assert!(serve.try_wait().expect("serve state").is_none(), "idle keeps running: {}", hub.serve_log("idle"));
     assert_eq!(hub.endpoint.connections(), 0, "idle sends nothing");
-    hub.stop(serve);
+    serve.stop(SERVE_START_LIMIT);
 
     // The store serve created is still never configured: a restart (login,
     // reboot, KeepAlive) starts idle again.
@@ -385,7 +374,7 @@ fn idle_start_real_binary_starts_idle_and_is_configured_only_by_sign_in() {
     assert!(stdout(&output).contains("\"idle\""), "{}", stdout(&output));
     let mut serve = hub.spawn_serve("restart");
     assert_eq!(hub.await_window_status(&mut serve, "restart")["phase"], "closed");
-    hub.stop(serve);
+    serve.stop(SERVE_START_LIMIT);
     assert_eq!(hub.endpoint.connections(), 0, "the restart sends nothing");
 
     // A cadence with nothing configured is configured but broken: refused
@@ -409,7 +398,7 @@ fn idle_start_real_binary_starts_idle_and_is_configured_only_by_sign_in() {
     std::thread::sleep(QUIET_PERIOD);
     assert!(serve.try_wait().expect("serve state").is_none(), "configured keeps running: {}", hub.serve_log("configured"));
     assert_eq!(hub.endpoint.connections(), 0, "no window, no collection");
-    hub.stop(serve);
+    serve.stop(SERVE_START_LIMIT);
 }
 
 /// A configured but broken store is refused even with the collector off: a

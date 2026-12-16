@@ -16,6 +16,10 @@
 //! counting loopback listener is named as every proxy the child could use; it
 //! must see no connection.
 
+#[path = "support/serve_child.rs"]
+mod serve_child;
+use serve_child::ServeChild;
+
 use std::{
     fs,
     io::{Read, Write},
@@ -34,6 +38,35 @@ use std::{
 use tempfile::TempDir;
 
 const BIN: &str = env!("CARGO_BIN_EXE_tesatlas-hub");
+
+#[test]
+fn an_aborted_journey_stops_and_reaps_its_child() {
+    use rustix::process::{Pid, Signal, WaitOptions, kill_process, waitpid};
+    let child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    let pid = Pid::from_raw(child.id() as i32).unwrap();
+    let failed = std::panic::catch_unwind(move || {
+        let _serve = ServeChild(child);
+        panic!("synthetic failure before the service is ready");
+    });
+    assert!(failed.is_err());
+    let reaped = waitpid(Some(pid), WaitOptions::NOHANG);
+    if matches!(reaped, Ok(None)) {
+        let _ = kill_process(pid, Signal::KILL);
+        let _ = waitpid(Some(pid), WaitOptions::empty());
+    }
+    assert!(matches!(reaped, Err(rustix::io::Errno::CHILD)));
+}
+
+#[test]
+fn a_stopped_journey_has_already_reaped_its_child() {
+    let serve = ServeChild(Command::new("/bin/sleep").arg("30").spawn().unwrap());
+    let pid = serve.pid();
+    serve.stop(Duration::from_secs(5));
+    assert!(matches!(
+        rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::NOHANG),
+        Err(rustix::io::Errno::CHILD)
+    ));
+}
 
 /// A temporary directory short enough for a Unix socket path.
 fn short_tempdir() -> TempDir {
@@ -199,7 +232,7 @@ async fn shutdown_budget_serving_without_pending_publications_exits_cleanly() {
         fs::write(hub.path("config.toml"), config).expect("config");
         let log = hub.path("serve.log");
         let output = fs::File::create(&log).expect("serve log");
-        let mut serve = Command::new(BIN)
+        let child = Command::new(BIN)
             .arg("--config")
             .arg(hub.path("config.toml"))
             .arg("serve")
@@ -212,6 +245,7 @@ async fn shutdown_budget_serving_without_pending_publications_exits_cleanly() {
             .stderr(output)
             .spawn()
             .expect("serve");
+        let mut serve = ServeChild(child);
         let checked = async {
             let started = Instant::now();
             loop {
@@ -229,7 +263,7 @@ async fn shutdown_budget_serving_without_pending_publications_exits_cleanly() {
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            let pid = rustix::process::Pid::from_raw(serve.id() as i32).expect("serve PID");
+            let pid = serve.pid();
             let stopped = Instant::now();
             rustix::process::kill_process(pid, rustix::process::Signal::TERM)
                 .map_err(|e| e.to_string())?;
@@ -243,10 +277,7 @@ async fn shutdown_budget_serving_without_pending_publications_exits_cleanly() {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         }.await;
-        if checked.is_err() {
-            let _ = serve.kill();
-            let _ = serve.wait();
-        }
+        drop(serve);
         let log = fs::read_to_string(log).expect("serve log");
         assert!(checked.is_ok(), "{mode}: {checked:?}\n{log}");
         assert!(log.contains("Hub serve stopped cleanly"), "{mode}: {log}");
@@ -1475,7 +1506,7 @@ fn write_serving_config(hub: &Hub, collector: &str) {
 fn while_serving(hub: &Hub, label: &str, work: impl FnOnce()) {
     let doubles = hub.path("doubles.json");
     let log = |name: &str| fs::File::create(hub.path(&format!("{label}.{name}"))).expect("log");
-    let mut serve = Command::new(BIN)
+    let child = Command::new(BIN)
         .arg("--config")
         .arg(hub.path("config.toml"))
         .arg("serve")
@@ -1495,6 +1526,7 @@ fn while_serving(hub: &Hub, label: &str, work: impl FnOnce()) {
         .stderr(log("err"))
         .spawn()
         .expect("serve starts");
+    let mut serve = ServeChild(child);
     let serve_log = || fs::read_to_string(hub.path(&format!("{label}.err"))).unwrap_or_default();
     let started = std::time::Instant::now();
     loop {
@@ -1508,16 +1540,7 @@ fn while_serving(hub: &Hub, label: &str, work: impl FnOnce()) {
         std::thread::sleep(Duration::from_millis(200));
     }
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
-    let _ = Command::new("/bin/kill").args(["-TERM", &serve.id().to_string()]).status();
-    let stopping = std::time::Instant::now();
-    while serve.try_wait().expect("serve state").is_none() {
-        if stopping.elapsed() > Duration::from_secs(90) {
-            let _ = serve.kill();
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let _ = serve.wait();
+    serve.stop(Duration::from_secs(90));
     if let Err(panic) = outcome {
         std::panic::resume_unwind(panic);
     }

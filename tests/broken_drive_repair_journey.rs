@@ -16,12 +16,16 @@
 //! network.
 #![cfg(target_os = "macos")]
 
+#[path = "support/serve_child.rs"]
+mod serve_child;
+use serve_child::ServeChild;
+
 use std::{
     fs,
     net::TcpListener,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
-    process::{Child, Command, Output, Stdio},
+    process::{Command, Output, Stdio},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -131,15 +135,16 @@ impl Hub {
             .expect("binary runs")
     }
 
-    fn spawn_serve(&self, label: &str) -> Child {
+    fn spawn_serve(&self, label: &str) -> ServeChild {
         let log = |name: &str| fs::File::create(self.path(&format!("{label}.{name}"))).expect("log");
-        let mut serve = self
+        let child = self
             .command(&["serve"])
             .stdin(Stdio::null())
             .stdout(log("out"))
             .stderr(log("err"))
             .spawn()
             .expect("serve starts");
+        let mut serve = ServeChild(child);
         let started = Instant::now();
         loop {
             if let Some(status) = serve.try_wait().expect("serve state") {
@@ -151,20 +156,6 @@ impl Hub {
             }
             assert!(started.elapsed() < SERVE_START_LIMIT, "{label}: no answer");
             std::thread::sleep(Duration::from_millis(200));
-        }
-    }
-
-    /// Stops `serve` with SIGTERM, as launchd does, and waits for it.
-    fn stop(&self, mut serve: Child) {
-        let _ = Command::new("/bin/kill").args(["-TERM", &serve.id().to_string()]).status();
-        let started = Instant::now();
-        while serve.try_wait().expect("serve state").is_none() {
-            if started.elapsed() > SERVE_START_LIMIT {
-                let _ = serve.kill();
-                let _ = serve.wait();
-                panic!("serve did not stop on SIGTERM");
-            }
-            std::thread::sleep(Duration::from_millis(100));
         }
     }
 
@@ -263,7 +254,7 @@ fn broken_drive_repair_journey_repairs_and_undoes_a_served_head_across_restarts(
     assert_eq!(on["result"]["automatic"], true, "{on}");
     let off = hub.repairs("automatic", &["off"]).expect("off");
     assert_eq!(off["result"]["automatic"], false, "{off}");
-    hub.stop(serve);
+    serve.stop(SERVE_START_LIMIT);
     let (repaired_head, served) = hub.head();
     assert!(served, "the repaired head is served");
     assert_ne!(repaired_head, seeded, "the repair published a new head");
@@ -292,7 +283,7 @@ fn broken_drive_repair_journey_repairs_and_undoes_a_served_head_across_restarts(
     let summary = hub.repairs("summary", &[]).expect("summary");
     assert_eq!(summary["active"], 0, "{summary}");
     assert_eq!(summary["undone"], 1, "{summary}");
-    hub.stop(serve);
+    serve.stop(SERVE_START_LIMIT);
     let (restored_head, served) = hub.head();
     assert!(served, "the restored head is served");
     assert_ne!(restored_head, repaired_head, "the undo published a new head");
