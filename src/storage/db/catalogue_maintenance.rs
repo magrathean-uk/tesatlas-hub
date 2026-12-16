@@ -54,46 +54,57 @@ fn referenced_pack_rows_with(
     // hub-sync-v1@1.8.0: the stable chunks of a vehicle's current and
     // publishing heads.
     rows.extend(stable_chunk_pack_rows(connection)?);
-    let retired_rows = {
-        let mut statement = connection
-            .prepare(
-                "SELECT lineage.vehicle_id, lineage.head_digest, lineage.manifest_json,
-                        packs.pack_digest, packs.relative_path, packs.compressed_bytes
-                   FROM sync_retired_lineage_packs AS packs
-                   JOIN sync_retired_lineages AS lineage
-                     ON lineage.vehicle_id = packs.vehicle_id
-                    AND lineage.head_digest = packs.head_digest
-                  WHERE lineage.expires_at_ms > ?1
-                  ORDER BY packs.pack_digest, lineage.vehicle_id, lineage.head_digest",
-            )
+    // A compaction can retire only a suffix. Read each checkpoint once
+    // while the outer statement holds the same snapshot for its bindings.
+    let mut checkpoints = connection
+        .prepare(
+            "SELECT vehicle_id, head_digest, manifest_json
+               FROM sync_retired_lineages AS lineage
+              WHERE expires_at_ms > ?1
+                AND EXISTS (SELECT 1 FROM sync_retired_lineage_packs AS packs
+                             WHERE packs.vehicle_id = lineage.vehicle_id
+                               AND packs.head_digest = lineage.head_digest)",
+        )
+        .map_err(StoreError::Query)?;
+    let mut bindings = connection
+        .prepare(
+            "SELECT pack_digest, relative_path, compressed_bytes
+               FROM sync_retired_lineage_packs WHERE vehicle_id = ?1 AND head_digest = ?2",
+        )
+        .map_err(StoreError::Query)?;
+    let mut retired = checkpoints
+        .query([retired_expiry_cutoff_ms])
+        .map_err(StoreError::Query)?;
+    while let Some(row) = retired.next().map_err(StoreError::Query)? {
+        let vehicle: String = row.get(0).map_err(StoreError::Query)?;
+        let head: String = row.get(1).map_err(StoreError::Query)?;
+        let json: Vec<u8> = row.get(2).map_err(StoreError::Query)?;
+        let manifest = decode_retired_manifest(&vehicle, &head, &json)?;
+        let mut descriptors = HashMap::new();
+        for pack in manifest
+            .base
+            .packs
+            .iter()
+            .chain(manifest.deltas.iter().map(|d| &d.pack))
+        {
+            descriptors.entry(pack.sha256).or_insert(pack);
+        }
+        let mut packs = bindings
+            .query(params![vehicle, head])
             .map_err(StoreError::Query)?;
-        statement
-            .query_map(params![retired_expiry_cutoff_ms], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, i64>(5)?,
-                ))
-            })
-            .map_err(StoreError::Query)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(StoreError::Query)?
-    };
-    for (vehicle_id, head_digest, manifest_json, pack_digest, relative_path, compressed_bytes) in
-        retired_rows
-    {
-        validate_retired_lineage_pack_binding(
-            &vehicle_id,
-            &head_digest,
-            &manifest_json,
-            &pack_digest,
-            &relative_path,
-            compressed_bytes,
-        )?;
-        rows.push((pack_digest, relative_path, compressed_bytes));
+        while let Some(pack) = packs.next().map_err(StoreError::Query)? {
+            let digest: String = pack.get(0).map_err(StoreError::Query)?;
+            let path: String = pack.get(1).map_err(StoreError::Query)?;
+            let bytes: i64 = pack.get(2).map_err(StoreError::Query)?;
+            let parsed = digest
+                .parse::<Sha256Digest>()
+                .map_err(|_| StoreError::LineageCatalogConflict)?;
+            let descriptor = descriptors
+                .get(&parsed)
+                .ok_or(StoreError::LineageCatalogConflict)?;
+            validate_retired_pack_descriptor(descriptor, &path, bytes)?;
+            rows.push((digest, path, bytes));
+        }
     }
     rows.sort_unstable();
     let mut deduplicated: Vec<(String, String, i64)> = Vec::with_capacity(rows.len());
@@ -1361,6 +1372,31 @@ fn pending_physical_v3_pack_rows(
     Ok(rows)
 }
 
+#[cfg(test)]
+thread_local! {
+    static RETIRED_MANIFEST_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn decode_retired_manifest(
+    vehicle_id: &str,
+    head_digest: &str,
+    manifest_json: &[u8],
+) -> Result<LineageManifestV2, StoreError> {
+    #[cfg(test)]
+    RETIRED_MANIFEST_DECODES.set(RETIRED_MANIFEST_DECODES.get() + 1);
+    let manifest: LineageManifestV2 =
+        serde_json::from_slice(manifest_json).map_err(StoreError::DeserializeManifest)?;
+    manifest
+        .validate_with_limits(ProtocolLimits::default())
+        .map_err(StoreError::Manifest)?;
+    if vehicle_id != manifest.vehicle_id.to_string()
+        || head_digest != manifest.head_digest.to_string()
+    {
+        return Err(StoreError::LineageCatalogConflict);
+    }
+    Ok(manifest)
+}
+
 fn validate_retired_lineage_pack_binding(
     vehicle_id: &str,
     head_digest: &str,
@@ -1372,11 +1408,7 @@ fn validate_retired_lineage_pack_binding(
     let digest = pack_digest
         .parse::<Sha256Digest>()
         .map_err(|_| StoreError::LineageCatalogConflict)?;
-    let manifest: LineageManifestV2 =
-        serde_json::from_slice(manifest_json).map_err(StoreError::DeserializeManifest)?;
-    manifest
-        .validate_with_limits(ProtocolLimits::default())
-        .map_err(StoreError::Manifest)?;
+    let manifest = decode_retired_manifest(vehicle_id, head_digest, manifest_json)?;
     let descriptor = manifest
         .base
         .packs
@@ -1384,9 +1416,15 @@ fn validate_retired_lineage_pack_binding(
         .chain(manifest.deltas.iter().map(|delta| &delta.pack))
         .find(|pack| pack.sha256 == digest)
         .ok_or(StoreError::LineageCatalogConflict)?;
-    if vehicle_id != manifest.vehicle_id.to_string()
-        || head_digest != manifest.head_digest.to_string()
-        || relative_path != descriptor.relative_path
+    validate_retired_pack_descriptor(descriptor, relative_path, compressed_bytes)
+}
+
+fn validate_retired_pack_descriptor(
+    descriptor: &TransportPack,
+    relative_path: &str,
+    compressed_bytes: i64,
+) -> Result<(), StoreError> {
+    if relative_path != descriptor.relative_path
         || compressed_bytes
             != i64::try_from(descriptor.compressed_bytes)
                 .map_err(|_| StoreError::PackSizeTooLarge)?

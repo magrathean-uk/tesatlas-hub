@@ -2070,3 +2070,108 @@ fn inspection_cleanup_defers_until_a_killed_verifier_releases_its_pin() {
     HubStore::initialize(root.path()).expect("restart after SIGKILL");
     assert!(scratch.iter().all(|p| !p.exists()));
 }
+
+fn retired_suffix_fixture(count: usize) -> (tempfile::TempDir, HubStore, Vec<LineageDelta>) {
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path()).unwrap();
+    let (vehicle, binding, _base) = imported_v2_base(&store);
+    let mut deltas = Vec::new();
+    for i in 0..count {
+        if i > 0 {
+            store
+                .upsert_car_settings(
+                    vehicle.vehicle_id,
+                    binding.selected_car_id,
+                    &ProjectionCarSettings {
+                        enabled: i % 2 == 0,
+                        ..ProjectionCarSettings::default()
+                    },
+                )
+                .unwrap();
+        }
+        let (claim, delta) = claimed_collector_delta(&store, vehicle.vehicle_id, &binding);
+        store
+            .commit_v2_delta_claim(
+                &claim,
+                &delta,
+                &import_delta_test_cursor_key(),
+                &import_delta_test_cursor(&binding, delta.to_sequence),
+            )
+            .unwrap();
+        deltas.push(delta);
+    }
+    let plan = store
+        .plan_live_delta_compaction(vehicle.vehicle_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.replaced_spans.len(), count);
+    let payload = store
+        .projection_delta_for_compaction(&plan, binding.clone())
+        .unwrap();
+    let built = ProjectionPackWriter::new(store.packs_dir())
+        .write_delta(&crate::hub_pack::ProjectionDeltaPackRequest {
+            pack_id: Uuid::new_v4(),
+            snapshot_id: plan.base_snapshot_id,
+            ordinal: plan.first_ordinal,
+            delta: &payload,
+        })
+        .unwrap();
+    let replacement = LineageDelta {
+        from_sequence: plan.anchor_sequence,
+        to_sequence: plan.head_sequence,
+        parent_chain_digest: plan.anchor_digest,
+        chain_digest: canonical_delta_chain_digest(plan.anchor_digest, built.metadata.sha256),
+        pack_digest: built.metadata.sha256,
+        pack: built.metadata,
+    };
+    store
+        .commit_live_delta_compaction_at(
+            &plan,
+            &replacement,
+            &import_delta_test_cursor_key(),
+            &import_delta_test_cursor(&binding, replacement.to_sequence),
+            retired_lineage_clock_ms().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .open()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM sync_retired_lineage_packs",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        count as i64
+    );
+    (temp, store, deltas)
+}
+
+#[test]
+fn one_retired_manifest_decode_per_checkpoint_checks_every_binding() {
+    let (_temp, store, deltas) = retired_suffix_fixture(24);
+    let c = store.open().unwrap();
+    let now = retired_lineage_clock_ms().unwrap();
+    RETIRED_MANIFEST_DECODES.set(0);
+    let start = std::time::Instant::now();
+    let rows = referenced_pack_rows_at(&c, now).unwrap();
+    let calls = RETIRED_MANIFEST_DECODES.get();
+    eprintln!(
+        "retired census: {} packs, {calls} decodes, {:?}",
+        deltas.len(),
+        start.elapsed()
+    );
+    for delta in &deltas {
+        assert!(rows.iter().any(|r| r.0 == delta.pack_digest.to_string()));
+    }
+    // A compaction retires just the replaced suffix. The same checks must
+    // still catch a single mismatched row inside an otherwise valid group.
+    let digest = deltas[17].pack_digest.to_string();
+    assert_eq!(c.execute("UPDATE sync_retired_lineage_packs SET compressed_bytes=compressed_bytes+1 WHERE pack_digest=?1",[digest]).unwrap(),1);
+    assert!(matches!(
+        referenced_pack_rows_at(&c, now),
+        Err(StoreError::LineageCatalogConflict)
+    ));
+    assert_eq!(calls, 1);
+}
