@@ -97,6 +97,16 @@ def _remaining(deadline, clock=time.monotonic):
     return value
 
 
+def read_response_bytes(response, limit):
+    """Keep the overflow sentinel, but never validate an incomplete body."""
+    raw = response.read(limit + 1)
+    # A bounded HTTPResponse.read can return a short fixed-length body at EOF.
+    # The parser already handles bodyless statuses, chunks and close delimiting.
+    if len(raw) <= limit and response.length not in (None, 0):
+        raise AcceptanceError("HTTP response framing is invalid")
+    return raw
+
+
 class _DeadlineSocketReader(io.RawIOBase):
     def __init__(self, connection, deadline, clock):
         super().__init__()

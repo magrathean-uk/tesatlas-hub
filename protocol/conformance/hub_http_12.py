@@ -801,7 +801,7 @@ class NativeClient:
             connection.request(method, path, body=body, headers=request_headers)
             response = http.client.HTTPResponse(hub_http._DeadlineResponseSocket(connection.sock, deadline, self.clock), method=method)
             response.begin()
-            raw = response.read(MAX_BYTES + 1)
+            raw = hub_http.read_response_bytes(response, MAX_BYTES)
             result = Response(response.status, {key.lower(): value for key, value in response.getheaders()}, raw)
             hub_http._remaining(deadline, self.clock)
             return result
