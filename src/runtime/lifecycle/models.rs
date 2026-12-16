@@ -144,6 +144,11 @@ pub struct OpenSessionState {
     /// vehicle statement, so any later full-source answer can clear it (R25).
     #[serde(default)]
     pub service_mode_refused: bool,
+    /// Last full group that omitted service mode without carrying another
+    /// status fact. Prevent a delayed flag from undoing the omission while
+    /// leaving version, pressure and odometer freshness independent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_mode_omitted_at_ms: Option<i64>,
 }
 
 /// Last known values of the parked car before a gap (C1 R69).

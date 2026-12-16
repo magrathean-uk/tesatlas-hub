@@ -725,15 +725,19 @@ fn apply_service_mode(state: &mut OpenSessionState, observation: &Observation<'_
         state.service_mode_refused = true;
         return;
     }
-    let status_fresh = observation.fresh.vehicle_status && parsed.kind.has_vehicle_data();
-    if status_fresh && let Some(stated) = parsed.service_mode {
-        state.service_mode = Some(stated);
+    // A full vehicle group carries the omission even if its only fact
+    // is an odometer. Its time must not age out unrelated status facts.
+    let at = parsed.vehicle_timestamp_ms;
+    let later = later_than(at, state.last_vehicle_timestamp_ms)
+        && later_than(at, state.service_mode_omitted_at_ms);
+    let full_group = parsed.kind == SourceKind::Full && parsed.vehicle_state_present;
+    let stated = parsed.kind.has_vehicle_data() && parsed.service_mode.is_some();
+    if later && (full_group || stated) {
+        state.service_mode = parsed.service_mode;
         state.service_mode_refused = false;
-        return;
-    }
-    if parsed.kind == SourceKind::Full && status_fresh {
-        state.service_mode = None;
-        state.service_mode_refused = false;
+        // When a status fact is present the ordinary status watermark
+        // takes over at the end of this step.
+        state.service_mode_omitted_at_ms = (!observation.fresh.vehicle_status).then_some(at);
         return;
     }
     if state.service_mode_refused && parsed.kind == SourceKind::Full && observation.fresh.any() {

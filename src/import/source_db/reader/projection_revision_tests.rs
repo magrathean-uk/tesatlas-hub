@@ -423,6 +423,13 @@ const LEDGER: &[Pin] = &[
             "After service rebuild, use the existing bounded read-model route pass and retry if more are due. No capture, session projection or pack output changes.",
         ),
     },
+    Pin {
+        revision: 4,
+        sources: "1b4b6bae7bdfcdb99a5377e0010f5b8886834d624f1da6938a615bcb00b340a8",
+        decision: Decision::NoOutputChange(
+            "A complete live vehicle group also supplies a service-mode omission when only its odometer is present. This affects new collector sessions only. Imported session timestamps and projected historical rows do not change.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -466,6 +473,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "da573140dae33e2c5079bc1ec0dd799c30132024417d68121fd634c28f85926d",
     "9dcce69b0c6ca39cf8b7d73d37c6e47b9a7a8202f8e8ffba068a9c443eb1b06f",
     "a71aa6669584432ad255e2ae4acf0d24d4a143953a6981bcce6ba9fbe05035fc",
+    "1a49efc63ff7027a2562e1efe5663162069917464cbf58f2381a30638e472dcb",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
