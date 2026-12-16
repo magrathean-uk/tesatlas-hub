@@ -116,6 +116,7 @@ fn referenced_pack_rows_with(
 /// stay retryable when a removal fails.
 fn delete_expired_pack_retention_rows(
     transaction: &Transaction<'_>,
+    packs_dir: &std::path::Path,
     cutoff_ms: i64,
 ) -> Result<(), StoreError> {
     transaction
@@ -147,7 +148,8 @@ fn delete_expired_pack_retention_rows(
             params![cutoff_ms],
         )
         .map_err(StoreError::LineageCatalog)?;
-    delete_expired_pack_offers(transaction, cutoff_ms)
+    delete_expired_pack_offers(transaction, cutoff_ms)?;
+    forget_removed_pack_offers(transaction, packs_dir)
 }
 
 /// One class of pack files in a storage census: how many files and bytes it
@@ -1020,6 +1022,7 @@ impl HubStore {
         let transaction = connection.transaction().map_err(StoreError::Query)?;
         delete_expired_pack_retention_rows(
             &transaction,
+            self.packs_dir(),
             now_ms.saturating_sub(RETIRED_LINEAGE_PACK_DELETE_GRACE_MS),
         )?;
         transaction.commit().map_err(StoreError::LineageCatalog)?;

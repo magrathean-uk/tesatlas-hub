@@ -604,7 +604,11 @@ pub(crate) fn expired_lease_only_pack_digests(
         return Ok(HashSet::new());
     }
     let mut leased = connection
-        .prepare("SELECT DISTINCT sha256 FROM device_pack_offers")
+        .prepare(
+            "SELECT sha256 FROM device_pack_offers
+             UNION SELECT substr(key, -64) FROM hub_metadata
+                   WHERE key GLOB 'expired_pack_offer:*'",
+        )
         .map_err(StoreError::Query)?
         .query_map([], |row| row.get::<_, String>(0))
         .map_err(StoreError::Query)?
@@ -616,22 +620,63 @@ pub(crate) fn expired_lease_only_pack_digests(
     Ok(leased)
 }
 
-/// Remove the leases that expired before `cutoff_ms` or no longer live, with
-/// the other retention rows, after the sweep's file removal.
+/// Another offer can free row and byte budget before the file sweep. Keep
+/// one digest per expired object until the sweep confirms its removal. The
+/// marker carries no device or access rights. A live reference always wins.
 fn delete_expired_pack_offers(
     transaction: &Transaction<'_>,
     cutoff_ms: i64,
 ) -> Result<(), StoreError> {
-    transaction
-        .execute(
-            concat!(
-                "DELETE FROM device_pack_offers AS offer
-                  WHERE offer.expires_at_ms <= ?1 OR NOT (",
-                live_pack_offer_predicate!(),
-                ")"
-            ),
-            params![cutoff_ms],
-        )
+    let removed = transaction
+        .prepare(concat!(
+            "DELETE FROM device_pack_offers AS offer
+              WHERE offer.expires_at_ms <= ?1 OR NOT (",
+            live_pack_offer_predicate!(),
+            ") RETURNING sha256"
+        ))
+        .map_err(StoreError::LineageCatalog)?
+        .query_map(params![cutoff_ms], |row| row.get::<_, String>(0))
+        .map_err(StoreError::LineageCatalog)?
+        .collect::<Result<HashSet<_>, _>>()
         .map_err(StoreError::LineageCatalog)?;
+    if !removed.is_empty() {
+        let mut mark = transaction
+            .prepare(
+                "INSERT INTO hub_metadata(key, value) VALUES ('expired_pack_offer:' || ?1, '1')
+                 ON CONFLICT(key) DO NOTHING",
+            )
+            .map_err(StoreError::LineageCatalog)?;
+        for digest in removed {
+            mark.execute([digest]).map_err(StoreError::LineageCatalog)?;
+        }
+    }
+    Ok(())
+}
+
+/// Run only after file-first repair or reclaim. Keep the marker on any
+/// ambiguous lookup, including a pinned file or a failed unlink.
+fn forget_removed_pack_offers(
+    transaction: &Transaction<'_>,
+    packs_dir: &std::path::Path,
+) -> Result<(), StoreError> {
+    let digests = transaction
+        .prepare("SELECT substr(key, -64) FROM hub_metadata WHERE key GLOB 'expired_pack_offer:*'")
+        .map_err(StoreError::LineageCatalog)?
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(StoreError::LineageCatalog)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(StoreError::LineageCatalog)?;
+    let mut forget = transaction
+        .prepare("DELETE FROM hub_metadata WHERE key = 'expired_pack_offer:' || ?1")
+        .map_err(StoreError::LineageCatalog)?;
+    let directory = packs_dir.join("sha256");
+    for digest in digests {
+        if is_pack_object_name(&digest)
+            && std::fs::symlink_metadata(directory.join(format!("{digest}.sqlite.zst")))
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            forget.execute([digest]).map_err(StoreError::LineageCatalog)?;
+        }
+    }
     Ok(())
 }

@@ -756,3 +756,77 @@ fn design_later_98_byte_budgets_count_expired_leases_inside_their_grace() {
     assert_eq!(offer(fixture.other_device, 1, after, device_cap), PackOfferRecord::Recorded);
     assert_eq!((rows(0), rows(1)), (0, 1));
 }
+
+#[test]
+fn another_offer_keeps_the_expired_rotated_pack_out_of_encrypted_backup() {
+    use crate::data_recovery::{
+        EncryptedBackupRequest, TestKdfParams, create_encrypted_backup, restore_encrypted_backup,
+    };
+    let f = rotated(1);
+    let store = &f.store;
+    let old = f.delta_digests[0];
+    let current = f.current.manifest.chunks[0].sha256;
+    assert!(leased(&f, f.device, old, f.now_ms + 10));
+    // Age the lease, leaving its file for a later storage sweep.
+    assert_eq!(
+        store
+            .open()
+            .unwrap()
+            .execute(
+                "UPDATE device_pack_offers SET offered_at_ms=1,expires_at_ms=2 WHERE sha256=?1",
+                [old.to_string()],
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .record_pack_offers_at(
+                f.other_device,
+                f.binding.vehicle_id,
+                &f.current.receipt_id,
+                &[PackOffer {
+                    digest: current,
+                    kind: PackOfferKind::Physical
+                }],
+                f.now_ms + 20
+            )
+            .unwrap(),
+        PackOfferRecord::Recorded
+    );
+    assert!(object(store, old).is_file());
+    assert!(leased(&f, f.other_device, current, f.now_ms + 20));
+    let outside = crate::private_tempdir().unwrap();
+    let destination = crate::private_tempdir().unwrap();
+    let stray = prepared_object(&f, 0xa3);
+    let password = "synthetic rotated pack";
+    let mut request = EncryptedBackupRequest::new(destination.path(), password);
+    request.kdf = TestKdfParams {
+        memory_kib: 64,
+        passes: 1,
+        lanes: 1,
+    };
+    request.chunk_bytes = 4096;
+    let archive = create_encrypted_backup(store, &request).unwrap();
+    let restored = outside.path().join("restored");
+    restore_encrypted_backup(&archive.path, password, &restored).unwrap();
+    let pack = |digest: Sha256Digest| {
+        restored
+            .join("packs/sha256")
+            .join(format!("{digest}.sqlite.zst"))
+    };
+    assert!(pack(current).is_file());
+    assert!(pack(stray).is_file());
+    assert!(!pack(old).exists());
+    assert!(object(store, old).is_file());
+    assert!(
+        !leased(&f, f.device, old, 1),
+        "a clock step cannot revive the expired lease"
+    );
+    let expired = || expired_lease_only_pack_digests(&store.open().unwrap(), f.now_ms + 30).unwrap();
+    assert!(expired().contains(&old.to_string()));
+    store.reclaim_storage_at(f.now_ms + 30).unwrap();
+    assert!(!object(store, old).exists());
+    assert!(object(store, current).is_file());
+    assert!(!expired().contains(&old.to_string()));
+}

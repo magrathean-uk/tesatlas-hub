@@ -456,6 +456,13 @@ const LEDGER: &[Pin] = &[
             "Rechecking a selected physical head before granting download leases changes offer admission only. The imported rows, pack bodies and published head identities are unchanged.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "8120a1fad6918214ffae91c6e413bf5a9a7e9ca82ff47718e75157cfdbf65bcf",
+        decision: Decision::NoOutputChange(
+            "Keep expired offer digests out of encrypted backups until file removal. Lease accounting and sweep metadata do not change projected history.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -504,6 +511,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "6204a1c20ed8c8a0045bc8c761e46b0349ca0d73319ecbc1500e7b262196df99",
     "a747e88587524d66aedaf60e88d78c9f3a50a4ebdbbb7f5a9d4cde2ff1c7bdf2",
     "a2a55ef11745a9ce3b7db3fbf6a7ccbcf3771196688b7120270120f244436a86",
+    "ad9da342ab1ed46b4cb8a460103486f23560fedecb510e1d4f93390595825d21",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

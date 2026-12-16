@@ -1139,7 +1139,7 @@ impl HubStore {
         // Retention metadata stays retryable if any validation or filesystem
         // cleanup above fails; make its deletion the final fallible operation.
         let transaction = connection.transaction().map_err(StoreError::Query)?;
-        delete_expired_pack_retention_rows(&transaction, retired_cleanup_cutoff)?;
+        delete_expired_pack_retention_rows(&transaction, self.packs_dir(), retired_cleanup_cutoff)?;
         // An ended grace window (`valid_until_ms <= now`, the bound a grace
         // retry and a grace authentication refuse at) has no use for the
         // successor sealed in it. The row and its digest stay.
