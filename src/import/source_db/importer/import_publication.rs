@@ -444,6 +444,7 @@ fn adopt_import_publication_capture(
 /// Publishes the physical head of a committed import, stamped with its
 /// revision, then clears its intent: a withheld head clears it too, leaving
 /// every earlier head refused.
+#[allow(clippy::too_many_arguments)]
 fn publish_import_physical(
     store: &HubStore,
     cursor_key: &CursorKey,
@@ -452,8 +453,9 @@ fn publish_import_physical(
     stage: crate::source_db_stage::OwnedSourceDbStage,
     seam: Option<&crate::import::source_db::seam::SeamPackPlan>,
     adopted: Option<&str>,
+    stored: Option<&crate::db::ImportSeamStoredRows>,
 ) -> Result<Option<crate::physical_publication::PhysicalV3Publication>, SourceDbImportError> {
-    let publication = publish_planned_physical_route_at_revision(
+    let publication = publish_planned_physical_route_with_stored_rows(
         store,
         cursor_key,
         intent.binding.clone(),
@@ -463,6 +465,7 @@ fn publish_import_physical(
         None,
         adopted,
         Some(intent.run_id),
+        stored,
     )?;
     import_publication_crash_point("published");
     store.clear_import_publication_intent(
@@ -510,6 +513,7 @@ fn finish_import_physical(
             stage,
             seam,
             adopted.as_deref(),
+            None,
         ),
         None => {
             store.clear_import_publication_intent(publication_gate, vehicle_id, Some(intent.run_id))?;
@@ -628,8 +632,11 @@ fn resume_import_publication(
 
     // The seam the committed lineage proved, planned again from the same
     // source sessions: the commit already applied it, so nothing restates.
-    let seam = if store.import_seam_present(vehicle_id)? {
-        let (run, applied) = store.import_seam_for_handback(
+    // The publication gate serialises publishers. A collector can still
+    // commit a new journey before the captured stage is opened. Keep the
+    // projected rows read by this decision until its head is built.
+    let (seam, stored) = if store.import_seam_present(vehicle_id)? {
+        let (run, applied, rows) = store.import_seam_for_handback_with_stored_rows(
             publication_gate,
             vehicle_id,
             intent.binding.selected_car_id,
@@ -639,10 +646,14 @@ fn resume_import_publication(
         if !applied {
             return refused("the import's seam plan now restates an imported row".into());
         }
-        Some(run.ahead.packs)
+        (Some(run.ahead.packs), Some(rows))
     } else {
-        None
+        (None, None)
     };
+    #[cfg(test)]
+    if let Some(tick) = AFTER_HANDBACK_SEAM.with(|hook| hook.borrow_mut().take()) {
+        tick();
+    }
     let adopted = match adopt_import_publication_capture(store, publication_gate, &intent) {
         Ok(stage) => stage,
         Err(reason) => return refused(format!("the capture was not adopted: {reason}")),
@@ -659,6 +670,7 @@ fn resume_import_publication(
         working,
         seam.as_ref(),
         Some(&adopted),
+        stored.as_ref(),
     ) {
         Ok(publication) => Ok(ImportPublicationOutcome::Finished(
             publication.map(|publication| publication.kind),

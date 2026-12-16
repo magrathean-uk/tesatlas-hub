@@ -1022,9 +1022,9 @@ fn charge_review_handback_moves_source_sample_off_deleted_charge() {
     );
     let projected = project_vehicle(&history, CAR).unwrap();
 
-    let (_, committed) = fixture
+    let (_, committed, _) = fixture
         .store
-        .import_seam_for_handback(
+        .import_seam_for_handback_with_stored_rows(
             &fixture.gate,
             vehicle,
             CAR,

@@ -192,3 +192,78 @@ fn pg2_handback_conflict_on_one_vehicle_still_publishes_the_next() {
         vec![10, h1, h2]
     );
 }
+
+#[test]
+fn resumed_import_cannot_include_a_tick_that_its_seam_never_saw() {
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    publish_kept(&fixture, root.path(), "base", &base_history(), None);
+    let env = paired(&fixture);
+    collect(&fixture);
+    let mut history = successor_history();
+    history.drives.retain(|row| row.id != 12);
+    history.positions.retain(|row| row.drive_id != Some(12));
+    // Lose the in-memory capture after its lineage committed. Only the
+    // durable intent and replay files are available on restart.
+    drop(
+        super::super::super::design_later_60::commit_captured_import(
+            &fixture,
+            root.path(),
+            "reimport",
+            &history,
+            T + 3 * HOUR,
+        ),
+    );
+    let h4 = HUB_ID_BASE + 40;
+    let mut collector = fixture.store.open().expect("collector connection");
+    let vehicle = fixture.binding.vehicle_id.to_string();
+    AFTER_HANDBACK_SEAM.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || pg2_tick(&mut collector, &vehicle, h4)));
+    });
+    let resumed = resume_import_publications(&fixture.store, &fixture.cursor_key, &fixture.gate)
+        .expect("resume the committed import");
+    assert!(AFTER_HANDBACK_SEAM.with(|hook| hook.borrow_mut().take().is_none()));
+    assert!(
+        matches!(
+            resumed.as_slice(),
+            [(_, ImportPublicationOutcome::Finished(Some(_)))]
+        ),
+        "{resumed:?}"
+    );
+    let first = PhysicalClient::bootstrap(&env, &fixture).expect("the resumed head is served");
+    assert!(
+        !first.mirror.drives.contains_key(&h4),
+        "a later drive leaked into the resumed head"
+    );
+    assert!(
+        !first.mirror.positions.contains_key(&h4),
+        "a later position leaked into the resumed head"
+    );
+    assert!(first.mirror.drives.contains_key(&10));
+    fixture
+        .store
+        .open()
+        .expect("catalogue")
+        .execute(
+            "UPDATE collection_coverage SET closed_at_ms = ?1, sealed = 'handback' WHERE seq = 2",
+            params![T + 3 * HOUR],
+        )
+        .expect("close the second window");
+    publish_sync_mutations_ahead_of_packs(
+        &fixture.store,
+        &fixture.gate,
+        &fixture.cursor_key,
+        fixture.binding.vehicle_id,
+    )
+    .expect("publish the tick");
+    assert_eq!(
+        handback(&fixture),
+        published(PhysicalV3PublicationKind::Rotation)
+    );
+    let next = PhysicalClient::bootstrap(&env, &fixture).expect("serve the second handback");
+    assert!(next.mirror.drives.contains_key(&h4));
+    assert_eq!(
+        next.mirror.positions.get(&h4),
+        Some(&(Some(h4), T + 2 * HOUR + 15 * MINUTE))
+    );
+}

@@ -374,6 +374,13 @@ const LEDGER: &[Pin] = &[
         sources: "56bca5abb0814b448ef5c0561217fe4703ec4013dc4ad48639e796e0cbcdcae7",
         decision: Decision::Bumped,
     },
+    Pin {
+        revision: 4,
+        sources: "d91f6a17d8394fa71abd0ed71a099ef3b850eb247de0ce046703c5732172ccef",
+        decision: Decision::NoOutputChange(
+            "Interrupted publication reuses the rows already read by its seam. The same snapshot produces the same head. Only later concurrent writes move to their own subsequent publication.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -410,6 +417,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "c39bcfb3df24e680e2696bce248334d2e236e00cd873c53d4780a899195c390d",
     "c67e23e51082643ec332a14d5a6a0f5f9d224c5ac57ce8bfc77f919a8124ebda",
     "de07a0af834861a1fe979fff54d4dac2f6a6b30193c743a65a3457e745dac1d0",
+    "3597d5d0250f70a3a671074b71359561aed2d52a281c3b77ce7cb92a72da9af2",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

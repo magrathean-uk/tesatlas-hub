@@ -1336,26 +1336,7 @@ impl HubStore {
     /// only when the plan restates no source row; otherwise nothing is
     /// applied. Returns the plan and whether it committed. Planning takes no
     /// write lock (PG-2); only applying an accepted plan does.
-    pub(crate) fn import_seam_for_handback(
-        &self,
-        publication_gate: &PublicationGate,
-        vehicle_id: Uuid,
-        car_id: i64,
-        drives: &[ProjectionDrive],
-        charges: &[crate::hub_pack::ProjectionCharge],
-    ) -> Result<(ImportSeamDryRun, bool), StoreError> {
-        self.import_seam_for_handback_with_stored_rows(
-            publication_gate,
-            vehicle_id,
-            car_id,
-            drives,
-            charges,
-        )
-        .map(|(run, committed, _)| (run, committed))
-    }
-
-    /// As [`HubStore::import_seam_for_handback`], with the stored rows the
-    /// store holds once the seam is applied, read from the snapshot the seam
+    /// The returned rows are read from the snapshot the seam
     /// was planned from (PG-2): a writer committing after the seam adds
     /// nothing to them, so a head planned with them holds only rows the seam
     /// decided, and later rows reach the next head.
