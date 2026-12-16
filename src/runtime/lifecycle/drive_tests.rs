@@ -2164,3 +2164,152 @@ fn overtaken_frames_never_cross_a_boundary_duplicate_or_reopen_a_drive() {
     assert!(closed.state.open_drive.is_none());
     reject(closed.state, make(4, 500, "D"));
 }
+
+#[test]
+fn a_stream_update_cannot_erase_the_moving_poll_it_overtook() {
+    // A response to a full poll crossed an incoming frame by 11 ms.
+    let make_frame = |id, t, alt| {
+        let mut p = frame(id, T0 + t, Some("D"), Some(40), 10.002, Some(100.2));
+        p.payload["fields"]["drive_state"]["elevation"] = json!(alt);
+        p
+    };
+    let poll = |id, t, gear| {
+        let mut p = full(
+            id,
+            T0 + t,
+            json!(gear),
+            json!(51),
+            10.001,
+            Some(100.1),
+            Some(71),
+        );
+        p.payload["provider_raw_json"]["response"]["drive_state"]["elevation"] = json!(120);
+        p
+    };
+    let state = run(&[make_frame(1, 0, 100), make_frame(2, 250, 110)]).state;
+    let reopened = OpenSessionState::decode(&state.encode().unwrap()).unwrap();
+    let cursor = reopened.next_position_id;
+    let mut result = step_one(reopened, &poll(3, 239, "D"));
+    assert_eq!(result.delta.open_drive_positions.len(), 1);
+    let pos = &result.delta.open_drive_positions[0];
+    assert_eq!(pos.date_ms, T0 + 239);
+    let open = result.state.open_drive.as_ref().unwrap();
+    assert_eq!(pos.drive_id, Some(open.id));
+    assert_eq!(pos.elevation, Some(120));
+    assert_eq!(open.last_position_date_ms, Some(T0 + 250));
+    assert_eq!(open.position_count, 3);
+    assert_eq!(open.elevation_ascent, 20);
+    assert_eq!(open.elevation_descent, 10);
+    assert_eq!(result.state.last_drive_timestamp_ms, Some(T0 + 250));
+    assert_eq!(result.state.next_position_id, cursor + 1);
+    // Same-source replay, old cache data and a late parked poll cannot
+    // create another position or move the current endpoint.
+    for (id, t, gear) in [(4, 239, "D"), (5, 238, "D"), (6, 249, "P"), (7, 250, "D")] {
+        result = step_one(result.state, &poll(id, t, gear));
+        assert!(result.delta.open_drive_positions.is_empty());
+        assert_eq!(result.state.next_position_id, cursor + 1);
+        assert_eq!(
+            result
+                .state
+                .open_drive
+                .as_ref()
+                .unwrap()
+                .last_position_date_ms,
+            Some(T0 + 250)
+        );
+    }
+}
+
+#[test]
+fn moving_poll_delayed_by_several_frames_keeps_only_unseen_interior_facts() {
+    let tick = |n: i64| {
+        frame(
+            n,
+            T0 + (n - 1) * 250,
+            Some("D"),
+            Some(40),
+            10.0 + 0.001 * n as f64,
+            Some(100.0),
+        )
+    };
+    let state = run(&(1..=6).map(tick).collect::<Vec<_>>()).state;
+    let poll = |id, ms| driving(id, T0 + ms, 10.002, Some(100.0));
+    // Both the timestamp of a frame inside the interval and a replayed
+    // poll remain duplicates. A parked reading cannot be inserted.
+    for denied in [
+        poll(7, 250),
+        poll(7, 750),
+        parked(7, T0 + 310, 10.003, Some(100.0)),
+    ] {
+        assert!(
+            step_one(state.clone(), &denied)
+                .delta
+                .open_drive_positions
+                .is_empty()
+        );
+    }
+    let inserted = step_one(state, &poll(7, 310));
+    assert_eq!(inserted.delta.open_drive_positions.len(), 1);
+    let state = OpenSessionState::decode(&inserted.state.encode().unwrap()).unwrap();
+    for t in [300, 310, 750, 1250] {
+        assert!(
+            step_one(state.clone(), &poll(8, t))
+                .delta
+                .open_drive_positions
+                .is_empty()
+        );
+    }
+    let next = step_one(state, &poll(8, 930));
+    assert_eq!(next.delta.open_drive_positions.len(), 1);
+    assert_eq!(next.delta.open_drive_positions[0].date_ms, T0 + 930);
+    let open = next.state.open_drive.unwrap();
+    assert_eq!(open.position_count, 8);
+    assert_eq!(open.last_position_date_ms, Some(T0 + 1250));
+}
+
+#[test]
+fn late_moving_poll_window_is_bounded_and_never_crosses_a_stop() {
+    let tick = |n: i64| {
+        frame(
+            n,
+            T0 + n * 250,
+            Some("D"),
+            Some(40),
+            10.0 + n as f64 / 10000.,
+            Some(100. + n as f64 / 100.),
+        )
+    };
+    let mut state = run(&[tick(1), tick(2)]).state;
+    for n in 3..=160 {
+        state = step_one(state, &tick(n)).state;
+    }
+    let open = state.open_drive.as_ref().unwrap();
+    let gap = open.stream_gap.as_ref().unwrap();
+    assert_eq!(gap.frames.len(), RECENT_STREAM_POSITIONS);
+    let old = driving(161, T0 + 1300, 10.003, Some(100.1));
+    assert!(
+        step_one(state.clone(), &old)
+            .delta
+            .open_drive_positions
+            .is_empty()
+    );
+    let just_before_end = driving(161, T0 + 39990, 10.016, Some(101.6));
+    let accepted = step_one(state.clone(), &just_before_end);
+    assert_eq!(accepted.delta.open_drive_positions.len(), 1);
+    let mut old_store: Value = serde_json::from_slice(&state.encode().unwrap()).unwrap();
+    old_store["open_drive"]
+        .as_object_mut()
+        .unwrap()
+        .remove("stream_gap");
+    let old = OpenSessionState::decode(&serde_json::to_vec(&old_store).unwrap()).unwrap();
+    assert!(
+        step_one(old, &just_before_end)
+            .delta
+            .open_drive_positions
+            .is_empty()
+    );
+    let closed = step_one(state, &parked(161, T0 + MIN, 10.017, Some(101.7)));
+    assert!(closed.state.open_drive.is_none());
+    let late = step_one(closed.state, &driving(162, T0 + 39990, 10.016, Some(101.6)));
+    assert!(late.state.open_drive.is_none() && late.delta.open_drive_positions.is_empty());
+}

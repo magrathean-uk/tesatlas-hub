@@ -124,7 +124,7 @@ pub(crate) fn apply_sample_with_offline_drive_timeout(
     let fresh = fresh_families(&state, &parsed);
     let mut delta = LifecycleDelta::default();
     if !fresh.position && !fresh.motion {
-        retain_overtaken_stream_position(&mut state, car_id, &parsed, &mut delta)?;
+        retain_overtaken_position(&mut state, car_id, &parsed, &mut delta)?;
     }
     carry_forward(&mut state, &mut parsed, fresh);
     let reach = accepted_reach(&state, &parsed, &sample.vehicle_state, fresh);
@@ -279,6 +279,80 @@ fn carry_forward(state: &mut OpenSessionState, parsed: &mut ParsedSample, fresh:
     );
 }
 
+// A full response can spend several stream intervals in transit. Remember
+// only the times and heights needed to place that response in the open
+// drive. The lower bound moves with the stream, or past an inserted poll.
+// At four frames per second this covers the latest eight seconds.
+const RECENT_STREAM_POSITIONS: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct StreamPositionGap {
+    after_ms: i64,
+    before: ElevationWalk,
+    frames: std::collections::VecDeque<(i64, Option<i64>)>,
+}
+
+impl StreamPositionGap {
+    fn accepts(&self, t: i64, end: i64) -> bool {
+        self.after_ms < t
+            && self.frames.back().is_some_and(|&(last, _)| last == end)
+            && !self.frames.iter().any(|&(at, _)| at == t)
+    }
+
+    fn insert_poll(&mut self, t: i64, elevation: Option<i64>) -> ElevationWalk {
+        while let Some(&(at, height)) = self.frames.front() {
+            if at >= t {
+                break;
+            }
+            self.before.step(height);
+            self.frames.pop_front();
+        }
+        self.after_ms = t;
+        self.before.step(elevation);
+        let mut walk = self.before;
+        for &(_, height) in &self.frames {
+            walk.step(height);
+        }
+        walk
+    }
+}
+
+impl OpenDrive {
+    fn record_stream_gap(
+        &mut self,
+        observation: &Observation<'_>,
+        position: Option<&ProjectionPosition>,
+    ) {
+        let prior = self.stream_gap.take();
+        let (Some(before), Some(position)) = (self.last_position_date_ms, position) else {
+            return;
+        };
+        if observation.parsed.kind != SourceKind::Stream
+            || observation.drive != DriveEvidence::Motion
+            || self.last_motion_at_ms != Some(before)
+            || self.last_folded_at_ms != Some(before)
+            || position.date_ms <= before
+        {
+            return;
+        }
+        let mut gap = prior
+            .filter(|gap| gap.frames.back().is_some_and(|&(at, _)| at == before))
+            .unwrap_or_else(|| Box::new(StreamPositionGap {
+                after_ms: before,
+                before: self.elevation_walk(),
+                frames: std::collections::VecDeque::new(),
+            }));
+        if gap.frames.len() == RECENT_STREAM_POSITIONS
+            && let Some((at, height)) = gap.frames.pop_front()
+        {
+            gap.after_ms = at;
+            gap.before.step(height);
+        }
+        gap.frames.push_back((position.date_ms, position.elevation));
+        self.stream_gap = Some(gap);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 struct PollPositionGap {
     after_ms: i64,
@@ -341,17 +415,17 @@ impl OpenDrive {
     }
 }
 
-// The stream's own watermark still rejects replay. A newer poll can make
-// this frame stale for live facts while its timestamp is absent from the
-// route. Store only what the frame itself measured, before carry-forward.
-// The poll stays the endpoint and no phase, counter or watermark is rewound.
-fn retain_overtaken_stream_position(
+// Poll and stream can each overtake the other. A late measurement can
+// still fill a proven interval between moving positions of this drive.
+// Preserve only measured facts, before carry-forward. Never rewind the
+// endpoint, change phase or accept a replay from the same source.
+fn retain_overtaken_position(
     state: &mut OpenSessionState,
     car_id: i64,
     parsed: &ParsedSample,
     delta: &mut LifecycleDelta,
 ) -> Result<(), LifecycleError> {
-    if parsed.kind != SourceKind::Stream
+    if !matches!(parsed.kind, SourceKind::Stream | SourceKind::Full)
         || !parsed.carried.position
         || parsed.latitude.is_none()
         || parsed.longitude.is_none()
@@ -363,14 +437,23 @@ fn retain_overtaken_stream_position(
     let Some(open) = state.open_drive.as_mut() else {
         return Ok(());
     };
-    let Some(gap) = open.poll_gap.as_mut() else {
+    let Some(end) = open.last_position_date_ms else {
         return Ok(());
     };
     let t = parsed.drive_timestamp_ms;
-    if open.car_id != car_id
-        || t <= gap.after_ms
-        || open.last_position_date_ms.is_none_or(|end| t >= end)
-    {
+    if open.car_id != car_id || t >= end {
+        return Ok(());
+    }
+    let crossed = match parsed.kind {
+        SourceKind::Stream => open.poll_gap.is_some_and(|gap| t > gap.after_ms),
+        SourceKind::Full => {
+            open.stream_gap.as_ref().is_some_and(|gap| gap.accepts(t, end))
+                && !(parsed.charge_timestamp_ms > t
+                    && classify_charge(parsed, parsed.carried.charge_session).is_plugged())
+        }
+        _ => false,
+    };
+    if !crossed {
         return Ok(());
     }
     let Some(position) = position_from_sample(
@@ -382,10 +465,17 @@ fn retain_overtaken_stream_position(
     else {
         return Ok(());
     };
-    gap.after_ms = t;
-    gap.before_poll.step(position.elevation);
-    let mut walk = gap.before_poll;
-    walk.step(gap.poll_elevation);
+    let walk = if let Some(gap) = &mut open.stream_gap {
+        gap.insert_poll(t, position.elevation)
+    } else if let Some(gap) = &mut open.poll_gap {
+        gap.after_ms = t;
+        gap.before_poll.step(position.elevation);
+        let mut walk = gap.before_poll;
+        walk.step(gap.poll_elevation);
+        walk
+    } else {
+        return Ok(());
+    };
     open.store_elevation_walk(walk);
     open.position_count = open.position_count.saturating_add(1);
     open.observe_extrema(position.speed, position.power);

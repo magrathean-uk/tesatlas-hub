@@ -286,6 +286,7 @@ impl OpenDrive {
             odometer_coarse: false,
             walk_inherited: false,
             poll_gap: None,
+            stream_gap: None,
             still_checkpoint: None,
             lead_checkpoints: Vec::new(),
             positions: Vec::new(),
@@ -1824,6 +1825,7 @@ fn fold_into_open_drive(
             .is_none_or(|watermark| t > watermark);
     if let Some(open) = state.open_drive.as_mut() {
         open.poll_gap = open.poll_position_gap(observation, position.as_ref());
+        open.record_stream_gap(observation, position.as_ref());
         // (a) A fresh motion family at t removes every cut at or before t.
         if observation.fresh.motion {
             open.lead_checkpoints.retain(|checkpoint| checkpoint.cut_ms > t);

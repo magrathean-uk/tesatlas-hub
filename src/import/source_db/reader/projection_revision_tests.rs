@@ -388,6 +388,13 @@ const LEDGER: &[Pin] = &[
             "Check now retries a refused physical head after an idle repair pass. The scheduling outcome changes without editing any input or projected row.",
         ),
     },
+    Pin {
+        revision: 4,
+        sources: "718ae3e9bb0cb4924db4c8dfa7218d3b091e88a8be5a523984ced898961c976d",
+        decision: Decision::NoOutputChange(
+            "Only a moving live poll overtaken by stream frames can fill the open drive. No source history projection or checkpoint is changed.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -426,6 +433,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "de07a0af834861a1fe979fff54d4dac2f6a6b30193c743a65a3457e745dac1d0",
     "3597d5d0250f70a3a671074b71359561aed2d52a281c3b77ce7cb92a72da9af2",
     "9d1604a336defa4d66935b87b019b18d5414a697c01c528b61c06742af5921be",
+    "729e68aeb9972b250e75f2821256061350f9dd9c28ada9b2334d27c1f824796e",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
