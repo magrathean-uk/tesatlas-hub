@@ -409,6 +409,13 @@ const LEDGER: &[Pin] = &[
             "Pending source routes return a retryable read response. Public reads share a snapshot without changing the projection, import checkpoints or stored positions.",
         ),
     },
+    Pin {
+        revision: 4,
+        sources: "54424932e606d9050a4c68baf27739b74551ad79c9f247d0aedbde97d35a1747",
+        decision: Decision::NoOutputChange(
+            "Check disk space and constrain main-file growth before editing a sealed stage. Admitted edits apply the same rows in the same transaction.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -450,6 +457,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "729e68aeb9972b250e75f2821256061350f9dd9c28ada9b2334d27c1f824796e",
     "0596c0a75d5fbc00fd1fe8501257a5a44bf7bddc6328dcd55880a782f43229e4",
     "da573140dae33e2c5079bc1ec0dd799c30132024417d68121fd634c28f85926d",
+    "9dcce69b0c6ca39cf8b7d73d37c6e47b9a7a8202f8e8ffba068a9c443eb1b06f",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

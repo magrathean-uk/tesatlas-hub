@@ -9,8 +9,10 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
-    META_PAYLOAD_BYTES, META_ROW_COUNT, SourceDbStage, SourceDbStageError, SourceDbStageFormat,
-    SourceDbStageState, SourceDbStageTable, encode_row, map_write_error, write_meta,
+    META_PAYLOAD_BYTES, META_ROW_COUNT, STAGE_JOURNAL_RECORD_BYTES, STAGE_PAGE_BYTES,
+    STAGE_PAGE_WRITE_SLACK_BYTES, SourceDbStage, SourceDbStageError, SourceDbStageFormat,
+    SourceDbStageLimits, SourceDbStageState, SourceDbStageTable, encode_row, map_write_error,
+    stage_available_bytes, write_meta,
 };
 
 /// A child table whose parent and instant the seam reads without decoding
@@ -44,6 +46,43 @@ pub(crate) struct SealedStageEdit<'a> {
 }
 
 impl SourceDbStage {
+    // The overlap is edited in a single DELETE-journal transaction. Even
+    // removing rows can journal the entire original stage. SQLite journals
+    // each old page once. Allow a fresh sector-aligned header on every
+    // spill, including padding (at most one page each on our Unix VFS).
+    // Recalculate on every attempt, after the working copy is on disk.
+    fn reserve_sealed_edit(&self, limits: SourceDbStageLimits) -> Result<(), SourceDbStageError> {
+        let existing = self.file_bytes()?;
+        let required = existing
+            .div_ceil(STAGE_PAGE_BYTES)
+            .checked_mul(STAGE_JOURNAL_RECORD_BYTES + 2 * STAGE_PAGE_BYTES)
+            .and_then(|bytes| bytes.checked_add(STAGE_PAGE_WRITE_SLACK_BYTES))
+            .and_then(|bytes| bytes.checked_add(limits.minimum_free_bytes))
+            .ok_or(SourceDbStageError::StageCapacityOverflow)?;
+        let available = stage_available_bytes(&self.directory.path)?;
+        let growth =
+            available
+                .checked_sub(required)
+                .ok_or(SourceDbStageError::InsufficientFreeSpace {
+                    required,
+                    available,
+                })?;
+        // New pages have no preimage. Bound growth separately so it cannot
+        // spend the journal allowance, even when the stage cap is generous.
+        let pages = limits.max_stage_bytes.min(existing.saturating_add(growth)) / STAGE_PAGE_BYTES;
+        if pages == 0 || existing > pages * STAGE_PAGE_BYTES {
+            return Err(SourceDbStageError::PersistedBoundsExceeded);
+        }
+        let pages = i64::try_from(pages).expect("validated page limit");
+        let applied: i64 =
+            self.connection
+                .pragma_update_and_check(None, "max_page_count", pages, |row| row.get(0))?;
+        if applied <= 0 || applied > pages {
+            return Err(SourceDbStageError::PersistedBoundsExceeded);
+        }
+        Ok(())
+    }
+
     /// Edits this sealed physical stage in one transaction: `edit` reads and
     /// changes rows, then the row count and payload bytes are counted again,
     /// checked against the stage's limits and recorded. Any error rolls the
@@ -67,6 +106,7 @@ impl SourceDbStage {
         if stats.state != SourceDbStageState::Sealed {
             return Err(SourceDbStageError::StageNotSealed.into());
         }
+        self.reserve_sealed_edit(stats.limits)?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)

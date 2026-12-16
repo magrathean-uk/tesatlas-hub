@@ -1873,10 +1873,15 @@ thread_local! {
 }
 
 /// Refuse unless `required` bytes are free where the stage lives.
-fn ensure_stage_room(path: &Path, required: u64) -> Result<(), SourceDbStageError> {
+fn stage_available_bytes(path: &Path) -> Result<u64, SourceDbStageError> {
     let available = available_bytes(path)?;
     #[cfg(test)]
     let available = STAGE_AVAILABLE.with(|space| space.get().unwrap_or(available));
+    Ok(available)
+}
+
+fn ensure_stage_room(path: &Path, required: u64) -> Result<(), SourceDbStageError> {
+    let available = stage_available_bytes(path)?;
     if available < required {
         return Err(SourceDbStageError::InsufficientFreeSpace {
             required,
