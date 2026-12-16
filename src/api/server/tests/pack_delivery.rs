@@ -860,7 +860,7 @@ async fn serve_pack(cache: &PackServeCache, stored: &StoredPack, range: Option<&
     let (permit, slot) = test_slot();
     pack_stream::stream_pack(
         stored.clone(),
-        range,
+        Ok(range),
         permit,
         slot,
         true,

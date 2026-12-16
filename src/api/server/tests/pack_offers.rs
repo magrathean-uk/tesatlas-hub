@@ -553,6 +553,37 @@ async fn design_later_98_lease_serves_a_pack_whose_head_rotates_during_lookup() 
 }
 
 #[tokio::test]
+async fn pack_repeated_range_matches_a_combined_field() {
+    let fixture = leased_rotation();
+    let app = paired_router(fixture.store.clone(), &CursorKey::from_bytes([0x97; 32]));
+    let digest = fixture.first.manifest.chunks[0].sha256;
+    let request = |value| get(&pack_uri(digest), &fixture.phone.bearer, Some(value));
+    let combined = request("bytes=0-9,bytes=20-29");
+    let mut repeated = request("bytes=0-9");
+    repeated
+        .headers_mut()
+        .append(header::RANGE, HeaderValue::from_static("bytes=20-29"));
+    let mut stale = request("bytes=0-9");
+    stale
+        .headers_mut()
+        .append(header::RANGE, HeaderValue::from_static("bytes=20-29"));
+    stale
+        .headers_mut()
+        .insert(header::IF_RANGE, HeaderValue::from_static("\"other\""));
+    let full = app.clone().oneshot(stale).await.unwrap();
+    assert_eq!(full.status(), StatusCode::OK);
+    let size = body(full).await.len();
+    for req in [combined, repeated] {
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(
+            response.headers()[header::CONTENT_RANGE],
+            format!("bytes */{size}")
+        );
+    }
+}
+
+#[tokio::test]
 async fn design_later_98_if_range_with_another_validator_gets_the_full_body() {
     let fixture = leased_rotation();
     let app = paired_router(fixture.store.clone(), &CursorKey::from_bytes([0x98; 32]));
