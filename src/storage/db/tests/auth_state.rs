@@ -1888,22 +1888,30 @@ fn retention_still_removes_receipts_that_no_stored_pair_depends_on() {
     let (g0, g1, g9) = (as_gen(1), as_gen(2), as_gen(9));
     as_put_pair(&store, Some(g0));
     as_refresh(&store, g0, g1);
+    as_age_receipts(&store, 31);
     // An unrelated old receipt, and one that is not old.
     let connection = store.open().unwrap();
-    for operation in ["products", "vehicle_probe"] {
+    let recent = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+        - 1000;
+    for (operation, started) in [("products", 1), ("vehicle_probe", recent)] {
         connection
             .execute(
                 "INSERT INTO outbound_request_receipts(
                     correlation_id, started_at_ms, completed_at_ms, duration_ms, vehicle_tesla_id,
                     transport, operation, safety_class, precondition, outcome, http_status)
-                 VALUES (?1, 1, 2, 1, NULL, 'owner_api', ?2,
+                 VALUES (?1, ?3, ?3 + 1, 1, NULL, 'owner_api', ?2,
                          'non_wake_endpoint', 'not_required', 'success', 200)",
-                params![Uuid::new_v4().to_string(), operation],
+                params![Uuid::new_v4().to_string(), operation, started],
             )
             .unwrap();
     }
     drop(connection);
-    as_age_receipts(&store, 31);
     as_put_pair(&store, Some(g9));
     as_run_retention(&store, g9);
     assert_eq!(
@@ -1920,8 +1928,14 @@ fn retention_still_removes_receipts_that_no_stored_pair_depends_on() {
             |row| row.get(0),
         )
         .unwrap();
-    // The aborted reservation's own receipt is the only one left.
-    assert_eq!(remaining, 1);
+    // The cancelled reservation and the recent control both survive.
+    assert_eq!(remaining, 2);
+    let kept: String = store.open().unwrap().query_row(
+        "SELECT operation FROM outbound_request_receipts WHERE operation IN ('products','vehicle_probe')",
+        [],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(kept, "vehicle_probe");
     assert_eq!(
         store.owner_wire_credential_identity().unwrap(),
         g9.to_string()

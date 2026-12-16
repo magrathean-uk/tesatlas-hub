@@ -548,7 +548,7 @@ fn broken_drive_repair_plan_store_pages_runs_across_boundaries() {
 /// (e593e208: samples without `row_digest`) still reads after the upgrade,
 /// with its stored digest, so a check plans before the next import.
 #[test]
-fn t27_r2_p2_existing_candidate_index_cannot_be_read_after_upgrade() {
+fn t27_r2_p2_existing_candidate_index_remains_readable_after_upgrade() {
     use sha2::{Digest, Sha256};
     #[derive(serde::Serialize)]
     struct PriorSample {

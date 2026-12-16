@@ -1122,7 +1122,9 @@ fn ct037_parallel_slots() {
     ) {
         let mut i = 0u128;
         let mut announced = false;
+        let started = std::time::Instant::now();
         while i < 200 {
+            assert!(started.elapsed().as_secs() < 120, "{name} stuck at {i}");
             let id = {
                 let mut f = shared.lock().unwrap();
                 if i == 0

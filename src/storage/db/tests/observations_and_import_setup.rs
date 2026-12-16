@@ -2233,7 +2233,23 @@ fn stream_pace_committed_frames_survive_a_writer_drop_without_a_checkpoint() {
         database.file_name().expect("name").to_string_lossy()
     ));
     let wal_bytes = std::fs::metadata(&wal).expect("WAL is still there").len();
-    assert!(wal_bytes > 0, "the frames are still in the WAL, not checkpointed");
+    assert!(wal_bytes > 0);
+    // Compare a separate database-only copy with the same file plus its WAL.
+    // A nonempty WAL alone cannot tell us where the last frame is.
+    let control = crate::private_tempdir().unwrap();
+    let main = control.path().join("hub.sqlite");
+    std::fs::copy(&database, &main).unwrap();
+    let db_only = Connection::open(&main).unwrap();
+    let watermark: Option<i64> = db_only
+        .query_row(
+            "SELECT last_timestamp_ms FROM stream_watermarks WHERE vehicle_id = ?1",
+            params![vehicle.vehicle_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap();
+    assert!(watermark.is_none_or(|at| at < committed.1));
+    drop(db_only);
     // The files as a stopped Hub leaves them: the database and its WAL, no index.
     let copy = crate::private_tempdir().expect("copy directory");
     let copied = copy.path().join("hub.sqlite");
