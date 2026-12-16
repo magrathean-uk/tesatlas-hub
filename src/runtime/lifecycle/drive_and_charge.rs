@@ -183,7 +183,7 @@ struct DrivePoint {
 /// it would need lookahead or tuning without a Hub measurement. The invariant
 /// `ascent - descent == last reference - first reference` makes the walk
 /// testable.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ElevationWalk {
     pub reference_m: Option<i64>,
     pub count: u32,
@@ -285,6 +285,7 @@ impl OpenDrive {
             elevation_count: 0,
             odometer_coarse: false,
             walk_inherited: false,
+            poll_gap: None,
             still_checkpoint: None,
             lead_checkpoints: Vec::new(),
             positions: Vec::new(),
@@ -338,27 +339,14 @@ fn fold_drive_point(
         open.last_longitude = Some(position.longitude);
         let mut walk = open.elevation_walk();
         walk.step(position.elevation);
-        open.last_elevation = walk.reference_m;
-        open.elevation_count = walk.count;
-        open.elevation_ascent = walk.ascent_m;
-        open.elevation_descent = walk.descent_m;
+        open.store_elevation_walk(walk);
     }
     if let Some((latitude, longitude)) = point.coordinates {
         if open.start_latitude.is_none() || open.start_longitude.is_none() {
             open.start_latitude = Some(latitude);
             open.start_longitude = Some(longitude);
         }
-        if let (Some(start_latitude), Some(start_longitude)) =
-            (open.start_latitude, open.start_longitude)
-            && let (Ok(from), Ok(to)) = (
-                crate::location::Wgs84Point::new(start_latitude, start_longitude),
-                crate::location::Wgs84Point::new(latitude, longitude),
-            )
-        {
-            open.max_displacement_m = open
-                .max_displacement_m
-                .max(crate::location::great_circle_distance_m(from, to));
-        }
+        open.observe_displacement(latitude, longitude);
     }
     if let Some(odometer) = point.odometer_km.filter(|value| value.is_finite()) {
         // The lead taken from the parked snapshot stands as the previous
@@ -428,13 +416,7 @@ fn fold_drive_point(
         open.start_rated_range_km.get_or_insert(rated);
         open.last_rated_range_km = Some(rated);
     }
-    if let Some(speed) = point.speed {
-        open.speed_max = Some(open.speed_max.map_or(speed, |max| max.max(speed)));
-    }
-    if let Some(power) = point.power {
-        open.power_max = Some(open.power_max.map_or(power, |max| max.max(power)));
-        open.power_min = Some(open.power_min.map_or(power, |min| min.min(power)));
-    }
+    open.observe_extrema(point.speed, point.power);
     if let Some(temp) = point.outside_temp {
         open.outside_temp_sum += temp;
         open.outside_temp_count = open.outside_temp_count.saturating_add(1);
@@ -1841,6 +1823,7 @@ fn fold_into_open_drive(
             .last_drive_timestamp_ms
             .is_none_or(|watermark| t > watermark);
     if let Some(open) = state.open_drive.as_mut() {
+        open.poll_gap = open.poll_position_gap(observation, position.as_ref());
         // (a) A fresh motion family at t removes every cut at or before t.
         if observation.fresh.motion {
             open.lead_checkpoints.retain(|checkpoint| checkpoint.cut_ms > t);

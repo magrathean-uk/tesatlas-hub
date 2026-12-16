@@ -635,3 +635,61 @@ fn st98_b_an_overflowed_end_keeps_the_children_with_the_row() {
         ]
     );
 }
+
+#[test]
+fn a_stream_position_overtaken_by_a_newer_poll_survives_restart_and_close() {
+    use crate::lifecycle::drive_tests::{T0, driving, frame, parked};
+    let temp = crate::private_tempdir().expect("tempdir");
+    let store = HubStore::initialize(temp.path()).expect("store");
+    let (source, vehicle) = test_registered_vehicle(&store);
+    // The stream stays ordered. The poll commits 11 ms ahead of the queued
+    // frame, after both have independently observed the same moving car.
+    let first = frame(1, T0, Some("D"), Some(30), 10.0, Some(100.0));
+    let poll = driving(2, T0 + 30_011, 10.003, Some(100.25));
+    let queued = frame(3, T0 + 30_000, Some("D"), Some(35), 10.002, Some(100.249));
+    feed_stream_samples(&store, &source, &vehicle, &[first]);
+    feed_owner_samples(&store, &source, &vehicle, &[poll]);
+    let late = drive_store_input(&source, &vehicle, &queued);
+    assert!(matches!(
+        store
+            .accept_stream_observation_and_lifecycle(&late, T0 + 30_120, 1)
+            .unwrap(),
+        StreamObservationResult::Committed { .. }
+    ));
+    drop(store);
+    let store = HubStore::open_existing(temp.path()).expect("reopen");
+    assert!(matches!(
+        store
+            .accept_stream_observation_and_lifecycle(&late, T0 + 30_300, 1)
+            .unwrap(),
+        StreamObservationResult::IgnoredDuplicate
+    ));
+    let stop = parked(4, T0 + 60_000, 10.006, Some(100.5));
+    feed_owner_samples(&store, &source, &vehicle, &[stop]);
+    let history = store
+        .materialised_history(vehicle.vehicle_id)
+        .expect("history");
+    assert_eq!(history.drives.len(), 1);
+    let drive = &history.drives[0];
+    let mut stamps = history
+        .positions
+        .iter()
+        .map(|p| {
+            assert_eq!(p.drive_id, Some(drive.id));
+            p.date_ms - T0
+        })
+        .collect::<Vec<_>>();
+    stamps.sort_unstable();
+    assert_eq!(stamps, [0, 30_000, 30_011, 60_000]);
+    let retained = history
+        .positions
+        .iter()
+        .find(|p| p.date_ms == queued.observed_at_ms)
+        .unwrap();
+    assert_eq!(retained.latitude, 10.002);
+    assert_eq!(retained.battery_level, Some(80));
+    assert_eq!(drive.start_date_ms, T0);
+    assert_eq!(drive.end_date_ms, T0 + 60_000);
+    assert_eq!(drive.speed_max, retained.speed);
+    assert_eq!(open_position_rows(&store, &vehicle), 0);
+}

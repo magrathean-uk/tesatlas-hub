@@ -355,6 +355,13 @@ const LEDGER: &[Pin] = &[
             "Add local transactional progress marks and read-only collector diagnostics. No source import, projection row, pack membership or identity changes.",
         ),
     },
+    Pin {
+        revision: 3,
+        sources: "0236c4ab685ee32438a9faebab10a995c2caff4bf8aa08a731ccbfaceedf98df",
+        decision: Decision::NoOutputChange(
+            "Preserve a queued live position between moving polls. Only collector open-drive state and new live observations change. The mapping and physical capture of the same imported history rows are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -388,6 +395,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "09afcbb42ad2e8dd6d3ffdfca938a47ffad071cd8ec6f8ecdd5e686cec129937",
     "73bb9c3ae399ae24c416f2f96dddaa818a07139d1ab2ae74d8a81548ae0df33a",
     "873b163830a2bd03bf46d833c72486e3dee775a89c52cd7fe00d7a2e5bf92e40",
+    "c39bcfb3df24e680e2696bce248334d2e236e00cd873c53d4780a899195c390d",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

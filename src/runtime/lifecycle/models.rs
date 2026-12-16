@@ -568,6 +568,7 @@ fn open_drive_from_source(row: &SourceDbDrive, positions: &[SourceDbPosition]) -
         elevation_count: 0,
         odometer_coarse: false,
         walk_inherited: false,
+        poll_gap: None,
         still_checkpoint: None,
         lead_checkpoints: Vec::new(),
         positions: Vec::new(),
@@ -860,6 +861,9 @@ pub struct OpenDrive {
     pub position_count: u32,
     #[serde(default)]
     pub last_position_date_ms: Option<i64>,
+    /// Bounded state for a stream frame overtaken by one moving poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    poll_gap: Option<PollPositionGap>,
     #[serde(default)]
     pub last_latitude: Option<f64>,
     #[serde(default)]

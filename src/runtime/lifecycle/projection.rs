@@ -122,6 +122,10 @@ pub(crate) fn apply_sample_with_offline_drive_timeout(
     // watermarks only, so it is judged before the carry-forward moves any
     // last known value.
     let fresh = fresh_families(&state, &parsed);
+    let mut delta = LifecycleDelta::default();
+    if !fresh.position && !fresh.motion {
+        retain_overtaken_stream_position(&mut state, car_id, &parsed, &mut delta)?;
+    }
     carry_forward(&mut state, &mut parsed, fresh);
     let reach = accepted_reach(&state, &parsed, &sample.vehicle_state, fresh);
 
@@ -145,7 +149,6 @@ pub(crate) fn apply_sample_with_offline_drive_timeout(
         charge,
         status,
     };
-    let mut delta = LifecycleDelta::default();
     apply_lifecycle_steps(&mut state, &observation, &mut delta)?;
 
     // R8 step 10: watermarks, last observed time, last reach, cursor.
@@ -274,6 +277,121 @@ fn carry_forward(state: &mut OpenSessionState, parsed: &mut ParsedSample, fresh:
         &mut state.last_position_tpms_pressure_rr,
         fresh.vehicle_status,
     );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct PollPositionGap {
+    after_ms: i64,
+    before_poll: ElevationWalk,
+    poll_elevation: Option<i64>,
+}
+
+impl OpenDrive {
+    // A poll can commit while the stream writer is draining its queue. Only
+    // two consecutive moving positions of this drive may bracket a delayed
+    // frame. Any subsequent fold replaces or closes that interval.
+    fn poll_position_gap(
+        &self,
+        observation: &Observation<'_>,
+        position: Option<&ProjectionPosition>,
+    ) -> Option<PollPositionGap> {
+        let before = self.last_position_date_ms?;
+        let position = position?;
+        (observation.parsed.kind == SourceKind::Full
+            && observation.drive == DriveEvidence::Motion
+            && self.last_motion_at_ms == Some(before)
+            && self.last_folded_at_ms == Some(before)
+            && position.date_ms > before)
+            .then(|| PollPositionGap {
+                after_ms: before,
+                before_poll: self.elevation_walk(),
+                poll_elevation: position.elevation,
+            })
+    }
+
+    fn store_elevation_walk(&mut self, walk: ElevationWalk) {
+        self.last_elevation = walk.reference_m;
+        self.elevation_count = walk.count;
+        self.elevation_ascent = walk.ascent_m;
+        self.elevation_descent = walk.descent_m;
+    }
+
+    fn observe_extrema(&mut self, speed: Option<i64>, power: Option<f64>) {
+        if let Some(speed) = speed {
+            self.speed_max = Some(self.speed_max.map_or(speed, |max| max.max(speed)));
+        }
+        if let Some(power) = power {
+            self.power_max = Some(self.power_max.map_or(power, |max| max.max(power)));
+            self.power_min = Some(self.power_min.map_or(power, |min| min.min(power)));
+        }
+    }
+
+    fn observe_displacement(&mut self, latitude: f64, longitude: f64) {
+        if let (Some(start_latitude), Some(start_longitude)) =
+            (self.start_latitude, self.start_longitude)
+            && let (Ok(from), Ok(to)) = (
+                crate::location::Wgs84Point::new(start_latitude, start_longitude),
+                crate::location::Wgs84Point::new(latitude, longitude),
+            )
+        {
+            self.max_displacement_m = self
+                .max_displacement_m
+                .max(crate::location::great_circle_distance_m(from, to));
+        }
+    }
+}
+
+// The stream's own watermark still rejects replay. A newer poll can make
+// this frame stale for live facts while its timestamp is absent from the
+// route. Store only what the frame itself measured, before carry-forward.
+// The poll stays the endpoint and no phase, counter or watermark is rewound.
+fn retain_overtaken_stream_position(
+    state: &mut OpenSessionState,
+    car_id: i64,
+    parsed: &ParsedSample,
+    delta: &mut LifecycleDelta,
+) -> Result<(), LifecycleError> {
+    if parsed.kind != SourceKind::Stream
+        || !parsed.carried.position
+        || parsed.latitude.is_none()
+        || parsed.longitude.is_none()
+        || !later_than(parsed.drive_timestamp_ms, state.imported_drive_watermark_ms)
+        || classify_drive(parsed, parsed.carried.motion) != DriveEvidence::Motion
+    {
+        return Ok(());
+    }
+    let Some(open) = state.open_drive.as_mut() else {
+        return Ok(());
+    };
+    let Some(gap) = open.poll_gap.as_mut() else {
+        return Ok(());
+    };
+    let t = parsed.drive_timestamp_ms;
+    if open.car_id != car_id
+        || t <= gap.after_ms
+        || open.last_position_date_ms.is_none_or(|end| t >= end)
+    {
+        return Ok(());
+    }
+    let Some(position) = position_from_sample(
+        allocate_hub_id(&mut state.next_position_id)?,
+        Some(open.id),
+        car_id,
+        parsed,
+    )?
+    else {
+        return Ok(());
+    };
+    gap.after_ms = t;
+    gap.before_poll.step(position.elevation);
+    let mut walk = gap.before_poll;
+    walk.step(gap.poll_elevation);
+    open.store_elevation_walk(walk);
+    open.position_count = open.position_count.saturating_add(1);
+    open.observe_extrema(position.speed, position.power);
+    open.observe_displacement(position.latitude, position.longitude);
+    delta.open_drive_positions.push(position);
+    Ok(())
 }
 
 /// A fact time is fresh when it is later than the family's watermark; equal

@@ -2066,3 +2066,101 @@ fn design_later_32_coverage_reads_the_walks_own_validity_rule() {
     }
     assert_eq!(ElevationCoverage::from_stored(Some("other")), ElevationCoverage::Unknown);
 }
+
+#[test]
+fn overtaken_frames_keep_measured_fields_and_chronological_elevation_after_reopen() {
+    let make = |id: i64, at: i64, height: i64, power: i64| {
+        let mut s = frame(
+            id,
+            T0 + at,
+            Some("D"),
+            Some(40),
+            10.001 + id as f64 * 0.001,
+            Some(100.1),
+        );
+        s.payload["fields"]["drive_state"]["elevation"] = json!(height);
+        s.payload["fields"]["drive_state"]["power"] = json!(power);
+        s
+    };
+    let first = make(1, 0, 100, 10);
+    let mut poll = full(
+        2,
+        T0 + 1000,
+        json!("D"),
+        json!(20),
+        10.01,
+        Some(100.2),
+        Some(72),
+    );
+    let data = &mut poll.payload["provider_raw_json"]["response"];
+    data["drive_state"]["elevation"] = json!(110);
+    data["climate_state"] = json!({"timestamp":T0+1000,"fan_status":6});
+    let mut state = run(&[first, poll]).state;
+    let endpoint = state.open_drive.as_ref().unwrap().clone();
+    for sample in [make(3, 250, 120, -12), make(4, 500, 90, 60)] {
+        let reopened = OpenSessionState::decode(&state.encode().unwrap()).unwrap();
+        let step = step_one(reopened, &sample);
+        assert_eq!(step.delta.open_drive_positions.len(), 1);
+        let position = &step.delta.open_drive_positions[0];
+        assert_eq!(position.drive_id, Some(endpoint.id));
+        assert_eq!(position.date_ms, sample.observed_at_ms);
+        assert_eq!(
+            position.fan_status, None,
+            "never copy a future poll into the route"
+        );
+        let after = step.state.open_drive.as_ref().unwrap();
+        assert_eq!(after.last_position_date_ms, endpoint.last_position_date_ms);
+        assert_eq!(after.last_latitude, endpoint.last_latitude);
+        assert_eq!(after.last_soc, Some(72));
+        assert_eq!(after.last_odometer, endpoint.last_odometer);
+        assert_eq!(after.last_motion_at_ms, endpoint.last_motion_at_ms);
+        assert_eq!(step.state.last_observed_at_ms, Some(T0 + 1000));
+        state = step.state;
+    }
+    let open = state.open_drive.as_ref().unwrap();
+    assert_eq!(open.position_count, 4);
+    assert_eq!(open.power_max, Some(60.0));
+    assert_eq!(open.power_min, Some(-12.0));
+    assert_eq!(open.elevation_count, 4);
+    let close = parked(5, T0 + MIN, 10.02, Some(100.5));
+    let step = step_one(state, &close);
+    let d = &step.delta.drives[0];
+    assert_eq!(
+        (d.ascent, d.descent),
+        elevation_totals([Some(100), Some(120), Some(90), Some(110)])
+    );
+    assert!(close_to(d.distance_km.unwrap(), 0.4 * 1.609344));
+}
+
+#[test]
+fn overtaken_frames_never_cross_a_boundary_duplicate_or_reopen_a_drive() {
+    let first = frame(1, T0, Some("D"), Some(30), 10.0, Some(100.0));
+    let poll = driving(2, T0 + 1000, 10.003, Some(100.2));
+    let initial = run(&[first, poll]).state;
+    let make = |id, t, gear| frame(id, T0 + t, Some(gear), Some(30), 10.002, Some(100.1));
+    let reject = |state: OpenSessionState, sample: LifecycleSample| {
+        let cursor = state.next_position_id;
+        let current = state.open_drive.clone();
+        let result = step_one(state, &sample);
+        assert!(result.delta.open_drive_positions.is_empty());
+        assert!(result.delta.positions.is_empty());
+        assert_eq!(result.state.next_position_id, cursor);
+        assert_eq!(result.state.open_drive, current);
+    };
+    for offset in [-1, 0, 1000] {
+        reject(initial.clone(), make(3, offset, "D"));
+    }
+    reject(initial.clone(), make(3, 500, "P"));
+    let mut imported = initial.clone();
+    imported.imported_drive_watermark_ms = Some(T0 + 500);
+    reject(imported, make(3, 500, "D"));
+    let accepted = step_one(initial.clone(), &make(3, 500, "D"));
+    assert_eq!(accepted.delta.open_drive_positions.len(), 1);
+    reject(accepted.state.clone(), make(4, 500, "D"));
+    reject(accepted.state, make(4, 400, "D"));
+    let advanced = step_one(initial.clone(), &make(3, 1200, "D"));
+    reject(advanced.state, make(4, 750, "D"));
+    let closed = step_one(initial, &parked(3, T0 + MIN, 10.01, Some(100.5)));
+    assert!(closed.state.open_drive.is_none());
+    reject(closed.state, make(4, 500, "D"));
+}
