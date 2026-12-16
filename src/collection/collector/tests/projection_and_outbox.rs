@@ -1854,7 +1854,7 @@ async fn drain_without_collector_continues_after_a_full_claim() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn drain_without_collector_retries_and_stops_with_serve() {
     let temp = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temp.path()).expect("store");
@@ -1888,14 +1888,24 @@ async fn drain_without_collector_retries_and_stops_with_serve() {
     // The task retries with backoff, without a busy loop, and publishes.
     store.instrumentation().reset();
     store.instrumentation().fail_publication_turns(2);
-    let drain = PublicationDrain::spawn(store.clone(), key.clone(), None, drain_config());
+    // Paused Tokio time cannot be advanced by a slow blocking SQLite
+    // turn. Observe more finely than either the first or the second wait.
+    let config = drain_config();
+    let minimum_wait = config.retry_initial + (config.retry_initial * 2).min(config.retry_max);
+    let start = tokio::time::Instant::now();
+    let drain = PublicationDrain::spawn(store.clone(), key.clone(), None, config);
     tokio::time::timeout(Duration::from_secs(20), async {
         while drain_unpublished(&store, vehicle) > 0 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
     })
     .await
     .expect("the task retried and published");
+    assert!(
+        start.elapsed() >= minimum_wait,
+        "published before both backoffs elapsed: {:?}",
+        start.elapsed()
+    );
     assert_eq!(store.instrumentation().snapshot().publication_task_starts, 1);
     assert_eq!(store.instrumentation().snapshot().publication_task_exits, 0);
     drain.stop_and_join().await.expect("orderly stop");

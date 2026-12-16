@@ -36,7 +36,8 @@ fn p3bf3_the_sink_counts_a_write_that_leaves_every_row_as_it_was() {
         stamp
             .lines()
             .filter(|line| !line.starts_with("sink:"))
-            .count()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
     };
     assert_eq!(sink_lines(&after_first), sink_lines(&after_second));
     // The lease's heartbeat is the one exemption: it does not move the stamp.

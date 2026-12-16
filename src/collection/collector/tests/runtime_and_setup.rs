@@ -1296,9 +1296,15 @@ async fn supervised_heartbeat_survives_temporary_catalogue_write_rejection() {
     let blocker = store.open().expect("catalogue blocker");
     blocker
         .execute_batch(
-            "CREATE TRIGGER reject_supervised_collector_heartbeat
+            // FAIL preserves the preceding trigger insert. ABORT would
+            // also undo our independent evidence of a rejected heartbeat.
+            "CREATE TABLE rejected_renewals (attempt_ms INTEGER NOT NULL);
+             CREATE TRIGGER reject_supervised_collector_heartbeat
                  BEFORE UPDATE OF heartbeat_at_ms ON supervised_collector_lease
-                 BEGIN SELECT RAISE(ABORT, 'test heartbeat write rejection'); END;",
+                 BEGIN
+                   INSERT INTO rejected_renewals VALUES(NEW.heartbeat_at_ms);
+                   SELECT RAISE(FAIL, 'test heartbeat write rejection');
+                 END;",
         )
         .expect("install temporary write rejection");
 
@@ -1311,7 +1317,26 @@ async fn supervised_heartbeat_survives_temporary_catalogue_write_rejection() {
         stop,
         Duration::from_millis(20),
     ));
-    tokio::time::sleep(Duration::from_millis(70)).await;
+    let heartbeat = || {
+        blocker
+            .query_row(
+                "SELECT heartbeat_at_ms FROM supervised_collector_lease",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .expect("read heartbeat")
+    };
+    wait_for_supervised_restart_condition("a rejected renewal", || {
+        blocker
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM rejected_renewals)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .expect("rejection probe")
+    })
+    .await;
+    assert_eq!(heartbeat(), initial_heartbeat);
     assert!(
         !task.is_finished(),
         "temporary SQLite write failure must not stop collection"
@@ -1320,17 +1345,10 @@ async fn supervised_heartbeat_survives_temporary_catalogue_write_rejection() {
     blocker
         .execute_batch("DROP TRIGGER reject_supervised_collector_heartbeat")
         .expect("clear temporary write rejection");
-    tokio::time::sleep(Duration::from_millis(70)).await;
-    let renewed_heartbeat: i64 = store
-        .open()
-        .expect("catalogue")
-        .query_row(
-            "SELECT heartbeat_at_ms FROM supervised_collector_lease",
-            [],
-            |row| row.get(0),
-        )
-        .expect("renewed heartbeat");
-    assert!(renewed_heartbeat > initial_heartbeat);
+    wait_for_supervised_restart_condition("a durable renewal after rejection", || {
+        heartbeat() > initial_heartbeat
+    })
+    .await;
 
     shutdown.send(()).expect("heartbeat shutdown");
     task.await
