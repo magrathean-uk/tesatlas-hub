@@ -662,6 +662,13 @@ const LEDGER: &[Pin] = &[
         sources: "6f98e05967432108f0ffb09da71febe3b7d810a089215aa7a2c494419fde8f83",
         decision: Decision::Bumped,
     },
+    Pin {
+        revision: 7,
+        sources: "e77df6b8be9ff39671cbdfbe6d52f02f4d8c2ed54bde872f07ab1de85061dc9b",
+        decision: Decision::NoOutputChange(
+            "After publishing the recorder roots, handback records their highest state ID beside the receipt for the next scheduling check. It reads the already selected states and changes no source rows, pack contents, coverage or projection for an identical snapshot.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -740,6 +747,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "85eb6d10b71a780791cb259509cf807cf22f55506867a62be2627bd792806292",
     "4217fc54922e70919da194fb629d7307ff20426bfb9aa7f120ecf0300ac2e00c",
     "338478c7eabe6c19f950f2cb8f9053ed0824f4b7ec36a8553812e2a0d59e892d",
+    "090266ffdb8ef551e3b8aaab7740c140fd409b3b248d54fb904fa9606fce1226",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
