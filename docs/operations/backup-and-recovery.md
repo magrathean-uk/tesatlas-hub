@@ -66,6 +66,23 @@ Offline backup takes the exclusive Hub instance lock and refuses to run while
 Serve owns it. Stop Hub before `backup` or `backup-plaintext-directory`.
 While Hub runs, `backup-now` makes the same encrypted backup through the service.
 
+On Debian the packaged service uses `ProtectSystem=strict`. Both scheduled
+backups and `backup-now` need a destination writable inside that service.
+An offline backup runs outside those mount restrictions. For a separate
+destination, create the private directory first. Use `systemctl edit
+tesatlas-hub.service` to add just that directory, as in this example.
+
+```ini
+[Service]
+ReadWritePaths=/srv/tesatlas-hub-backups
+```
+
+Keep the existing data directory permission and `ProtectSystem` setting.
+The running process needs a restart for the new mount permissions to take
+effect. Apply the change before first start or at a planned recording
+handover. Confirm the destination is mounted, make a test backup with a
+fresh request ID and verify its archive before depending on the schedule.
+
 A slow backup can outlast the 180-second command timeout. A missing reply
 leaves the outcome uncertain. Keep the service running. Use the request
 ID from the error with `backup-result --request-id <uuid>`. You can also
