@@ -228,8 +228,9 @@ pub(crate) struct CollectorLifecycleSnapshot {
 pub(crate) enum DiscoveryAction {
     /// Store nothing: the state equals what the lifecycle already holds.
     Skip,
-    /// Store only the car's current discovery row: the state equals the
-    /// lifecycle's last reachability but the car has no such row.
+    /// Update only the current discovery row when the lifecycle already
+    /// knows this reachability. This fills a missing row or refreshes it
+    /// alongside a full read of the same online car.
     WriteCurrentOnly,
     /// Deliver the discovery to the lifecycle (raw row, current row, projection).
     Deliver,

@@ -1294,3 +1294,102 @@ async fn ssa_r2_new_a_control_only_queue_moves_no_stop_floor() {
     assert!(mixed[0].next_event().is_none());
     assert!(mixed[0].held_frame.is_none());
 }
+
+#[tokio::test]
+async fn restored_drive_keeps_measured_continuity_across_a_late_online_presence_refresh() {
+    for elapsed in [23_714, 9_802] {
+        let seam = Arc::new(SupervisedCollectorTestSeam::default());
+        SUPERVISED_COLLECTOR_TEST_SEAM
+            .scope(seam, async {
+                let mut bed = TickBed::owner();
+                let hub = bed.store_open_drive().await;
+                let w0 = bed.wall();
+                let id = core_id(1);
+                let vehicle = bed.scheduler.vehicles[&id].vehicle.clone();
+                assert_eq!(vehicle.state, "online");
+                let previous = bed.discovery_row(hub).unwrap().0;
+                bed.advance(Duration::from_secs(22 * 60));
+                let mut batch = bed.plan_no_data_batch();
+                assert_eq!(batch.hub_events.len(), 1);
+                batch.discoveries.push(DiscoveryItem {
+                    vehicle,
+                    received_at_ms: bed.wall(),
+                });
+                batch.snapshots.push(bed.fresh_read_item(w0 + elapsed));
+                bed.commit(batch).await;
+                assert!(bed.discovery_row(hub).unwrap().0 > previous);
+                assert!(bed.no_data_rows().is_empty());
+                assert!(bed.drive_open(hub));
+                assert!(
+                    bed.store
+                        .materialised_history(hub)
+                        .unwrap()
+                        .drives
+                        .is_empty(),
+                    "a repeated online listing must not split the drive before its measured reply"
+                );
+                bed.advance(Duration::from_millis(600_001));
+                assert_eq!(bed.no_data_tick().await.len(), 1);
+                let history = bed.store.materialised_history(hub).unwrap();
+                assert_eq!(history.drives.len(), 1);
+                assert_eq!(history.drives[0].start_date_ms, w0 - 1000);
+                assert_eq!(history.drives[0].end_date_ms, w0 + elapsed);
+                assert_eq!(bed.no_data_rows(), vec![bed.wall()]);
+            })
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn presence_refresh_with_a_stale_reply_cannot_hide_a_real_drive_gap() {
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .scope(seam, async {
+            // When the paired reply is discarded there is still no evidence
+            // on which to defer a pending no-data event.
+            let mut bed = TickBed::owner();
+            let hub = bed.store_open_drive().await;
+            let w0 = bed.wall();
+            bed.advance(Duration::from_secs(22 * 60));
+            let mut batch = bed.plan_no_data_batch();
+            assert_eq!(batch.hub_events.len(), 1);
+            batch.discoveries.push(DiscoveryItem {
+                vehicle: bed.scheduler.vehicles[&core_id(1)].vehicle.clone(),
+                received_at_ms: bed.wall(),
+            });
+            batch.snapshots.push(bed.fresh_read_item(w0 - 3000));
+            bed.commit(batch).await;
+            assert!(!bed.drive_open(hub));
+            assert_eq!(bed.no_data_rows(), vec![bed.wall()]);
+            let history = bed.store.materialised_history(hub).unwrap();
+            assert_eq!(history.drives.len(), 1);
+            assert_eq!(history.drives[0].end_date_ms, w0);
+            assert_eq!(history.positions.len(), 2);
+        })
+        .await
+}
+
+#[tokio::test]
+async fn presence_refresh_does_not_join_drives_separated_on_the_car_clock() {
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .scope(seam, async {
+            let mut bed = TickBed::owner();
+            let hub = bed.store_open_drive().await;
+            let w0 = bed.wall();
+            bed.advance(Duration::from_secs(22 * 60));
+            let mut batch = bed.plan_no_data_batch();
+            batch.discoveries.push(DiscoveryItem {
+                vehicle: bed.scheduler.vehicles[&core_id(1)].vehicle.clone(),
+                received_at_ms: bed.wall(),
+            });
+            batch.snapshots.push(bed.fresh_read_item(w0 + 600_001));
+            bed.commit(batch).await;
+            assert!(bed.drive_open(hub));
+            assert!(bed.no_data_rows().is_empty());
+            let history = bed.store.materialised_history(hub).unwrap();
+            assert_eq!(history.drives.len(), 1);
+            assert_eq!(history.drives[0].end_date_ms, w0);
+        })
+        .await
+}

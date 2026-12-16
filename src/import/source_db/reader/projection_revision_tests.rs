@@ -512,6 +512,13 @@ const LEDGER: &[Pin] = &[
             "Retain measured live stream points across moving polls. No change to source database projection or stored historical rows.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "7dc14a13ab31f3312ed9fa72cbde614f27fc5630506ab900ff1d4adcaa0f4bb7",
+        decision: Decision::NoOutputChange(
+            "Clarify the storage comment on repeated online discovery. Collector ordering changes do not affect imported projections or existing rows.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -568,6 +575,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "413c47b53baab1f52e1b373e88f220c9426d0766085d0624d388aa3b3828d3dc",
     "60f84e3cdcede987080ac39eb8e03fb9e72f3a34e7e8f23b165472b34f860be8",
     "394b4187292bbfe9e1c4b85e42cf0a8b01ef451305c8fc04c3d125122a6e40e7",
+    "a2684406aa6320c2c3a66fa16e606c2f93dbb72f92b8dca3ff14286b18c6b7dd",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

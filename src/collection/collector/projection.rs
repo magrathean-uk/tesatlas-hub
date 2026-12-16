@@ -118,11 +118,11 @@ async fn persist_discovery_batch(
             let mut output = TickTxOutput::default();
             for item in &items {
                 store_discovery_in_transaction(
-                    store,
                     transaction,
                     &commit,
                     &registered[&item.vehicle.id],
                     item,
+                    &[],
                     None,
                     &mut output,
                 )?;

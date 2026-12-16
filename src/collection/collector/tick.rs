@@ -538,11 +538,11 @@ fn cached_discovery_facts(
 /// them once. Returns the vehicle's identity use through `output`, and whether an
 /// observation was inserted.
 fn store_discovery_in_transaction(
-    store: &HubStore,
     transaction: &rusqlite::Transaction<'_>,
     commit: &TickCommit<'_>,
     registered: &Registered,
     item: &DiscoveryItem,
+    snapshots: &[SnapshotItem],
     cached: Option<(Option<String>, Option<String>, Option<i64>)>,
     output: &mut TickTxOutput,
 ) -> Result<bool, CollectorError> {
@@ -571,6 +571,22 @@ fn store_discovery_in_transaction(
         last_stored_obs_ms,
         item.received_at_ms,
     );
+    // After a long restart, the list uses the Hub receipt time but the
+    // first full reply may carry measurements just after the last fold.
+    // A periodic refresh of an unchanged online state must not split the
+    // drive before that reply can apply the gap rule on the car's clock.
+    // Keep the current row. Only a stored read can defer a due no-data
+    // event. Changed reachability and standalone discoveries still fold.
+    let action = if action == crate::db::DiscoveryAction::Deliver
+        && vehicle.state == "online"
+        && last_reach.as_deref() == Some("online")
+        && current.as_deref() == Some("online")
+        && snapshots.iter().any(|read| read.vehicle.id == vehicle.id)
+    {
+        crate::db::DiscoveryAction::WriteCurrentOnly
+    } else {
+        action
+    };
     let input = ObservationInput {
         source_id: registered.source_id,
         vehicle_id: registered.hub_id,
@@ -607,7 +623,8 @@ fn store_discovery_in_transaction(
                 registered.pack_car_id,
                 &live,
             )?;
-            inserted = store
+            inserted = commit
+                .store
                 .accept_owner_observation_and_lifecycle_in_transaction(
                     transaction,
                     &input,
@@ -879,11 +896,11 @@ fn write_tick_in_transaction(
             .ok_or(CollectorError::SnapshotWithoutListedVehicle)?;
         let cached = cached_discovery_facts(scheduler, item.vehicle.id);
         if store_discovery_in_transaction(
-            store,
             transaction,
             commit,
             identity,
             item,
+            &batch.snapshots,
             cached,
             &mut output,
         )? {
