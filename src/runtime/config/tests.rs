@@ -2292,3 +2292,45 @@ fn always_on_guide_enables_the_collector_only_with_an_explicit_interval() {
         0
     );
 }
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn continuous_recorder_checks_for_short_wakes_without_overriding_operator_or_fleet_policy() {
+    let parse = |keys: &str| {
+        let text = format!(
+            "{}[collector]\ninterval_seconds = 300\n{keys}\n",
+            valid_config(Path::new("/var/lib/tesatlas"))
+        );
+        let (cfg, digest) = HubConfig::from_exact_bytes(text.as_bytes()).expect("recorder config");
+        assert_eq!(digest, Sha256Digest::of_bytes(text.as_bytes()));
+        cfg.collector
+    };
+    let key = "mode = 'always_on'";
+    let owner = parse(key);
+    let timing = owner.cadence().unwrap();
+    assert_eq!(
+        timing.sleeping,
+        secs(5),
+        "a 30 s inventory interval missed an entire 8 s drive at wake"
+    );
+    assert_eq!(timing.suspended, secs(30));
+    assert_eq!(timing.inventory, secs(300));
+    assert_eq!(parse("").sleeping_poll_seconds, 30);
+    assert_eq!(
+        parse(&format!("{key}\nprovider='fleet'")).sleeping_poll_seconds,
+        30
+    );
+    assert_eq!(
+        parse(&format!("{key}\nowner_api_base_url = '{PROVIDER_BASE}'")).sleeping_poll_seconds,
+        30
+    );
+    for seconds in [1, 15, 30, 90] {
+        let requested = parse(&format!("{key}\nsleeping_poll_seconds={seconds}"));
+        assert_eq!(requested.sleeping_poll_seconds, seconds);
+    }
+    assert!(
+        parse(&format!("{key}\nsleeping_poll_seconds=0"))
+            .cadence()
+            .is_err()
+    );
+}
