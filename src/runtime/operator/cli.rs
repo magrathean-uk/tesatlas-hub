@@ -729,6 +729,9 @@ pub enum Command {
     /// an argument. Refused while another backup runs.
     #[command(name = "backup-now")]
     BackupNow {
+        /// Unique ID for result lookup. Generated if omitted.
+        #[arg(long)]
+        request_id: Option<uuid::Uuid>,
         /// Backup folder (default: `backup.destination`).
         #[arg(long)]
         destination: Option<PathBuf>,
@@ -736,6 +739,12 @@ pub enum Command {
         /// configured source (default: the source `backup.password_source` names).
         #[arg(long)]
         password_file: Option<PathBuf>,
+    },
+    /// Retrieve a manual backup result from the same running service.
+    #[command(name = "backup-result")]
+    BackupResult {
+        #[arg(long)]
+        request_id: uuid::Uuid,
     },
     /// Show the backup schedule's state (forwarded to the running service,
     /// read-only): last good generation, next run, whether a run is going and

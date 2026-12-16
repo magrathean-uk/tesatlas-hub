@@ -24,8 +24,8 @@ opening, stopping, rolling back, restarting and removing refused credentials. `t
 lists the verbs.
 
 `window status`, `window trust`, `window open`, `window close`, `setup`, the
-credential-recovery commands, `purge-refused-credentials`, `backup-now` and
-`backup-status` are forwarded to
+credential-recovery commands, `purge-refused-credentials`, `backup-now`,
+`backup-result` and `backup-status` are forwarded to
 the running Hub service, which
 holds the window authority. With no service running they are refused with
 `service_not_running` before they read any file, standard input or the

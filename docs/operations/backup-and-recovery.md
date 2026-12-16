@@ -66,6 +66,25 @@ Offline backup takes the exclusive Hub instance lock and refuses to run while
 Serve owns it. Stop Hub before `backup` or `backup-plaintext-directory`.
 While Hub runs, `backup-now` makes the same encrypted backup through the service.
 
+A slow backup can outlast the 180-second command timeout. A missing reply
+leaves the outcome uncertain. Keep the service running. Use the request
+ID from the error with `backup-result --request-id <uuid>`. You can also
+pass a fresh UUID to `backup-now --request-id <uuid>` before starting
+to make the result identifiable if the terminal closes. Keep the same
+configuration and service account for both commands.
+
+- `running` means the service is still processing the original request.
+- `completed` includes the complete backup report. Check the generation
+  and verify the backup before relying on it.
+- `failed` includes the original refusal code and message.
+- `unconfirmed` means a worker stopped without returning a result.
+
+The service keeps running requests and the latest 128 finished requests
+in memory. A lookup never starts a backup. Reusing a retained ID is
+refused. After a service restart, expiry or a request that never arrived,
+`backup_result_unknown` cannot tell you whether a backup was made. Check
+and verify the destination before starting another run with a fresh ID.
+
 Credential export and restore are forwarded to the running service and require
 a closed collection window. To retain both recovery artefacts, first
 [export recovery credentials](#export-recovery-credentials) while Hub is running,

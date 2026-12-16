@@ -615,6 +615,7 @@ pub fn service_trust_authority(host_id: &str) -> TrustAuthority {
 /// executable); any other process is refused there, before its request is
 /// read, so nothing here runs for it (M02-T11 review).
 pub struct OperatorService {
+    receipts: super::backup_receipts::BackupReceipts,
     controller: Arc<WindowController>,
     backend: Arc<dyn ServiceBackend>,
     kick: Box<dyn Fn() + Send + Sync>,
@@ -644,6 +645,7 @@ impl OperatorService {
             kick,
             trust,
             window_dir: super::window_dir(data_dir),
+            receipts: Default::default(),
             recovery: RecoveryGate::new(false),
             intake: IntakeRecorder::process_wide(),
             shutdown: Arc::new(crate::runtime::shutdown::ShutdownBudget::system()),
@@ -902,6 +904,17 @@ impl OperatorHandler for OperatorService {
                 self.backend
                     .backup_now(destination.as_deref(), password_file.as_deref())
             }
+            OperatorRequest::BackupTracked {
+                request_id,
+                destination,
+                password_file,
+            } => self.receipts.run(request_id, || {
+                self.handle(OperatorRequest::BackupNow {
+                    destination,
+                    password_file,
+                })
+            }),
+            OperatorRequest::BackupResult { request_id } => self.receipts.lookup(request_id),
             OperatorRequest::BackupStatus => self.backend.backup_status(),
             // The repair verbs touch only the Hub's own history and send
             // nothing to Tesla, so they need no window; the stopping and

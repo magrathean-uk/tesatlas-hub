@@ -215,6 +215,19 @@ pub enum OperatorRequest {
         #[serde(default)]
         password_file: Option<PathBuf>,
     },
+    /// The service retains the response under this ID after disconnect.
+    /// Older clients may still send the original untracked BackupNow.
+    BackupTracked {
+        request_id: uuid::Uuid,
+        #[serde(default)]
+        destination: Option<PathBuf>,
+        #[serde(default)]
+        password_file: Option<PathBuf>,
+    },
+    /// Fetch the running or retained outcome without starting a backup.
+    BackupResult {
+        request_id: uuid::Uuid,
+    },
     /// Reads the backup schedule's state (M06-T04): read-only, for the Mac
     /// app's Backups section. It names no path and no password.
     BackupStatus,
@@ -267,6 +280,22 @@ pub enum OperatorRequest {
     RepairJob {
         job_id: u64,
     },
+}
+
+impl OperatorRequest {
+    /// A socket failure can follow a committed backup. Keep the usual
+    /// channel code but give the caller a way to resolve the uncertainty.
+    pub fn with_result_hint(&self, mut error: OperatorRefusal) -> OperatorRefusal {
+        if error.code == CHANNEL_FAILED
+            && let Self::BackupTracked { request_id, .. } = self
+        {
+            error.message = format!(
+                "{}. Backup outcome unconfirmed. Run backup-result --request-id {request_id} on this service before retrying.",
+                error.message
+            );
+        }
+        error
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

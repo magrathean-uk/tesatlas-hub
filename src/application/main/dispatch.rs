@@ -505,7 +505,12 @@ fn run_forwarded(config_path: &Path, command: &Command) -> Result<(), Box<dyn st
     };
     #[cfg(not(unix))]
     let config = HubConfig::load(config_path)?;
-    if config.is_history_only() && !matches!(command, Command::BackupNow { .. } | Command::BackupStatus) {
+    if config.is_history_only()
+        && !matches!(
+            command,
+            Command::BackupNow { .. } | Command::BackupResult { .. } | Command::BackupStatus
+        )
+    {
         return Err(history_only_refusal().into());
     }
     let data = config.data_dir.as_path();
@@ -648,10 +653,15 @@ fn run_forwarded(config_path: &Path, command: &Command) -> Result<(), Box<dyn st
             OperatorRequest::PurgeRefusedCredentials { confirm: *confirm }
         }
         // The password stays in its file: the service reads it.
+        Command::BackupResult { request_id } => OperatorRequest::BackupResult {
+            request_id: *request_id,
+        },
         Command::BackupNow {
+            request_id,
             destination,
             password_file,
-        } => OperatorRequest::BackupNow {
+        } => OperatorRequest::BackupTracked {
+            request_id: request_id.unwrap_or_else(uuid::Uuid::new_v4),
             destination: destination.as_deref().map(absolute_path).transpose()?,
             password_file: password_file.as_deref().map(absolute_path).transpose()?,
         },
@@ -659,7 +669,8 @@ fn run_forwarded(config_path: &Path, command: &Command) -> Result<(), Box<dyn st
         Command::Repairs { command } => repair_request(command),
         _ => return Err("this command is not forwarded to the service".into()),
     };
-    let result = operator::channel::exchange(stream, &request, FORWARD_TIMEOUT)?;
+    let result = operator::channel::exchange(stream, &request, FORWARD_TIMEOUT)
+        .map_err(|error| request.with_result_hint(error))?;
     println!("{}", serde_json::to_string(&result)?);
     Ok(())
 }
@@ -1545,6 +1556,7 @@ fn history_only_refusal() -> OperatorRefusal {
 
 #[cfg(unix)]
 struct HistoryOnlyOperator {
+    receipts: operator::backup_receipts::BackupReceipts,
     backup: std::sync::Arc<tesatlas_hub::runtime::backup_schedule::BackupScheduler>,
 }
 
@@ -1555,6 +1567,17 @@ impl operator::channel::OperatorHandler for HistoryOnlyOperator {
             OperatorRequest::BackupNow { destination, password_file } => {
                 self.backup.run_now(destination.as_deref(), password_file.as_deref())
             }
+            OperatorRequest::BackupTracked {
+                request_id,
+                destination,
+                password_file,
+            } => self.receipts.run(request_id, || {
+                self.handle(OperatorRequest::BackupNow {
+                    destination,
+                    password_file,
+                })
+            }),
+            OperatorRequest::BackupResult { request_id } => self.receipts.lookup(request_id),
             OperatorRequest::BackupStatus => Ok(self.backup.status()),
             OperatorRequest::SettingsStatus => Ok(serde_json::json!({ "addressLookupEnabled": false })),
             _ => Err(history_only_refusal()),
@@ -1586,7 +1609,10 @@ async fn run_history_only_service(
     let backup = start_backup_schedule(config, &store, &recovery, &maintenance)?;
     let channel = operator::channel::ChannelServer::bind(
         &config.data_dir,
-        Arc::new(HistoryOnlyOperator { backup: Arc::clone(&backup) }),
+        Arc::new(HistoryOnlyOperator {
+            backup: Arc::clone(&backup),
+            receipts: Default::default(),
+        }),
     )?;
 
     let mut refresh = start_history_service_refresh(config, &store, &admission, &maintenance);
@@ -2748,6 +2774,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         | Command::RestoreRecoveryCredentials { .. }
         | Command::PurgeRefusedCredentials { .. }
         | Command::BackupNow { .. }
+        | Command::BackupResult { .. }
         | Command::BackupStatus
         | Command::Repairs { .. } => {
             unreachable!("credential recovery, the purge, the backup and the repair verbs are forwarded to the running service")
