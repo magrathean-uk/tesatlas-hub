@@ -1640,3 +1640,116 @@ fn backup_schedule_warns_when_rotation_fails_without_leaking_the_report_or_retry
         );
     }
 }
+
+#[test]
+fn backup_schedule_clock_correction_does_not_slide_success_or_retry() {
+    for first_fails in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let script = Arc::new(Script::default());
+        let s = settings(true);
+        let interval = if first_fails {
+            s.retry_ms
+        } else {
+            s.interval_ms
+        };
+        let schedule = scheduler(s, script.clone(), dir.path(), 0);
+        if first_fails {
+            script.next(Err(OperatorRefusal::new(
+                "fixture_refused",
+                "synthetic refusal",
+            )));
+        }
+        let old = 24 * HOUR;
+        assert!(matches!(schedule.tick(old),Tick::Ran(outcome) if outcome.is_err()==first_fails));
+        let corrected = 2 * HOUR;
+        let deadline = corrected + interval;
+        for now in [corrected, corrected + 1_000, deadline - 1] {
+            assert!(
+                matches!(schedule.tick(now),Tick::NotDue{wait_ms} if wait_ms==deadline-now),
+                "anchored deadline after failure={first_fails} at {now}"
+            );
+            assert_eq!(schedule.status_at(now)["nextRunMs"], deadline);
+            assert_eq!(schedule.last().last_attempt_ms, Some(old));
+        }
+        assert!(matches!(schedule.tick(deadline), Tick::Ran(Ok(()))));
+        assert_eq!(script.count(), 2);
+        assert_eq!(schedule.last().last_success_ms, Some(deadline));
+    }
+}
+
+#[test]
+fn backup_schedule_clock_correction_on_restart_anchors_at_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = Arc::new(Script::default());
+    let previous = scheduler(settings(true), script.clone(), dir.path(), 0);
+    assert!(matches!(previous.tick(30 * HOUR), Tick::Ran(Ok(()))));
+    drop(previous);
+    let restarted = scheduler(settings(true), script.clone(), dir.path(), HOUR);
+    assert_eq!(restarted.status_at(2 * HOUR)["nextRunMs"], 7 * HOUR);
+    assert_eq!(restarted.last().last_success_ms, Some(30 * HOUR));
+    assert!(matches!(restarted.tick(7 * HOUR), Tick::Ran(Ok(()))));
+    assert_eq!(script.count(), 2);
+}
+
+#[test]
+fn backup_schedule_rechecks_due_time_after_a_manual_run_wins_the_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = Arc::new(Script::default());
+    let owner = Arc::new(std::sync::OnceLock::<std::sync::Weak<BackupScheduler>>::new());
+    let reference = Arc::clone(&owner);
+    let fire = AtomicBool::new(true);
+    let due = HOUR;
+    let schedule = Arc::new(
+        BackupScheduler::start_at(
+            settings(true),
+            script.clone(),
+            dir.path().join(state::STATE_FILE),
+            Box::new(move || {
+                if fire.swap(false, Ordering::SeqCst) {
+                    let manual = reference.get().unwrap().upgrade().unwrap();
+                    let job = manual.shared.scheduled_job().unwrap();
+                    manual
+                        .shared
+                        .execute_manual(&job, due)
+                        .expect("manual backup");
+                }
+                false
+            }),
+            0,
+            false,
+        )
+        .unwrap(),
+    );
+    assert!(owner.set(Arc::downgrade(&schedule)).is_ok());
+    let outcome = schedule.tick(due);
+    assert_eq!(script.count(), 1, "manual and scheduled backup overlapped");
+    assert!(
+        matches!(outcome,Tick::NotDue{wait_ms} if wait_ms==6*HOUR),
+        "{outcome:?}"
+    );
+    assert!(matches!(schedule.tick(due + 6 * HOUR), Tick::Ran(Ok(()))));
+    assert_eq!(script.count(), 2);
+}
+
+#[test]
+fn backup_schedule_clock_correction_keeps_the_retry_after_an_overdue_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = Arc::new(Script::default());
+    let settings = settings(true);
+    let retry = settings.retry_ms;
+    let schedule = scheduler(settings, runner.clone(), dir.path(), 0);
+    assert!(matches!(schedule.tick(20 * HOUR), Tick::Ran(Ok(()))));
+    runner.next(Err(OperatorRefusal::new(
+        "fixture_refused",
+        "synthetic refusal",
+    )));
+    assert!(matches!(schedule.tick(27 * HOUR), Tick::Ran(Err(_))));
+    let reset = 3 * HOUR;
+    assert!(matches!(schedule.tick(reset),Tick::NotDue{wait_ms} if wait_ms==retry));
+    assert!(matches!(
+        schedule.tick(reset + retry - 1),
+        Tick::NotDue { wait_ms: 1 }
+    ));
+    assert!(matches!(schedule.tick(reset + retry), Tick::Ran(Ok(()))));
+    assert_eq!(runner.count(), 3);
+}
