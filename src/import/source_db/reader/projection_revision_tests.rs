@@ -603,6 +603,13 @@ const LEDGER: &[Pin] = &[
             "Issue 326: only continuous recorder short trips and their per-car movement diagnostic change. Source rows and imported projection snapshots use neither rule.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "3a11223313058e8ff46483ed81a64a2bd0236ecde8c060e2da58b68e5534955a",
+        decision: Decision::NoOutputChange(
+            "PR 317: identical read-only coordinate checks on completed delta packs now use fixed SELECT statements. Same columns, validity rules and import output.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -672,6 +679,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "c4ecdbbc806af75890ccc12361168dd9cdcb5cd9ef282fdaacb1845fd6f5e839",
     "5eaf67e86188f2a6c941eae2cde9ad2e1f2f60e7adba2a416bf96ac54993b083",
     "17202b0b41883eec49a57e9348b26a877f5d9f70d1ba7b41ba040a57e40700ef",
+    "088257003a3acffc13c1a7e109cada4088820875a06e217242b38b853aa5397a",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

@@ -2346,3 +2346,40 @@ fn unpublished_pack_batch_checks_ownership_after_hashing_and_before_unlink() {
     assert_eq!(fs::read(&path).unwrap(), b"replaced");
     assert_eq!(fs::read(&first).unwrap(), b"reserved after open");
 }
+
+#[test]
+fn typed_delta_coordinate_verification_reads_all_four_pairs_without_writing() {
+    let connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch(
+        "CREATE TABLE drives(start_latitude REAL, start_longitude REAL, end_latitude REAL, end_longitude REAL);
+         CREATE TABLE charges(start_latitude REAL, start_longitude REAL);
+         CREATE TABLE positions(latitude REAL, longitude REAL);
+         INSERT INTO drives VALUES (NULL,NULL,90.0,-180.0),(-90.0,180.0,NULL,NULL);
+         INSERT INTO charges VALUES (47.0,0.0);
+         INSERT INTO positions VALUES (0.0,20.0);"
+    ).unwrap();
+    let check = || {
+        connection.execute_batch("PRAGMA query_only=ON").unwrap();
+        let result = HubStore::verify_typed_delta_coordinate_pairs(&connection);
+        connection.execute_batch("PRAGMA query_only=OFF").unwrap();
+        result
+    };
+    check().expect("both absent and both present are valid");
+    for invalid in [
+        "UPDATE drives SET start_longitude = NULL WHERE start_latitude IS NOT NULL",
+        "UPDATE drives SET end_latitude = 90.1 WHERE end_latitude IS NOT NULL",
+        "UPDATE charges SET start_latitude = 0.0",
+        "UPDATE positions SET longitude = -180.01",
+    ] {
+        connection.execute_batch("SAVEPOINT malformed").unwrap();
+        connection.execute(invalid, []).unwrap();
+        assert!(
+            matches!(check(), Err(StoreError::LineageCatalogConflict)),
+            "{invalid}"
+        );
+        connection
+            .execute_batch("ROLLBACK TO malformed; RELEASE malformed")
+            .unwrap();
+        check().expect("valid again after rollback");
+    }
+}

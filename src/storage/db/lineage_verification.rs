@@ -638,32 +638,32 @@ impl HubStore {
         Ok(())
     }
 
-    fn verify_typed_delta_coordinate_pairs(
-        connection: &Connection,
-        table: &str,
-        latitude_column: &str,
-        longitude_column: &str,
-    ) -> Result<(), StoreError> {
-        let mut statement = connection
-            .prepare(&format!(
-                "SELECT {latitude_column}, {longitude_column} FROM {table}"
-            ))
-            .map_err(StoreError::LineageCatalog)?;
-        let coordinates = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, Option<f64>>(0)?, row.get::<_, Option<f64>>(1)?))
-            })
-            .map_err(StoreError::LineageCatalog)?;
-        for coordinate in coordinates {
-            match coordinate.map_err(StoreError::LineageCatalog)? {
-                (None, None) => {}
-                (Some(latitude), Some(longitude))
-                    if latitude.is_finite()
-                        && longitude.is_finite()
-                        && (-90.0..=90.0).contains(&latitude)
-                        && (-180.0..=180.0).contains(&longitude)
-                        && (latitude != 0.0 || longitude != 0.0) => {}
-                _ => return Err(StoreError::LineageCatalogConflict),
+    fn verify_typed_delta_coordinate_pairs(connection: &Connection) -> Result<(), StoreError> {
+        for query in [
+            "SELECT start_latitude, start_longitude FROM drives",
+            "SELECT end_latitude, end_longitude FROM drives",
+            "SELECT start_latitude, start_longitude FROM charges",
+            "SELECT latitude, longitude FROM positions",
+        ] {
+            let mut statement = connection
+                .prepare(query)
+                .map_err(StoreError::LineageCatalog)?;
+            let coordinates = statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, Option<f64>>(0)?, row.get::<_, Option<f64>>(1)?))
+                })
+                .map_err(StoreError::LineageCatalog)?;
+            for coordinate in coordinates {
+                match coordinate.map_err(StoreError::LineageCatalog)? {
+                    (None, None) => {}
+                    (Some(latitude), Some(longitude))
+                        if latitude.is_finite()
+                            && longitude.is_finite()
+                            && (-90.0..=90.0).contains(&latitude)
+                            && (-180.0..=180.0).contains(&longitude)
+                            && (latitude != 0.0 || longitude != 0.0) => {}
+                    _ => return Err(StoreError::LineageCatalogConflict),
+                }
             }
         }
         Ok(())
@@ -773,14 +773,7 @@ impl HubStore {
         ] {
             Self::verify_typed_delta_real_values(connection, table, column, nonnegative)?;
         }
-        for (table, latitude, longitude) in [
-            ("drives", "start_latitude", "start_longitude"),
-            ("drives", "end_latitude", "end_longitude"),
-            ("charges", "start_latitude", "start_longitude"),
-            ("positions", "latitude", "longitude"),
-        ] {
-            Self::verify_typed_delta_coordinate_pairs(connection, table, latitude, longitude)?;
-        }
+        Self::verify_typed_delta_coordinate_pairs(connection)?;
         for (table, column) in [
             ("drives", "start_soc"),
             ("drives", "end_soc"),
