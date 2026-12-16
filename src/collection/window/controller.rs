@@ -360,6 +360,17 @@ pub(crate) fn write_coverage_handback(dir: &Path, window: &WindowCoverage) -> bo
 /// recorder; else what the closing seal sealed (its 1.4 heads are planned
 /// again when it sealed anything).
 pub fn hand_back_always_on_recording(data_dir: &Path, now_ms: i64) -> Option<AlwaysOnSealReport> {
+    try_hand_back_always_on_recording(data_dir, now_ms)
+        .ok()
+        .flatten()
+}
+
+/// The service must distinguish an idle store from a failed transaction
+/// before it starts a history refresh or opens a listener.
+pub(crate) fn try_hand_back_always_on_recording(
+    data_dir: &Path,
+    now_ms: i64,
+) -> Result<Option<AlwaysOnSealReport>, CoverageError> {
     let ended = open_coverage_store(data_dir).and_then(|connection| match connection {
         Some(connection) => end_always_on_recording(&connection, now_ms),
         None => Ok(None),
@@ -372,16 +383,16 @@ pub fn hand_back_always_on_recording(data_dir: &Path, now_ms: i64) -> Option<Alw
                 "always-on recording handed back: this Hub collects in windows again and its source \
                  database may be imported again"
             );
-            Some(report)
+            Ok(Some(report))
         }
-        Ok(None) => None,
+        Ok(None) => Ok(None),
         Err(error) => {
             tracing::warn!(
                 %error,
                 "always-on recording could not be handed back; the next start that does not collect \
                  always-on retries"
             );
-            None
+            Err(error)
         }
     }
 }

@@ -1788,3 +1788,59 @@ fn w04_history_only_profile_refuses_collection_and_issuer_commands_before_input(
     assert_eq!(again.status.code(), Some(0), "{}", stderr(&again));
     assert_eq!(hub.endpoint.connections(), 0);
 }
+
+/// Simulate a failed switch from an always-on recorder. Occupy the intended
+/// listener so that even a binary that ignores the failure exits promptly.
+/// A failed handback must refuse service before it even tries to bind.
+#[cfg(target_os = "linux")]
+#[test]
+fn history_only_serve_refuses_a_failed_handback_before_binding() {
+    use tesatlas_hub::db::{always_on_recorder_since, begin_always_on_era};
+
+    let hub = Hub::new();
+    let held = TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = format!(
+        "data_dir = {:?}\nbind = '{}'\n[collector.legacy_auth]\nenabled = false\n[import_source]\nmode = 'history-only'\n",
+        hub.data(),
+        held.local_addr().unwrap()
+    );
+    fs::write(hub.path("config.toml"), config).unwrap();
+    let init = hub.run(&["bootstrap"], b"");
+    assert!(init.status.success(), "{}", stderr(&init));
+    let db = rusqlite::Connection::open(hub.data().join("hub.sqlite")).unwrap();
+    let start = 1_700_000_000_000;
+    assert_eq!(begin_always_on_era(&db, start).unwrap(), Some(start));
+    db.execute_batch(
+        "CREATE TRIGGER refuse_end BEFORE DELETE ON hub_metadata
+        WHEN OLD.key='always_on_recorder_since'
+        BEGIN SELECT RAISE(ABORT,'fixture handback failure'); END;",
+    )
+    .unwrap();
+    let count = || {
+        db.query_row(
+            "SELECT count(*) FROM collection_coverage WHERE sealed='always-on-end'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    let failed = hub.run(&["serve"], b"");
+    assert!(!failed.status.success());
+    assert!(
+        stderr(&failed).contains("recorder handback failed"),
+        "{}",
+        stderr(&failed)
+    );
+    assert_eq!(always_on_recorder_since(&db).unwrap(), Some(start));
+    assert_eq!(count(), 0);
+    db.execute_batch("DROP TRIGGER refuse_end").unwrap();
+    for _ in 0..2 {
+        // Once the fault clears, handback precedes the occupied listener.
+        let retry = hub.run(&["serve"], b"");
+        assert!(!retry.status.success());
+        assert!(!stderr(&retry).contains("recorder handback failed"));
+        assert_eq!(always_on_recorder_since(&db).unwrap(), None);
+        assert_eq!(count(), 1);
+    }
+    assert_eq!(hub.endpoint.connections(), 0);
+}

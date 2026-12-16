@@ -139,13 +139,14 @@ window alone cannot establish that the car is being recorded.
   car's drives. A record ends after the newest stored row of the car's closed
   sessions and before any of its sessions still open, which the collector
   carries on (also across a restart).
-- The Hub is the recorder: once an always-on Hub holds its claim and its
-  store holds a login (taken over or its own), the store records it. From then
-  on the source database is history up to the take-over and is never
-  imported again: `migrate`, a history refresh or rebuild, and any other
-  import into that store are refused with an error that says so, before the
-  source is contacted, and the source's current-position reader does not
-  run. A 1.4 publication only composes heads from the history imported
+- Before each collector launch the service checks the stored login claim
+  again, including immediately after setup. The store must record the Hub's
+  role before capture starts. If that write fails, the supervisor retries
+  and the collector stays stopped. Once the store records the Hub's role,
+  the source database supplies history only up to the take-over. The Hub
+  refuses `migrate`, history refresh, rebuild and other imports before
+  contacting the source. Its source current-position reader stays off.
+  A 1.4 publication only composes heads from the history imported
   before and the Hub's own store: it never removes, replaces or merges away a
   drive, charge, position or charge sample the Hub collected, and leaves
   every row not yet recorded as coverage alone until its record. A 1.4
@@ -158,18 +159,20 @@ window alone cannot establish that the car is being recorded.
   the store stays importable until the take-over. After a take-over the
   report reads `"firstRefresh": "collector_start"`: the first refresh goes
   out when the service next starts the collector.
-- To import from the source again, hand back first: stop the service, set
-  `mode = "windows"` (or switch the Hub to a history-only configuration, with
-  no `[collector]`) and start it once. Any start that does not collect
-  always-on ends the recording (logged as "always-on recording handed back");
-  the rows the Hub collected stay, and
-  an import never removes those recorded during always-on that lie outside
-  closed coverage. The hand-back closes the always-on period at that start:
-  what the Hub collected since its last seal is sealed up to its newest row,
-  and a later always-on start begins a new period from its own start, so
-  what the source records and the Hub imports in between stays the source's
-  and is never replaced by a later night's coverage. Give the login back to
-  the source application before it records again.
+- To resume imports, stop the service, set `mode = "windows"` or switch
+  the Hub to history-only, then start it once. Check the service log for
+  "always-on recording handed back". The Hub keeps its own rows, including
+  observations outside closed coverage. At successful handback, the Hub
+  seals each car's history through its newest eligible row. The next
+  always-on period starts when collection resumes. Rows imported from
+  the source in between stay in place.
+- If `serve` reports `recorder handback failed`, it exits before opening
+  the listener or starting a source refresh. Keep automatic restarts off.
+  Check the catalogue error and available space. Correct the fault and
+  retry the same handback. Verify each car's last drive and charge, including
+  any open or deferred sessions. Check that the Hub has stopped collecting
+  before giving the source application sole control of the login. Check
+  that application for new durable observations after it starts.
 - macOS refuses `mode = "always_on"` when it loads the configuration, and an
   always-on controller built on macOS never opens its gate; the Mac Hub keeps
   collection windows.
