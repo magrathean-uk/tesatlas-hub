@@ -39,8 +39,12 @@ export RUST_TEST_THREADS=3
 export NICE_LEVEL=12
 
 checks=
-add() { checks="$checks$1|$2|$3
-"; }
+expected=0
+add() {
+    checks="$checks$1|$2|$3
+"
+    expected=$((expected + 1))
+}
 
 # name|directory (relative to root)|command
 add layout . "python3 scripts/verify-repository-layout.py"
@@ -122,7 +126,11 @@ fi
 fail=0
 results=$(mktemp "${TMPDIR:-/tmp}/hub-gate.XXXXXX") || exit 2
 trap 'rm -f "$results"' EXIT HUP INT TERM
-printf '%s' "$checks" >"$results"
+printf '%s' "$checks" >"$results" || {
+    printf '%s\n' "gate: cannot write check list" >&2
+    exit 2
+}
+ran=0
 while IFS='|' read -r name dir cmd <&3; do
     [ -n "$name" ] || continue
     (
@@ -131,6 +139,7 @@ while IFS='|' read -r name dir cmd <&3; do
         eval "nice -n 12 $cmd"
     ) >/dev/null 2>"${results}.err"
     code=$?
+    ran=$((ran + 1))
     printf '%s\n' "$name: exit $code"
     if [ "$code" -ne 0 ]; then
         fail=1
@@ -138,4 +147,8 @@ while IFS='|' read -r name dir cmd <&3; do
     fi
 done 3<"$results"
 rm -f "${results}.err"
+if [ "$ran" -ne "$expected" ]; then
+    printf '%s\n' "gate: incomplete check list ($ran of $expected)" >&2
+    exit 2
+fi
 exit "$fail"
