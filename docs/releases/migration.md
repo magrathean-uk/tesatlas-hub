@@ -335,7 +335,14 @@ history as well.
 Projection revision 4 applied the open-state rule to existing imports.
 Revision 5 uses the most recent completed import to identify copied drives
 and source deletions when switching between direct and compatibility
-imports. The first refresh from another projection revision makes one
+imports. Revision 6 uses the same millisecond timestamps for direct and
+typed reads of states and software updates. A fractional millisecond
+previously rounded up may move back by one millisecond. Physical source
+timestamps keep their full precision. The one-time bridge for a legacy
+direct import still uses the earlier rounding when checking the old
+snapshot fingerprint.
+
+The first refresh from another projection revision makes one
 full pass even if the source is unchanged. Allow space for the rebuild.
 Later refreshes can reuse the new checkpoint.
 

@@ -27,9 +27,9 @@ VALUES
     (1, 10101, 20101, '3', 0.15, '2026-12-01', '2026-12-01', 'TEST0000X00000101',
      'Fixture 1', 'LR', 101, 'white', 'none', 'fixture-wheel', 1, 'Fixture 3');
 INSERT INTO public.states (id, car_id, state, start_date, end_date)
-VALUES (301, 1, 'online', '2026-12-01 10:00', '2026-12-01 12:00');
+VALUES (301, 1, 'online', '2026-12-01 10:00:00.000750', '2026-12-01 12:00:00.999999');
 INSERT INTO public.updates (id, car_id, version, start_date, end_date)
-VALUES (401, 1, '2026.1', '2026-12-01 09:00', '2026-12-01 09:30');
+VALUES (401, 1, '2026.1', '2026-12-01 09:00:00.000501', '2026-12-01 09:30:00.999999');
 INSERT INTO public.addresses (id, display_name, latitude, longitude, inserted_at, updated_at)
 VALUES
     (601, 'Test stop', -38.012, -15.003, '2026-12-01', '2026-12-01'),

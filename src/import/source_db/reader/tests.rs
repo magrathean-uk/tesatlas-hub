@@ -15,6 +15,23 @@ use crate::{
 };
 
 #[test]
+fn source_timestamp_milliseconds_truncate_on_both_sides_of_the_epoch() {
+    let epoch = time::OffsetDateTime::UNIX_EPOCH;
+    for (micros, expected) in [
+        (-1_999, -1),
+        (-501, 0),
+        (0, 0),
+        (501, 0),
+        (1_999, 1),
+        (999_999, 999),
+    ] {
+        let t = epoch + time::Duration::microseconds(micros);
+        let raw = PrimitiveDateTime::new(t.date(), t.time());
+        assert_eq!(timestamp_ms(raw, "states", "start_date").unwrap(), expected);
+    }
+}
+
+#[test]
 fn source_credential_disabled_check_snapshot_json_covers_connection_and_redacts_vin() {
     let snapshot = SourceDbCheckSnapshot {
         schema: SourceDbSchemaInfo {

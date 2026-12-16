@@ -141,7 +141,9 @@ pub(crate) async fn read_direct_view_subset(
     let cars = read_cars(client, selected_car_id_i16, limits, &mut retained).await?;
     ensure_direct_retained_table_rows("cars", cars.len(), 1)?;
     let car = cars.first().ok_or(SourceDbDirectError::SelectedCarMissing)?;
-    let updates = read_direct_update_summary(client, selected_car_id, selected_car_id_i16, limits).await?;
+    let updates =
+        read_direct_update_summary(client, selected_car_id, selected_car_id_i16, limits, false)
+            .await?;
     let car = project_car(car, updates.latest_firmware.clone())?;
     let addresses = read_addresses(client, selected_car_id_i16, limits, &mut retained).await?;
     let geofences = read_geofences(client, selected_car_id_i16, limits, &mut retained).await?;

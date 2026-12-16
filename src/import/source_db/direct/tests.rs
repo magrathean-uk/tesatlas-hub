@@ -1024,6 +1024,80 @@ fn selected_car_output_admission_rejects_overflow() {
     ));
 }
 
+/// Both timestamps in each native fixture row are just above a half
+/// millisecond or just below a whole second. PostgreSQL's numeric to
+/// bigint cast rounds them. The typed source reader drops the fraction.
+async fn check_native_direct_timestamps(source: &ReadOnlySource, password: &SourceDbPassword) {
+    use crate::source_db_reader::{
+        SourceConnectionKind, SourceDbSnapshotSession, connect_source_for,
+    };
+
+    let limits = SourceDbReadLimits::default();
+    let (client, task) = connect_source_for(source, password, limits, SourceConnectionKind::Reader)
+        .await
+        .expect("connect to the disposable corpus");
+    let session = SourceDbSnapshotSession::new(client, task);
+    let client = session.client();
+    for statement in source.session_sql() {
+        client
+            .batch_execute(statement)
+            .await
+            .expect("read-only session");
+    }
+    let mut retained = 0;
+    let states = read_direct_states(client, 1, limits, &mut retained, 1, false)
+        .await
+        .expect("direct state page");
+    let row = client
+        .query_one(DIRECT_UPDATES_SQL, &[&1_i16, &0_i32, &2_i64, &false])
+        .await
+        .expect("direct update page");
+    let update = direct_update_from_row(&row).expect("update times");
+    let legacy_states = read_direct_states(client, 1, limits, &mut retained, 1, true)
+        .await
+        .expect("retired state page");
+    let legacy_row = client
+        .query_one(DIRECT_UPDATES_SQL, &[&1_i16, &0_i32, &2_i64, &true])
+        .await
+        .expect("retired update page");
+    let legacy_update = direct_update_from_row(&legacy_row).expect("retired firmware ordering");
+    session
+        .finish()
+        .await
+        .expect("release read-only connection");
+    assert_eq!(states.len(), 1);
+    assert_eq!(legacy_states.len(), 1);
+    assert_eq!(
+        (
+            legacy_states[0].start_date_ms,
+            legacy_states[0].end_date_ms,
+            legacy_update.start_date_ms,
+            legacy_update.end_date_ms
+        ),
+        (
+            1_796_119_200_001,
+            Some(1_796_126_401_000),
+            1_796_115_600_001,
+            Some(1_796_117_401_000)
+        ),
+        "a legacy bridge must still recognise a previously rounded snapshot"
+    );
+    assert_eq!(
+        (
+            states[0].start_date_ms,
+            states[0].end_date_ms,
+            update.start_date_ms,
+            update.end_date_ms
+        ),
+        (
+            1_796_119_200_000,
+            Some(1_796_126_400_999),
+            1_796_115_600_000,
+            Some(1_796_117_400_999)
+        ),
+    );
+}
+
 #[tokio::test]
 #[ignore = "needs PostgreSQL: set TESATLAS_HUB_TEST_POSTGRES_URL and TESATLAS_HUB_TEST_POSTGRES_PASSWORD_FILE or TESATLAS_HUB_TEST_POSTGRES_CREDENTIALS_DIRECTORY (run with --ignored)"]
 async fn native_complete_corpus_direct_import_projects_every_kind_when_configured() {
@@ -1065,6 +1139,7 @@ async fn native_complete_corpus_direct_import_projects_every_kind_when_configure
     assert_eq!(result.report.projected_charges, 1);
     assert_eq!(result.report.projected_charge_samples, 1);
     assert_eq!(result.report.projected_states, 1);
+    check_native_direct_timestamps(&source, &password).await;
 }
 
 #[tokio::test]

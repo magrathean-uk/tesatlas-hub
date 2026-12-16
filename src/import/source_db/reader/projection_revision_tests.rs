@@ -638,6 +638,11 @@ const LEDGER: &[Pin] = &[
             "Issue 234 preserves the database path before connection, reports the integer type already required by pinned car settings, and discards an unpublished stage on cancellation. Given the same source rows, successful capture, decoding and publication are unchanged.",
         ),
     },
+    Pin {
+        revision: 6,
+        sources: "fb6021c39dfaef246a4e82f2a32bdc4de9b779b11bad023313bad651423f1e43",
+        decision: Decision::Bumped,
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -712,6 +717,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "0f38769d9eb92a8466569707da2318dcc7b8b9eac6c79afc18af297d1b3d346a",
     "31736ed9c7f8ca83b50b5e1998729f3628fcb3ae6d01e4389a8b6335d709e519",
     "81016f8000c054a84e4efb39d64097d7b98257b95e4a43d67811f63ff362375b",
+    "4075e327165d1ce7c0ab6add1b4ececbf146458845e2b8eccd728b8a17b99103",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

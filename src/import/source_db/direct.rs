@@ -50,7 +50,7 @@ use crate::{
         binary_copy_sql, charge_copy_types, decode_binary_charge, decode_binary_position,
         PostgresFailure, open_bounded_copy, open_exported_snapshot_lease,
         open_snapshot_capture_lane, position_copy_types, source_reply_deadline,
-        within_source_reply_deadline,
+        within_source_reply_deadline, optional_timestamp_ms, required_timestamp_ms,
         query_bounded, read_addresses, read_car_and_car_settings_v2_2, read_cars,
         read_charging_processes, read_drives, read_geofences, read_open_session_in_client, read_settings_v2_2, read_updates_v2_2,
         drive_positions_binary_copy_sql, related_positions_binary_copy_sql,
@@ -932,15 +932,30 @@ async fn read_geofences_lane(
     }
 }
 
+/// Only the one-time bridge must reproduce a retired physical fingerprint.
+/// PostgreSQL rounded the old date expressions when casting them to bigint.
+/// All new publications and ordinary successors share the typed decoder.
+fn direct_dates(
+    row: &tokio_postgres::Row,
+    table: &'static str,
+) -> Result<(i64, Option<i64>), SourceDbDirectError> {
+    if let Some(start) = row.try_get("legacy_start_ms")? {
+        return Ok((start, row.try_get("legacy_end_ms")?));
+    }
+    Ok((
+        required_timestamp_ms(row, table, "start_date")?,
+        optional_timestamp_ms(row, table, "end_date")?,
+    ))
+}
+
 const DIRECT_UPDATES_SQL: &str = r#"
 SELECT
   "id",
   "car_id",
-  (EXTRACT(EPOCH FROM "start_date") * 1000)::bigint AS "start_date_ms",
-  CASE
-    WHEN "end_date" IS NULL THEN NULL
-    ELSE (EXTRACT(EPOCH FROM "end_date") * 1000)::bigint
-  END AS "end_date_ms",
+  "start_date",
+  "end_date",
+  CASE WHEN $4 THEN (EXTRACT(EPOCH FROM "start_date") * 1000)::bigint END AS "legacy_start_ms",
+  CASE WHEN $4 THEN (EXTRACT(EPOCH FROM "end_date") * 1000)::bigint END AS "legacy_end_ms",
   "version"::text AS "version"
 FROM "public"."updates"
 WHERE "car_id" = $1 AND "id" > $2
@@ -965,6 +980,7 @@ async fn read_direct_update_summary(
     selected_car_id: i64,
     selected_car_id_i16: i16,
     limits: SourceDbReadLimits,
+    legacy_bridge: bool,
 ) -> Result<DirectUpdateSummary, SourceDbDirectError> {
     let mut last_id = 0_i32;
     let page_size = i64::from(limits.page_size);
@@ -976,7 +992,7 @@ async fn read_direct_update_summary(
         let page = query_bounded(
             client,
             DIRECT_UPDATES_SQL,
-            &[&selected_car_id_i16, &last_id, &page_size],
+            &[&selected_car_id_i16, &last_id, &page_size, &legacy_bridge],
             "updates",
             limits.page_budget(),
         )
@@ -1030,11 +1046,12 @@ async fn read_direct_update_summary(
 fn direct_update_from_row(
     row: &tokio_postgres::Row,
 ) -> Result<SourceDbUpdate, SourceDbDirectError> {
+    let (start_date_ms, end_date_ms) = direct_dates(row, "updates")?;
     Ok(SourceDbUpdate {
         id: i64::from(row.try_get::<_, i32>("id")?),
         car_id: i64::from(row.try_get::<_, i16>("car_id")?),
-        start_date_ms: row.try_get("start_date_ms")?,
-        end_date_ms: row.try_get("end_date_ms")?,
+        start_date_ms,
+        end_date_ms,
         version: row.try_get("version")?,
     })
 }
@@ -1065,7 +1082,7 @@ async fn write_direct_update_fragments(
         let page = query_bounded(
             client,
             DIRECT_UPDATES_SQL,
-            &[&selected_car_id_i16, &last_id, &page_size],
+            &[&selected_car_id_i16, &last_id, &page_size, &false],
             "updates",
             limits.page_budget(),
         )
@@ -1200,12 +1217,14 @@ async fn write_from_session(
         processes.len(),
         DIRECT_MAX_RETAINED_CHARGING_PROCESS_ROWS,
     )?;
+    let legacy_bridge = capture_mode == DirectCaptureMode::LegacyBridgeCapture;
     let states = read_direct_states(
         client,
         selected_car_id_i16,
         read_limits,
         &mut retained_rows,
         DIRECT_MAX_RETAINED_STATE_ROWS,
+        legacy_bridge,
     )
     .await?;
     let mut broken_drives =
@@ -1223,9 +1242,14 @@ async fn write_from_session(
     }
     let source_evidence = source_evidence.finish();
 
-    let update_summary =
-        read_direct_update_summary(client, selected_car_id, selected_car_id_i16, read_limits)
-            .await?;
+    let update_summary = read_direct_update_summary(
+        client,
+        selected_car_id,
+        selected_car_id_i16,
+        read_limits,
+        legacy_bridge,
+    )
+    .await?;
     validate_direct_count(
         "updates",
         source_counts.updates,
@@ -1468,17 +1492,17 @@ async fn read_direct_states(
     limits: SourceDbReadLimits,
     retained_rows: &mut usize,
     maximum_retained_states: u64,
+    legacy_bridge: bool,
 ) -> Result<Vec<SourceDbState>, SourceDbDirectError> {
     const DIRECT_STATES_SQL: &str = r#"
 SELECT
   "id",
   "car_id",
   "state"::text AS "state",
-  (EXTRACT(EPOCH FROM "start_date") * 1000)::bigint AS "start_date_ms",
-  CASE
-    WHEN "end_date" IS NULL THEN NULL
-    ELSE (EXTRACT(EPOCH FROM "end_date") * 1000)::bigint
-  END AS "end_date_ms"
+  "start_date",
+  "end_date",
+  CASE WHEN $4 THEN (EXTRACT(EPOCH FROM "start_date") * 1000)::bigint END AS "legacy_start_ms",
+  CASE WHEN $4 THEN (EXTRACT(EPOCH FROM "end_date") * 1000)::bigint END AS "legacy_end_ms"
 FROM "public"."states"
 WHERE "car_id" = $1 AND "id" > $2
 ORDER BY "id" ASC
@@ -1491,7 +1515,7 @@ LIMIT $3
         let page = query_bounded(
             client,
             DIRECT_STATES_SQL,
-            &[&selected_car_id, &last_id, &page_size],
+            &[&selected_car_id, &last_id, &page_size, &legacy_bridge],
             "states",
             limits.page_budget(),
         )
@@ -1522,12 +1546,13 @@ LIMIT $3
                     .ok_or(SourceDbDirectError::DirectRetentionAccountingOverflow)?,
                 maximum_retained_states,
             )?;
+            let (start_date_ms, end_date_ms) = direct_dates(&row, "states")?;
             states.push(SourceDbState {
                 id: i64::from(id),
                 car_id: i64::from(row.try_get::<_, i16>("car_id")?),
                 state: row.try_get("state")?,
-                start_date_ms: row.try_get("start_date_ms")?,
-                end_date_ms: row.try_get("end_date_ms")?,
+                start_date_ms,
+                end_date_ms,
             });
         }
         if page_len < limits.page_size as usize {
