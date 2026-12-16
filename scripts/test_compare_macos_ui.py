@@ -23,6 +23,13 @@ class ComparisonTests(unittest.TestCase):
         tool.write_text(r"""#!/bin/sh
 case "$1" in
     identify) printf '16x16' ;;
+    montage)
+        shift
+        for arg in "$@"; do sheet=$arg; done
+        while [ "$1" != "-tile" ]; do
+            printf '%s\n' "$1"
+            shift
+        done > "$sheet" ;;
     compare)
         printf '%s\n' "$DIAGNOSTIC" >&2
         if [ "$HEATMAP" = yes ]; then printf 'fixture' > "$6"; fi
@@ -31,9 +38,9 @@ esac
 """)
         tool.chmod(0o700)
 
-    def compare(self, result, diagnostic, write=True):
+    def compare(self, result, diagnostic, write=True, output="out"):
         return subprocess.run(
-            ["sh", str(SCRIPT.resolve()), "ref", "capture", "out"],
+            ["sh", str(SCRIPT.resolve()), "ref", "capture", output],
             cwd=self.root, capture_output=True, text=True,
             env=dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}",
                      DIAGNOSTIC=diagnostic, HEATMAP="yes" if write else "no", RESULT=str(result)),
@@ -47,6 +54,17 @@ esac
                 self.assertEqual((self.root / "out/metrics.tsv").read_text().splitlines(),
                                  ["scene\tssim", "R01\t" + value.replace(" ", "")])
                 self.assertEqual((self.root / "out/R01-heatmap.png").read_text(), "fixture")
+
+    def test_contact_sheet_receives_each_path_intact(self):
+        for area in ("ref", "capture"):
+            (self.root / area / "R02 two.png").touch()
+        output = "output with spaces"
+        result = self.compare(0, "0 (0)", output=output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sheet = self.root / output / "contact-sheet.png"
+        self.assertEqual(sheet.read_text().splitlines(), [
+            f"{output}/R01-side-by-side.png", f"{output}/R02 two-side-by-side.png",
+        ])
 
     def test_error_text_or_a_stale_heatmap_cannot_pass(self):
         for rc, value, write in [(2, "0.6", True), (1, "write failed", True),
