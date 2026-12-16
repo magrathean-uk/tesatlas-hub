@@ -320,6 +320,8 @@ struct TickBatch {
     inventory: Option<Vec<Vehicle>>,
     discoveries: Vec<DiscoveryItem>,
     snapshots: Vec<SnapshotItem>,
+    /// Earlier full-volume replies prepended to this tick, before its fresh reads.
+    retried: usize,
     hub_events: Vec<HubEventItem>,
     failures: Vec<VehicleCollectionFailure>,
     /// When the oldest result of the batch arrived: the commit logs how long it
@@ -890,23 +892,46 @@ fn write_tick_in_transaction(
         )?;
         committed_evidence.insert(event.vehicle.id, snapshot.last_stored_obs_ms);
     }
-    for (index, item) in batch.discoveries.iter().enumerate() {
-        let identity = registered
-            .get(&item.vehicle.id)
-            .ok_or(CollectorError::SnapshotWithoutListedVehicle)?;
-        let cached = cached_discovery_facts(scheduler, item.vehicle.id);
-        if store_discovery_in_transaction(
-            transaction,
-            commit,
-            identity,
-            item,
-            &batch.snapshots,
-            cached,
-            &mut output,
-        )? {
-            IntakeAdmission::mark_inserted(&batch.discovery_admissions, index);
-        }
-    }
+    // A list can be the first evidence of recovery for a car that has
+    // since gone to sleep. Fold its older replies before that transition
+    // and read the resulting state inside this transaction. Other cars
+    // keep the usual discovery-before-read ordering.
+    let store_discoveries =
+        |after_replay: bool, output: &mut TickTxOutput| -> Result<(), CollectorError> {
+            for (index, item) in batch.discoveries.iter().enumerate() {
+                let id = item.vehicle.id;
+                let replay_only = batch.snapshots[..batch.retried]
+                    .iter()
+                    .any(|s| s.vehicle.id == id)
+                    && !batch.snapshots[batch.retried..]
+                        .iter()
+                        .any(|s| s.vehicle.id == id);
+                if replay_only != after_replay {
+                    continue;
+                }
+                let identity = registered
+                    .get(&item.vehicle.id)
+                    .ok_or(CollectorError::SnapshotWithoutListedVehicle)?;
+                let cached = if after_replay {
+                    None
+                } else {
+                    cached_discovery_facts(scheduler, id)
+                };
+                if store_discovery_in_transaction(
+                    transaction,
+                    commit,
+                    identity,
+                    item,
+                    &batch.snapshots,
+                    cached,
+                    output,
+                )? {
+                    IntakeAdmission::mark_inserted(&batch.discovery_admissions, index);
+                }
+            }
+            Ok(())
+        };
+    store_discoveries(false, &mut output)?;
     finish_collection_in_transaction(
         store,
         transaction,
@@ -917,6 +942,9 @@ fn write_tick_in_transaction(
         batch.failures.len(),
         &mut output,
     )?;
+    if batch.retried != 0 {
+        store_discoveries(true, &mut output)?;
+    }
     // One decision time for the transaction, sampled after its writes.
     let mut decision_ms: Option<i64> = None;
     for event in &batch.hub_events {
@@ -1113,6 +1141,9 @@ async fn commit_tick(
             }
         }
     }
+    // Only fresh replies can end an outage. Include the earlier polls in
+    // gate selection, identity resolution and publication like any full read.
+    scheduler.prepend_volume_retries(&mut batch);
     let other_writes = !recovered.is_empty() || tick_needs_transaction(scheduler, &batch, &tick);
     // The request counters join the tick (C3 R5, R25): Fleet polling writes them in
     // every commit that has any change, the Owner-wire counts ride on a commit that
@@ -1154,7 +1185,7 @@ async fn commit_tick(
             Ok(gate) => Some(gate),
             Err(error) => {
                 log_commit_failure(&CollectorError::from(error));
-                scheduler.failed_capture_tick(tick, &batch, now);
+                scheduler.failed_capture_tick(tick, batch, now, false);
                 return Ok(TickOutcome::Failed);
             }
         }
@@ -1164,7 +1195,7 @@ async fn commit_tick(
             Err(crate::db::StoreError::PublicationGateBusy) => None,
             Err(error) => {
                 log_commit_failure(&CollectorError::from(error));
-                scheduler.failed_capture_tick(tick, &batch, now);
+                scheduler.failed_capture_tick(tick, batch, now, false);
                 return Ok(TickOutcome::Failed);
             }
         }
@@ -1199,16 +1230,13 @@ async fn commit_tick(
             Ok(None) => unregistered.push(vehicle),
             Err(error) => {
                 log_commit_failure(&error);
-                scheduler.failed_capture_tick(tick, &batch, now);
+                scheduler.failed_capture_tick(tick, batch, now, false);
                 return Ok(TickOutcome::Failed);
             }
         }
     }
     let mut rows = tick.to_rows_write(now_ms);
     scheduler.check_write("tick-transaction")?;
-    // Resolve the current car and account first. The fresh read closes
-    // the outage. Retrying an earlier poll cannot itself prove recovery.
-    scheduler.prepend_volume_retries(&mut batch);
     let guard = scheduler.write_guard();
     // The intake latency (M04-T11) is measured only for a run that knows its window
     // and a batch that accepted an observation.
@@ -1304,17 +1332,15 @@ async fn commit_tick(
         Err(error) if ends_the_run(&error) => return Err(error),
         Err(error) => {
             log_commit_failure(&error);
-            scheduler.failed_capture_tick(tick, &batch, now);
-            if scheduler.is_direct_recorder()
-                && let CollectorError::Store(
-                    StoreError::LifecycleWrite(sql)
-                    | StoreError::AppendObservation(sql)
-                    | StoreError::Begin(sql),
-                ) = &error
-                && sql.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
-            {
-                scheduler.hold_full_volume_polls(batch);
-            }
+            let full = scheduler.is_direct_recorder()
+                && matches!(&error,
+                    CollectorError::Store(
+                        StoreError::LifecycleWrite(sql)
+                        | StoreError::AppendObservation(sql)
+                        | StoreError::Begin(sql)
+                    ) if sql.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
+                );
+            scheduler.failed_capture_tick(tick, batch, now, full);
             return Ok(TickOutcome::Failed);
         }
     };
@@ -1547,7 +1573,13 @@ fn recover_deferred_publications(
 }
 
 impl VehicleScheduler {
-    fn failed_capture_tick(&mut self, tick: PendingTick, batch: &TickBatch, now: Instant) {
+    fn failed_capture_tick(
+        &mut self,
+        tick: PendingTick,
+        mut batch: TickBatch,
+        now: Instant,
+        volume_full: bool,
+    ) {
         if self.continuous_recording {
             for item in &batch.snapshots {
                 self.failed_snapshots
@@ -1557,6 +1589,13 @@ impl VehicleScheduler {
             }
         }
         self.commit_failed(tick, now);
+        // An unrelated failure before commit must not consume a retry.
+        if !volume_full {
+            batch.snapshots.truncate(batch.retried);
+        }
+        if !batch.snapshots.is_empty() {
+            self.hold_full_volume_polls(batch);
+        }
     }
 }
 

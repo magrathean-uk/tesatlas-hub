@@ -202,6 +202,96 @@ fn moving_or_charging_poll(bed: &mut TickBed, car: u64, time: i64) -> SnapshotIt
 }
 
 #[tokio::test]
+async fn full_volume_recovers_before_sleep_without_another_poll() {
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .scope(seam.clone(), async {
+            let mut bed = TickBed::owner();
+            bed.scheduler.continuous_recording = true;
+            bed.list(vec![core_vehicle(1, "online"), core_vehicle(2, "online")])
+                .await;
+            bed.scheduler.begin_tick();
+            let now = bed.wall();
+            let initial = TickBatch {
+                snapshots: vec![
+                    moving_or_charging_poll(&mut bed, 1, now),
+                    moving_or_charging_poll(&mut bed, 2, now),
+                ],
+                ..TickBatch::default()
+            };
+            assert!(matches!(
+                bed.commit(initial).await,
+                TickOutcome::Committed { wrote: true, .. }
+            ));
+
+            bed.advance(Duration::from_secs(3));
+            bed.scheduler.begin_tick();
+            let mut batch = TickBatch::default();
+            let time = bed.wall() - 27;
+            for car in [1, 2] {
+                batch.admit_snapshot(moving_or_charging_poll(&mut bed, car, time), bed.now());
+            }
+            seam.tick_volume_full.store(true, Ordering::SeqCst);
+            assert!(matches!(bed.commit(batch).await, TickOutcome::Failed));
+            bed.advance(Duration::from_secs(120));
+            // The first discovery can hit the same storage fault. No car
+            // should have to wake up to supply another full response.
+            let asleep = || vec![core_vehicle(1, "asleep"), core_vehicle(2, "asleep")];
+            assert!(matches!(bed.list(asleep()).await, TickOutcome::Failed));
+            assert_eq!(bed.scheduler.full_volume_polls.len(), 2);
+            seam.tick_volume_full.store(false, Ordering::SeqCst);
+            // A different rollback on recovery must leave the pending
+            // replies intact, without duplicating them on the next try.
+            bed.advance(Duration::from_secs(60));
+            seam.set_tick_commit_fault(true);
+            assert!(matches!(bed.list(asleep()).await, TickOutcome::Failed));
+            assert_eq!(bed.scheduler.full_volume_polls.len(), 2);
+            seam.set_tick_commit_fault(false);
+            bed.advance(Duration::from_secs(60));
+            let sleep = bed.list(asleep()).await;
+            assert!(matches!(sleep, TickOutcome::Committed { wrote: true, .. }));
+            assert_eq!(
+                bed.scheduler.full_volume_polls.len(),
+                0,
+                "recovery depended on waking the cars"
+            );
+            for car in [1, 2] {
+                let hub = bed.scheduler.vehicles[&core_id(car)].hub_id.unwrap();
+                assert_eq!(bed.discovery_row(hub).unwrap().1, "asleep");
+                let view = bed.store.collector_lifecycle_snapshot(hub).unwrap();
+                assert_eq!(view.last_reach.as_deref(), Some("asleep"));
+                let field = if car == 1 { "date_ms" } else { "timestamp_ms" };
+                let seen: i64 = bed
+                    .store
+                    .open()
+                    .unwrap()
+                    .query_row(
+                        "SELECT count(*) FROM (
+                        SELECT row_json AS payload FROM lifecycle_open_rows WHERE vehicle_id=?1
+                        UNION ALL
+                        SELECT position_json FROM materialised_positions WHERE vehicle_id=?1
+                        UNION ALL
+                        SELECT sample_json FROM materialised_charge_samples WHERE vehicle_id=?1
+                     ) WHERE json_extract(payload, ?2) = ?3",
+                        rusqlite::params![hub.to_string(), format!("$.{field}"), time],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(seen, 1, "deferred sample for car {car}");
+            }
+            assert_eq!(bed.store.collection_gaps(8).unwrap().len(), 2);
+            if let TickOutcome::Committed {
+                report: Some(report),
+                ..
+            } = bed.list(asleep()).await
+            {
+                assert_eq!(report.observations_inserted, 0);
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn full_volume_retries_each_cars_polls_once_on_its_own_recovery() {
     let seam = Arc::new(SupervisedCollectorTestSeam::default());
     SUPERVISED_COLLECTOR_TEST_SEAM
@@ -317,6 +407,20 @@ fn full_volume_retries_are_bounded_and_require_the_same_vehicle() {
         assert!(!a.inserted.load(Ordering::Relaxed));
     }
     assert_eq!(fresh.snapshots.last().unwrap().received_at_ms, 10);
+
+    let mut failed = TickBatch::default();
+    failed.admit_snapshot(make(1, 11), bed.now());
+    bed.scheduler.hold_full_volume_polls(failed);
+    let mut listed = TickBatch::default();
+    let mut replacement = core_vehicle(1, "asleep");
+    replacement.vin = "replacement".into();
+    listed.discoveries.push(DiscoveryItem {
+        vehicle: replacement,
+        received_at_ms: 12,
+    });
+    bed.scheduler.prepend_volume_retries(&mut listed);
+    assert!(listed.snapshots.is_empty());
+    assert!(bed.scheduler.full_volume_polls.is_empty());
 }
 
 #[tokio::test]

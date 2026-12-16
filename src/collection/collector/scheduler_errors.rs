@@ -1134,18 +1134,27 @@ impl VehicleScheduler {
     }
 
     fn prepend_volume_retries(&mut self, batch: &mut TickBatch) {
-        if self.full_volume_polls.is_empty() || batch.snapshots.is_empty() {
+        if self.full_volume_polls.is_empty()
+            || (batch.snapshots.is_empty() && batch.discoveries.is_empty())
+        {
             return;
         }
         let mut snapshots = Vec::new();
         let mut admissions = Vec::new();
         for held in std::mem::take(&mut self.full_volume_polls) {
             let car = &held.item.vehicle;
-            let Some(fresh) = batch.snapshots.iter().find(|s| s.vehicle.id == car.id) else {
+            let mut fresh = batch
+                .snapshots
+                .iter()
+                .map(|s| &s.vehicle)
+                .chain(batch.discoveries.iter().map(|s| &s.vehicle))
+                .filter(|v| v.id == car.id)
+                .peekable();
+            if fresh.peek().is_none() {
                 self.full_volume_polls.push(held);
                 continue;
-            };
-            if fresh.vehicle.vin != car.vin {
+            }
+            if fresh.any(|vehicle| vehicle.vin != car.vin) {
                 tracing::warn!(target: "recorder.capacity",
                     "discarded a deferred poll after a vehicle identity change");
                 continue;
@@ -1160,6 +1169,7 @@ impl VehicleScheduler {
             for admission in &mut batch.snapshot_admissions {
                 admission.index += snapshots.len();
             }
+            batch.retried = snapshots.len();
             snapshots.append(&mut batch.snapshots);
             admissions.append(&mut batch.snapshot_admissions);
             batch.snapshots = snapshots;
