@@ -561,6 +561,13 @@ const LEDGER: &[Pin] = &[
             "Pin the existing temporary comparison name and recognise abandoned SQLite scratch and rollback journals during gated cleanup. The compared rows and published bytes do not change.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "d1b882764583d55bbd431c2c959801865bcd795fefdfe0a731dcf03e65f4a4a0",
+        decision: Decision::NoOutputChange(
+            "Pin decoded inspection files across processes and sweep abandoned copies under the publication gate. Verification reads the same bytes and produces the same lineage and projection.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -624,6 +631,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "43c34ff8f7b1c1a4e5fe895ad35623465b5455f48493704df37dd207b93f97ea",
     "8049ad86a0e89db9c70e9f8eebd9d33c875064a5d60c8fbb8715d3c508390db8",
     "b21357a59a80156112274c67167cf9a405bfb575db0d4972dc23f903ae24249f",
+    "ae95cb395491300f09c2d18454e3c39831b0af5938aa8ab39d74fffe2d8a9d6a",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

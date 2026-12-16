@@ -1960,3 +1960,113 @@ fn staged_seam_sync_keeps_only_the_batch_being_projected_in_memory() {
         );
     }
 }
+
+#[test]
+fn inspection_cleanup_reclaims_only_abandoned_private_decodes() {
+    let root = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(root.path()).unwrap();
+    let packs = store.packs_dir();
+    let write = |name: &str, mode| {
+        let path = packs.join(name);
+        fs::write(&path, b"scratch").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        path
+    };
+    let scratch = [".legacy-binding-inspection-", ".lineage-inspection-"]
+        .map(|prefix| write(&format!("{prefix}{}.sqlite", Uuid::new_v4()), 0o600));
+    let name = || format!(".lineage-inspection-{}.sqlite", Uuid::new_v4());
+    let linked = write(&name(), 0o600);
+    let other = packs.join("other");
+    fs::hard_link(&linked, &other).unwrap();
+    let link = packs.join(name());
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let keep = [
+        write(&format!("{}.sqlite.zst", "f".repeat(64)), 0o600),
+        write(&format!("{}.zst", name()), 0o600),
+        write(".legacy-binding-inspection-no.sqlite", 0o600),
+        write(
+            &format!(".lineage-inspection-{}.sqlite", Uuid::nil()),
+            0o600,
+        ),
+        write(&name(), 0o644),
+        linked,
+        other,
+    ];
+    HubStore::initialize(root.path()).expect("restart");
+    for path in scratch {
+        assert!(
+            !path.exists(),
+            "decoded scratch survived restart at {path:?}"
+        );
+    }
+    assert!(link.is_symlink());
+    for path in keep {
+        assert_eq!(fs::read(path).unwrap(), b"scratch");
+    }
+}
+
+#[test]
+fn inspection_cleanup_defers_until_a_killed_verifier_releases_its_pin() {
+    use std::process::{Command, Stdio};
+    const CHILD: &str = "TESATLAS_TEST_LINEAGE_DECODE_CHILD";
+    if let Some(packs) = std::env::var_os(CHILD) {
+        let packs = Path::new(&packs);
+        let mut pins = Vec::new();
+        for prefix in [LineagePackInspection::LEGACY, LineagePackInspection::DELTA] {
+            let (pin, mut file) = LineagePackInspection::create(packs, prefix).unwrap();
+            file.write_all(b"partial").unwrap();
+            pins.push(pin);
+        }
+        fs::write(packs.join("ready"), b"ready").unwrap();
+        // EOF also releases the child if the parent fails an assertion.
+        let _ = std::io::stdin().read_exact(&mut [0u8]);
+        drop(pins);
+        return;
+    }
+
+    let root = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(root.path()).unwrap();
+    let packs = store.packs_dir();
+    let module = module_path!().split_once("::").unwrap().1;
+    let mut verifier = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!(
+                "{module}::inspection_cleanup_defers_until_a_killed_verifier_releases_its_pin"
+            ),
+        ])
+        .env(CHILD, packs)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !packs.join("ready").exists() {
+        assert!(verifier.try_wait().unwrap().is_none());
+        assert!(
+            Instant::now() < deadline,
+            "verifier never opened its scratch files"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let scratch: Vec<_> = fs::read_dir(packs)
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(LineagePackInspection::owns_name)
+        })
+        .collect();
+    assert_eq!(scratch.len(), 2);
+    HubStore::initialize(root.path()).expect("restart during verification");
+    store.repair().expect("repair during verification");
+    for path in &scratch {
+        assert_eq!(fs::read(path).unwrap(), b"partial");
+    }
+    verifier.kill().unwrap();
+    assert!(!verifier.wait().unwrap().success());
+    assert!(scratch.iter().all(|p| p.exists()));
+    HubStore::initialize(root.path()).expect("restart after SIGKILL");
+    assert!(scratch.iter().all(|p| !p.exists()));
+}

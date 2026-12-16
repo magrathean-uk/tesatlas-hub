@@ -768,10 +768,79 @@ fn cleanup_pack_staging_with_reservations(
     packs_dir: &Path,
     reserved: Option<&HashSet<PathBuf>>,
 ) -> Result<(usize, u64), StoreError> {
-    if reserved.is_none_or(|paths| paths.iter().any(|path| path.starts_with(".staging"))) {
+    let Some(reserved) = reserved else {
+        return Ok((0, 0));
+    };
+    if reserved.iter().any(|path| path.starts_with(".staging")) {
         return Ok((0, 0));
     }
-    cleanup_stale_pack_staging(packs_dir).map_err(StoreError::PackStartupRepair)
+    let (staged, bytes) =
+        cleanup_stale_pack_staging(packs_dir).map_err(StoreError::PackStartupRepair)?;
+    let (decoded, freed) = cleanup_lineage_inspections(packs_dir, reserved)?;
+    Ok((staged + decoded, bytes.saturating_add(freed)))
+}
+
+/// Startup and repair already own the publication gate. Never wait for a
+/// verifier while holding it. A busy directory is retried on the next pass.
+fn cleanup_lineage_inspections(
+    packs: &Path,
+    reserved: &HashSet<PathBuf>,
+) -> Result<(usize, u64), StoreError> {
+    let Some(root) = open_pack_tree_directory(None, "", packs)? else {
+        return Ok((0, 0));
+    };
+    let inspect = |source: Errno| StoreError::InspectCatalogPack {
+        path: packs.to_path_buf(),
+        source: source.into(),
+    };
+    match flock(&*root, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok((0, 0)),
+        Err(error) => return Err(inspect(error)),
+    }
+    let mut count = 0;
+    let mut freed = 0_u64;
+    for entry in Dir::read_from(&*root).map_err(inspect)? {
+        let entry = entry.map_err(inspect)?;
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        if !LineagePackInspection::owns_name(name) || reserved.contains(Path::new(name)) {
+            continue;
+        }
+        let stat = match statat(&*root, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => continue,
+            Err(error) => return Err(inspect(error)),
+        };
+        if !FileType::from_raw_mode(stat.st_mode).is_file()
+            || stat.st_uid != rustix::process::geteuid().as_raw()
+            || stat.st_nlink != 1
+            || stat.st_mode & 0o7777 != 0o600
+        {
+            continue;
+        }
+        let path = packs.join(name);
+        crate::platform::file_attempts::note(&path);
+        match unlinkat(&*root, name, AtFlags::empty()) {
+            Ok(()) => {
+                count += 1;
+                freed = freed.saturating_add(u64::try_from(stat.st_size).unwrap_or(0));
+            }
+            Err(Errno::NOENT) => continue,
+            Err(source) => {
+                return Err(StoreError::CleanupUnpublishedPack {
+                    path,
+                    source: source.into(),
+                });
+            }
+        }
+    }
+    if count != 0 {
+        crate::platform::file_attempts::note(packs);
+        rustix::fs::fsync(&*root).map_err(inspect)?;
+    }
+    Ok((count, freed))
 }
 
 #[cfg(test)]

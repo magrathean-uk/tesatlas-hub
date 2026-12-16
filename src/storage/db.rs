@@ -1410,6 +1410,7 @@ impl PriorProjectionStateLookup for SourceDbImportProjectionStateLookup {
 /// compressed typed delta before the catalogue can reference it.
 struct LineagePackInspection {
     path: PathBuf,
+    directory: std::os::fd::OwnedFd,
 }
 
 struct LegacyV2BaseBindingCandidate {
@@ -1445,6 +1446,51 @@ enum LineagePackVerification {
 }
 
 impl LineagePackInspection {
+    const LEGACY: &'static str = ".legacy-binding-inspection-";
+    const DELTA: &'static str = ".lineage-inspection-";
+
+    /// Legacy binding verification can precede the publication gate. Pin the
+    /// directory before creating the file and keep it pinned through Drop.
+    fn create(packs: &Path, prefix: &str) -> Result<(Self, File), StoreError> {
+        let name = format!("{prefix}{}.sqlite", Uuid::new_v4());
+        let path = packs.join(&name);
+        let failed = |source: Errno| StoreError::CreateLineagePackInspection {
+            path: path.clone(),
+            source: source.into(),
+        };
+        let directory = open(
+            packs,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(failed)?;
+        flock(&directory, FlockOperation::LockShared).map_err(failed)?;
+        crate::platform::file_attempts::note(&path);
+        let output = openat(
+            &directory,
+            name.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(failed)?;
+        Ok((Self { path, directory }, File::from(output)))
+    }
+
+    fn owns_name(name: &str) -> bool {
+        let Some(id) = name
+            .strip_prefix(Self::LEGACY)
+            .or_else(|| name.strip_prefix(Self::DELTA))
+            .and_then(|rest| rest.strip_suffix(".sqlite"))
+        else {
+            return false;
+        };
+        Uuid::parse_str(id).is_ok_and(|uuid| {
+            uuid.get_version_num() == 4
+                && uuid.get_variant() == uuid::Variant::RFC4122
+                && uuid.hyphenated().to_string() == id
+        })
+    }
+
     /// One attempt to create, fill, sync or remove the transient file, counted in tests
     /// whatever follows (B2 fix round, P3b fix 5, R-P3bF5-3): the file is gone when the
     /// inspection ends and leaves the pack files as they were.
@@ -1456,7 +1502,9 @@ impl LineagePackInspection {
 impl Drop for LineagePackInspection {
     fn drop(&mut self) {
         self.note_attempt();
-        let _ = fs::remove_file(&self.path);
+        if let Some(name) = self.path.file_name() {
+            let _ = unlinkat(&self.directory, name, AtFlags::empty());
+        }
     }
 }
 

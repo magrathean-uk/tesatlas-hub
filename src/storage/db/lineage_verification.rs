@@ -329,22 +329,8 @@ impl HubStore {
             .uncompressed_bytes
             .checked_add(1)
             .ok_or(StoreError::LineageCatalogConflict)?;
-        let inspection = LineagePackInspection {
-            path: self.packs_dir.join(format!(
-                ".legacy-binding-inspection-{}.sqlite",
-                Uuid::new_v4()
-            )),
-        };
-        inspection.note_attempt();
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&inspection.path)
-            .map_err(|source| StoreError::CreateLineagePackInspection {
-                path: inspection.path.clone(),
-                source,
-            })?;
+        let (inspection, mut output) =
+            LineagePackInspection::create(&self.packs_dir, LineagePackInspection::LEGACY)?;
         inspection.note_attempt();
         let decoded = std::io::copy(&mut decoder.take(maximum), &mut output)
             .map_err(StoreError::DecodeLineagePack)?;
@@ -896,21 +882,8 @@ impl HubStore {
             .uncompressed_bytes
             .checked_add(1)
             .ok_or(StoreError::LineageCatalogConflict)?;
-        let inspection = LineagePackInspection {
-            path: self
-                .packs_dir
-                .join(format!(".lineage-inspection-{}.sqlite", Uuid::new_v4())),
-        };
-        inspection.note_attempt();
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&inspection.path)
-            .map_err(|source| StoreError::CreateLineagePackInspection {
-                path: inspection.path.clone(),
-                source,
-            })?;
+        let (inspection, mut output) =
+            LineagePackInspection::create(&self.packs_dir, LineagePackInspection::DELTA)?;
         inspection.note_attempt();
         let decoded = std::io::copy(&mut decoder.take(maximum), &mut output)
             .map_err(StoreError::DecodeLineagePack)?;
