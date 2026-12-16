@@ -151,13 +151,22 @@ struct VehicleStreamRuntime {
 /// REV-CX-RECHECK-SSA, finding 3), in queue order.
 #[derive(Default)]
 struct HeldEvents {
+    busy: Option<BusyFrameRetry>,
     refused: Option<(Box<crate::tesla_stream::StreamUpdate>, Instant)>,
     read_ahead: std::collections::VecDeque<StreamEvent>,
+}
+
+// The scheduler has already accepted this frame. Persist it before
+// processing the tail, without replaying its motion or health signals.
+struct BusyFrameRetry {
+    after: Instant,
+    remaining: u8,
 }
 
 impl HeldEvents {
     fn take_next(&mut self) -> Option<StreamEvent> {
         if let Some((update, queued_at)) = self.refused.take() {
+            self.busy = None;
             return Some(StreamEvent::Telemetry { update, queued_at });
         }
         self.read_ahead.pop_front()
@@ -180,6 +189,10 @@ impl HeldEvents {
 
 impl VehicleStreamRuntime {
     /// The next event: the held events first, then the queue.
+    fn busy_retry(&self) -> Option<&BusyFrameRetry> {
+        self.held_frame.as_ref()?.busy.as_ref()
+    }
+
     fn next_event(&mut self) -> Option<StreamEvent> {
         if let Some(held) = self.held_frame.as_mut() {
             let event = held.take_next();
@@ -1694,20 +1707,55 @@ async fn retry_busy_stream_frame(
     scheduler: &mut VehicleScheduler,
     stream: &mut VehicleStreamRuntime,
     projection_car_ids: &mut HashMap<VehicleId, StreamContext>,
-    mut error: CollectorError,
+    error: Option<CollectorError>,
+    allow_poll: bool,
 ) -> Result<(), CollectorError> {
-    if !scheduler.is_direct_recorder() || !busy_capture_begin(&error) {
-        return Err(error);
+    let mut can_yield = error.is_some();
+    if let Some(first) = error {
+        if !scheduler.is_direct_recorder()
+            || !busy_capture_begin(&first)
+            || stream
+                .held_frame
+                .as_ref()
+                .is_none_or(|held| held.refused.is_none())
+        {
+            return Err(first);
+        }
+        tracing::warn!("continuous recorder waiting for a busy catalogue writer");
     }
-    tracing::warn!("continuous recorder waiting for a busy catalogue writer");
-    // At most eight attempts including the original, enough for a long
-    // closure under I/O pressure. Give shutdown a turn between attempts.
-    for _ in 1..8 {
+    let mut remaining = stream.busy_retry().map_or(7, |retry| retry.remaining);
+    loop {
+        // A blocked writer affects every car. Let the ordinary dispatcher
+        // collect a due snapshot before another five-second BEGIN. Keep
+        // the same retry budget across turns and through the request pump.
+        let now = scheduler.clock.mono_now();
+        if can_yield
+            && allow_poll
+            && scheduler.requests_allowed(now)
+            && scheduler.vehicles.values().any(|car| {
+                matches!(car.phase, PollPhase::Charging | PollPhase::Online)
+                    && car.hold == VehicleHold::None
+                    && !car.in_flight
+                    && car.read_due_at(true).is_some_and(|due| due <= now)
+            })
+        {
+            stream
+                .held_frame
+                .as_mut()
+                .expect("retained busy frame")
+                .busy = Some(BusyFrameRetry {
+                after: deadline_after(now, Duration::from_secs(1)),
+                remaining,
+            });
+            return Ok(());
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let Some((update, queued_at)) = stream.held_frame.as_ref().and_then(|h| h.refused.as_ref())
-        else {
-            return Err(error);
-        };
+        let (update, queued_at) = stream
+            .held_frame
+            .as_ref()
+            .and_then(|h| h.refused.as_ref())
+            .expect("retained busy frame");
+        remaining -= 1;
         match store_accepted_frame(
             store,
             scheduler,
@@ -1721,7 +1769,12 @@ async fn retry_busy_stream_frame(
                 let _ = stream.next_event();
                 return Ok(());
             }
-            Err(next) if busy_capture_begin(&next) => error = next,
+            Err(next) if busy_capture_begin(&next) => {
+                if remaining == 0 {
+                    return Err(next);
+                }
+                can_yield = true;
+            }
             Err(next) => {
                 // Keep a window refusal for the orderly stop as on first intake.
                 // A failed write must never be retried as an unstarted one.
@@ -1732,7 +1785,6 @@ async fn retry_busy_stream_frame(
             }
         }
     }
-    Err(error)
 }
 
 /// How a stream run's end is handled (C3 R28; C4 R12, R56 e).
@@ -1800,11 +1852,27 @@ async fn drain_stream_events_while_stopping(
     let mut authenticated = false;
     let mut terminal_error = None;
     let mut ended = Vec::new();
+    let allow_poll = stop_time.is_none() && stopping.is_empty();
+    let mut yielding = allow_poll
+        && streams.iter().any(|stream| {
+            stream
+                .busy_retry()
+                .is_some_and(|retry| retry.after > scheduler.clock.mono_now())
+        });
     for stream in streams.iter_mut() {
         let winding_down = stopping.contains(&stream.vehicle_id);
         for _ in 0..MAX_STREAM_EVENTS_PER_DRAIN {
-            if stop_writes_spent(scheduler, stop_time) {
+            if yielding || stop_writes_spent(scheduler, stop_time) {
                 break;
+            }
+            if allow_poll && stream.busy_retry().is_some() {
+                if frame_writes_fenced(write_fence) {
+                    return Err(CollectorError::SensitiveAccessUnavailable);
+                }
+                retry_busy_stream_frame(store, scheduler, stream, projection_car_ids, None, true)
+                    .await?;
+                yielding = stream.busy_retry().is_some();
+                continue;
             }
             let Some(event) = stream.next_event() else {
                 break;
@@ -1843,8 +1911,16 @@ async fn drain_stream_events_while_stopping(
                 if stop_time.is_some() {
                     return Err(error);
                 }
-                retry_busy_stream_frame(store, scheduler, stream, projection_car_ids, error)
-                    .await?;
+                retry_busy_stream_frame(
+                    store,
+                    scheduler,
+                    stream,
+                    projection_car_ids,
+                    Some(error),
+                    allow_poll,
+                )
+                .await?;
+                yielding = stream.busy_retry().is_some();
             }
         }
         // Once the producer has finished, its bounded queue is stable. Its end is
@@ -1905,7 +1981,7 @@ async fn drain_stream_events_while_stopping(
     };
     Ok(StreamDrainResult {
         transition,
-        backlog: streams.iter().any(VehicleStreamRuntime::has_backlog),
+        backlog: !yielding && streams.iter().any(VehicleStreamRuntime::has_backlog),
         terminal_error,
         ended,
     })
@@ -1950,8 +2026,15 @@ async fn drain_finished_stream_tails(
                 &mut authentication_rejected,
                 &mut authenticated,
             ) {
-                retry_busy_stream_frame(store, scheduler, stream, projection_car_ids, error)
-                    .await?;
+                retry_busy_stream_frame(
+                    store,
+                    scheduler,
+                    stream,
+                    projection_car_ids,
+                    Some(error),
+                    false,
+                )
+                .await?;
             }
         }
     }

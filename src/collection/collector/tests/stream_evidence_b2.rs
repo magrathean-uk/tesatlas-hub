@@ -747,6 +747,84 @@ fn busy_frame_begin() -> CollectorError {
 }
 
 #[tokio::test]
+async fn a_blocked_frame_gives_a_due_charge_poll_a_turn_without_losing_order() {
+    let mut bed = StreamBed::new();
+    bed.core.scheduler.continuous_recording = true;
+    let now = bed.core.clock.mono_now();
+    bed.core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "online"), core_vehicle(2, "online")],
+        now,
+    );
+    let charger = core_id(2);
+    assert_eq!(bed.core.scheduler.due_vehicles(now), vec![charger]);
+    bed.core
+        .scheduler
+        .vehicle_succeeded(charger, PollPhase::Charging, true, now);
+    let due = bed.core.scheduler.vehicles[&charger].next_read_due.unwrap();
+    clock_to(&bed.core, due);
+    let stamp = StreamBed::now_ms();
+    bed.runtime
+        .hold_front(Box::new(frame(stamp, Some("D"), Some(23), Some(4))), due);
+    let tail = bed.telemetry(frame(stamp + 250, Some("D"), Some(25), Some(6)));
+    bed._events.try_send(tail).unwrap();
+    retry_busy_stream_frame(
+        &bed.store,
+        &mut bed.core.scheduler,
+        &mut bed.runtime,
+        &mut bed.cache,
+        Some(busy_frame_begin()),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bed.stored_frames(), 0, "let the due poll run first");
+    assert!(bed.core.scheduler.due_vehicles(due).contains(&charger));
+    let pumping = drain_stream_events_with_cache(
+        &bed.store,
+        &mut bed.core.scheduler,
+        std::slice::from_mut(&mut bed.runtime),
+        &mut bed.cache,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !pumping.backlog,
+        "do not spin while the request is in flight"
+    );
+    assert_eq!(bed.stored_frames(), 0);
+    bed.core
+        .scheduler
+        .vehicle_succeeded(charger, PollPhase::Charging, true, due);
+    bed.core.clock.advance(Duration::from_secs(3));
+    let drained = drain_stream_events_with_cache(
+        &bed.store,
+        &mut bed.core.scheduler,
+        std::slice::from_mut(&mut bed.runtime),
+        &mut bed.cache,
+    )
+    .await
+    .unwrap();
+    assert!(!drained.backlog);
+    assert_eq!(
+        bed.store
+            .stream_watermark(bed.cache[&core_id(1)].registered_vehicle_id)
+            .unwrap(),
+        Some(stamp + 250)
+    );
+    let readings: i64 = bed
+        .store
+        .open()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM lifecycle_open_rows WHERE source_table = 'positions'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(readings, 2);
+}
+
+#[tokio::test]
 async fn continuous_stream_keeps_the_head_on_cancellation_and_honours_admission_loss() {
     let mut bed = StreamBed::new();
     bed.core.scheduler.continuous_recording = true;
@@ -763,7 +841,8 @@ async fn continuous_stream_keeps_the_head_on_cancellation_and_honours_admission_
             &mut bed.core.scheduler,
             &mut bed.runtime,
             &mut bed.cache,
-            busy_frame_begin(),
+            Some(busy_frame_begin()),
+            false,
         ));
         assert!(futures_util::poll!(&mut waiting).is_pending());
     }
@@ -782,7 +861,8 @@ async fn continuous_stream_keeps_the_head_on_cancellation_and_honours_admission_
         &mut bed.core.scheduler,
         &mut bed.runtime,
         &mut bed.cache,
-        busy_frame_begin(),
+        Some(busy_frame_begin()),
+        false,
     )
     .await
     .unwrap_err();
