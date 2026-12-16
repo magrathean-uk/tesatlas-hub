@@ -784,7 +784,7 @@ fn apply_import_seam_to_drives_in_transaction(
             drive.start_date_ms = *start_ms;
             drive.end_date_ms = end_ms.unwrap_or(drive.end_date_ms);
         }
-        let changed = upsert_imported_drive_in_transaction(transaction, &vehicle_key, &drive)?;
+        let changed = copy_source_drive_in_transaction(transaction, &vehicle_key, &drive)?;
         if changed && hub_side.contains(id) {
             // The Hub's inherited row now holds the source copy.
             let drive_json =
@@ -1033,6 +1033,19 @@ fn insert_settled_hub_position_in_transaction(
         "upsert",
         &json,
     )
+}
+
+/// Source totals have no Hub terrain coverage. Even an identical row
+/// can replace an inherited drive or carry a label from an older build.
+/// A change to just the label must still be visible to readers.
+fn copy_source_drive_in_transaction(
+    transaction: &Transaction<'_>,
+    vehicle_key: &str,
+    drive: &ProjectionDrive,
+) -> Result<bool, StoreError> {
+    let written = upsert_imported_drive_in_transaction(transaction, vehicle_key, drive)?;
+    let cleared = clear_drive_elevation_coverage_in(transaction, vehicle_key, drive.id)?;
+    Ok(written || cleared)
 }
 
 /// Stores one imported drive; an unchanged row is not rewritten. Returns

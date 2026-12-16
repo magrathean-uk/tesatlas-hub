@@ -342,6 +342,11 @@ timestamps keep their full precision. The one-time bridge for a legacy
 direct import still uses the earlier rounding when checking the old
 snapshot fingerprint.
 
+Revision 7 clears Hub terrain coverage when the source copy supplies
+a drive's totals. It also checks current geofences when undoing a drive
+repair after the original start fence disappears. The source rows and
+the stored repair evidence are unchanged.
+
 The first refresh from another projection revision makes one
 full pass even if the source is unchanged. Allow space for the rebuild.
 Later refreshes can reuse the new checkpoint.

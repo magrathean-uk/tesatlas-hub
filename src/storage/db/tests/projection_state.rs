@@ -1076,6 +1076,63 @@ fn import_seam_drive_across_a_window_edge_is_stored_once() {
 }
 
 #[test]
+fn import_seam_copied_drive_totals_drop_only_the_hub_coverage() {
+    use crate::lifecycle::ElevationCoverage;
+    let (_dir, store, vehicle, binding, car) = seam_store();
+    let car_id = binding.selected_car_id;
+    let key = vehicle.vehicle_id.to_string();
+    seam_window(&store, 1, SEAM_T, Some(SEAM_T + 60 * SEAM_MINUTE));
+    let start = SEAM_T - 20 * SEAM_MINUTE;
+    let mut drive = seam_drive(60, car_id, start, SEAM_T + 10 * SEAM_MINUTE);
+    drive.ascent = Some(38);
+    seam_hub_drive(&store, &vehicle, &drive);
+    seam_hub_position(
+        &store,
+        &vehicle,
+        car_id,
+        crate::db::hub_ids::HUB_ID_BASE + 1,
+        Some(60),
+        SEAM_T + SEAM_MINUTE,
+    );
+    let mark_partial = || {
+        store
+            .open()
+            .unwrap()
+            .execute(
+                "INSERT INTO drive_elevation_coverage VALUES (?1, 60, 'partial')",
+                [&key],
+            )
+            .unwrap();
+    };
+    mark_partial();
+    let served = || {
+        store
+            .materialised_closed_drive_with_elevation_coverage(vehicle.vehicle_id, 60)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(served().1, ElevationCoverage::Partial);
+    // A copy just outside the seam tolerance loses. The Hub's coverage still applies.
+    let mut copy = drive.clone();
+    copy.end_date_ms -= crate::import::source_db::seam::SEAM_SLACK_MS + 1;
+    copy.ascent = Some(63);
+    let publish = |row| seam_publish(&store, &vehicle, &binding, &car, &[row], Vec::new()).unwrap();
+    publish(copy.clone());
+    assert_eq!(served().1, ElevationCoverage::Partial);
+    // At the boundary the copy wins. Also repair a stale label on identical replay.
+    copy.end_date_ms += 1;
+    for replay in [false, true] {
+        if replay {
+            mark_partial();
+        }
+        publish(copy.clone());
+        let (row, coverage) = served();
+        assert_eq!(row.ascent, Some(63));
+        assert_eq!(coverage, ElevationCoverage::Unknown);
+    }
+}
+
+#[test]
 fn import_seam_inherited_drive_closed_earlier_by_source_keeps_hub_positions() {
     use crate::db::hub_ids::HUB_ID_BASE;
     let (_temporary, store, vehicle, binding, car) = seam_store();

@@ -918,7 +918,20 @@ impl HubStore {
 
     /// Aggregate counts only; no sample value leaves the store.
     pub fn drive_repair_summary(&self, vehicle_id: Uuid) -> Result<DriveRepairSummary, StoreError> {
-        let connection = self.open_read_only_connection()?;
+        self.drive_repair_summary_with_checkpoint(vehicle_id, || {})
+    }
+
+    fn drive_repair_summary_with_checkpoint(
+        &self,
+        vehicle_id: Uuid,
+        after_planned: impl FnOnce(),
+    ) -> Result<DriveRepairSummary, StoreError> {
+        // Use one read snapshot even if another connection activates a
+        // repair between counts. A deferred reader does not lock out writes.
+        let mut database = self.open_read_only_connection()?;
+        let connection = database
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(StoreError::Begin)?;
         let vehicle = vehicle_id.to_string();
         let state = |state: &str| {
             repair_count(
@@ -935,7 +948,11 @@ impl HubStore {
                 "SELECT COUNT(*) FROM drive_repair_inputs WHERE vehicle_id = ?1",
                 &vehicle,
             )?,
-            planned: state("planned")?,
+            planned: {
+                let planned = state("planned")?;
+                after_planned();
+                planned
+            },
             active: state("active")?,
             undone: state("undone")?,
             superseded: state("superseded")?,

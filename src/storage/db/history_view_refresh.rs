@@ -465,7 +465,11 @@ impl HubStore {
         for id in commit.drive_ids {
             match commit.drives.binary_search_by_key(id, |drive| drive.id) {
                 Ok(index) => {
-                    if upsert_imported_drive_in_transaction(&transaction, &vehicle_key, &commit.drives[index])? {
+                    if copy_source_drive_in_transaction(
+                        &transaction,
+                        &vehicle_key,
+                        &commit.drives[index],
+                    )? {
                         writes.drives_written += 1;
                         changed.drives.push(*id);
                     }

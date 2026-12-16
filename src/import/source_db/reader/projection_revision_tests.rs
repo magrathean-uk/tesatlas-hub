@@ -657,6 +657,11 @@ const LEDGER: &[Pin] = &[
             "A changed compatibility commit retires the superseded publication intent that restart already discarded. Only backup and sweep holds change. The revision, projected history and physical head are identical.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "6f98e05967432108f0ffb09da71febe3b7d810a089215aa7a2c494419fde8f83",
+        decision: Decision::Bumped,
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -734,6 +739,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "4075e327165d1ce7c0ab6add1b4ececbf146458845e2b8eccd728b8a17b99103",
     "85eb6d10b71a780791cb259509cf807cf22f55506867a62be2627bd792806292",
     "4217fc54922e70919da194fb629d7307ff20426bfb9aa7f120ecf0300ac2e00c",
+    "338478c7eabe6c19f950f2cb8f9053ed0824f4b7ec36a8553812e2a0d59e892d",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

@@ -222,8 +222,9 @@ fn repaired_drive_holds(stored: &ProjectionDrive, after: &ProjectionDrive) -> bo
 
 /// The pre-repair destination to restore over `stored`: its end labels are
 /// the stored ones (a repair keeps the end), and its start label is the
-/// current fences' answer for its own start point when a label changed
-/// since the repair, otherwise the one it had.
+/// current fences' answer for its own start point if the repaired label
+/// changed or the original start had a label. A repaired start can lie
+/// outside a deleted fence and a different site can use the same name.
 fn restored_destination_in(
     transaction: &Transaction<'_>,
     vehicle_id: Uuid,
@@ -236,13 +237,14 @@ fn restored_destination_in(
         end_geofence: stored.end_geofence.clone(),
         ..pre.clone()
     };
-    if stored.start_geofence != after.start_geofence
+    let relabelled = stored.start_geofence != after.start_geofence;
+    if (relabelled || pre.start_geofence.is_some())
         && let (Some(latitude), Some(longitude)) = (pre.start_latitude, pre.start_longitude)
+        && crate::geo::location::Wgs84Point::new(latitude, longitude).is_ok()
     {
         let fences = load_geofence_fences(transaction, vehicle_id)?;
-        if let Some(name) = crate::lifecycle::match_geofence_name(latitude, longitude, &fences) {
-            restored.start_geofence = Some(name);
-        }
+        restored.start_geofence =
+            crate::lifecycle::match_geofence_name(latitude, longitude, &fences);
     }
     Ok(restored)
 }

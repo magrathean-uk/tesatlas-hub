@@ -317,6 +317,101 @@ fn broken_drive_repair_plan_store_read_only_opens_a_v80_store() {
 }
 
 #[test]
+fn drive_repair_summary_counts_a_component_once_during_activation() {
+    let (_directory, store) = try_test_store().unwrap();
+    let rows = run(10, T0, 3);
+    seed_imported(&store, &rows);
+    store
+        .record_drive_repair_index(SOURCE, VEHICLE, &index(rows.clone()), NOW)
+        .unwrap();
+    store
+        .attest_unedited_drive_repair_candidates(VEHICLE, &ids(&rows), NOW)
+        .unwrap();
+    assert_eq!(
+        store
+            .plan_drive_repairs(VEHICLE, NOW)
+            .unwrap()
+            .planned_keys
+            .len(),
+        1
+    );
+
+    let during = store
+        .drive_repair_summary_with_checkpoint(VEHICLE, || {
+            assert_eq!(
+                store
+                    .open()
+                    .unwrap()
+                    .execute(
+                        "UPDATE drive_repair_changes SET state='active'
+                 WHERE vehicle_id=?1 AND state='planned'",
+                        [VEHICLE.to_string()],
+                    )
+                    .unwrap(),
+                1
+            );
+        })
+        .unwrap();
+    assert_eq!((during.planned, during.active), (1, 0));
+    let after = store.drive_repair_summary(VEHICLE).unwrap();
+    assert_eq!((after.planned, after.active), (0, 1));
+}
+
+#[test]
+fn drive_repair_undo_does_not_revive_a_deleted_start_fence_outside_the_repaired_start() {
+    let (_directory, store) = try_test_store().unwrap();
+    let vehicle =
+        crate::sync::physical_fragments::tests::registered_admission_binding(&store).vehicle_id;
+    let fence = serde_json::from_value(serde_json::json!({
+        "id": 0, "name": "Depot", "latitude": 10.0, "longitude": 20.0, "radius_m": 100.0
+    }))
+    .unwrap();
+    let saved = store.save_geofence(vehicle, None, fence, false).unwrap();
+    let mut original = drive_row(101, NOW);
+    original.start_latitude = Some(10.0);
+    original.start_longitude = Some(20.0);
+    original.start_geofence = Some("Depot".into());
+    let mut repaired = original.clone();
+    repaired.start_latitude = Some(10.1);
+    repaired.start_geofence = None;
+    let mut stored = repaired.clone();
+    stored.end_geofence = Some("Warehouse".into());
+    // Deleting the original fence cannot relabel the repaired start.
+    let restore = || {
+        let mut db = store.open().unwrap();
+        let tx = db.transaction().unwrap();
+        restored_destination_in(&tx, vehicle, &original, &repaired, &stored).unwrap()
+    };
+    assert_eq!(restore().start_geofence.as_deref(), Some("Depot"));
+    store.delete_geofence(vehicle, saved.id).unwrap();
+    let restored = restore();
+    assert_eq!(restored.end_geofence.as_deref(), Some("Warehouse"));
+    assert_eq!(restored.start_geofence, None);
+
+    // Reusing the name elsewhere does not restore the old site.
+    let distant = serde_json::from_value(serde_json::json!({
+        "id": 0, "name": "Depot", "latitude": 11.0, "longitude": 20.0, "radius_m": 100.0
+    }))
+    .unwrap();
+    store.save_geofence(vehicle, None, distant, false).unwrap();
+    assert_eq!(restore().start_geofence, None);
+
+    let replacement = serde_json::from_value(serde_json::json!({
+        "id": 0, "name": "Station", "latitude": 10.0, "longitude": 20.0, "radius_m": 300.0
+    }))
+    .unwrap();
+    store
+        .save_geofence(vehicle, None, replacement, false)
+        .unwrap();
+    assert_eq!(restore().start_geofence.as_deref(), Some("Station"));
+    original.start_latitude = None;
+    let mut db = store.open().unwrap();
+    let tx = db.transaction().unwrap();
+    let unknown = restored_destination_in(&tx, vehicle, &original, &repaired, &stored).unwrap();
+    assert_eq!(unknown.start_geofence.as_deref(), Some("Depot"));
+}
+
+#[test]
 fn broken_drive_repair_plan_store_needs_attestation_and_changes_no_served_rows() {
     let (_directory, store) = try_test_store().unwrap();
     let rows = run(10, T0, 3);
