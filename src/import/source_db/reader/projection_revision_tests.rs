@@ -676,6 +676,13 @@ const LEDGER: &[Pin] = &[
             "A matching position prefix keeps a verified neighbouring JSON route readable during refresh. A different capture or restart still invalidates the range. The same source rows are imported and projected, with identical packs, digests and checkpoint encoding.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "df9b7a3f4836dee59252e7c3640e64a6ec333a8f7ba82b9c034803882ecc3eb0",
+        decision: Decision::NoOutputChange(
+            "Catalogue backups hold one deferred read snapshot across SQLite page batches. This bounds work under concurrent recorder commits without changing source reads, capture, projection rows, pack bytes or digests.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -756,6 +763,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "338478c7eabe6c19f950f2cb8f9053ed0824f4b7ec36a8553812e2a0d59e892d",
     "090266ffdb8ef551e3b8aaab7740c140fd409b3b248d54fb904fa9606fce1226",
     "2917d870fb0d98ca8bf500505782dd5af5fbd7fae2da1bff18ea1c1e5d2b3d82",
+    "23f4510942fd3cd979f7ae9b5035136e8a98c0a7e6305a01f59253ebb27c483a",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

@@ -529,6 +529,46 @@ fn backup_no_plaintext_staging() {
 }
 
 #[test]
+fn backup_catalogue_makes_progress_across_live_recorder_commits() {
+    let rig = rig();
+    let writer = rig.store.open().unwrap();
+    writer
+        .execute_batch(
+            "CREATE TABLE backup_test_marker(sequence INTEGER NOT NULL);
+             INSERT INTO backup_test_marker VALUES (0);
+             CREATE TABLE backup_test_history(payload BLOB);
+             INSERT INTO backup_test_history VALUES (zeroblob(3145728));",
+        )
+        .unwrap();
+    let steps = Rc::new(Cell::new(0));
+    let observed = Rc::clone(&steps);
+    set_hook(move |stage, _| {
+        if stage == "catalogue_step" {
+            observed.set(observed.get() + 1);
+            // Bound the writer so an unpinned backup fails instead of looping forever.
+            if observed.get() <= 8 {
+                writer
+                    .execute("UPDATE backup_test_marker SET sequence = sequence + 1", [])
+                    .unwrap();
+            }
+        }
+        HookAction::Continue
+    });
+    let copy = copy_catalogue_into_memory(&rig.store);
+    clear_hook();
+    let copy = copy.expect("online backup while the recorder is writing");
+    let sequence = |db: &rusqlite::Connection| {
+        db.query_row("SELECT sequence FROM backup_test_marker", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert!(steps.get() >= 2, "the fixture must span several batches");
+    assert_eq!(sequence(&rig.store.open().unwrap()), steps.get().min(8));
+    assert_eq!(sequence(&copy), 0, "a later commit restarted the page copy");
+}
+
+#[test]
 fn backup_no_plaintext_staging_catalogue_copy_is_memory_only() {
     let rig = rig();
     let memory = copy_catalogue_into_memory(&rig.store).expect("in-memory copy");

@@ -484,6 +484,22 @@ impl HubStore {
         Ok(true)
     }
 
+    /// Keep one WAL snapshot across the batches of an online backup.
+    /// Without a read transaction, each commit by the recorder can make
+    /// SQLite start copying again from the first page. BEGIN DEFERRED alone
+    /// does not open a read snapshot, so read the page count before step one.
+    pub(crate) fn backup_read_transaction(
+        source: &mut Connection,
+    ) -> Result<Transaction<'_>, StoreError> {
+        let snapshot = source
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(StoreError::Begin)?;
+        snapshot
+            .query_row("PRAGMA page_count", [], |_| Ok(()))
+            .map_err(StoreError::Query)?;
+        Ok(snapshot)
+    }
+
     /// Create one consistent SQLite catalogue backup through SQLite's online
     /// backup API. The destination must be a new Hub-owned file; packs are
     /// intentionally handled by a separate immutable-object backup step.
@@ -500,10 +516,12 @@ impl HubStore {
                 destination.to_path_buf(),
             ));
         }
-        let source = self.open()?;
+        let mut source = self.open()?;
+        let snapshot = Self::backup_read_transaction(&mut source)?;
         let mut backup_destination = Connection::open(destination).map_err(StoreError::Open)?;
-        let result = Backup::new(&source, &mut backup_destination)
+        let result = Backup::new(&snapshot, &mut backup_destination)
             .and_then(|backup| backup.run_to_completion(128, Duration::ZERO, None));
+        drop(snapshot);
         drop(backup_destination);
         match result {
             Ok(()) => {

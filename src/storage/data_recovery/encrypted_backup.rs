@@ -459,7 +459,8 @@ fn cancelled(cancel: Option<&AtomicBool>) -> Result<(), DataRecoveryError> {
 
 /// A test seam: stages are "space_measured" (the scratch folder, after the
 /// needs are measured and before any scratch exists), "publication_busy"
-/// (between attempts at the publication lock), "scratch_copied" (the
+/// (between attempts at the publication lock), "catalogue_step" (between
+/// successful page batches), "scratch_copied" (the
 /// encrypted image, under the gate), "catalogue_copied" (under the gate), "catalogue_sealed", "write", "record", "before_publish" and
 /// "rotate_remove". Production builds compile this to nothing.
 #[cfg(test)]
@@ -825,13 +826,17 @@ fn live_catalogue_bytes(store: &HubStore) -> Result<u64, DataRecoveryError> {
 /// Copy `source` into `destination` with the online backup API, a few pages
 /// at a time; `too_large` stops a copy that grows past `limit_bytes`.
 fn step_backup(
-    source: &Connection,
+    source: &mut Connection,
     destination: &mut Connection,
     page_size: u64,
     limit_bytes: u64,
     too_large: impl Fn() -> DataRecoveryError,
 ) -> Result<(), DataRecoveryError> {
-    let backup = Backup::new(source, destination).map_err(DataRecoveryError::CatalogueIdentity)?;
+    // Hold the read snapshot only while copying, never during scratch
+    // preparation, encryption, verification or retention.
+    let snapshot = HubStore::backup_read_transaction(source)?;
+    let backup =
+        Backup::new(&snapshot, destination).map_err(DataRecoveryError::CatalogueIdentity)?;
     let mut busy = 0_u32;
     loop {
         match backup
@@ -839,7 +844,14 @@ fn step_backup(
             .map_err(DataRecoveryError::CatalogueIdentity)?
         {
             StepResult::Done => break,
-            StepResult::More => busy = 0,
+            StepResult::More => {
+                busy = 0;
+                #[cfg(test)]
+                hook(
+                    "catalogue_step",
+                    Path::new(snapshot.path().expect("live catalogue path")),
+                )?;
+            }
             _ => {
                 busy += 1;
                 if busy > BACKUP_BUSY_RETRIES {
@@ -866,7 +878,7 @@ fn step_backup(
 pub(super) fn copy_catalogue_into_memory(
     store: &HubStore,
 ) -> Result<Connection, DataRecoveryError> {
-    let source = store.open()?;
+    let mut source = store.open()?;
     let (page_size, image_bytes) = catalogue_geometry(&source)?;
     let too_large = || {
         invalid(format!(
@@ -883,7 +895,7 @@ pub(super) fn copy_catalogue_into_memory(
         .execute_batch("PRAGMA temp_store = MEMORY;")
         .map_err(DataRecoveryError::CatalogueIdentity)?;
     step_backup(
-        &source,
+        &mut source,
         &mut memory,
         page_size,
         MAX_CATALOGUE_IMAGE_BYTES,
@@ -976,7 +988,7 @@ fn copy_catalogue_into_scratch(
     prepared: &PreparedScratch,
 ) -> Result<(Connection, EncryptedScratch), DataRecoveryError> {
     let limit = prepared.limit;
-    let source = store.open()?;
+    let mut source = store.open()?;
     let (page_size, image_bytes) = catalogue_geometry(&source)?;
     refuse_over_budget(image_bytes, scratch_need(image_bytes)?, limit.budget)?;
     let room = limit
@@ -997,7 +1009,7 @@ fn copy_catalogue_into_scratch(
     hook("scratch_attached", &scratch.image())?;
     scratch.create_private_file(SCRATCH_COPY)?;
     let mut copy = open_scratch_database(&scratch.path(SCRATCH_COPY))?;
-    step_backup(&source, &mut copy, page_size, room, too_large)?;
+    step_backup(&mut source, &mut copy, page_size, room, too_large)?;
     Ok((copy, scratch))
 }
 
