@@ -67,6 +67,31 @@ The existing `recorderFreshness` field remains available. Windowed,
 disabled, history-only and Fleet Telemetry configurations keep their
 existing reporting. The watchdog never contacts the vehicle.
 
+For Linux `always_on` polling, check the service log for
+`prepared recorder reserve`, `released recorder reserve` and
+`recorder reserve unavailable`. A running collector tries to hold 32 MiB
+on the catalogue filesystem in an anonymous file. It needs at least
+128 MiB available and will skip an allocation that would take a working
+publisher below its two-pack minimum. The filesystem must support anonymous
+files and real preallocation. The OS releases the allocation on process
+exit. Below 8 MiB available, a collector write or heartbeat can release it
+early. The heartbeat checks whether it can reallocate at most once a minute.
+
+Treat a release as urgent. Other writes can use the same space. Expand the
+volume or free space outside the Hub data, then verify durable writes,
+open sessions, reader progress and backlog separately. Leave the catalogue,
+WAL, packs and recovery copies intact. `availableBytes` reports space
+currently available, excluding any held reserve. Publishing may need more
+free space than capture.
+
+If a continuous polling tick fails to store a snapshot, the running
+collector remembers its earliest failed receipt for that car. A successful
+tick with a fresh snapshot or discovery for the same car records an alerting
+`hub_down` gap. These are local receipt times. A process lost before recovery
+can lose that pending evidence. Check the run-wide downtime record, service
+log and source evidence as well. A resumed session cannot supply missing
+measurements by itself.
+
 Also inspect the Debian supervisor:
 
 ```sh

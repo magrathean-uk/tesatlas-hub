@@ -1098,7 +1098,22 @@ async fn commit_tick(
     // batch is dropped with the run, and the loop ends with the sensitive failure.
     scheduler.check_write("tick-commit")?;
     let mut tick = scheduler.take_tick();
-    let other_writes = tick_needs_transaction(scheduler, &batch, &tick);
+    // A publication also resolves identities for the other scheduled cars.
+    // Only a fresh result for the affected car can end its capture gap.
+    let mut recovered = BTreeMap::new();
+    if !scheduler.failed_snapshots.is_empty() {
+        let observations = batch
+            .snapshots
+            .iter()
+            .map(|item| item.vehicle.id)
+            .chain(batch.discoveries.iter().map(|item| item.vehicle.id));
+        for id in observations {
+            if let Some(&first) = scheduler.failed_snapshots.get(&id) {
+                recovered.insert(id, first);
+            }
+        }
+    }
+    let other_writes = !recovered.is_empty() || tick_needs_transaction(scheduler, &batch, &tick);
     // The request counters join the tick (C3 R5, R25): Fleet polling writes them in
     // every commit that has any change, the Owner-wire counts ride on a commit that
     // happens anyway or wait for their hourly flush. A transaction a discovery needs
@@ -1139,7 +1154,7 @@ async fn commit_tick(
             Ok(gate) => Some(gate),
             Err(error) => {
                 log_commit_failure(&CollectorError::from(error));
-                scheduler.commit_failed(tick, now);
+                scheduler.failed_capture_tick(tick, &batch, now);
                 return Ok(TickOutcome::Failed);
             }
         }
@@ -1149,7 +1164,7 @@ async fn commit_tick(
             Err(crate::db::StoreError::PublicationGateBusy) => None,
             Err(error) => {
                 log_commit_failure(&CollectorError::from(error));
-                scheduler.commit_failed(tick, now);
+                scheduler.failed_capture_tick(tick, &batch, now);
                 return Ok(TickOutcome::Failed);
             }
         }
@@ -1184,12 +1199,12 @@ async fn commit_tick(
             Ok(None) => unregistered.push(vehicle),
             Err(error) => {
                 log_commit_failure(&error);
-                scheduler.commit_failed(tick, now);
+                scheduler.failed_capture_tick(tick, &batch, now);
                 return Ok(TickOutcome::Failed);
             }
         }
     }
-    let rows = tick.to_rows_write(now_ms);
+    let mut rows = tick.to_rows_write(now_ms);
     scheduler.check_write("tick-transaction")?;
     let guard = scheduler.write_guard();
     // The intake latency (M04-T11) is measured only for a run that knows its window
@@ -1223,6 +1238,17 @@ async fn commit_tick(
                 registered.insert(vehicle.id, identity.clone());
                 fresh.push((vehicle.clone(), identity));
                 wrote = true;
+            }
+            // The same lease can recover without a restart. A second
+            // failure rolls back the gap and keeps its first receipt time.
+            for (&id, &received) in &recovered {
+                rows.gap_inserts.push(crate::db::CollectorGapInsert {
+                    vehicle_id: Some(registered[&id].hub_id),
+                    kind: "hub_down".to_owned(),
+                    started_at_ms: received,
+                    ended_at_ms: Some(now_ms.max(received)),
+                    alert: true,
+                });
             }
             let output = write_tick_in_transaction(
                 commit.store,
@@ -1275,10 +1301,15 @@ async fn commit_tick(
         Err(error) if ends_the_run(&error) => return Err(error),
         Err(error) => {
             log_commit_failure(&error);
-            scheduler.commit_failed(tick, now);
+            scheduler.failed_capture_tick(tick, &batch, now);
             return Ok(TickOutcome::Failed);
         }
     };
+    if wrote {
+        for id in recovered.keys() {
+            scheduler.failed_snapshots.remove(id);
+        }
+    }
     // Durable now (or, for a list that changed nothing, known to be stored).
     for (vehicle, identity) in fresh {
         identities.remember(&vehicle, identity);
@@ -1500,6 +1531,20 @@ fn recover_deferred_publications(
     }
     identities.defer_publication(found);
     identities.deferred_recovered = true;
+}
+
+impl VehicleScheduler {
+    fn failed_capture_tick(&mut self, tick: PendingTick, batch: &TickBatch, now: Instant) {
+        if self.continuous_recording {
+            for item in &batch.snapshots {
+                self.failed_snapshots
+                    .entry(item.vehicle.id)
+                    .and_modify(|first| *first = (*first).min(item.received_at_ms))
+                    .or_insert(item.received_at_ms);
+            }
+        }
+        self.commit_failed(tick, now);
+    }
 }
 
 /// One log line for a tick that could not be stored (C3 R6, R9): the class is

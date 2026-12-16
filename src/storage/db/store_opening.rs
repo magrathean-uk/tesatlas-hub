@@ -222,6 +222,8 @@ impl HubStore {
             publication_lock_path: publication_lock_path(data_dir),
             immutable_snapshot: None,
             stream_audit_failed_cars: std::sync::Arc::default(),
+            #[cfg(target_os = "linux")]
+            recording_space: None,
             #[cfg(test)]
             stream_fault: Arc::new(Mutex::new(None)),
             #[cfg(test)]
@@ -610,6 +612,8 @@ impl HubStore {
             publication_lock_path: publication_lock_path(data_dir),
             immutable_snapshot,
             stream_audit_failed_cars: std::sync::Arc::default(),
+            #[cfg(target_os = "linux")]
+            recording_space: None,
             #[cfg(test)]
             stream_fault: Arc::new(Mutex::new(None)),
             #[cfg(test)]

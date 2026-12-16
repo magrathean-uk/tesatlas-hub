@@ -1508,6 +1508,9 @@ struct VehicleScheduler {
     /// A continuous recorder must watch a parked online car even if
     /// repeated transport failures leave its stream unavailable.
     continuous_recording: bool,
+    /// Earliest local receipt lost to a failed storage tick, by car. This
+    /// evidence must survive each rollback, outside the tick baseline.
+    failed_snapshots: BTreeMap<VehicleId, i64>,
     /// The cars whose stream power gate the loop must revoke (C3 R36): the
     /// dispatcher's events and every transition into Suspended. The scheduler only
     /// records them; the loop owns the gates.
@@ -1585,6 +1588,7 @@ impl VehicleScheduler {
             alert_gaps_unnotified: 0,
             stream_delivery: mode == crate::config::CollectorMode::Legacy,
             continuous_recording: false,
+            failed_snapshots: BTreeMap::new(),
             gate_revocations: BTreeSet::new(),
             write_guard: None,
         }

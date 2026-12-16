@@ -842,6 +842,8 @@ impl HubStore {
             publication_lock_path: publication_lock_path(destination),
             immutable_snapshot: None,
             stream_audit_failed_cars: std::sync::Arc::default(),
+            #[cfg(target_os = "linux")]
+            recording_space: None,
             #[cfg(test)]
             stream_fault: Arc::new(Mutex::new(None)),
             #[cfg(test)]
@@ -1118,6 +1120,8 @@ impl HubStore {
         now_ms: i64,
     ) -> Result<(), StoreError> {
         validate_timestamp("collector heartbeat", now_ms)?;
+        #[cfg(target_os = "linux")]
+        self.check_recording_space(true);
         let lease_until_ms = supervised_collector_lease_deadline(now_ms)?;
         let connection = self.open()?;
         let changed = connection

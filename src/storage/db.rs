@@ -362,6 +362,8 @@ pub struct HubStore {
     /// this store's clones, because the store that refused a receipt would refuse a
     /// write of this signal too. Readiness reads it beside the stored rows.
     stream_audit_failed_cars: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(target_os = "linux")]
+    recording_space: Option<std::sync::Arc<std::sync::Mutex<RecordingSpace>>>,
     #[cfg(test)]
     stream_fault: Arc<Mutex<Option<StreamFaultPoint>>>,
     #[cfg(test)]
@@ -645,6 +647,8 @@ impl StreamObservationWriter {
         car_id: i64,
         now: Instant,
     ) -> Result<StreamObservationResult, StoreError> {
+        #[cfg(target_os = "linux")]
+        self.store.check_recording_space(false);
         let flush = self
             .last_device_flush
             .is_none_or(|at| now.saturating_duration_since(at) >= STREAM_DEVICE_FLUSH_INTERVAL);
@@ -1574,6 +1578,8 @@ include!("db/pack_offers.rs");
 include!("db/stable_chunks.rs");
 include!("db/frozen_physical_base.rs");
 include!("db/live_sync.rs");
+#[cfg(target_os = "linux")]
+include!("db/recording_space.rs");
 include!("db/import_finalization.rs");
 include!("db/lineage_verification.rs");
 include!("db/lineage_digest_cache.rs");

@@ -556,6 +556,8 @@ impl HubStore {
     where
         E: From<StoreError>,
     {
+        #[cfg(target_os = "linux")]
+        self.check_recording_space(false);
         let mut connection = self.open()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)

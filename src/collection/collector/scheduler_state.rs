@@ -7,9 +7,9 @@
 // neither grows past the layout gate; both are included into the collector
 // module.
 
-/// The kinds of collection gap the scheduler raises (C3 R4, R8). The gaps
-/// `hub_down` and `hub_stopped` belong to the start and stop of a run and are
-/// written by the store (`begin_collector_run`, `end_collector_run`).
+/// The kinds of open collection gap the scheduler manages (C3 R4, R8).
+/// The store owns run-wide `hub_down` and `hub_stopped` gaps. A failed
+/// continuous snapshot creates a closed, car-specific `hub_down` on recovery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum GapKind {
     HostSuspended,

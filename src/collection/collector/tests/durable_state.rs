@@ -2973,3 +2973,5 @@ fn intake_latency_belongs_to_one_window_and_survives_its_retries() {
     assert_eq!(restarted.status(&window_b)["count"], 1);
     assert_eq!(restarted.status(&intake_window(13))["count"], 0);
 }
+
+include!("storage_pressure.rs");

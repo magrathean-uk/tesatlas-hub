@@ -144,6 +144,11 @@ where
     // configuration changed, and close or record the downtime gap, before any
     // other start step.
     write_guard.check("start-run")?;
+    #[cfg(target_os = "linux")]
+    let recording_store =
+        store.for_recording_run(config.collector.mode == crate::config::CollectionMode::AlwaysOn);
+    #[cfg(target_os = "linux")]
+    let store = &recording_store;
     let collector_start = start_collector_run_with_identity(
         store,
         config,
@@ -1802,7 +1807,11 @@ fn renew_supervised_collector_heartbeat_at(
     match store.heartbeat_supervised_collector_lease(lease, state, now_ms) {
         Ok(()) => Ok(()),
         Err(StoreError::SupervisedCollectorLeaseWrite(error)) => {
-            tracing::warn!(%error, "supervised collector heartbeat deferred by local SQLite contention");
+            if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+                tracing::warn!(target: "recorder.capacity", "collector heartbeat could not be stored because the volume is full");
+            } else {
+                tracing::warn!(%error, "supervised collector heartbeat write deferred");
+            }
             Ok(())
         }
         Err(error) => Err(error.into()),

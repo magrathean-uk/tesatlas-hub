@@ -57,6 +57,11 @@ where
     // C3 R7 step 1 and R8, before any other start step. Fleet polling has no
     // stream endpoint.
     write_guard.check("start-run")?;
+    #[cfg(target_os = "linux")]
+    let recording_store =
+        store.for_recording_run(config.collector.mode == crate::config::CollectionMode::AlwaysOn);
+    #[cfg(target_os = "linux")]
+    let store = &recording_store;
     let collector_start = start_collector_run_with_identity(store, config, &cadence, "", previous_heartbeat_ms, &credential_identity)?;
     let (collector_state, collector_state_rx) = watch::channel(SupervisedCollectorState::Active);
     let (heartbeat_shutdown, heartbeat_stop) = oneshot::channel();
@@ -125,6 +130,8 @@ where
         crate::config::CollectorMode::FleetPolling,
         Instant::now(),
     );
+    scheduler.continuous_recording =
+        config.collector.mode == crate::config::CollectionMode::AlwaysOn;
     scheduler.guard_writes_with(write_guard.clone());
     // C3 R2: every read of time in the loop goes through the scheduler's clock.
     let clock = Arc::clone(&scheduler.clock);
