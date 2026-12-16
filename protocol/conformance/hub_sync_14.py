@@ -86,7 +86,9 @@ def _bounded_json(raw, limit, label, **decoders):
     if len(raw.encode("utf-8") if isinstance(raw, str) else raw) > limit:
         raise ContractError(f"{label} exceeds byte limit")
     try:
-        return _strict_json(raw, **decoders)
+        # json.loads(bytes) also accepts UTF-16 and UTF-32. Wire JSON is UTF-8.
+        text = raw if isinstance(raw, str) else raw.decode("utf-8")
+        return _strict_json(text, **decoders)
     except _RequestIntegerError:
         raise
     except (UnicodeDecodeError, ValueError) as exc:

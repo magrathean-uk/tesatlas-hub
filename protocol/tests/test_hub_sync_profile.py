@@ -32,6 +32,20 @@ class HubSyncProfileTests(unittest.TestCase):
     def fixture(self, name):
         return json.loads((PROFILE / "examples" / (name + ".json")).read_text())
 
+    def test_named_422_cases_require_the_expected_error_code(self):
+        cases = json.loads((PROFILE / "cases.json").read_text())["cases"]
+        for name in ("unknown-base-receipt", "invalid-schema-range"):
+            case = next(item for item in cases if item["id"] == "changes-since-error-" + name)
+            fixtures = {case[key]: self.fixture(case[key].removesuffix("-v1"))
+                        for key in ("request_fixture", "response_fixture") if key in case}
+            self.assertEqual(self.sync._case_errors(case, fixtures, PROFILE), [])
+            for code in ("invalid_request", "invalid_schema_range", "unknown_base_receipt"):
+                if code != name.replace("-", "_"):
+                    with self.subTest(case=name, code=code):
+                        fixtures[case["response_fixture"]]["response"]["body"]["code"] = code
+                        self.assertEqual(self.sync._case_errors(case, fixtures, PROFILE),
+                                         ["sync error code does not match case"])
+
     def test_raw_noop_406_checks_empty_bytes_and_cache_policy_before_json(self):
         unavailable = self.fixture("sync-noop-unavailable")["response"]
         status = unavailable["status"]

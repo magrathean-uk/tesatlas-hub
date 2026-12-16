@@ -407,13 +407,14 @@ def run_cases(root=PROFILE):
     for case in read_json(root / "cases.json")["cases"]:
         errors = []
         try:
+            # The legacy exchange and checkpoint upgrade have no response fixture.
+            expected_status = 200
             if "response_fixture" in case:
                 response = fixtures[case["response_fixture"]][1]
                 body = next(response[key] for key in ("receipt", "no_op", "hint") if key in response)
-                if (case["status"] == 409) != (body["kind"] == "rebase_required"):
-                    errors.append("case status does not match the response kind")
-            elif case["validator"] in ("legacy_exchange", "checkpoint_upgrade") and case["status"] != 200:
-                # A 1.4 receipt or no-op and a bootstrap manifest are 200 answers; there is no response fixture to compare.
+                if body["kind"] == "rebase_required":
+                    expected_status = 409
+            if type(case["status"]) is not int or case["status"] != expected_status:
                 errors.append("case status does not match the response kind")
             _run_case(case, root, fixtures)
         except KeyError as error:

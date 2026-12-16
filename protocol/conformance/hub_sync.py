@@ -1186,6 +1186,14 @@ def _case_errors(case, fixtures, root):
             value = response.get("response")
             if not isinstance(value, dict) or value.get("status") != status:
                 return ["sync error fixture status does not match case"]
+            # These cases share an HTTP status but exercise distinct protocol errors.
+            expected_code = {
+                "changes-since-error-unknown-base-receipt": "unknown_base_receipt",
+                "changes-since-error-invalid-schema-range": "invalid_schema_range",
+            }.get(case.get("id"))
+            if expected_code is not None and (not isinstance(value.get("body"), dict)
+                                              or value["body"].get("code") != expected_code):
+                return ["sync error code does not match case"]
             if status == 406 and request_errors != ["schema version range is unsupported"]:
                 return ["unsupported-range response lacks an unsupported request"]
             headers = {"Cache-Control": item for key, item in value.get("headers", {}).items() if key == "cache_control"}

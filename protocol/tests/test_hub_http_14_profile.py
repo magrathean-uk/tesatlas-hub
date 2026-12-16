@@ -59,11 +59,13 @@ class HubHttp14ProfileTests(unittest.TestCase):
     def test_cases_cover_each_state_and_old_clients(self):
         cases = {case['id']: case for case in load(PROFILE / 'cases.json')['cases']}
         self.assertEqual(cases['http14-no-header-is-1-3-0']['request_headers'], {})
-        self.assertEqual(cases['http14-gap-is-partial']['expect']['elevation_coverage'], 'partial')
-        self.assertEqual(cases['http14-invalid-is-partial']['expect']['elevation_coverage'], 'partial')
-        filled = cases['http14-filled-gap-is-complete-and-republished']['expect']
-        self.assertEqual((filled['elevation_coverage'], filled['drive_republished']), ('complete', True))
-        self.assertEqual(cases['http14-insufficient-is-unknown']['expect']['elevation_coverage'], 'unknown')
+        partial = {'ascent': 20, 'descent': 0, 'elevation_coverage': 'partial'}
+        self.assertEqual(cases['http14-gap-is-partial']['expect'], partial)
+        self.assertEqual(cases['http14-invalid-is-partial']['expect'], partial)
+        self.assertEqual(cases['http14-filled-gap-is-complete-and-republished']['expect'],
+                         {'ascent': 20, 'descent': 0, 'elevation_coverage': 'complete', 'drive_republished': True})
+        self.assertEqual(cases['http14-insufficient-is-unknown']['expect'],
+                         {'ascent': None, 'descent': None, 'elevation_coverage': 'unknown'})
 
     def test_checksums_cover_every_file(self):
         lines = (PROFILE / 'SHA256SUMS').read_text(encoding='utf-8').splitlines()

@@ -560,6 +560,8 @@ class LiveOverlayProfileTests(unittest.TestCase):
             document = json.loads((root / "cases.json").read_text())
             by_id = {case["id"]: case for case in document["cases"]}
             by_id["live-advance"]["expected_errors"] = ["live sequence gap"]
+            by_id["live-bootstrap-then-overlay"]["status"] = 200.0
+            by_id["live-no-op-when-current"]["status"] = 500
             by_id["live-gap-rejected"]["expected_errors"] = []
             by_id["live-rebase-after-import"]["status"] = 200
             # A negative case with the wrong status must not pass because its own expected error still occurs.
@@ -573,6 +575,10 @@ class LiveOverlayProfileTests(unittest.TestCase):
             (root / "cases.json").write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
             results = {item["case_id"]: item for item in self.contract.run_cases(root)}
         self.assertFalse(results["live-advance"]["passed"])
+        for name in ("live-bootstrap-then-overlay", "live-no-op-when-current"):
+            with self.subTest(case=name):
+                self.assertFalse(results[name]["passed"])
+                self.assertEqual(results[name]["errors"], ["case status does not match the response kind"])
         self.assertFalse(results["live-gap-rejected"]["passed"])
         self.assertFalse(results["live-rebase-after-import"]["passed"])
         self.assertFalse(results["live-wrong-head-rejected"]["passed"])
@@ -583,7 +589,7 @@ class LiveOverlayProfileTests(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertFalse(results[name]["passed"])
                 self.assertEqual(results[name]["errors"], ["case status does not match the response kind"])
-        self.assertTrue(results["live-no-op-when-current"]["passed"])
+        self.assertTrue(results["live-rebase-after-retention"]["passed"])
 
     def test_case_guards_refuse_an_unknown_validator_and_a_fixture_outside_the_14_profile(self):
         with tempfile.TemporaryDirectory() as directory:
