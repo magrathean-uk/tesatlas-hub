@@ -1000,6 +1000,15 @@ impl FleetApi {
             .bearer_auth(access_token.expose());
         let raw_json: Value = self.execute_json(request).await?;
         let secrets = ProviderSecrets::new(&[access_token.expose(), refresh_token.expose()]);
+        // The REST id can be absent, and vehicle_id is a different
+        // (streaming) identity. Check the VIN supplied by the provider
+        // before projection can discard a malformed value or scrub it.
+        if let Some(supplied) = raw_json.get("response").and_then(|response| response.get("vin"))
+            && !supplied.is_null()
+            && supplied.as_str().and_then(|value| VehicleVin::parse(value).ok()).as_ref() != Some(vin)
+        {
+            return Err(FleetApiError::InvalidResponse);
+        }
         VehicleData::from_provider_raw_json(vehicle_id, raw_json, &secrets)
             .map_err(|_| FleetApiError::InvalidResponse)
     }
