@@ -89,6 +89,14 @@ Set `online_poll_seconds` and `charging_poll_seconds` independently to
 override these defaults. An interruption entirely between reads may be
 invisible even when the stream is healthy.
 
+After the vehicle list reports a car awake, a full read can catch a charge
+even when the parked stream shows zero power. For a direct Owner login in
+always-on mode a confirmed drive or charge clears the previous idle wake
+limit for that car. A new sleep and wake can then trigger another read.
+Repeated idle wakes still share the configured suspension interval. A
+charge with no stream signal entirely inside that idle interval can be
+missed. The Hub sends no wake command.
+
 Verify that the collector holds its lease and the selected car's durable
 observation advances when the car is in use. A responsive service or an open
 window alone cannot establish that the car is being recorded.

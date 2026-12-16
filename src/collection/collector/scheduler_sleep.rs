@@ -279,7 +279,10 @@ fn end_suspension_for_unusable_stream(
 ///   Suspended until `last_wake_read + suspend_min` (`wake_read_limited`). A car
 ///   that flaps between asleep and online every few minutes would otherwise get one
 ///   read per flap; this bounds wake reads to one per `suspend_min` per car, and
-///   with it their Fleet cost.
+///   with it their Fleet cost. In direct Owner continuous recording a
+///   snapshot confirming a drive or charge ends that idle guard. The next
+///   independent wake then qualifies for a read even if parked stream
+///   power stays at zero. Idle responses leave the guard in force.
 fn online_after_sleep(
     timing: &Timing,
     vehicle: &mut ScheduledVehicle,

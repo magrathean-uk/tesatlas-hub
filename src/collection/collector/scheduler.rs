@@ -2143,6 +2143,15 @@ impl VehicleScheduler {
         }
         let mut revoke = false;
         let mut suspend_again = false;
+        // A snapshot proving real use ends the idle wake guard for this
+        // car. A separate charge after its next sleep may have no power
+        // signal in the stream. Idle wake flaps still share one read.
+        if self.continuous_recording
+            && self.mode == crate::config::CollectorMode::Legacy
+            && matches!(phase, PollPhase::Driving | PollPhase::Charging)
+        {
+            vehicle.last_wake_read = None;
+        }
         if phase.is_session() {
             let reason = if gated {
                 "use_evidence_stream"

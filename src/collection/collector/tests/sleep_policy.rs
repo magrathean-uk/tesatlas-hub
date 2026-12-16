@@ -572,6 +572,86 @@ fn ct25_a_wake_read_inside_the_suspension_length_is_limited() {
 }
 
 #[test]
+fn continuous_recorder_rechecks_a_fresh_wake_after_a_confirmed_drive_or_charge() {
+    // A parked stream can show zero power throughout a charge. The next
+    // independent wake must get a snapshot, even inside the idle guard.
+    for (phase, mode, continuous, expect_read) in [
+        (
+            PollPhase::Charging,
+            crate::config::CollectorMode::Legacy,
+            true,
+            true,
+        ),
+        (
+            PollPhase::Driving,
+            crate::config::CollectorMode::Legacy,
+            true,
+            true,
+        ),
+        (
+            PollPhase::Updating,
+            crate::config::CollectorMode::Legacy,
+            true,
+            false,
+        ),
+        (
+            PollPhase::Charging,
+            crate::config::CollectorMode::Legacy,
+            false,
+            false,
+        ),
+        (
+            PollPhase::Charging,
+            crate::config::CollectorMode::Provider,
+            true,
+            false,
+        ),
+    ] {
+        let mut core = Core::owner();
+        core.scheduler.continuous_recording = continuous;
+        core.scheduler.mode = mode;
+        let id = core_id(1);
+        let t1 = core.at(600);
+        asleep_then_online(&mut core, t1);
+        assert_eq!(core.scheduler.due_vehicles(t1), vec![id]);
+        core.scheduler.vehicle_succeeded(id, phase, false, t1);
+        let end = t1 + Duration::from_secs(60);
+        clock_to(&core, end);
+        core.scheduler
+            .vehicle_succeeded(id, PollPhase::Online, true, end);
+        for (seconds, state) in [(90, "asleep"), (160, "online")] {
+            let now = t1 + Duration::from_secs(seconds);
+            clock_to(&core, now);
+            core.scheduler
+                .accept_discovery(vec![core_vehicle(1, state)], now);
+            let expected = expect_read && state == "online";
+            let due = core.scheduler.due_vehicles(now);
+            assert_eq!(
+                due,
+                if expected { vec![id] } else { vec![] },
+                "{phase:?} {mode:?} {continuous} {state}"
+            );
+            if expected {
+                assert_eq!(core.scheduler.vehicles[&id].reason, "wake_read");
+                core.scheduler.stream_healthy(id, now);
+                core.scheduler
+                    .vehicle_succeeded(id, PollPhase::Online, true, now);
+                assert_eq!(core.scheduler.vehicles[&id].last_wake_read, Some(now));
+            }
+        }
+        // One idle response reinstates the bound. Repeated flaps stay quiet.
+        for (seconds, state) in [(200, "asleep"), (280, "online")] {
+            let now = t1 + Duration::from_secs(seconds);
+            clock_to(&core, now);
+            core.scheduler
+                .accept_discovery(vec![core_vehicle(1, state)], now);
+            assert!(core.scheduler.due_vehicles(now).is_empty());
+        }
+        assert_eq!(core.scheduler.vehicles[&id].reason, "wake_read_limited");
+    }
+}
+
+#[test]
 fn continuous_recorder_shortens_a_single_stream_start_only_on_a_read_limited_wake() {
     for case in [
         "wake", "offline", "windowed", "provider", "retry", "service", "disabled",
