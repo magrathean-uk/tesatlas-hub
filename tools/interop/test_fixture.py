@@ -64,6 +64,25 @@ class ConfigTests(unittest.TestCase):
             fixture.seed_command(implicit, seed, output, 12345),
         )
 
+    def test_current_time_binds_the_seed_and_receipt_but_not_history(self):
+        at = 1_800_000_000_000
+        original = json.loads(fixture.scenario_source(self.config).read_bytes())
+        self.config["current_at_ms"] = at
+        config = self.load()
+        self.assertEqual(fixture.seed_command(config, self.executable, self.root, 12345)[-2:],
+                         ["--current-at-ms", str(at)])
+        path, digest = fixture.copy_selected_scenario(self.root, config)
+        expected = json.loads(path.read_bytes())
+        self.assertEqual(digest, hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertEqual(expected["current"]["observed_at_ms"], at)
+        self.assertEqual(expected["later_current"]["observed_at_ms"], at + 60_000)
+        self.assertEqual(expected["charge"], original["charge"])
+        self.assertEqual(expected["drives"], original["drives"])
+        for invalid in (True, 0, 2**53, str(at)):
+            self.config["current_at_ms"] = invalid
+            with self.assertRaisesRegex(ValueError, "observation time"):
+                self.load()
+
     def test_default_scenario_refuses_hub_http_1_0_0(self):
         self.config["profile_id"] = "hub-http-v1@1.0.0"
         with self.assertRaisesRegex(ValueError, "scenario profile binding"):

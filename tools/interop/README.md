@@ -41,6 +41,14 @@ and hashes both executables, creates a supported one-use pairing invitation,
 starts the TLS server, and writes a private `ready.json` evidence record. The
 `hub-http-v1@1.3.0` runner does not accept that file as its descriptor.
 
+For the default two-car scenario on a Linux release build, set optional
+`current_at_ms` to the current Unix time in milliseconds minus 60,000 immediately
+before launching. This keeps the first and second synthetic observations within
+the real server's freshness window. The second reading is exactly 60 seconds
+later. The private scenario file and its checksum cover the selected timestamps.
+All historical drive and charge times stay fixed. Omit the key to reproduce the
+original dated fixture. Other scenarios reject it.
+
 The seed writes an owner-private marker, `hub/fixture-summary-clock-ms`, in the
 fixture root; only a source run in development mode `fixture` reads it, to serve
 the current summary at the fixture's own measurement time (the newest seeded

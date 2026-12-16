@@ -84,10 +84,15 @@ def read_private_json(path):
 
 def load_config(path):
     config = read_private_json(path)
-    allowed = {"binary", "seed_binary", "output_dir", "port", "lifetime_seconds", "profile_id", "profile_path", "profile_sha256", "allowed_origins", "scenario_id"}
+    allowed = {"binary", "seed_binary", "output_dir", "port", "lifetime_seconds", "profile_id", "profile_path", "profile_sha256", "allowed_origins", "scenario_id", "current_at_ms"}
     if not isinstance(config, dict) or set(config) - allowed:
         raise ValueError("unknown config fields")
     scenario_id = config.get("scenario_id", DEFAULT_SCENARIO_ID)
+    if "current_at_ms" in config:
+        at = config["current_at_ms"]
+        if (scenario_id != DEFAULT_SCENARIO_ID or type(at) is not int
+                or not 1_788_566_400_000 <= at <= 2**53 - 1 - 60_000):
+            raise ValueError("invalid default fixture observation time")
     expected_profile = (PHYSICAL_V3_PROFILE_ID
                         if scenario_id == PHYSICAL_V3_SCENARIO_ID
                         else HTTP_PROFILE_ID)
@@ -153,6 +158,11 @@ def scenario_source(config):
 def copy_selected_scenario(root, config):
     source = scenario_source(config)
     raw = source.read_bytes()
+    if "current_at_ms" in config:
+        expected = json.loads(raw)
+        expected["observed_at_ms"] = expected["current"]["observed_at_ms"] = config["current_at_ms"]
+        expected["later_current"]["observed_at_ms"] = config["current_at_ms"] + 60_000
+        raw = (json.dumps(expected, ensure_ascii=False, indent=2) + "\n").encode()
     destination = Path(root) / "scenario.json"
     fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as output:
@@ -180,6 +190,8 @@ def seed_command(config, seed_binary, output_dir, port):
     scenario_id = config.get("scenario_id", DEFAULT_SCENARIO_ID)
     if scenario_id != DEFAULT_SCENARIO_ID:
         command.extend(("--scenario", scenario_id))
+    if "current_at_ms" in config:
+        command.extend(("--current-at-ms", str(config["current_at_ms"])))
     return command
 
 

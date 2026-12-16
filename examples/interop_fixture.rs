@@ -3,7 +3,7 @@
 #[path = "../tests/interop/seed.rs"]
 mod seed;
 
-const USAGE: &str = "usage: interop_fixture (--expose-dynamic|--retire-dynamic|--restore-dynamic|--advance|--rotate-physical) OWNED_FIXTURE_DIRECTORY | --output NEW_ABSOLUTE_DIRECTORY (--port PORT [--source-id UUID --vehicle-id UUID --vin VIN --car-id ID] [--scenario viewer-r1-51-drives|physical-v3-public-513])";
+const USAGE: &str = "usage: interop_fixture (--expose-dynamic|--retire-dynamic|--restore-dynamic|--advance|--rotate-physical) OWNED_FIXTURE_DIRECTORY | --output NEW_ABSOLUTE_DIRECTORY (--port PORT [--source-id UUID --vehicle-id UUID --vin VIN --car-id ID] [--scenario viewer-r1-51-drives|physical-v3-public-513] [--current-at-ms EPOCH_MS])";
 
 const PHYSICAL_V3_FIXTURE_PORT: u16 = 21_445;
 const PHYSICAL_V3_FIXTURE_SOURCE_ID: uuid::Uuid =
@@ -47,6 +47,7 @@ fn run(args: &[String]) -> Result<serde_json::Value, Box<dyn std::error::Error>>
             std::path::Path::new(&args[1]),
         )?)?);
     }
+    let mut current_at_ms = None;
     let mut output = None;
     let mut port = None;
     let mut source_id = None;
@@ -58,6 +59,7 @@ fn run(args: &[String]) -> Result<serde_json::Value, Box<dyn std::error::Error>>
     while index < args.len() {
         let value = args.get(index + 1).ok_or(USAGE)?;
         match args[index].as_str() {
+            "--current-at-ms" if current_at_ms.is_none() => current_at_ms = Some(value.parse()?),
             "--output" if output.is_none() => output = Some(value),
             "--port" if port.is_none() => port = Some(value.parse()?),
             "--source-id" if source_id.is_none() => source_id = Some(value.parse()?),
@@ -90,7 +92,23 @@ fn run(args: &[String]) -> Result<serde_json::Value, Box<dyn std::error::Error>>
                 Scenario::ViewerR1 => seed::FixtureScenario::ViewerR1,
                 Scenario::PhysicalV3Public513 => seed::FixtureScenario::PhysicalV3Public513,
             };
-            let prepared = if matches!(scenario, Scenario::PhysicalV3Public513) {
+            let prepared = if let Some(at) = current_at_ms {
+                if !matches!(scenario, Scenario::B1)
+                    || source_id.is_some()
+                    || vehicle_id.is_some()
+                    || vin.is_some()
+                    || car_id.is_some()
+                {
+                    return Err(USAGE.into());
+                }
+                seed::prepare_with_current_time(
+                    std::path::Path::new(output),
+                    port,
+                    fixture_scenario,
+                    uuid::Uuid::new_v4(),
+                    at,
+                )?
+            } else if matches!(scenario, Scenario::PhysicalV3Public513) {
                 seed::prepare_with_scenario_and_source_id(
                     std::path::Path::new(output),
                     port,
