@@ -568,6 +568,13 @@ const LEDGER: &[Pin] = &[
             "Pin decoded inspection files across processes and sweep abandoned copies under the publication gate. Verification reads the same bytes and produces the same lineage and projection.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "7caec8311c990f1573fdd5c2eb2913e656face2670c0edb8f21c2f93c1331ef4",
+        decision: Decision::NoOutputChange(
+            "Watermark counts, writer space limits, rollback cleanup, recorder gaps and lease recovery affect accounting or failed writes. Repair capture retains the same candidate rows, and the bounded SQLite writer produces identical successful packs. The imported projection and capture are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -632,6 +639,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "8049ad86a0e89db9c70e9f8eebd9d33c875064a5d60c8fbb8715d3c508390db8",
     "b21357a59a80156112274c67167cf9a405bfb575db0d4972dc23f903ae24249f",
     "ae95cb395491300f09c2d18454e3c39831b0af5938aa8ab39d74fffe2d8a9d6a",
+    "b10d358b7e42b8f3ac4a665bb8c3bb377659051e6fddb2b9f2e952f25681d633",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
