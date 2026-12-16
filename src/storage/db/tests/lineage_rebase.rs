@@ -654,21 +654,46 @@ fn recovery_test_small_rig(
 
 #[test]
 fn design_later_106_c_fill_refuse_restart_rebase_and_delta_one_publishes_once() {
+    full_lineage_recovery(true);
+}
+
+#[test]
+fn full_import_lineage_and_closed_window_recover_without_a_collector_suffix() {
+    full_lineage_recovery(false);
+}
+
+fn full_lineage_recovery(collector_suffix: bool) {
     let temporary = crate::private_tempdir().expect("temporary store");
     let path = temporary.path();
     let mut store = HubStore::initialize(path).expect("store");
     let (vehicle, binding, mut lineage) = rebase_test_imported_base(&store);
     let vehicle_id = vehicle.vehicle_id;
     let limit = ProtocolLimits::default().max_chunks;
-    // Fill: imports up to the last slot, then one collector delta into it,
-    // so the full lineage ends in a collector span and holds a published
-    // change ("other mutations").
-    rebase_test_grow_to(&store, vehicle_id, &binding, &mut lineage, limit - 1);
-    rebase_test_queue_mutation(&store, vehicle_id, &binding, true);
-    assert!(matches!(rebase_test_replay(&store, rebase_test_now_ms()), Ok(1)));
+    assert_eq!(limit, 512);
+    if collector_suffix {
+        // Keep the mixed case with one previously published change.
+        rebase_test_grow_to(&store, vehicle_id, &binding, &mut lineage, limit - 1);
+        rebase_test_queue_mutation(&store, vehicle_id, &binding, true);
+        assert!(matches!(rebase_test_replay(&store, rebase_test_now_ms()), Ok(1)));
+    } else {
+        // The original failure has no collector spans to compact.
+        rebase_test_grow_to(&store, vehicle_id, &binding, &mut lineage, limit);
+        assert_eq!(rebase_test_live_spans(&store, vehicle_id), 0);
+        store
+            .open()
+            .expect("catalogue")
+            .execute(
+                "INSERT INTO collection_coverage(seq, grant_digest, opened_at_ms, closed_at_ms,
+                                                  gaps_json, vehicle_ends_json, sealed)
+                 VALUES(1, 'grant', 10000, 15000, '[]', NULL, 'handback')",
+                [],
+            )
+            .expect("closed window");
+    }
     assert_eq!(store.v2_lineage_pack_count(vehicle_id).expect("packs"), limit);
     recovery_test_hub_rows(&store, vehicle_id, binding.selected_car_id);
-    rebase_test_queue_mutation(&store, vehicle_id, &binding, false);
+    rebase_test_queue_mutation(&store, vehicle_id, &binding, !collector_suffix);
+    let queued = recovery_test_kept(&store);
     let full = recovery_test_lineage(&store, vehicle_id);
 
     // Crash table, before the request: a restart keeps the old head and the
@@ -689,6 +714,8 @@ fn design_later_106_c_fill_refuse_restart_rebase_and_delta_one_publishes_once() 
     // Crash table, request written: a restart finds it due and the step
     // rebases.
     store = recovery_test_restart(store, path);
+    assert_eq!(recovery_test_kept(&store), queued, "closed interval and pending change");
+    assert_eq!(recovery_test_lineage(&store, vehicle_id), full);
     let now = rebase_test_now_ms();
     assert!(crate::db::v2_lineage_rebase_due(path, now), "the start spawns the step");
     let outcomes = recovery_test_attempt(&store, now, V2LineageRebaseLimits::default(), &|| false);
@@ -749,6 +776,8 @@ fn design_later_106_c_fill_refuse_restart_rebase_and_delta_one_publishes_once() 
     assert_eq!(recovery_test_lineage(&store, vehicle_id), rebased);
     assert!(store.has_unpublished_sync_mutations(vehicle_id).expect("pending"));
     recovery_test_delta_one_once(&store, vehicle_id, &rebased);
+    assert_eq!(recovery_test_rows(&store, "collection_coverage"), queued[0]);
+    assert_eq!(recovery_test_rows(&store, "import_seam_links"), queued[1]);
     assert!(
         !crate::db::v2_lineage_rebase_due(path, i64::MAX / 2),
         "nothing is asked again"
