@@ -2811,12 +2811,13 @@ fn discard_unpublished_chunks(
     publication_gate: &PublicationGate,
     chunks: &[BuiltProjectionPack],
 ) -> Result<(), SourceDbImportError> {
-    for chunk in chunks {
-        if !chunk.may_remove_unpublished_file() {
-            continue;
-        }
-        store.remove_unretained_pack(publication_gate, chunk.metadata.sha256, &chunk.path)?;
-    }
+    store.remove_unretained_packs(
+        publication_gate,
+        chunks
+            .iter()
+            .filter(|chunk| chunk.may_remove_unpublished_file())
+            .map(|chunk| (chunk.metadata.sha256, chunk.path.as_path())),
+    )?;
     Ok(())
 }
 

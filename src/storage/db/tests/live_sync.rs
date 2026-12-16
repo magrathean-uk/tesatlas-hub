@@ -2175,3 +2175,174 @@ fn one_retired_manifest_decode_per_checkpoint_checks_every_binding() {
     ));
     assert_eq!(calls, 1);
 }
+
+#[test]
+fn one_retired_manifest_decode_per_candidate_batch() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_temp, store, deltas) = retired_suffix_fixture(16);
+    let gate = store.try_acquire_publication_gate().unwrap();
+    let content = store.packs_dir().join("sha256");
+    let mut objects = Vec::new();
+    for i in 0..8 {
+        let bytes = format!("unpublished candidate {i}");
+        let digest: Sha256Digest = hex::encode(Sha256::digest(bytes.as_bytes()))
+            .parse()
+            .unwrap();
+        let path = content.join(format!("{digest}.sqlite.zst"));
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        objects.push((digest, path));
+    }
+    for delta in &deltas {
+        let digest = delta.pack_digest;
+        objects.push((digest, content.join(format!("{digest}.sqlite.zst"))));
+    }
+    RETIRED_MANIFEST_DECODES.set(0);
+    let start = std::time::Instant::now();
+    let outcomes = store
+        .remove_unretained_packs(
+            &gate,
+            objects
+                .iter()
+                .map(|(digest, path)| (*digest, path.as_path())),
+        )
+        .unwrap();
+    assert_eq!(outcomes[..8], [PackCleanupOutcome::Removed; 8]);
+    assert_eq!(outcomes[8..], [PackCleanupOutcome::Retained; 16]);
+    let calls = RETIRED_MANIFEST_DECODES.get();
+    eprintln!(
+        "retired cleanup: {} candidates, {calls} decodes, {:?}",
+        objects.len(),
+        start.elapsed()
+    );
+    for (i, (_, path)) in objects.iter().enumerate() {
+        assert_eq!(path.is_file(), i >= 8);
+    }
+    assert_eq!(calls, 1);
+
+    // Cross a batch boundary. Retained files remain present and the eight
+    // previously removed objects are now missing in both passes.
+    RETIRED_MANIFEST_DECODES.set(0);
+    let again = store
+        .remove_unretained_packs(
+            &gate,
+            objects
+                .iter()
+                .chain(&objects)
+                .map(|(digest, path)| (*digest, path.as_path())),
+        )
+        .unwrap();
+    assert_eq!(again.len(), 48);
+    for batch in again.chunks_exact(objects.len()) {
+        assert_eq!(batch[..8], [PackCleanupOutcome::Missing; 8]);
+        assert_eq!(batch[8..], [PackCleanupOutcome::Retained; 16]);
+    }
+    assert_eq!(RETIRED_MANIFEST_DECODES.get(), 2);
+    assert!(objects.iter().skip(8).all(|(_, path)| path.is_file()));
+}
+
+#[test]
+fn unpublished_pack_cleanup_respects_a_live_backup_pin_until_expiry() {
+    let home = crate::private_tempdir().expect("private test store");
+    let store = HubStore::initialize(home.path()).unwrap();
+    let gate = store.try_acquire_publication_gate().unwrap();
+    let bytes = b"pinned while backup is streaming";
+    let digest: Sha256Digest = hex::encode(Sha256::digest(bytes)).parse().unwrap();
+    let path = store
+        .packs_dir()
+        .join("sha256")
+        .join(format!("{digest}.sqlite.zst"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, bytes).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    let writer = store.open().unwrap();
+    writer
+        .execute(
+            "INSERT INTO backup_pack_pins (pin_id, sha256, expires_at_ms) VALUES (?1, ?2, ?3)",
+            params![Uuid::new_v4().to_string(), digest.to_string(), i64::MAX],
+        )
+        .unwrap();
+    assert_eq!(
+        store.remove_unretained_pack(&gate, digest, &path).unwrap(),
+        PackCleanupOutcome::Retained
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(
+        writer
+            .execute("UPDATE backup_pack_pins SET expires_at_ms=1", [])
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store.remove_unretained_pack(&gate, digest, &path).unwrap(),
+        PackCleanupOutcome::Removed
+    );
+    assert!(!path.exists());
+}
+
+#[test]
+fn unpublished_pack_batch_checks_ownership_after_hashing_and_before_unlink() {
+    let home = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(home.path()).unwrap();
+    let gate = store.try_acquire_publication_gate().unwrap();
+    let directory = store.packs_dir().join("sha256");
+    fs::create_dir_all(&directory).unwrap();
+    let put = |body: &[u8]| {
+        let digest: Sha256Digest = hex::encode(Sha256::digest(body)).parse().unwrap();
+        let path = directory.join(format!("{digest}.sqlite.zst"));
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        (digest, path)
+    };
+    let (pin, first) = put(b"reserved after open");
+    let (orphan, second) = put(b"remove me");
+    let writer = store.open().unwrap();
+    writer.busy_timeout(Duration::ZERO).unwrap();
+    let candidates = [
+        (pin, first.as_path()),
+        (orphan, second.as_path()),
+        (orphan, second.as_path()),
+    ];
+    let results = store
+        .remove_unretained_packs(
+            &gate,
+            candidates.into_iter().enumerate().map(|(i, item)| {
+                // Only yield the second path after an independent writer has
+                // reserved the already inspected first object. No lock wait.
+                if i == 1 {
+                    writer.execute(
+                "INSERT INTO backup_pack_pins(pin_id,sha256,expires_at_ms) VALUES (?1,?2,?3)",
+                params![Uuid::new_v4().to_string(),pin.to_string(),i64::MAX]
+            ).unwrap();
+                }
+                item
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        results,
+        [
+            PackCleanupOutcome::Retained,
+            PackCleanupOutcome::Removed,
+            PackCleanupOutcome::Missing
+        ]
+    );
+    assert_eq!(fs::read(&first).unwrap(), b"reserved after open");
+    assert!(!second.exists());
+
+    let (candidate, path) = put(b"original");
+    let (_, replacement) = put(b"replaced");
+    let candidates = [(candidate, path.as_path()), (pin, first.as_path())];
+    let cleanup = store.remove_unretained_packs(
+        &gate,
+        candidates.into_iter().enumerate().map(|(i, item)| {
+            if i == 1 {
+                fs::rename(&replacement, &path).unwrap();
+            }
+            item
+        }),
+    );
+    assert!(matches!(cleanup,Err(StoreError::UnsafeUnpublishedPackPath(p)) if p==path));
+    assert_eq!(fs::read(&path).unwrap(), b"replaced");
+    assert_eq!(fs::read(&first).unwrap(), b"reserved after open");
+}
