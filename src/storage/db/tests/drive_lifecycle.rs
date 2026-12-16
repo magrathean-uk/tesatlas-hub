@@ -1115,3 +1115,108 @@ fn continuous_recorder_reports_travel_before_the_first_point_when_the_parked_rea
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn continuous_recorder_recognises_repeated_motion_when_only_the_tail_is_visible() {
+    use crate::lifecycle::drive_tests::{T0, frame, full, parked};
+    // Three seconds at 30 mph (two moving readings in the last 183 ms),
+    // and six at 5 mph. The earlier park is never a new route point.
+    for (case, first_mi, second_mi, stop_mi, delay, expected) in [
+        ("late", 0.022917, 0.022917, 0.025, 117_817, true),
+        ("slow", 0.003125, 0.003472, 0.008333, 124_109, true),
+        ("expired", 0.022917, 0.022917, 0.025, 612_817, false),
+        ("no advance", 0.022917, 0.022917, 0.022917, 117_817, false),
+        ("same place", 0.022917, 0.022917, 0.025, 117_817, false),
+        ("rounded only", 0.022917, 0.022917, 0.025, 117_817, false),
+        ("one moving", 0.022917, 0.022917, 0.025, 117_817, false),
+        ("below ten", 0.003125, 0.003472, 0.006, 124_109, false),
+    ] {
+        let directory = crate::private_tempdir().unwrap();
+        let store = HubStore::initialize(directory.path())
+            .unwrap()
+            .for_recording_run(true);
+        let (source, car) = test_registered_vehicle(&store);
+        let first = T0 + delay;
+        let speed = if case == "slow" { 5 } else { 30 };
+        let end = first + if speed == 5 { 4_000 } else { 250 };
+        let lat = |miles: f64| {
+            if case == "same place" {
+                10.0
+            } else {
+                10.0 + miles * 0.014
+            }
+        };
+        feed_owner_samples(&store, &source, &car, &[parked(1, T0, 10.0, Some(1000.0))]);
+        feed_stream_samples(
+            &store,
+            &source,
+            &car,
+            &[frame(
+                2,
+                first,
+                Some("D"),
+                Some(speed),
+                lat(first_mi),
+                Some(1000.0 + first_mi),
+            )],
+        );
+        drop(store);
+        let store = HubStore::initialize(directory.path())
+            .unwrap()
+            .for_recording_run(true);
+        if case == "rounded only" {
+            feed_stream_samples(
+                &store,
+                &source,
+                &car,
+                &[frame(
+                    3,
+                    first + 87,
+                    Some("D"),
+                    Some(speed),
+                    lat(second_mi),
+                    Some(1000.0 + second_mi),
+                )],
+            );
+        } else if case != "one moving" {
+            let reading = full(
+                3,
+                first + 87,
+                serde_json::json!("D"),
+                serde_json::json!(speed),
+                lat(second_mi),
+                Some(1000.0 + second_mi),
+                None,
+            );
+            feed_owner_samples(&store, &source, &car, &[reading.clone(), reading]);
+        }
+        feed_stream_samples(
+            &store,
+            &source,
+            &car,
+            &[frame(
+                4,
+                end,
+                Some("P"),
+                Some(0),
+                lat(stop_mi),
+                Some(1000.0 + stop_mi),
+            )],
+        );
+        let rows = store.materialised_history(car.vehicle_id).unwrap();
+        assert_eq!(rows.drives.len(), usize::from(expected), "{case}");
+        if expected {
+            let drive = &rows.drives[0];
+            assert_eq!((drive.start_date_ms, drive.end_date_ms), (first, end));
+            assert!((drive.distance_km.unwrap() - stop_mi * 1.609344).abs() < 1.0e-6);
+            assert_eq!(
+                rows.positions
+                    .iter()
+                    .filter(|p| p.drive_id == Some(drive.id))
+                    .count(),
+                3
+            );
+        }
+    }
+}

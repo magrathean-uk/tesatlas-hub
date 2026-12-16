@@ -617,6 +617,13 @@ const LEDGER: &[Pin] = &[
             "Issue 326: disclose distance outside recorded drive boundaries only in Linux continuous recording. No changes to imported rows, route points or published projection.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "caea9beb1f27b47ea7ae1b9958279b6eec11a62a3ca6ac1be8ffd48509b09d44",
+        decision: Decision::NoOutputChange(
+            "Issue 326: use corroborated parked odometer evidence only with endpoints retained by the Linux continuous writer. Imported open sessions have no such endpoints. No change to the source projection.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -688,6 +695,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "17202b0b41883eec49a57e9348b26a877f5d9f70d1ba7b41ba040a57e40700ef",
     "088257003a3acffc13c1a7e109cada4088820875a06e217242b38b853aa5397a",
     "fdb2de77fff1f534481f81ce05130f5b4e8f00521327d81af496c488c09b7db5",
+    "0f38769d9eb92a8466569707da2318dcc7b8b9eac6c79afc18af297d1b3d346a",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

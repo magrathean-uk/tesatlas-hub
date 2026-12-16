@@ -43,10 +43,13 @@ summary separates the following signals.
   cannot move the write marker forward.
 - An always-on Linux recorder also keeps a short trip with two or more
   measured positions and at least 10 metres of trusted odometer advance
-  from its first position to its last. Once the trip qualifies, its
-  distance can include measured travel from the last parked odometer
-  within the same freshness limit as a longer drive. This adds no route
-  points. The start time still comes from the first observed movement.
+  from its first position to its last. If only the end of a trip was
+  observed, the last full parked reading can count towards the 10 metres
+  within the same freshness limit as a longer drive. This requires two
+  moving positions, odometer advance between recorded positions, a
+  later full reading above the parked value and at least 10 metres of
+  displacement. The recorder uses the odometer for distance. It adds
+  no points or time before the first observed movement.
 - Check `unaccountedMovement` even when the car is current or sleeping.
   The recorder warns when full readings show at least 10 metres of
   travel after parking that no drive accounts for. The next reading

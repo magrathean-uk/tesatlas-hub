@@ -1702,6 +1702,10 @@ struct RecordedEndpoints {
     first_ms: i64,
     first_km: f64,
     last_km: Option<f64>,
+    /// Only count movement if the drive already inherited a matching
+    /// full parked reading. Older open sessions keep the endpoint rule.
+    #[serde(default)]
+    moving_with_lead: u8,
 }
 
 impl LifecycleStep {
@@ -1726,6 +1730,12 @@ impl LifecycleStep {
                 first_ms: first.date_ms,
                 first_km: km,
                 last_km: None,
+                moving_with_lead: u8::from(
+                    first.speed.is_some_and(|speed| speed > 0)
+                        && self.state.parked_odometer.is_some_and(|(at, lead)| {
+                            at < first.date_ms && drive.first_odometer == Some(lead) && lead < km
+                        }),
+                ),
             });
             // A valid parked lead is already included in the drive.
             // A full opening poll after a long sleep can instead prove
@@ -1742,17 +1752,32 @@ impl LifecycleStep {
 }
 
 impl OpenDrive {
-    /// The source recorder keeps two or more positions with at least
-    /// ten metres of measured odometer advance. Keep our normal rule
-    /// for every other drive, including those without both readings.
+    /// The usual minimum is ten metres between emitted positions.
+    /// After sleep only the end of a short drive may be visible.
     fn measured_short_distance(&self) -> Option<f64> {
         let endpoints = self.recorded_endpoints.as_ref()?;
         let km = endpoints.last_km? - endpoints.first_km;
-        (self.position_count >= 2
-            && self.last_position_date_ms? > endpoints.first_ms
-            && self.odometer_is_known()
-            && km.is_finite()
-            && km >= MIN_MEASURED_TRIP_KM)
-            .then_some(km)
+        if self.position_count < 2
+            || self.last_position_date_ms? <= endpoints.first_ms
+            || !self.odometer_is_known()
+            || !km.is_finite()
+            || km <= 0.0
+        {
+            return None;
+        }
+        if km >= MIN_MEASURED_TRIP_KM {
+            return Some(km);
+        }
+        // A parked lead alone cannot establish a drive. Require repeated
+        // movement, a later full odometer and displacement corroborating
+        // the same minimum. Never use GPS as the distance or add a point.
+        let lead = self.first_odometer?;
+        let total = endpoints.last_km? - lead;
+        (endpoints.moving_with_lead >= 2
+            && self.odometer_history.as_ref()?.fine.previous? > lead
+            && self.max_displacement_m >= MIN_MEASURED_TRIP_KM * 1000.0
+            && total.is_finite()
+            && total >= MIN_MEASURED_TRIP_KM)
+            .then_some(total)
     }
 }

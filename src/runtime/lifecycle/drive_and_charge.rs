@@ -342,6 +342,13 @@ fn fold_drive_point(
         open.position_count = open.position_count.saturating_add(1);
         if let Some(endpoints) = &mut open.recorded_endpoints {
             endpoints.last_km = position.odometer;
+            if endpoints.moving_with_lead == 1
+                && position.date_ms > endpoints.first_ms
+                && point.evidence == DriveEvidence::Motion
+                && position.speed.is_some_and(|speed| speed > 0)
+            {
+                endpoints.moving_with_lead = 2;
+            }
         }
         open.last_position_date_ms = Some(position.date_ms);
         open.last_latitude = Some(position.latitude);
@@ -840,9 +847,8 @@ fn finalize_drive(
     let distance_km = if kept {
         distance_km
     } else if let Some(measured) = open.measured_short_distance() {
-        // Admission depends on the actual emitted endpoints. Once they
-        // qualify, keep the same trusted, time-bounded parked odometer
-        // as a longer drive without moving the first position or time.
+        // Keep the same trusted, time-bounded parked odometer as a
+        // longer drive without moving the first position or time.
         distance_km.filter(|km| *km >= measured).or(Some(measured))
     } else {
         return Ok(None);
