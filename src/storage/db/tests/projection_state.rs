@@ -2818,7 +2818,15 @@ fn handback_view_commits_three_source_drives_beside_the_hubs_own_drive() {
     begin_always_on_era(&connection, 1_000_000).unwrap();
     let hub = seam_drive(HUB_ID_BASE, car.id, 1_010_000, 1_300_000);
     seam_hub_drive(&store, &vehicle, &hub);
-    seam_hub_position(&store, &vehicle, car.id, HUB_ID_BASE, Some(hub.id), 1_100_000);
+    let mut point = route_position(HUB_ID_BASE, hub.id, 1_100_000);
+    point.car_id = car.id;
+    connection
+        .execute(
+            "INSERT INTO materialised_positions(vehicle_id, position_id, drive_id, car_id, position_json)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![key, point.id, hub.id, car.id, serde_json::to_string(&point).unwrap()],
+        )
+        .unwrap();
     let seal = end_always_on_recording(&connection, 1_300_001).unwrap().unwrap();
     assert_eq!(seal.sealed.len(), 1);
     assert!(store.import_seam_present(vehicle_id).unwrap());
@@ -2880,7 +2888,19 @@ fn handback_view_commits_three_source_drives_beside_the_hubs_own_drive() {
     };
     assert_eq!(crate::source_db_import::commit_history_view_change(&store, &gate, &[1001], edit).unwrap(), refused);
     assert_eq!(store.drive_route_totals(vehicle_id).unwrap(), (2, 2));
-    assert!(store.public_drive_positions_page(vehicle_id, 1001, 0, i64::MAX, None, 10).unwrap().is_empty());
+    // The invalidated route is pending full import. A successful empty
+    // page would tell a reader to retain the absence permanently.
+    let page = |drive| store.public_drive_positions_page(vehicle_id, drive, 0, i64::MAX, None, 10);
+    assert!(matches!(page(1001), Err(StoreError::DriveRoutePending)));
+    for index in [0, 2] {
+        let rows = page(drives[index].id).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].position.id, routes[index].1[0].id);
+        assert_eq!(rows[0].position.date_ms, routes[index].1[0].date_ms);
+    }
+    let local = page(hub.id).unwrap();
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[0].position.id, HUB_ID_BASE);
     assert_eq!(store.history_refresh_basis(vehicle_id).unwrap().unwrap().1, current);
 }
 
