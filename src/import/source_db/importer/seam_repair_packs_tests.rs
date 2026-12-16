@@ -15,6 +15,15 @@ pub(super) fn capture_everything(
     run_id: Uuid,
     projected: &SourceDbProjection,
 ) -> SourceDbProjectionStateCapture {
+    capture_with_limits(fixture, run_id, projected, state_limits())
+}
+
+fn capture_with_limits(
+    fixture: &Fixture,
+    run_id: Uuid,
+    projected: &SourceDbProjection,
+    limits: SourceDbProjectionStateLimits,
+) -> SourceDbProjectionStateCapture {
     let binding = &fixture.binding;
     let mut capture = direct_projection_state_capture(
         &fixture.store,
@@ -24,7 +33,7 @@ pub(super) fn capture_everything(
         binding.account_id,
         CAR,
         true,
-        state_limits(),
+        limits,
     )
     .expect("capture");
     note_source_sessions(&mut capture, projected);
@@ -1178,4 +1187,126 @@ fn seam_repair_packs_planned_set_keeps_only_held_heads() {
         std::collections::BTreeSet::from([retained, pending]),
         "the id no head holds is dropped; the retained and current heads stay"
     );
+}
+
+/// A prior seam published all the positions under the Hub drive. On
+/// reread the source parent is different for every row, but the client
+/// already has the final form. Exercise the real pack limits.
+#[test]
+fn seam_repair_packs_one_slot_counts_only_new_published_forms() {
+    let fixture = fixture();
+    let vehicle = fixture.binding.vehicle_id;
+    let winner = HUB_ID_BASE + 3;
+    window(&fixture, 1, T, T + HOUR);
+    hub_rows(
+        &fixture,
+        &[(winner, T, T + 50 * MINUTE)],
+        &[(HUB_ID_BASE + 3, winner, T + 30 * MINUTE)],
+    );
+    let mut drives = base_history().drives;
+    drives.push(source_drive(14, T - 10 * MINUTE, T + 20 * MINUTE));
+    let mut source = history(
+        drives,
+        (0..DIRECT_DELTA_BATCH_ROWS as i64)
+            .map(|i| source_position(1000 + i, Some(14), T - 10 * MINUTE + 10 * i))
+            .collect(),
+    );
+    let capture = |run, projected: &SourceDbProjection| {
+        capture_with_limits(
+            &fixture,
+            run,
+            projected,
+            SourceDbProjectionStateLimits {
+                minimum_free_bytes: 0,
+                ..Default::default()
+            },
+        )
+    };
+    {
+        let projected = project_vehicle(&source, CAR).expect("first projection");
+        let mut planned = plan(&fixture, &projected);
+        let run = begin_run(&fixture, T + 3 * HOUR);
+        let first = capture(run, &projected);
+        publish_captured(&fixture, &projected, run, first, &mut planned)
+            .expect("publish remapped positions");
+        let published = client(&fixture);
+        assert_eq!(published.positions[&1000].0, Some(winner));
+        assert_eq!(
+            published.positions[&(999 + DIRECT_DELTA_BATCH_ROWS as i64)].0,
+            Some(winner)
+        );
+    }
+    let lineage = || {
+        fixture
+            .store
+            .lineage_manifest_for_vehicle(vehicle)
+            .unwrap()
+            .unwrap()
+    };
+    let before = lineage();
+    let used = packs_in_use(&fixture);
+    let at = T - 5 * HOUR + MINUTE;
+    source.positions.push(source_position(99, Some(10), at));
+    let route =
+        |projected: &SourceDbProjection, capture: &mut SourceDbProjectionStateCapture, limit| {
+            route_direct_successor(
+                &fixture.store,
+                &fixture.gate,
+                &fixture.cursor_key,
+                vehicle,
+                CAR,
+                &projected.snapshot.drives,
+                &projected.snapshot.charges,
+                capture,
+                &fixture.binding,
+                &fixture.car,
+                limit,
+                |_| Ok(()),
+            )
+        };
+    {
+        let projected = project_vehicle(&source, CAR).expect("one new position");
+        let run = begin_run(&fixture, T + 4 * HOUR);
+        let mut next = capture(run, &projected);
+        let stats = next.stats();
+        let decision =
+            route(&projected, &mut next, used + 1).expect("one slot fits the only new row");
+        let DirectSuccessorRoute::Deltas(mut planned) = decision else {
+            panic!("unexpected replacement")
+        };
+        assert_eq!(
+            next.seam_forms(),
+            None,
+            "the real publication still owns the plan"
+        );
+        assert_eq!(next.stats(), stats);
+        publish_captured(&fixture, &projected, run, next, &mut planned)
+            .expect("publish the one-row successor");
+        assert_eq!(packs_in_use(&fixture), used + 1);
+        let rows = new_delta_rows(&fixture.store, vehicle, &before);
+        assert_eq!(rows.positions, vec![(99, Some(10), at)]);
+        assert!(rows.drives.is_empty() && rows.tombstones.is_empty());
+    }
+    for pos in source
+        .positions
+        .iter_mut()
+        .filter(|p| p.drive_id == Some(14))
+    {
+        pos.date_ms += 1;
+    }
+    let before = lineage();
+    let projected = project_vehicle(&source, CAR).expect("every remapped position changed");
+    let run = begin_run(&fixture, T + 5 * HOUR);
+    let mut next = capture(run, &projected);
+    let stats = next.stats();
+    let files = pack_files(&fixture.store);
+    assert!(matches!(
+        route(&projected, &mut next, used + 2),
+        Err(SourceDbImportError::ImportBaseReplacementRefused { .. })
+    ));
+    assert_eq!(lineage(), before);
+    assert_eq!(pack_files(&fixture.store), files);
+    assert_eq!(next.seam_forms(), None);
+    assert_eq!(next.stats(), stats);
+    fixture.store.abort_import_generation(run).expect("abort");
 }

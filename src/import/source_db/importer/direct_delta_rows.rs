@@ -91,16 +91,32 @@ fn direct_delta_capacity_exhausted_with_seam(
     maximum_batches: usize,
     seam: Option<&DeltaSeam>,
 ) -> Result<bool, SourceDbImportError> {
+    // Even a metadata-only successor needs one pack. Preserve the
+    // capacity decision when coverage changed during a retry and there
+    // are no slots at all. No candidate rows need inspecting then.
+    if maximum_batches == 0 {
+        return Ok(true);
+    }
     // A dry run: the seam's counts belong to the real run.
     let mut seam = seam.cloned();
-    match direct_delta_rows_from_capture_with_seam(
-        capture,
-        binding,
-        car,
-        maximum_batches,
-        seam.as_mut(),
-        |_| Ok(()),
-    ) {
+    let count = |capture: &mut SourceDbProjectionStateCapture, seam: Option<&mut DeltaSeam>| {
+        direct_delta_rows_from_capture_with_seam(
+            capture,
+            binding,
+            car,
+            maximum_batches,
+            seam,
+            |_| Ok(()),
+        )
+    };
+    let sized = match seam.as_mut() {
+        Some(plan) if plan.packs.changes_published_forms() => capture.preview_seam(|candidate| {
+            apply_seam_forms_to_capture(candidate, plan)?;
+            count(candidate, Some(plan))
+        }),
+        other => count(capture, other),
+    };
+    match sized {
         Ok(()) => Ok(false),
         Err(SourceDbImportError::DirectDeltaBatchLimitExceeded { .. }) => Ok(true),
         Err(error) => Err(error),

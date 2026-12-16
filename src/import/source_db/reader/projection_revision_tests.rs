@@ -589,6 +589,13 @@ const LEDGER: &[Pin] = &[
             "Issue 326: only new continuous observations gain short trips measured between emitted positions. Parked odometer diagnostics remain local. No change to projection, checkpoints or physical capture of the same imported rows.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "9080fc0f525df0c4293b7562c687f372f3c504c3209730d97d2e451675e6ead4",
+        decision: Decision::NoOutputChange(
+            "Issue 239: capacity admission previews the exact same published seam forms, then rolls back the spool. It neither changes the emitted rows of an admitted successor nor invalidates a prior projection.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -656,6 +663,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "b10d358b7e42b8f3ac4a665bb8c3bb377659051e6fddb2b9f2e952f25681d633",
     "eba950702c8286a50ebe7c9637a8bb605a75f2d15a8907de14551bdf867de79c",
     "c4ecdbbc806af75890ccc12361168dd9cdcb5cd9ef282fdaacb1845fd6f5e839",
+    "5eaf67e86188f2a6c941eae2cde9ad2e1f2f60e7adba2a416bf96ac54993b083",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
