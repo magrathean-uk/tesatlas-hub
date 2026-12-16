@@ -168,12 +168,15 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-fn assert_refused(output: &Output, code: &str, arguments: &[&str]) {
+// A failed expectation must not echo input, paths or raw process output.
+// Keep the call site and expected public code for diagnosis.
+#[track_caller]
+fn assert_refused(output: &Output, code: &str) {
     let text = stderr(output);
-    assert_eq!(output.status.code(), Some(1), "{arguments:?}: {text}");
-    assert!(text.contains(&format!("{code}: ")), "{arguments:?}: {text}");
+    assert_eq!(output.status.code(), Some(1), "expected refusal {code}");
+    assert!(text.contains(&format!("{code}: ")), "missing refusal {code}");
     for io in ["Permission denied", "No such file", "os error"] {
-        assert!(!text.contains(io), "{arguments:?} read a path: {text}");
+        assert!(!text.contains(io), "unexpected filesystem error before {code}");
     }
 }
 
@@ -298,8 +301,8 @@ fn source_credential_disabled_removed_inputs_are_rejected_by_the_parser() {
     for case in &cases {
         let output = hub.run(case, TOKENS);
         let text = stderr(&output);
-        assert_eq!(output.status.code(), Some(2), "{case:?}: {text}");
-        assert!(text.contains("unexpected argument"), "{case:?}: {text}");
+        assert_eq!(output.status.code(), Some(2), "expected parser refusal");
+        assert!(text.contains("unexpected argument"), "expected unexpected argument");
     }
     // The public key export names its file (M09-T18).
     let output = hub.run(&["setup-fleet", "public-key"], TOKENS);
@@ -346,7 +349,7 @@ fn source_credential_disabled_service_verbs_refuse_before_any_secret_read() {
             // Token-shaped standard input is never read: the refusal is
             // `service_not_running`, not `source_credential_disabled`.
             let output = hub.run(case, TOKENS);
-            assert_refused(&output, "service_not_running", case);
+            assert_refused(&output, "service_not_running");
         }
     }
     let created: Vec<_> = fs::read_dir(hub.data()).expect("data").collect();
@@ -362,7 +365,7 @@ fn fleet_sign_in_telemetry_push_is_refused_before_the_configuration_is_read() {
     let hub = Hub::new();
     fs::remove_file(hub.path("config.toml")).expect("no configuration");
     let output = hub.run(&["configure-fleet-telemetry"], TOKENS);
-    assert_refused(&output, "provider_parked", &["configure-fleet-telemetry"]);
+    assert_refused(&output, "provider_parked");
     assert!(stderr(&output).contains("provider_parked: Fleet telemetry push is not offered"), "{}", stderr(&output));
     assert_eq!(hub.endpoint.connections(), 0);
 }
@@ -417,7 +420,7 @@ fn w03_fleet_cli_refuses_every_action_without_accessing_the_catalogue() {
     for confirm in [true, false] {
         for arguments in vehicle_action_arguments(&VEHICLE_ACTIONS, confirm) {
             let output = hub.run(&arguments, b"");
-            assert_refused(&output, "vehicle_commands_not_offered", &arguments);
+            assert_refused(&output, "vehicle_commands_not_offered");
             assert_eq!(stderr(&output).trim_end(), ACTION_REFUSAL, "{arguments:?}");
             assert!(stdout(&output).is_empty(), "{arguments:?}: nothing reported");
         }
@@ -497,8 +500,8 @@ fn collection_window_an_impostor_on_the_socket_receives_nothing() {
     ];
     for (case, input) in &cases {
         let output = hub.run(case, input);
-        assert_refused(&output, "service_unauthenticated", case);
-        assert!(stdout(&output).is_empty(), "{case:?}: nothing printed from the impostor");
+        assert_refused(&output, "service_unauthenticated");
+        assert!(stdout(&output).is_empty(), "nothing printed from the impostor");
     }
     assert_eq!(impostor.bytes_received(), 0, "the impostor received nothing");
     assert_eq!(hub.endpoint.connections(), 0);
@@ -536,7 +539,7 @@ fn collection_window_issuer_verbs_run_without_a_service() {
         ],
         b"",
     );
-    assert_refused(&output, "time_invalid", &["window", "issue"]);
+    assert_refused(&output, "time_invalid");
     assert_eq!(hub.endpoint.connections(), 0);
 }
 
@@ -650,7 +653,7 @@ mod authority {
             "--online-snapshot",
         ];
         let output = hub.run(&migrate, b"");
-        assert_refused(&output, "window_active", &migrate);
+        assert_refused(&output, "window_active");
         // The source-token take-over is an import too (M09-T04): refused
         // before its standard input is read or the source is contacted.
         let takeover = [
@@ -658,19 +661,19 @@ mod authority {
             "--accept-source-stopped",
         ];
         let output = hub.run(&takeover, TOKENS);
-        assert_refused(&output, "window_active", &takeover);
+        assert_refused(&output, "window_active");
         let restore = ["restore-data", "--source", &hub.secret("backup"), "--destination", &hub.secret("restored")];
         let output = hub.run(&restore, b"");
-        assert_refused(&output, "window_active", &restore);
+        assert_refused(&output, "window_active");
         // Finding 8: with no configuration the restore is still bound to the
         // host's collection authority.
         fs::rename(hub.path("config.toml"), hub.path("moved.toml")).expect("configuration away");
         let output = hub.run(&restore, b"");
-        assert_refused(&output, "window_active", &restore);
+        assert_refused(&output, "window_active");
         fs::rename(hub.path("moved.toml"), hub.path("config.toml")).expect("configuration back");
         controller.close(CloseReason::OperatorClose);
         let output = hub.run(&migrate, b"");
-        assert_refused(&output, "window_active", &migrate);
+        assert_refused(&output, "window_active");
         controller.finish_close().expect("handback");
         hub.seal(false);
         assert_eq!(hub.endpoint.connections(), 0);
@@ -720,8 +723,8 @@ fn refused_credential_purge_goes_through_the_service_and_makes_no_connection() {
         }
         for case in &cases {
             let output = hub.run(case, b"");
-            assert_refused(&output, "service_not_running", case);
-            assert!(stdout(&output).is_empty(), "{case:?}: nothing listed or removed");
+            assert_refused(&output, "service_not_running");
+            assert!(stdout(&output).is_empty(), "nothing listed or removed");
         }
     }
     let created: Vec<_> = fs::read_dir(hub.data()).expect("data").collect();
@@ -732,8 +735,8 @@ fn refused_credential_purge_goes_through_the_service_and_makes_no_connection() {
     let impostor = Impostor::bind(&hub.data());
     for case in &cases {
         let output = hub.run(case, b"");
-        assert_refused(&output, "service_unauthenticated", case);
-        assert!(stdout(&output).is_empty(), "{case:?}: nothing printed from the impostor");
+        assert_refused(&output, "service_unauthenticated");
+        assert!(stdout(&output).is_empty(), "nothing printed from the impostor");
     }
     assert_eq!(impostor.bytes_received(), 0, "the impostor received nothing");
     assert_eq!(hub.endpoint.connections(), 0, "no network connection");
@@ -865,8 +868,8 @@ mod source_takeover {
         for case in &required {
             let output = hub.run(case, &input());
             let text = stderr(&output);
-            assert_eq!(output.status.code(), Some(2), "{case:?}: {text}");
-            assert!(text.contains("required"), "{case:?}: {text}");
+            assert_eq!(output.status.code(), Some(2), "expected parser refusal");
+            assert!(text.contains("required"), "expected missing required argument");
         }
         for removed in [
             "--encryption-key-file", "--access-token-file", "--refresh-token-file",
@@ -875,8 +878,8 @@ mod source_takeover {
             let case = ["take-over-source-token", "--source", source, "--accept-source-stopped", removed, &key];
             let output = hub.run(&case, &input());
             let text = stderr(&output);
-            assert_eq!(output.status.code(), Some(2), "{case:?}: {text}");
-            assert!(text.contains("unexpected argument"), "{case:?}: {text}");
+            assert_eq!(output.status.code(), Some(2), "expected parser refusal");
+            assert!(text.contains("unexpected argument"), "expected unexpected argument");
         }
         assert!(!hub.data().exists(), "no Hub state was created");
         assert_eq!(hub.endpoint.connections(), 0);
@@ -934,7 +937,7 @@ mod source_takeover {
                 }
             }).await.expect("take-over finishes after the stub closes");
             // Stop before authentication. Only an opted-in N permits protocol 3.0 startup.
-            assert_refused(&output, "source_token_read_failed", &["take-over-source-token"]);
+            assert_refused(&output, "source_token_read_failed");
             assert_secret_free(&output);
             if opt_in && option.is_empty() {
                 assert_eq!(headers.len(), 2);
@@ -956,7 +959,7 @@ mod source_takeover {
         let (hub, source) = hub_with_store();
         let url = format!("{}?sslmode=disable", source_url(&source));
         let output = take_over(&hub, &url, &input(), None);
-        assert_refused(&output, "source_url_invalid", &["--source"]);
+        assert_refused(&output, "source_url_invalid");
         let error = tesatlas_hub::source_db_connection::ReadOnlySource::parse(&url).unwrap_err();
         assert!(stderr(&output).contains(&error.to_string()));
         assert_secret_free(&output);
@@ -997,7 +1000,7 @@ mod source_takeover {
             // Even with a reader double named, nothing reaches the reader.
             for double in [None, Some(pair.as_path())] {
                 let output = take_over(&hub, &url, stdin, double);
-                assert_refused(&output, code, &[&String::from_utf8_lossy(stdin)]);
+                assert_refused(&output, code);
                 assert!(stdout(&output).is_empty());
             }
         }
@@ -1019,7 +1022,7 @@ mod source_takeover {
         lock.try_lock().expect("held as the service holds it");
         for stdin in [input(), TOKENS.to_vec()] {
             let output = take_over(&hub, &source_url(&source), &stdin, None);
-            assert_refused(&output, "service_running", &["take-over-source-token"]);
+            assert_refused(&output, "service_running");
         }
         drop(lock);
         assert_eq!(source.connections(), 0);
@@ -1036,7 +1039,7 @@ mod source_takeover {
         for code in ["source_still_running", "source_token_key_mismatch", "source_token_invalid", "source_token_row_missing"] {
             let refusal = double(&hub, serde_json::json!({"refusal": code}));
             let output = take_over(&hub, &url, &input(), Some(&refusal));
-            assert_refused(&output, code, &[code]);
+            assert_refused(&output, code);
             assert!(stdout(&output).is_empty(), "{code}: nothing reported");
             assert_secret_free(&output);
         }
@@ -1054,7 +1057,7 @@ mod source_takeover {
         // A different login in the source row: the slot is occupied.
         let other = double(&hub, serde_json::json!({"access": access(), "refresh": "synthetic-source-refresh-0002"}));
         let output = take_over(&hub, &url, &input(), Some(&other));
-        assert_refused(&output, "slot_occupied", &["second take-over of another login"]);
+        assert_refused(&output, "slot_occupied");
         assert!(stdout(&output).is_empty());
         assert_secret_free(&output);
         assert_eq!(source.connections(), 0, "the double stood in for the source");
@@ -1069,10 +1072,10 @@ mod source_takeover {
         drop(connection);
         let pair = double(&fenced, serde_json::json!({"access": access(), "refresh": REFRESH}));
         let output = take_over(&fenced, &source_url(&source), &input(), Some(&pair));
-        assert_refused(&output, "fresh_sign_in_required", &["fenced take-over"]);
+        assert_refused(&output, "fresh_sign_in_required");
         assert_secret_free(&output);
         let output = take_over(&fenced, &source_url(&source), &input(), Some(&pair));
-        assert_refused(&output, "fresh_sign_in_required", &["nothing was stored"]);
+        assert_refused(&output, "fresh_sign_in_required");
         assert_eq!(source.connections(), 0, "the double stood in for the source");
 
         // A refresh token the Hub already spent is refused
@@ -1094,7 +1097,7 @@ mod source_takeover {
         let pair = double(&spent, serde_json::json!({"access": access(), "refresh": REFRESH}));
         for _ in 0..2 {
             let output = take_over(&spent, &source_url(&source), &input(), Some(&pair));
-            assert_refused(&output, "refresh_token_spent", &["spent take-over"]);
+            assert_refused(&output, "refresh_token_spent");
             assert!(stdout(&output).is_empty());
             assert_secret_free(&output);
         }
@@ -1116,7 +1119,7 @@ mod source_takeover {
         let pair = double(&hub, serde_json::json!({"access": access(), "refresh": REFRESH}));
         for _ in 0..2 {
             let output = take_over(&hub, &url, &input(), Some(&pair));
-            assert_refused(&output, "history_import_required", &["import the history first"]);
+            assert_refused(&output, "history_import_required");
             assert!(stdout(&output).is_empty());
             assert_secret_free(&output);
         }
@@ -1176,7 +1179,7 @@ fn w03_legacy_cli_refuses_every_action_without_accessing_the_catalogue() {
     for confirm in [false, true] {
         for arguments in vehicle_action_arguments(&VEHICLE_ACTIONS, confirm) {
             let output = hub.run(&arguments, b"");
-            assert_refused(&output, "vehicle_commands_not_offered", &arguments);
+            assert_refused(&output, "vehicle_commands_not_offered");
             assert_eq!(stderr(&output).trim_end(), ACTION_REFUSAL, "{arguments:?}");
             assert!(stdout(&output).is_empty(), "{arguments:?}: nothing reported");
         }
@@ -1764,7 +1767,7 @@ fn w04_history_only_profile_refuses_collection_and_issuer_commands_before_input(
         &["window", "host-id"][..],
     ] {
         let output = hub.run(arguments, TOKENS);
-        assert_refused(&output, "history_only_hub", arguments);
+        assert_refused(&output, "history_only_hub");
         assert!(stdout(&output).is_empty());
     }
     assert!(!hub.data().exists(), "preflight and refusals did not create a catalogue");
