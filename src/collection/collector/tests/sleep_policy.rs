@@ -715,6 +715,61 @@ fn continuous_recorder_rechecks_a_fresh_wake_after_a_confirmed_drive_or_charge()
 }
 
 #[test]
+fn a_wake_read_proving_motion_brings_forward_only_the_first_stream_start() {
+    for case in [
+        "windowed", "provider", "offline", "idle", "charge", "retry", "hold", "disabled", "driving",
+    ] {
+        let mut core = Core::owner();
+        core.scheduler.continuous_recording = case != "windowed";
+        if case == "provider" {
+            core.scheduler.mode = crate::config::CollectorMode::Provider;
+        }
+        let id = core_id(1);
+        let now = core.at(600);
+        if case == "offline" {
+            core.scheduler
+                .accept_discovery(vec![core_vehicle(1, "offline")], core.t0);
+            clock_to(&core, now);
+            core.scheduler
+                .accept_discovery(vec![core_vehicle(1, "online")], now);
+        } else {
+            asleep_then_online(&mut core, now);
+        }
+        assert!(!core.scheduler.take_wake_stream_start(id), "{case}");
+        assert_eq!(core.scheduler.due_vehicles(now), vec![id], "{case}");
+        let phase = match case {
+            "idle" => PollPhase::Online,
+            "charge" => PollPhase::Charging,
+            _ => PollPhase::Driving,
+        };
+        core.scheduler
+            .vehicle_succeeded(id, phase, case == "idle", now);
+        let vehicle = core.scheduler.vehicles.get_mut(&id).unwrap();
+        match case {
+            "retry" => vehicle.stream.task_failures = 1,
+            "hold" => vehicle.hold = VehicleHold::Service,
+            "disabled" => vehicle.settings.use_streaming_api = false,
+            _ => {}
+        }
+        let due = vehicle.next_read_due;
+        assert_eq!(
+            core.scheduler.take_wake_stream_start(id),
+            case == "driving",
+            "{case}"
+        );
+        let vehicle = core.scheduler.vehicles.get_mut(&id).unwrap();
+        vehicle.stream.task_failures = 0;
+        vehicle.hold = VehicleHold::None;
+        vehicle.settings.use_streaming_api = true;
+        assert_eq!(vehicle.next_read_due, due);
+        assert!(!core.scheduler.take_wake_stream_start(id), "{case}");
+        core.scheduler
+            .vehicle_succeeded(id, PollPhase::Driving, false, now);
+        assert!(!core.scheduler.take_wake_stream_start(id), "{case}");
+    }
+}
+
+#[test]
 fn continuous_recorder_shortens_a_single_stream_start_only_on_a_read_limited_wake() {
     for case in [
         "wake", "offline", "windowed", "provider", "retry", "service", "disabled",

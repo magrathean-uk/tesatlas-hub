@@ -776,7 +776,7 @@ impl VehicleScheduler {
         std::mem::take(&mut car.wake_stream_pending)
             && self.continuous_recording
             && self.mode == crate::config::CollectorMode::Legacy
-            && car.phase == PollPhase::Suspended
+            && matches!(car.phase, PollPhase::Suspended | PollPhase::Driving)
             && car.hold == VehicleHold::None
             && car.stream.task_failures == 0
             && car.stream.restart_not_before.is_none()

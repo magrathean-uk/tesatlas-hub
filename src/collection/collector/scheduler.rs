@@ -909,8 +909,8 @@ struct ScheduledVehicle {
     /// A wake read (R34 b) is due or in flight: its result starts the wake watch
     /// (R31).
     wake_read_pending: bool,
-    /// A second wake from sleep must rely on the stream while R35
-    /// forbids another full read. Consumed once, never persisted.
+    /// Shorten the first stream delay after sleep if the wake read
+    /// proves motion or R35 prevents it. Consumed once, never persisted.
     wake_stream_pending: bool,
     /// Still asleep on a later state check. Consumed on the next state
     /// change. A restart must get new evidence before lifting an idle limit.
@@ -2170,6 +2170,12 @@ impl VehicleScheduler {
         // signal in the stream. Idle wake flaps still share one read.
         if direct_recorder && matches!(phase, PollPhase::Driving | PollPhase::Charging) {
             vehicle.last_wake_read = None;
+            // After a late wake, a normal start delay can cover the
+            // rest of a short drive. Keep retries and offline returns
+            // on their ordinary schedule.
+            if wake_read && previous == PollPhase::Asleep && phase == PollPhase::Driving {
+                vehicle.wake_stream_pending = true;
+            }
         }
         if phase.is_session() {
             let reason = if gated {

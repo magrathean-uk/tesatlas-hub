@@ -589,8 +589,9 @@ What each interval is for:
   allow a fresh read when the car returns online. This can cost an extra
   full read per confirmed wake, plus the usual watch without a healthy
   stream. Asleep reports alone never request vehicle data.
-  If the idle limit still applies, the first stream connection can start
-  after up to 100 ms of random delay for one direct Owner wake per check.
+  If the idle limit still applies or a wake read shows the car driving,
+  the direct Owner recorder can start the first stream connection for one
+  car per check after up to 100 ms of random delay.
   Normal startup, retries and other cars retain their usual delay.
   There is no sample for motion before the first returned reading.
 - `max_backoff_seconds`: the longest wait after repeated failures (exponential with
