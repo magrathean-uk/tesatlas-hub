@@ -429,7 +429,11 @@ SELECT
   pg_catalog.inet_server_port()::integer AS "server_port",
   floor(extract(epoch FROM pg_catalog.pg_postmaster_start_time()))::bigint AS "postmaster_start_epoch_seconds",
   pg_catalog.current_setting('transaction_read_only')::boolean AS "transaction_read_only",
-  pg_catalog.has_schema_privilege(current_user, 'private', 'USAGE') AS "private_schema_usage",
+  EXISTS (
+    SELECT 1 FROM pg_catalog.pg_namespace AS n
+    WHERE n.nspname = 'private'
+      AND pg_catalog.has_schema_privilege(current_user, n.oid, 'USAGE')
+  ) AS "private_schema_usage",
   (SELECT COUNT(*)::bigint FROM "public"."cars") AS "cars",
   (SELECT COUNT(*)::bigint FROM "public"."drives") AS "drives",
   (SELECT COUNT(*)::bigint FROM "public"."positions") AS "positions",

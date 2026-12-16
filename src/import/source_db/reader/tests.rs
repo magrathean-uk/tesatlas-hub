@@ -423,9 +423,15 @@ fn live_source_witness_is_fixed_read_only_and_never_reads_private_tokens() {
     assert!(LIVE_SOURCE_WITNESS_SQL.contains("pg_postmaster_start_time()"));
     assert!(LIVE_SOURCE_WITNESS_SQL.contains("host(pg_catalog.inet_server_addr())"));
     assert!(!LIVE_SOURCE_WITNESS_SQL.contains("current_setting('data_directory')"));
-    assert!(
-        LIVE_SOURCE_WITNESS_SQL.contains("has_schema_privilege(current_user, 'private', 'USAGE')")
-    );
+    // A name lookup raises undefined_schema on a public-only copy.
+    // Both the preflight and admission must test existing OIDs only.
+    for statement in [LIVE_SOURCE_WITNESS_SQL, HISTORY_ROLE_SQL] {
+        let sql = statement.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(sql.contains(
+            "EXISTS ( SELECT 1 FROM pg_catalog.pg_namespace AS n WHERE n.nspname = 'private' AND pg_catalog.has_schema_privilege(current_user, n.oid, 'USAGE') )"
+        ));
+        assert!(!sql.contains("has_schema_privilege(current_user, 'private'"));
+    }
     assert!(!LIVE_SOURCE_WITNESS_SQL.contains(&["private\".\"", "tok", "ens"].concat()));
     assert!(!LIVE_SOURCE_WITNESS_SQL.contains(&["private.", "tok", "ens"].concat()));
     for relation in [

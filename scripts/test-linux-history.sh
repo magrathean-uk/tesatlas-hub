@@ -285,6 +285,27 @@ run_blocks config "$install_guide" history-config
 run_blocks password "$install_guide" password-file
 run_blocks check "$install_guide" source-check; check_rc=$?
 yes_no "source-check succeeds with TLS off on the private network" '[ "$check_rc" = 0 ]' "rc $check_rc"
+# Exercise the same disposable copy without a namespace named private.
+# Restore the denial sentinel before importing or advancing the fixture.
+fixture_sql() {
+    docker exec -i "$fixture_name" psql -X -q -v ON_ERROR_STOP=1 -U fixture_owner -d recorder -c "$1"
+}
+if fixture_sql 'ALTER SCHEMA private RENAME TO fixture_private'; then
+    run_blocks check-public-only "$install_guide" source-check; public_rc=$?
+    fixture_sql 'ALTER SCHEMA fixture_private RENAME TO private' || { ck FAIL "restore the denial sentinel" "fixture schema rename failed"; finish; }
+    yes_no "a public-only copy has a read-only witness without private access" \
+        '[ "$public_rc" = 0 ] && grep -q "\"privateSchemaUsage\": *false" "$OUT/check-public-only.log" && grep -q "\"transactionReadOnly\": *true" "$OUT/check-public-only.log"' "rc $public_rc"
+else
+    ck FAIL "prepare the public-only copy" "fixture schema rename failed"
+fi
+if fixture_sql 'GRANT USAGE ON SCHEMA private TO tesatlas_reader'; then
+    run_blocks check-private-access "$install_guide" source-check; private_rc=$?
+    fixture_sql 'REVOKE USAGE ON SCHEMA private FROM tesatlas_reader' || { ck FAIL "restore the reader role" "fixture revoke failed"; finish; }
+    yes_no "source-check still rejects a reader with private access" \
+        '[ "$private_rc" != 0 ] && grep -q "source_role_not_read_only" "$OUT/check-private-access.log"' "rc $private_rc"
+else
+    ck FAIL "prepare the excessive reader role" "fixture grant failed"
+fi
 run_blocks import "$install_guide" import; import_rc=$?
 yes_no "the first import succeeds" '[ "$import_rc" = 0 ] && grep -q "\"status\": *\"imported\"" "$OUT/import.log"' "rc $import_rc"
 yes_no "car 101 only is in the Hub" 'status_has "[v[\"displayName\"] for v in d[\"vehicles\"]] == [\"Fixture 101\"]"' "status vehicles"
