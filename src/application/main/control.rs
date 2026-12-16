@@ -617,7 +617,6 @@ async fn run_control(
             lfp_battery,
         } => {
             validate_streaming_setting(config.collector.provider, *streaming)?;
-            let mut settings = store.load_car_settings(vehicle_id)?;
             let changed = enabled.is_some()
                 || streaming.is_some()
                 || suspend_after_idle_min.is_some()
@@ -625,31 +624,34 @@ async fn run_control(
                 || require_locked.is_some()
                 || free_supercharging.is_some()
                 || lfp_battery.is_some();
-            if let Some(value) = enabled {
-                settings.enabled = *value;
-            }
-            if let Some(value) = streaming {
-                settings.use_streaming_api = *value;
-            }
-            if let Some(value) = suspend_after_idle_min {
-                settings.suspend_after_idle_min = *value;
-            }
-            if let Some(value) = suspend_min {
-                settings.suspend_min = *value;
-                settings.suspend_min_resolved = true;
-            }
-            if let Some(value) = require_locked {
-                settings.req_not_unlocked = *value;
-            }
-            if let Some(value) = free_supercharging {
-                settings.free_supercharging = *value;
-            }
-            if let Some(value) = lfp_battery {
-                settings.lfp_battery = *value;
-            }
-            if changed {
-                store.replace_car_settings(vehicle_id, &settings)?;
-            }
+            let settings = if changed {
+                store.edit_car_settings(vehicle_id, |settings| {
+                    if let Some(value) = enabled {
+                        settings.enabled = *value;
+                    }
+                    if let Some(value) = streaming {
+                        settings.use_streaming_api = *value;
+                    }
+                    if let Some(value) = suspend_after_idle_min {
+                        settings.suspend_after_idle_min = *value;
+                    }
+                    if let Some(value) = suspend_min {
+                        settings.suspend_min = *value;
+                        settings.suspend_min_resolved = true;
+                    }
+                    if let Some(value) = require_locked {
+                        settings.req_not_unlocked = *value;
+                    }
+                    if let Some(value) = free_supercharging {
+                        settings.free_supercharging = *value;
+                    }
+                    if let Some(value) = lfp_battery {
+                        settings.lfp_battery = *value;
+                    }
+                })?
+            } else {
+                store.load_car_settings(vehicle_id)?
+            };
             println!(
                 "{}",
                 serde_json::json!({
@@ -660,9 +662,9 @@ async fn run_control(
             );
         }
         ControlCommand::Pause | ControlCommand::Resume => {
-            let mut settings = store.load_car_settings(vehicle_id)?;
-            settings.enabled = matches!(command, ControlCommand::Resume);
-            store.replace_car_settings(vehicle_id, &settings)?;
+            let settings = store.edit_car_settings(vehicle_id, |settings| {
+                settings.enabled = matches!(command, ControlCommand::Resume);
+            })?;
             println!(
                 "{}",
                 serde_json::json!({

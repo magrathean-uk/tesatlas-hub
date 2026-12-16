@@ -233,12 +233,32 @@ impl HubStore {
         if settings.suspend_after_idle_min <= 0 || settings.suspend_min <= 0 {
             return Err(StoreError::InvalidCarSettings);
         }
+        self.edit_car_settings(vehicle_id, |current| current.clone_from(settings))
+            .map(|_| ())
+    }
+
+    /// Apply an owner edit to the latest committed settings. Acquire the
+    /// writer before reading so two partial edits cannot undo one another.
+    /// The edit runs inside that transaction and should only set fields.
+    pub fn edit_car_settings(
+        &self,
+        vehicle_id: Uuid,
+        edit: impl FnOnce(&mut ProjectionCarSettings),
+    ) -> Result<ProjectionCarSettings, StoreError> {
+        if vehicle_id.is_nil() {
+            return Err(StoreError::NilVehicleId);
+        }
         let mut connection = self.open()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
         let before = load_car_settings_row(&transaction, vehicle_id)?
             .ok_or(StoreError::UnknownVehicle(vehicle_id))?;
+        let mut settings = before.1.clone();
+        edit(&mut settings);
+        if settings.suspend_after_idle_min <= 0 || settings.suspend_min <= 0 {
+            return Err(StoreError::InvalidCarSettings);
+        }
         transaction
             .execute(
                 "UPDATE car_settings SET
@@ -268,7 +288,7 @@ impl HubStore {
             .ok_or(StoreError::UnknownVehicle(vehicle_id))?;
         if before == (car_id, effective.clone()) {
             transaction.commit().map_err(StoreError::Query)?;
-            return Ok(());
+            return Ok(effective);
         }
         let current_car: Option<String> = transaction
             .query_row(
@@ -304,7 +324,7 @@ impl HubStore {
         )?;
         mark_export_dirty_in_transaction(&transaction, vehicle_id)?;
         transaction.commit().map_err(StoreError::Query)?;
-        Ok(())
+        Ok(effective)
     }
 
     /// Materialise the first car record without replacing an existing

@@ -1735,3 +1735,120 @@ fn native_controls_update_settings_geofences_and_gpx_pages() {
         None
     );
 }
+
+#[test]
+fn native_controls_disjoint_settings_edits_preserve_a_concurrent_pause_or_resume() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    for original in [true, false] {
+        for pause_first in [true, false] {
+            let temp = crate::private_tempdir().unwrap();
+            let store = HubStore::initialize(temp.path()).unwrap();
+            let (_, vehicle) = test_registered_vehicle(&store);
+            let id = vehicle.vehicle_id;
+            let initial = ProjectionCarSettings {
+                enabled: original,
+                lfp_battery: false,
+                ..ProjectionCarSettings::default()
+            };
+            store.upsert_car_settings(id, 1, &initial).unwrap();
+            let mut car = import_delta_test_car(1);
+            car.settings = initial.clone();
+            store.persist_materialised_car_if_absent(id, &car).unwrap();
+            let peer = HubStore::open_existing(temp.path()).unwrap();
+            let mut probe = peer.open().unwrap();
+            probe.busy_timeout(Duration::ZERO).unwrap();
+            let (start, wait) = channel();
+            let (proceed, ready) = channel();
+            let apply = move |settings: &mut ProjectionCarSettings, toggle: bool| {
+                if toggle {
+                    settings.enabled = !original;
+                } else {
+                    settings.lfp_battery = true;
+                }
+            };
+            std::thread::scope(|scope| {
+                let child = scope.spawn(move || {
+                    wait.recv().unwrap();
+                    // Try to acquire the writer immediately while the first edit
+                    // has its input. If free, commit here to force the lost update
+                    // on the old load/replace path. Otherwise queue behind it.
+                    let blocked =
+                        match probe.transaction_with_behavior(TransactionBehavior::Immediate) {
+                            Ok(transaction) => {
+                                transaction.rollback().unwrap();
+                                false
+                            }
+                            Err(error)
+                                if error.sqlite_error_code()
+                                    == Some(rusqlite::ErrorCode::DatabaseBusy) =>
+                            {
+                                true
+                            }
+                            Err(error) => panic!("unexpected writer result: {error}"),
+                        };
+                    if blocked {
+                        proceed.send(()).unwrap();
+                    }
+                    peer.edit_car_settings(id, |s| apply(s, !pause_first))
+                        .unwrap();
+                    if !blocked {
+                        proceed.send(()).unwrap();
+                    }
+                });
+                store
+                    .edit_car_settings(id, |settings| {
+                        start.send(()).unwrap();
+                        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+                        apply(settings, pause_first);
+                    })
+                    .unwrap();
+                child.join().unwrap();
+            });
+            let expected = ProjectionCarSettings {
+                enabled: !original,
+                lfp_battery: true,
+                ..initial
+            };
+            assert_eq!(store.load_car_settings(id).unwrap(), expected);
+            let db = store.open().unwrap();
+            let materialised: String = db
+                .query_row(
+                    "SELECT car_json FROM materialised_cars WHERE vehicle_id=?1",
+                    [id.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<ProjectionCar>(&materialised)
+                    .unwrap()
+                    .settings,
+                expected
+            );
+            let latest = || {
+                db.query_row("SELECT revision, payload_json FROM sync_mutations WHERE vehicle_id=?1 AND entity='car_setting' ORDER BY revision DESC LIMIT 1",[id.to_string()],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?))).unwrap()
+            };
+            let (revision, payload) = latest();
+            assert_eq!(
+                serde_json::from_str::<ProjectionCarSettings>(&payload).unwrap(),
+                expected
+            );
+            assert_eq!(
+                store
+                    .edit_car_settings(id, |s| s.lfp_battery = true)
+                    .unwrap(),
+                expected
+            );
+            assert!(matches!(
+                store.edit_car_settings(id, |s| s.suspend_min = 0),
+                Err(StoreError::InvalidCarSettings)
+            ));
+            assert_eq!(store.load_car_settings(id).unwrap(), expected);
+            assert_eq!(
+                latest().0,
+                revision,
+                "neither a no-op nor a refused edit publishes a revision"
+            );
+        }
+    }
+}
