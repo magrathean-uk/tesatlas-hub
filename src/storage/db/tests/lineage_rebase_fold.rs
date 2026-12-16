@@ -1214,3 +1214,71 @@ fn design_later_106_b_the_post_takeover_state_folds_the_same() {
     let after = fold_test_assert_candidate(&store, &lineage, fold_test_small_packs(), &expected);
     assert_eq!(before, after);
 }
+
+#[test]
+fn temporary_sqlite_full_on_a_larger_cut_retries_the_same_head() {
+    let temporary = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temporary.path()).unwrap();
+    let (_, lineage) = fold_test_imported_base(&store, false, |car_id| {
+        [1, 11]
+            .into_iter()
+            .map(|start| {
+                fold_test_fragment(
+                    fold_test_car(car_id, "Fold fixture"),
+                    Vec::new(),
+                    (start..start + 10)
+                        .map(|id| fold_test_position(id, None, car_id))
+                        .collect(),
+                    Vec::new(),
+                    Vec::new(),
+                )
+            })
+            .collect()
+    });
+    let limits = V2LineageRebaseLimits {
+        protocol: ProtocolLimits {
+            max_chunks: 10,
+            ..ProtocolLimits::default()
+        },
+        rows_per_pack: 3,
+    };
+    assert_eq!(limits.base_pack_limit(), 1);
+    let id = lineage.vehicle_id;
+    let now = 1_000_000;
+    store
+        .request_v2_lineage_rebase(id, lineage.head_digest, "no_compaction_plan", now)
+        .unwrap();
+    let files = fold_test_files(&store);
+    let attempt = |at| {
+        let gate = store.try_acquire_publication_gate().unwrap();
+        store
+            .rebase_due_v2_lineages(&gate, &fold_test_key(), at, limits, &|| false)
+            .unwrap()
+    };
+    REBASE_FAIL_ENLARGED_WRITE.set(true);
+    let result = attempt(now);
+    assert!(!REBASE_FAIL_ENLARGED_WRITE.replace(false), "{result:?}");
+    assert!(
+        matches!(
+            result.as_slice(),
+            [(_, V2LineageRebaseOutcome::Deferred(_))]
+        ),
+        "{result:?}"
+    );
+    let request = store.v2_lineage_rebase_request(id).unwrap().unwrap();
+    assert_eq!(request.head_digest, lineage.head_digest.to_string());
+    assert_eq!(request.state, V2LineageRebaseState::Requested);
+    assert_eq!(
+        store.lineage_manifest_for_vehicle(id).unwrap().unwrap(),
+        lineage
+    );
+    assert_eq!(fold_test_files(&store), files);
+    let result = attempt(now + 1_000);
+    assert!(
+        matches!(
+            result.as_slice(),
+            [(_, V2LineageRebaseOutcome::Rebased { .. })]
+        ),
+        "{result:?}"
+    );
+}

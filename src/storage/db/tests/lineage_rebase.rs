@@ -1339,3 +1339,47 @@ fn rev_cx_iss106_8_a_missing_served_pack_refuses_the_head_and_is_not_retried() {
     assert!(!crate::db::v2_lineage_rebase_due(path, i64::MAX / 2), "the worker is not started again");
     assert!(recovery_test_attempt(&store, i64::MAX / 2, recovery_test_limits(), &|| false).is_empty());
 }
+
+#[test]
+fn temporary_pack_open_failure_retries_the_same_head() {
+    transient_pack_failure(&crate::hub_pack::LINEAGE_FOLD_FAIL_OPEN);
+}
+
+#[test]
+fn temporary_pack_read_failure_retries_the_same_head() {
+    transient_pack_failure(&crate::hub_pack::LINEAGE_FOLD_FAIL_READ);
+}
+
+fn transient_pack_failure(fault: &'static std::thread::LocalKey<std::cell::Cell<bool>>) {
+    let temporary = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temporary.path()).unwrap();
+    let (vehicle, _, old) = recovery_test_small_rig(&store);
+    let vehicle_id = vehicle.vehicle_id;
+    let head = recovery_test_head(&store, vehicle_id);
+    let files = recovery_test_files(&store);
+    let now = rebase_test_now_ms();
+    fault.set(true);
+    let outcomes = recovery_test_attempt(&store, now, recovery_test_limits(), &|| false);
+    assert!(!fault.replace(false));
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [(_, V2LineageRebaseOutcome::Deferred(_))]
+        ),
+        "{outcomes:?}"
+    );
+    let request = rebase_test_request(&store, vehicle_id).unwrap();
+    assert_eq!(request.state, V2LineageRebaseState::Requested);
+    assert_eq!(request.head_digest, head.to_string());
+    assert_eq!(recovery_test_lineage(&store, vehicle_id), old);
+    assert_eq!(recovery_test_files(&store), files);
+    let store = recovery_test_restart(store, temporary.path());
+    let outcomes = recovery_test_attempt(&store, now + 1_000, recovery_test_limits(), &|| false);
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [(_, V2LineageRebaseOutcome::Rebased { .. })]
+        ),
+        "{outcomes:?}"
+    );
+}
