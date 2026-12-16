@@ -86,14 +86,31 @@ def sha256_file(path: Path, label: str, maximum: int) -> tuple[str, int]:
     return sha256_bytes(data), len(data)
 
 
-def regular_bytes(path: Path, label: str, maximum: int, allow_empty: bool = False) -> bytes:
+def cargo_output_links(path: Path, metadata: os.stat_result) -> int:
+    """Cargo can hard-link the binary into release/ from its own deps/."""
+    if metadata.st_nlink != 2:
+        return 1
+    deps = real_directory(path.parent / "deps", "offline Cargo output directory")
+    suffix = ".exe" if os.name == "nt" else ""
+    stem = path.name.removesuffix(suffix).replace("-", "_")
+    name = re.compile(re.escape(stem) + r"-[0-9a-f]{16}" + re.escape(suffix))
+    for candidate in deps.iterdir():
+        if name.fullmatch(candidate.name) and os.path.samestat(metadata, os.lstat(candidate)):
+            return 2
+    return 1
+
+
+def regular_bytes(
+    path: Path, label: str, maximum: int, allow_empty: bool = False, *, cargo_output: bool = False
+) -> bytes:
     try:
         before = os.lstat(path)
     except OSError as exc:
         raise GateError(f"{label} is missing: {path}") from exc
+    links = cargo_output_links(path, before) if cargo_output else 1
     if (
         not stat.S_ISREG(before.st_mode)
-        or before.st_nlink != 1
+        or before.st_nlink != links
         or (before.st_size <= 0 and not allow_empty)
         or before.st_size > maximum
     ):
@@ -107,7 +124,8 @@ def regular_bytes(path: Path, label: str, maximum: int, allow_empty: bool = Fals
         opened = os.fstat(descriptor)
         if (
             (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
-            or opened.st_nlink != 1
+            or opened.st_nlink != links
+            or opened.st_ctime_ns != before.st_ctime_ns
         ):
             raise GateError(f"{label} changed while opening: {path}")
         value = bytearray()
@@ -120,7 +138,7 @@ def regular_bytes(path: Path, label: str, maximum: int, allow_empty: bool = Fals
         if (
             len(value) != opened.st_size
             or after.st_size != opened.st_size
-            or after.st_nlink != 1
+            or after.st_nlink != links
             or after.st_mtime_ns != opened.st_mtime_ns
             or after.st_ctime_ns != opened.st_ctime_ns
         ):
@@ -288,7 +306,8 @@ def materialize_git_package(
     digests: dict[str, str] = {}
     for relative in sorted(files):
         digests[relative] = sha256_bytes(files[relative])
-        write_new(destination / relative, files[relative])
+        mode = 0o555 if relative in executable else 0o444
+        write_new(destination / relative, files[relative], mode)
     checksum = json_bytes({"files": dict(sorted(digests.items())), "package": None})
     write_new(destination / ".cargo-checksum.json", checksum)
     return {
@@ -810,7 +829,9 @@ def unpack_crate(data: bytes, item: dict[str, str], vendor: Path) -> dict[str, A
                 raise GateError(f"crate archive member has a short read: {name}")
             digest = sha256_bytes(content)
             files[relative] = digest
-            write_new(destination / relative, content)
+            # Cargo.lock authenticates the original crate, including the
+            # executable flag. Never propagate write or special mode bits.
+            write_new(destination / relative, content, 0o555 if member.mode & 0o111 else 0o444)
         if member_count == 0:
             raise GateError(f"crate archive member count is invalid: {prefix}")
     if not files or "Cargo.toml" not in files:
@@ -910,6 +931,14 @@ def archive_files(root: Path) -> list[tuple[str, Path]]:
     return values
 
 
+def canonical_vendor_mode(name: str, mode: int) -> bool:
+    # Executables belong to package sources only. The reconstructed,
+    # locked tree below independently determines which files qualify.
+    return mode == 0o444 or (
+        mode == 0o555 and name.startswith("vendor/") and not name.endswith("/.cargo-checksum.json")
+    )
+
+
 def write_archive(root: Path, output: Path) -> None:
     with output.open("xb") as raw:
         with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0, compresslevel=9) as compressed:
@@ -918,7 +947,9 @@ def write_archive(root: Path, output: Path) -> None:
                     data = regular_bytes(path, f"vendor archive member {name}", MAX_FILE_BYTES, True)
                     member = tarfile.TarInfo(name)
                     member.size = len(data)
-                    member.mode = 0o444
+                    member.mode = stat.S_IMODE(os.lstat(path).st_mode)
+                    if not canonical_vendor_mode(name, member.mode):
+                        raise GateError(f"non-canonical Rust source file mode: {name}")
                     member.uid = member.gid = 0
                     member.uname = member.gname = ""
                     member.mtime = 0
@@ -952,7 +983,7 @@ def extract_archive(data: bytes, output: Path) -> None:
             if (
                 not member.isreg()
                 or member.size > MAX_FILE_BYTES
-                or member.mode != 0o444
+                or not canonical_vendor_mode(name, member.mode)
                 or member.uid != 0
                 or member.gid != 0
                 or member.uname not in ("", None)
@@ -969,7 +1000,7 @@ def extract_archive(data: bytes, output: Path) -> None:
             content = source.read(member.size + 1)
             if len(content) != member.size:
                 raise GateError(f"Rust vendor source member has a short read: {name}")
-            write_new(output / name, content)
+            write_new(output / name, content, member.mode)
         if member_count == 0:
             raise GateError("Rust vendor source archive member count is invalid")
     if names != sorted(names):
@@ -990,6 +1021,10 @@ def compare_trees(expected: Path, actual: Path, label: str) -> None:
         )
         if expected_data != actual_data:
             raise GateError(f"{label} differs from locked crate reconstruction: {name}")
+        if stat.S_IMODE(os.lstat(expected_files[name]).st_mode) != stat.S_IMODE(
+            os.lstat(actual_files[name]).st_mode
+        ):
+            raise GateError(f"{label} mode differs from locked crate reconstruction: {name}")
 
 
 def validate_inventory(value: object, lock_data: bytes, registry: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1072,7 +1107,7 @@ def build_receipt(
     command = [str(cargo), "build", "--locked", "--offline", "--release", "--bin", binary]
     run_output(command, repo, env, "offline locked vendored Cargo rebuild")
     artifact = target / "release" / (binary + (".exe" if os.name == "nt" else ""))
-    regular_bytes(artifact, "offline rebuilt Rust binary", MAX_ARCHIVE_BYTES)
+    regular_bytes(artifact, "offline rebuilt Rust binary", MAX_ARCHIVE_BYTES, cargo_output=True)
     cargo_version = run_output([str(cargo), "--version"], repo, env, "Cargo version query")
     rustc = shutil.which("rustc", path=env["PATH"])
     if rustc is None:
