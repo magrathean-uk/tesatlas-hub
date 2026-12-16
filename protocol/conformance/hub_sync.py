@@ -342,6 +342,8 @@ def validate_control_response_body(raw, response_type, status, vehicle_id, heade
     limit = load_profile(root)["limits"]["max_response_bytes"]
     if len(raw) > limit:
         return [f"response body exceeds {limit} bytes"]
+    if response_type == "noop" and status == 406:
+        return validate_noop(status, None, vehicle_id, headers, raw=raw, root=root)
     try:
         value = strict_json(raw)
     except (UnicodeDecodeError, ValueError, json.JSONDecodeError):
@@ -353,7 +355,7 @@ def validate_control_response_body(raw, response_type, status, vehicle_id, heade
     if response_type in {"changed_set", "rebase"}:
         return validate_response(status, value, vehicle_id, headers, root)
     if response_type == "noop":
-        return validate_noop(status, value, vehicle_id, headers, root=root)
+        return validate_noop(status, value, vehicle_id, headers, raw=raw, root=root)
     if response_type == "error":
         return validate_http_error(status, value, headers, root)
     if response_type == "signing_keys":

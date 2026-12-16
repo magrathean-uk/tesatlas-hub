@@ -31,6 +31,21 @@ class HubSyncProfileTests(unittest.TestCase):
     def fixture(self, name):
         return json.loads((PROFILE / "examples" / (name + ".json")).read_text())
 
+    def test_raw_noop_406_checks_empty_bytes_and_cache_policy_before_json(self):
+        unavailable = self.fixture("sync-noop-unavailable")["response"]
+        status = unavailable["status"]
+        headers = {"Cache-Control": unavailable["headers"]["cache_control"]}
+        check = self.sync.validate_control_response_body
+        self.assertEqual(check(b"", "noop", status, VEHICLE_ID, headers), [])
+        for body, fields in [(b"{}", headers), (b" ", headers), (b"", {}), (b"", {"cache-control": "private"})]:
+            with self.subTest(body=body, fields=fields):
+                self.assertEqual(check(body, "noop", status, VEHICLE_ID, fields),
+                                 ["no-op unavailable must be empty no-store"])
+        receipt = self.fixture("sync-noop-signed")["receipt"]
+        self.assertEqual(check(json.dumps(receipt).encode(), "noop", 200, VEHICLE_ID), [])
+        self.assertEqual(check(b"", "noop", 200, VEHICLE_ID), ["response body is not valid JSON"])
+        self.assertEqual(check(b"", "manifest", status, VEHICLE_ID), ["response body is not valid JSON"])
+
     def test_exact_builders_name_the_required_sqlite_writer_before_opening_a_database(self):
         for name in ("build_hub_sync_profile.py", "build_hub_sync_14_profile.py"):
             with self.subTest(name=name):
