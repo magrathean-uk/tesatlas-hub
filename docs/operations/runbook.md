@@ -16,6 +16,49 @@ runuser -u tesatlas -- /usr/bin/tesatlas-hub \
 credentials, TLS, collector readiness, and configuration. Neither command sends
 a vehicle action.
 
+### Continuous recorder progress
+
+For an enabled `always_on` poller, inspect `status` and the
+`recorder.freshness` log together. A responding API and an active lease alone
+cannot establish that a car is being recorded. The local `recorderProgress`
+summary separates the following signals.
+
+- `heartbeatAtMs` and `leaseCurrent` describe the active collector lease.
+  `accountState`, `consecutiveUnreachable`, `rateLimitedUntilMs` and
+  `unreachableUntilMs` describe provider back-off. `availableBytes` estimates
+  space available to the service on the database volume.
+- Each entry in `vehicles` carries a Hub vehicle ID. Compare
+  `lastObservedAtMs` (provider time) with `lastReceivedAtMs` (Hub receipt)
+  and `lastDurableWriteMs` (local write time within the committed transaction).
+  The last of these becomes visible on commit. It cannot measure the moment
+  the disk finished syncing. Discovery and replaying an identical observation
+  cannot move the write marker forward.
+- Check `phase`, `hold`, `nextProbeMs`, `openDriveSinceMs` and
+  `openChargeSinceMs`. `lastCompletedDriveMs` and `lastCompletedChargeMs`
+  refer to completed local sessions. A missing time means there is no
+  evidence for it. Upgrades start recording the new write and publication
+  markers on the next qualifying commit.
+- Compare `pendingChanges` and `oldestPendingRevision` with
+  `lastLivePublicationMs` and `readerHeadSequence`. The latter is the
+  sequence available to readers. Verify the reader's own checkpoint and
+  routes separately before assuming it has caught up.
+
+The watchdog checks each car every 30 seconds. It warns on `stalled`,
+`clock_skew` and `quarantined` transitions. For active capture,
+`staleAfterMs` allows two polling intervals plus 15 seconds with a minimum
+of 60 seconds. A fresh observation from a different car cannot clear the
+warning. Expect silence for a sleeping or offline car without an open
+session. Check explicit holds and suspension deadlines before intervening.
+The watchdog also reports a missing active lease after a start-up grace
+period and an unchanged oldest pending revision for at least 60 seconds.
+It logs recovery when progress resumes. Inspect the last committed records
+and any provider restrictions before a restart. Keep one refresh owner.
+
+A `recorderProgressError` means the separate diagnostic read failed.
+The existing `recorderFreshness` field remains available. Windowed,
+disabled, history-only and Fleet Telemetry configurations keep their
+existing reporting. The watchdog never contacts the vehicle.
+
 Also inspect the Debian supervisor:
 
 ```sh

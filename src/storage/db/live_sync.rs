@@ -881,6 +881,7 @@ impl HubStore {
                 params![vehicle_key, claim.from_revision, claim.to_revision],
             )
             .map_err(StoreError::LineageCatalog)?;
+        recorder_write_mark(&transaction, claim.vehicle_id, "publish")?;
         transaction.commit().map_err(StoreError::LineageCatalog)
     }
 

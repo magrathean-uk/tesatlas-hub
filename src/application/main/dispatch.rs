@@ -171,6 +171,11 @@ fn build_status_report(
     if let Some(violation) = cadence_violation {
         report["collectorCadenceError"] = serde_json::to_value(violation.report())?;
     }
+    match store.recorder_progress(config, now_ms) {
+        Ok(Some(progress)) => report["recorderProgress"] = serde_json::to_value(progress)?,
+        Ok(None) => {}
+        Err(_) => report["recorderProgressError"] = serde_json::json!("unavailable"),
+    }
     report["recorderFreshness"] = serde_json::to_value(
         tesatlas_hub::runtime::recorder_freshness::RecorderFreshness::for_config(store, config, now_ms)?,
     )?;

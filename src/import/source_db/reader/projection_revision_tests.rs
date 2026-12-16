@@ -348,6 +348,13 @@ const LEDGER: &[Pin] = &[
             "Legacy bundle selection now declines ambiguity across rollback. The offer trigger guards a device decision only. The physical stage and every imported or published row are unchanged.",
         ),
     },
+    Pin {
+        revision: 3,
+        sources: "913c462d329644b00b10ded3d90ec78a6bec1c2e5508417ac540b2a21cbe6d3e",
+        decision: Decision::NoOutputChange(
+            "Add local transactional progress marks and read-only collector diagnostics. No source import, projection row, pack membership or identity changes.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -380,6 +387,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "a0e10f28f1fab90cb642caf246002410e0a560f897456d2ba8c418869c04e77b",
     "09afcbb42ad2e8dd6d3ffdfca938a47ffad071cd8ec6f8ecdd5e686cec129937",
     "73bb9c3ae399ae24c416f2f96dddaa818a07139d1ab2ae74d8a81548ae0df33a",
+    "873b163830a2bd03bf46d833c72486e3dee775a89c52cd7fe00d7a2e5bf92e40",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

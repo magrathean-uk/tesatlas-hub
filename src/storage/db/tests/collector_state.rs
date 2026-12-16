@@ -1772,3 +1772,74 @@ fn issue_187_restore_seal_covers_inherited_charge_samples() {
         vec![(opened, last_sample + 1)]
     );
 }
+
+#[test]
+fn continuous_progress_distinguishes_two_cars_frozen_data_discovery_and_sleep() {
+    let (_temporary, store) = cs_store();
+    let first = cs_vehicle(&store, "1");
+    let second = cs_vehicle(&store, "2");
+    let source = store.register_source(
+        &SourceDescriptor::new("owner_api_compat", "local_installation_v1"), CS_W0,
+    ).unwrap();
+    let config = crate::config::CollectorConfig {
+        interval_seconds: 300,
+        online_poll_seconds: 3,
+        ..Default::default()
+    };
+    let timing = RecorderTiming { cadence: config.cadence().unwrap(), owner_wire: true };
+    let read = |vehicle, at| {
+        let report = store.read_recorder_progress(timing, at, true).unwrap();
+        assert_eq!(report.vehicles.len(), 2);
+        report.vehicles.into_iter().find(|v| v.vehicle_id == vehicle).unwrap()
+    };
+    let phase = |phase| {
+        cs_write(&store, &CollectorRowsWrite {
+            now_ms: CS_W0,
+            account: Some(cs_account("collecting", "collecting")),
+            vehicles: vec![
+                cs_vehicle_row(first, phase, "none", "fixture"),
+                cs_vehicle_row(second, "driving", "none", "fixture"),
+            ],
+            ..Default::default()
+        });
+    };
+    let input = |vehicle_id, observed_at_ms, kind: &str| ObservationInput {
+        source_id: source.source_id,
+        vehicle_id,
+        observed_at_ms,
+        payload: serde_json::json!({ "record_type": kind }),
+    };
+    phase("online");
+    let now = CS_W0 + 180_000;
+    let stale = input(first, CS_W0, "owner_api_vehicle_data_v1");
+    store.append_observation(&stale, CS_W0 + 12).unwrap();
+    let written = read(first, CS_W0 + 100).last_durable_write_ms.expect("a committed write");
+    store.append_observation(&input(second, now, "tesla_stream_update_v1"), now).unwrap();
+    store.append_observation(&input(first, now, "owner_api_discovery_v1"), now).unwrap();
+    assert!(!store.append_observation(&stale, now).unwrap().inserted);
+    let frozen = read(first, now);
+    assert_eq!(frozen.last_durable_write_ms, Some(written));
+    assert_eq!(frozen.last_received_at_ms, Some(CS_W0 + 12));
+    assert_eq!(frozen.last_observed_at_ms, Some(CS_W0));
+    assert_eq!(frozen.capture_state, "stalled");
+    assert_eq!(read(second, now).capture_state, "current");
+    phase("asleep");
+    assert_eq!(read(first, now + 12 * 3_600_000).capture_state, "asleep");
+    phase("online");
+    store.append_observation(&input(first, now, "owner_api_vehicle_data_v1"), now).unwrap();
+    assert_eq!(read(first, now).capture_state, "current");
+    assert_eq!(read(first, now - 65_000).capture_state, "clock_skew");
+}
+
+#[test]
+fn continuous_progress_publishes_only_transactional_marks() {
+    let (_temporary, store) = cs_store();
+    let vehicle = cs_vehicle(&store, "1");
+    let mut connection = store.open().unwrap();
+    let mark = format!("recorder_publish_ms:{vehicle}");
+    let tx = connection.transaction().unwrap();
+    recorder_write_mark(&tx, vehicle, "publish").unwrap();
+    assert!(metadata_value_in(&tx, &mark).unwrap().is_some());
+    tx.rollback().unwrap();
+    assert!(metadata_value_in(&connection, &mark).unwrap().is_none());
+}
