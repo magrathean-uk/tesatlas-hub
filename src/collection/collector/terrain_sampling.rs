@@ -189,6 +189,7 @@ pub(crate) fn terrain_attribution(dataset_source: &str) -> &'static [TerrainAttr
 fn terrain_error_code(error: &TerrainCacheError) -> &'static str {
     match error {
         TerrainCacheError::Network(_) => "source_unavailable",
+        TerrainCacheError::TileUnavailable => "tile_unavailable",
         TerrainCacheError::BadResponse => "invalid_response",
         TerrainCacheError::Timeout => "timeout",
         TerrainCacheError::InvalidArchive => "invalid_archive",

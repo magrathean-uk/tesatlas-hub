@@ -58,6 +58,12 @@ type SharedLimiter = Arc<Mutex<Option<Instant>>>;
 /// while this module is waiting for its provider rate limit.
 pub trait EgressGuard: Send + Sync {
     fn assert_egress_allowed(&self) -> Result<(), EgressGuardError>;
+
+    /// A cache lookup may turn into a provider request after eviction.
+    /// Recheck any separate provider backoff at the point of download.
+    fn assert_download_allowed(&self) -> Result<(), EgressGuardError> {
+        self.assert_egress_allowed()
+    }
 }
 
 /// Typed fail-closed result for an egress guard that no longer permits a
