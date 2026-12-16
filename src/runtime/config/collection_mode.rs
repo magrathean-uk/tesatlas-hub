@@ -58,11 +58,23 @@ impl super::CollectorConfig {
     /// Five seconds between lists hid entire three- and four-second
     /// drives on wake. Two seconds caught both in the same replay (#326).
     pub(super) fn use_recorder_default(&mut self, table: Option<&toml::Table>) {
-        if self.mode == CollectionMode::AlwaysOn
-            && super::collector_mode(self) == super::CollectorMode::Legacy
-            && table.is_some_and(|t| !t.contains_key("sleeping_poll_seconds"))
+        if self.mode != CollectionMode::AlwaysOn
+            || super::collector_mode(self) != super::CollectorMode::Legacy
         {
+            return;
+        }
+        let Some(table) = table else { return };
+        if !table.contains_key("sleeping_poll_seconds") {
             self.sleeping_poll_seconds = 2;
+        }
+        // Stream power can stay at zero throughout a charge. Either a
+        // 60 s idle poll or a 30 s charging poll can miss the next 14 s
+        // session, or the stop between two sessions (#328).
+        if !table.contains_key("online_poll_seconds") {
+            self.online_poll_seconds = 10;
+        }
+        if !table.contains_key("charging_poll_seconds") {
+            self.charging_poll_seconds = 10;
         }
     }
 }

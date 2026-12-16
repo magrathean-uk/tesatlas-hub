@@ -522,9 +522,9 @@ request_timeout_seconds = 15
 interval_seconds = 300             # vehicle list when no state check is due; 0 turns collection off
 driving_poll_milliseconds = 10000  # driving, no healthy stream
 driving_stream_poll_seconds = 60   # driving, stream healthy
-charging_poll_seconds = 30
+# charging_poll_seconds = 30       # direct always-on Owner default is 10
 updating_poll_seconds = 120        # software install
-online_poll_seconds = 60           # idle window after use
+# online_poll_seconds = 60         # direct always-on Owner default is 10
 suspended_poll_seconds = 30        # state check while the car is left to sleep
 # sleeping_poll_seconds = 30       # direct always-on Owner default is 2, see below
 offline_drive_timeout_seconds = 600
@@ -532,13 +532,24 @@ max_backoff_seconds = 300
 stream_health_timeout_seconds = 60
 ```
 
+For direct Owner collection in `always_on` mode, the idle and charging
+intervals each default to 10 seconds when omitted. Explicit values take
+precedence independently. To keep the older 60 and 30 seconds, uncomment
+both settings above. A parked stream can show zero power through an entire
+charge. In a two-car replay with two 14-second connections and a longer
+charge per car, the older intervals missed three of six sessions. The
+shorter intervals captured all six, with 46 full reads in 222 seconds
+instead of 12. Budget up to six scheduled reads per minute per active
+car during these phases. A shorter connection or pause can still fall
+between reads. Sleep, service holds and backoff still take precedence.
+
 An idle car normally enters a suspension (`suspend_min`) so it can fall
 asleep. If two successive stream connections fail, an always-on recorder
 checks the state of a car still reported online at the sleeping state-check
 interval. It polls that online car at least every 10 seconds while the stream
 is unavailable, subject to service holds, rate limits and request backoff.
-A faster configured poll is retained. With the settings above this costs
-up to six data reads a minute per affected car instead of one. A healthy
+A faster configured poll is retained. For a 60-second idle setting this
+costs up to six data reads a minute per affected car instead of one. A healthy
 stream restores the configured cadence. An asleep or offline report stops
 these fallback reads. A trip entirely between observations can still go
 unseen. The Hub sends no wake command.

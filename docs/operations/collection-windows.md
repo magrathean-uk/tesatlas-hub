@@ -83,7 +83,11 @@ intervals](../guides/configuration.md). With a direct Owner login and no
 explicit `sleeping_poll_seconds`, this configuration checks the shared
 vehicle list every two seconds during sleep. To retain the previous
 30-second cadence, set `sleeping_poll_seconds = 30`. An entire short trip
-can fit between two checks.
+can fit between two checks. While online in the idle window and while
+charging, the same direct login defaults to a full read every ten seconds.
+Set `online_poll_seconds` and `charging_poll_seconds` independently to
+override these defaults. An interruption entirely between reads may be
+invisible even when the stream is healthy.
 
 Verify that the collector holds its lease and the selected car's durable
 observation advances when the car is in use. A responsive service or an open
