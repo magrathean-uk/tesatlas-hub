@@ -45,6 +45,10 @@ use tesatlas_hub::{
 };
 use uuid::Uuid;
 
+#[cfg(feature = "interop-fixture")]
+#[path = "native_http.rs"]
+pub mod native_http;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const OBSERVED_AT_MS: i64 = 1_788_566_400_000;
 /// The later observation `advance` writes: the newest time any fixture

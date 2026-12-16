@@ -3,7 +3,7 @@
 #[path = "../tests/interop/seed.rs"]
 mod seed;
 
-const USAGE: &str = "usage: interop_fixture (--expose-dynamic|--retire-dynamic|--restore-dynamic|--advance|--rotate-physical) OWNED_FIXTURE_DIRECTORY | --output NEW_ABSOLUTE_DIRECTORY (--port PORT [--source-id UUID --vehicle-id UUID --vin VIN --car-id ID] [--scenario viewer-r1-51-drives|physical-v3-public-513] [--current-at-ms EPOCH_MS])";
+const USAGE: &str = "usage: interop_fixture (--prepare-native-http|--expose-dynamic|--retire-dynamic|--restore-dynamic|--advance|--rotate-physical) OWNED_FIXTURE_DIRECTORY | --output NEW_ABSOLUTE_DIRECTORY (--port PORT [--source-id UUID --vehicle-id UUID --vin VIN --car-id ID] [--scenario viewer-r1-51-drives|physical-v3-public-513] [--current-at-ms EPOCH_MS])";
 
 const PHYSICAL_V3_FIXTURE_PORT: u16 = 21_445;
 const PHYSICAL_V3_FIXTURE_SOURCE_ID: uuid::Uuid =
@@ -23,6 +23,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn run(args: &[String]) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    if args.len() == 2 && args[0] == "--prepare-native-http" {
+        seed::native_http::prepare(std::path::Path::new(&args[1]))?;
+        return Ok(serde_json::json!({"status":"prepared"}));
+    }
     if args.len() == 2 && args[0] == "--advance" {
         seed::advance(std::path::Path::new(&args[1]))?;
         return Ok(serde_json::json!({"status":"advanced"}));

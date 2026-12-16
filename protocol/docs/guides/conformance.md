@@ -79,17 +79,21 @@ cannot be mixed with another profile:
 ./conformance/run --profile hub-http-v1@1.3.0 --json
 ```
 
-Without a descriptor the run executes the offline profile checks only: the
-checks of the checked-in profile directory (12 of the 71 runs). The 59 native
+Without a descriptor the run executes the 13 offline checks of the profile
+and its readiness correction. Of 72 total checks, the 59 native
 cases are reported as `not_run`, so the summary is incomplete (`complete:
 false`), and its `provenance` is `offline-profile`. Offline checks are local
 contract evidence and say nothing about a running Hub.
 
-To run the native cases as well, pass a private descriptor supplied by the Hub
-owner:
+To run the native cases as well, launch the
+[synthetic Hub fixture](../../../tools/interop/README.md) with `native_http`
+enabled. Pass its private `conformance.json` descriptor to the runner.
+The separate `ready.json` file records binary and process identity.
+Supply exactly one non-empty descriptor path. The runner refuses `--config`
+for an offline profile, including the default Sync run.
 
 ```sh
-TESATLAS_HUB_HTTP_CONFIG=/absolute/private/ready.json
+TESATLAS_HUB_HTTP_CONFIG=/absolute/private/conformance.json
 ./conformance/run \
   --profile hub-http-v1@1.3.0 \
   --config "$TESATLAS_HUB_HTTP_CONFIG" \

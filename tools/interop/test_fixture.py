@@ -83,6 +83,35 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "observation time"):
                 self.load()
 
+    def test_native_http_requires_explicit_permission_and_the_default_fixture(self):
+        self.assertNotIn("native_http", self.load())
+        self.config["native_http"] = True
+        self.assertTrue(self.load()["native_http"])
+        for invalid in ("yes", None, 1, []):
+            self.config["native_http"] = invalid
+            with self.assertRaisesRegex(ValueError, "native HTTP"):
+                self.load()
+        self.config.update(native_http=True, scenario_id="viewer-r1-51-drives")
+        with self.assertRaisesRegex(ValueError, "native HTTP"):
+            self.load()
+
+    def test_native_http_descriptor_is_private_and_separate_from_launch_evidence(self):
+        descriptor = {"profile_id": fixture.HTTP_PROFILE_ID, "endpoint": "https://127.0.0.1:20443",
+                      "certificate_path": str(self.root / "test.pem"), "hub_pid": 1}
+        for key in ("invitation_path", "update_request_path", "update_receipt_path"):
+            descriptor[key] = str(self.root / key)
+        fixture.write_private_json(self.root / "http-inputs.json", {"bearer": "1" * 64})
+        fixture.write_native_descriptor(self.root, descriptor, "2" * 64)
+        result = fixture.read_private_json(self.root / "conformance.json")
+        self.assertEqual(set(result), {"schema_version", "kind", "profile_id", "endpoint",
+                                      "certificate_path", "tls_pin", "inputs"})
+        self.assertEqual(result["kind"], "hub-http-v1-actual-hub")
+        self.assertEqual(result["inputs"]["bearer"], "1" * 64)
+        self.assertEqual(result["inputs"]["update_request_path"], descriptor["update_request_path"])
+        self.assertNotIn("bearer", descriptor)
+        with self.assertRaises(FileExistsError):
+            fixture.write_native_descriptor(self.root, descriptor, "2" * 64)
+
     def test_default_scenario_refuses_hub_http_1_0_0(self):
         self.config["profile_id"] = "hub-http-v1@1.0.0"
         with self.assertRaisesRegex(ValueError, "scenario profile binding"):

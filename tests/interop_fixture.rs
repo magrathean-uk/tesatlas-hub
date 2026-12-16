@@ -975,3 +975,49 @@ async fn get(app: &axum::Router, route: &str, token: &str) -> Value {
     assert_eq!(response.status(), 200, "route {route}");
     serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
 }
+
+#[cfg(feature = "interop-fixture")]
+#[test]
+fn native_http_inputs_are_private_distinct_scoped_and_single_use() {
+    use std::{collections::HashSet, os::unix::fs::PermissionsExt};
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("http-new");
+    seed::prepare(&root, 18485).unwrap();
+    let store = HubStore::initialize(root.join("hub")).unwrap();
+    let path = root.join("http-inputs.json");
+    assert!(seed::native_http::prepare(&root).is_err());
+    assert!(store.list_paired_devices().unwrap().is_empty());
+    std::fs::write(
+        root.join("scenario.json"),
+        include_bytes!("interop/scenario.json"),
+    )
+    .unwrap();
+    seed::native_http::prepare(&root).unwrap();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let raw = std::fs::read(&path).unwrap();
+    let inputs: Value = serde_json::from_slice(&raw).unwrap();
+    let mut unique = HashSet::new();
+    for key in [
+        "bearer",
+        "second_bearer",
+        "disposable_bearer",
+        "rotation_bearer",
+        "expired_grace_bearer",
+    ] {
+        let bearer = inputs[key].as_str().unwrap();
+        assert!(unique.insert(bearer));
+        let verified = store.authenticate_device(bearer).unwrap();
+        assert_eq!(verified.is_some(), key != "expired_grace_bearer");
+    }
+    assert_eq!(
+        inputs["full_page_vehicle_id"],
+        inputs["ungranted_vehicle_id"]
+    );
+    assert_ne!(inputs["full_page_vehicle_id"], inputs["vehicle_id"]);
+    assert!(seed::native_http::prepare(&root).is_err());
+    assert_eq!(store.list_paired_devices().unwrap().len(), 5);
+    assert!(std::fs::read(path).unwrap() == raw);
+}
