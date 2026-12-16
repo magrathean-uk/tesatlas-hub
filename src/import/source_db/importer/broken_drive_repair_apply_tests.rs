@@ -807,3 +807,50 @@ fn pg1_finding3_repair_recovery_logs_one_line_per_vehicle_and_phase() {
         .expect("a passes field");
     assert!(passes >= 2, "every walk is in the line: {phase_lines:?}");
 }
+
+#[test]
+fn broken_drive_repair_apply_cannot_report_idle_with_a_withheld_head() {
+    for protect_during_activation in [false, true] {
+        let mut setup = setup();
+        let vehicle = setup.fixture.binding.vehicle_id;
+        assert!(matches!(
+            apply_bounded(&setup, 5),
+            DriveRepairApplyOutcome::Served { .. }
+        ));
+        assert_agree(&mut setup);
+        let store = &setup.fixture.store;
+        let kept = store.physical_v3_kept(vehicle).unwrap().unwrap();
+        let source = kept_source_path(store, vehicle, &kept);
+        let saved = std::fs::read(&source).unwrap();
+        let protect = move |store: &HubStore| {
+            for run in RUNS {
+                store
+                    .record_drive_edit_protection(
+                        vehicle,
+                        DriveRepairEntity::Drive,
+                        run.first,
+                        DriveProtectionReason::Edit,
+                        NOW,
+                    )
+                    .unwrap();
+            }
+            damage_kept_source(store);
+            Ok(())
+        };
+        if protect_during_activation {
+            hook(DriveRepairHookPoint::BeforeActivation, protect);
+        } else {
+            protect(store).unwrap();
+        }
+        let result = apply(&setup);
+        assert!(!served(&setup.fixture));
+        assert!(
+            matches!(result, DriveRepairApplyOutcome::Refused(_)),
+            "Check now must retry a withheld head"
+        );
+        std::fs::write(source, saved).unwrap();
+        assert!(matches!(apply(&setup), DriveRepairApplyOutcome::Idle(_)));
+        assert!(served(&setup.fixture));
+        assert_agree(&mut setup);
+    }
+}

@@ -381,6 +381,13 @@ const LEDGER: &[Pin] = &[
             "Interrupted publication reuses the rows already read by its seam. The same snapshot produces the same head. Only later concurrent writes move to their own subsequent publication.",
         ),
     },
+    Pin {
+        revision: 4,
+        sources: "b482cb80e9bdf27d43494aa2d943561243c75126ccc901d610cf20e5470f0eda",
+        decision: Decision::NoOutputChange(
+            "Check now retries a refused physical head after an idle repair pass. The scheduling outcome changes without editing any input or projected row.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -418,6 +425,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "c67e23e51082643ec332a14d5a6a0f5f9d224c5ac57ce8bfc77f919a8124ebda",
     "de07a0af834861a1fe979fff54d4dac2f6a6b30193c743a65a3457e745dac1d0",
     "3597d5d0250f70a3a671074b71359561aed2d52a281c3b77ce7cb92a72da9af2",
+    "9d1604a336defa4d66935b87b019b18d5414a697c01c528b61c06742af5921be",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

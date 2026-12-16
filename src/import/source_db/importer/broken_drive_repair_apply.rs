@@ -112,12 +112,19 @@ fn apply_drive_repairs_bounded(
             now_ms,
         );
     }
+    // A protection can supersede the active layer even if nothing else
+    // activates. The scheduler treats Idle as a successful full check.
+    let finish_idle = |activation| {
+        match republish_drive_repair_head(store, cursor_key, publication_gate, vehicle_id)? {
+            Some(false) => Ok(DriveRepairApplyOutcome::Refused(
+                "the current repair head is still unavailable after republication".into(),
+            )),
+            _ => Ok(DriveRepairApplyOutcome::Idle(activation)),
+        }
+    };
     let candidates = store.drive_repair_activation_candidates(vehicle_id, max_changed_rows)?;
     if candidates.is_empty() {
-        // Nothing to activate; a protection may still have superseded an
-        // active component and left the head refused (REV-CX-T28).
-        republish_drive_repair_head(store, cursor_key, publication_gate, vehicle_id)?;
-        return Ok(DriveRepairApplyOutcome::Idle(crate::db::DriveRepairActivation::default()));
+        return finish_idle(crate::db::DriveRepairActivation::default());
     }
     let pre_rows =
         match drive_repair_dry_run_pre_rows(store, publication_gate, vehicle_id, &candidates)? {
@@ -130,8 +137,7 @@ fn apply_drive_repairs_bounded(
         return Ok(import_pending());
     }
     let Some(batch_id) = activation.batch_id else {
-        republish_drive_repair_head(store, cursor_key, publication_gate, vehicle_id)?;
-        return Ok(DriveRepairApplyOutcome::Idle(activation));
+        return finish_idle(activation);
     };
     drive_repair_hook(store, DriveRepairHookPoint::AfterActivation)?;
     settle_drive_repair_batch(
