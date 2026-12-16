@@ -100,6 +100,39 @@ fn watermark_and_verification_use_only_durable_observation_metadata() {
     assert_eq!(verification.latest_observation_id, Some(2));
     assert_eq!(verification.latest_observed_at_ms, Some(3_000));
     assert_eq!(verification.latest_received_at_ms, Some(3_001));
+
+    // Receiver events have no current-row cache. A committed event must
+    // advance both selectors beyond the two earlier, now pruned raw rows.
+    let transaction = connection.transaction().unwrap();
+    let event = HubStore::append_event_observation_in_transaction(
+        &transaction,
+        &ObservationInput {
+            source_id: source.source_id,
+            vehicle_id: vehicle.vehicle_id,
+            observed_at_ms: 4_000,
+            payload: serde_json::json!({"record_type": RECEIVER_EVENT_RECORD_TYPE}),
+        },
+        4_001,
+    )
+    .unwrap();
+    transaction.commit().unwrap();
+    let id = event.observation.observation_id;
+    assert_eq!(id, 3);
+    let cached: i64 = connection.query_row(
+        "SELECT max(observation_id) FROM current_observations WHERE vehicle_id = ?1",
+        [vehicle.vehicle_id.to_string()],
+        |row| row.get(0),
+    ).unwrap();
+    assert_eq!(cached, 2);
+    let latest = read_only.observation_watermark(17).unwrap();
+    let after = read_only.verify_observation_after(17, cached).unwrap();
+    assert_eq!(latest.observation_id, id);
+    assert_eq!(latest.observed_at_ms, Some(4_000));
+    assert_eq!(latest.received_at_ms, Some(4_001));
+    assert!(after.verified());
+    assert_eq!(after.latest_observation_id, Some(id));
+    assert_eq!(after.latest_observed_at_ms, latest.observed_at_ms);
+    assert_eq!(after.latest_received_at_ms, latest.received_at_ms);
 }
 
 #[test]
