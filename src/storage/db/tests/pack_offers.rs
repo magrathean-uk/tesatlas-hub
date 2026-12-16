@@ -810,8 +810,8 @@ fn another_offer_keeps_the_expired_rotated_pack_out_of_encrypted_backup() {
     let outside = crate::private_tempdir().unwrap();
     let destination = crate::private_tempdir().unwrap();
     let stray = prepared_object(&f, 0xa3);
-    let password = "synthetic rotated pack";
-    let mut request = EncryptedBackupRequest::new(destination.path(), password);
+    let password = uuid::Uuid::new_v4().to_string();
+    let mut request = EncryptedBackupRequest::new(destination.path(), &password);
     request.kdf = TestKdfParams {
         memory_kib: 64,
         passes: 1,
@@ -820,7 +820,7 @@ fn another_offer_keeps_the_expired_rotated_pack_out_of_encrypted_backup() {
     request.chunk_bytes = 4096;
     let archive = create_encrypted_backup(store, &request).unwrap();
     let restored = outside.path().join("restored");
-    restore_encrypted_backup(&archive.path, password, &restored).unwrap();
+    restore_encrypted_backup(&archive.path, &password, &restored).unwrap();
     let pack = |digest: Sha256Digest| {
         restored
             .join("packs/sha256")

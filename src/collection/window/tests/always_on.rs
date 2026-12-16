@@ -24,12 +24,12 @@ use crate::collection::window::{
 struct UnusedAnchor;
 
 impl AnchorStore for UnusedAnchor {
-    fn read(&self, name: &str) -> Result<Option<String>, Refusal> {
-        panic!("always-on collection read the anchor {name}")
+    fn read(&self, _name: &str) -> Result<Option<String>, Refusal> {
+        panic!("always-on collection read an anchor")
     }
 
-    fn write(&self, name: &str, _value: &str) -> Result<(), Refusal> {
-        panic!("always-on collection wrote the anchor {name}")
+    fn write(&self, _name: &str, _value: &str) -> Result<(), Refusal> {
+        panic!("always-on collection wrote an anchor")
     }
 }
 
