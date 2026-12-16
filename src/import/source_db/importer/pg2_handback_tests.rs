@@ -267,3 +267,112 @@ fn resumed_import_cannot_include_a_tick_that_its_seam_never_saw() {
         Some(&(Some(h4), T + 2 * HOUR + 15 * MINUTE))
     );
 }
+
+#[test]
+fn pg2_handback_damaged_first_pack_still_serves_the_next_vehicle() {
+    check_damaged_first_pack(false);
+}
+
+#[test]
+fn split_handback_damaged_first_pack_still_serves_the_next_vehicle() {
+    check_damaged_first_pack(true);
+}
+
+fn check_damaged_first_pack(split: bool) {
+    let mut fixture = fixture();
+    let root = crate::private_tempdir().unwrap();
+    let history = base_history();
+    let healthy = publish_kept(&fixture, root.path(), "healthy", &history, None);
+    let env = paired(&fixture);
+    let store = &fixture.store;
+    let first = Uuid::from_u128(1);
+    assert!(first.to_string() < fixture.binding.vehicle_id.to_string());
+    let account = store
+        .register_source(
+            &SourceDescriptor::new(crate::db::IMPORT_SOURCE_KIND, "first-car-source"),
+            T,
+        )
+        .unwrap();
+    store
+        .register_vehicle_with_id(
+            &VehicleDescriptor::new(account.source_id, CAR.to_string()),
+            T,
+            first,
+        )
+        .unwrap();
+    let binding = ProjectionBinding {
+        account_id: account.source_id,
+        generation: account.generation,
+        vehicle_id: first,
+        ..fixture.binding.clone()
+    };
+    let projected = project_vehicle(&history, CAR).unwrap();
+    let other = publish_physical_route(
+        store,
+        &fixture.cursor_key,
+        binding,
+        Some(history_stage(root.path(), "first", &history)),
+        &fixture.gate,
+        None,
+        Some((&projected.snapshot.drives, &projected.snapshot.charges)),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        store.physical_v3_current_head_served(first).unwrap(),
+        Some(true)
+    );
+    let (h1, h2) = collect(&fixture);
+    let own = other
+        .admission
+        .manifest
+        .chunks
+        .iter()
+        .find(|p| {
+            !healthy
+                .admission
+                .manifest
+                .chunks
+                .iter()
+                .any(|ok| ok.sha256 == p.sha256)
+        })
+        .expect("first vehicle pack");
+    let path = store
+        .packs_dir()
+        .join("sha256")
+        .join(format!("{}.sqlite.zst", own.sha256));
+    std::fs::write(&path, b"truncated").expect("damage the first car only");
+    let outcomes = if split {
+        drop(fixture.gate);
+        let lock = HandbackRunFile::open(fixture._temporary.path()).unwrap();
+        let run = lock.try_acquire().unwrap().unwrap();
+        let stop = std::sync::Arc::default();
+        let clock = HandbackGateClock::new(&stop);
+        let outcomes = publish_physical_handback(store, &fixture.cursor_key, &run, &clock);
+        fixture.gate = store.try_acquire_publication_gate().unwrap();
+        outcomes
+    } else {
+        publish_physical_after_handback(store, &fixture.cursor_key, &fixture.gate)
+    }
+    .expect("vehicle-local pack damage does not end handback");
+    assert_eq!(outcomes.len(), 2);
+    assert_eq!(outcomes[0].0, first);
+    assert!(matches!(
+        outcomes[0].1,
+        HandbackPhysicalOutcome::Withheld(_)
+    ));
+    assert!(store.physical_v3_current_head_served(first).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), b"truncated");
+    assert_eq!(
+        outcomes[1],
+        (
+            fixture.binding.vehicle_id,
+            published(PhysicalV3PublicationKind::Rotation)
+        )
+    );
+    let served = PhysicalClient::bootstrap(&env, &fixture).expect("healthy vehicle served");
+    assert_eq!(
+        served.mirror.drives.keys().copied().collect::<Vec<_>>(),
+        vec![10, h1, h2]
+    );
+}

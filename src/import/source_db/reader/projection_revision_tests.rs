@@ -395,6 +395,13 @@ const LEDGER: &[Pin] = &[
             "Only a moving live poll overtaken by stream frames can fill the open drive. No source history projection or checkpoint is changed.",
         ),
     },
+    Pin {
+        revision: 4,
+        sources: "c3e2f24976e35e90c69eb310ce91f54159cbc9e63ea8bbd853e0b438b06b6825",
+        decision: Decision::NoOutputChange(
+            "Handback reports a local admission refusal and continues with other vehicles. This changes no source row, projection or checkpoint.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -434,6 +441,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "3597d5d0250f70a3a671074b71359561aed2d52a281c3b77ce7cb92a72da9af2",
     "9d1604a336defa4d66935b87b019b18d5414a697c01c528b61c06742af5921be",
     "729e68aeb9972b250e75f2821256061350f9dd9c28ada9b2334d27c1f824796e",
+    "0596c0a75d5fbc00fd1fe8501257a5a44bf7bddc6328dcd55880a782f43229e4",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

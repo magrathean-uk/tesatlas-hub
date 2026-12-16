@@ -2316,8 +2316,14 @@ fn handback_refuses_a_damaged_pack_of_the_current_head() {
     std::fs::set_permissions(&path, permissions).expect("restore permissions");
     let damaged = sha256.clone();
     reset_check_counters();
-    let result =
-        publish_physical_after_handback(&fixture.store, &fixture.cursor_key, &fixture.gate);
+    // The vehicle publisher must still return the exact integrity error.
+    // Only the outer sweep translates this refusal to a per-vehicle outcome.
+    let result = publish_vehicle_after_handback(
+        &fixture.store,
+        &fixture.cursor_key,
+        &fixture.gate,
+        fixture.binding.vehicle_id,
+    );
     assert!(
         matches!(result, Err(SourceDbImportError::PhysicalPublication(
             crate::physical_publication::SourceDbPhysicalPublicationError::Store(
@@ -2347,6 +2353,11 @@ fn handback_refuses_a_damaged_pack_of_the_current_head() {
         "no emission, comparison or pack read precedes the refusal: {log:#?}"
     );
     assert_eq!(current_snapshot(&fixture), head, "nothing is published");
+    assert_eq!(
+        handback(&fixture),
+        HandbackPhysicalOutcome::Withheld("the current physical head failed admission".into())
+    );
+    assert_eq!(current_snapshot(&fixture), head, "a sweep also refuses the damaged pack");
     assert_eq!(
         PhysicalClient::bootstrap(&env, &fixture).err(),
         Some(axum::http::StatusCode::NOT_ACCEPTABLE)

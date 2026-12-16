@@ -757,7 +757,7 @@ pub(crate) fn publish_physical_handback(
         let outcome = publish_vehicle_handback(store, cursor_key, run, clock, vehicle_id);
         let gate_held_ms = clock.held_ms().saturating_sub(before);
         tracing::info!(%vehicle_id, gate_held_ms, "handback vehicle gate held");
-        outcomes.push((vehicle_id, outcome?));
+        outcomes.push((vehicle_id, checked_handback_outcome(vehicle_id, outcome)?));
         if clock.stopped() {
             return Ok(outcomes);
         }
@@ -777,7 +777,13 @@ pub(crate) fn publish_physical_handback(
             let Some(batch) = store.drive_repair_publishing_batch(vehicle_id)? else {
                 continue;
             };
-            let served = store.physical_v3_current_head_served(vehicle_id)? == Some(true);
+            let served = match store.physical_v3_current_head_served(vehicle_id) {
+                Err(StoreError::PhysicalV3AdmissionConflict) => {
+                    tracing::warn!(%vehicle_id, batch, "repair settlement awaits a valid physical head");
+                    continue;
+                }
+                other => other? == Some(true),
+            };
             let settlement = store.settle_drive_repair_batch(
                 &gate,
                 vehicle_id,
@@ -789,7 +795,10 @@ pub(crate) fn publish_physical_handback(
             matches!(settlement, crate::db::DriveRepairSettlement::Failed(_))
         };
         if compensate {
-            publish_vehicle_handback(store, cursor_key, run, clock, vehicle_id)?;
+            checked_handback_outcome(
+                vehicle_id,
+                publish_vehicle_handback(store, cursor_key, run, clock, vehicle_id),
+            )?;
         }
     }
     Ok(outcomes)
@@ -802,6 +811,33 @@ fn handback_clock_ms() -> Result<i64, crate::physical_publication::SourceDbPhysi
         .ok()
         .and_then(|time| i64::try_from(time.as_millis()).ok())
         .ok_or(crate::physical_publication::SourceDbPhysicalPublicationError::Clock)
+}
+
+// A missing, truncated or unauthentic pack refuses its own vehicle. Keep
+// all other errors (including catalogue I/O) fatal to the sweep.
+fn handback_admission_conflict(error: &SourceDbImportError) -> bool {
+    matches!(
+        error,
+        SourceDbImportError::Store(StoreError::PhysicalV3AdmissionConflict)
+            | SourceDbImportError::PhysicalPublication(
+                crate::physical_publication::SourceDbPhysicalPublicationError::Store(
+                    StoreError::PhysicalV3AdmissionConflict
+                )
+            )
+    )
+}
+
+fn checked_handback_outcome(
+    vehicle_id: Uuid,
+    result: Result<HandbackPhysicalOutcome, SourceDbImportError>,
+) -> Result<HandbackPhysicalOutcome, SourceDbImportError> {
+    match result {
+        Err(error) if handback_admission_conflict(&error) => {
+            tracing::warn!(%vehicle_id, "current physical head failed admission during handback");
+            Ok(withheld_handback("the current physical head failed admission"))
+        }
+        other => other,
+    }
 }
 
 fn withheld_handback(why: impl Into<String>) -> HandbackPhysicalOutcome {
@@ -1547,7 +1583,7 @@ pub(crate) fn publish_physical_after_handback(
         let Some(batch_id) = store.drive_repair_publishing_batch(vehicle_id)? else {
             continue;
         };
-        let outcome = settle_drive_repair_batch(
+        let outcome = match settle_drive_repair_batch(
             store,
             cursor_key,
             publication_gate,
@@ -1555,7 +1591,13 @@ pub(crate) fn publish_physical_after_handback(
             batch_id,
             crate::db::DriveRepairActivation::default(),
             now_ms,
-        )?;
+        ) {
+            Err(error) if handback_admission_conflict(&error) => {
+                tracing::warn!(%vehicle_id, batch_id, "repair settlement awaits a valid physical head");
+                continue;
+            }
+            other => other?,
+        };
         tracing::info!(%vehicle_id, batch_id, ?outcome, "an interrupted repair batch was settled");
     }
     Ok(outcomes)
@@ -1592,7 +1634,7 @@ fn publish_physical_heads_after_handback(
                             .into(),
                     )
                 }
-                other => other?,
+                other => checked_handback_outcome(vehicle_id, other)?,
             };
         match &outcome {
             HandbackPhysicalOutcome::Restates => tracing::info!(
