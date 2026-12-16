@@ -163,3 +163,133 @@ fn ct092_power_cuts_refresh_rotation_migration() {
         }
     }
 }
+
+#[test]
+fn a_busy_passive_checkpoint_must_sync_the_wal_even_after_a_healthy_probe() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let _controls = controls();
+    let (root, _) = seeded();
+    let store = HubStore::initialize(root.path()).expect("probe fixture");
+    let mut probe = store
+        .take_credential_connection()
+        .expect("credential connection");
+    probe.probe_credential_durability().expect("initial proof");
+    let baseline = probe.test_events().len();
+    probe
+        .probe_credential_durability()
+        .expect("complete checkpoint");
+    assert_eq!(&probe.test_events()[baseline..], &["probe_barrier"]);
+    // Pin a reader before the write so that a FULL checkpoint holds the
+    // checkpoint lock at its busy callback. Neither connection sleeps.
+    let reader = store.open().unwrap();
+    let mut other = store.open().unwrap();
+    probe
+        .test_connection()
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM credential_format_state;")
+        .unwrap();
+    probe
+        .test_connection()
+        .execute(
+            "UPDATE credential_format_state SET durability_probed_at_ms=?1 WHERE singleton_id=1",
+            [1_800_000_000_001_i64],
+        )
+        .unwrap();
+    probe.set_test_now_ms(1_800_000_000_002);
+    let (held, ready) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let (done, finished) = mpsc::channel();
+    const WAIT: Duration = Duration::from_secs(10);
+    other
+        .busy_handler(Some(move |_| {
+            let _ = held.send(());
+            let _ = released.recv_timeout(WAIT);
+            false
+        }))
+        .unwrap();
+    let worker = std::thread::spawn(move || {
+        let result: i64 = other
+            .query_row("PRAGMA wal_checkpoint(FULL)", [], |row| row.get(0))
+            .unwrap();
+        done.send(result).unwrap();
+    });
+    ready
+        .recv_timeout(WAIT)
+        .expect("FULL checkpoint behind the reader");
+    let busy: (i64, i64, i64) = probe
+        .test_connection()
+        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(busy, (1, -1, -1));
+    // Release only after the probe itself has observed the busy result,
+    // allowing its fallback transaction to acquire the write lock.
+    fixtures::probe_observer(Some(Box::new(move |point| {
+        if point == "after_probe_checkpoint" {
+            release.send(()).unwrap();
+            assert_eq!(finished.recv_timeout(WAIT).unwrap(), 1);
+        }
+    })));
+    let before = probe.test_events().len();
+    let result = probe.probe_credential_durability();
+    fixtures::probe_observer(None);
+    worker.join().unwrap();
+    result.expect("fallback proof");
+    assert_eq!(
+        &probe.test_events()[before..],
+        &["probe_stamp_commit", "probe_barrier"]
+    );
+    reader.execute_batch("ROLLBACK").unwrap();
+}
+
+#[test]
+fn fallback_at_the_same_millisecond_must_write_a_real_wal_frame() {
+    let _controls = controls();
+    let (root, _) = seeded();
+    let store = HubStore::initialize(root.path()).unwrap();
+    let mut probe = store.take_credential_connection().unwrap();
+    probe.probe_credential_durability().unwrap();
+    let reader = store.open().unwrap();
+    let watcher = store.open().unwrap();
+    let version = || {
+        watcher
+            .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let at = 1_800_000_000_007_i64;
+    probe
+        .test_connection()
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM credential_format_state;")
+        .unwrap();
+    probe
+        .test_connection()
+        .execute(
+            "UPDATE credential_format_state SET durability_probed_at_ms=?1 WHERE singleton_id=1",
+            [at],
+        )
+        .unwrap();
+    probe.set_test_now_ms(at);
+    let before = version();
+    probe.probe_credential_durability().unwrap();
+    assert_ne!(
+        version(),
+        before,
+        "a no-op UPDATE cannot flush a predecessor's frames"
+    );
+    let stamp: i64 = watcher
+        .query_row(
+            "SELECT durability_probed_at_ms FROM credential_format_state WHERE singleton_id=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stamp, at);
+    reader.execute_batch("ROLLBACK").unwrap();
+}

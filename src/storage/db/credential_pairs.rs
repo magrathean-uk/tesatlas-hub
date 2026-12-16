@@ -2390,14 +2390,16 @@ impl CredentialConnection {
         &mut self,
         #[cfg(test)] before_barrier: &mut dyn FnMut(),
     ) -> Result<(), StoreError> {
-        let (_, log_frames, checkpointed_frames): (i64, i64, i64) = self
+        let (busy, log_frames, checkpointed_frames): (i64, i64, i64) = self
             .connection
             .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .map_err(StoreError::CatalogueCheckpoint)?;
         #[cfg(test)] crate::auth::credential_vault::fixtures::probe_event("after_probe_checkpoint");
-        if log_frames != checkpointed_frames {
+        // A competing checkpoint can report (1, -1, -1). Equal
+        // sentinel counts give no evidence that any frame was synced.
+        if busy != 0 || log_frames < 0 || log_frames != checkpointed_frames {
             // FULL synchronous commit syncs the complete WAL, including frames
             // readable from a predecessor process whose own sync did not run.
             let now = self.now_ms()?;
@@ -2405,6 +2407,16 @@ impl CredentialConnection {
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(StoreError::Begin)?;
+            // A retry in the same millisecond would be a no-op UPDATE:
+            // SQLite can report one matched row without writing a frame.
+            // In that case dirty the page first, inside this transaction.
+            // A reader only ever sees the real, committed timestamp.
+            tx.execute(
+                "UPDATE credential_format_state SET durability_probed_at_ms=NULL
+                 WHERE singleton_id=1 AND durability_probed_at_ms=?1",
+                [now],
+            )
+            .map_err(StoreError::CredentialPairStore)?;
             let changed = tx
                 .execute(
                     "UPDATE credential_format_state SET durability_probed_at_ms=?1
