@@ -900,6 +900,25 @@ fn layer_drive_repair_components_noting_stale(
     Ok(first)
 }
 
+/// The Hub positions are sorted by (time, id). Only the first timestamp
+/// at or after the charge and the preceding timestamp can win. On a tie
+/// take the earlier one, then the lowest id even if the earlier timestamp
+/// occurs many times. An empty list still permits the source fallback.
+fn nearest_hub_position(hub_positions: &[(i64, i64)], start: i64) -> Option<i64> {
+    let split = hub_positions.partition_point(|&(at, _)| at < start);
+    let after = hub_positions.get(split);
+    let Some(&(before, _)) = hub_positions[..split].last() else {
+        return after.map(|&(_, id)| id);
+    };
+    if let Some(&(at, id)) = after
+        && at.abs_diff(start) < before.abs_diff(start)
+    {
+        return Some(id);
+    }
+    let first = hub_positions[..split].partition_point(|&(at, _)| at < before);
+    Some(hub_positions[first].1)
+}
+
 /// Plans the sealed physical stage of one vehicle with the import seam, in
 /// place (design M03-T21, section 1). Source drives and charging processes
 /// the plan does not pack go, packed ones take the widened bounds; source
@@ -1054,10 +1073,7 @@ fn plan_physical_stage(
         }
         for charge in stored.charges.iter().filter(|charge| !packed(packs.charge(charge.id))) {
             let start = charge.start_date_ms;
-            let nearest = hub_positions
-                .iter()
-                .min_by_key(|(at, id)| (at.abs_diff(start), *at, *id))
-                .map(|(_, id)| *id);
+            let nearest = nearest_hub_position(&hub_positions, start);
             let position_id = match nearest {
                 Some(id) => id,
                 None => edit.nearest_position(pg_us(start))?.ok_or_else(|| {

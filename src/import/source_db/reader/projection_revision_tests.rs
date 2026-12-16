@@ -624,6 +624,13 @@ const LEDGER: &[Pin] = &[
             "Issue 326: use corroborated parked odometer evidence only with endpoints retained by the Linux continuous writer. Imported open sessions have no such endpoints. No change to the source projection.",
         ),
     },
+    Pin {
+        revision: 5,
+        sources: "51746ce27185a4a9f1b3a56e20df4cf07a0edea9b3224bc684a25b739b882a45",
+        decision: Decision::NoOutputChange(
+            "Issue 249 changes only nearest-position lookup in the sorted per-car handback list. The minimum absolute time difference, earlier time and lowest ID are unchanged, including duplicates, extremes and the empty-list source fallback.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -696,6 +703,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "088257003a3acffc13c1a7e109cada4088820875a06e217242b38b853aa5397a",
     "fdb2de77fff1f534481f81ce05130f5b4e8f00521327d81af496c488c09b7db5",
     "0f38769d9eb92a8466569707da2318dcc7b8b9eac6c79afc18af297d1b3d346a",
+    "31736ed9c7f8ca83b50b5e1998729f3628fcb3ae6d01e4389a8b6335d709e519",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
