@@ -711,6 +711,13 @@ const LEDGER: &[Pin] = &[
             "The tail reader checks an earlier range for late positions of a changed drive on the same snapshot. This brings the route cache and its change detection forward. Full capture still reads the identical ranges with the same row digests, projection, physical archives and published packs.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "1a279283fa88378117cdde0f5882def18c8a5c2dca8d778547371d552755cc9f",
+        decision: Decision::NoOutputChange(
+            "Rename the gearless speed regression to describe its existing drive-opening assertions. No lifecycle or imported output changed.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -796,6 +803,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "f085ecd474a1a9ad68fe90f466bbf9e01ee08cc00313da94960f325da1bc6286",
     "63d3544951eb22f0925a2d9bd266b879288328f0d8afda1885e38f7916a810e5",
     "cae9cbb38895b2ee68ac04fed3b69e94c986286ebd734e4053f1c32a3bee621a",
+    "3d1d9fc2d93f1e3420573ed7495abde88b8fed86faf6b4b313ed2917233dbcc0",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

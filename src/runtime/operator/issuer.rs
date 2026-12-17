@@ -60,19 +60,50 @@ pub fn parse_time(text: &str) -> Result<i64, OperatorRefusal> {
 }
 
 fn write_trust(bytes: &[u8], out: &Path) -> Result<(), OperatorRefusal> {
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(out)
-        .map_err(|error| match error.kind() {
-            std::io::ErrorKind::AlreadyExists => {
-                OperatorRefusal::new(OUTPUT_EXISTS, "the trust document file already exists")
-            }
-            _ => OperatorRefusal::new("window_io", "the trust document could not be written"),
-        })?;
-    std::io::Write::write_all(&mut file, bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|_| OperatorRefusal::new("window_io", "the trust document could not be written"))
+    let io_error = || OperatorRefusal::new("window_io", "the trust document could not be written");
+    let parent = out.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|_| io_error())?;
+    std::io::Write::write_all(&mut staged, bytes)
+        .and_then(|()| staged.as_file().sync_all())
+        .map_err(|_| io_error())?;
+    staged.persist_noclobber(out).map_err(|error| match error.error.kind() {
+        std::io::ErrorKind::AlreadyExists => {
+            OperatorRefusal::new(OUTPUT_EXISTS, "the trust document file already exists")
+        }
+        _ => io_error(),
+    })?;
+    crate::collection::window::ledger::sync_parent(out).map_err(|_| {
+        OperatorRefusal::new("window_io", "the trust document was written but the directory sync failed")
+    })
+}
+
+#[test]
+fn trust_short_write_leaves_the_output_name_available() {
+    // Limit just this test's child, so write_all writes a prefix then fails.
+    const CHILD: &str = "TESATLAS_HUB_TRUST_SHORT_WRITE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"trap '' XFSZ; ulimit -f 1 || exit 1; exec "$0" --exact "$1" --nocapture"#,
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .arg(std::thread::current().name().unwrap())
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("trust.json");
+    assert_eq!(write_trust(&[0; 8192], &out).unwrap_err().code, "window_io");
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    write_trust(b"complete", &out).unwrap();
+    assert_eq!(write_trust(b"replace", &out).unwrap_err().code, OUTPUT_EXISTS);
+    assert_eq!(std::fs::read(out).unwrap(), b"complete");
 }
 
 fn trust_json(document: &TrustDocument) -> Value {

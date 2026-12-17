@@ -1726,7 +1726,7 @@ mod stream_fixture_tests {
     }
 
     #[test]
-    fn numeric_speed_without_drive_shift_does_not_open_a_drive() {
+    fn measured_speed_opens_a_drive_with_missing_shift_but_not_in_park() {
         let parked_with_speed = stream_sample(1, 1_700_000_000_000, 25, "P");
         let empty_shift_with_speed = stream_sample(2, 1_700_000_001_000, 25, "");
         let driving = stream_sample(3, 1_700_000_002_000, 0, "D");
