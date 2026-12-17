@@ -228,11 +228,52 @@ pub fn build_current_vehicle_summary(
     now_ms: i64,
     transient_max_age_ms: i64,
 ) -> CurrentVehicleSummary {
-    let rows = accepted_rows(vehicle_id, observations);
-    let statements = Statements::collect(&rows);
+    summarise_rows(
+        vehicle_id,
+        &accepted_rows(vehicle_id, observations, None),
+        car,
+        lifecycle,
+        geofence,
+        now_ms,
+        transient_max_age_ms,
+    )
+}
+
+pub(crate) fn build_stored_vehicle_summary(
+    vehicle_id: Uuid,
+    snapshot: crate::db::CurrentVehicleRows,
+    now_ms: i64,
+    transient_max_age_ms: i64,
+) -> CurrentVehicleSummary {
+    let rows = accepted_rows(
+        vehicle_id,
+        &snapshot.observations,
+        snapshot.receiver_state.as_deref(),
+    );
+    summarise_rows(
+        vehicle_id,
+        &rows,
+        snapshot.car,
+        snapshot.lifecycle.as_ref(),
+        None,
+        now_ms,
+        transient_max_age_ms,
+    )
+}
+
+fn summarise_rows(
+    vehicle_id: Uuid,
+    rows: &[summary_fields::AcceptedRow<'_>],
+    car: Option<ProjectionCar>,
+    lifecycle: Option<&LifecycleStateRecord>,
+    geofence: Option<String>,
+    now_ms: i64,
+    transient_max_age_ms: i64,
+) -> CurrentVehicleSummary {
+    let statements = Statements::collect(rows);
     let lifecycle = lifecycle_view(lifecycle);
-    let activity = activity_state(lifecycle.state.as_ref(), &rows);
-    let observed_at_ms = newest_observed_at_ms(&rows);
+    let activity = activity_state(lifecycle.state.as_ref(), rows);
+    let observed_at_ms = newest_observed_at_ms(rows);
     let fields = Fields::new(
         &statements,
         Visibility::new(

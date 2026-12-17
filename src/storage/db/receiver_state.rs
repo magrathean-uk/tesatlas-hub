@@ -14,6 +14,13 @@ impl HubStore {
         vehicle_id: Uuid,
     ) -> Result<Option<Vec<u8>>, StoreError> {
         let connection = self.open_read_only_connection()?;
+        Self::receiver_state_on(&connection, vehicle_id)
+    }
+
+    fn receiver_state_on(
+        connection: &Connection,
+        vehicle_id: Uuid,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
         connection
             .query_row(
                 "SELECT state_json FROM fleet_telemetry_accumulator_states

@@ -2,6 +2,7 @@
 
 pub(crate) struct CurrentVehicleRows {
     pub(crate) observations: Vec<ObservationRecord>,
+    pub(crate) receiver_state: Option<Vec<u8>>,
     pub(crate) car: Option<crate::hub_pack::ProjectionCar>,
     pub(crate) lifecycle: Option<LifecycleStateRecord>,
 }
@@ -950,8 +951,22 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Deferred)
             .map_err(StoreError::Begin)?;
+        let observations = Self::current_observations_on(&transaction, vehicle_id)?;
+        // Only a retained receiver observation needs the per-signal clocks.
+        // Keep that read bounded and on the same catalogue snapshot.
+        let receiver_state = if observations.iter().any(|row| {
+            row.payload
+                .get("provider_feed")
+                .and_then(serde_json::Value::as_str)
+                == Some("fleet_telemetry")
+        }) {
+            Self::receiver_state_on(&transaction, vehicle_id)?
+        } else {
+            None
+        };
         Ok(CurrentVehicleRows {
-            observations: Self::current_observations_on(&transaction, vehicle_id)?,
+            observations,
+            receiver_state,
             car: Self::materialised_car_on(&transaction, vehicle_id)?,
             lifecycle: load_lifecycle_state_in_transaction(&transaction, vehicle_id)?,
         })

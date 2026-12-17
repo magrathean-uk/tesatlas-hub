@@ -539,6 +539,7 @@ impl FleetTelemetryAccumulator {
                         .or(owner_firmware_version),
                     device_client_version.as_deref(),
                 );
+                let clocks = member_clocks(&self.field_watermarks);
                 for (source_name, raw_value) in fields {
                     validate_field_name(&source_name)?;
                     let key = normalized_key(&source_name);
@@ -549,12 +550,7 @@ impl FleetTelemetryAccumulator {
                     let watermark = next_field_watermarks
                         .get(&key)
                         .copied()
-                        .or_else(|| group_timestamp(&self.owner_data, group))
-                        .or_else(|| {
-                            matches!(key.as_str(), "packvoltage" | "packcurrent")
-                                .then_some(self.created_at_ms)
-                                .filter(|timestamp| *timestamp > 0)
-                        });
+                        .max(prior_signal_time(&self.owner_data, &clocks, group, &key));
                     // A frame stamped at or before the end of the previous
                     // connection belongs to that connection, however late it
                     // arrives.
@@ -662,7 +658,13 @@ impl FleetTelemetryAccumulator {
                                     // The generic signal only speaks for the
                                     // charger until a specific one arrives on
                                     // this connection.
-                                    if next_ac_power.is_none() && next_dc_power.is_none() {
+                                    if next_ac_power.is_none()
+                                        && next_dc_power.is_none()
+                                        && !specific_power_seen(
+                                            &next_field_watermarks,
+                                            next_connection_boundary,
+                                        )
+                                    {
                                         set_number(
                                             &mut next_owner_data,
                                             Group::Charge,
@@ -729,35 +731,62 @@ impl FleetTelemetryAccumulator {
                     .get("__connectivity")
                     .copied()
                     .or_else(|| (self.created_at_ms > 0).then_some(self.created_at_ms));
-                if watermark.is_some_and(|watermark| timestamp_ms <= watermark) {
+                let changed_connection = payload
+                    .connection_id
+                    .as_deref()
+                    .is_some_and(|id| self.connection_id.as_deref() != Some(id));
+                let boundary = state == "offline" || changed_connection;
+                let late = watermark.is_some_and(|time| timestamp_ms <= time);
+                // A later vehicle delta proves the car is online but says nothing
+                // about the end of a previous connection. Apply the boundary once
+                // without rolling the online state or newer measurements back.
+                // An explicit status at a newer time still wins, even if
+                // vehicle data has advanced the shared state clock since.
+                let delayed_boundary = boundary
+                    && next_connection_boundary.is_none_or(|end| timestamp_ms > end)
+                    && next_field_watermarks
+                        .get("__connection_event")
+                        .is_none_or(|t| timestamp_ms > *t)
+                    && next_field_watermarks.iter().any(|(k, t)| {
+                        !k.starts_with('_') && Some(*t) == watermark && *t > timestamp_ms
+                    });
+                if late && !delayed_boundary {
                     regressed.insert("Connectivity".to_owned());
                 } else {
-                    next_owner_data.insert("state".to_owned(), Value::String(state.to_owned()));
-                    let changed_connection = payload
-                        .connection_id
-                        .as_deref()
-                        .is_some_and(|id| self.connection_id.as_deref() != Some(id));
-                    if state == "offline" || changed_connection {
-                        // The connection ended: its groups and live samples
-                        // go, the field watermarks stay, and the boundary
-                        // keeps delayed frames of that connection out.
-                        for group in [
-                            Group::Drive,
-                            Group::Charge,
-                            Group::Climate,
-                            Group::Vehicle,
-                            Group::Config,
-                        ] {
-                            next_owner_data.remove(group_name(group));
+                    next_field_watermarks.insert("__connection_event".to_owned(), timestamp_ms);
+                    if !late {
+                        next_owner_data.insert("state".to_owned(), Value::String(state.to_owned()));
+                        next_field_watermarks.insert("__connectivity".to_owned(), timestamp_ms);
+                    }
+                    if boundary {
+                        next_pack_voltage =
+                            next_pack_voltage.filter(|v| v.timestamp_ms > timestamp_ms);
+                        next_pack_current =
+                            next_pack_current.filter(|v| v.timestamp_ms > timestamp_ms);
+                        next_ac_power = next_ac_power.filter(|v| v.timestamp_ms > timestamp_ms);
+                        next_dc_power = next_dc_power.filter(|v| v.timestamp_ms > timestamp_ms);
+                        let mut clocks = member_clocks(&next_field_watermarks);
+                        if let (Some(voltage), Some(current)) =
+                            (next_pack_voltage, next_pack_current)
+                        {
+                            clocks.insert("power", voltage.timestamp_ms.max(current.timestamp_ms));
                         }
-                        next_pack_voltage = None;
-                        next_pack_current = None;
-                        next_ac_power = None;
-                        next_dc_power = None;
+                        if let Some(chosen) = chosen_charger_power(next_ac_power, next_dc_power) {
+                            set_number(
+                                &mut next_owner_data,
+                                Group::Charge,
+                                "charger_power",
+                                chosen.value,
+                                chosen.timestamp_ms,
+                            );
+                            clocks.insert("chargerpower", chosen.timestamp_ms);
+                        } else if self.ac_power.is_some() || self.dc_power.is_some() {
+                            clocks.remove("chargerpower");
+                        }
+                        retain_newer_members(&mut next_owner_data, &clocks, timestamp_ms);
                         next_connection_id = payload.connection_id.clone();
                         next_connection_boundary = Some(timestamp_ms);
                     }
-                    next_field_watermarks.insert("__connectivity".to_owned(), timestamp_ms);
                     updated.insert("Connectivity".to_owned());
                 }
             }
@@ -796,6 +825,195 @@ impl FleetTelemetryAccumulator {
             unknown_fields: unknown.into_iter().collect(),
             regressed_fields: regressed.into_iter().collect(),
         })
+    }
+}
+
+/// Receiver signals have independent clocks. Several spellings feed the
+/// same Owner field, and a structured signal can supply more than one.
+/// The default is the Owner key with punctuation and case removed.
+fn projected_members(signal: &str) -> impl Iterator<Item = &str> {
+    let fields: &'static [&str] = match signal {
+        "location" => &["latitude", "longitude"],
+        "vehiclespeed" => &["speed"],
+        "gear" => &["shiftstate"],
+        "gpsheading" => &["heading"],
+        "elevation" => &["nativelocationelevation"],
+        "soc" | "usablesoc" => &["usablebatterylevel"],
+        "ratedrange" => &["batteryrange"],
+        "idealrange" => &["idealbatteryrange"],
+        "estimatedrange" | "estrange" => &["estbatteryrange"],
+        "chargestate" | "detailedchargestate" => &["chargingstate"],
+        "dcchargingenergyin" => &["chargeenergyadded"],
+        "chargeamps" => &["chargeractualcurrent"],
+        "chargetofull" => &["timetofullcharge"],
+        "chargecable" => &["connchargecable"],
+        "hvacpower" => &["isclimateon"],
+        "preconditioningenabled" => &["ispreconditioning"],
+        "hvacfanstatus" => &["fanstatus"],
+        "hvaclefttemperaturerequest" => &["drivertempsetting"],
+        "hvacrighttemperaturerequest" => &["passengertempsetting"],
+        "frontdefroster" => &["isfrontdefrosteron"],
+        "reardefroster" => &["isreardefrosteron"],
+        "version" | "firmwareversion" => &["carversion"],
+        "doorstate" => &["df", "dr", "pf", "pr", "ft", "rt"],
+        "driverfrontdoor" => &["df"],
+        "driverreardoor" => &["dr"],
+        "passengerfrontdoor" => &["pf"],
+        "passengerreardoor" => &["pr"],
+        "driverfrontwindow" => &["fdwindow"],
+        "driverrearwindow" => &["rdwindow"],
+        "passengerfrontwindow" => &["fpwindow"],
+        "passengerrearwindow" => &["rpwindow"],
+        "trunk" | "reartrunk" => &["rt"],
+        "frunk" | "fronttrunk" => &["ft"],
+        "tpmssoftwarnings" => &[
+            "tpmssoftwarningfl",
+            "tpmssoftwarningfr",
+            "tpmssoftwarningrl",
+            "tpmssoftwarningrr",
+        ],
+        "displayname" => &["vehiclename"],
+        "model" => &["cartype"],
+        "trim" => &["trimbadging"],
+        "softwareupdatestatus" | "updatestatus" => &["status"],
+        "softwareupdateversion" | "updateversion" => &["version"],
+        "softwareupdatedownloadpercentcomplete" | "softwareupdatedownloadpercent" => {
+            &["downloadperc"]
+        }
+        "softwareupdateinstallationpercentcomplete" | "softwareupdateinstallpercent" => {
+            &["installperc"]
+        }
+        _ => &[],
+    };
+    fields
+        .iter()
+        .copied()
+        .chain(fields.is_empty().then_some(signal))
+}
+
+fn member_clocks(watermarks: &BTreeMap<String, i64>) -> BTreeMap<&str, i64> {
+    let mut clocks = BTreeMap::new();
+    for (signal, time) in watermarks {
+        if signal == "chargeenergyadded" || target_group(signal).is_none() {
+            continue;
+        }
+        for member in projected_members(signal) {
+            let clock = clocks.entry(member).or_insert(*time);
+            *clock = (*clock).max(*time);
+        }
+    }
+    clocks
+}
+
+/// A seed from an older catalogue only has group times. Use a seed time
+/// for a field already present there, never for another field in its group.
+fn prior_signal_time(
+    owner: &Map<String, Value>,
+    clocks: &BTreeMap<&str, i64>,
+    group: Group,
+    signal: &str,
+) -> Option<i64> {
+    let fields = owner.get(group_name(group)).and_then(Value::as_object);
+    projected_members(signal)
+        .filter_map(|member| {
+            clocks.get(member).copied().or_else(|| {
+                let mut fields = fields?;
+                if matches!(group, Group::SoftwareUpdate) {
+                    fields = fields.get("software_update")?.as_object()?;
+                }
+                fields
+                    .keys()
+                    .any(|key| normalized_key(key) == member)
+                    .then(|| group_timestamp(owner, group))?
+            })
+        })
+        .max()
+}
+
+fn retain_newer_members(owner: &mut Map<String, Value>, clocks: &BTreeMap<&str, i64>, end: i64) {
+    let fresh = |key: &str| {
+        clocks
+            .get(normalized_key(key).as_str())
+            .is_some_and(|t| *t > end)
+    };
+    for group in [
+        Group::Drive,
+        Group::Charge,
+        Group::Climate,
+        Group::Vehicle,
+        Group::Config,
+    ] {
+        let name = group_name(group);
+        if let Some(fields) = owner.get_mut(name).and_then(Value::as_object_mut) {
+            if let Some(update) = fields
+                .get_mut("software_update")
+                .and_then(Value::as_object_mut)
+            {
+                update.retain(|key, _| fresh(key));
+            }
+            fields.retain(|key, value| {
+                if key == "software_update" {
+                    value.as_object().is_some_and(|v| !v.is_empty())
+                } else {
+                    fresh(key)
+                }
+            });
+            if fields.is_empty() {
+                owner.remove(name);
+            }
+        }
+    }
+}
+
+fn specific_power_seen(watermarks: &BTreeMap<String, i64>, boundary: Option<i64>) -> bool {
+    ["acchargingpower", "dcchargingpower"].iter().any(|key| {
+        watermarks
+            .get(*key)
+            .is_some_and(|t| boundary.is_none_or(|end| *t > end))
+    })
+}
+
+impl FleetTelemetryAccumulator {
+    /// Only use the complete state that produced this retained observation.
+    /// State and snapshot are read together, and never supplied over HTTP.
+    pub(crate) fn retained_clocks(
+        bytes: &[u8],
+        owner: &Map<String, Value>,
+        observed: i64,
+    ) -> Option<BTreeMap<String, i64>> {
+        let vin = owner.get("vin")?.as_str()?;
+        let state = Self::restore_complete_for_vin(bytes, vin).ok()?;
+        if state.created_at_ms != observed {
+            return None;
+        }
+        // The stored response passes through the same allowlist as a poll.
+        // In particular, created_at belongs to the accumulator alone.
+        let raw = json!({"response": state.owner_data});
+        if crate::owner_api::allowlisted_provider_response_v1(&raw).ok()? != *owner {
+            return None;
+        }
+        let mut clocks = member_clocks(&state.field_watermarks);
+        if let Some(chosen) = chosen_charger_power(state.ac_power, state.dc_power) {
+            clocks.insert("chargerpower", chosen.timestamp_ms);
+        } else if specific_power_seen(&state.field_watermarks, state.connection_boundary_ms) {
+            clocks.remove("chargerpower");
+        }
+        if let (Some(voltage), Some(current)) = (state.pack_voltage, state.pack_current)
+            && voltage.timestamp_ms.abs_diff(current.timestamp_ms) <= MAX_PACK_COMPONENT_SKEW_MS
+        {
+            let time = voltage.timestamp_ms.max(current.timestamp_ms);
+            let direct = clocks.entry("power").or_insert(time);
+            *direct = (*direct).max(time);
+        }
+        Some(
+            clocks
+                .into_iter()
+                .filter(|(_, t)| {
+                    *t <= observed && state.connection_boundary_ms.is_none_or(|end| *t > end)
+                })
+                .map(|(key, t)| (key.to_owned(), t))
+                .collect(),
+        )
     }
 }
 

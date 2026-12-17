@@ -718,6 +718,13 @@ const LEDGER: &[Pin] = &[
             "Rename the gearless speed regression to describe its existing drive-opening assertions. No lifecycle or imported output changed.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "dfa88090ddbb5f259a979054b90ec921cb2800028083551b93772b9752472c3e",
+        decision: Decision::NoOutputChange(
+            "Read the existing per-vehicle receiver state with its current snapshot to age individual measurements. This read-only summary path does not project or publish imported history.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -804,6 +811,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "63d3544951eb22f0925a2d9bd266b879288328f0d8afda1885e38f7916a810e5",
     "cae9cbb38895b2ee68ac04fed3b69e94c986286ebd734e4053f1c32a3bee621a",
     "3d1d9fc2d93f1e3420573ed7495abde88b8fed86faf6b4b313ed2917233dbcc0",
+    "9664b04b654e43692cb1383d6a5a3a95882dacaf056a0b544360dcfab6fb9229",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

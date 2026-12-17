@@ -1682,12 +1682,9 @@ async fn current_vehicle(State(state): State<AppState>, uri: Uri, headers: Heade
         tracing::error!(%vehicle_id, "cannot read the clock for the current vehicle summary");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let mut summary = crate::current_state::build_current_vehicle_summary(
+    let mut summary = crate::current_state::build_stored_vehicle_summary(
         vehicle_id,
-        &rows.observations,
-        rows.car,
-        rows.lifecycle.as_ref(),
-        None,
+        rows,
         now_ms,
         state.offline_drive_timeout_ms,
     );
