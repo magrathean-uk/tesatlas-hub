@@ -479,6 +479,11 @@ fn sparse_direct_successor_writes_only_changed_projection_and_drive_rows() {
             .execute_batch(concat!(
                 "CREATE TABLE remediation_write_counts(kind TEXT PRIMARY KEY, n INTEGER NOT NULL);
              INSERT INTO remediation_write_counts VALUES ('projection', 0), ('drive', 0);
+             INSERT INTO remediation_write_counts VALUES ('candidates', 0);
+             CREATE TRIGGER remediation_projection_candidate BEFORE INSERT ON ",
+                crate::db::import_table_names::import_projection_state_rows_table!(),
+                "
+               BEGIN UPDATE remediation_write_counts SET n=n+1 WHERE kind='candidates'; END;
              CREATE TRIGGER remediation_projection_delete AFTER DELETE ON ",
                 crate::db::import_table_names::import_projection_state_rows_table!(),
                 "
@@ -533,6 +538,13 @@ fn sparse_direct_successor_writes_only_changed_projection_and_drive_rows() {
             writes("projection"),
             1,
             "unchanged authenticated rows are retained"
+        );
+        // ON CONFLICT can leave every unchanged row intact but still
+        // offer the entire history to the single catalogue writer.
+        assert!(
+            writes("candidates") <= 1,
+            "one changed digest should not submit {} rows to the writer",
+            writes("candidates")
         );
         assert_eq!(
             writes("drive"),
@@ -2538,6 +2550,88 @@ fn sealed_transfer_rejects_a_same_shape_spool_substitution() {
         )
         .expect("catalogue remains untouched");
     assert_eq!(state_heads, 0);
+}
+
+#[test]
+fn sparse_direct_successor_plans_with_a_busy_writer_and_rejects_a_stale_plan() {
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let drives = [7, 9, 11].map(|id| import_materialised_test_drive(id, 10, 4.0));
+    let (vehicle, binding, _, base) = direct_materialised_base(&store, &drives);
+    let state = projection_state_with_digest_rows(
+        temporary.path(),
+        binding.selected_car_id,
+        &[8, 9, 10].map(|id| (SourceDbProjectionStateEntity::Drive, id)),
+    );
+    let transfer = state
+        .sealed_transfer(binding.selected_car_id)
+        .expect("sealed transfer");
+    let mut connection = store.open().expect("catalogue");
+    let mut other = store.open().expect("concurrent writer");
+    attach_source_db_projection_state_transfer(&connection, &transfer).expect("attach");
+    let writer = other
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .expect("hold writer");
+    let plan = PreparedProjectionDelta::prepare(
+        &mut connection,
+        &binding,
+        base.base.snapshot_id,
+        &transfer,
+    )
+    .expect("compare without holding the writer")
+    .expect("sparse plan");
+    assert_eq!(plan.remove, [(1, 7), (1, 11)]);
+    assert_eq!(
+        plan.write.len(),
+        4,
+        "new car and drive digests plus two inserts"
+    );
+    writer.rollback().expect("release");
+    let install = |tx: &Transaction<'_>| {
+        replace_source_db_import_projection_state_from_attached_in_transaction(
+            tx,
+            vehicle.vehicle_id,
+            binding.account_id,
+            base.base.snapshot_id,
+            base.head_sequence,
+            binding.selected_car_id,
+            &transfer,
+            ProjectionInstall::Successor(Some(&plan)),
+        )
+    };
+    let facts = |tx: &Transaction<'_>| {
+        tx.prepare(concat!(
+            "SELECT entity_ordinal, entity_id, car_id, projection_sha256 FROM ",
+            crate::db::import_table_names::import_projection_state_rows_table!(),
+            " WHERE vehicle_id = ?1 ORDER BY entity_ordinal, entity_id",
+        ))
+        .expect("query")
+        .query_map([vehicle.vehicle_id.to_string()], ProjectionFact::read)
+        .expect("read")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("facts")
+    };
+    let tx = connection.transaction().expect("install");
+    let before = facts(&tx);
+    install(&tx).expect("apply");
+    assert_eq!(facts(&tx), plan.write);
+    tx.rollback().expect("abort before publication");
+    let tx = connection.transaction().expect("retry");
+    assert_eq!(facts(&tx), before);
+    tx.execute(
+        concat!(
+            "UPDATE ",
+            crate::db::import_table_names::import_projection_state_heads_table!(),
+            " SET head_sequence = head_sequence + 1 WHERE vehicle_id = ?1",
+        ),
+        [vehicle.vehicle_id.to_string()],
+    )
+    .expect("different import predecessor");
+    assert!(matches!(
+        install(&tx),
+        Err(StoreError::LineageCatalogConflict)
+    ));
+    assert_eq!(facts(&tx), before);
 }
 
 #[test]

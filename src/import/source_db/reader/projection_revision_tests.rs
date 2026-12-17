@@ -697,6 +697,13 @@ const LEDGER: &[Pin] = &[
             "The JSON route cache keeps a route already read by the incremental view only while its stored bytes and checkpoint still match. Returning to the published head retires stale routes. This changes cache validity alone. The same source positions, physical archives, packs and history digests are produced.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "caecad0876f6fbdcd3fc3914ff584d396ba0bf41979ba1bf884d4784c4bf9fb9",
+        decision: Decision::NoOutputChange(
+            "Compare the sealed transfer against a read snapshot before locking the writer for sparse direct successors. The same authenticated row digests, binding and import head are installed atomically. No source capture, history projection or served bytes change.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -780,6 +787,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "23f4510942fd3cd979f7ae9b5035136e8a98c0a7e6305a01f59253ebb27c483a",
     "92a1473e0ab80728d6e9a4a046d5851447124e252652c9545b3896b7869242c1",
     "f085ecd474a1a9ad68fe90f466bbf9e01ee08cc00313da94960f325da1bc6286",
+    "63d3544951eb22f0925a2d9bd266b879288328f0d8afda1885e38f7916a810e5",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

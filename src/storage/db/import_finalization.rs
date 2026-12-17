@@ -425,6 +425,16 @@ impl HubStore {
         let mut connection = self.open()?;
         attach_source_db_projection_state_transfer(&connection, &transfer)?;
         let result = (|| -> Result<(), StoreError> {
+            let prepared = if retain_legacy_inventory {
+                None
+            } else {
+                PreparedProjectionDelta::prepare(
+                    &mut connection,
+                    &binding,
+                    final_delta.pack.snapshot_id,
+                    &transfer,
+                )?
+            };
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(StoreError::Begin)?;
@@ -435,7 +445,7 @@ impl HubStore {
                 &transaction,
                 &successors,
                 &binding,
-                SuccessorProjectionState::Replace(&transfer),
+                SuccessorProjectionState::Replace(&transfer, prepared.as_ref()),
             )?;
             if let Some(history) = history {
                 history.write(self, &transaction)?;
@@ -1200,7 +1210,7 @@ impl HubStore {
                 candidate.head_sequence,
                 selected_car_id,
                 &transfer,
-                true,
+                ProjectionInstall::Base,
             )
             .map_err(|error| legacy_direct_bridge_state_error(vehicle_id, error))?;
             if !legacy_projection_inventory_matches_state_in_transaction(&transaction, vehicle_id)?
@@ -2164,7 +2174,7 @@ impl HubStore {
                 manifest.head_sequence,
                 binding.selected_car_id,
                 &transfer,
-                true,
+                ProjectionInstall::Base,
             )?;
             upsert_geofences_in_transaction(&transaction, vehicle_id, geofences)?;
             record_snapshot_fingerprint_in_transaction(&transaction, manifest, fingerprint)?;
