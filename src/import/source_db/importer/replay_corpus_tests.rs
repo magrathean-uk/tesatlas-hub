@@ -1053,7 +1053,7 @@ fn replay_always_on(server: &Server) -> Vec<serde_json::Value> {
     let outcome = hub.import_or_refresh(server, CAR);
     assert!(
         outcome.starts_with("refused"),
-        "a recording Hub refreshed from the source: {outcome}"
+        "a recording Hub refreshed from the source"
     );
     steps.push(step_outputs(
         "source refresh while recording",
@@ -1064,7 +1064,8 @@ fn replay_always_on(server: &Server) -> Vec<serde_json::Value> {
     steps
 }
 
-/// The first place two JSON values differ, as a path and both values.
+/// The first path that differs. Replay values can contain source diagnostics
+/// and must stay out of test output, including on failure.
 fn first_difference(
     expected: &serde_json::Value,
     actual: &serde_json::Value,
@@ -1079,7 +1080,7 @@ fn first_difference(
                 let path = format!("{at}/{key}");
                 match (left.get(key), right.get(key)) {
                     (Some(left), Some(right)) => first_difference(left, right, &path),
-                    (left, right) => Some(format!("{path}: expected {left:?}, got {right:?}")),
+                    _ => Some(path),
                 }
             })
         }
@@ -1091,8 +1092,26 @@ fn first_difference(
                 first_difference(left, right, &format!("{at}/{index}"))
             }),
         _ if expected == actual => None,
-        _ => Some(format!("{at}: expected {expected}, got {actual}")),
+        _ => Some(at.to_owned()),
     }
+}
+
+#[test]
+fn replay_difference_reports_only_the_path() {
+    let expected = serde_json::json!({"steps": [{"outcome": "imported"}]});
+    for step in [
+        serde_json::json!({"outcome": "refused: private diagnostic"}),
+        serde_json::json!({}),
+    ] {
+        let changed = serde_json::json!({"steps": [step]});
+        for (left, right) in [(&expected, &changed), (&changed, &expected)] {
+            assert!(
+                first_difference(left, right, "").as_deref() == Some("/steps/0/outcome"),
+                "report the differing path without either value"
+            );
+        }
+    }
+    assert!(first_difference(&expected, &expected, "").is_none());
 }
 
 /// I9: the golden replay corpus. Each scenario's outputs equal its
@@ -1124,13 +1143,10 @@ fn replay_corpus() {
             replay_scenario(&server, name, cars)
         };
         for step in &steps {
-            for (car, outputs) in step["cars"].as_object().expect("cars") {
+            for car in step["cars"].as_object().expect("cars").keys() {
                 println!(
-                    "replay {name} [{}] car {car}: {} read model {} mirror {}",
+                    "replay {name} [{}] car {car}",
                     step["step"].as_str().unwrap_or_default(),
-                    outputs["outcome"].as_str().unwrap_or_default(),
-                    outputs["read_model"]["sha256"].as_str().unwrap_or("-"),
-                    outputs["mirror"]["sha256"].as_str().unwrap_or("-"),
                 );
             }
         }
@@ -1139,10 +1155,7 @@ fn replay_corpus() {
         if bless {
             let text = serde_json::to_string_pretty(&actual).expect("expected json") + "\n";
             std::fs::write(&path, &text).expect("expected outputs written");
-            println!(
-                "REPLAY-EXPECTED {name} {}",
-                serde_json::to_string(&actual).expect("expected json")
-            );
+            println!("REPLAY-EXPECTED {name} written");
             continue;
         }
         match std::fs::read_to_string(&path) {
@@ -1150,7 +1163,7 @@ fn replay_corpus() {
                 let expected: serde_json::Value =
                     serde_json::from_str(&text).expect("expected outputs");
                 if let Some(difference) = first_difference(&expected, &actual, "") {
-                    failures.push(format!("{name}: {difference}"));
+                    failures.push(format!("{name}: replay differs at {difference}"));
                 }
             }
             Err(error) => failures.push(format!("{name}: no expected outputs ({error})")),
