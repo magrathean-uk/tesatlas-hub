@@ -1000,9 +1000,16 @@ async fn r11_the_iteration_sleep_ends_at_the_drain_deadline_and_the_next_drain_t
             drop(sleeping);
             assert_eq!(healthy_taken(&seam), 0, "the sleep itself takes nothing");
             // The loop's next iteration drains first.
-            drain_streams_now(&mut budget, &store, &mut bed.scheduler, &mut streams, &mut projection)
-                .await
-                .expect("the drain");
+            drain_streams_now(
+                &mut budget,
+                &mut pending,
+                &store,
+                &mut bed.scheduler,
+                &mut streams,
+                &mut projection,
+            )
+            .await
+            .expect("the drain");
             assert_eq!(healthy_taken(&seam), 1, "the next drain takes the queued event");
             assert_instant_near(
                 *budget.marks.last().expect("a drain"),

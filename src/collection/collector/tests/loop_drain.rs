@@ -843,11 +843,10 @@ async fn r28_a_non_terminal_run_is_removed_and_its_restart_is_spaced() {
                 auth: &CollectionAuth,
                 client: &OwnerApi,
             ) {
-                let mut drained =
-                    drain_streams_now(budget, store, &mut core.scheduler, streams, cache)
+                let drained =
+                    drain_streams_now(budget, pending, store, &mut core.scheduler, streams, cache)
                         .await
                         .expect("drain");
-                drained.absorb(std::mem::take(pending));
                 for id in &drained.ended {
                     stop_vehicle_stream(store, &mut core.scheduler, streams, *id, cache)
                         .await

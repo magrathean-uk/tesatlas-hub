@@ -1516,6 +1516,7 @@ async fn end_iteration_sleep(
 /// instant like every other drain.
 async fn drain_streams_now(
     budget: &mut DrainBudget,
+    pending: &mut StreamDrainResult,
     store: &HubStore,
     scheduler: &mut VehicleScheduler,
     streams: &mut [VehicleStreamRuntime],
@@ -1525,7 +1526,11 @@ async fn drain_streams_now(
     let drained =
         drain_stream_events_with_cache(store, scheduler, streams, projection_car_ids).await?;
     budget.note_backlog(drained.backlog);
-    Ok(drained)
+    // Fold in time order. The settings pass can see a queued tail before
+    // this drain yields to a due poll. Restoring that old backlog would
+    // make the loop skip dispatch until the driving stream fell silent.
+    pending.absorb(drained);
+    Ok(std::mem::take(pending))
 }
 
 /// Settles what the drains made while requests were pending (C3 R28): a run that

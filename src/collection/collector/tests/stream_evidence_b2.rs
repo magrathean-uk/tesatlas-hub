@@ -786,7 +786,8 @@ async fn a_blocked_frame_gives_a_due_charge_poll_a_turn_without_losing_order() {
     // The owner loop can spend another SQLite busy timeout on unrelated
     // work between the stream drain and the next dispatch.
     bed.core.clock.advance(Duration::from_secs(5));
-    let delayed = drain_stream_events_with_cache(
+    // The settings pass sees the queued tail before the regular drain.
+    let mut pending = drain_finished_stream_tails(
         &bed.store,
         &mut bed.core.scheduler,
         std::slice::from_mut(&mut bed.runtime),
@@ -794,7 +795,23 @@ async fn a_blocked_frame_gives_a_due_charge_poll_a_turn_without_losing_order() {
     )
     .await
     .unwrap();
-    assert!(!delayed.backlog);
+    assert!(pending.backlog);
+    let mut budget = DrainBudget::new(Instant::now());
+    let delayed = drain_streams_now(
+        &mut budget,
+        &mut pending,
+        &bed.store,
+        &mut bed.core.scheduler,
+        std::slice::from_mut(&mut bed.runtime),
+        &mut bed.cache,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !delayed.backlog,
+        "an earlier backlog must not cancel the turn granted to the charger"
+    );
+    assert!(!pending.backlog);
     assert_eq!(bed.stored_frames(), 0, "wait for the actual dispatch");
     let sent = bed.core.clock.mono_now();
     // If storage is blocked past the silence threshold, the fallback

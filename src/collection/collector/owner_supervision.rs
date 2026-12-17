@@ -392,17 +392,15 @@ where
                     &mut drain_budget,
                 )
                 .await?;
-                let mut stream_drain = drain_streams_now(
+                let stream_drain = drain_streams_now(
                     &mut drain_budget,
+                    &mut pending_drain,
                     store,
                     &mut scheduler,
                     &mut streams,
                     &mut stream_projection_car_ids,
                 )
                 .await?;
-                // What the drains made during the waits since the last settling
-                // found (a rejection, a run that ended, a terminal error).
-                stream_drain.absorb(std::mem::take(&mut pending_drain));
                 // C3 R28, R36: a run that ended with an error leaves its runtime
                 // behind until the loop removes it (its next run is spaced by the
                 // scheduler), and the gates the drain's events asked to revoke are
