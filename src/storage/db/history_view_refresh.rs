@@ -48,6 +48,10 @@ struct HistoryRefreshView {
     /// listed ID then counts as changed.
     #[serde(default)]
     changed: Option<HistoryViewChanged>,
+    /// Only routes read on this view's own snapshot. A backfill can use a
+    /// different snapshot, so the drive ID alone is insufficient evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checked_routes: Vec<(i64, Sha256Digest)>,
 }
 
 /// See [`HistoryRefreshView::changed`].
@@ -520,6 +524,7 @@ impl HubStore {
                 return Err(StoreError::InvalidImportGeneration);
             }
         }
+        let mut checked_routes = Vec::with_capacity(commit.routes.len());
         // A replaced route whose bytes differ is a change of the drive's
         // positions. A first route of a drive (none stored yet) is not by
         // itself: the side table is a cache of what the read model already
@@ -545,6 +550,9 @@ impl HubStore {
                 )
                 .map_err(StoreError::Query)?;
             let written = put_drive_routes_in(&transaction, &vehicle_key, std::slice::from_ref(route), true)?;
+            if let Some(digest) = stored_route_digest_in(&transaction, &vehicle_key, route.0)? {
+                checked_routes.push((route.0, digest));
+            }
             writes.routes_written += written;
             if written > 0 && stored {
                 changed.drives.push(route.0);
@@ -722,6 +730,7 @@ impl HubStore {
             completed_dates: Some(completed_dates),
             revision,
             changed,
+            checked_routes,
         };
         let value = serde_json::to_string(&view).map_err(StoreError::SerializeLifecycleRow)?;
         put_metadata_in(&transaction, &history_refresh_view_key(&vehicle_key), &value)?;
@@ -901,6 +910,28 @@ fn delete_drive_routes_in(transaction: &Connection, vehicle_key: &str, drive_ids
     Ok(removed)
 }
 
+fn stored_route_digest_in(
+    connection: &Connection,
+    vehicle: &str,
+    drive: i64,
+) -> Result<Option<Sha256Digest>, StoreError> {
+    connection
+        .prepare_cached(
+            "SELECT position_count, json_bytes, positions FROM drive_route_positions
+             WHERE vehicle_id = ?1 AND drive_id = ?2",
+        )
+        .map_err(StoreError::Query)?
+        .query_row(params![vehicle, drive], |row| {
+            let mut digest = Sha256::new();
+            digest.update(row.get::<_, i64>(0)?.to_be_bytes());
+            digest.update(row.get::<_, i64>(1)?.to_be_bytes());
+            digest.update(row.get_ref(2)?.as_blob()?);
+            Ok(Sha256Digest::from_bytes(digest.finalize().into()))
+        })
+        .optional()
+        .map_err(StoreError::Query)
+}
+
 /// A full import publishes every drive's positions from the source again, and
 /// records the checkpoint it read them at. A stored route read before a source
 /// change would then disagree with the head for good: an equal checkpoint
@@ -931,23 +962,36 @@ fn invalidate_retained_drive_routes_in(
     let prior = metadata_value_in(connection, &history_position_checkpoint_key(vehicle_id))?
         .and_then(|value| serde_json::from_str::<CommittedHistoryPositionCheckpoint>(&value).ok())
         .filter(|recorded| recorded.binding.vehicle_id == vehicle_id);
-    let mut bases = Vec::new();
-    if let Some(prior) = prior {
+    let mut changed = None;
+    if let (Some(new), Some(prior)) = (new, prior)
+        && let Some(ids) = new.changed_routes(&prior.checkpoint, append)
+    {
+        let mut drives: std::collections::BTreeSet<_> = ids.into_iter().collect();
+        // Materialisation already marked the view superseded in this
+        // transaction. Its revision still identifies the previous head.
         if let Some(view) = history_refresh_view_in(connection, &vehicle_key)?
             && view.revision == Some(prior.run_id)
         {
-            bases.push(view.checkpoint);
+            if let Some(since_view) = new.changed_routes(&view.checkpoint, append) {
+                // An incremental refresh may already have served the new
+                // positions and their neighbours. Retain only those exact
+                // rows. A later change always wins, including a reversion.
+                if view.binding == prior.binding {
+                    for (id, digest) in view.checked_routes {
+                        if drives.contains(&id)
+                            && stored_route_digest_in(connection, &vehicle_key, id)? == Some(digest)
+                        {
+                            drives.remove(&id);
+                        }
+                    }
+                }
+                drives.extend(since_view);
+                changed = Some(drives);
+            }
+        } else {
+            changed = Some(drives);
         }
-        bases.push(prior.checkpoint);
     }
-    let changed: Option<std::collections::BTreeSet<i64>> = match new {
-        Some(new) if !bases.is_empty() => bases
-            .iter()
-            .map(|basis| new.changed_routes(basis, append))
-            .collect::<Option<Vec<_>>>()
-            .map(|lists| lists.into_iter().flatten().collect()),
-        _ => None,
-    };
     match changed {
         Some(drives) => delete_drive_routes_in(connection, &vehicle_key, &drives.into_iter().collect::<Vec<_>>()),
         None => Ok(u64::try_from(

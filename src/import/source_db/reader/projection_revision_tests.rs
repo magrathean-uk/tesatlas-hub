@@ -690,6 +690,13 @@ const LEDGER: &[Pin] = &[
             "A supervised collector lease renewal waits at most 250 ms for a busy writer before deferring to the next heartbeat. This connection updates only the lease. Import queries, materialised history, projection rules and stored digests remain unchanged.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "e2028509ebbfee4b22048476585ff887a5da39fda89ba282aa81b9bacb4b9cb3",
+        decision: Decision::NoOutputChange(
+            "The JSON route cache keeps a route already read by the incremental view only while its stored bytes and checkpoint still match. Returning to the published head retires stale routes. This changes cache validity alone. The same source positions, physical archives, packs and history digests are produced.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -772,6 +779,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "2917d870fb0d98ca8bf500505782dd5af5fbd7fae2da1bff18ea1c1e5d2b3d82",
     "23f4510942fd3cd979f7ae9b5035136e8a98c0a7e6305a01f59253ebb27c483a",
     "92a1473e0ab80728d6e9a4a046d5851447124e252652c9545b3896b7869242c1",
+    "f085ecd474a1a9ad68fe90f466bbf9e01ee08cc00313da94960f325da1bc6286",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

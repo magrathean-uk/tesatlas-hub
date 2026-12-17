@@ -2655,6 +2655,23 @@ impl HubStore {
         let session: SourceDbOpenSession =
             serde_json::from_str(&encoded).map_err(|_| StoreError::InvalidLifecycleSession)?;
         if let Some(materialisation) = materialisation {
+            // The source can return to the published snapshot after an
+            // incremental edit. Reusing the physical head then skips the
+            // usual publication check. Retire the edited routes before
+            // superseding that view, in the same read-model transaction.
+            if history.is_none()
+                && current_history_refresh_view_in(&transaction, &vehicle_id.to_string())?
+                    .is_some_and(|view| !view.superseded)
+                && let Some((_, checkpoint)) =
+                    history_refresh_checkpoint_in(&transaction, vehicle_id)?
+            {
+                invalidate_retained_drive_routes_in(
+                    &transaction,
+                    vehicle_id,
+                    Some(&checkpoint),
+                    None,
+                )?;
+            }
             reconcile_imported_materialisation_in_transaction(
                 &transaction,
                 vehicle_id,

@@ -2986,7 +2986,7 @@ fn handback_view_checks_removed_sessions_and_source_charges_extended_by_the_hub(
     // Even a known source ID can now hold children the Hub collected.
     let view = HistoryRefreshView {
         binding, checkpoint: compared.clone(), superseded: false,
-        drives: vec![], charges: vec![6], completed_dates: None, revision: None, changed: None,
+        drives: vec![], charges: vec![6], completed_dates: None, revision: None, changed: None, checked_routes: vec![],
     };
     put_metadata_in(&connection, &history_refresh_view_key(&key), &serde_json::to_string(&view).unwrap()).unwrap();
     assert!(!history_view_touches_seam(&connection, &change).unwrap());

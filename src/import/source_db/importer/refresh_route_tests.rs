@@ -8,6 +8,7 @@
 impl ViewFixture {
     /// A known drive with no route yet is retryable. Never allow a reader
     /// to mistake it for a completed route containing zero positions.
+    #[track_caller]
     fn assert_route_pending(&self, drive: i64) {
         assert!(matches!(
             self.store
@@ -315,4 +316,100 @@ async fn a_full_refresh_keeps_the_route_beside_an_append_readable() {
     assert!(taken.is_none() && invalid.is_none());
     fixture.assert_route_pending(1101);
     fixture.assert_route_pending(1102);
+}
+
+/// Read the same boundary as the background rebuild, before any backfill.
+/// 1101 shares a position range with 1102. The view has already read both.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn a_rebuild_after_the_view_advanced_keeps_only_the_routes_still_proved() {
+    let fixture = view_fixture("route-view-rebuild").await;
+    fixture.backfill_all().await;
+    let ids = |drive| {
+        fixture
+            .served_route(drive)
+            .into_iter()
+            .map(|row| row.position.id)
+            .collect::<Vec<_>>()
+    };
+    let publish = async || {
+        import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+            &fixture.store,
+            &fixture.source,
+            &fixture.password,
+            &fixture.cursor_key,
+            &fixture.request,
+            view_import_limits(),
+            Default::default(),
+        )
+        .await
+        .expect("full publication before route backfill");
+    };
+    fixture
+        .change("close 1102", VIEW_APPEND_DRIVE_AND_CHARGE)
+        .await;
+    fixture.incremental("refresh the read model").await;
+    assert_eq!(ids(1101), [1301, 1302]);
+    assert_eq!(ids(1102), [1303, 1304]);
+
+    publish().await;
+    assert_eq!(ids(1101), [1301, 1302]);
+    assert_eq!(ids(1102), [1303, 1304]);
+    assert_eq!(fixture.backfill_all().await, 0);
+
+    // A correction between the two captures must still invalidate a route.
+    // Revert exactly to the previous import. Comparing only to that import
+    // would leave the view's intermediate coordinates visible indefinitely.
+    let original = fixture.served_route(1101)[0].position.latitude;
+    fixture
+        .change(
+            "edit 1101",
+            "UPDATE public.positions SET latitude = latitude + 0.125 WHERE id = 1301",
+        )
+        .await;
+    fixture.incremental("edit in view").await;
+    assert!((fixture.served_route(1101)[0].position.latitude - original - 0.125).abs() < 1e-6);
+    fixture
+        .change(
+            "undo the edit",
+            "UPDATE public.positions SET latitude = latitude - 0.125 WHERE id = 1301",
+        )
+        .await;
+    publish().await;
+    fixture.assert_route_pending(1101);
+    fixture.backfill_all().await;
+    assert!((fixture.served_route(1101)[0].position.latitude - original).abs() < 1e-6);
+
+    // A later backfill might have used another source snapshot, even
+    // when the full import sees exactly the same rows as the view.
+    let correct = "UPDATE public.positions SET latitude = latitude + 0.125 WHERE id = 1301";
+    fixture.change("correct 1101", correct).await;
+    fixture.incremental("correct in view").await;
+    {
+        let gate = fixture
+            .store
+            .acquire_publication_gate()
+            .await
+            .expect("gate");
+        assert_eq!(
+            fixture
+                .store
+                .discard_drive_routes(&gate, fixture.vehicle, &[1101])
+                .unwrap(),
+            1
+        );
+    }
+    fixture.change("temporary edit", correct).await;
+    assert_eq!(fixture.backfill_all().await, 1);
+    assert!((fixture.served_route(1101)[0].position.latitude - original - 0.25).abs() < 1e-6);
+    fixture
+        .change(
+            "return to view",
+            "UPDATE public.positions SET latitude = latitude - 0.125 WHERE id = 1301",
+        )
+        .await;
+    publish().await;
+    fixture.assert_route_pending(1101);
+    assert_eq!(fixture.backfill_all().await, 1);
+    assert!((fixture.served_route(1101)[0].position.latitude - original - 0.125).abs() < 1e-6);
 }
