@@ -683,6 +683,13 @@ const LEDGER: &[Pin] = &[
             "Catalogue backups hold one deferred read snapshot across SQLite page batches. This bounds work under concurrent recorder commits without changing source reads, capture, projection rows, pack bytes or digests.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "6f91270fec5aa34c8c683a705660870e493029e1538834d53a9495e2956e4c6f",
+        decision: Decision::NoOutputChange(
+            "A supervised collector lease renewal waits at most 250 ms for a busy writer before deferring to the next heartbeat. This connection updates only the lease. Import queries, materialised history, projection rules and stored digests remain unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -764,6 +771,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "090266ffdb8ef551e3b8aaab7740c140fd409b3b248d54fb904fa9606fce1226",
     "2917d870fb0d98ca8bf500505782dd5af5fbd7fae2da1bff18ea1c1e5d2b3d82",
     "23f4510942fd3cd979f7ae9b5035136e8a98c0a7e6305a01f59253ebb27c483a",
+    "92a1473e0ab80728d6e9a4a046d5851447124e252652c9545b3896b7869242c1",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
