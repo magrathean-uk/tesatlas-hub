@@ -1459,6 +1459,26 @@ fn check_arguments(command: &str, flag: &str) -> Vec<String> {
 }
 
 #[test]
+fn direct_migration_reserves_stdin_for_stop_confirmation() {
+    let base = [
+        "tesatlas-hub",
+        "migrate",
+        "--source",
+        "postgresql://reader@127.0.0.1/sourcedb",
+        "--car-id",
+        "1",
+        "--accept-schema-evidence",
+    ];
+    let parse = |flags: &[&str]| Cli::try_parse_from(base.into_iter().chain(flags.iter().copied()));
+    let error = parse(&["--postgres-password-file", "-"]).unwrap_err();
+    assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    assert!(error.to_string().contains("--online-snapshot"));
+    assert!(parse(&["--postgres-password-file", "password"]).is_ok());
+    assert!(parse(&["--postgres-password-file=-", "--online-snapshot"]).is_ok());
+    assert!(parse(&["--postgres-password-file", "-", "--online-snapshot", "--history-only"]).is_ok());
+}
+
+#[test]
 fn source_commands_refuse_car_ids_outside_postgres_smallint() {
     for command in ["source-check", "migrate"] {
         let mut arguments = check_arguments(command, "--accept-schema-evidence");
