@@ -129,16 +129,29 @@ fn the_v70_step_adds_the_five_collector_tables_with_their_checks() {
     };
     // The account state is closed, the singleton is one row and the fingerprint
     // is a 64-character digest.
-    let account = "INSERT INTO collector_account_state(singleton_id, mode, config_fingerprint,
-        state, reason_code, since_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, 'x', 0, 0)";
-    assert!(!fails(account, &[&1, &"legacy", &CS_FP_A, &"collecting"]));
-    assert!(fails(account, &[&2, &"legacy", &CS_FP_A, &"collecting"]));
+    let insert_state = |id: i64, mode: &str, fingerprint: &str, state: &str| {
+        connection.execute(
+            "INSERT INTO collector_account_state(singleton_id, mode, config_fingerprint,
+                state, reason_code, since_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, 'x', 0, 0)",
+            params![id, mode, fingerprint, state],
+        )
+    };
+    let rejected = |id, mode: &str, fingerprint: &str, state: &str| {
+        let error =
+            insert_state(id, mode, fingerprint, state).expect_err("invalid collector state");
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        );
+    };
+    assert_eq!(insert_state(1, "legacy", CS_FP_A, "collecting").unwrap(), 1);
+    rejected(2, "legacy", CS_FP_A, "collecting");
     connection
         .execute("DELETE FROM collector_account_state", [])
         .unwrap();
-    assert!(fails(account, &[&1, &"legacy", &CS_FP_A, &"suspended"]));
-    assert!(fails(account, &[&1, &"legacy", &"short", &"collecting"]));
-    assert!(fails(account, &[&1, &"other", &CS_FP_A, &"collecting"]));
+    rejected(1, "legacy", CS_FP_A, "suspended");
+    rejected(1, "legacy", "short", "collecting");
+    rejected(1, "other", CS_FP_A, "collecting");
     // A counter cannot bill more than it sent, nor reserve less than it billed.
     let counter = "INSERT INTO collector_request_counters(month, mode, category, sent, billable,
         reserved, updated_at_ms) VALUES ('2026-10', 'fleet_polling', 'data', ?1, ?2, ?3, 0)";
