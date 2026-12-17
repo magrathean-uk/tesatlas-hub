@@ -162,6 +162,8 @@ struct BusyFrameRetry {
     vehicle: VehicleId,
     due: Instant,
     deadline: Instant,
+    // Remaining retries within the drain. Zero allows one attempt on
+    // each subsequent turn, never another burst for this frame.
     remaining: u8,
 }
 
@@ -189,6 +191,25 @@ impl BusyFrameRetry {
             // Bound an abandoned dispatch independently of the retry count.
             deadline: deadline_after(now, Duration::from_secs(15)),
             remaining,
+        })
+    }
+
+    // An exhausted burst must yield even with no eligible poll. Keep the
+    // accepted head and its bounded queue in the current run. An immediate
+    // deadline makes the next drain eligible to retry without a poll reply.
+    fn after_busy_begin(
+        scheduler: &VehicleScheduler,
+        vehicle: VehicleId,
+        now: Instant,
+        remaining: u8,
+    ) -> Option<Self> {
+        Self::for_due_poll(scheduler, now, remaining).or_else(|| {
+            (remaining == 0).then_some(Self {
+                vehicle,
+                due: now,
+                deadline: now,
+                remaining,
+            })
         })
     }
 
@@ -1823,13 +1844,11 @@ async fn retry_busy_stream_frame(
         let now = scheduler.clock.mono_now();
         if can_yield
             && allow_poll
-            && let Some(retry) = BusyFrameRetry::for_due_poll(scheduler, now, remaining)
+            && let Some(retry) =
+                BusyFrameRetry::after_busy_begin(scheduler, stream.vehicle_id, now, remaining)
         {
             let head = stream.held_frame.as_mut().expect("retained busy frame");
-            tracing::debug!(
-                remaining,
-                "yielding a busy stream write for a scheduled poll"
-            );
+            tracing::debug!(remaining, "yielding a busy stream write to the scheduler");
             head.busy = Some(retry);
             return Ok(());
         }
@@ -1839,7 +1858,7 @@ async fn retry_busy_stream_frame(
             .as_ref()
             .and_then(|h| h.refused.as_ref())
             .expect("retained busy frame");
-        remaining -= 1;
+        remaining = remaining.saturating_sub(1);
         match store_accepted_frame(
             store,
             scheduler,
@@ -1854,7 +1873,9 @@ async fn retry_busy_stream_frame(
                 return Ok(());
             }
             Err(next) if busy_capture_begin(&next) => {
-                if remaining == 0 {
+                // Only the active dispatcher can keep a busy head between
+                // turns. Never extend a stop or a finished stream tail.
+                if remaining == 0 && !allow_poll {
                     return Err(next);
                 }
                 can_yield = true;

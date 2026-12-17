@@ -747,6 +747,63 @@ fn busy_frame_begin() -> CollectorError {
 }
 
 #[tokio::test]
+async fn a_busy_writer_outlasting_the_retry_budget_keeps_the_accepted_head_and_tail() {
+    let mut bed = StreamBed::new();
+    bed.core.scheduler.continuous_recording = true;
+    let car = core_id(1);
+    let now = bed.core.clock.mono_now();
+    let start = StreamBed::now_ms();
+    let moving = |stamp| frame(stamp, Some("D"), Some(23), Some(10));
+    bed.dispatch(bed.telemetry(moving(start)));
+    // Resume after a poll yielded back to the last retry. The other writer
+    // still owns SQLite. Failing the run here also drops its deferred polls.
+    bed.runtime.hold_front(Box::new(moving(start + 250)), now);
+    bed.runtime.held_frame.as_mut().unwrap().busy = Some(BusyFrameRetry {
+        vehicle: car,
+        due: now,
+        deadline: now,
+        remaining: 1,
+    });
+    let tail = bed.telemetry(moving(start + 500));
+    bed._events.try_send(tail).unwrap();
+    let blocked = rusqlite::Connection::open(bed.store.database_path()).unwrap();
+    blocked.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut drain = drain_stream_events_with_cache(
+        &bed.store,
+        &mut bed.core.scheduler,
+        std::slice::from_mut(&mut bed.runtime),
+        &mut bed.cache,
+    )
+    .await
+    .expect("a busy BEGIN must not terminate the active recorder");
+    assert!(!drain.backlog, "give the scheduler a turn before retrying");
+    assert_eq!(bed.runtime.busy_retry().unwrap().remaining, 0);
+    assert_eq!(bed.runtime.events.len(), 1);
+    blocked.execute_batch("ROLLBACK").unwrap();
+    drain = drain_stream_events_with_cache(
+        &bed.store,
+        &mut bed.core.scheduler,
+        std::slice::from_mut(&mut bed.runtime),
+        &mut bed.cache,
+    )
+    .await
+    .unwrap();
+    assert!(!drain.backlog);
+    assert!(bed.runtime.held_frame.is_none());
+    let db = bed.store.open().unwrap();
+    let stamps: String = db
+        .query_row(
+            "SELECT group_concat(json_extract(row_json, '$.date_ms'), ','
+                ORDER BY json_extract(row_json, '$.date_ms'))
+             FROM lifecycle_open_rows WHERE source_table = 'positions'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stamps, format!("{start},{},{}", start + 250, start + 500));
+}
+
+#[tokio::test]
 async fn a_parked_car_must_not_poll_past_the_first_queued_moving_frame() {
     for moving in [true, false] {
         let mut bed = StreamBed::new();
