@@ -1142,6 +1142,12 @@ impl HubStore {
         self.check_recording_space(true);
         let lease_until_ms = supervised_collector_lease_deadline(now_ms)?;
         let connection = self.open()?;
+        // This renewal runs on an async worker every five seconds. The
+        // ordinary SQLite wait can consume the entire interval, repeatedly
+        // delaying vehicle reads. A busy renewal already retries next tick.
+        connection
+            .busy_timeout(Duration::from_millis(250))
+            .map_err(StoreError::SupervisedCollectorLeaseWrite)?;
         let changed = connection
             .execute(
                 "UPDATE supervised_collector_lease

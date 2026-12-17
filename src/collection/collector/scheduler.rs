@@ -2060,6 +2060,14 @@ impl VehicleScheduler {
     /// `K_MAX_IN_FLIGHT` in flight in all. They are marked in flight until
     /// `vehicle_succeeded` or `vehicle_failed_for_error` reports them.
     fn due_vehicles(&mut self, now: Instant) -> Vec<VehicleId> {
+        self.due_vehicles_with_streams(now, &[])
+    }
+
+    fn due_vehicles_with_streams(
+        &mut self,
+        now: Instant,
+        streams: &[VehicleStreamRuntime],
+    ) -> Vec<VehicleId> {
         // The timers that change a car's phase need no request, so they run
         // whether or not the account may send one (C3 R31, R33, R41).
         self.advance_timers(now);
@@ -2093,11 +2101,25 @@ impl VehicleScheduler {
             .filter(|vehicle| vehicle.in_flight)
             .count();
         let capacity = K_MAX_IN_FLIGHT.saturating_sub(in_flight);
+        // A write stall can outlast the stream silence timer. A newer
+        // parked poll could then close a drive ahead of its queued motion.
+        // Leave that read due, without reserving a request slot. Other
+        // cars, including a charger, still get their normal turn.
+        let busy = streams.iter().any(|stream| stream.busy_retry().is_some());
         let mut due: Vec<(Instant, VehicleId)> = self
             .vehicles
             .iter()
             .filter(|(_, vehicle)| vehicle.hold == VehicleHold::None && !vehicle.in_flight)
             .filter_map(|(id, vehicle)| {
+                if busy
+                    && vehicle.phase == PollPhase::Driving
+                    && streams.iter().any(|stream| {
+                        stream.vehicle_id == *id
+                            && (stream.busy_retry().is_some() || stream.has_backlog())
+                    })
+                {
+                    return None;
+                }
                 vehicle
                     .read_due_at(self.continuous_recording)
                     .filter(|due| *due <= now)

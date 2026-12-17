@@ -797,7 +797,21 @@ async fn a_blocked_frame_gives_a_due_charge_poll_a_turn_without_losing_order() {
     assert!(!delayed.backlog);
     assert_eq!(bed.stored_frames(), 0, "wait for the actual dispatch");
     let sent = bed.core.clock.mono_now();
-    assert!(bed.core.scheduler.due_vehicles(sent).contains(&charger));
+    // If storage is blocked past the silence threshold, the fallback
+    // sees park before the queued moving frames can reach the store.
+    let driving = core_id(1);
+    let car = bed.core.scheduler.vehicles.get_mut(&driving).unwrap();
+    car.phase = PollPhase::Driving;
+    car.stream.outage_reported = true;
+    car.next_read_due = Some(sent);
+    assert_eq!(
+        bed.core
+            .scheduler
+            .due_vehicles_with_streams(sent, std::slice::from_ref(&bed.runtime)),
+        vec![charger],
+        "a parked fallback must not close the held drive"
+    );
+    assert!(!bed.core.scheduler.vehicles[&driving].in_flight);
     bed.core.clock.advance(Duration::from_secs(2));
     let pumping = drain_stream_events_with_cache(
         &bed.store,
@@ -842,6 +856,19 @@ async fn a_blocked_frame_gives_a_due_charge_poll_a_turn_without_losing_order() {
         )
         .unwrap();
     assert_eq!(readings, 2);
+    let after = bed.core.clock.mono_now();
+    bed.core
+        .scheduler
+        .vehicles
+        .get_mut(&driving)
+        .unwrap()
+        .next_read_due = Some(after);
+    assert_eq!(
+        bed.core
+            .scheduler
+            .due_vehicles_with_streams(after, std::slice::from_ref(&bed.runtime)),
+        vec![driving]
+    );
 }
 
 #[tokio::test]

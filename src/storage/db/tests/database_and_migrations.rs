@@ -668,6 +668,48 @@ fn publication_gate_rejects_an_incompatible_existing_lock_inode() {
 }
 
 #[test]
+fn a_busy_heartbeat_leaves_time_for_scheduled_reads_and_can_renew_after_release() {
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let lease = store.acquire_supervised_collector_lease(1_000).unwrap();
+    let blocker = store.open().unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let began = std::time::Instant::now();
+    let error = store
+        .heartbeat_supervised_collector_lease(lease, SupervisedCollectorState::Active, 6_000)
+        .unwrap_err();
+    let waited = began.elapsed();
+    assert!(
+        matches!(error, StoreError::SupervisedCollectorLeaseWrite(ref e)
+        if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy))
+    );
+    assert_eq!(
+        store
+            .supervised_collector_lease_status()
+            .unwrap()
+            .unwrap()
+            .heartbeat_at_ms,
+        1_000
+    );
+    blocker.execute_batch("ROLLBACK").unwrap();
+    store
+        .heartbeat_supervised_collector_lease(lease, SupervisedCollectorState::Active, 11_000)
+        .unwrap();
+    assert_eq!(
+        store
+            .supervised_collector_lease_status()
+            .unwrap()
+            .unwrap()
+            .heartbeat_at_ms,
+        11_000
+    );
+    assert!(
+        waited < SUPERVISED_COLLECTOR_HEARTBEAT_INTERVAL / 2,
+        "one busy renewal must not consume the next heartbeat, waited {waited:?}"
+    );
+}
+
+#[test]
 fn supervised_collector_lease_fences_kill_stale_and_recovery_transitions() {
     let temporary = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temporary.path()).expect("store");
