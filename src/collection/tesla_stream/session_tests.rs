@@ -293,6 +293,111 @@ async fn sc8_a_run_holds_one_socket_at_a_time() {
 // ---------------------------------------------------------------- SC9, SC15, shutdown
 
 #[tokio::test(start_paused = true)]
+async fn orderly_close_keeps_in_flight_updates_without_readmitting_the_stream() {
+    let peer = Peer::spawn(|conn| async move {
+        let mut ws = conn.ws().await;
+        ws.subscribe().await;
+        ws.send(&u(T0, V1)).await;
+        let unsub = ws.text().await.expect("unsubscribe");
+        assert!(unsub.contains("data:unsubscribe"));
+        // The two directions are independent. These bytes reach the client
+        // after it unsubscribes but before it receives the peer's Close.
+        ws.send(&u(T0, V1)).await;
+        ws.send(&u(T0 + 1, V1).replace(TAG, "4243")).await;
+        ws.send(&u(T0 + 86_400_000, V1)).await;
+        ws.send(&u(T0 + 2, V1)).await;
+        ws.send_binary(u(T0 + 2, V1).as_bytes()).await;
+        ws.send_binary(u(T0 + 3, V1).as_bytes()).await;
+        ws.drain().await;
+    })
+    .await;
+    let gate = Arc::new(StreamPowerGate::default());
+    let mut rig = Rig::for_peer(&peer, Creds::offline("tok-1"));
+    rig.gate = Some(Arc::clone(&gate));
+    let (rig, _dir) = rig.with_store();
+    let store = rig.store.clone().expect("store");
+    let mut run = rig.start();
+    assert_eq!(run.event().await, StreamEvent::Healthy);
+    assert_eq!(telemetry_time(&run.event().await), T0);
+    assert!(gate.is_confirmed());
+    run.shut_down().await.expect("orderly stop");
+    let mut tail = Vec::new();
+    while let Ok(event) = run.events.try_recv() {
+        tail.push(telemetry_time(&event));
+    }
+    assert_eq!(tail, [T0 + 2, T0 + 3], "valid in-flight readings");
+    assert!(!gate.is_confirmed());
+    assert_eq!(session_rows(&store)[0].outcome, "orderly_shutdown");
+    assert_eq!(&wire_labels(&peer)[1..], [UNSUBSCRIBE, "close:1000"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn orderly_close_filters_the_quiet_wait_and_stops_at_a_refusal() {
+    let peer = Peer::spawn(|conn| async move {
+        let mut ws = conn.ws().await;
+        ws.subscribe().await;
+        ws.send(&u(T0, V1)).await;
+        sleep(Duration::from_secs(1)).await;
+        ws.send(&u(W + 1_000, V1)).await;
+        let _ = ws.text().await.expect("unsubscribe");
+        ws.send(&u(W + 5_001, &V1.replace(",D,", ",tok-1,"))).await;
+        ws.send(&error_frame("client_error", "end")).await;
+        ws.send(&u(W + 5_002, V1)).await;
+        ws.drain().await;
+    })
+    .await;
+    let mut run = Rig::for_peer(&peer, Creds::offline("tok-1")).start();
+    assert_eq!(run.event().await, StreamEvent::Healthy);
+    assert_eq!(telemetry_time(&run.event().await), T0);
+    run.signal_quiet_stop();
+    assert!(run.event_within(Duration::from_secs(5)).await.is_none());
+    assert_eq!(wire_labels(&peer).len(), 1);
+    run.clock.set(W + 5_000);
+    run.shut_down().await.expect("orderly stop");
+    let StreamEvent::Telemetry { update, .. } = run.events.try_recv().expect("tail") else {
+        panic!("only telemetry may be delivered on close");
+    };
+    assert_eq!(update.timestamp_ms, W + 5_001);
+    assert!(update.shift_state.is_none());
+    assert!(run.events.try_recv().is_err());
+    let counts = run.summaries.lock().unwrap();
+    assert_eq!(counts.len(), 1);
+    assert_eq!(counts[0].accepted, 2);
+    assert_eq!(counts[0].fields_invalid, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn orderly_close_reports_a_full_queue_without_extending_the_handshake() {
+    let peer = Peer::spawn(|conn| async move {
+        let mut ws = conn.ws().await;
+        ws.subscribe().await;
+        ws.send(&u(T0, V1)).await;
+        let _ = ws.text().await.expect("unsubscribe");
+        ws.send(&u(T0 + 1, V1)).await;
+        ws.send(&u(T0 + 2, V1)).await;
+        ws.drain().await;
+    })
+    .await;
+    let mut rig = Rig::for_peer(&peer, Creds::offline("tok-1"));
+    rig.capacity = 1;
+    let mut run = rig.start();
+    assert_eq!(run.event().await, StreamEvent::Healthy);
+    assert_eq!(telemetry_time(&run.event().await), T0);
+    let started = Instant::now();
+    assert!(matches!(
+        run.shut_down().await,
+        Err(StreamSupervisorError::EventQueueFull)
+    ));
+    assert!(started.elapsed() <= super::CLOSE_WAIT);
+    assert_eq!(
+        telemetry_time(&run.events.try_recv().expect("first tail")),
+        T0 + 1
+    );
+    assert!(run.events.try_recv().is_err());
+    assert_eq!(&wire_labels(&peer)[1..], [UNSUBSCRIBE, "close:1000"]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn sc9_shutdown_while_streaming_unsubscribes_and_closes_1000() {
     let run = shutdown_while_streaming().await;
     assert_eq!(run.events[0], StreamEvent::Healthy);
