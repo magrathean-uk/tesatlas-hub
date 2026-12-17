@@ -239,10 +239,78 @@ async fn busy_begin_keeps_the_next_buffered_charge_poll_within_one_retry_interva
 }
 
 #[test]
+fn busy_writer_keeps_two_cars_polling_through_a_long_charge_interruption() {
+    let mut bed = TickBed::owner();
+    bed.scheduler.continuous_recording = true;
+    bed.scheduler.timing.charging = Duration::from_secs(10);
+    // A long, refused BEGIN overlaps a disconnect and a reconnect. Each
+    // subsequent poll is an independent reply, even if fields repeat.
+    for round in 1..=33 {
+        let now = bed.now();
+        let mut batch = TickBatch::default();
+        for car in [1, 2] {
+            let mut fields = parked_fields();
+            fields["charge_state"]["charging_state"] = if car == 2 && round == 16 {
+                json!("Disconnected")
+            } else {
+                json!("Charging")
+            };
+            batch.admit_snapshot(
+                SnapshotItem {
+                    vehicle: core_vehicle(car, "online"),
+                    snapshot: VehicleData::for_test(car, fields),
+                    received_at_ms: round * 10_000,
+                },
+                now,
+            );
+        }
+        let scheduler = &mut bed.scheduler;
+        scheduler.begin_tick();
+        let tick = scheduler.take_tick();
+        scheduler.prepend_held_polls(&mut batch);
+        assert_eq!(batch.retried, (round as usize - 1) * 2);
+        let error = CollectorError::Store(StoreError::Begin(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(if round == 33 {
+                rusqlite::ffi::SQLITE_FULL
+            } else {
+                rusqlite::ffi::SQLITE_BUSY
+            }),
+            None,
+        )));
+        scheduler.failed_capture_tick(tick, batch, now, Some(&error));
+        let (until, why) = scheduler.account.wait.unwrap();
+        assert_eq!(why, WaitReason::Store);
+        if round < 32 {
+            assert!(
+                until <= now + Duration::from_secs(10),
+                "charging stalled at {round}"
+            );
+        } else {
+            assert!(until > now + Duration::from_secs(10));
+        }
+        assert_eq!(scheduler.held_polls.len(), round.min(32) as usize * 2);
+        bed.advance(Duration::from_secs(10));
+    }
+    for car in [1, 2] {
+        let times: Vec<_> = bed
+            .scheduler
+            .held_polls
+            .iter()
+            .filter(|poll| poll.item.vehicle.id == core_id(car))
+            .map(|poll| poll.item.received_at_ms)
+            .collect();
+        assert_eq!(times, (1..=32).map(|n| n * 10_000).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn busy_charging_retry_preserves_capacity_cadence_and_provider_waits() {
     for (car, count, cadence, code, expected) in [
         (2, 7, 3, rusqlite::ffi::SQLITE_BUSY, 10),
-        (2, 8, 3, rusqlite::ffi::SQLITE_BUSY, 40),
+        (2, 8, 3, rusqlite::ffi::SQLITE_BUSY, 10),
+        (2, 31, 3, rusqlite::ffi::SQLITE_BUSY, 10),
+        (2, 32, 3, rusqlite::ffi::SQLITE_BUSY, 40),
+        (2, 8, 3, rusqlite::ffi::SQLITE_FULL, 40),
         (2, 1, 25, rusqlite::ffi::SQLITE_BUSY, 25),
         (1, 1, 3, rusqlite::ffi::SQLITE_BUSY, 40),
         (2, 1, 3, rusqlite::ffi::SQLITE_FULL, 40),
@@ -297,7 +365,12 @@ fn busy_charging_retry_preserves_capacity_cadence_and_provider_waits() {
         scheduler.prepend_held_polls(&mut fresh);
         scheduler.failed_capture_tick(tick, fresh, now, Some(&error));
         assert_eq!(scheduler.account.wait, limit);
-        assert!(scheduler.held_polls.len() <= 8);
+        let limit = if code == rusqlite::ffi::SQLITE_FULL {
+            8
+        } else {
+            32
+        };
+        assert_eq!(scheduler.held_polls.len(), (count as usize + 1).min(limit));
     }
 }
 
@@ -503,7 +576,7 @@ fn full_volume_retries_are_bounded_and_require_the_same_vehicle() {
             batch.admit_snapshot(make(car, i), bed.now());
         }
     }
-    bed.scheduler.hold_failed_polls(batch);
+    bed.scheduler.hold_failed_polls(batch, PollCapacity::FULL);
     assert_eq!(bed.scheduler.held_polls.len(), 16);
 
     let mut fresh = TickBatch::default();
@@ -528,7 +601,7 @@ fn full_volume_retries_are_bounded_and_require_the_same_vehicle() {
 
     let mut failed = TickBatch::default();
     failed.admit_snapshot(make(1, 11), bed.now());
-    bed.scheduler.hold_failed_polls(failed);
+    bed.scheduler.hold_failed_polls(failed, PollCapacity::FULL);
     let mut listed = TickBatch::default();
     let mut replacement = core_vehicle(1, "asleep");
     replacement.vin = "replacement".into();

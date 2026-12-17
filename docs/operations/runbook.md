@@ -107,12 +107,20 @@ free space than capture.
 If a continuous polling tick fails to store a snapshot, the running
 collector remembers its earliest failed receipt for that car. On a full
 volume, the direct always-on recorder also holds up to eight failed poll
-replies per car and sixteen in total in memory. It retries them in order
-on the next discovery or full read of that car, using the original sample
-and receipt times. A discovery can save pending readings before recording
-sleep, without another poll. This sends no additional requests. The buffer cannot
-survive a process exit, a change of recorder or a change of vehicle
-identity. Excess replies are lost. Check the gap even if replay succeeds.
+replies per car and sixteen in total in memory. If another writer prevents
+the transaction from starting, the limit is 32 replies per car and 64 in
+total. While a charging car has room in this queue, a busy writer alone
+cannot extend the new retry delay beyond the longer of ten seconds and
+the configured charging interval. Time spent waiting for the writer,
+provider holds and existing waits can still delay a poll. Normal backoff
+applies when the queue fills.
+
+The recorder retries replies in order on the next discovery or full read
+of that car, using the original sample and receipt times. If the disk fills
+while waiting for a writer, replies already queued keep their slots.
+A discovery can save pending readings before recording sleep, without
+another poll. A process exit, a change of recorder or a change of vehicle
+identity clears the buffer. Excess replies are lost. Check the gap even if replay succeeds.
 A poll that could not run has no sample to recover.
 
 Store backoff also blocks polling other cars. For an active drive or charge, the first

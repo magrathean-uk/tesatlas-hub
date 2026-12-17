@@ -1100,9 +1100,23 @@ struct HeldPoll {
     admitted_at: Option<Instant>,
 }
 
-impl HeldPoll {
-    const PER_CAR: usize = 8;
-    const TOTAL: usize = 16;
+struct PollCapacity {
+    per_car: usize,
+    total: usize,
+}
+
+impl PollCapacity {
+    // A full volume still needs the ordinary store backoff. A refused
+    // BEGIN can keep taking timed charge readings. Allow two cars a
+    // five-minute stall at ten-second intervals, with a little headroom.
+    const FULL: Self = Self {
+        per_car: 8,
+        total: 16,
+    };
+    const BUSY: Self = Self {
+        per_car: 32,
+        total: 64,
+    };
 }
 
 impl VehicleScheduler {
@@ -1120,7 +1134,7 @@ impl VehicleScheduler {
     // Count the pending batch too. A fresh poll may follow a retained
     // charging reply with a stopped state before the next reconnect.
     fn can_buffer_charge_poll(&self, batch: &TickBatch) -> bool {
-        if self.held_polls.len() + batch.snapshots.len() >= HeldPoll::TOTAL {
+        if self.held_polls.len() + batch.snapshots.len() >= PollCapacity::BUSY.total {
             return false;
         }
         batch.snapshots[batch.retried..].iter().any(|fresh| {
@@ -1136,23 +1150,26 @@ impl VehicleScheduler {
             }
             // prepend_held_polls has already moved this car's pending
             // snapshots to the front of this batch.
-            charging && count < HeldPoll::PER_CAR
+            charging && count < PollCapacity::BUSY.per_car
         })
     }
 
-    fn hold_failed_polls(&mut self, batch: TickBatch) {
+    fn hold_failed_polls(&mut self, batch: TickBatch, limit: PollCapacity) {
         // Store backoff limits how many replies can arrive. Bound memory
         // independently of backoff and leave room for a second car. Keep
         // only the existing, projected replies, never a transport buffer.
         let mut dropped = 0;
         for (index, item) in batch.snapshots.into_iter().enumerate() {
             let waiting = &mut self.held_polls;
-            if waiting.len() >= HeldPoll::TOTAL
-                || waiting
-                    .iter()
-                    .filter(|p| p.item.vehicle.id == item.vehicle.id)
-                    .count()
-                    >= HeldPoll::PER_CAR
+            // The retry prefix already occupied its slots. A full disk
+            // after a busy writer must not shrink that prefix on rollback.
+            if index >= batch.retried
+                && (waiting.len() >= limit.total
+                    || waiting
+                        .iter()
+                        .filter(|p| p.item.vehicle.id == item.vehicle.id)
+                        .count()
+                        >= limit.per_car)
             {
                 dropped += 1;
                 continue;

@@ -1616,7 +1616,12 @@ impl VehicleScheduler {
             batch.snapshots.truncate(batch.retried);
         }
         if !batch.snapshots.is_empty() {
-            self.hold_failed_polls(batch);
+            let limit = if busy {
+                PollCapacity::BUSY
+            } else {
+                PollCapacity::FULL
+            };
+            self.hold_failed_polls(batch, limit);
         }
     }
 }
