@@ -229,11 +229,12 @@ impl HeldEvents {
 }
 
 impl VehicleStreamRuntime {
-    /// The next event: the held events first, then the queue.
+    /// A blocked frame and the poll it yielded to, if any.
     fn busy_retry(&self) -> Option<&BusyFrameRetry> {
         self.held_frame.as_ref()?.busy.as_ref()
     }
 
+    /// Process retained events before the queue.
     fn next_event(&mut self) -> Option<StreamEvent> {
         if let Some(held) = self.held_frame.as_mut() {
             let event = held.take_next();
@@ -258,6 +259,51 @@ impl VehicleStreamRuntime {
                 .read_ahead
                 .push_back(event);
         }
+    }
+
+    /// A due snapshot can start a drive after movement already queued behind
+    /// a blocked parked write. Look ahead without consuming the evidence or
+    /// changing the order in which the normal drain will process it.
+    fn motion_before_poll(&mut self) -> bool {
+        let moving = |frame: &crate::tesla_stream::StreamUpdate| {
+            FrameEvidence::from_stream(frame.shift_state.as_deref(), frame.speed, frame.power)
+                .motion
+        };
+        let event_moves = |event: &StreamEvent| matches!(event, StreamEvent::Telemetry { update, .. } if moving(update));
+        if let Some(held) = &self.held_frame
+            && (held
+                .refused
+                .as_ref()
+                .is_some_and(|(frame, _)| moving(frame))
+                || held.read_ahead.iter().any(event_moves))
+        {
+            return true;
+        }
+        // Bound both work per turn and total read-ahead across retries.
+        let queued = self.events.len();
+        if queued == 0 {
+            return false;
+        }
+        let held = self.held_frame.get_or_insert_with(HeldEvents::default);
+        if queued
+            > self
+                .events
+                .max_capacity()
+                .saturating_sub(held.read_ahead.len())
+        {
+            return true;
+        }
+        for _ in 0..queued {
+            let Ok(event) = self.events.try_recv() else {
+                return true;
+            };
+            let blocks = event_moves(&event);
+            held.read_ahead.push_back(event);
+            if blocks {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether events are still queued, or read ahead and not yet handled.

@@ -747,6 +747,82 @@ fn busy_frame_begin() -> CollectorError {
 }
 
 #[tokio::test]
+async fn a_parked_car_must_not_poll_past_the_first_queued_moving_frame() {
+    for moving in [true, false] {
+        let mut bed = StreamBed::new();
+        bed.core.scheduler.continuous_recording = true;
+        let car = core_id(1);
+        let now = bed.core.clock.mono_now();
+        let state = bed.core.scheduler.vehicles.get_mut(&car).unwrap();
+        assert_eq!(state.phase, PollPhase::Online);
+        state.next_read_due = Some(now);
+        let stamp = StreamBed::now_ms();
+        bed.runtime
+            .hold_front(Box::new(frame(stamp, Some("P"), Some(0), Some(0))), now);
+        // During the blocked parked write a short drive starts. A later
+        // moving snapshot would set the start after these first positions.
+        for index in 1..=20 {
+            let gear = if moving { "D" } else { "P" };
+            let speed = if moving { 18 } else { 0 };
+            let event = bed.telemetry(frame(stamp + 250 * index, Some(gear), Some(speed), Some(0)));
+            bed._events.try_send(event).unwrap();
+        }
+        retry_busy_stream_frame(
+            &bed.store,
+            &mut bed.core.scheduler,
+            &mut bed.runtime,
+            &mut bed.cache,
+            Some(busy_frame_begin()),
+            true,
+        )
+        .await
+        .unwrap();
+        let due = bed
+            .core
+            .scheduler
+            .due_vehicles_with_streams(now, std::slice::from_mut(&mut bed.runtime));
+        if !moving {
+            assert_eq!(due, vec![car], "keep polling for charge changes");
+            continue;
+        }
+        assert!(
+            due.is_empty(),
+            "a poll could overtake the start of the drive"
+        );
+        assert!(!bed.core.scheduler.vehicles[&car].in_flight);
+        assert!(
+            !bed.runtime
+                .busy_retry()
+                .is_some_and(|r| r.awaiting_poll(&bed.core.scheduler, now))
+        );
+        loop {
+            let result = drain_stream_events_with_cache(
+                &bed.store,
+                &mut bed.core.scheduler,
+                std::slice::from_mut(&mut bed.runtime),
+                &mut bed.cache,
+            )
+            .await
+            .unwrap();
+            if !result.backlog {
+                break;
+            }
+        }
+        let positions: i64 = bed
+            .store
+            .open()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM lifecycle_open_rows WHERE source_table = 'positions'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(positions, 20);
+    }
+}
+
+#[tokio::test]
 async fn a_blocked_frame_gives_a_due_charge_poll_a_turn_without_losing_order() {
     let mut bed = StreamBed::new();
     bed.core.scheduler.continuous_recording = true;
@@ -824,7 +900,7 @@ async fn a_blocked_frame_gives_a_due_charge_poll_a_turn_without_losing_order() {
     assert_eq!(
         bed.core
             .scheduler
-            .due_vehicles_with_streams(sent, std::slice::from_ref(&bed.runtime)),
+            .due_vehicles_with_streams(sent, std::slice::from_mut(&mut bed.runtime)),
         vec![charger],
         "a parked fallback must not close the held drive"
     );
@@ -883,7 +959,7 @@ async fn a_blocked_frame_gives_a_due_charge_poll_a_turn_without_losing_order() {
     assert_eq!(
         bed.core
             .scheduler
-            .due_vehicles_with_streams(after, std::slice::from_ref(&bed.runtime)),
+            .due_vehicles_with_streams(after, std::slice::from_mut(&mut bed.runtime)),
         vec![driving]
     );
 }

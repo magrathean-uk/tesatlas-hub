@@ -625,7 +625,9 @@ where
                         // C3 R51, R52: the probes of held cars share the tick with the
                         // reads and count against the same in-flight cap.
                         let probes = run.scheduler.due_probe_vehicles(work_now);
-                        let due = run.scheduler.due_vehicles_with_streams(work_now, &streams);
+                        let due = run
+                            .scheduler
+                            .due_vehicles_with_streams(work_now, &mut streams);
                         requests_sent |=
                             !checks.is_empty() || !probes.is_empty() || !due.is_empty();
                         let client_ref = &client;

@@ -2060,13 +2060,13 @@ impl VehicleScheduler {
     /// `K_MAX_IN_FLIGHT` in flight in all. They are marked in flight until
     /// `vehicle_succeeded` or `vehicle_failed_for_error` reports them.
     fn due_vehicles(&mut self, now: Instant) -> Vec<VehicleId> {
-        self.due_vehicles_with_streams(now, &[])
+        self.due_vehicles_with_streams(now, &mut [])
     }
 
     fn due_vehicles_with_streams(
         &mut self,
         now: Instant,
-        streams: &[VehicleStreamRuntime],
+        streams: &mut [VehicleStreamRuntime],
     ) -> Vec<VehicleId> {
         // The timers that change a car's phase need no request, so they run
         // whether or not the account may send one (C3 R31, R33, R41).
@@ -2101,23 +2101,44 @@ impl VehicleScheduler {
             .filter(|vehicle| vehicle.in_flight)
             .count();
         let capacity = K_MAX_IN_FLIGHT.saturating_sub(in_flight);
-        // A write stall can outlast the stream silence timer. A newer
-        // parked poll could then close a drive ahead of its queued motion.
-        // Leave that read due, without reserving a request slot. Other
-        // cars, including a charger, still get their normal turn.
-        let busy = streams.iter().any(|stream| stream.busy_retry().is_some());
+        // During a writer stall a parked reply can close a drive ahead of
+        // its tail. A moving reply can also start a drive after its first
+        // queued positions. Leave those reads due without taking a slot.
+        let mut blocked = Vec::new();
+        if streams.iter().any(|stream| stream.busy_retry().is_some()) {
+            for stream in streams.iter_mut() {
+                if let Some(car) = self.vehicles.get(&stream.vehicle_id)
+                    && car.hold == VehicleHold::None
+                    && !car.in_flight
+                    && car
+                        .read_due_at(self.continuous_recording)
+                        .is_some_and(|at| at <= now)
+                    && ((car.phase == PollPhase::Driving
+                        && (stream.busy_retry().is_some() || stream.has_backlog()))
+                        || stream.motion_before_poll())
+                {
+                    blocked.push(stream.vehicle_id);
+                }
+            }
+            // A yield may be waiting for one of the reads we just deferred.
+            // Resume its write on the next drain with the same retry count.
+            for stream in streams {
+                if let Some(wait) = stream
+                    .held_frame
+                    .as_mut()
+                    .and_then(|held| held.busy.as_mut())
+                    && blocked.contains(&wait.vehicle)
+                {
+                    wait.deadline = now;
+                }
+            }
+        }
         let mut due: Vec<(Instant, VehicleId)> = self
             .vehicles
             .iter()
             .filter(|(_, vehicle)| vehicle.hold == VehicleHold::None && !vehicle.in_flight)
             .filter_map(|(id, vehicle)| {
-                if busy
-                    && vehicle.phase == PollPhase::Driving
-                    && streams.iter().any(|stream| {
-                        stream.vehicle_id == *id
-                            && (stream.busy_retry().is_some() || stream.has_backlog())
-                    })
-                {
+                if blocked.contains(id) {
                     return None;
                 }
                 vehicle
