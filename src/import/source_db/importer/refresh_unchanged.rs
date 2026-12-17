@@ -11,9 +11,9 @@ pub enum HistoryRefreshScope {
     /// any edit, anywhere, and is what the integrity sweep runs.
     Full,
     /// The tail probe saw an append (or a small-table change) and no edit of
-    /// a position or charge sample: the stored digests below the last stored
-    /// position and charge range are kept, so the cost does not grow with the
-    /// history. Anything it cannot apply incrementally goes to the full path.
+    /// a position or charge sample. Digest the tail and check a bounded
+    /// number of earlier drive ends for late additions. Anything it cannot
+    /// apply incrementally goes to the full path.
     Tail,
     /// The probe saw an edit or deletion of a position or charge sample, which
     /// a v4.5 recorder's elevation back-fill makes of most drives: the last few

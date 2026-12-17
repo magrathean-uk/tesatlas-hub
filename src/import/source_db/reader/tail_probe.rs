@@ -103,8 +103,8 @@ pub enum TailVerdict {
     /// sample of a session that is still open is not published yet).
     Unchanged,
     /// A session, state, update, address or other small table changed, and at
-    /// most positions or charge samples were appended: only the tail of the
-    /// position and charge digests is read again, the small tables in full.
+    /// most positions or charge samples were appended. Read the tail,
+    /// check older drive ends for appends and read the small tables in full.
     Tail,
     /// A position or charge sample was edited or deleted (a v4.5 recorder
     /// back-fills the elevation of every ended drive's positions, so this
@@ -259,13 +259,10 @@ impl TailProbe {
     }
 }
 
-/// The checkpoint of an append-only change: the stored position and charge
-/// digests below the stored last range of each kind are kept as they are, the
-/// last range and everything after it are digested again, and every other
-/// part of the basis (sessions, states, updates, addresses, the small tables)
-/// is read afresh. Compared with the stored checkpoint it names every change
-/// but an edit of an older position or charge sample, which the probe's
-/// counters send to the full comparison instead.
+/// Digest the position and charge tails and read the session rows afresh.
+/// A drive can close with a late position below the tail. Check its last
+/// known range on the same snapshot so a subsequent full publication can
+/// distinguish this append from an edit of a neighbouring drive.
 pub(crate) async fn read_source_db_tail_checkpoint(
     lease: &ExportedSnapshotLease,
     source: &ReadOnlySource,
@@ -277,24 +274,6 @@ pub(crate) async fn read_source_db_tail_checkpoint(
     window_ranges: i32,
 ) -> Result<SourceDbPositionCheckpoint, SourceDbReaderError> {
     let started = std::time::Instant::now();
-    let lane = open_snapshot_capture_lane(source, password, lease.snapshot_id(), limits).await?;
-    let result = async {
-        lane.client()
-            .batch_execute(&position_checkpoint_statement_timeout_sql(limits.checkpoint_statement_timeout))
-            .await?;
-        let start_id = tail_start_id(&stored.ranges, window_ranges);
-        let tail = read_position_ranges_from(
-            lane.client(), selected_car_id, limits, POSITION_CHECKPOINT_WINDOW_RANGES, start_id,
-        )
-        .await?;
-        Ok::<_, SourceDbReaderError>(splice_tail_ranges(&stored.ranges, tail.ranges, start_id))
-    }
-    .await;
-    let closed = lane.finish().await;
-    let ranges = match (result, closed) {
-        (Ok(ranges), Ok(())) => ranges,
-        (Err(error), _) | (_, Err(error)) => return Err(error),
-    };
     let basis = read_source_db_refresh_basis_with(
         lease,
         source,
@@ -305,12 +284,98 @@ pub(crate) async fn read_source_db_tail_checkpoint(
         stored.basis.as_ref().map(|basis| (basis.charge_ranges.as_slice(), window_ranges)),
     )
     .await?;
+    let lane = open_snapshot_capture_lane(source, password, lease.snapshot_id(), limits).await?;
+    let result = async {
+        lane.client()
+            .batch_execute(&position_checkpoint_statement_timeout_sql(
+                limits.checkpoint_statement_timeout,
+            ))
+            .await?;
+        let start_id = tail_start_id(&stored.ranges, window_ranges);
+        let tail = read_position_ranges_from(
+            lane.client(),
+            selected_car_id,
+            limits,
+            POSITION_CHECKPOINT_WINDOW_RANGES,
+            start_id..=i32::MAX,
+        )
+        .await?;
+        let mut ranges = splice_tail_ranges(&stored.ranges, tail.ranges, start_id);
+        if let Some(prior) = &stored.basis {
+            let changed = changed_rows(&basis.drives, &prior.drives);
+            for index in earlier_drive_ends(&stored.ranges, start_id, &changed)? {
+                let range = ranges
+                    .get_mut(index)
+                    .filter(|range| range.first_id == stored.ranges[index].first_id)
+                    .ok_or(SourceDbReaderError::NonProgressingPage {
+                        table: "position_checkpoint",
+                    })?;
+                let (first, last) = position_checkpoint_window(range.first_id, 1);
+                let fresh = read_position_ranges_from(
+                    lane.client(),
+                    selected_car_id,
+                    limits,
+                    1,
+                    first..=last,
+                )
+                .await?;
+                // Only additions belong to the append path. The edit
+                // counters and full sweep still handle older corrections.
+                if let Some(next) = fresh.ranges.into_iter().next()
+                    && next.count > range.count
+                {
+                    *range = next;
+                }
+            }
+        }
+        Ok::<_, SourceDbReaderError>(ranges)
+    }
+    .await;
+    let closed = lane.finish().await;
+    let ranges = match (result, closed) {
+        (Ok(ranges), Ok(())) => ranges,
+        (Err(error), _) | (_, Err(error)) => return Err(error),
+    };
     tracing::info!(
         position_ranges = ranges.len(),
         duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         "read the source tail checkpoint"
     );
     Ok(SourceDbPositionCheckpoint { version: POSITION_CHECKPOINT_VERSION, ranges, basis: Some(basis) })
+}
+
+/// At most one extra 256-ID range per changed drive, shared by neighbours.
+/// Consume the drive at its newest stored position even if that position
+/// already falls in the tail. Never scan its earlier ranges on the source.
+fn earlier_drive_ends(
+    stored: &[SourceDbPositionRange],
+    start_id: i32,
+    changed: &[i64],
+) -> Result<Vec<usize>, SourceDbReaderError> {
+    let boundary = start_id - start_id.rem_euclid(POSITION_CHECKPOINT_WIDTH);
+    let mut pending: std::collections::BTreeSet<_> = changed.iter().copied().collect();
+    let mut indices = Vec::new();
+    for (index, range) in stored.iter().enumerate().rev() {
+        if pending.is_empty() {
+            break;
+        }
+        let mut found = false;
+        for parent in &range.parents {
+            found |= pending.remove(&i64::from(*parent));
+        }
+        if found && range.first_id < boundary && i32::from(range.count) < POSITION_CHECKPOINT_WIDTH
+        {
+            if indices.len() == MAX_CHANGED_POSITION_RANGES {
+                return Err(SourceDbReaderError::SourceReadBudgetExceeded {
+                    table: "position_checkpoint",
+                    limit: SourceBudgetLimit::Rows,
+                    maximum: MAX_CHANGED_POSITION_RANGES,
+                });
+            }
+            indices.push(index);
+        }
+    }
+    Ok(indices)
 }
 
 /// The first ID digested again: the stored last range and the `window_ranges`
@@ -453,6 +518,43 @@ mod tail_probe_tests {
             digest: crate::protocol::Sha256Digest::from_bytes([byte; 32]),
             parents: Vec::new(),
         }
+    }
+
+    #[test]
+    fn older_appends_check_each_changed_drive_end_only_once() {
+        let mut stored = vec![range(0, 1), range(256, 2), range(512, 3), range(768, 4)];
+        stored[0].parents = vec![1, 2];
+        stored[0].count = 2;
+        stored[1].parents = vec![2, 3];
+        stored[1].count = 2;
+        stored[2].parents = vec![4];
+        stored[3].parents = vec![4];
+        let changed = [2, 3, 4, 5];
+        assert_eq!(earlier_drive_ends(&stored, 768, &changed).unwrap(), [1]);
+        assert!(
+            earlier_drive_ends(&stored, 256, &changed)
+                .unwrap()
+                .is_empty()
+        );
+        stored[1].count = u16::try_from(POSITION_CHECKPOINT_WIDTH).unwrap();
+        assert!(
+            earlier_drive_ends(&stored, 768, &changed)
+                .unwrap()
+                .is_empty()
+        );
+        let many: Vec<_> = (0..=MAX_CHANGED_POSITION_RANGES)
+            .map(|i| {
+                let id = i32::try_from(i + 1).unwrap();
+                let mut item = range(id * POSITION_CHECKPOINT_WIDTH, 1);
+                item.parents = vec![id];
+                item
+            })
+            .collect();
+        let drives: Vec<_> = many.iter().map(|item| i64::from(item.parents[0])).collect();
+        assert!(matches!(
+            earlier_drive_ends(&many, i32::MAX, &drives),
+            Err(SourceDbReaderError::SourceReadBudgetExceeded { .. })
+        ));
     }
 
     #[test]

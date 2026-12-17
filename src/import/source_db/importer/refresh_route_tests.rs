@@ -413,3 +413,81 @@ async fn a_rebuild_after_the_view_advanced_keeps_only_the_routes_still_proved() 
     assert_eq!(fixture.backfill_all().await, 1);
     assert!((fixture.served_route(1101)[0].position.latitude - original - 0.125).abs() < 1e-6);
 }
+
+/// A tail probe can see a completed drive in an older position range through
+/// the drive row alone. A publication then sees two changed ranges, including
+/// the older one that the probe never read. Stop before the backfill.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn a_rebuild_after_a_tail_refresh_preserves_the_unchanged_neighbour_of_an_older_append() {
+    let fixture = view_fixture("route-older-append").await;
+    let publish = async || {
+        import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+            &fixture.store,
+            &fixture.source,
+            &fixture.password,
+            &fixture.cursor_key,
+            &fixture.request,
+            view_import_limits(),
+            Default::default(),
+        )
+        .await
+        .expect("full publication before backfill");
+    };
+    fixture
+        .change("higher position range", &ViewFixture::trial_sql(4, 2))
+        .await;
+    publish().await;
+    fixture.backfill_all().await;
+    let neighbour = || {
+        fixture
+            .served_route(1101)
+            .into_iter()
+            .map(|row| row.position.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(neighbour(), [1301, 1302]);
+
+    fixture
+        .change(
+            "close 1102 and append at the tail",
+            &format!(
+                "{VIEW_APPEND_DRIVE_AND_CHARGE};
+         INSERT INTO public.positions (id, car_id, date, latitude, longitude, odometer)
+         VALUES (200040002, 101, '2026-12-02 12:22:00', -38.026, -15.004, 231.0)"
+            ),
+        )
+        .await;
+    let (_, Some(_)) = fixture
+        .scoped_first(HistoryRefreshScope::Tail)
+        .await
+        .expect("incremental view")
+    else {
+        panic!("the read model should have advanced");
+    };
+    assert_eq!(neighbour(), [1301, 1302]);
+    assert_eq!(fixture.served_route(1102).len(), 2);
+    publish().await;
+    assert_eq!(
+        neighbour(),
+        [1301, 1302],
+        "unchanged route before any backfill"
+    );
+    assert_eq!(
+        fixture.served_route(1102).len(),
+        2,
+        "newly closed route before backfill"
+    );
+    assert_eq!(fixture.backfill_all().await, 0);
+
+    fixture
+        .change(
+            "a genuine correction in the prefix",
+            "UPDATE public.positions SET latitude = latitude + 0.125 WHERE id = 1301;
+         INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+         VALUES (1305, 101, 1102, '2026-12-01 12:23:00', -38.027, -15.005, 128.1)",
+        )
+        .await;
+    publish().await;
+    fixture.assert_route_pending(1101);
+}

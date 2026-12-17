@@ -704,6 +704,13 @@ const LEDGER: &[Pin] = &[
             "Compare the sealed transfer against a read snapshot before locking the writer for sparse direct successors. The same authenticated row digests, binding and import head are installed atomically. No source capture, history projection or served bytes change.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "557912fceef6753313b3548edf13fab9a6b5485b5199309804cbd9fc44b5700e",
+        decision: Decision::NoOutputChange(
+            "The tail reader checks an earlier range for late positions of a changed drive on the same snapshot. This brings the route cache and its change detection forward. Full capture still reads the identical ranges with the same row digests, projection, physical archives and published packs.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -788,6 +795,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "92a1473e0ab80728d6e9a4a046d5851447124e252652c9545b3896b7869242c1",
     "f085ecd474a1a9ad68fe90f466bbf9e01ee08cc00313da94960f325da1bc6286",
     "63d3544951eb22f0925a2d9bd266b879288328f0d8afda1885e38f7916a810e5",
+    "cae9cbb38895b2ee68ac04fed3b69e94c986286ebd734e4053f1c32a3bee621a",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

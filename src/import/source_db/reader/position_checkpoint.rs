@@ -759,7 +759,7 @@ async fn read_refresh_basis_with(
         table: "charge_checkpoint",
         next_id_sql: CHARGE_CHECKPOINT_NEXT_ID_SQL.to_owned(),
         window_sql: source_db_charge_checkpoint_sql(),
-        start_id,
+        ids: start_id..=i32::MAX,
     };
     charge_ranges.extend(
         read_range_digests_in_windows(
@@ -972,23 +972,22 @@ async fn read_position_ranges_in_windows(
     limits: SourceDbReadLimits,
     window: i32,
 ) -> Result<SourceDbPositionCheckpoint, SourceDbReaderError> {
-    read_position_ranges_from(client, selected_car_id, limits, window, 1).await
+    read_position_ranges_from(client, selected_car_id, limits, window, 1..=i32::MAX).await
 }
 
-/// The position ranges whose IDs are at or above `start_id`: the whole
-/// checkpoint from 1, the tail of an append-only change from a later one.
+/// Read a whole checkpoint, its tail, or one earlier aligned position range.
 async fn read_position_ranges_from(
     client: &Client,
     selected_car_id: i16,
     limits: SourceDbReadLimits,
     window: i32,
-    start_id: i32,
+    ids: std::ops::RangeInclusive<i32>,
 ) -> Result<SourceDbPositionCheckpoint, SourceDbReaderError> {
     let queries = RangeDigestQueries {
         table: "position_checkpoint",
         next_id_sql: POSITION_CHECKPOINT_NEXT_ID_SQL.to_owned(),
         window_sql: source_db_position_checkpoint_sql(),
-        start_id,
+        ids,
     };
     let ranges = read_range_digests_in_windows(client, selected_car_id, limits, window, &queries).await?;
     Ok(SourceDbPositionCheckpoint {
@@ -1004,8 +1003,8 @@ struct RangeDigestQueries {
     table: &'static str,
     next_id_sql: String,
     window_sql: String,
-    /// The first ID read (aligned or not): 1 reads every range.
-    start_id: i32,
+    /// Whole ranges only. A finite end is the last ID of an aligned range.
+    ids: std::ops::RangeInclusive<i32>,
 }
 
 async fn read_range_digests_in_windows(
@@ -1031,8 +1030,13 @@ async fn read_range_digests_in_windows(
     let mut statements = 0_u64;
     let mut ranges = Vec::new();
     let mut previous = None;
-    let mut from_id = queries.start_id.max(1);
-    loop {
+    let mut from_id = (*queries.ids.start()).max(1);
+    let end_id = *queries.ids.end();
+    debug_assert_eq!(
+        end_id.rem_euclid(POSITION_CHECKPOINT_WIDTH),
+        POSITION_CHECKPOINT_WIDTH - 1
+    );
+    while from_id <= end_id {
         let next = query_bounded(
             client,
             &queries.next_id_sql,
@@ -1052,7 +1056,11 @@ async fn read_range_digests_in_windows(
         if next_id < from_id {
             return Err(SourceDbReaderError::NonProgressingPage { table });
         }
+        if next_id > end_id {
+            break;
+        }
         let (window_first, window_last) = position_checkpoint_window(next_id, window);
+        let window_last = window_last.min(end_id);
         let rows = query_bounded(
             client,
             window_sql,
