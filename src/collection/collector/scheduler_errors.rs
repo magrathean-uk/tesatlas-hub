@@ -1100,22 +1100,59 @@ struct HeldPoll {
     admitted_at: Option<Instant>,
 }
 
+impl HeldPoll {
+    const PER_CAR: usize = 8;
+    const TOTAL: usize = 16;
+}
+
 impl VehicleScheduler {
+    fn can_retry_full_volume_poll(&self, error: &CollectorError) -> bool {
+        self.is_direct_recorder()
+            && matches!(error,
+                CollectorError::Store(
+                    StoreError::LifecycleWrite(sql)
+                    | StoreError::AppendObservation(sql)
+                    | StoreError::Begin(sql)
+                ) if sql.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
+            )
+    }
+
+    // Count the pending batch too. A fresh poll may follow a retained
+    // charging reply with a stopped state before the next reconnect.
+    fn can_buffer_charge_poll(&self, batch: &TickBatch) -> bool {
+        if self.held_polls.len() + batch.snapshots.len() >= HeldPoll::TOTAL {
+            return false;
+        }
+        batch.snapshots[batch.retried..].iter().any(|fresh| {
+            let id = fresh.vehicle.id;
+            let mut charging = self
+                .vehicles
+                .get(&id)
+                .is_some_and(|v| v.phase == PollPhase::Charging);
+            let mut count = 0;
+            for item in batch.snapshots.iter().filter(|p| p.vehicle.id == id) {
+                count += 1;
+                charging |= poll_phase(&item.snapshot) == PollPhase::Charging;
+            }
+            // prepend_held_polls has already moved this car's pending
+            // snapshots to the front of this batch.
+            charging && count < HeldPoll::PER_CAR
+        })
+    }
+
     fn hold_failed_polls(&mut self, batch: TickBatch) {
         // Store backoff limits how many replies can arrive. Bound memory
         // independently of backoff and leave room for a second car. Keep
         // only the existing, projected replies, never a transport buffer.
-        const PER_CAR: usize = 8;
-        const TOTAL: usize = 16;
         let mut dropped = 0;
         for (index, item) in batch.snapshots.into_iter().enumerate() {
             let waiting = &mut self.held_polls;
-            if waiting.len() >= TOTAL
+            if waiting.len() >= HeldPoll::TOTAL
                 || waiting
                     .iter()
                     .filter(|p| p.item.vehicle.id == item.vehicle.id)
                     .count()
-                    >= PER_CAR
+                    >= HeldPoll::PER_CAR
             {
                 dropped += 1;
                 continue;

@@ -1210,7 +1210,7 @@ async fn commit_tick(
             Ok(gate) => Some(gate),
             Err(error) => {
                 log_commit_failure(&CollectorError::from(error));
-                scheduler.failed_capture_tick(tick, batch, now, false);
+                scheduler.failed_capture_tick(tick, batch, now, None);
                 return Ok(TickOutcome::Failed);
             }
         }
@@ -1220,7 +1220,7 @@ async fn commit_tick(
             Err(crate::db::StoreError::PublicationGateBusy) => None,
             Err(error) => {
                 log_commit_failure(&CollectorError::from(error));
-                scheduler.failed_capture_tick(tick, batch, now, false);
+                scheduler.failed_capture_tick(tick, batch, now, None);
                 return Ok(TickOutcome::Failed);
             }
         }
@@ -1255,7 +1255,7 @@ async fn commit_tick(
             Ok(None) => unregistered.push(vehicle),
             Err(error) => {
                 log_commit_failure(&error);
-                scheduler.failed_capture_tick(tick, batch, now, false);
+                scheduler.failed_capture_tick(tick, batch, now, None);
                 return Ok(TickOutcome::Failed);
             }
         }
@@ -1357,16 +1357,7 @@ async fn commit_tick(
         Err(error) if ends_the_run(&error) => return Err(error),
         Err(error) => {
             log_commit_failure(&error);
-            let retry_polls = scheduler.is_direct_recorder()
-                && (busy_capture_begin(&error)
-                    || matches!(&error,
-                        CollectorError::Store(
-                            StoreError::LifecycleWrite(sql)
-                            | StoreError::AppendObservation(sql)
-                            | StoreError::Begin(sql)
-                        ) if sql.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
-                    ));
-            scheduler.failed_capture_tick(tick, batch, now, retry_polls);
+            scheduler.failed_capture_tick(tick, batch, now, Some(&error));
             return Ok(TickOutcome::Failed);
         }
     };
@@ -1604,7 +1595,7 @@ impl VehicleScheduler {
         tick: PendingTick,
         mut batch: TickBatch,
         now: Instant,
-        retry_polls: bool,
+        transaction_error: Option<&CollectorError>,
     ) {
         if self.continuous_recording {
             for item in &batch.snapshots {
@@ -1614,9 +1605,14 @@ impl VehicleScheduler {
                     .or_insert(item.received_at_ms);
             }
         }
-        self.commit_failed(tick, now);
+        let busy = self.is_direct_recorder() && transaction_error.is_some_and(busy_capture_begin);
+        if busy {
+            self.roll_back_tick(tick, now, Some(&batch));
+        } else {
+            self.commit_failed(tick, now);
+        }
         // An unrelated failure before commit must not consume a retry.
-        if !retry_polls {
+        if !busy && !transaction_error.is_some_and(|error| self.can_retry_full_volume_poll(error)) {
             batch.snapshots.truncate(batch.retried);
         }
         if !batch.snapshots.is_empty() {

@@ -1185,6 +1185,10 @@ impl VehicleScheduler {
     /// fault would otherwise repeat the tick's requests at loop speed, and results
     /// that cannot be stored only spend Tesla's tolerance or money.
     fn commit_failed(&mut self, tick: PendingTick, now: Instant) {
+        self.roll_back_tick(tick, now, None);
+    }
+
+    fn roll_back_tick(&mut self, tick: PendingTick, now: Instant, busy: Option<&TickBatch>) {
         // A clock gap that was not stored is stored with the next tick.
         let mut gaps = tick.gaps;
         gaps.append(&mut self.pending.gaps);
@@ -1218,7 +1222,14 @@ impl VehicleScheduler {
         let first = self.account.store_failures == 0;
         self.account.store_failures = self.account.store_failures.saturating_add(1);
         let draw = self.jitter.draw();
-        let delay = backoff_delay(self.account.store_failures, self.timing.max_backoff, draw);
+        let mut delay = backoff_delay(self.account.store_failures, self.timing.max_backoff, draw);
+        // A refused BEGIN can leave a reply queued for the same direct
+        // recorder. A long store wait can then hide an entire unplug.
+        // Keep the failure count, configured charging cadence and any
+        // longer account wait. Resume normal backoff as the queue fills.
+        if busy.is_some_and(|batch| self.can_buffer_charge_poll(batch)) {
+            delay = delay.min(K_BACKOFF_BASE.max(self.timing.charging));
+        }
         let until = deadline_after(now, delay);
         match self.account.wait {
             Some((current, _)) if current >= until => {}

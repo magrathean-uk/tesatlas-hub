@@ -202,6 +202,106 @@ fn moving_or_charging_poll(bed: &mut TickBed, car: u64, time: i64) -> SnapshotIt
 }
 
 #[tokio::test]
+async fn busy_begin_keeps_the_next_buffered_charge_poll_within_one_retry_interval() {
+    let mut bed = TickBed::owner();
+    bed.scheduler.continuous_recording = true;
+    bed.scheduler.timing.charging = Duration::from_secs(3);
+    bed.list(vec![core_vehicle(2, "online")]).await;
+    let poll = |bed: &mut TickBed| {
+        bed.scheduler.begin_tick();
+        let now = bed.wall();
+        let mut batch = TickBatch::default();
+        batch.admit_snapshot(moving_or_charging_poll(bed, 2, now), bed.now());
+        batch
+    };
+    let first = poll(&mut bed);
+    assert!(matches!(
+        bed.commit(first).await,
+        TickOutcome::Committed { wrote: true, .. }
+    ));
+    // A fourth failed BEGIN normally waits 40-80 s. There is still room
+    // to retain the unplug and the reconnect, 19 s apart in the replay.
+    bed.advance(Duration::from_secs(40));
+    bed.scheduler.account.store_failures = 3;
+    let next = poll(&mut bed);
+    let now = bed.now();
+    let blocked = rusqlite::Connection::open(bed.store.database_path()).unwrap();
+    blocked.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(matches!(bed.commit(next).await, TickOutcome::Failed));
+    blocked.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(bed.scheduler.held_polls.len(), 1);
+    assert_eq!(bed.scheduler.account.store_failures, 4);
+    assert_eq!(
+        bed.scheduler.account.wait,
+        Some((now + Duration::from_secs(10), WaitReason::Store)),
+        "busy writer hid the next charging poll"
+    );
+}
+
+#[test]
+fn busy_charging_retry_preserves_capacity_cadence_and_provider_waits() {
+    for (car, count, cadence, code, expected) in [
+        (2, 7, 3, rusqlite::ffi::SQLITE_BUSY, 10),
+        (2, 8, 3, rusqlite::ffi::SQLITE_BUSY, 40),
+        (2, 1, 25, rusqlite::ffi::SQLITE_BUSY, 25),
+        (1, 1, 3, rusqlite::ffi::SQLITE_BUSY, 40),
+        (2, 1, 3, rusqlite::ffi::SQLITE_FULL, 40),
+    ] {
+        let mut bed = TickBed::owner();
+        let now = bed.now();
+        let scheduler = &mut bed.scheduler;
+        scheduler.continuous_recording = true;
+        scheduler.timing.charging = Duration::from_secs(cadence);
+        let error = CollectorError::Store(StoreError::Begin(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(code),
+            None,
+        )));
+        let mut batch = TickBatch::default();
+        for index in 0..count {
+            let mut fields = parked_fields();
+            if car == 2 && index == 0 {
+                fields["charge_state"]["charging_state"] = json!("Charging");
+            }
+            batch.admit_snapshot(
+                SnapshotItem {
+                    vehicle: core_vehicle(car, "online"),
+                    snapshot: VehicleData::for_test(car, fields),
+                    received_at_ms: index,
+                },
+                now,
+            );
+        }
+        batch.retried = batch.snapshots.len() - 1;
+        scheduler.account.store_failures = 3;
+        scheduler.begin_tick();
+        let tick = scheduler.take_tick();
+        scheduler.failed_capture_tick(tick, batch, now, Some(&error));
+        assert_eq!(
+            scheduler.account.wait,
+            Some((now + Duration::from_secs(expected), WaitReason::Store))
+        );
+        assert_eq!(scheduler.held_polls.len(), count as usize);
+        let limit = Some((now + Duration::from_secs(300), WaitReason::RateLimited));
+        scheduler.account.wait = limit;
+        scheduler.begin_tick();
+        let tick = scheduler.take_tick();
+        let mut fresh = TickBatch::default();
+        fresh.admit_snapshot(
+            SnapshotItem {
+                vehicle: core_vehicle(car, "online"),
+                snapshot: VehicleData::for_test(car, parked_fields()),
+                received_at_ms: count,
+            },
+            now,
+        );
+        scheduler.prepend_held_polls(&mut fresh);
+        scheduler.failed_capture_tick(tick, fresh, now, Some(&error));
+        assert_eq!(scheduler.account.wait, limit);
+        assert!(scheduler.held_polls.len() <= 8);
+    }
+}
+
+#[tokio::test]
 async fn full_volume_recovers_before_sleep_without_another_poll() {
     recover_before_sleep(false).await;
 }
