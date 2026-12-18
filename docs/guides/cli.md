@@ -28,9 +28,9 @@ appear in process arguments.
 |---|---|
 | `init` | Initialize or migrate the local Hub database. |
 | `bootstrap` | Create the configured packaged Linux store. |
-| `setup` | Configure legacy credentials for one or every vehicle. |
-| `setup-fleet` | Configure Fleet credentials from bounded JSON on standard input. |
-| `configure-fleet-telemetry` | Install the fixed Fleet Telemetry policy on configured vehicles. |
+| `setup` | Forward a Legacy authorisation code, PKCE verifier and redirect URI to the running service as bounded JSON on standard input. Token files are refused. |
+| `setup-fleet` | Set up Fleet polling with your own application. See `setup-fleet --help` for registration, sign-in, discovery and activation. |
+| `configure-fleet-telemetry` | Always refused. This release supports Fleet polling only. |
 | `serve` | Run the HTTP service in the foreground. |
 | `service status\|start\|stop\|restart` | Control the installed Linux service; Linux only. |
 

@@ -499,23 +499,41 @@ identity, paired phones): follow
 
 ## Collection mode (account tokens)
 
-The packaged configuration, left as it is, is the collection-capable shape. For
-legacy tokens, bootstrap the data directory and create owner-readable token
-files outside source control:
+**Stop here for a history-only install.** Leave the existing recorder running.
+Hub reads its database without taking over its login. A history-only Hub
+refuses `bootstrap`, `setup` and `pair`. Use `control pair` while it runs.
+
+For a separate collection-capable install, choose the
+[collection path](collection-paths.md) and agree which service owns refresh
+before signing in. Prevent the previous recorder from restarting. A local
+lock cannot stop a second recorder on another host. The default mode requires
+an open [collection window](../operations/collection-windows.md#open).
+[Always-on Linux](../operations/collection-windows.md#always-on-collection-linux)
+can start collecting at service start with a stored login.
+
+Inspect the installed interface without signing in:
 
 ```sh
-hub bootstrap
-hub doctor
-hub setup \
-  --access-token-file /etc/tesatlas-hub/private/access-token \
-  --refresh-token-file /etc/tesatlas-hub/private/refresh-token \
-  --all-vehicles
+hub setup --help
+hub setup-fleet --help
+hub window status --help
 ```
 
-The [Fleet setup](fleet-setup.md) guide applies to installations with separately
-verified compatible Fleet companions; those companions are absent from the
-core-only package built by the command above. A history-only configuration
-refuses `bootstrap`, `setup` and `pair` (use `control pair` while it runs).
+- For a new Legacy sign-in, `hub setup` forwards one bounded JSON object
+  with `code`, `codeVerifier` and `redirectUri` from standard input to the
+  running service. It accepts no token files. With multiple cars, select
+  one with `--vehicle-id ID` or explicitly select `--all-vehicles`.
+  See the [sign-in procedure](../operations/collection-windows.md#open)
+  for the authorisation flow and how to check the result before retrying.
+- For [Fleet polling](fleet-setup.md), use your own registered application.
+  `hub setup-fleet begin` starts the sign-in flow. `hub setup-fleet`
+  completes the exchange. Activation is a separate step after consent.
+  Neither a command proxy nor a telemetry receiver is required or supported.
+
+Keep sign-in material out of shell arguments, logs and command history.
+Check `hub window status` and `hub status`. Verify that observations advance
+while the car is active and that the next closed session reaches the reader.
+A ready service alone cannot tell you that.
 
 ## Paths and sandboxing
 

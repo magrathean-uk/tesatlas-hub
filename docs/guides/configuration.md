@@ -823,33 +823,17 @@ because a car's requests kept failing; it is not your own `control pause` and
 `control resume`, which turn Owner API and streaming collection off and on for one car
 and are not undone by a collector retry.
 
-Fleet mode uses Fleet API credentials and can use native Fleet Telemetry push:
+### Fleet polling only
 
-The Debian package ships no command proxy or Fleet Telemetry receiver. The example
-below assumes a separately run command proxy on loopback port `4445`:
-
-```toml
-[collector]
-provider = "fleet"
-fleet_command_proxy_url = "https://127.0.0.1:4445/"
-fleet_command_proxy_root_certificate_path = "/etc/tesatlas-hub/command-proxy-cert.pem"
-
-[collector.fleet_telemetry]
-hostname = "telemetry.example.net"
-port = 443
-ca_certificate_path = "/etc/tesatlas-hub/fleet-telemetry-ca.pem"
-ingest_token_path = "/var/lib/tesatlas-hub/fleet-telemetry-bearer"
-```
-
-The macOS bundled command proxy uses `https://127.0.0.1:4443/`; keep the
-app-generated certificate and data paths rather than copying the Debian paths.
-
-When Fleet Telemetry is configured, resident collection is push-only and does
-not fall back to paid periodic `vehicle_data` calls. Follow
-[Fleet setup](fleet-setup.md) for certificates, receiver, virtual key, scopes,
-and regional registration.
+Use [Fleet setup](fleet-setup.md) for registration, sign-in and consent.
+The Hub refuses `[collector.fleet_telemetry]`. Fleet configuration also
+refuses `fleet_command_proxy_url` and `fleet_command_proxy_root_certificate_path`.
+Remove these settings before starting the service. Leave inbound ports closed.
 
 ### What the receiver route accepts
+
+The receiver profile below describes offline protocol fixtures. The installed
+Hub does not offer a receiver.
 
 The self-hosted receiver posts one envelope per request to the Hub's private
 route (profile `receiver-v1`, `protocol/profiles/receiver-v1/1.0.0/`).
@@ -878,16 +862,12 @@ Vehicle data requires `data` with at most 256 fields. Connectivity requires
   before that moment are ignored, even after a restart. If the offline record
   itself is lost, the old values stay until a later offline record or a new
   connection ID arrives; that is a known limit.
-- The receiver keeps each vehicle's accumulated state so a restart loses nothing.
+- The receiver persists each vehicle's accumulated state across restarts.
   If a stored state cannot be used, the Hub logs one warning (the vehicle's Hub
   identifier only) and starts again from the vehicle's latest stored values.
-- The receiver closes a drive after `offline_drive_timeout_seconds` of silence,
-  as the collector does. With `[collector.fleet_telemetry]` configured, a value of
-  zero is refused when the Hub starts serving ("collector.offline_drive_timeout_seconds
-  must be greater than zero when [collector.fleet_telemetry] is configured"); the
-  other cadence rules apply only to collection and do not stop the receiver.
-- The retired `[collector.edge]` table is refused with a clear error. Remove
-  it; to stream telemetry, configure the receiver in `[collector.fleet_telemetry]`.
+- The receiver fixtures cover drive closure after
+  `offline_drive_timeout_seconds` of silence. Neither `[collector.edge]` nor
+  `[collector.fleet_telemetry]` enables an installed receiver. Both are refused.
 
 ## Geocoding and terrain
 
