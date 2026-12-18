@@ -62,6 +62,7 @@
     "docs/compatibility.md",
     "docs/product-versioning.md",
     "LICENSE",
+    "NOTICE",
     "README.md"
   ],
   "scripts": {
