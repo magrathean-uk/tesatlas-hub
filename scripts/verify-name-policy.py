@@ -430,6 +430,12 @@ def verify(args):
          first_introduction=introduction, accepted_growth=args.accept_growth), ensure_ascii=False))
     for error in summary['errors']:
         print('name-policy: ' + error, file=sys.stderr)
+    for hit in findings:
+        if hit['issue']:
+            # Include a location, never the matching text or surrounding line.
+            location = json.dumps(f"{hit['path']}:{hit['line']}")
+            print(f"name-policy: {hit['issue']} at {location} ({hit['kind']}, offset {hit['offset']})",
+                  file=sys.stderr)
     return 1 if errors or (not args.report and any(hit['issue'] for hit in findings)) else 0
 
 

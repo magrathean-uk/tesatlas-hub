@@ -130,7 +130,8 @@ def _normalized_path(value: Any) -> str:
         raise CandidateManifestError("candidate path must be non-empty text")
     path = PurePosixPath(value)
     if (
-        value.startswith("/")
+        not path.parts
+        or value.startswith("/")
         or "\\" in value
         or path.as_posix() != value
         or any(ord(character) < 32 for character in value)

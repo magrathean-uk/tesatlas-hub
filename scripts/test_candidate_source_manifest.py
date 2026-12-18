@@ -42,6 +42,18 @@ class CandidateSourceManifestTests(unittest.TestCase):
         )
         return manifest
 
+    def test_dot_has_no_filename_component(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "repo"
+            root.mkdir()
+            (root / "placeholder").write_bytes(b"x")
+            manifest = self.write_manifest(root, ["placeholder"])
+            data = json.loads(manifest.read_text())
+            data["files"][0]["path"] = "."
+            manifest.write_text(json.dumps(data))
+            with self.assertRaisesRegex(CandidateManifestError, "not normalized"):
+                load_candidate_paths(root, manifest)
+
     def test_untracked_regular_file_is_bound_by_path_digest_mode_and_size(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "repo"

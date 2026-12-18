@@ -120,8 +120,11 @@ class GateTests(unittest.TestCase):
 
     def test_neutral_passes_new_occurrence_fails(self):
         self.run_gate()
-        (self.root / 'sample.txt').write_text(NAME)
-        self.run_gate(1)
+        (self.root / 'sample.txt').write_text('first\n' + NAME + ' hidden context\n')
+        result = self.run_gate(1)
+        self.assertIn('sample.txt:2', result.stderr)
+        self.assertIn('uncovered occurrence', result.stderr)
+        self.assertNotIn('hidden context', result.stderr)
 
     def test_growth_reason_and_summary(self):
         self.allow_sample()

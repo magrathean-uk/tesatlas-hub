@@ -22,6 +22,13 @@ test -x scripts/build-container-image.sh
 test -x scripts/canonicalize-docker-archive.py
 test -x scripts/normalize-tree-mtimes.py
 
+# Reject a malformed topology even if Python optimisation is enabled.
+if printf '%s\n' '{"services":{"hub":{"volumes":[{"target":"/etc/machine-id"}]},"volume-init":{}}}' \
+        | python3 -O scripts/check-docker-compose-render.py >/dev/null 2>&1; then
+    echo "an invalid Compose render passed under Python -O" >&2
+    exit 1
+fi
+
 # Compose is optional on source-build hosts; when present, validate the
 # resolved service definitions without creating containers or touching volumes:
 # the core Hub, the history profile, and the macvlan overlay for phones.

@@ -938,6 +938,47 @@ fn fixture_binds_a_selected_primary_vehicle_to_its_source() {
     assert_eq!(stored.0, source_id.to_string());
     assert_eq!(stored.1, "5YJ3E1EA7KF000002");
     assert_eq!(stored.2, "10");
+    drop(connection);
+    drop(store);
+
+    // The default primary is this fixture's secondary. A stale scenario
+    // must not change either car or consume the single update.
+    let [primary, secondary] = prepared.vehicle_ids;
+    let times = |vehicle| {
+        HubStore::open_read_only(root.join("hub"))
+            .unwrap()
+            .current_observations_for_vehicle(vehicle)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.observed_at_ms)
+            .max()
+    };
+    let mut scenario: Value = serde_json::from_str(include_str!("interop/scenario.json")).unwrap();
+    let original = scenario["current"]["observed_at_ms"].as_i64();
+    let later = scenario["later_current"]["observed_at_ms"].as_i64();
+    let save = |value: &Value| {
+        std::fs::write(root.join("scenario.json"), serde_json::to_vec(value).unwrap()).unwrap();
+    };
+    assert_eq!((times(primary), times(secondary)), (original, None));
+    save(&scenario);
+    assert!(seed::advance(&root).is_err());
+    assert_eq!((times(primary), times(secondary)), (original, None));
+    assert!(!root.join("advance.started").exists());
+
+    scenario["vehicle_ids"] = serde_json::json!(prepared.vehicle_ids);
+    save(&scenario);
+    assert!(seed::advance(&root).is_err(), "charge still names the default car");
+    assert_eq!((times(primary), times(secondary)), (original, None));
+    assert!(!root.join("advance.started").exists());
+
+    scenario["charge"]["car_id"] = 10.into();
+    save(&scenario);
+    seed::advance(&root).unwrap();
+    assert_eq!((times(primary), times(secondary)), (later, None));
+    let receipt: Value =
+        serde_json::from_slice(&std::fs::read(root.join("advance.json")).unwrap()).unwrap();
+    assert_eq!(receipt["charge"], scenario["charge"]);
+    assert!(seed::advance(&root).is_err());
 }
 
 fn ids(page: &Value) -> Vec<i64> {
