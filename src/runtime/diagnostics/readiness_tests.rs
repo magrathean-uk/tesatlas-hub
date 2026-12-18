@@ -1052,3 +1052,32 @@ fn cadence_doctor_describes_inactive_settings_without_attention() {
         Some("collector_cadence_invalid")
     );
 }
+
+#[test]
+fn doctor_requires_legacy_auth_even_with_an_admitted_pair() {
+    let temporary = crate::private_tempdir().expect("temporary Hub");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    doctor_seed_car(&store);
+    doctor_legacy_pair(temporary.path(), &store, "access", None);
+    let mut config = doctor_config(temporary.path(), DOCTOR_LEGACY, "");
+    for leased in [false, true] {
+        if leased {
+            doctor_fresh_lease(&store);
+        }
+        for enabled in [false, true] {
+            config.collector.legacy_auth.enabled = enabled;
+            let report = inspect_hub(&store, &config).expect("report");
+            let check = doctor_check(&report, "collectorReadiness");
+            assert!(report.credentials.selected_credentials_present);
+            assert!(doctor_check(&report, "selectedProviderCredentials").passed);
+            assert_eq!(report.collector.can_start, enabled, "lease={leased}");
+            assert_eq!(check.passed, enabled, "lease={leased}");
+            assert_eq!(report.status, if enabled { "ok" } else { "failed" });
+            assert_eq!(
+                report.collector.readiness,
+                if leased { "ready" } else { "collector_absent" }
+            );
+            assert_eq!(check.detail.contains("legacy_auth.enabled"), !enabled);
+        }
+    }
+}

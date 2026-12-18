@@ -737,29 +737,7 @@ fn record_projected_direct_state(
     projected: &SourceDbProjection,
     selected_car_id: i64,
 ) {
-    for car in &projected.snapshot.cars {
-        capture.record_car(car).expect("capture car");
-    }
-    for drive in &projected.snapshot.drives {
-        capture.record_drive(drive).expect("capture drive");
-    }
-    for position in &projected.snapshot.positions {
-        capture.record_position(position).expect("capture position");
-    }
-    for charge in &projected.snapshot.charges {
-        capture.record_charge(charge).expect("capture charge");
-    }
-    for sample in &projected.snapshot.charge_samples {
-        capture
-            .record_charge_sample(selected_car_id, sample)
-            .expect("capture charge sample");
-    }
-    for state in &projected.states {
-        capture.record_state(state).expect("capture state");
-    }
-    for update in &projected.updates {
-        capture.record_update(update).expect("capture update");
-    }
+    capture_projection_digests(capture, projected, selected_car_id).expect("capture projection");
 }
 
 fn begin_direct_state_generation(
@@ -785,6 +763,143 @@ fn begin_direct_state_generation(
         )
         .expect("stage direct-state session");
     run_id
+}
+
+fn publish_direct_drive_successor(
+    store: &HubStore,
+    publication_gate: &PublicationGate,
+    binding: &ProjectionBinding,
+    cursor_key: &CursorKey,
+    base_fingerprint: Sha256Digest,
+    changed_time_ms: i64,
+) -> u64 {
+    let mut changed_history = history();
+    changed_history.drives.push(completed_drive(99));
+    let changed_projection =
+        project_vehicle(&changed_history, binding.selected_car_id).expect("changed projection");
+    let changed_fingerprint = direct_snapshot_fingerprint(
+        &source_history_fingerprint(&changed_history, binding.selected_car_id)
+            .expect("changed source fingerprint"),
+        &changed_history.geofences,
+    )
+    .expect("changed direct fingerprint");
+    assert_ne!(changed_fingerprint, base_fingerprint);
+    assert!(
+        !store
+            .source_fingerprint_matches(binding.vehicle_id, changed_fingerprint)
+            .expect("changed fingerprint lookup"),
+        "changed source history must not take the unchanged guard"
+    );
+    let successor_run = begin_direct_state_generation(store, binding, changed_time_ms);
+    let mut changed_capture = direct_projection_state_capture(
+        store,
+        publication_gate,
+        successor_run,
+        binding.vehicle_id,
+        binding.account_id,
+        binding.selected_car_id,
+        true,
+        direct_state_test_limits(),
+    )
+    .expect("durable prior state enables changed direct capture");
+    record_projected_direct_state(
+        &mut changed_capture,
+        &changed_projection,
+        binding.selected_car_id,
+    );
+    let changed_stats = changed_capture.seal().expect("seal changed direct capture");
+    assert_eq!(changed_stats.changed_row_count, 1);
+
+    let base_lineage = store
+        .lineage_manifest_for_vehicle(binding.vehicle_id)
+        .expect("base lineage lookup")
+        .expect("base lineage");
+    let base_snapshot_id = base_lineage.base.snapshot_id;
+    let mut deltas = Vec::new();
+    let mut next_ordinal = store
+        .next_v2_pack_ordinal(base_snapshot_id)
+        .expect("next successor ordinal");
+    let mut parent_digest = base_lineage.head_digest;
+    let mut prior_sequence = base_lineage.head_sequence;
+    let selected_car = changed_projection
+        .snapshot
+        .cars
+        .first()
+        .expect("changed projection car");
+    direct_delta_rows_from_capture(&mut changed_capture, binding, selected_car, 1, |batch| {
+        let to_sequence = store
+            .reserve_next_full_snapshot_sequence(publication_gate, binding.vehicle_id)
+            .map_err(SourceDbImportError::from)?;
+        let delta = batch.into_delta(
+            binding.clone(),
+            SequenceRange {
+                from_exclusive: prior_sequence,
+                to_inclusive: to_sequence,
+            },
+            parent_digest,
+        );
+        let built = ProjectionPackWriter::new(store.packs_dir()).write_delta(
+            &ProjectionDeltaPackRequest {
+                pack_id: Uuid::new_v4(),
+                snapshot_id: base_snapshot_id,
+                ordinal: next_ordinal,
+                delta: &delta,
+            },
+        )?;
+        let chain_digest = canonical_delta_chain_digest(parent_digest, built.metadata.sha256);
+        deltas.push(LineageDelta {
+            from_sequence: prior_sequence,
+            to_sequence,
+            parent_chain_digest: parent_digest,
+            chain_digest,
+            pack_digest: built.metadata.sha256,
+            pack: built.metadata,
+        });
+        prior_sequence = to_sequence;
+        parent_digest = chain_digest;
+        next_ordinal = next_ordinal
+            .checked_add(1)
+            .ok_or(crate::db::StoreError::PackOrdinalTooLarge)?;
+        Ok(())
+    })
+    .expect("emit changed direct sparse delta");
+    assert_eq!(deltas.len(), 1, "one changed drive fits one typed delta");
+    let successor_state = changed_capture.into_state();
+    let terminal_cursor = OpaqueCursor::issue(
+        cursor_key,
+        CursorClaims {
+            protocol: PROTOCOL_V1,
+            schema: HUB_PROJECTION_SCHEMA_V2,
+            installation_id: binding.installation_id,
+            account_id: binding.account_id,
+            vehicle_id: binding.vehicle_id,
+            generation: binding.generation,
+            sequence: prior_sequence,
+        },
+    )
+    .expect("successor terminal cursor");
+    store
+        .finalize_import_generation_delta_successors_with_projection_state(
+            successor_run,
+            binding.account_id,
+            binding.vehicle_id,
+            binding.selected_car_id,
+            changed_time_ms,
+            &deltas,
+            cursor_key,
+            &terminal_cursor,
+            changed_fingerprint,
+            &changed_history.geofences,
+            &successor_state,
+            false,
+        )
+        .expect("atomically publish direct sparse successor and state");
+    assert!(
+        store
+            .source_fingerprint_matches(binding.vehicle_id, changed_fingerprint)
+            .expect("published changed fingerprint lookup")
+    );
+    prior_sequence
 }
 
 #[test]
@@ -963,130 +1078,13 @@ fn stateful_direct_capture_publishes_base_skips_unchanged_then_publishes_changed
     );
     drop(unchanged_capture);
 
-    let mut changed_history = history();
-    changed_history.drives.push(completed_drive(99));
-    let changed_projection =
-        project_vehicle(&changed_history, binding.selected_car_id).expect("changed projection");
-    let changed_fingerprint = direct_snapshot_fingerprint(
-        &source_history_fingerprint(&changed_history, binding.selected_car_id)
-            .expect("changed source fingerprint"),
-        &changed_history.geofences,
-    )
-    .expect("changed direct fingerprint");
-    assert_ne!(changed_fingerprint, base_fingerprint);
-    assert!(
-        !store
-            .source_fingerprint_matches(binding.vehicle_id, changed_fingerprint)
-            .expect("changed fingerprint lookup"),
-        "changed source history must not take the unchanged guard"
-    );
-    let successor_run = begin_direct_state_generation(&store, &binding, CHANGED_TIME_MS);
-    let mut changed_capture = direct_projection_state_capture(
+    let prior_sequence = publish_direct_drive_successor(
         &store,
         &publication_gate,
-        successor_run,
-        binding.vehicle_id,
-        binding.account_id,
-        binding.selected_car_id,
-        true,
-        direct_state_test_limits(),
-    )
-    .expect("durable prior state enables changed direct capture");
-    record_projected_direct_state(
-        &mut changed_capture,
-        &changed_projection,
-        binding.selected_car_id,
-    );
-    let changed_stats = changed_capture.seal().expect("seal changed direct capture");
-    assert_eq!(changed_stats.changed_row_count, 1);
-
-    let base_lineage = store
-        .lineage_manifest_for_vehicle(binding.vehicle_id)
-        .expect("base lineage lookup")
-        .expect("base lineage");
-    let mut deltas = Vec::new();
-    let mut next_ordinal = store
-        .next_v2_pack_ordinal(base_snapshot_id)
-        .expect("next successor ordinal");
-    let mut parent_digest = base_lineage.head_digest;
-    let mut prior_sequence = base_lineage.head_sequence;
-    let selected_car = changed_projection
-        .snapshot
-        .cars
-        .first()
-        .expect("changed projection car");
-    direct_delta_rows_from_capture(&mut changed_capture, &binding, selected_car, 1, |batch| {
-        let to_sequence = store
-            .reserve_next_full_snapshot_sequence(&publication_gate, binding.vehicle_id)
-            .map_err(SourceDbImportError::from)?;
-        let delta = batch.into_delta(
-            binding.clone(),
-            SequenceRange {
-                from_exclusive: prior_sequence,
-                to_inclusive: to_sequence,
-            },
-            parent_digest,
-        );
-        let built = ProjectionPackWriter::new(store.packs_dir()).write_delta(
-            &ProjectionDeltaPackRequest {
-                pack_id: Uuid::new_v4(),
-                snapshot_id: base_snapshot_id,
-                ordinal: next_ordinal,
-                delta: &delta,
-            },
-        )?;
-        let chain_digest = canonical_delta_chain_digest(parent_digest, built.metadata.sha256);
-        deltas.push(LineageDelta {
-            from_sequence: prior_sequence,
-            to_sequence,
-            parent_chain_digest: parent_digest,
-            chain_digest,
-            pack_digest: built.metadata.sha256,
-            pack: built.metadata,
-        });
-        prior_sequence = to_sequence;
-        parent_digest = chain_digest;
-        next_ordinal = next_ordinal
-            .checked_add(1)
-            .ok_or(crate::db::StoreError::PackOrdinalTooLarge)?;
-        Ok(())
-    })
-    .expect("emit changed direct sparse delta");
-    assert_eq!(deltas.len(), 1, "one changed drive fits one typed delta");
-    let successor_state = changed_capture.into_state();
-    let terminal_cursor = OpaqueCursor::issue(
+        &binding,
         &cursor_key,
-        CursorClaims {
-            protocol: PROTOCOL_V1,
-            schema: HUB_PROJECTION_SCHEMA_V2,
-            installation_id: binding.installation_id,
-            account_id: binding.account_id,
-            vehicle_id: binding.vehicle_id,
-            generation: binding.generation,
-            sequence: prior_sequence,
-        },
-    )
-    .expect("successor terminal cursor");
-    store
-        .finalize_import_generation_delta_successors_with_projection_state(
-            successor_run,
-            binding.account_id,
-            binding.vehicle_id,
-            binding.selected_car_id,
-            CHANGED_TIME_MS,
-            &deltas,
-            &cursor_key,
-            &terminal_cursor,
-            changed_fingerprint,
-            &changed_history.geofences,
-            &successor_state,
-            false,
-        )
-        .expect("atomically publish direct sparse successor and state");
-    assert!(
-        store
-            .source_fingerprint_matches(binding.vehicle_id, changed_fingerprint)
-            .expect("published changed fingerprint lookup")
+        base_fingerprint,
+        CHANGED_TIME_MS,
     );
 
     let lineage = store
@@ -1165,7 +1163,6 @@ fn stateful_direct_capture_publishes_base_skips_unchanged_then_publishes_changed
         "base, guarded unchanged, and successor generations must be consumed"
     );
     drop(connection);
-    drop(successor_state);
     drop(base_state);
     drop(publication_gate);
     drop(store);

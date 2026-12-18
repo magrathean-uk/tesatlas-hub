@@ -1203,6 +1203,51 @@ fn st78_a_stream_frame_judges_nothing_and_the_complete_after_a_gap_closes_one_se
 // ----------------------------------------------------------------------- ST79
 
 #[test]
+fn recorder_gap_disconnected_charge_respects_odometer_precision() {
+    for (miles, expected) in [(1000.08, 1), (1002.0, 0)] {
+        let mut samples = parked_after_drive();
+        let t = T0 + 9 * HOUR;
+        let sample = cv(3, t, "Disconnected", Some(30.0), Some(85), Some(miles));
+        samples.push(sparse(
+            3,
+            t,
+            sample.payload["provider_raw_json"]["response"].clone(),
+        ));
+        let result = run(&samples);
+        assert_eq!(result.delta.charges.len(), expected, "reading {miles}");
+        if expected == 1 {
+            let charge = &result.delta.charges[0];
+            assert_eq!(charge.charge_energy_added, Some(30.0));
+            assert_eq!(charge.start_latitude, Some(10.01));
+            assert_eq!(spans(&result.delta), vec![(T0, Some(t))]);
+        }
+    }
+}
+
+#[test]
+fn recorder_gap_coarse_parked_reading_survives_restart_and_battery_correction() {
+    let t = T0 + HOUR;
+    let mut samples = parked_after_drive();
+    samples.push(sframe(3, T0 + MIN, 40, Some(1000.0)));
+    samples.push(cv(4, t, "Disconnected", Some(30.0), Some(0), Some(1000.08)));
+    let first = run(&samples);
+    assert!(first.delta.charges.is_empty());
+    let restored = OpenSessionState::decode(&first.state.encode().unwrap()).unwrap();
+    let corrected = cv(
+        5,
+        t + MIN,
+        "Disconnected",
+        Some(30.0),
+        Some(85),
+        Some(1000.08),
+    );
+    let result = step_one(restored, &corrected);
+    assert_eq!(result.delta.charges.len(), 1);
+    assert_eq!(result.delta.charges[0].charge_energy_added, Some(30.0));
+    assert_eq!(result.delta.charges[0].end_date_ms, Some(t));
+}
+
+#[test]
 fn st79_a_home_charge_while_the_hub_was_down_needs_an_unmoved_car_for_disconnected() {
     let mut samples = parked_after_drive();
     samples.push(cv(
@@ -2222,4 +2267,76 @@ fn design_later_13_stored_fold_resolves_the_reset_like_the_live_fold() {
     .expect("old open charge");
     assert_eq!(open.pending_counter_reset_kwh, None);
     assert!(!open.counter_reading_unresolved);
+}
+
+#[test]
+fn recorder_gap_stale_odometer_cannot_prove_a_disconnected_charge() {
+    let mut samples = parked_after_drive();
+    let t = T0 + 9 * HOUR;
+    let mut sample = cv(3, t, "Disconnected", Some(30.0), Some(85), Some(1000.08));
+    let response = &mut sample.payload["provider_raw_json"]["response"];
+    response["vehicle_state"]["timestamp"] = json!(T0 - MIN);
+    samples.push(sparse(3, t, response.clone()));
+    let result = run(&samples);
+    assert!(result.delta.charges.is_empty());
+    assert!(result.state.pending_gap_charge.is_none());
+}
+
+#[test]
+fn recorder_gap_fine_parked_reading_after_coarse_motion_still_detects_movement() {
+    let mut samples = parked_after_drive();
+    let start = samples[0].payload["provider_raw_json"]["response"].clone();
+    samples[0] = sparse(1, T0 - 2 * MIN, start);
+    samples[1] = drive_obs(2, T0 - MIN, json!("D"), json!(20), 10.01, 1000.0, 40, 5.0);
+    let mut end = drive_obs(3, T0, json!("P"), json!(0), 10.01, 1000.0, 40, 5.0);
+    end.payload["provider_raw_json"]["response"]["vehicle_state"] = Value::Null;
+    samples.push(end);
+    let parked = run(&samples);
+    assert_eq!(parked.delta.drives.len(), 1);
+    let snapshot = parked.state.parked_snapshot.unwrap();
+    assert!(snapshot.odometer_km.is_some());
+    samples.push(cv(
+        4,
+        T0 + 9 * HOUR,
+        "Disconnected",
+        Some(30.0),
+        Some(85),
+        Some(1000.3),
+    ));
+    assert!(run(&samples).delta.charges.is_empty());
+    assert!(!snapshot.odometer_coarse);
+}
+
+#[test]
+fn recorder_charge_duration_rounds_like_the_source_without_changing_boundaries() {
+    // The source casts elapsed seconds / 60 to an integer, which rounds.
+    // Include the sub-minute session from the paired polling replay.
+    for (elapsed, minutes) in [
+        (29_999, 0),
+        (30_000, 1),
+        (44_538, 1),
+        (89_999, 1),
+        (90_000, 2),
+    ] {
+        let result = run(&[
+            cv(1, T0, "Charging", Some(0.0), Some(67), Some(1000.0)),
+            cv(
+                2,
+                T0 + elapsed,
+                "Complete",
+                Some(0.18),
+                Some(68),
+                Some(1000.0),
+            ),
+        ]);
+        let [charge] = result.delta.charges.as_slice() else {
+            panic!("expected one charge at {elapsed} ms");
+        };
+        assert_eq!(charge.duration_min, Some(minutes), "{elapsed} ms");
+        assert_eq!(
+            (charge.start_date_ms, charge.end_date_ms),
+            (T0, Some(T0 + elapsed))
+        );
+        assert_eq!(charge.charge_energy_added, Some(0.18));
+    }
 }

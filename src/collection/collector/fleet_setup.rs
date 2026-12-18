@@ -253,6 +253,34 @@ async fn counted_fleet_setup_list(
     Ok(listed.map_err(Into::into))
 }
 
+fn fleet_setup_inventory(
+    store: &HubStore,
+    discovered: Result<Vec<Vehicle>, CollectorError>,
+    selection: OwnerCarSelection,
+) -> Result<Vec<Vehicle>, CollectorError> {
+    let vehicles = discovered?;
+    // Reconciliation retires missing cars, which immediately hides them
+    // from configured_tesla_vehicles. Validate the original set first.
+    ensure_fleet_inventory_contains_configured(store, &vehicles)?;
+    if vehicles.is_empty() {
+        return Err(CollectorError::NativeSetupNoVehicles);
+    }
+    let selected = match selection {
+        OwnerCarSelection::All => None,
+        OwnerCarSelection::Implicit => Some(select_native_setup_vehicle(vehicles.clone(), None)?),
+        OwnerCarSelection::Vehicle(id) => {
+            Some(select_native_setup_vehicle(vehicles.clone(), Some(id))?)
+        }
+    };
+    reconcile_complete_provider_inventory(
+        store,
+        CollectorProvider::Fleet,
+        &vehicles,
+        MissingVehicles::Retire,
+    )?;
+    Ok(selected.map_or(vehicles, |vehicle| vec![vehicle]))
+}
+
 /// Configure one vehicle from a bounded Fleet OAuth credential object.
 /// Discovery is read-only and never wakes a vehicle.
 pub async fn setup_fleet_vehicle(
@@ -275,13 +303,13 @@ pub async fn setup_fleet_vehicle(
     let access_token = credentials.access_token()?;
     let refresh_token = credentials.refresh_token()?;
     admission.assert_sensitive_access()?;
-    let vehicles = accept_complete_provider_inventory(
+    let mut vehicle = fleet_setup_inventory(
         store,
-        CollectorProvider::Fleet,
         counted_fleet_setup_list(store, config, &client, &access_token, &refresh_token).await?,
-    )?;
-    ensure_fleet_inventory_contains_configured(store, &vehicles)?;
-    let mut vehicle = select_native_setup_vehicle(vehicles, requested_vehicle_id)?;
+        requested_vehicle_id.map_or(OwnerCarSelection::Implicit, OwnerCarSelection::Vehicle),
+    )?
+    .pop()
+    .ok_or(CollectorError::NativeSetupNoVehicles)?;
     let existing = store.configured_tesla_vehicles()?;
     if let Some(settings) = configured_settings_for_discovered_vehicle(store, &existing, &vehicle)?
     {
@@ -333,15 +361,11 @@ pub async fn setup_fleet_vehicles(
     let access_token = credentials.access_token()?;
     let refresh_token = credentials.refresh_token()?;
     admission.assert_sensitive_access()?;
-    let mut vehicles = accept_complete_provider_inventory(
+    let mut vehicles = fleet_setup_inventory(
         store,
-        CollectorProvider::Fleet,
         counted_fleet_setup_list(store, config, &client, &access_token, &refresh_token).await?,
+        OwnerCarSelection::All,
     )?;
-    ensure_fleet_inventory_contains_configured(store, &vehicles)?;
-    if vehicles.is_empty() {
-        return Err(CollectorError::NativeSetupNoVehicles);
-    }
     vehicles.sort_by_key(|vehicle| vehicle.id);
     vehicles.dedup_by_key(|vehicle| vehicle.id);
     let existing = store.configured_tesla_vehicles()?;

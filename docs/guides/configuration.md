@@ -218,6 +218,12 @@ car_id = 42
 password_file = "/private/source-postgres-password"
 ```
 
+Use one slash before an ordinary database name. A second leading
+slash belongs to the database name, so `//archive` and `/%2Farchive`
+both select a database named `/archive`. Older builds stripped extra
+leading slashes. Check the intended database before upgrading a URL
+that contains them.
+
 `checkpoint_statement_timeout_seconds` under `[import_source]` (default `30`,
 from `1` to `3600`) limits each statement of the position checkpoint that a
 history import reads to detect changed positions. The checkpoint is read in
@@ -285,7 +291,11 @@ full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the 
   to a build with another history projection revision (or after a source schema
   change) finds that the stored basis cannot be compared, reports `basis_changed`
   and rebuilds in the background at once, unless the last rebuild failed or
-  crashed, which still waits. Refusals that
+  crashed, which still waits. A second missing basis immediately after a
+  successful rebuild for either of these reasons also waits for the
+  interval. This can happen after a downgrade and a second upgrade. It
+  prevents an incompatible basis from starting rebuilds in a loop. The last
+  published history remains readable during the wait. Refusals that
   arrive while a rebuild runs join it. A rebuild a clean stop interrupted runs again
   at the next start, without waiting. A rebuild found still running at start ended
   without a stop (a kill, an out-of-memory exit, a power loss); the first such end
@@ -518,22 +528,41 @@ request_timeout_seconds = 15
 interval_seconds = 300             # vehicle list when no state check is due; 0 turns collection off
 driving_poll_milliseconds = 10000  # driving, no healthy stream
 driving_stream_poll_seconds = 60   # driving, stream healthy
-charging_poll_seconds = 30
+# charging_poll_seconds = 30       # direct always-on Owner default is 10
 updating_poll_seconds = 120        # software install
-online_poll_seconds = 60           # idle window after use
+# online_poll_seconds = 60         # direct always-on Owner default is 10
 suspended_poll_seconds = 30        # state check while the car is left to sleep
-sleeping_poll_seconds = 30         # state check for an asleep or offline car
+# sleeping_poll_seconds = 30       # direct always-on Owner default is 2, see below
 offline_drive_timeout_seconds = 600
 max_backoff_seconds = 300
 stream_health_timeout_seconds = 60
 ```
 
-A request for a car's data is sent only when Tesla's list says the car is online
-and the Hub has evidence that it is in use. A software install is the one
-exception, on purpose: once the Hub has seen an install start it keeps reading
-the car at `updating_poll_seconds`, also while the list says offline or a read
-gets no answer, until the install ends or goes stale. A parked car is left alone for its
-suspension (`suspend_min`) so that it can fall asleep. The Hub never wakes a car.
+For direct Owner collection in `always_on` mode, the idle and charging
+intervals each default to 10 seconds when omitted. Explicit values take
+precedence independently. To keep the older 60 and 30 seconds, uncomment
+both settings above. A parked stream can show zero power through an entire
+charge. In a two-car replay with two 14-second connections and a longer
+charge per car, the older intervals missed three of six sessions. The
+shorter intervals captured all six, with 46 full reads in 222 seconds
+instead of 12. Budget up to six scheduled reads per minute per active
+car during these phases. A shorter connection or pause can still fall
+between reads. Sleep, service holds and backoff still take precedence.
+
+An idle car normally enters a suspension (`suspend_min`) so it can fall
+asleep. If two successive stream connections fail, an always-on recorder
+checks the state of a car still reported online at the sleeping state-check
+interval. It polls that online car at least every 10 seconds while the stream
+is unavailable, subject to service holds, rate limits and request backoff.
+A faster configured poll is retained. For a 60-second idle setting this
+costs up to six data reads a minute per affected car instead of one. A healthy
+stream restores the configured cadence. An asleep or offline report stops
+these fallback reads. A trip entirely between observations can still go
+unseen. The Hub sends no wake command.
+
+Once the Hub has seen a software install start it keeps reading the car at
+`updating_poll_seconds`, also while the list says offline or a read gets no
+answer, until the install ends or goes stale.
 
 What each interval is for:
 
@@ -542,8 +571,29 @@ What each interval is for:
   positions itself, so reads only refresh the groups the stream lacks.
 - Charging: at 30 s one interval is 0.09 kWh at 11 kW AC and 1.25 kWh at 150 kW DC.
 - State checks (`suspended_poll_seconds`, `sleeping_poll_seconds`): one list request
-  covers every car. In REST-only operation the delay before a wake is noticed
-  equals this interval.
+  covers every car. For an always-on recorder using the direct Owner API,
+  omitting `sleeping_poll_seconds` sets a two-second interval for an asleep,
+  offline or unknown car. A windowed or custom Owner endpoint defaults to
+  30 seconds. An explicit value always wins. The suspended interval stays
+  at 30 seconds. Fleet polling has its own priced intervals.
+  Two seconds means up to 1,800 scheduled checks per hour of sleep.
+  A five-second override allows up to 720 and 30 seconds up to 120.
+  In a synthetic replay the five-second setting missed a whole four-second
+  drive. The two-second setting caught it. List checks ask for state without
+  vehicle data. The next successful check must still discover a wake.
+  Network delays, backoff and provider state lag add to the interval.
+  A direct Owner always-on recorder can read on a fresh wake after a
+  confirmed drive or charge. An idle wake normally limits further full
+  reads until the suspension ends. Two asleep reports at least the longer
+  of the suspended and sleeping intervals apart (30 seconds by default)
+  allow a fresh read when the car returns online. This can cost an extra
+  full read per confirmed wake, plus the usual watch without a healthy
+  stream. Asleep reports alone never request vehicle data.
+  If the idle limit still applies or a wake read shows the car driving,
+  the direct Owner recorder can start the first stream connection for one
+  car per check after up to 100 ms of random delay.
+  Normal startup, retries and other cars retain their usual delay.
+  There is no sample for motion before the first returned reading.
 - `max_backoff_seconds`: the longest wait after repeated failures (exponential with
   jitter, between half and all of the nominal delay).
 - `stream_health_timeout_seconds`: how long the stream may stay silent while the car
@@ -803,6 +853,9 @@ and regional registration.
 
 The self-hosted receiver posts one envelope per request to the Hub's private
 route (profile `receiver-v1`, `protocol/profiles/receiver-v1/1.0.0/`).
+Before sending, [check the payload for its transaction type](../../protocol/README.md#check-a-receiver-request-before-sending).
+Vehicle data requires `data` with at most 256 fields. Connectivity requires
+`status` or its alias `Status`.
 
 - VINs are uppercase and use the 17 characters without I, O or Q. Only the
   documented envelope keys are accepted: `version`, `vin`, `txid`, `tx_type`,

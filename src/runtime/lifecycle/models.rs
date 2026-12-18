@@ -9,6 +9,16 @@ pub struct LifecycleSample {
     pub payload: Value,
 }
 
+/// A rise between fine odometers outside any recorded drive distance.
+/// Only the most recent pair of observation times and the count are exposed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnaccountedMovement {
+    pub count: u64,
+    pub previous_at_ms: i64,
+    pub observed_at_ms: i64,
+}
+
 /// Durable open-session state. Crash recovery reloads this exactly.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct OpenSessionState {
@@ -92,6 +102,12 @@ pub struct OpenSessionState {
     /// baseline: [`ChargeLedger`] does.
     #[serde(default)]
     pub parked_snapshot: Option<ParkedSnapshot>,
+    /// Last unambiguous parked poll (vehicle timestamp, odometer in km).
+    /// Diagnostic only. Never use this to extend a drive beyond its gap limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked_odometer: Option<(i64, f64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unaccounted_movement: Option<UnaccountedMovement>,
     /// The session ledger of the car's current Tesla charging session
     /// (DESIGN-CHARGE-CONTINUITY 2.1). `None` is the `Unseeded` slot of a blob
     /// written before the ledger existed (and of a state no observation has
@@ -144,6 +160,11 @@ pub struct OpenSessionState {
     /// vehicle statement, so any later full-source answer can clear it (R25).
     #[serde(default)]
     pub service_mode_refused: bool,
+    /// Last full group that omitted service mode without carrying another
+    /// status fact. Prevent a delayed flag from undoing the omission while
+    /// leaving version, pressure and odometer freshness independent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_mode_omitted_at_ms: Option<i64>,
 }
 
 /// Last known values of the parked car before a gap (C1 R69).
@@ -450,16 +471,28 @@ pub fn seed_imported_open_session_state(
     if same_open_refs {
         return Ok(state);
     }
+    // A retained native parent can defer just one part of a snapshot.
+    // On replay preserve any other parent that has already advanced or closed.
+    let prior = state
+        .imported_open
+        .as_ref()
+        .filter(|old| old.source_id == refs.source_id && old.content_sha256 == refs.content_sha256);
+    if prior.is_none_or(|old| old.drive_source_row_id != refs.drive_source_row_id) {
+        state.open_drive = session
+            .drive
+            .as_ref()
+            .map(|row| open_drive_from_source(row, &session.drive_positions));
+    }
+    if prior.is_none_or(|old| old.charge_source_row_id != refs.charge_source_row_id) {
+        state.open_charge = session
+            .charge
+            .as_ref()
+            .map(|row| open_charge_from_source(row, &session.charge_samples));
+    }
+    if prior.is_none() {
+        state.open_state = session.state.as_ref().map(open_state_from_source);
+    }
     state.imported_open = Some(refs);
-    state.open_drive = session
-        .drive
-        .as_ref()
-        .map(|row| open_drive_from_source(row, &session.drive_positions));
-    state.open_charge = session
-        .charge
-        .as_ref()
-        .map(|row| open_charge_from_source(row, &session.charge_samples));
-    state.open_state = session.state.as_ref().map(open_state_from_source);
     // Design 2.2 D5: a seeded open drive or charge owns its own energy, so no
     // earlier plug-in continues through it.
     if state.open_drive.is_some() || state.open_charge.is_some() {
@@ -531,6 +564,7 @@ fn open_drive_from_source(row: &SourceDbDrive, positions: &[SourceDbPosition]) -
         outside_temp_sum: 0.0,
         outside_temp_count: 0,
         position_count: 0,
+        recorded_endpoints: None,
         last_position_date_ms: None,
         last_latitude: None,
         last_longitude: None,
@@ -557,6 +591,8 @@ fn open_drive_from_source(row: &SourceDbDrive, positions: &[SourceDbPosition]) -
         elevation_count: 0,
         odometer_coarse: false,
         walk_inherited: false,
+        poll_gap: None,
+        stream_gap: None,
         still_checkpoint: None,
         lead_checkpoints: Vec::new(),
         positions: Vec::new(),
@@ -628,6 +664,7 @@ fn open_charge_from_source(
         ratio_added_kwh: 0.0,
         fully_powered: false,
         pre_sample_kwh: None,
+        initial_dip: None,
         pending_counter_reset_kwh: None,
         counter_reading_unresolved: false,
         phase_count: None,
@@ -846,8 +883,16 @@ pub struct OpenDrive {
     /// must not grow with telemetry volume.
     #[serde(default)]
     pub position_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recorded_endpoints: Option<RecordedEndpoints>,
     #[serde(default)]
     pub last_position_date_ms: Option<i64>,
+    /// Bounded state for stream frames overtaken by moving polls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    poll_gap: Option<PollPositionGap>,
+    /// Recent moving frames that can overtake a slower full poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stream_gap: Option<Box<RecentPositions>>,
     #[serde(default)]
     pub last_latitude: Option<f64>,
     #[serde(default)]
@@ -946,6 +991,14 @@ pub struct LeadCheckpoint {
     pub drive: OpenDrive,
 }
 
+/// Actual readings hidden by a continuation's counter floor. A later
+/// odometer can still prove that these belong to a different plug-in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CounterDip {
+    pub first_kwh: f64,
+    pub peak_kwh: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpenCharge {
     pub id: i64,
@@ -1011,6 +1064,9 @@ pub struct OpenCharge {
     /// had no usable counter.
     #[serde(default)]
     pub pre_sample_kwh: Option<f64>,
+    /// Kept only if the first usable reading was below a tentative baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_dip: Option<CounterDip>,
     /// A counter reading that fell by more than a dip and waits for the very
     /// next usable counter to contradict or corroborate it (issue #13). `None`
     /// in old blobs.
@@ -1637,4 +1693,91 @@ pub struct LifecycleStep {
     pub state: OpenSessionState,
     pub delta: LifecycleDelta,
     pub quarantined: bool,
+}
+
+/// Endpoints from positions actually emitted during continuous recording.
+/// The pre-drive parked odometer can be much older and is never an endpoint.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct RecordedEndpoints {
+    first_ms: i64,
+    first_km: f64,
+    last_km: Option<f64>,
+    /// Only count movement if the drive already inherited a matching
+    /// full parked reading. Older open sessions keep the endpoint rule.
+    #[serde(default)]
+    moving_with_lead: u8,
+}
+
+impl LifecycleStep {
+    /// Called on the continuous writer after the fold that produced a
+    /// drive's first position. This choice follows that drive across a
+    /// restart or a handback, including when the reserve is exhausted.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn record_first_endpoint(&mut self) {
+        let Some(drive) = self.state.open_drive.as_mut() else {
+            return;
+        };
+        if drive.position_count == 1
+            && drive.recorded_endpoints.is_none()
+            && let Some(first) = self
+                .delta
+                .open_drive_positions
+                .iter()
+                .find(|p| p.drive_id == Some(drive.id))
+            && let Some(km) = first.odometer.filter(|v| v.is_finite() && *v >= 0.0)
+        {
+            drive.recorded_endpoints = Some(RecordedEndpoints {
+                first_ms: first.date_ms,
+                first_km: km,
+                last_km: None,
+                moving_with_lead: u8::from(
+                    first.speed.is_some_and(|speed| speed > 0)
+                        && self.state.parked_odometer.is_some_and(|(at, lead)| {
+                            at < first.date_ms && drive.first_odometer == Some(lead) && lead < km
+                        }),
+                ),
+            });
+            // A valid parked lead is already included in the drive.
+            // A full opening poll after a long sleep can instead prove
+            // travel before the first point. Do not assign it to this
+            // trip or let a rounded stream odometer trigger an alert.
+            if !drive.odometer_coarse
+                && drive.first_odometer == Some(km)
+                && let Some(at) = self.state.last_odometer_fact_ms
+            {
+                note_parked_advance(&mut self.state, at, km);
+            }
+        }
+    }
+}
+
+impl OpenDrive {
+    /// The usual minimum is ten metres between emitted positions.
+    /// After sleep only the end of a short drive may be visible.
+    fn measured_short_distance(&self) -> Option<f64> {
+        let endpoints = self.recorded_endpoints.as_ref()?;
+        let km = endpoints.last_km? - endpoints.first_km;
+        if self.position_count < 2
+            || self.last_position_date_ms? <= endpoints.first_ms
+            || !self.odometer_is_known()
+            || !km.is_finite()
+            || km <= 0.0
+        {
+            return None;
+        }
+        if km >= MIN_MEASURED_TRIP_KM {
+            return Some(km);
+        }
+        // A parked lead alone cannot establish a drive. Require repeated
+        // movement, a later full odometer and displacement corroborating
+        // the same minimum. Never use GPS as the distance or add a point.
+        let lead = self.first_odometer?;
+        let total = endpoints.last_km? - lead;
+        (endpoints.moving_with_lead >= 2
+            && self.odometer_history.as_ref()?.fine.previous? > lead
+            && self.max_displacement_m >= MIN_MEASURED_TRIP_KM * 1000.0
+            && total.is_finite()
+            && total >= MIN_MEASURED_TRIP_KM)
+            .then_some(total)
+    }
 }

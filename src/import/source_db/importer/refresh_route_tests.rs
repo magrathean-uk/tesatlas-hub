@@ -6,6 +6,17 @@
 // positions for car 101).
 
 impl ViewFixture {
+    /// A known drive with no route yet is retryable. Never allow a reader
+    /// to mistake it for a completed route containing zero positions.
+    #[track_caller]
+    fn assert_route_pending(&self, drive: i64) {
+        assert!(matches!(
+            self.store
+                .public_drive_positions_page(self.vehicle, drive, 0, i64::MAX, None, 2_049),
+            Err(crate::db::StoreError::DriveRoutePending)
+        ));
+    }
+
     /// Every position of one drive as the JSON route serves it, in page order.
     fn served_route(&self, drive: i64) -> Vec<crate::db::PublicPositionRow> {
         let mut all = Vec::new();
@@ -63,6 +74,7 @@ impl ViewFixture {
 #[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]
 async fn imported_drives_get_their_routes_from_the_backfill_and_the_route_serves_the_source_count() {
     let fixture = view_fixture("route-backfill").await;
+    assert!(fixture.store.drive_route_backfill_pending(fixture.vehicle).unwrap());
     assert_eq!(fixture.store.drive_route_totals(fixture.vehicle).unwrap(), (0, 0), "an import stores no route");
     let drives = view_ids(&view_read_model(&fixture.store, fixture.vehicle), "drives");
     assert!(drives.len() > 1000, "the scale history is imported");
@@ -80,6 +92,12 @@ async fn imported_drives_get_their_routes_from_the_backfill_and_the_route_serves
     assert_eq!(fixture.store.drive_route_totals(fixture.vehicle).unwrap(), (drives.len() as u64, positions as u64));
     assert!(positions >= 124_800, "{positions}");
     // A second pass has nothing left to do.
+    assert!(
+        !fixture
+            .store
+            .drive_route_backfill_pending(fixture.vehicle)
+            .unwrap()
+    );
     assert_eq!(fixture.backfill_all().await, 0);
 }
 
@@ -138,12 +156,12 @@ async fn an_edited_route_is_replaced_and_a_full_path_change_drops_it_until_the_b
     // the stale route goes at once.
     let taken = refresh_from_checkpoint(
         &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(),
-        usize::MAX, HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(),
+        usize::MAX, HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(), &mut None,
     )
     .await
     .expect("refresh");
     assert!(taken.is_none(), "the full path is left to run");
-    assert!(fixture.served_route(drive).is_empty(), "no stale route is served");
+    fixture.assert_route_pending(drive);
     // Every drive the changed position range names loses its route, not only
     // the edited one (their positions share the range).
     let dropped = fixture.store.drive_ids_missing_route(fixture.vehicle, 50).unwrap();
@@ -231,4 +249,245 @@ async fn route_storage_growth_is_measured_against_one_row_per_position() {
     );
     assert!(positions >= 124_800);
     assert!(((after - before) as f64 / positions as f64) < 120.0, "routes stay small per position");
+}
+
+/// A new position for 1102 shares its range with 1101. The automatic
+/// refresh takes the full path for a small history. Stop at its boundary
+/// so a later backfill cannot mask an interrupted read of the older route.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn a_full_refresh_keeps_the_route_beside_an_append_readable() {
+    let fixture = view_fixture("route-neighbour").await;
+    fixture.backfill_all().await;
+    let neighbour = || {
+        fixture
+            .served_route(1101)
+            .into_iter()
+            .map(|row| row.position.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(neighbour(), [1301, 1302]);
+    fixture.change("close 1102", VIEW_APPEND_DRIVE_AND_CHARGE).await;
+    let mut route_append = None;
+    let taken = refresh_from_checkpoint(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(),
+        usize::MAX, HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(), &mut route_append,
+    )
+    .await
+    .expect("refresh");
+    assert!(taken.is_none(), "the full import is still to run");
+    assert_eq!(neighbour(), [1301, 1302]);
+
+    // Commit the full publication, but hold the route backfill. The
+    // neighbour is still available on the new head, and the new drive
+    // cannot report a misleading empty page.
+    let budget = HistoryRefreshBudget {
+        route_append,
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(180),
+        stop: tokio_util::sync::CancellationToken::new(),
+    };
+    import_from_postgres_with_updates_capture_policy(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.cursor_key, &fixture.request,
+        view_refresh_limits(), true, SourceDbMigrationProgressReporter::default(),
+        CaptureCutoverPolicy::HistoryRefresh { vehicle_id: fixture.vehicle, budget: &budget },
+    )
+    .await
+    .expect("commit without backfill");
+    assert_eq!(neighbour(), [1301, 1302]);
+    fixture.assert_route_pending(1102);
+    assert_eq!(fixture.backfill_all().await, 1);
+    assert_eq!(fixture.served_route(1102).iter().map(|row| row.position.id).collect::<Vec<_>>(), [1303, 1304]);
+    assert_eq!(neighbour(), [1301, 1302]);
+
+    // Another appended ID does not excuse an edit below it.
+    fixture.change(
+        "append with a correction",
+        "UPDATE public.positions SET latitude = latitude + 0.125 WHERE id = 1301;
+         INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+         VALUES (1305, 101, 1102, '2026-12-01 12:21:00', -38.025, -15.004, 127.0)",
+    ).await;
+    let mut invalid = None;
+    let taken = refresh_from_checkpoint(
+        &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(),
+        usize::MAX, HistoryRefreshScope::Tail, &mut HistoryRefreshNotes::default(), &mut invalid,
+    )
+    .await
+    .expect("changed prefix");
+    assert!(taken.is_none() && invalid.is_none());
+    fixture.assert_route_pending(1101);
+    fixture.assert_route_pending(1102);
+}
+
+/// Read the same boundary as the background rebuild, before any backfill.
+/// 1101 shares a position range with 1102. The view has already read both.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn a_rebuild_after_the_view_advanced_keeps_only_the_routes_still_proved() {
+    let fixture = view_fixture("route-view-rebuild").await;
+    fixture.backfill_all().await;
+    let ids = |drive| {
+        fixture
+            .served_route(drive)
+            .into_iter()
+            .map(|row| row.position.id)
+            .collect::<Vec<_>>()
+    };
+    let publish = async || {
+        import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+            &fixture.store,
+            &fixture.source,
+            &fixture.password,
+            &fixture.cursor_key,
+            &fixture.request,
+            view_import_limits(),
+            Default::default(),
+        )
+        .await
+        .expect("full publication before route backfill");
+    };
+    fixture
+        .change("close 1102", VIEW_APPEND_DRIVE_AND_CHARGE)
+        .await;
+    fixture.incremental("refresh the read model").await;
+    assert_eq!(ids(1101), [1301, 1302]);
+    assert_eq!(ids(1102), [1303, 1304]);
+
+    publish().await;
+    assert_eq!(ids(1101), [1301, 1302]);
+    assert_eq!(ids(1102), [1303, 1304]);
+    assert_eq!(fixture.backfill_all().await, 0);
+
+    // A correction between the two captures must still invalidate a route.
+    // Revert exactly to the previous import. Comparing only to that import
+    // would leave the view's intermediate coordinates visible indefinitely.
+    let original = fixture.served_route(1101)[0].position.latitude;
+    fixture
+        .change(
+            "edit 1101",
+            "UPDATE public.positions SET latitude = latitude + 0.125 WHERE id = 1301",
+        )
+        .await;
+    fixture.incremental("edit in view").await;
+    assert!((fixture.served_route(1101)[0].position.latitude - original - 0.125).abs() < 1e-6);
+    fixture
+        .change(
+            "undo the edit",
+            "UPDATE public.positions SET latitude = latitude - 0.125 WHERE id = 1301",
+        )
+        .await;
+    publish().await;
+    fixture.assert_route_pending(1101);
+    fixture.backfill_all().await;
+    assert!((fixture.served_route(1101)[0].position.latitude - original).abs() < 1e-6);
+
+    // A later backfill might have used another source snapshot, even
+    // when the full import sees exactly the same rows as the view.
+    let correct = "UPDATE public.positions SET latitude = latitude + 0.125 WHERE id = 1301";
+    fixture.change("correct 1101", correct).await;
+    fixture.incremental("correct in view").await;
+    {
+        let gate = fixture
+            .store
+            .acquire_publication_gate()
+            .await
+            .expect("gate");
+        assert_eq!(
+            fixture
+                .store
+                .discard_drive_routes(&gate, fixture.vehicle, &[1101])
+                .unwrap(),
+            1
+        );
+    }
+    fixture.change("temporary edit", correct).await;
+    assert_eq!(fixture.backfill_all().await, 1);
+    assert!((fixture.served_route(1101)[0].position.latitude - original - 0.25).abs() < 1e-6);
+    fixture
+        .change(
+            "return to view",
+            "UPDATE public.positions SET latitude = latitude - 0.125 WHERE id = 1301",
+        )
+        .await;
+    publish().await;
+    fixture.assert_route_pending(1101);
+    assert_eq!(fixture.backfill_all().await, 1);
+    assert!((fixture.served_route(1101)[0].position.latitude - original - 0.125).abs() < 1e-6);
+}
+
+/// A tail probe can see a completed drive in an older position range through
+/// the drive row alone. A publication then sees two changed ranges, including
+/// the older one that the probe never read. Stop before the backfill.
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn a_rebuild_after_a_tail_refresh_preserves_the_unchanged_neighbour_of_an_older_append() {
+    let fixture = view_fixture("route-older-append").await;
+    let publish = async || {
+        import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+            &fixture.store,
+            &fixture.source,
+            &fixture.password,
+            &fixture.cursor_key,
+            &fixture.request,
+            view_import_limits(),
+            Default::default(),
+        )
+        .await
+        .expect("full publication before backfill");
+    };
+    fixture
+        .change("higher position range", &ViewFixture::trial_sql(4, 2))
+        .await;
+    publish().await;
+    fixture.backfill_all().await;
+    let neighbour = || {
+        fixture
+            .served_route(1101)
+            .into_iter()
+            .map(|row| row.position.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(neighbour(), [1301, 1302]);
+
+    fixture
+        .change(
+            "close 1102 and append at the tail",
+            &format!(
+                "{VIEW_APPEND_DRIVE_AND_CHARGE};
+         INSERT INTO public.positions (id, car_id, date, latitude, longitude, odometer)
+         VALUES (200040002, 101, '2026-12-02 12:22:00', -38.026, -15.004, 231.0)"
+            ),
+        )
+        .await;
+    let (_, Some(_)) = fixture
+        .scoped_first(HistoryRefreshScope::Tail)
+        .await
+        .expect("incremental view")
+    else {
+        panic!("the read model should have advanced");
+    };
+    assert_eq!(neighbour(), [1301, 1302]);
+    assert_eq!(fixture.served_route(1102).len(), 2);
+    publish().await;
+    assert_eq!(
+        neighbour(),
+        [1301, 1302],
+        "unchanged route before any backfill"
+    );
+    assert_eq!(
+        fixture.served_route(1102).len(),
+        2,
+        "newly closed route before backfill"
+    );
+    assert_eq!(fixture.backfill_all().await, 0);
+
+    fixture
+        .change(
+            "a genuine correction in the prefix",
+            "UPDATE public.positions SET latitude = latitude + 0.125 WHERE id = 1301;
+         INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+         VALUES (1305, 101, 1102, '2026-12-01 12:23:00', -38.027, -15.005, 128.1)",
+        )
+        .await;
+    publish().await;
+    fixture.assert_route_pending(1101);
 }

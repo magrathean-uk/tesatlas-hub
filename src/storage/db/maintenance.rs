@@ -233,12 +233,32 @@ impl HubStore {
         if settings.suspend_after_idle_min <= 0 || settings.suspend_min <= 0 {
             return Err(StoreError::InvalidCarSettings);
         }
+        self.edit_car_settings(vehicle_id, |current| current.clone_from(settings))
+            .map(|_| ())
+    }
+
+    /// Apply an owner edit to the latest committed settings. Acquire the
+    /// writer before reading so two partial edits cannot undo one another.
+    /// The edit runs inside that transaction and should only set fields.
+    pub fn edit_car_settings(
+        &self,
+        vehicle_id: Uuid,
+        edit: impl FnOnce(&mut ProjectionCarSettings),
+    ) -> Result<ProjectionCarSettings, StoreError> {
+        if vehicle_id.is_nil() {
+            return Err(StoreError::NilVehicleId);
+        }
         let mut connection = self.open()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
         let before = load_car_settings_row(&transaction, vehicle_id)?
             .ok_or(StoreError::UnknownVehicle(vehicle_id))?;
+        let mut settings = before.1.clone();
+        edit(&mut settings);
+        if settings.suspend_after_idle_min <= 0 || settings.suspend_min <= 0 {
+            return Err(StoreError::InvalidCarSettings);
+        }
         transaction
             .execute(
                 "UPDATE car_settings SET
@@ -268,7 +288,7 @@ impl HubStore {
             .ok_or(StoreError::UnknownVehicle(vehicle_id))?;
         if before == (car_id, effective.clone()) {
             transaction.commit().map_err(StoreError::Query)?;
-            return Ok(());
+            return Ok(effective);
         }
         let current_car: Option<String> = transaction
             .query_row(
@@ -304,7 +324,7 @@ impl HubStore {
         )?;
         mark_export_dirty_in_transaction(&transaction, vehicle_id)?;
         transaction.commit().map_err(StoreError::Query)?;
-        Ok(())
+        Ok(effective)
     }
 
     /// Materialise the first car record without replacing an existing
@@ -464,6 +484,22 @@ impl HubStore {
         Ok(true)
     }
 
+    /// Keep one WAL snapshot across the batches of an online backup.
+    /// Without a read transaction, each commit by the recorder can make
+    /// SQLite start copying again from the first page. BEGIN DEFERRED alone
+    /// does not open a read snapshot, so read the page count before step one.
+    pub(crate) fn backup_read_transaction(
+        source: &mut Connection,
+    ) -> Result<Transaction<'_>, StoreError> {
+        let snapshot = source
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(StoreError::Begin)?;
+        snapshot
+            .query_row("PRAGMA page_count", [], |_| Ok(()))
+            .map_err(StoreError::Query)?;
+        Ok(snapshot)
+    }
+
     /// Create one consistent SQLite catalogue backup through SQLite's online
     /// backup API. The destination must be a new Hub-owned file; packs are
     /// intentionally handled by a separate immutable-object backup step.
@@ -480,10 +516,12 @@ impl HubStore {
                 destination.to_path_buf(),
             ));
         }
-        let source = self.open()?;
+        let mut source = self.open()?;
+        let snapshot = Self::backup_read_transaction(&mut source)?;
         let mut backup_destination = Connection::open(destination).map_err(StoreError::Open)?;
-        let result = Backup::new(&source, &mut backup_destination)
+        let result = Backup::new(&snapshot, &mut backup_destination)
             .and_then(|backup| backup.run_to_completion(128, Duration::ZERO, None));
+        drop(snapshot);
         drop(backup_destination);
         match result {
             Ok(()) => {
@@ -515,7 +553,7 @@ impl HubStore {
         &self,
         _publication_gate: &PublicationGate,
         selection_time_ms: i64,
-    ) -> Result<(u64, usize), StoreError> {
+    ) -> Result<(u64, usize, u64), StoreError> {
         let connection = self.open()?;
         let page_count: i64 = connection
             .query_row("PRAGMA page_count", [], |row| row.get(0))
@@ -523,7 +561,7 @@ impl HubStore {
         let page_size: i64 = connection
             .query_row("PRAGMA page_size", [], |row| row.get(0))
             .map_err(StoreError::Query)?;
-        let mut total = u64::try_from(page_count)
+        let catalogue_bytes = u64::try_from(page_count)
             .ok()
             .and_then(|pages| {
                 u64::try_from(page_size)
@@ -531,6 +569,7 @@ impl HubStore {
                     .and_then(|size| pages.checked_mul(size))
             })
             .ok_or(StoreError::BackupCapacityOverflow)?;
+        let mut total = catalogue_bytes;
         let rows = referenced_pack_rows_at(&connection, selection_time_ms)?;
         let mut members = rows
             .len()
@@ -592,7 +631,7 @@ impl HubStore {
                 )
                 .ok_or(StoreError::BackupCapacityOverflow)?;
         }
-        Ok((total, members))
+        Ok((total, members, catalogue_bytes))
     }
 
     pub(crate) fn begin_backup_snapshot(&self) -> Result<HubBackupSnapshot<'_>, StoreError> {
@@ -821,6 +860,8 @@ impl HubStore {
             publication_lock_path: publication_lock_path(destination),
             immutable_snapshot: None,
             stream_audit_failed_cars: std::sync::Arc::default(),
+            #[cfg(target_os = "linux")]
+            recording_space: None,
             #[cfg(test)]
             stream_fault: Arc::new(Mutex::new(None)),
             #[cfg(test)]
@@ -974,13 +1015,25 @@ impl HubStore {
             .join("imports")
     }
 
-    /// Atomically claim the singleton supervised-collector lease. A live
-    /// predecessor cannot be displaced; an expired predecessor can be
-    /// replaced without deleting its crash evidence first.
+    /// Without the runtime's exclusive process admission only an expired
+    /// lease can be replaced.
     pub(crate) fn acquire_supervised_collector_lease(
         &self,
         now_ms: i64,
     ) -> Result<SupervisedCollectorLease, StoreError> {
+        self.acquire_admitted_collector_lease(now_ms, None)
+    }
+
+    /// The kernel releases the directory lock on process death. On Linux
+    /// a different holder of exactly that lock can prove the predecessor
+    /// has exited, without waiting a full lease after a service restart.
+    /// Neither a second run within one lifetime nor a copied catalogue can.
+    pub(crate) fn acquire_admitted_collector_lease(
+        &self,
+        now_ms: i64,
+        admission: Option<&crate::hub_user_process::AdmittedUserHub>,
+    ) -> Result<SupervisedCollectorLease, StoreError> {
+        const WITNESS: &str = "collector_local_lease_v1";
         validate_timestamp("collector lease acquisition", now_ms)?;
         let lease_until_ms = supervised_collector_lease_deadline(now_ms)?;
         let lease = SupervisedCollectorLease {
@@ -990,10 +1043,54 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
+        if let Some(owner) = admission {
+            let directory = self
+                .database_path
+                .parent()
+                .expect("catalogue data directory");
+            owner
+                .assert_store_path(directory)
+                .map_err(|_| StoreError::SupervisedCollectorLeaseHeld)?;
+        }
+        #[cfg(target_os = "linux")]
+        let witness = admission.and_then(|owner| owner.collector_lock_witness());
+        #[cfg(not(target_os = "linux"))]
+        let witness: Option<([u8; 32], Uuid)> = None;
+
+        // Bind the proof to this lease, boot, lock and lifetime. An old
+        // marker surviving a release, downgrade or restore cannot authorise
+        // replacing a different lease. Missing evidence uses normal expiry.
+        let marker = |scope: [u8; 32], lifetime: Uuid, instance: &str| {
+            let hash = Sha256::new()
+                .chain_update(scope)
+                .chain_update(lifetime.as_bytes())
+                .chain_update(instance.as_bytes())
+                .finalize();
+            format!("{lifetime}:{}", hex::encode(hash))
+        };
+        let mut restarted = false;
+        if let Some((scope, lifetime)) = witness {
+            let previous: Option<String> = transaction
+                .query_row(
+                    "SELECT instance_id FROM supervised_collector_lease
+                      WHERE singleton_id = 1 AND heartbeat_at_ms <= ?1 AND lease_until_ms > ?1",
+                    [now_ms],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(StoreError::Query)?;
+            if let Some(instance) = previous
+                && let Some(saved) = metadata_value_in(&transaction, WITNESS)?
+                && let Some((token, _)) = saved.split_once(':')
+                && let Ok(prior) = Uuid::parse_str(token)
+            {
+                restarted = prior != lifetime && saved == marker(scope, prior, &instance);
+            }
+        }
         // The predecessor's heartbeat is the only record of when it fell silent and
         // the replacement overwrites it, so the downtime it starts is made durable in
         // this same transaction (C3 R8, B2 round 3, MIG-R3-1).
-        Self::record_predecessor_downtime_in_transaction(&transaction, now_ms)?;
+        Self::record_predecessor_downtime_in_transaction(&transaction, now_ms, restarted)?;
         let changed = transaction
             .execute(
                 "INSERT INTO supervised_collector_lease(
@@ -1006,11 +1103,20 @@ impl HubStore {
                     started_at_ms = excluded.started_at_ms,
                     heartbeat_at_ms = excluded.heartbeat_at_ms,
                     lease_until_ms = excluded.lease_until_ms
-                 WHERE supervised_collector_lease.lease_until_ms <= excluded.heartbeat_at_ms",
-                params![lease.instance_id.to_string(), now_ms, lease_until_ms],
+                 WHERE supervised_collector_lease.lease_until_ms <= excluded.heartbeat_at_ms OR ?4",
+                params![
+                    lease.instance_id.to_string(),
+                    now_ms,
+                    lease_until_ms,
+                    restarted
+                ],
             )
             .map_err(StoreError::SupervisedCollectorLeaseWrite)?;
         if changed == 1 {
+            if let Some((scope, lifetime)) = witness {
+                let proof = marker(scope, lifetime, &lease.instance_id.to_string());
+                put_metadata_in(&transaction, WITNESS, &proof)?;
+            }
             transaction
                 .commit()
                 .map_err(StoreError::SupervisedCollectorLeaseWrite)?;
@@ -1032,8 +1138,16 @@ impl HubStore {
         now_ms: i64,
     ) -> Result<(), StoreError> {
         validate_timestamp("collector heartbeat", now_ms)?;
+        #[cfg(target_os = "linux")]
+        self.check_recording_space(true);
         let lease_until_ms = supervised_collector_lease_deadline(now_ms)?;
         let connection = self.open()?;
+        // This renewal runs on an async worker every five seconds. The
+        // ordinary SQLite wait can consume the entire interval, repeatedly
+        // delaying vehicle reads. A busy renewal already retries next tick.
+        connection
+            .busy_timeout(Duration::from_millis(250))
+            .map_err(StoreError::SupervisedCollectorLeaseWrite)?;
         let changed = connection
             .execute(
                 "UPDATE supervised_collector_lease
@@ -1178,9 +1292,22 @@ impl HubStore {
     }
 
     fn verify_active_published_content_metadata(&self) -> Result<(), StoreError> {
+        self.verify_published_metadata_with(|| {})
+    }
+
+    fn verify_published_metadata_with(
+        &self,
+        after_pack_map: impl FnOnce(),
+    ) -> Result<(), StoreError> {
         type PackCatalogueEntry = (String, i64, String, i64, i64);
 
-        let connection = self.open_read_only_connection()?;
+        // A writer may publish a successor between any two reads. Bind
+        // every manifest, physical admission and lineage to the pack map
+        // of the same read transaction, without taking the writer gate.
+        let catalogue_reader = self.open_read_only_connection()?;
+        let connection = catalogue_reader
+            .unchecked_transaction()
+            .map_err(StoreError::Begin)?;
         let pack_rows = connection
             .prepare(
                 "SELECT sha256, snapshot_id, ordinal, relative_path,
@@ -1266,22 +1393,14 @@ impl HubStore {
             .map_err(StoreError::Query)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(StoreError::Query)?;
-        // Pin the admission and its chunk rows to the same catalogue snapshot
-        // while a physical head can be replaced by another connection.
-        let physical_catalogue = connection.unchecked_transaction().map_err(StoreError::Begin)?;
-        for (digest, _, bytes) in pending_physical_v3_pack_rows(&physical_catalogue)? {
+        for (digest, _, bytes) in pending_physical_v3_pack_rows(&connection)? {
             self.verify_catalogued_pack_file_metadata(&digest, bytes)?;
         }
-        drop(physical_catalogue);
-        drop(connection);
+        after_pack_map();
         for vehicle_id in lineage_vehicle_ids {
             let vehicle_id = Uuid::parse_str(&vehicle_id)
                 .map_err(|_| StoreError::InvalidStoredUuid("lineage vehicle"))?;
-            let lineage = self
-                .lineage_manifest_for_vehicle_with_verification(
-                    vehicle_id,
-                    LineagePackVerification::MetadataOnly,
-                )?
+            let lineage = Self::lineage_manifest_in(&connection, vehicle_id)?
                 .ok_or(StoreError::LineageCatalogConflict)?;
             for pack in lineage
                 .base
@@ -1289,6 +1408,7 @@ impl HubStore {
                 .iter()
                 .chain(lineage.deltas.iter().map(|delta| &delta.pack))
             {
+                self.verify_lineage_pack_metadata(pack)?;
                 verify_transport_pack_catalogue_binding(&catalogue, pack)?;
             }
         }

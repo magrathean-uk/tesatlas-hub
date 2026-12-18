@@ -258,14 +258,54 @@ pub fn next_due_ms(
     started_ms: i64,
     now_ms: i64,
 ) -> i64 {
-    let base = match state.last_success_ms {
-        Some(success) => success.min(now_ms).saturating_add(settings.interval_ms),
-        None => started_ms.saturating_add(settings.startup_delay_ms),
-    };
-    match (state.last_failure_code.as_ref(), state.last_attempt_ms) {
-        (Some(_), Some(attempt)) => base.max(attempt.min(now_ms).saturating_add(settings.retry_ms)),
-        _ => base,
+    Deadline::loaded(settings, state, started_ms, now_ms).at_ms
+}
+
+/// Only recorded run times go to disk. The active timer remembers the
+/// first observation of a backward clock step, so its deadline does not
+/// move forward again on each poll.
+#[derive(Clone, Copy)]
+struct Deadline {
+    at_ms: i64,
+    wait_ms: i64,
+}
+impl Deadline {
+    fn after(anchor_ms: i64, wait_ms: i64) -> Self {
+        Self {
+            at_ms: anchor_ms.saturating_add(wait_ms),
+            wait_ms,
+        }
     }
+    fn observe(&mut self, now_ms: i64) -> i64 {
+        self.at_ms = self.at_ms.min(now_ms.saturating_add(self.wait_ms));
+        self.at_ms
+    }
+    fn defer_retry(&mut self, attempted_ms: i64, retry_ms: i64) {
+        let retry = Self::after(attempted_ms, retry_ms);
+        if retry.at_ms >= self.at_ms {
+            *self = retry;
+        }
+    }
+    fn loaded(
+        settings: &BackupSettings,
+        state: &ScheduleState,
+        started_ms: i64,
+        now_ms: i64,
+    ) -> Self {
+        let mut due = match state.last_success_ms {
+            Some(success) => Self::after(success, settings.interval_ms),
+            None => Self::after(started_ms, settings.startup_delay_ms),
+        };
+        if let (Some(_), Some(attempt)) = (&state.last_failure_code, state.last_attempt_ms) {
+            due.defer_retry(attempt, settings.retry_ms);
+        }
+        due.observe(now_ms);
+        due
+    }
+}
+struct ScheduleProgress {
+    recorded: ScheduleState,
+    due: Deadline,
 }
 
 /// The outcome of one timer step.
@@ -285,10 +325,9 @@ struct Shared {
     settings: BackupSettings,
     runner: Arc<dyn BackupRunner>,
     state_path: PathBuf,
-    started_ms: i64,
     running: AtomicBool,
     cancel: Arc<AtomicBool>,
-    state: Mutex<ScheduleState>,
+    state: Mutex<ScheduleProgress>,
     /// The latest failure's message, kept in memory only (the state file
     /// holds codes, never text), so status can show the service's words.
     last_failure_message: Mutex<Option<String>>,
@@ -368,15 +407,27 @@ impl Shared {
         }
     }
 
-    fn execute(
+    fn execute_manual(&self, job: &BackupJob, now_ms: i64) -> Result<Value, OperatorRefusal> {
+        let slot = RunSlot::take(&self.running)?;
+        self.execute_held(slot, job, now_ms, false)
+    }
+
+    fn execute_held(
         &self,
+        _slot: RunSlot<'_>,
         job: &BackupJob,
         now_ms: i64,
         scheduled: bool,
     ) -> Result<Value, OperatorRefusal> {
-        let _slot = RunSlot::take(&self.running)?;
         let result = self.runner.run(job);
-        let mut state = lock(&self.state);
+        let mut progress = lock(&self.state);
+        if result.is_ok() {
+            progress.due = Deadline::after(now_ms, self.settings.interval_ms);
+        } else {
+            progress.due.observe(now_ms);
+            progress.due.defer_retry(now_ms, self.settings.retry_ms);
+        }
+        let state = &mut progress.recorded;
         state.last_attempt_ms = Some(now_ms);
         match &result {
             Ok(report) => {
@@ -405,9 +456,9 @@ impl Shared {
             }
         }
         *lock(&self.last_failure_message) = result.as_ref().err().map(|refusal| refusal.message.clone());
-        let schedule_saved = self.save_state(&state);
-        self.reconcile_failure_alerts(&mut state, schedule_saved);
-        drop(state);
+        let schedule_saved = self.save_state(state);
+        self.reconcile_failure_alerts(state, schedule_saved);
+        drop(progress);
         self.wake.notify_all();
         result
     }
@@ -426,9 +477,11 @@ impl Shared {
         if !self.settings.enabled {
             return Tick::Disabled;
         }
-        let due = next_due_ms(&self.settings, &lock(&self.state), self.started_ms, now_ms);
+        let due = lock(&self.state).due.observe(now_ms);
         if now_ms < due {
-            return Tick::NotDue { wait_ms: due - now_ms };
+            return Tick::NotDue {
+                wait_ms: due.saturating_sub(now_ms),
+            };
         }
         if (self.paused)() {
             return Tick::Busy;
@@ -436,10 +489,30 @@ impl Shared {
         let Some(job) = self.scheduled_job() else {
             return Tick::Disabled;
         };
-        match self.execute(&job, now_ms, true) {
+        let Ok(slot) = RunSlot::take(&self.running) else {
+            return Tick::Busy;
+        };
+        // A manual run can finish between the timer check and taking
+        // the slot. Its recorded deadline wins over the older tick.
+        let due = lock(&self.state).due.at_ms;
+        if now_ms < due {
+            return Tick::NotDue {
+                wait_ms: due.saturating_sub(now_ms),
+            };
+        }
+        match self.execute_held(slot, &job, now_ms, true) {
             Err(refusal) if refusal.code == BACKUP_RUNNING => Tick::Busy,
-            Ok(_) => {
-                tracing::info!("scheduled backup finished");
+            Ok(report) => {
+                // The archive was verified. A retention failure needs attention
+                // without retrying a successful run or logging paths in the error.
+                if report.get("rotationError").is_some_and(Value::is_string) {
+                    tracing::warn!(
+                        code = "backup_retention_incomplete",
+                        "scheduled backup saved, but retention was incomplete. Check destination space and permissions"
+                    );
+                } else {
+                    tracing::info!("scheduled backup finished");
+                }
                 Tick::Ran(Ok(()))
             }
             Err(refusal) => {
@@ -456,8 +529,8 @@ impl Shared {
                 Tick::NotDue { wait_ms } => wait_ms,
                 Tick::Busy => BUSY_RECHECK_MS,
                 Tick::Ran(_) => {
-                    next_due_ms(&self.settings, &lock(&self.state), self.started_ms, wall_ms())
-                        - wall_ms()
+                    let now = wall_ms();
+                    lock(&self.state).due.observe(now).saturating_sub(now)
                 }
             };
             let wait = Duration::from_millis(
@@ -506,20 +579,23 @@ impl BackupScheduler {
     ) -> std::io::Result<Self> {
         let enabled = settings.enabled;
         let loaded = state::load(&state_path);
+        let due = Deadline::loaded(&settings, &loaded, started_ms, started_ms);
         let shared = Arc::new(Shared {
             settings,
             runner,
             state_path,
-            started_ms,
             running: AtomicBool::new(false),
             cancel: Arc::new(AtomicBool::new(false)),
-            state: Mutex::new(loaded),
+            state: Mutex::new(ScheduleProgress {
+                recorded: loaded,
+                due,
+            }),
             last_failure_message: Mutex::new(None),
             paused,
             wake: Condvar::new(),
             wake_lock: Mutex::new(()),
         });
-        shared.reconcile_failure_alerts(&mut lock(&shared.state), true);
+        shared.reconcile_failure_alerts(&mut lock(&shared.state).recorded, true);
         let thread = if enabled && spawn_timer {
             let timer = Arc::clone(&shared);
             Some(
@@ -586,7 +662,7 @@ impl BackupScheduler {
             cancel: Arc::clone(&self.shared.cancel),
             scratch: settings.scratch.clone(),
         };
-        let mut report = self.shared.execute(&job, wall_ms(), false)?;
+        let mut report = self.shared.execute_manual(&job, wall_ms())?;
         if let Value::Object(map) = &mut report {
             map.insert("trigger".to_owned(), Value::from("manual"));
         }
@@ -595,7 +671,7 @@ impl BackupScheduler {
 
     /// The remembered times, for status.
     pub fn last(&self) -> ScheduleState {
-        lock(&self.shared.state).clone()
+        lock(&self.shared.state).recorded.clone()
     }
 
     /// The schedule's state for `backup-status` (M06-T04): read-only, with no
@@ -609,11 +685,13 @@ impl BackupScheduler {
     fn status_at(&self, now_ms: i64) -> Value {
         let shared = &self.shared;
         let settings = &shared.settings;
-        let state = self.last();
+        let (state, mut due) = {
+            let progress = lock(&shared.state);
+            (progress.recorded.clone(), progress.due)
+        };
         let configured =
             settings.destination.is_some() && settings.password.is_some();
-        let next_run_ms = (settings.enabled && configured)
-            .then(|| next_due_ms(settings, &state, shared.started_ms, now_ms));
+        let next_run_ms = (settings.enabled && configured).then(|| due.observe(now_ms));
         let message = lock(&shared.last_failure_message).clone();
         let blocked = state.last_failure_code.as_deref() == Some(BACKUP_BLOCKED);
         serde_json::json!({

@@ -70,6 +70,10 @@ fn position_from_sample(
 /// movement trigger, so the unit has one notion of "moved".
 pub(crate) const K_DMIN_KM: f64 = 0.1;
 
+/// The source recorder's minimum measured distance. Use the same
+/// threshold for the discrepancy warning when no trip was retained.
+const MIN_MEASURED_TRIP_KM: f64 = 0.01;
+
 /// Longest time between two standalone positions of a parked car (C1 R53):
 /// 15 minutes.
 ///
@@ -107,6 +111,12 @@ pub(crate) const K_ELEV_MAX: i64 = 9_000;
 /// bound, more useful than null for an implausible but possible extreme;
 /// positions keep raw elevations, so the exact figure stays recomputable.
 pub(crate) const K_SMALLINT_MAX: i64 = 32_767;
+
+/// The source rounds elapsed minutes to the nearest integer for both
+/// sessions (R49). Retain the exact boundaries even at the R50 limit.
+fn duration_minutes(start_ms: i64, end_ms: i64) -> i64 {
+    (end_ms.saturating_sub(start_ms).saturating_add(30_000) / 60_000).clamp(0, K_SMALLINT_MAX)
+}
 
 /// Most lead checkpoints an open drive holds (C1 R87): 4.
 ///
@@ -177,7 +187,7 @@ struct DrivePoint {
 /// it would need lookahead or tuning without a Hub measurement. The invariant
 /// `ascent - descent == last reference - first reference` makes the walk
 /// testable.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ElevationWalk {
     pub reference_m: Option<i64>,
     pub count: u32,
@@ -253,6 +263,7 @@ impl OpenDrive {
             outside_temp_sum: 0.0,
             outside_temp_count: 0,
             position_count: 0,
+            recorded_endpoints: None,
             last_position_date_ms: None,
             last_latitude: None,
             last_longitude: None,
@@ -279,6 +290,8 @@ impl OpenDrive {
             elevation_count: 0,
             odometer_coarse: false,
             walk_inherited: false,
+            poll_gap: None,
+            stream_gap: None,
             still_checkpoint: None,
             lead_checkpoints: Vec::new(),
             positions: Vec::new(),
@@ -327,32 +340,29 @@ fn fold_drive_point(
     );
     if let Some(position) = emitted {
         open.position_count = open.position_count.saturating_add(1);
+        if let Some(endpoints) = &mut open.recorded_endpoints {
+            endpoints.last_km = position.odometer;
+            if endpoints.moving_with_lead == 1
+                && position.date_ms > endpoints.first_ms
+                && point.evidence == DriveEvidence::Motion
+                && position.speed.is_some_and(|speed| speed > 0)
+            {
+                endpoints.moving_with_lead = 2;
+            }
+        }
         open.last_position_date_ms = Some(position.date_ms);
         open.last_latitude = Some(position.latitude);
         open.last_longitude = Some(position.longitude);
         let mut walk = open.elevation_walk();
         walk.step(position.elevation);
-        open.last_elevation = walk.reference_m;
-        open.elevation_count = walk.count;
-        open.elevation_ascent = walk.ascent_m;
-        open.elevation_descent = walk.descent_m;
+        open.store_elevation_walk(walk);
     }
     if let Some((latitude, longitude)) = point.coordinates {
         if open.start_latitude.is_none() || open.start_longitude.is_none() {
             open.start_latitude = Some(latitude);
             open.start_longitude = Some(longitude);
         }
-        if let (Some(start_latitude), Some(start_longitude)) =
-            (open.start_latitude, open.start_longitude)
-            && let (Ok(from), Ok(to)) = (
-                crate::location::Wgs84Point::new(start_latitude, start_longitude),
-                crate::location::Wgs84Point::new(latitude, longitude),
-            )
-        {
-            open.max_displacement_m = open
-                .max_displacement_m
-                .max(crate::location::great_circle_distance_m(from, to));
-        }
+        open.observe_displacement(latitude, longitude);
     }
     if let Some(odometer) = point.odometer_km.filter(|value| value.is_finite()) {
         // The lead taken from the parked snapshot stands as the previous
@@ -422,13 +432,7 @@ fn fold_drive_point(
         open.start_rated_range_km.get_or_insert(rated);
         open.last_rated_range_km = Some(rated);
     }
-    if let Some(speed) = point.speed {
-        open.speed_max = Some(open.speed_max.map_or(speed, |max| max.max(speed)));
-    }
-    if let Some(power) = point.power {
-        open.power_max = Some(open.power_max.map_or(power, |max| max.max(power)));
-        open.power_min = Some(open.power_min.map_or(power, |min| min.min(power)));
-    }
+    open.observe_extrema(point.speed, point.power);
     if let Some(temp) = point.outside_temp {
         open.outside_temp_sum += temp;
         open.outside_temp_count = open.outside_temp_count.saturating_add(1);
@@ -636,6 +640,12 @@ fn fold_energy_counter(open: &mut OpenCharge, counter: f64) {
                 open.max_energy_added = Some(counter);
                 take_session_fee(open);
             } else {
+                if open.continues_plug_in == Some(true) && counter < baseline {
+                    open.initial_dip = Some(CounterDip {
+                        first_kwh: counter,
+                        peak_kwh: counter,
+                    });
+                }
                 open.max_energy_added = Some(baseline.max(counter));
             }
         }
@@ -648,6 +658,9 @@ fn fold_energy_counter(open: &mut OpenCharge, counter: f64) {
             }
         }
     }
+    if let Some(dip) = &mut open.initial_dip {
+        dip.peak_kwh = dip.peak_kwh.max(counter);
+    }
     open.first_energy_added = Some(baseline);
     open.last_energy_added = Some(counter);
 }
@@ -658,6 +671,7 @@ fn fold_energy_counter(open: &mut OpenCharge, counter: f64) {
 fn take_session_fee(open: &mut OpenCharge) {
     if open.continues_plug_in == Some(true) {
         open.continues_plug_in = Some(false);
+        open.initial_dip = None;
     }
 }
 
@@ -807,10 +821,20 @@ fn finalize_drive(
             |end| end.max(open.effective_last_folded_ms()),
         )
         .max(open.start_date_ms);
+    // A first reading fills both extrema. Only a later fold (including
+    // a fold after a parked lead) has a previous maximum to compare with.
+    // Keep a measured nonzero span from older or imported state.
+    let fine_pair = open
+        .odometer_history
+        .as_ref()
+        .is_some_and(|history| history.fine.maximum_before_previous.is_some());
     // R46: odometer-based only; GPS path length is never substituted.
     let distance_km = match (open.first_odometer, open.last_odometer) {
         (Some(first), Some(last))
-            if first.is_finite() && last.is_finite() && open.odometer_is_known() =>
+            if first.is_finite()
+                && last.is_finite()
+                && open.odometer_is_known()
+                && (last > first || open.odometer_coarse || fine_pair) =>
         {
             Some((last - first).max(0.0))
         }
@@ -820,14 +844,16 @@ fn finalize_drive(
         || distance_km.is_some_and(|distance| distance >= K_DMIN_KM)
         || ((distance_km.is_none() || open.odometer_coarse)
             && open.max_displacement_m >= K_DMIN_KM * 1000.0);
-    if !kept {
+    let distance_km = if kept {
+        distance_km
+    } else if let Some(measured) = open.measured_short_distance() {
+        // Keep the same trusted, time-bounded parked odometer as a
+        // longer drive without moving the first position or time.
+        distance_km.filter(|km| *km >= measured).or(Some(measured))
+    } else {
         return Ok(None);
-    }
-    // R49: nearest minute (half away from zero), saturated at the smallint
-    // limit (R50).
-    let duration_min = ((end_date_ms - open.start_date_ms) as f64 / 60_000.0)
-        .round()
-        .min(K_SMALLINT_MAX as f64) as i64;
+    };
+    let duration_min = duration_minutes(open.start_date_ms, end_date_ms);
     let mean =
         |sum: f64, count: u32| (count > 0).then(|| round_to_precision(sum / f64::from(count), 1));
     let (ascent, descent) = open.elevation_walk().totals();
@@ -949,7 +975,7 @@ fn finalize_charge(
     if end_date_ms < open.start_date_ms {
         return Err(LifecycleError::InvalidTimeline);
     }
-    let duration_min = ((end_date_ms - open.start_date_ms) / 60_000).clamp(0, K_SMALLINT_MAX);
+    let duration_min = duration_minutes(open.start_date_ms, end_date_ms);
     let outside_temp_avg = if open.outside_temp_count > 0 {
         Some(open.outside_temp_sum / f64::from(open.outside_temp_count))
     } else {
@@ -1823,6 +1849,8 @@ fn fold_into_open_drive(
             .last_drive_timestamp_ms
             .is_none_or(|watermark| t > watermark);
     if let Some(open) = state.open_drive.as_mut() {
+        open.poll_gap = open.poll_position_gap(observation, position.as_ref());
+        open.record_stream_gap(observation, position.as_ref());
         // (a) A fresh motion family at t removes every cut at or before t.
         if observation.fresh.motion {
             open.lead_checkpoints.retain(|checkpoint| checkpoint.cut_ms > t);
@@ -1970,7 +1998,12 @@ fn record_drive_close_references(state: &mut OpenSessionState, open: &OpenDrive)
         ideal_range_km: open.end_ideal_range_km,
         rated_range_km: open.last_rated_range_km,
         odometer_km: open.last_odometer.filter(|_| open.odometer_is_known()),
-        odometer_coarse: open.odometer_coarse,
+        // The drive flag remembers any coarse sample for displacement
+        // fallback. The parked comparison needs the retained reading's class.
+        odometer_coarse: open.odometer_coarse
+            && !open.odometer_history.as_ref().is_some_and(|history| {
+                history.fine.previous.is_some() && history.fine.previous == open.last_odometer
+            }),
         latitude: open.last_latitude.or(open.start_latitude),
         longitude: open.last_longitude.or(open.start_longitude),
         energy_added_kwh: open.last_charge_energy_added,
@@ -2071,6 +2104,7 @@ impl OpenCharge {
             ratio_added_kwh: 0.0,
             fully_powered: false,
             pre_sample_kwh: None,
+            initial_dip: None,
             pending_counter_reset_kwh: None,
             counter_reading_unresolved: false,
             phase_count: None,
@@ -2560,7 +2594,9 @@ fn charge_open_step(
     });
     let snapshot = state.parked_snapshot.as_ref();
     let unmoved = snapshot.is_some_and(|snapshot| {
-        movement_between(snapshot.odometer_km, parsed.odometer) == Movement::Unmoved
+        let mixed = snapshot.odometer_coarse != (parsed.kind != SourceKind::Full);
+        let tolerance = if mixed { K_ODO_MIXED_KM } else { K_DMIN_KM };
+        movement_with_tolerance(snapshot.odometer_km, odometer, tolerance) == Movement::Unmoved
     });
     let after_closed = delta
         .drives
@@ -2586,7 +2622,8 @@ fn charge_open_step(
             let Some(snapshot) = snapshot else {
                 return Ok(());
             };
-            let Some(after_gap) = after_gap_charge(snapshot, parsed, observation.charge) else {
+            let Some(after_gap) = after_gap_charge(snapshot, parsed, observation.charge, unmoved)
+            else {
                 // Retain one rejected completed sample. Only its very next
                 // fresh battery reading may contradict the fall; persistent
                 // changes are never removed from derived history.
@@ -2904,5 +2941,56 @@ fn parked_snapshot_step(state: &mut OpenSessionState, observation: &Observation<
         snapshot.at_ms = Some(snapshot.at_ms.map_or(parsed.charge_timestamp_ms, |at| {
             at.max(parsed.charge_timestamp_ms)
         }));
+    }
+}
+
+/// Compare two parked readings from full polls. A stream can round
+/// up or down and must neither supply nor overwrite the fine anchor.
+/// The count describes evidence of movement without a saved journey.
+/// It is never an inferred trip, route point or start time.
+fn note_unaccounted_movement(
+    state: &mut OpenSessionState,
+    observation: &Observation<'_>,
+    delta: &LifecycleDelta,
+) {
+    if !delta.drives.is_empty() || state.service_mode == Some(true) {
+        state.parked_odometer = None;
+    }
+    if state.open_drive.is_some()
+        || state.service_mode == Some(true)
+        || observation.drive != DriveEvidence::Park
+        || observation.parsed.kind != SourceKind::Full
+        || !observation.fresh.odometer
+    {
+        return;
+    }
+    let Some(km) = observation
+        .parsed
+        .odometer
+        .filter(|v| v.is_finite() && *v >= 0.0)
+    else {
+        return;
+    };
+    let at = observation.parsed.vehicle_timestamp_ms;
+    note_parked_advance(state, at, km);
+    state.parked_odometer = Some((at, km));
+}
+
+/// A later fine reading can prove travel outside the recorded route.
+/// Consume the parked anchor on a warning so that closing the drive
+/// cannot count the same interval twice.
+fn note_parked_advance(state: &mut OpenSessionState, at: i64, km: f64) {
+    if let Some((previous_at_ms, previous)) = state.parked_odometer
+        && at > previous_at_ms
+        && km - previous >= MIN_MEASURED_TRIP_KM
+    {
+        state.parked_odometer = None;
+        state.unaccounted_movement = Some(UnaccountedMovement {
+            count: state
+                .unaccounted_movement
+                .map_or(1, |m| m.count.saturating_add(1)),
+            previous_at_ms,
+            observed_at_ms: at,
+        });
     }
 }

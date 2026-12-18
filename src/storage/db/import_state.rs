@@ -604,10 +604,192 @@ fn finish_source_db_projection_state_transfer<T>(
     }
 }
 
-/// Set-based counterpart of
-/// [`replace_source_db_import_projection_state_in_transaction`]. The source
-/// was authenticated while attached read-only, so this writes one SQLite
-/// `INSERT … SELECT` rather than crossing Rust for every source fact.
+/// The sealed transfer contains the whole history. Compare its ordered keys
+/// against one catalogue snapshot before taking the writer, so clients can
+/// still lease the packs they fetch during a long scan. All legitimate
+/// changes to these rows publish their source/base/car and import sequence
+/// atomically. Recheck that predecessor under the writer before installing.
+struct PreparedProjectionDelta {
+    vehicle_id: Uuid,
+    head_sequence: i64,
+    remove: Vec<(i64, i64)>,
+    write: Vec<ProjectionFact>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProjectionFact {
+    key: (i64, i64),
+    car_id: i64,
+    digest: [u8; 32],
+}
+
+impl ProjectionFact {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            key: (row.get(0)?, row.get(1)?),
+            car_id: row.get(2)?,
+            digest: row.get(3)?,
+        })
+    }
+}
+
+impl PreparedProjectionDelta {
+    fn prepare(
+        connection: &mut Connection,
+        binding: &ProjectionBinding,
+        base_snapshot_id: Uuid,
+        transfer: &SourceDbProjectionStateTransfer,
+    ) -> Result<Option<Self>, StoreError> {
+        // Bound scratch space to a few MiB even for a wholesale source
+        // rewrite. Dense changes retain the existing set-based installer.
+        const MAX_CHANGES: usize = 65_536;
+        let snapshot = connection
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(StoreError::Begin)?;
+        let vehicle_id = binding.vehicle_id;
+        let vehicle_key = vehicle_id.to_string();
+        let head_sequence = snapshot
+            .query_row(
+                concat!(
+                    "SELECT head_sequence FROM ",
+                    crate::db::import_table_names::import_projection_state_heads_table!(),
+                    " WHERE vehicle_id = ?1 AND source_id = ?2
+                    AND base_snapshot_id = ?3 AND selected_car_id = ?4"
+                ),
+                params![
+                    &vehicle_key,
+                    binding.account_id.to_string(),
+                    base_snapshot_id.to_string(),
+                    binding.selected_car_id
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::LineageCatalog)?;
+        let Some(head_sequence) = head_sequence else {
+            // The installer distinguishes a missing state from a mismatched binding.
+            return Ok(None);
+        };
+        let mut delta = Self {
+            vehicle_id,
+            head_sequence,
+            remove: Vec::new(),
+            write: Vec::new(),
+        };
+        let mut prior = snapshot
+            .prepare(concat!(
+                "SELECT entity_ordinal, entity_id, car_id, projection_sha256 FROM ",
+                crate::db::import_table_names::import_projection_state_rows_table!(),
+                " WHERE vehicle_id = ?1 ORDER BY entity_ordinal, entity_id"
+            ))
+            .map_err(StoreError::LineageCatalog)?;
+        let mut target = snapshot
+            .prepare(concat!(
+                "SELECT entity_ordinal, entity_id, car_id, projection_sha256 FROM ",
+                crate::db::import_table_names::import_state_spool_alias!(),
+                ".current_rows ORDER BY entity_ordinal, entity_id"
+            ))
+            .map_err(StoreError::LineageCatalog)?;
+        let mut old = prior
+            .query_map([vehicle_key], ProjectionFact::read)
+            .map_err(StoreError::LineageCatalog)?;
+        let new = target
+            .query_map([], ProjectionFact::read)
+            .map_err(StoreError::LineageCatalog)?;
+        let mut advance = || old.next().transpose().map_err(StoreError::LineageCatalog);
+        let mut previous = advance()?;
+        let mut rows = 0_u64;
+        for row in new {
+            let row = row.map_err(StoreError::LineageCatalog)?;
+            rows += 1;
+            while let Some(deleted) = previous.filter(|old| old.key < row.key) {
+                delta.remove.push(deleted.key);
+                if delta.change_count() > MAX_CHANGES {
+                    return Ok(None);
+                }
+                previous = advance()?;
+            }
+            if previous != Some(row) {
+                delta.write.push(row);
+                if delta.change_count() > MAX_CHANGES {
+                    return Ok(None);
+                }
+            }
+            if previous.is_some_and(|old| old.key == row.key) {
+                previous = advance()?;
+            }
+        }
+        while let Some(deleted) = previous {
+            delta.remove.push(deleted.key);
+            if delta.change_count() > MAX_CHANGES {
+                return Ok(None);
+            }
+            previous = advance()?;
+        }
+        if rows != transfer.stats().row_count {
+            return Err(StoreError::LineageCatalogConflict);
+        }
+        Ok(Some(delta))
+    }
+
+    fn change_count(&self) -> usize {
+        self.remove.len() + self.write.len()
+    }
+
+    fn install(&self, transaction: &Transaction<'_>) -> Result<(), StoreError> {
+        let vehicle_key = self.vehicle_id.to_string();
+        let mut delete = transaction
+            .prepare(concat!(
+                "DELETE FROM ",
+                crate::db::import_table_names::import_projection_state_rows_table!(),
+                " WHERE vehicle_id = ?1 AND entity_ordinal = ?2 AND entity_id = ?3"
+            ))
+            .map_err(StoreError::LineageCatalog)?;
+        let mut write = transaction
+            .prepare(concat!(
+                "INSERT INTO ",
+                crate::db::import_table_names::import_projection_state_rows_table!(),
+                "(vehicle_id, entity_ordinal, entity_id, car_id, projection_sha256)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(vehicle_id, entity_ordinal, entity_id) DO UPDATE SET
+                car_id = excluded.car_id, projection_sha256 = excluded.projection_sha256"
+            ))
+            .map_err(StoreError::LineageCatalog)?;
+        // The complete target count was checked on the guarded snapshot.
+        // Require every planned change instead of recounting the full history.
+        for &(ordinal, id) in &self.remove {
+            if delete
+                .execute(params![&vehicle_key, ordinal, id])
+                .map_err(StoreError::LineageCatalog)?
+                != 1
+            {
+                return Err(StoreError::LineageCatalogConflict);
+            }
+        }
+        for row in &self.write {
+            if write
+                .execute(params![
+                    &vehicle_key,
+                    row.key.0,
+                    row.key.1,
+                    row.car_id,
+                    row.digest
+                ])
+                .map_err(StoreError::LineageCatalog)?
+                != 1
+            {
+                return Err(StoreError::LineageCatalogConflict);
+            }
+        }
+        Ok(())
+    }
+}
+
+enum ProjectionInstall<'a> {
+    Base,
+    Successor(Option<&'a PreparedProjectionDelta>),
+}
+
 fn replace_source_db_import_projection_state_from_attached_in_transaction(
     transaction: &Transaction<'_>,
     vehicle_id: Uuid,
@@ -616,7 +798,7 @@ fn replace_source_db_import_projection_state_from_attached_in_transaction(
     head_sequence: u64,
     selected_car_id: i64,
     transfer: &SourceDbProjectionStateTransfer,
-    allow_create: bool,
+    install: ProjectionInstall<'_>,
 ) -> Result<(), StoreError> {
     if vehicle_id.is_nil()
         || source_id.is_nil()
@@ -669,27 +851,35 @@ fn replace_source_db_import_projection_state_from_attached_in_transaction(
     if !binding_matches {
         return Err(StoreError::LineageCatalogConflict);
     }
-    let existing: Option<(String, String, i64)> = transaction
+    let existing: Option<(String, String, i64, i64)> = transaction
         .query_row(
             concat!(
-                "SELECT source_id, base_snapshot_id, selected_car_id
+                "SELECT source_id, base_snapshot_id, selected_car_id, head_sequence
                FROM ",
                 crate::db::import_table_names::import_projection_state_heads_table!(),
                 " WHERE vehicle_id = ?1"
             ),
             params![vehicle_key.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
         .map_err(StoreError::LineageCatalog)?;
-    if let Some((stored_source_id, stored_base_snapshot_id, stored_selected_car_id)) = existing {
+    if let Some((
+        stored_source_id,
+        stored_base_snapshot_id,
+        stored_selected_car_id,
+        stored_sequence,
+    )) = existing
+    {
         if stored_source_id != source_id.to_string()
             || stored_base_snapshot_id != base_snapshot_id.to_string()
             || stored_selected_car_id != selected_car_id
+            || matches!(install, ProjectionInstall::Successor(Some(delta))
+                if delta.vehicle_id != vehicle_id || delta.head_sequence != stored_sequence)
         {
             return Err(StoreError::LineageCatalogConflict);
         }
-    } else if !allow_create {
+    } else if !matches!(install, ProjectionInstall::Base) {
         return Err(StoreError::SourceDbImportProjectionStateMissing(vehicle_id));
     }
     transaction
@@ -711,6 +901,9 @@ fn replace_source_db_import_projection_state_from_attached_in_transaction(
             ],
         )
         .map_err(StoreError::LineageCatalog)?;
+    if let ProjectionInstall::Successor(Some(delta)) = install {
+        return delta.install(transaction);
+    }
     transaction
         .execute(
             concat!(

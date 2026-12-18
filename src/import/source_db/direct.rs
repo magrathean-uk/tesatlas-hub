@@ -43,13 +43,14 @@ use crate::{
         SourceDbPosition, SourceDbPositionPhysicalV2_2, SourceDbProjectionError, SourceDbSettingsPhysicalV2_2, SourceDbState,
         SourceDbUpdate, SourceDbUpdatePhysicalV2_2, project_car, project_charge,
         project_charge_sample, project_drive, project_position, project_state, project_update,
+        retain_current_open_state,
     },
     source_db_reader::{
         SourceDbReadLimits, SourceDbReaderError, SourceDbSchemaInfo, SourceReadBudget,
         binary_copy_sql, charge_copy_types, decode_binary_charge, decode_binary_position,
         PostgresFailure, open_bounded_copy, open_exported_snapshot_lease,
         open_snapshot_capture_lane, position_copy_types, source_reply_deadline,
-        within_source_reply_deadline,
+        within_source_reply_deadline, optional_timestamp_ms, required_timestamp_ms,
         query_bounded, read_addresses, read_car_and_car_settings_v2_2, read_cars,
         read_charging_processes, read_drives, read_geofences, read_open_session_in_client, read_settings_v2_2, read_updates_v2_2,
         drive_positions_binary_copy_sql, related_positions_binary_copy_sql,
@@ -122,6 +123,7 @@ pub(crate) struct DirectSnapshotCapture {
     pub materialised_charges: Vec<ProjectionCharge>,
     pub updates_v2_2: DirectUpdatesSourceV2_2,
     pub open_session: SourceDbOpenSession,
+    pub standalone_history: Option<OwnedSourceDbStage>,
     pub physical_stage: Option<crate::source_db_stage::OwnedSourceDbStage>,
     pub compatibility_charge_samples: Option<crate::source_db_stage::OwnedSourceDbStage>,
     pub position_checkpoint: Option<crate::source_db_reader::SourceDbPositionCheckpoint>,
@@ -456,6 +458,10 @@ where
                 schema.clone(),
                 progress.clone(),
                 physical_stage.as_mut().map(OwnedSourceDbStage::stage_mut),
+                match stage_capture {
+                    DirectStageCapture::None => None,
+                    DirectStageCapture::ChargeSamples(dir) | DirectStageCapture::PhysicalHistory(dir) => Some(dir),
+                },
             )
             .await
             {
@@ -538,6 +544,7 @@ async fn write_direct_full_snapshot_once(
     schema: SourceDbSchemaInfo,
     progress: SourceDbMigrationProgressReporter,
     physical_positions: Option<&mut SourceDbStage>,
+    imports_dir: Option<&Path>,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError> {
     let total_rows = direct_source_row_count(source_counts)?;
     progress.report(SourceDbMigrationPhase::Metadata, 0, total_rows);
@@ -670,6 +677,7 @@ async fn write_direct_full_snapshot_once(
         schema,
         progress,
         physical_positions,
+        imports_dir,
     )
     .await;
     let lane_finish = lane.finish().await;
@@ -924,15 +932,30 @@ async fn read_geofences_lane(
     }
 }
 
+/// Only the one-time bridge must reproduce a retired physical fingerprint.
+/// PostgreSQL rounded the old date expressions when casting them to bigint.
+/// All new publications and ordinary successors share the typed decoder.
+fn direct_dates(
+    row: &tokio_postgres::Row,
+    table: &'static str,
+) -> Result<(i64, Option<i64>), SourceDbDirectError> {
+    if let Some(start) = row.try_get("legacy_start_ms")? {
+        return Ok((start, row.try_get("legacy_end_ms")?));
+    }
+    Ok((
+        required_timestamp_ms(row, table, "start_date")?,
+        optional_timestamp_ms(row, table, "end_date")?,
+    ))
+}
+
 const DIRECT_UPDATES_SQL: &str = r#"
 SELECT
   "id",
   "car_id",
-  (EXTRACT(EPOCH FROM "start_date") * 1000)::bigint AS "start_date_ms",
-  CASE
-    WHEN "end_date" IS NULL THEN NULL
-    ELSE (EXTRACT(EPOCH FROM "end_date") * 1000)::bigint
-  END AS "end_date_ms",
+  "start_date",
+  "end_date",
+  CASE WHEN $4 THEN (EXTRACT(EPOCH FROM "start_date") * 1000)::bigint END AS "legacy_start_ms",
+  CASE WHEN $4 THEN (EXTRACT(EPOCH FROM "end_date") * 1000)::bigint END AS "legacy_end_ms",
   "version"::text AS "version"
 FROM "public"."updates"
 WHERE "car_id" = $1 AND "id" > $2
@@ -957,6 +980,7 @@ async fn read_direct_update_summary(
     selected_car_id: i64,
     selected_car_id_i16: i16,
     limits: SourceDbReadLimits,
+    legacy_bridge: bool,
 ) -> Result<DirectUpdateSummary, SourceDbDirectError> {
     let mut last_id = 0_i32;
     let page_size = i64::from(limits.page_size);
@@ -968,7 +992,7 @@ async fn read_direct_update_summary(
         let page = query_bounded(
             client,
             DIRECT_UPDATES_SQL,
-            &[&selected_car_id_i16, &last_id, &page_size],
+            &[&selected_car_id_i16, &last_id, &page_size, &legacy_bridge],
             "updates",
             limits.page_budget(),
         )
@@ -1022,11 +1046,12 @@ async fn read_direct_update_summary(
 fn direct_update_from_row(
     row: &tokio_postgres::Row,
 ) -> Result<SourceDbUpdate, SourceDbDirectError> {
+    let (start_date_ms, end_date_ms) = direct_dates(row, "updates")?;
     Ok(SourceDbUpdate {
         id: i64::from(row.try_get::<_, i32>("id")?),
         car_id: i64::from(row.try_get::<_, i16>("car_id")?),
-        start_date_ms: row.try_get("start_date_ms")?,
-        end_date_ms: row.try_get("end_date_ms")?,
+        start_date_ms,
+        end_date_ms,
         version: row.try_get("version")?,
     })
 }
@@ -1057,7 +1082,7 @@ async fn write_direct_update_fragments(
         let page = query_bounded(
             client,
             DIRECT_UPDATES_SQL,
-            &[&selected_car_id_i16, &last_id, &page_size],
+            &[&selected_car_id_i16, &last_id, &page_size, &false],
             "updates",
             limits.page_budget(),
         )
@@ -1141,9 +1166,11 @@ async fn write_from_session(
     schema: SourceDbSchemaInfo,
     progress: SourceDbMigrationProgressReporter,
     physical_positions: Option<&mut SourceDbStage>,
+    imports_dir: Option<&Path>,
 ) -> Result<DirectSnapshotCapture, SourceDbDirectError> {
-    let open_session =
-        read_open_session_in_client(client, selected_car_id_i16, read_limits).await?;
+    let captured_session =
+        read_open_session_in_client(client, selected_car_id_i16, read_limits, imports_dir).await?;
+    let open_session = captured_session.session;
     let mut schema_22_retained_rows = 0_usize;
     let global_settings =
         read_settings_v2_2(client, read_limits, &mut schema_22_retained_rows).await?;
@@ -1190,12 +1217,14 @@ async fn write_from_session(
         processes.len(),
         DIRECT_MAX_RETAINED_CHARGING_PROCESS_ROWS,
     )?;
+    let legacy_bridge = capture_mode == DirectCaptureMode::LegacyBridgeCapture;
     let states = read_direct_states(
         client,
         selected_car_id_i16,
         read_limits,
         &mut retained_rows,
         DIRECT_MAX_RETAINED_STATE_ROWS,
+        legacy_bridge,
     )
     .await?;
     let mut broken_drives =
@@ -1213,9 +1242,14 @@ async fn write_from_session(
     }
     let source_evidence = source_evidence.finish();
 
-    let update_summary =
-        read_direct_update_summary(client, selected_car_id, selected_car_id_i16, read_limits)
-            .await?;
+    let update_summary = read_direct_update_summary(
+        client,
+        selected_car_id,
+        selected_car_id_i16,
+        read_limits,
+        legacy_bridge,
+    )
+    .await?;
     validate_direct_count(
         "updates",
         source_counts.updates,
@@ -1233,6 +1267,7 @@ async fn write_from_session(
             projected_states.push(projected);
         }
     }
+    let skipped_stale_open_states = retain_current_open_state(&mut projected_states)?;
     let projected_state_count = u64::try_from(projected_states.len())
         .map_err(|_| SourceDbDirectError::CountOverflow { table: "states" })?;
     let mut logical_fingerprint = DirectProjectionFingerprint::new();
@@ -1283,6 +1318,7 @@ async fn write_from_session(
     }
     let mut report = ProjectionReport {
         projected_states: projected_state_count,
+        skipped_stale_open_states,
         ..ProjectionReport::default()
     };
     let total_rows = direct_source_row_count(source_counts)?;
@@ -1443,6 +1479,7 @@ async fn write_from_session(
         materialised_charges,
         updates_v2_2,
         open_session,
+        standalone_history: captured_session.standalone,
         physical_stage: None,
         compatibility_charge_samples: None,
         position_checkpoint: None,
@@ -1455,17 +1492,17 @@ async fn read_direct_states(
     limits: SourceDbReadLimits,
     retained_rows: &mut usize,
     maximum_retained_states: u64,
+    legacy_bridge: bool,
 ) -> Result<Vec<SourceDbState>, SourceDbDirectError> {
     const DIRECT_STATES_SQL: &str = r#"
 SELECT
   "id",
   "car_id",
   "state"::text AS "state",
-  (EXTRACT(EPOCH FROM "start_date") * 1000)::bigint AS "start_date_ms",
-  CASE
-    WHEN "end_date" IS NULL THEN NULL
-    ELSE (EXTRACT(EPOCH FROM "end_date") * 1000)::bigint
-  END AS "end_date_ms"
+  "start_date",
+  "end_date",
+  CASE WHEN $4 THEN (EXTRACT(EPOCH FROM "start_date") * 1000)::bigint END AS "legacy_start_ms",
+  CASE WHEN $4 THEN (EXTRACT(EPOCH FROM "end_date") * 1000)::bigint END AS "legacy_end_ms"
 FROM "public"."states"
 WHERE "car_id" = $1 AND "id" > $2
 ORDER BY "id" ASC
@@ -1478,7 +1515,7 @@ LIMIT $3
         let page = query_bounded(
             client,
             DIRECT_STATES_SQL,
-            &[&selected_car_id, &last_id, &page_size],
+            &[&selected_car_id, &last_id, &page_size, &legacy_bridge],
             "states",
             limits.page_budget(),
         )
@@ -1509,12 +1546,13 @@ LIMIT $3
                     .ok_or(SourceDbDirectError::DirectRetentionAccountingOverflow)?,
                 maximum_retained_states,
             )?;
+            let (start_date_ms, end_date_ms) = direct_dates(&row, "states")?;
             states.push(SourceDbState {
                 id: i64::from(id),
                 car_id: i64::from(row.try_get::<_, i16>("car_id")?),
                 state: row.try_get("state")?,
-                start_date_ms: row.try_get("start_date_ms")?,
-                end_date_ms: row.try_get("end_date_ms")?,
+                start_date_ms,
+                end_date_ms,
             });
         }
         if page_len < limits.page_size as usize {
@@ -1888,7 +1926,14 @@ fn validate_direct_source_counts(
         report.projected_charges,
     )?;
     validate_direct_count("charges", source.charges, report.projected_charge_samples)?;
-    validate_direct_count("states", source.states, report.projected_states)?;
+    validate_direct_count(
+        "states",
+        source.states,
+        report
+            .projected_states
+            .checked_add(report.skipped_stale_open_states)
+            .ok_or(SourceDbDirectError::CountOverflow { table: "states" })?,
+    )?;
     validate_direct_count("updates", source.updates, updates_accounted)
 }
 
@@ -2207,6 +2252,25 @@ pub(super) fn observe_charge_for_process(
         .observe(sample);
 }
 
+/// Record the logical row before a possible physical split. A process
+/// with samples travels with its samples on the next pass.
+fn record_direct_charge(
+    projected: &ProjectionCharge,
+    has_samples: bool,
+    empty: &mut FragmentAccumulator,
+    sink: &mut PackSink<'_>,
+    logical_fingerprint: &mut DirectProjectionFingerprint,
+    report: &mut ProjectionReport,
+) -> Result<(), SourceDbDirectError> {
+    logical_fingerprint.record(DirectProjectionFingerprintFact::Charge, projected)?;
+    report.projected_charges = checked_increment(report.projected_charges)?;
+    if !has_samples {
+        empty.prepare(sink, |_| Ok((1, serialized_bytes(projected)?)))?;
+        empty.charges.push(projected.clone());
+    }
+    Ok(())
+}
+
 async fn write_charges(
     client: &Client,
     selected_car_id: i64,
@@ -2317,12 +2381,14 @@ async fn write_charges(
             related(geofences, process.geofence_id),
             facts.get(&process.id).unwrap_or(&empty_charge_facts),
         )?;
-        logical_fingerprint.record(DirectProjectionFingerprintFact::Charge, &projected)?;
-        report.projected_charges = checked_increment(report.projected_charges)?;
-        if sample_counts.get(&process.id).copied().unwrap_or(0) == 0 {
-            empty.prepare(sink, |_| Ok((1, serialized_bytes(&projected)?)))?;
-            empty.charges.push(projected.clone());
-        }
+        record_direct_charge(
+            &projected,
+            sample_counts.get(&process.id).copied().unwrap_or(0) != 0,
+            &mut empty,
+            sink,
+            logical_fingerprint,
+            report,
+        )?;
         let process_id = process.id;
         insert_direct_bounded_map(
             "projected_charges",

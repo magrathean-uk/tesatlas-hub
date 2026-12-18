@@ -2604,3 +2604,50 @@ mod storage;
 
 #[path = "phase_imported_tests.rs"]
 mod imported;
+
+#[test]
+fn a_service_flag_clears_only_on_a_fresh_full_vehicle_group() {
+    let flag = |id, t| {
+        v(
+            id,
+            t,
+            json!({"vehicle_state":{"timestamp":t,"service_mode":true}}),
+        )
+    };
+    let odo = |t| json!({"vehicle_state":{"timestamp":t,"odometer":650.0}});
+    let mut state = step(OpenSessionState::new(), &flag(1, T0)).state;
+    let mut motion = json!({"drive_state":{"timestamp":T0+MIN,"shift_state":"D","speed":30,"latitude":10.0,"longitude":20.0}});
+    state = step(state, &v(2, T0 + MIN, motion.clone())).state;
+    assert!(state.open_drive.is_none());
+    assert_eq!(in_service(&state), (Some(true), false), "missing group");
+    state = step(state, &sparse(3, T0 + 2 * MIN, odo(T0 + 2 * MIN))).state;
+    assert_eq!(in_service(&state), (Some(true), false), "sparse odometer");
+    state = step(state, &v(4, T0 + 3 * MIN, odo(T0 - 1))).state;
+    assert_eq!(in_service(&state), (Some(true), false), "old full group");
+    state = step(state, &fleet(5, T0 + 4 * MIN, odo(T0))).state;
+    assert_eq!(in_service(&state), (Some(true), false), "same group time");
+    motion["drive_state"]["timestamp"] = json!(T0 + 5 * MIN);
+    motion["vehicle_state"] = odo(T0 + 5 * MIN)["vehicle_state"].clone();
+    for full in [
+        v(6, T0 + 5 * MIN, motion.clone()),
+        fleet(6, T0 + 5 * MIN, motion.clone()),
+    ] {
+        let cleared = step(state.clone(), &full).state;
+        assert_eq!(in_service(&cleared), (None, false), "fresh full odometer");
+        assert!(cleared.open_drive.is_some(), "motion resumes");
+        assert_eq!(cleared.last_vehicle_timestamp_ms, Some(T0));
+        let cleared = OpenSessionState::decode(&cleared.encode().unwrap()).unwrap();
+        let mut old = flag(7, T0 + 4 * MIN);
+        old.observed_at_ms = T0 + 6 * MIN;
+        old.payload["provider_raw_json"]["response"]["vehicle_state"]["car_version"] =
+            json!("2026.10.1");
+        let late = step(cleared, &old).state;
+        assert_eq!(late.last_vehicle_timestamp_ms, Some(T0 + 4 * MIN));
+        assert_eq!(late.last_car_version.as_deref(), Some("2026.10.1"));
+        assert_eq!(
+            in_service(&late),
+            (None, false),
+            "an older status cannot restore the flag"
+        );
+    }
+}

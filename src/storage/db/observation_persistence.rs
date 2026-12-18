@@ -211,6 +211,18 @@ fn append_observation_in_transaction(
             )
             .map_err(StoreError::AppendObservation)?;
     }
+    if inserted
+        && matches!(
+            record_type,
+            Some(
+                "owner_api_vehicle_data_v1"
+                    | "fleet_api_vehicle_data_v1"
+                    | "tesla_stream_update_v1"
+            )
+        )
+    {
+        recorder_write_mark(transaction, input.vehicle_id, "write")?;
+    }
     Ok(AppendObservation {
         observation,
         inserted,

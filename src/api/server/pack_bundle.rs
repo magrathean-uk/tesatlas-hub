@@ -106,9 +106,12 @@ fn resolve_head(
 ) -> HeadLookup {
     match cache.heads.served_head(store, vehicle_id) {
         Ok(crate::db::ServedHeadState::Served(head)) if head.snapshot_id == manifest_id => {
-            match cache.stable_bootstraps.took_stable(store, device_id, vehicle_id, manifest_id) {
-                Ok(false) => {}
-                Ok(true) => return stable_chunks(store, vehicle_id, manifest_id),
+            match store.device_bundle_shape(device_id, vehicle_id, manifest_id) {
+                Ok(Some(crate::db::BundleShape::HeadBound)) => {}
+                Ok(Some(crate::db::BundleShape::Stable)) => {
+                    return stable_chunks(store, vehicle_id, manifest_id);
+                }
+                Ok(None) => return HeadLookup::Unknown,
                 Err(error) => {
                     tracing::error!(%error, %vehicle_id, "cannot tell which manifest a bundle follows");
                     return HeadLookup::Unavailable;
@@ -142,85 +145,54 @@ fn resolve_head(
 /// carry its snapshot id, so the bundle follows the one the device was given.
 fn stable_chunks(store: &HubStore, vehicle_id: Uuid, manifest_id: Uuid) -> HeadLookup {
     match store.physical_v3_stable_chunks(vehicle_id, manifest_id) {
-        Ok(Some(chunks)) => HeadLookup::Found(
-            chunks
-                .iter()
-                .map(|chunk| BundleChunk {
-                    ordinal: chunk.ordinal,
-                    digest: chunk.sha256,
-                    bytes: chunk.compressed_bytes,
-                    path: store
-                        .packs_dir()
-                        .join("sha256")
-                        .join(format!("{}.sqlite.zst", chunk.sha256)),
-                })
-                .collect(),
-        ),
+        Ok(Some(chunks)) => {
+            let admission =
+                match store.pending_physical_v3_control_admission_for_vehicle(vehicle_id) {
+                    Ok(Some(admission))
+                        if admission.snapshot_id == manifest_id
+                            && crate::db::physical_v3_admission_is_public(&admission) =>
+                    {
+                        admission
+                    }
+                    Ok(_) => return HeadLookup::Unknown,
+                    Err(error) => {
+                        tracing::error!(%error, %vehicle_id, "cannot load stable bundle head");
+                        return HeadLookup::Unavailable;
+                    }
+                };
+            match store.stable_chunks_match_head(
+                vehicle_id,
+                manifest_id,
+                &admission.manifest.chunks,
+                &chunks,
+            ) {
+                Ok(true) => {}
+                Ok(false) => return HeadLookup::Unknown,
+                Err(error) => {
+                    tracing::error!(%error, %vehicle_id, "cannot verify stable bundle witness");
+                    return HeadLookup::Unavailable;
+                }
+            }
+            HeadLookup::Found(
+                chunks
+                    .iter()
+                    .map(|chunk| BundleChunk {
+                        ordinal: chunk.ordinal,
+                        digest: chunk.sha256,
+                        bytes: chunk.compressed_bytes,
+                        path: store
+                            .packs_dir()
+                            .join("sha256")
+                            .join(format!("{}.sqlite.zst", chunk.sha256)),
+                    })
+                    .collect(),
+            )
+        }
         // The stable rows left with a rotation between the lookups.
         Ok(None) => HeadLookup::Unknown,
         Err(error) => {
             tracing::error!(%error, %vehicle_id, "cannot load the stable chunks for a pack bundle");
             HeadLookup::Unavailable
-        }
-    }
-}
-
-/// Which bootstrap manifest each device was last given per vehicle: the
-/// stable one of a head (hub-sync-v1@1.8.0) or a head-bound one. The bundle
-/// route names only a manifest id, which both manifests of a head share, so
-/// it streams the chunks of the manifest the device holds. Kept in memory and
-/// bounded; after a restart the device's offer leases decide instead.
-#[derive(Default)]
-pub(super) struct StableBootstraps {
-    given: Mutex<HashMap<(Uuid, Uuid), Option<Uuid>>>,
-}
-
-/// Devices and vehicles remembered at once; past it the record restarts and
-/// the leases decide for the devices it forgot.
-const MAX_REMEMBERED_BOOTSTRAPS: usize = 4_096;
-
-impl StableBootstraps {
-    /// `device_id` was given the stable manifest of head `snapshot_id`.
-    pub(super) fn record(&self, device_id: Uuid, vehicle_id: Uuid, snapshot_id: Uuid) {
-        self.remember(device_id, vehicle_id, Some(snapshot_id));
-    }
-
-    /// `device_id` was given a head-bound bootstrap manifest of the vehicle.
-    pub(super) fn record_head_bound(&self, device_id: Uuid, vehicle_id: Uuid) {
-        self.remember(device_id, vehicle_id, None);
-    }
-
-    fn remember(&self, device_id: Uuid, vehicle_id: Uuid, given: Option<Uuid>) {
-        let mut remembered = self.given.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if remembered.len() >= MAX_REMEMBERED_BOOTSTRAPS && !remembered.contains_key(&(device_id, vehicle_id)) {
-            remembered.clear();
-        }
-        remembered.insert((device_id, vehicle_id), given);
-    }
-
-    /// Whether a bundle of head `snapshot_id` for this device follows the
-    /// head's stable manifest.
-    fn took_stable(
-        &self,
-        store: &HubStore,
-        device_id: Uuid,
-        vehicle_id: Uuid,
-        snapshot_id: Uuid,
-    ) -> Result<bool, crate::db::StoreError> {
-        let remembered = self
-            .given
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&(device_id, vehicle_id))
-            .copied();
-        match remembered {
-            Some(given) => Ok(given == Some(snapshot_id)),
-            None => store.device_leases_only_stable_chunks_at(
-                device_id,
-                vehicle_id,
-                snapshot_id,
-                current_epoch_ms().map_err(|_| crate::db::StoreError::PhysicalV3RetentionInvalid)?,
-            ),
         }
     }
 }

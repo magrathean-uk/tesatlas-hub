@@ -173,7 +173,7 @@ EOF
 want_snapshot() { # EXPECTED_JSON SECONDS NAME: poll the paired API until it equals EXPECTED_JSON
     local expected=$1 limit=$2 name=$3 got='' waited=0
     while :; do
-        got=$(snapshot 2>/dev/null | tail -n 1) || true
+        got=$(snapshot 2>>"$OUT/snapshot-errors.log" | tail -n 1) || true
         [ "$got" != "$expected" ] || break
         [ "$waited" -lt "$limit" ] || break
         sleep 10; waited=$((waited + 10))
@@ -210,9 +210,9 @@ print("EQUAL" if ok else "DIFFERENT")
 PY
 }
 
-fixture_expected='{"vehicles": [{"charges": [1201], "drives": [1101], "name": "Fixture 101"}]}'
-expected_1='{"vehicles": [{"charges": [1201, 1202], "drives": [1101, 1102], "name": "Fixture 101"}]}'
-expected_2='{"vehicles": [{"charges": [1201, 1202, 1203], "drives": [1101, 1102, 1103], "name": "Fixture 101"}]}'
+fixture_expected='{"vehicles": [{"charges": [1201], "drives": [1101], "name": "Fixture 101", "positions": [[1301, 1302]], "samples": [[1401, 1402]]}]}'
+expected_1='{"vehicles": [{"charges": [1201, 1202], "drives": [1101, 1102], "name": "Fixture 101", "positions": [[1301, 1302], [1303, 1304]], "samples": [[1401, 1402], [1403, 1404]]}]}'
+expected_2='{"vehicles": [{"charges": [1201, 1202, 1203], "drives": [1101, 1102, 1103], "name": "Fixture 101", "positions": [[1301, 1302], [1303, 1304], [1305, 1306]], "samples": [[1401, 1402], [1403, 1404], [1405, 1406]]}]}'
 probe_unit() { # print owner, listeners and unit state of the running service
     gr <<'EOF'
 pid=$(systemctl show -p MainPID --value tesatlas-hub)
@@ -285,6 +285,27 @@ run_blocks config "$install_guide" history-config
 run_blocks password "$install_guide" password-file
 run_blocks check "$install_guide" source-check; check_rc=$?
 yes_no "source-check succeeds with TLS off on the private network" '[ "$check_rc" = 0 ]' "rc $check_rc"
+# Exercise the same disposable copy without a namespace named private.
+# Restore the denial sentinel before importing or advancing the fixture.
+fixture_sql() {
+    docker exec -i "$fixture_name" psql -X -q -v ON_ERROR_STOP=1 -U fixture_owner -d recorder -c "$1"
+}
+if fixture_sql 'ALTER SCHEMA private RENAME TO fixture_private'; then
+    run_blocks check-public-only "$install_guide" source-check; public_rc=$?
+    fixture_sql 'ALTER SCHEMA fixture_private RENAME TO private' || { ck FAIL "restore the denial sentinel" "fixture schema rename failed"; finish; }
+    yes_no "a public-only copy has a read-only witness without private access" \
+        '[ "$public_rc" = 0 ] && grep -q "\"privateSchemaUsage\": *false" "$OUT/check-public-only.log" && grep -q "\"transactionReadOnly\": *true" "$OUT/check-public-only.log"' "rc $public_rc"
+else
+    ck FAIL "prepare the public-only copy" "fixture schema rename failed"
+fi
+if fixture_sql 'GRANT USAGE ON SCHEMA private TO tesatlas_reader'; then
+    run_blocks check-private-access "$install_guide" source-check; private_rc=$?
+    fixture_sql 'REVOKE USAGE ON SCHEMA private FROM tesatlas_reader' || { ck FAIL "restore the reader role" "fixture revoke failed"; finish; }
+    yes_no "source-check still rejects a reader with private access" \
+        '[ "$private_rc" != 0 ] && grep -q "source_role_not_read_only" "$OUT/check-private-access.log"' "rc $private_rc"
+else
+    ck FAIL "prepare the excessive reader role" "fixture grant failed"
+fi
 run_blocks import "$install_guide" import; import_rc=$?
 yes_no "the first import succeeds" '[ "$import_rc" = 0 ] && grep -q "\"status\": *\"imported\"" "$OUT/import.log"' "rc $import_rc"
 yes_no "car 101 only is in the Hub" 'status_has "[v[\"displayName\"] for v in d[\"vehicles\"]] == [\"Fixture 101\"]"' "status vehicles"
@@ -314,7 +335,7 @@ yes_no "control pair prints a pairing link" '[ "$pair_rc" = 0 ] && [ -n "$pairin
 gr <<EOF
 python3 /root/pkg/journey-probe.py pair '$pairing_uri' $guest_ip 8443 /root/pkg/api-state.json
 EOF
-want_snapshot "$fixture_expected" 0 "API: car 101 only, completed drive 1101 and charge 1201 (open drive 1102 and car 202 absent)"
+want_snapshot "$fixture_expected" 0 "API: car 101 only, completed drive 1101 with positions and charge 1201 with samples (open drive 1102 and car 202 absent)"
 
 # ---------------------------------------------------------------------------------------------
 step "the recorder moves on while the Hub runs: a refresh, each new ID once"
@@ -428,6 +449,20 @@ yes_no "host B: the guide's history-only configuration step succeeds" '[ "$b_con
 # Refusals that name the problem and its repair, before the real restore.
 run_script b-refusals <<'EOF' 2>&1
 set +e
+# The package pre-creates a private, empty imports area. Verify it both
+# before and after each refusal, including hidden files and symlinks.
+check_empty_home() {
+    local home=/var/lib/tesatlas-hub extra
+    [ -d "$home/imports" ] && [ ! -L "$home/imports" ] &&
+        [ "$(stat -c '%U:%G:%a' "$home/imports")" = tesatlas:tesatlas:700 ] || return 1
+    extra=$(find "$home" -mindepth 1 -maxdepth 1 ! -name imports ! -name window \
+        ! -name operator ! -name .hub-instance.lock ! -name .local -print -quit) || return 1
+    [ -z "$extra" ] || return 1
+    extra=$(find "$home/imports" -mindepth 1 -print -quit) || return 1
+    [ -z "$extra" ] || return 1
+    echo "no data in the live folder"
+}
+check_empty_home
 pw() { printf '%s\n' "$BACKUP_PASSWORD"; }
 install -d -o tesatlas -g tesatlas -m 0700 /srv/tesatlas-hub-backups
 install -o tesatlas -g tesatlas -m 0600 teslatlas-hub-backup-*.tlbk /srv/tesatlas-hub-backups/
@@ -435,23 +470,26 @@ BACKUP_FILE=$(ls -t /srv/tesatlas-hub-backups/*.tlbk | head -n 1)
 echo '--- home owned by root'
 chown root:root /var/lib/tesatlas-hub
 pw | hub restore-data --source "$BACKUP_FILE" --destination /srv/none/data; echo "rc=$?"
+check_empty_home
 chown tesatlas:tesatlas /var/lib/tesatlas-hub
 echo '--- destination parent missing'
 pw | hub restore-data --source "$BACKUP_FILE" --destination /srv/does-not-exist/data; echo "rc=$?"
+check_empty_home
 echo '--- destination is the live data folder'
 pw | hub restore-data --source "$BACKUP_FILE" --destination /var/lib/tesatlas-hub; echo "rc=$?"
+check_empty_home
 echo '--- destination parent owned by root'
 install -d -o root -g root -m 0755 /srv/rootowned
 pw | hub restore-data --source "$BACKUP_FILE" --destination /srv/rootowned/data; echo "rc=$?"
+check_empty_home
 rmdir /srv/rootowned
-echo '--- nothing was restored'
-ls -A /var/lib/tesatlas-hub | grep -v -E '^\.|^window$|^operator$' || echo "no data in the live folder"
+
 EOF
 yes_no "restore-data names a home folder owned by another account, with the install -d and no chown of it" 'grep -q "home_not_owned" "$OUT/b-refusals.log" && grep -q "install -d -o tesatlas -g tesatlas -m 0700" "$OUT/b-refusals.log" && ! grep "chown -R" "$OUT/b-refusals.log" | grep -q ".local/state" && ! grep -q "window_io" "$OUT/b-refusals.log"' "$(grep -m1 home_not_owned "$OUT/b-refusals.log" | cut -c1-200)"
 yes_no "restore-data names a missing destination parent, with the install -d" 'grep -q "destination_parent_missing" "$OUT/b-refusals.log" && grep -q "install -d -o tesatlas" "$OUT/b-refusals.log"' "$(grep -m1 destination_parent_missing "$OUT/b-refusals.log" | cut -c1-200)"
 yes_no "restore-data names an existing destination and the way round it" 'grep -q "destination_exists" "$OUT/b-refusals.log"' "$(grep -m1 destination_exists "$OUT/b-refusals.log" | cut -c1-200)"
 yes_no "restore-data names a destination parent owned by root" 'grep -q "destination_not_owned" "$OUT/b-refusals.log"' "$(grep -m1 destination_not_owned "$OUT/b-refusals.log" | cut -c1-200)"
-yes_no "no refusal left data behind" 'grep -q "no data in the live folder" "$OUT/b-refusals.log"' "live folder empty"
+yes_no "no refusal left data behind" '[ "$(grep -c "^no data in the live folder$" "$OUT/b-refusals.log")" = 5 ]' "empty before and after all four attempts"
 
 # The documented restore.
 run_blocks b-restore "$recovery_guide" clean-restore-stage clean-restore; b_restore_rc=$?

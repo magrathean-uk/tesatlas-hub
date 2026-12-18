@@ -226,7 +226,7 @@ async fn an_interior_position_edit_of_a_head_drive_masked_by_the_route_backfill_
     let edited = |rows: &[crate::db::PublicPositionRow]| {
         rows.iter().find(|row| row.position.id == position).map(|row| (row.position.latitude - -37.5).abs() < 1e-9)
     };
-    assert_eq!(edited(&fixture.served_route(drive)), None, "the backfill has not reached the drive");
+    fixture.assert_route_pending(drive);
 
     fixture.change("edit an interior position", &format!("UPDATE public.positions SET latitude = -37.5 WHERE id = {position}")).await;
     // The backfill stores the edited route; the checkpoint has not moved.
@@ -287,7 +287,7 @@ async fn a_full_import_drops_the_stored_route_of_a_drive_whose_positions_it_chan
 
     fixture.change("edit a position", &format!("UPDATE public.positions SET latitude = -37.5 WHERE id = {position}")).await;
     Box::pin(full_import_now(&fixture)).await;
-    assert_ne!(edited(&fixture.served_route(drive)), Some(false), "no stale route is served after the full import");
+    fixture.assert_route_pending(drive);
     let (routes_after, _) = fixture.store.drive_route_totals(fixture.vehicle).expect("route totals");
     assert!(
         routes_after < routes_before && routes_before - routes_after <= 3,

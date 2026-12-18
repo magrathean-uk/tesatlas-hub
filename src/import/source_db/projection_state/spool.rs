@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static INTERRUPT_SPOOL_UNLINK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Remove only the v1 spool runs whose ownership can be proved without
 /// following symlinks. The caller must already hold the Hub publication gate:
 /// a live direct import holds that same gate for its complete capture and
@@ -77,13 +82,25 @@ pub(crate) fn recover_stale_import_generation_spools(
         let run_fd =
             open_child_private_directory_fd(&namespace_fd, &stale.directory_name, &run_path)?;
         validate_owned_import_run_fd(&run_fd, &run_path, stale.run_id, Some(&stale.children))?;
+        let mut previous = None;
         for child in &stale.children {
+            let phase = removal_phase(child);
+            if previous.is_some_and(|last| last != phase) {
+                sync_spool_run(&run_fd, &run_path)?;
+            }
+            previous = Some(phase);
             unlinkat(&run_fd, child.as_str(), AtFlags::empty()).map_err(|source| {
                 SourceDbProjectionStateError::ScopedFilesystem {
                     path: run_path.join(child),
                     source,
                 }
             })?;
+            #[cfg(test)]
+            INTERRUPT_SPOOL_UNLINK.with(|remaining| {
+                let count = remaining.get();
+                remaining.set(count.saturating_sub(1));
+                assert_ne!(count, 1, "simulated interruption of stale spool cleanup");
+            });
         }
         unlinkat(
             &namespace_fd,
@@ -121,7 +138,7 @@ fn ensure_import_generation_namespace(
             validate_owner_marker(&run_directory, run_id)?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir(&run_directory).map_err(|source| {
+            create_private_spool_directory(&run_directory).map_err(|source| {
                 SourceDbProjectionStateError::CreateDirectory {
                     path: run_directory.clone(),
                     source,
@@ -188,7 +205,10 @@ fn write_owner_marker(
             source,
         }
     })?;
-    validate_exact_private_file(&path, &metadata)
+    validate_exact_private_file(&path, &metadata)?;
+    // A database must never outlive the marker identifying its owner.
+    let directory = open_private_directory_fd(run_directory, run_directory)?;
+    sync_spool_run(&directory, run_directory)
 }
 
 fn validate_import_generation_transfer_path(
@@ -391,19 +411,6 @@ fn validate_owned_import_run_fd(
             source,
         })?,
     )?;
-    let owner_path = run_path.join(OWNER_FILE_NAME);
-    let owner_fd = openat(
-        run_fd,
-        OWNER_FILE_NAME,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .map_err(|source| SourceDbProjectionStateError::ScopedFilesystem {
-        path: owner_path.clone(),
-        source,
-    })?;
-    validate_owner_marker_file(std::fs::File::from(owner_fd), &owner_path, expected_run_id)?;
-
     let mut children = Vec::new();
     let mut main_attempts = HashSet::new();
     let mut sidecar_attempts = Vec::new();
@@ -455,16 +462,50 @@ fn validate_owned_import_run_fd(
         }
         children.push(name.to_owned());
     }
-    if !children.iter().any(|name| name == OWNER_FILE_NAME)
-        || sidecar_attempts
-            .iter()
-            .any(|attempt| !main_attempts.contains(attempt))
-    {
-        return Err(
-            SourceDbProjectionStateError::UnsafeImportGenerationNamespace(run_path.to_path_buf()),
-        );
+    // A private, canonical directory can be empty just before its marker
+    // is created, or just after that marker was removed. No payload can
+    // ever be reclaimed without a complete, matching owner record.
+    if !children.is_empty() {
+        if !children.iter().any(|name| name == OWNER_FILE_NAME)
+            || sidecar_attempts
+                .iter()
+                .any(|attempt| !main_attempts.contains(attempt))
+        {
+            return Err(
+                SourceDbProjectionStateError::UnsafeImportGenerationNamespace(
+                    run_path.to_path_buf(),
+                ),
+            );
+        }
+        let owner_path = run_path.join(OWNER_FILE_NAME);
+        let owner_fd = openat(
+            run_fd,
+            OWNER_FILE_NAME,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .map_err(|source| SourceDbProjectionStateError::ScopedFilesystem {
+            path: owner_path.clone(),
+            source,
+        })?;
+        let file = std::fs::File::from(owner_fd);
+        let stat =
+            fstat(&file).map_err(|source| SourceDbProjectionStateError::ScopedFilesystem {
+                path: owner_path.clone(),
+                source,
+            })?;
+        validate_private_regular_file_stat(&owner_path, stat)?;
+        // create_new can succeed just before the process stops. An empty
+        // marker on its own authorises no other file.
+        if children.len() != 1 || stat.st_size != 0 || stat.st_nlink != 1 {
+            validate_owner_marker_file(file, &owner_path, expected_run_id)?;
+        }
     }
-    children.sort_unstable();
+    children.sort_unstable_by(|a, b| {
+        removal_phase(a)
+            .cmp(&removal_phase(b))
+            .then_with(|| a.cmp(b))
+    });
     if let Some(expected) = expected_children
         && children.as_slice() != expected
     {
@@ -473,6 +514,18 @@ fn validate_owned_import_run_fd(
         );
     }
     Ok(children)
+}
+
+// At each interruption the remaining files must still prove ownership:
+// remove SQLite sidecars first, then their databases, then the marker.
+fn removal_phase(name: &str) -> u8 {
+    if name == OWNER_FILE_NAME {
+        2
+    } else if name.ends_with(STATE_FILE_EXTENSION) {
+        1
+    } else {
+        0
+    }
 }
 
 fn parse_canonical_uuid_component(
@@ -559,6 +612,16 @@ fn open_child_private_directory_fd(
     Ok(fd)
 }
 
+fn sync_spool_run(
+    directory: &impl std::os::fd::AsFd,
+    path: &Path,
+) -> Result<(), SourceDbProjectionStateError> {
+    rustix::fs::fsync(directory).map_err(|source| SourceDbProjectionStateError::ScopedFilesystem {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
 fn cleanup_empty_import_generation_run(
     ownership: &SourceDbProjectionStateOwnership,
 ) -> Result<(), SourceDbProjectionStateError> {
@@ -594,6 +657,8 @@ fn cleanup_empty_import_generation_run(
     if entry.file_name() != OWNER_FILE_NAME || entries.next().is_some() {
         return Ok(());
     }
+    let directory = open_private_directory_fd(&run_directory, &run_directory)?;
+    sync_spool_run(&directory, &run_directory)?;
     let marker = run_directory.join(OWNER_FILE_NAME);
     fs::remove_file(&marker).map_err(|source| SourceDbProjectionStateError::RemoveFile {
         path: marker,
@@ -639,6 +704,11 @@ fn validate_exact_private_file(
     require_exact_private_permissions(path, metadata, 0o600)
 }
 
+fn create_private_spool_directory(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new().mode(0o700).create(path)
+}
+
 fn ensure_exact_private_directory(
     path: &Path,
     create_if_missing: bool,
@@ -646,7 +716,7 @@ fn ensure_exact_private_directory(
     match fs::symlink_metadata(path) {
         Ok(metadata) => validate_exact_private_directory(path, &metadata),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && create_if_missing => {
-            fs::create_dir(path).map_err(|source| {
+            create_private_spool_directory(path).map_err(|source| {
                 SourceDbProjectionStateError::CreateDirectory {
                     path: path.to_path_buf(),
                     source,

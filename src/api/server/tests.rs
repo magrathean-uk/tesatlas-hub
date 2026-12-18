@@ -125,6 +125,8 @@ fn local_tls_server_config(
     let certificate_path = temporary.path().join("certificate.pem");
     let private_key_path = temporary.path().join("private-key.pem");
     fs::write(&certificate_path, cert.pem()).expect("write certificate");
+    fs::set_permissions(&certificate_path, fs::Permissions::from_mode(0o644))
+        .expect("protect test certificate from group writes");
     fs::write(&private_key_path, signing_key.serialize_pem()).expect("write private key");
     fs::set_permissions(&private_key_path, fs::Permissions::from_mode(0o600))
         .expect("protect private key");

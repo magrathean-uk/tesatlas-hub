@@ -84,7 +84,7 @@ def validate_request(request, root=PROFILE):
 
 
 def validate_request_body(raw, root=PROFILE):
-    return validate_request(inherited._bounded_json(raw, MAX_REQUEST_BYTES, "request"), root)
+    return validate_request(inherited.physical_request_body(raw), root)
 
 
 def classify_request(request, root=PROFILE):
@@ -203,13 +203,16 @@ def verify_live_step_unique(first, second):
 def resolve_base(rules, ledger, request):
     """The answer live_rules.base_resolution gives a request: first matching row wins.
 
-    ledger: {"heads": {receipt_id: {manifest_id, manifest_sha256, sequence, position, high_water_mark}},
+    ledger: {"heads": {receipt_id: {manifest_id, manifest_sha256, sequence, source, position, high_water_mark}},
              "serve": the receipt_id of the head to serve, "paused": True while a rotation is pending}.
     An unknown condition name is refused, so the table cannot drift from the model unnoticed.
     """
     head = ledger["heads"].get(request["base_receipt_id"])
-    recorded = head is not None and all(head[key] == request[name] for key, name in (
-        ("manifest_id", "base_manifest_id"), ("manifest_sha256", "base_manifest_sha256"), ("sequence", "from_sequence")))
+    recorded = (
+        head is not None and isinstance(head.get("source"), dict) and head["source"] == request.get("source")
+        and all(head[key] == request[name] for key, name in (
+            ("manifest_id", "base_manifest_id"), ("manifest_sha256", "base_manifest_sha256"), ("sequence", "from_sequence")))
+    )
     served = request["base_receipt_id"] == ledger["serve"]
     live = request["base_live_sequence"]
     conditions = {
@@ -404,13 +407,14 @@ def run_cases(root=PROFILE):
     for case in read_json(root / "cases.json")["cases"]:
         errors = []
         try:
+            # The legacy exchange and checkpoint upgrade have no response fixture.
+            expected_status = 200
             if "response_fixture" in case:
                 response = fixtures[case["response_fixture"]][1]
                 body = next(response[key] for key in ("receipt", "no_op", "hint") if key in response)
-                if (case["status"] == 409) != (body["kind"] == "rebase_required"):
-                    errors.append("case status does not match the response kind")
-            elif case["validator"] in ("legacy_exchange", "checkpoint_upgrade") and case["status"] != 200:
-                # A 1.4 receipt or no-op and a bootstrap manifest are 200 answers; there is no response fixture to compare.
+                if body["kind"] == "rebase_required":
+                    expected_status = 409
+            if type(case["status"]) is not int or case["status"] != expected_status:
                 errors.append("case status does not match the response kind")
             _run_case(case, root, fixtures)
         except KeyError as error:

@@ -65,6 +65,47 @@ data directory on Linux; see
 Offline backup takes the exclusive Hub instance lock and refuses to run while
 Serve owns it. Stop Hub before `backup` or `backup-plaintext-directory`.
 While Hub runs, `backup-now` makes the same encrypted backup through the service.
+A scheduled or manual encrypted backup waits up to ten seconds for a
+publication in progress before taking its snapshot. The wait holds no
+writer lock. If the publication gate stays busy, the job fails before
+publishing anything. Check the previous backup and retry once publication
+has finished.
+
+On Debian the packaged service uses `ProtectSystem=strict`. Both scheduled
+backups and `backup-now` need a destination writable inside that service.
+An offline backup runs outside those mount restrictions. For a separate
+destination, create the private directory first. Use `systemctl edit
+tesatlas-hub.service` to add just that directory, as in this example.
+
+```ini
+[Service]
+ReadWritePaths=/srv/tesatlas-hub-backups
+```
+
+Keep the existing data directory permission and `ProtectSystem` setting.
+The running process needs a restart for the new mount permissions to take
+effect. Apply the change before first start or at a planned recording
+handover. Confirm the destination is mounted, make a test backup with a
+fresh request ID and verify its archive before depending on the schedule.
+
+A slow backup can outlast the 180-second command timeout. A missing reply
+leaves the outcome uncertain. Keep the service running. Use the request
+ID from the error with `backup-result --request-id <uuid>`. You can also
+pass a fresh UUID to `backup-now --request-id <uuid>` before starting
+to make the result identifiable if the terminal closes. Keep the same
+configuration and service account for both commands.
+
+- `running` means the service is still processing the original request.
+- `completed` includes the complete backup report. Check the generation
+  and verify the backup before relying on it.
+- `failed` includes the original refusal code and message.
+- `unconfirmed` means a worker stopped without returning a result.
+
+The service keeps running requests and the latest 128 finished requests
+in memory. A lookup never starts a backup. Reusing a retained ID is
+refused. After a service restart, expiry or a request that never arrived,
+`backup_result_unknown` cannot tell you whether a backup was made. Check
+and verify the destination before starting another run with a fresh ID.
 
 Credential export and restore are forwarded to the running service and require
 a closed collection window. To retain both recovery artefacts, first
@@ -380,7 +421,9 @@ at certificate files that the new host does not have.
    so a file in `/root` is refused. `restore-data` needs a new folder: it cannot
    write into `/var/lib/tesatlas-hub`, which exists, so it restores to a folder
    beside it and you move that into place. The new package's own
-   `/var/lib/tesatlas-hub` holds only lock files at this point. Run this in the
+   `/var/lib/tesatlas-hub` has no recorded data at this point. The package
+   creates a private empty `imports` directory. Lock files and service
+   state directories can also be present. Run this in the
    folder that holds the copied `.tlbk` file:
 
 <!-- journey: clean-restore-stage -->
@@ -541,13 +584,28 @@ be on a volume that enforces ownership and permit writes only by that user.
 Both restore formats write into a new owner-only staging tree and publish it
 under the requested name without replacing an existing entry. Before writing,
 the restore checks space for the files and their allocation and metadata
-overhead. Encrypted restore also checks before each file that the rest will
-fit with a reserve to spare. If the volume fills, the restore reports an error.
+overhead. Allow room for a second copy of the catalogue while SQLite rebuilds
+it. The packs need space only once. A plaintext directory backup also needs
+this extra catalogue space.
+
+For a streamed encrypted archive the catalogue size becomes known at its
+file record. The Hub includes it in the budget before writing that file.
+Encrypted restore also checks before each file that the rest will fit with
+a reserve to spare. Both restore formats recheck space just before rebuilding
+the catalogue. If the volume fills, the restore reports an error.
 A refused restore leaves pre-existing output intact and discards its own
-staging where possible. A crash can leave private staging behind. Later
-restores and directory backups leave existing staging entries in place.
-Inspect and remove leftovers you recognise after confirming the original
-operation has stopped. A backup without any signed sync state gets its key
+staging where possible. A crash can leave private staging behind.
+
+For a plaintext directory restore, retry with the same source and destination.
+After verifying the generation, the Hub checks for its own interrupted copy
+before measuring free space. It requires an exclusive lock and a matching
+record of the source path, manifest, destination and staging directories.
+Active copies, older unmarked staging, changed trees and completed outputs
+stay in place. Encrypted restores and directory backups keep their existing
+staging rules. If space is still short, inspect the remaining entries and
+confirm the original operation has stopped before intervening.
+
+A backup without any signed sync state gets its key
 when the restored Hub first starts.
 
 Every device paired before the restore is refused afterwards: its bearer no

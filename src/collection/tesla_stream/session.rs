@@ -476,6 +476,7 @@ pub(crate) struct FrameCounts {
 
 /// State of one subscribed session.
 struct SessionState {
+    session: Option<StreamSessionReceiptId>,
     end_reason: &'static str,
     /// The subscribe receipt, open until the session's first answer (8.4).
     subscribe_receipt: Option<OutboundRequestReceiptId>,
@@ -1106,7 +1107,7 @@ impl TeslaStreamSupervisor {
         self,
         shutdown: oneshot::Receiver<()>,
     ) -> Result<(), StreamSupervisorError> {
-        self.run_with_quiet_stop(shutdown, None).await
+        self.run_with_quiet_stop(shutdown, None, false).await
     }
 
     /// The run with a quiet stop (#86): see `Shutdown`.
@@ -1114,6 +1115,7 @@ impl TeslaStreamSupervisor {
         self,
         shutdown: oneshot::Receiver<()>,
         quiet: Option<oneshot::Receiver<()>>,
+        short_wake_jitter: bool,
     ) -> Result<(), StreamSupervisorError> {
         // R50: revoked at run start and whenever the run ends, even by an abort.
         let _gate = GateGuard::new(self.power_gate.clone());
@@ -1135,6 +1137,12 @@ impl TeslaStreamSupervisor {
             moving: false,
         };
         let mut delay = start_delay(self.draw());
+        // A two-second state check plus another full second of startup
+        // jitter can hide all of a three-second drive. Keep a random
+        // spread of up to 100 ms for this first wake attempt only (#326).
+        if short_wake_jitter {
+            delay /= 10;
+        }
         loop {
             let stopped = tokio::select! {
                 biased;
@@ -1217,12 +1225,20 @@ impl TeslaStreamSupervisor {
 
     /// Puts one event on the channel, waiting at most 10 s for room (R49).
     async fn emit(&self, event: StreamEvent, shutdown: &mut Shutdown) -> Emit {
+        let telemetry = matches!(event, StreamEvent::Telemetry { .. });
         let sent = until(shutdown, timeout(EVENT_QUEUE_WAIT, self.events.send(event))).await;
         match sent {
             None => Emit::Shutdown,
             Some(Err(_elapsed)) => Emit::QueueFull,
             Some(Ok(Err(_closed))) => Emit::ReceiverClosed,
-            Some(Ok(Ok(()))) => Emit::Sent,
+            Some(Ok(Ok(()))) => {
+                // One wake can cover several frames, including other cars.
+                // The per-car queues remain the only source of ordered events.
+                if telemetry && let Some(wake) = &self.telemetry_queued {
+                    wake.notify_one();
+                }
+                Emit::Sent
+            }
         }
     }
 
@@ -1616,7 +1632,7 @@ impl TeslaStreamSupervisor {
                 // Dropping the admission wait here abandons only this attempt's
                 // lock request.
                 tracing::debug!(?class, "stream attempt ended while admitting");
-                close_handshake(&mut socket, close_code, shutdown).await;
+                close_handshake(&mut socket, close_code, shutdown, |_| {}).await;
                 drop(socket);
                 return self.end_unsubscribed(
                     audit,
@@ -1632,7 +1648,7 @@ impl TeslaStreamSupervisor {
                 // Table 8.1: a lost authority drops the socket; a stopped
                 // credential or any other error closes it without a subscribe.
                 if failure != CredentialFailure::SensitiveAccess {
-                    close_handshake(&mut socket, CloseCode::Normal, shutdown).await;
+                    close_handshake(&mut socket, CloseCode::Normal, shutdown, |_| {}).await;
                 }
                 drop(socket);
                 return self.end_unsubscribed(
@@ -1736,6 +1752,7 @@ impl TeslaStreamSupervisor {
 
         // Step 7: the read loop, then step 8, the close.
         let mut state = SessionState {
+            session,
             end_reason: "socket_error",
             subscribe_receipt,
             subscribe_open: true,
@@ -1752,7 +1769,7 @@ impl TeslaStreamSupervisor {
         };
         // R30: silence is counted from the subscribe write.
         state.clocks.on_subscribed(Instant::now());
-        let end = self
+        let mut end = self
             .read_loop(&mut socket, shutdown, audit, run, &mut state)
             .await;
         run.end_reason = state.end_reason;
@@ -1760,9 +1777,11 @@ impl TeslaStreamSupervisor {
             Instant::now().saturating_duration_since(first) > Duration::from_secs(60)
         });
         run.unknown_error_type = state.unknown_error_type.clone();
+        let outcome = self
+            .finish_subscribed(socket, &mut end, shutdown, audit, run, &mut state)
+            .await;
         self.log_summary(&state, &end);
-        self.finish_subscribed(socket, end, shutdown, audit, session, &state)
-            .await
+        outcome
     }
 
     /// DNS, TCP, TLS and the WebSocket upgrade (R6 step 4). TLS certificates are
@@ -2180,16 +2199,13 @@ impl TeslaStreamSupervisor {
         }
     }
 
-    /// A `data:update` (R19 to R26, R20a, R45, R50).
-    async fn handle_update(
+    /// Active and closing sockets must apply the same vehicle, timestamp and
+    /// reflected-credential checks before a sample can enter the queue.
+    fn validated_update(
         &self,
         text: &str,
-        queued_at: Instant,
-        shutdown: &mut Shutdown,
-        audit: &RunAudit,
-        run: &mut RunState,
         state: &mut SessionState,
-    ) -> Step {
+    ) -> Result<(StreamUpdate, i64), &'static str> {
         let (mut update, mut fields_invalid) = match parse_data_update_diagnosed(text) {
             Ok(parsed) => {
                 if parsed.elements > subscribed_elements() {
@@ -2201,7 +2217,7 @@ impl TeslaStreamSupervisor {
                 if let Some(elements) = rejection.elements {
                     count_elements(&mut state.short_row_elements, elements);
                 }
-                return self.reject(state, rejection.reason);
+                return Err(rejection.reason);
             }
         };
         // R24: a gear text that is the session's own token is a reflected
@@ -2217,22 +2233,39 @@ impl TeslaStreamSupervisor {
         }
         // R25: another vehicle's data is never attributed to this one.
         if update.tag != self.tag {
-            return self.reject(state, "foreign_vehicle");
+            return Err("foreign_vehicle");
         }
         // R20a: one far-future time would make every later frame of the vehicle
         // a duplicate in storage.
         let wall_ms = self.wall_clock.now_ms();
         if !plausible_sample_time(update.timestamp_ms, wall_ms) {
             state.counts.implausible_time += 1;
-            return self.reject(state, "implausible_timestamp");
+            return Err("implausible_timestamp");
         }
         state.rejected_streak = 0;
+        state.counts.fields_invalid = state.counts.fields_invalid.saturating_add(fields_invalid);
+        Ok((update, wall_ms))
+    }
+
+    /// A `data:update` (R19 to R26, R20a, R45, R50).
+    async fn handle_update(
+        &self,
+        text: &str,
+        queued_at: Instant,
+        shutdown: &mut Shutdown,
+        audit: &RunAudit,
+        run: &mut RunState,
+        state: &mut SessionState,
+    ) -> Step {
+        let (update, wall_ms) = match self.validated_update(text, state) {
+            Ok(update) => update,
+            Err(reason) => return self.reject(state, reason),
+        };
         // R30: a frame that is not rejected is data, duplicate or not, with
         // invalid fields or not; the last accepted frame decides whether the
         // car is moving, which picks the silence limit.
         state.clocks.on_data(queued_at);
         run.moving = frame_shows_motion(&update);
-        state.counts.fields_invalid = state.counts.fields_invalid.saturating_add(fields_invalid);
         let duplicate = run
             .last_delivered
             .as_ref()
@@ -2371,6 +2404,70 @@ impl TeslaStreamSupervisor {
         }
     }
 
+    /// A peer may have already sent data when our unsubscribe crosses the
+    /// wire. Keep those observations in the ordinary bounded stop drain. Never
+    /// wait for room, extend the handshake, emit Healthy or grant stream power.
+    fn queue_closing_update(
+        &self,
+        message: Message,
+        state: &mut SessionState,
+        run: &mut RunState,
+        resumed_at: Option<i64>,
+    ) -> Result<bool, StreamSupervisorError> {
+        use tokio::sync::mpsc::error::TrySendError;
+        let queued_at = Instant::now();
+        let rejected = |state: &mut SessionState, reason| {
+            Ok(matches!(self.reject(state, reason), Step::Continue))
+        };
+        let text = match &message {
+            Message::Text(text) => text.as_str(),
+            Message::Binary(bytes) => match std::str::from_utf8(bytes) {
+                Ok(text) => text,
+                Err(_) => return rejected(state, "invalid_utf8"),
+            },
+            _ => return Ok(true),
+        };
+        if text.len() > K_MAX_MESSAGE {
+            return Ok(false);
+        }
+        let Ok(head) = serde_json::from_str::<MessageHead<'_>>(text) else {
+            return rejected(state, "invalid_envelope");
+        };
+        if head.msg_type != "data:update" {
+            return Ok(false);
+        }
+        let (update, _) = match self.validated_update(text, state) {
+            Ok(value) => value,
+            Err(reason) => return rejected(state, reason),
+        };
+        if resumed_at.is_some_and(|time| update.timestamp_ms < time) {
+            return Ok(true);
+        }
+        if run
+            .last_delivered
+            .as_ref()
+            .is_some_and(|last| same_sample(last, &update))
+        {
+            state.counts.duplicates += 1;
+            return Ok(true);
+        }
+        self.events
+            .try_send(StreamEvent::Telemetry {
+                update: Box::new(update.clone()),
+                queued_at,
+            })
+            .map_err(|error| match error {
+                TrySendError::Full(_) => StreamSupervisorError::EventQueueFull,
+                TrySendError::Closed(_) => StreamSupervisorError::EventReceiverClosed,
+            })?;
+        state.counts.accepted += 1;
+        run.last_delivered = Some(update);
+        if let Some(wake) = &self.telemetry_queued {
+            wake.notify_one();
+        }
+        Ok(true)
+    }
+
     /// Step 8 for a subscribed session (R9, R10, R13, R14): revoke the gate,
     /// complete the open subscribe receipt, unsubscribe and close when the Hub
     /// ends the session on a usable socket, then complete the session row.
@@ -2380,12 +2477,15 @@ impl TeslaStreamSupervisor {
     async fn finish_subscribed(
         &self,
         mut socket: StreamSocket,
-        mut end: SessionEnd,
+        end: &mut SessionEnd,
         shutdown: &mut Shutdown,
         audit: &RunAudit,
-        session: Option<StreamSessionReceiptId>,
-        state: &SessionState,
+        run: &mut RunState,
+        state: &mut SessionState,
     ) -> Outcome {
+        let session = state.session;
+        // A quiet stop does not admit the backlog from the credential wait.
+        let resumed_at = shutdown.quiet_fired.then(|| self.wall_clock.now_ms());
         // R50: revoked whenever a session ends, for any reason.
         if let Some(gate) = &self.power_gate {
             gate.revoke();
@@ -2443,7 +2543,24 @@ impl TeslaStreamSupervisor {
                 }
             }
             if writable {
-                close_handshake(&mut socket, end.close_code, shutdown).await;
+                // Only the normal stop of an established stream can contribute
+                // telemetry. The power gate remains revoked throughout the close.
+                let mut drain = unsubscribe_ok
+                    && end.cause == EndCause::Shutdown
+                    && end.stop.is_none()
+                    && state.accepted_seen;
+                close_handshake(&mut socket, end.close_code, shutdown, |message| {
+                    if drain {
+                        match self.queue_closing_update(message, state, run, resumed_at) {
+                            Ok(keep) => drain = keep,
+                            Err(error) => {
+                                end.stop = Some(error);
+                                drain = false;
+                            }
+                        }
+                    }
+                })
+                .await;
             }
         }
         drop(socket);
@@ -2466,7 +2583,12 @@ impl TeslaStreamSupervisor {
 /// socket. The server sends no acknowledgement of an unsubscribe that the unit
 /// could wait for, so this is the only wait. M02-T09: it asks the collection
 /// window first and is bounded by it; after the window's end nothing is sent.
-async fn close_handshake(socket: &mut StreamSocket, code: CloseCode, shutdown: &mut Shutdown) {
+async fn close_handshake(
+    socket: &mut StreamSocket,
+    code: CloseCode,
+    shutdown: &mut Shutdown,
+    mut on_message: impl FnMut(Message),
+) {
     let handshake = async {
         let frame = CloseFrame {
             code,
@@ -2479,6 +2601,7 @@ async fn close_handshake(socket: &mut StreamSocket, code: CloseCode, shutdown: &
             if matches!(message, Message::Close(_)) {
                 break;
             }
+            on_message(message);
         }
     };
     let _ = shutdown.within_window(timeout(CLOSE_WAIT, handshake)).await;

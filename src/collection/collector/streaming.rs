@@ -140,26 +140,95 @@ struct VehicleStreamRuntime {
     quiet: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<Result<(), crate::tesla_stream::StreamSupervisorError>>>,
     /// Events already received on `events` and not yet handled, ahead of the queue: a
-    /// frame whose intake the closed collection window refused (issue #85), which
-    /// stays until a later drain or the orderly stop stores it, so a window close never
-    /// drops a dequeued frame, and the events the orderly stop read ahead
-    /// ([`HeldEvents`]).
+    /// a frame refused by the window (#85) or waiting for a busy writer (#332),
+    /// then any events the orderly stop read ahead ([`HeldEvents`]).
     held_frame: Option<HeldEvents>,
 }
 
 /// The events a stream's runtime took off its queue and has not handled, ahead of the
-/// rest of the queue: a frame the closed window refused (issue #85), then the events
+/// rest of the queue. First comes a refused or waiting frame, then the events
 /// the orderly stop read ahead to find the times of the frames it may drop (review
 /// REV-CX-RECHECK-SSA, finding 3), in queue order.
 #[derive(Default)]
 struct HeldEvents {
+    busy: Option<BusyFrameRetry>,
     refused: Option<(Box<crate::tesla_stream::StreamUpdate>, Instant)>,
     read_ahead: std::collections::VecDeque<StreamEvent>,
+}
+
+// The scheduler has already accepted this frame. Persist it before
+// processing the tail, without replaying its motion or health signals.
+struct BusyFrameRetry {
+    vehicle: VehicleId,
+    due: Instant,
+    deadline: Instant,
+    // Remaining retries within the drain. Zero allows one attempt on
+    // each subsequent turn, never another burst for this frame.
+    remaining: u8,
+}
+
+impl BusyFrameRetry {
+    fn for_due_poll(scheduler: &VehicleScheduler, now: Instant, remaining: u8) -> Option<Self> {
+        if !scheduler.requests_allowed(now) {
+            return None;
+        }
+        let (due, vehicle) = scheduler
+            .vehicles
+            .iter()
+            .filter(|(_, car)| {
+                matches!(car.phase, PollPhase::Charging | PollPhase::Online)
+                    && car.hold == VehicleHold::None
+                    && !car.in_flight
+            })
+            .filter_map(|(&id, car)| {
+                let at = car.read_due_at(true)?;
+                (at <= now).then_some((at, id))
+            })
+            .min()?;
+        Some(Self {
+            vehicle,
+            due,
+            // Bound an abandoned dispatch independently of the retry count.
+            deadline: deadline_after(now, Duration::from_secs(15)),
+            remaining,
+        })
+    }
+
+    // An exhausted burst must yield even with no eligible poll. Keep the
+    // accepted head and its bounded queue in the current run. An immediate
+    // deadline makes the next drain eligible to retry without a poll reply.
+    fn after_busy_begin(
+        scheduler: &VehicleScheduler,
+        vehicle: VehicleId,
+        now: Instant,
+        remaining: u8,
+    ) -> Option<Self> {
+        Self::for_due_poll(scheduler, now, remaining).or_else(|| {
+            (remaining == 0).then_some(Self {
+                vehicle,
+                due: now,
+                deadline: now,
+                remaining,
+            })
+        })
+    }
+
+    // A drain can run before dispatch, and again while its request is
+    // pending. A fixed delay can expire inside a single SQLite wait.
+    fn awaiting_poll(&self, scheduler: &VehicleScheduler, now: Instant) -> bool {
+        now < self.deadline
+            && scheduler.requests_allowed(now)
+            && scheduler.vehicles.get(&self.vehicle).is_some_and(|car| {
+                car.hold == VehicleHold::None
+                    && (car.in_flight || car.read_due_at(true) == Some(self.due))
+            })
+    }
 }
 
 impl HeldEvents {
     fn take_next(&mut self) -> Option<StreamEvent> {
         if let Some((update, queued_at)) = self.refused.take() {
+            self.busy = None;
             return Some(StreamEvent::Telemetry { update, queued_at });
         }
         self.read_ahead.pop_front()
@@ -181,7 +250,12 @@ impl HeldEvents {
 }
 
 impl VehicleStreamRuntime {
-    /// The next event: the held events first, then the queue.
+    /// A blocked frame and the poll it yielded to, if any.
+    fn busy_retry(&self) -> Option<&BusyFrameRetry> {
+        self.held_frame.as_ref()?.busy.as_ref()
+    }
+
+    /// Process retained events before the queue.
     fn next_event(&mut self) -> Option<StreamEvent> {
         if let Some(held) = self.held_frame.as_mut() {
             let event = held.take_next();
@@ -208,6 +282,51 @@ impl VehicleStreamRuntime {
         }
     }
 
+    /// A due snapshot can start a drive after movement already queued behind
+    /// a blocked parked write. Look ahead without consuming the evidence or
+    /// changing the order in which the normal drain will process it.
+    fn motion_before_poll(&mut self) -> bool {
+        let moving = |frame: &crate::tesla_stream::StreamUpdate| {
+            FrameEvidence::from_stream(frame.shift_state.as_deref(), frame.speed, frame.power)
+                .motion
+        };
+        let event_moves = |event: &StreamEvent| matches!(event, StreamEvent::Telemetry { update, .. } if moving(update));
+        if let Some(held) = &self.held_frame
+            && (held
+                .refused
+                .as_ref()
+                .is_some_and(|(frame, _)| moving(frame))
+                || held.read_ahead.iter().any(event_moves))
+        {
+            return true;
+        }
+        // Bound both work per turn and total read-ahead across retries.
+        let queued = self.events.len();
+        if queued == 0 {
+            return false;
+        }
+        let held = self.held_frame.get_or_insert_with(HeldEvents::default);
+        if queued
+            > self
+                .events
+                .max_capacity()
+                .saturating_sub(held.read_ahead.len())
+        {
+            return true;
+        }
+        for _ in 0..queued {
+            let Ok(event) = self.events.try_recv() else {
+                return true;
+            };
+            let blocks = event_moves(&event);
+            held.read_ahead.push_back(event);
+            if blocks {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Whether events are still queued, or read ahead and not yet handled.
     fn has_backlog(&self) -> bool {
         !self.events.is_empty()
@@ -217,9 +336,8 @@ impl VehicleStreamRuntime {
                 .is_some_and(|held| !held.read_ahead.is_empty())
     }
 
-    /// Keep a dequeued frame whose intake the window refused (issue #85). Any other
-    /// failure settles the frame: a lost admission writes nothing more, and a store
-    /// fault is the run's error.
+    /// Keep a dequeued frame whose intake the window refused (issue #85).
+    /// A busy direct recorder holds its frame separately before retrying.
     fn hold_refused_frame(
         &mut self,
         error: &CollectorError,
@@ -227,10 +345,15 @@ impl VehicleStreamRuntime {
         queued_at: Instant,
     ) {
         if matches!(error, CollectorError::CollectionWindowClosed(_)) {
-            // `next_event` hands out the refused frame first, so this slot is free and
-            // the frame goes back ahead of any events read ahead.
-            self.held_frame.get_or_insert_with(HeldEvents::default).refused = Some((update, queued_at));
+            self.hold_front(update, queued_at);
         }
+    }
+
+    /// Put the dequeued frame ahead of any read-ahead and channel events.
+    fn hold_front(&mut self, update: Box<crate::tesla_stream::StreamUpdate>, queued_at: Instant) {
+        let held = self.held_frame.get_or_insert_with(HeldEvents::default);
+        debug_assert!(held.refused.is_none());
+        held.refused = Some((update, queued_at));
     }
 }
 
@@ -273,6 +396,8 @@ fn ensure_vehicle_stream(
     health_timeout: Duration,
     stream_endpoint: Option<&str>,
     write_guard: Option<&RunWriteGuard>,
+    telemetry_queued: Arc<tokio::sync::Notify>,
+    short_wake_jitter: bool,
 ) -> bool {
     let CollectionAuth::Legacy {
         manager,
@@ -353,6 +478,7 @@ fn ensure_vehicle_stream(
     };
     let mut supervisor = supervisor
         .with_health_timeout(health_timeout)
+        .with_telemetry_wake(telemetry_queued)
         .with_power_gate(Arc::clone(&power_gate));
     // The run's audit rows are store mutations too (B2 fix round, P3b fix 2,
     // R-P3bF2-1): the stream's session and request receipts are written only while
@@ -364,7 +490,7 @@ fn ensure_vehicle_stream(
     let worker_sensitive_access_failure = Arc::clone(&sensitive_access_failure);
     let (quiet, quiet_stop) = oneshot::channel();
     let task = tokio::spawn(async move {
-        let run = supervisor.run_with_quiet_stop(stop, Some(quiet_stop));
+        let run = supervisor.run_with_quiet_stop(stop, Some(quiet_stop), short_wake_jitter);
         tokio::pin!(run);
         let result = if let Some(refresh) = refresh_failure {
             tokio::select! {
@@ -1186,6 +1312,9 @@ struct StreamPump<'a> {
 /// read the scheduler's clock.
 #[derive(Clone, Debug)]
 struct DrainBudget {
+    // Shared only by the current run. A permit also survives a send
+    // just before the scheduler begins waiting.
+    telemetry_queued: Arc<tokio::sync::Notify>,
     last: Instant,
     /// A backlog stayed in a queue: the next drain is due now.
     backlog: bool,
@@ -1214,6 +1343,7 @@ fn frame_writes_fenced(guard: Option<&RunWriteGuard>) -> bool {
 impl DrainBudget {
     fn new(now: Instant) -> Self {
         Self {
+            telemetry_queued: Arc::default(),
             last: now,
             backlog: false,
             write_fence: None,
@@ -1359,7 +1489,7 @@ impl StreamPump<'_> {
         Ok(())
     }
 
-    /// Waits for `work` while draining the queues at their shared deadline.
+    /// Waits for `work` while draining incoming telemetry and servicing the shared deadline.
     /// An expired deadline takes priority when the wait begins. If a drain leaves a
     /// backlog, poll `work` before the next batch.
     /// `work` must not use the scheduler. A store fault ends the wait and drops
@@ -1385,6 +1515,7 @@ impl StreamPump<'_> {
                 () = tokio::time::sleep_until(drain_at), if !drained_backlog => {}
                 output = &mut work => return Ok(output),
                 () = tokio::time::sleep_until(drain_at), if drained_backlog => {}
+                () = self.budget.telemetry_queued.notified() => {}
             }
             self.drain(scheduler).await?;
             drained_backlog = self.backlog();
@@ -1410,8 +1541,22 @@ async fn end_iteration_sleep(
 ) -> Result<(), CollectorError> {
     let began = loop_now();
     let sleep_for = drain_bounded_sleep(planned, pump.budget.remaining(began), pump.armed());
+    #[cfg(test)]
+    let drain_mark = pump.budget.last;
     if !sleep_for.is_zero() {
-        cadence_sleep(sleep_for).await;
+        // Keep the scheduled wake and the idle floor. A stream frame can
+        // commit during this wait without starting a new provider poll.
+        let sleep = cadence_sleep(sleep_for);
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut sleep => break,
+                () = pump.budget.telemetry_queued.notified(), if pump.armed() => {
+                    pump.drain(scheduler).await?;
+                }
+            }
+        }
     }
     #[cfg(test)]
     {
@@ -1419,7 +1564,7 @@ async fn end_iteration_sleep(
         supervised_test_iteration_slept(IterationSleep {
             planned,
             armed: pump.armed(),
-            drain_mark: pump.budget.last,
+            drain_mark,
             began,
             slept_for: sleep_for,
             ended,
@@ -1438,6 +1583,7 @@ async fn end_iteration_sleep(
 /// instant like every other drain.
 async fn drain_streams_now(
     budget: &mut DrainBudget,
+    pending: &mut StreamDrainResult,
     store: &HubStore,
     scheduler: &mut VehicleScheduler,
     streams: &mut [VehicleStreamRuntime],
@@ -1447,7 +1593,11 @@ async fn drain_streams_now(
     let drained =
         drain_stream_events_with_cache(store, scheduler, streams, projection_car_ids).await?;
     budget.note_backlog(drained.backlog);
-    Ok(drained)
+    // Fold in time order. The settings pass can see a queued tail before
+    // this drain yields to a due poll. Restoring that old backlog would
+    // make the loop skip dispatch until the driving stream fell silent.
+    pending.absorb(drained);
+    Ok(std::mem::take(pending))
 }
 
 /// Settles what the drains made while requests were pending (C3 R28): a run that
@@ -1613,7 +1763,11 @@ fn process_stream_event(
                 queued_at,
                 projection_car_ids,
             ) {
-                stream.hold_refused_frame(&error, update, queued_at);
+                if scheduler.is_direct_recorder() && busy_capture_begin(&error) {
+                    stream.hold_front(update, queued_at);
+                } else {
+                    stream.hold_refused_frame(&error, update, queued_at);
+                }
                 return Err(error);
             }
         }
@@ -1625,6 +1779,22 @@ fn process_stream_event(
         }
         StreamEvent::TransportUnavailable => {
             note_stream_unhealthy(scheduler, vehicle_id, "transport_unavailable", now);
+            // A single disconnect leaves sleep policy alone. After another
+            // failed attempt, preserve existing polling or ask for a bounded
+            // non-waking state check before resuming a suspended vehicle.
+            if let Some(vehicle) = scheduler.vehicles.get_mut(&vehicle_id) {
+                let stream = &mut vehicle.stream;
+                stream.transport_failures = stream.transport_failures.saturating_add(1);
+                if stream.transport_failures >= 2 && !stream.unusable {
+                    match vehicle.phase {
+                        PollPhase::Online => stream.unusable = true,
+                        PollPhase::Suspended => {
+                            schedule_stream_state_check(scheduler, vehicle_id, now)
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
         StreamEvent::ProtocolViolation => {
             scheduler.stream_unusable(vehicle_id);
@@ -1639,6 +1809,87 @@ fn process_stream_event(
         }
     }
     Ok(())
+}
+
+/// A busy BEGIN took no write lock and changed no rows. Leave the frame on
+/// the runtime across each wait so a cancelled drain can still settle it
+/// during shutdown. Recheck the write guard on every attempt. Never repeat
+/// a failed write or commit. SQLite already waits five seconds per BEGIN.
+async fn retry_busy_stream_frame(
+    store: &HubStore,
+    scheduler: &mut VehicleScheduler,
+    stream: &mut VehicleStreamRuntime,
+    projection_car_ids: &mut HashMap<VehicleId, StreamContext>,
+    error: Option<CollectorError>,
+    allow_poll: bool,
+) -> Result<(), CollectorError> {
+    let mut can_yield = error.is_some();
+    if let Some(first) = error {
+        if !scheduler.is_direct_recorder()
+            || !busy_capture_begin(&first)
+            || stream
+                .held_frame
+                .as_ref()
+                .is_none_or(|held| held.refused.is_none())
+        {
+            return Err(first);
+        }
+        tracing::warn!("continuous recorder waiting for a busy catalogue writer");
+    }
+    let mut remaining = stream.busy_retry().map_or(7, |retry| retry.remaining);
+    loop {
+        // A blocked writer affects every car. Let the ordinary dispatcher
+        // collect a due snapshot before another five-second BEGIN. Keep
+        // the same retry budget across turns and through the request pump.
+        let now = scheduler.clock.mono_now();
+        if can_yield
+            && allow_poll
+            && let Some(retry) =
+                BusyFrameRetry::after_busy_begin(scheduler, stream.vehicle_id, now, remaining)
+        {
+            let head = stream.held_frame.as_mut().expect("retained busy frame");
+            tracing::debug!(remaining, "yielding a busy stream write to the scheduler");
+            head.busy = Some(retry);
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (update, queued_at) = stream
+            .held_frame
+            .as_ref()
+            .and_then(|h| h.refused.as_ref())
+            .expect("retained busy frame");
+        remaining = remaining.saturating_sub(1);
+        match store_accepted_frame(
+            store,
+            scheduler,
+            stream.vehicle_id,
+            update,
+            *queued_at,
+            projection_car_ids,
+        ) {
+            Ok(_) => {
+                // Only this head has settled. Leave the queued tail in order.
+                let _ = stream.next_event();
+                return Ok(());
+            }
+            Err(next) if busy_capture_begin(&next) => {
+                // Only the active dispatcher can keep a busy head between
+                // turns. Never extend a stop or a finished stream tail.
+                if remaining == 0 && !allow_poll {
+                    return Err(next);
+                }
+                can_yield = true;
+            }
+            Err(next) => {
+                // Keep a window refusal for the orderly stop as on first intake.
+                // A failed write must never be retried as an unstarted one.
+                if !matches!(next, CollectorError::CollectionWindowClosed(_)) {
+                    let _ = stream.next_event();
+                }
+                return Err(next);
+            }
+        }
+    }
 }
 
 /// How a stream run's end is handled (C3 R28; C4 R12, R56 e).
@@ -1706,11 +1957,28 @@ async fn drain_stream_events_while_stopping(
     let mut authenticated = false;
     let mut terminal_error = None;
     let mut ended = Vec::new();
+    let allow_poll = stop_time.is_none() && stopping.is_empty();
+    let now = scheduler.clock.mono_now();
+    let mut yielding = allow_poll
+        && streams.iter().any(|stream| {
+            stream
+                .busy_retry()
+                .is_some_and(|retry| retry.awaiting_poll(scheduler, now))
+        });
     for stream in streams.iter_mut() {
         let winding_down = stopping.contains(&stream.vehicle_id);
         for _ in 0..MAX_STREAM_EVENTS_PER_DRAIN {
-            if stop_writes_spent(scheduler, stop_time) {
+            if yielding || stop_writes_spent(scheduler, stop_time) {
                 break;
+            }
+            if allow_poll && stream.busy_retry().is_some() {
+                if frame_writes_fenced(write_fence) {
+                    return Err(CollectorError::SensitiveAccessUnavailable);
+                }
+                retry_busy_stream_frame(store, scheduler, stream, projection_car_ids, None, true)
+                    .await?;
+                yielding = stream.busy_retry().is_some();
+                continue;
             }
             let Some(event) = stream.next_event() else {
                 break;
@@ -1737,7 +2005,7 @@ async fn drain_stream_events_while_stopping(
                 }
                 continue;
             }
-            process_stream_event(
+            if let Err(error) = process_stream_event(
                 store,
                 scheduler,
                 stream,
@@ -1745,7 +2013,21 @@ async fn drain_stream_events_while_stopping(
                 projection_car_ids,
                 &mut authentication_rejected,
                 &mut authenticated,
-            )?;
+            ) {
+                if stop_time.is_some() {
+                    return Err(error);
+                }
+                retry_busy_stream_frame(
+                    store,
+                    scheduler,
+                    stream,
+                    projection_car_ids,
+                    Some(error),
+                    allow_poll,
+                )
+                .await?;
+                yielding = stream.busy_retry().is_some();
+            }
         }
         // Once the producer has finished, its bounded queue is stable. Its end is
         // settled only when the queue is empty (the last telemetry and authentication
@@ -1805,7 +2087,7 @@ async fn drain_stream_events_while_stopping(
     };
     Ok(StreamDrainResult {
         transition,
-        backlog: streams.iter().any(VehicleStreamRuntime::has_backlog),
+        backlog: !yielding && streams.iter().any(VehicleStreamRuntime::has_backlog),
         terminal_error,
         ended,
     })
@@ -1828,7 +2110,7 @@ fn run_end_sampled_test_hook() {
 /// eligible: the loop calls it right before a settings refresh may disable or remove
 /// the car, whose stop would then refuse the frames. Completion is sampled before the
 /// queue is read. The run's end is settled by the next drain, which finds it empty.
-fn drain_finished_stream_tails(
+async fn drain_finished_stream_tails(
     store: &HubStore,
     scheduler: &mut VehicleScheduler,
     streams: &mut [VehicleStreamRuntime],
@@ -1841,7 +2123,7 @@ fn drain_finished_stream_tails(
             continue;
         }
         while let Some(event) = stream.next_event() {
-            process_stream_event(
+            if let Err(error) = process_stream_event(
                 store,
                 scheduler,
                 stream,
@@ -1849,7 +2131,17 @@ fn drain_finished_stream_tails(
                 projection_car_ids,
                 &mut authentication_rejected,
                 &mut authenticated,
-            )?;
+            ) {
+                retry_busy_stream_frame(
+                    store,
+                    scheduler,
+                    stream,
+                    projection_car_ids,
+                    Some(error),
+                    false,
+                )
+                .await?;
+            }
         }
     }
     let transition = if authentication_rejected {
@@ -1879,7 +2171,7 @@ async fn apply_settings_and_stop_streams(
     pending: &mut StreamDrainResult,
     budget: &mut DrainBudget,
 ) -> Result<(), CollectorError> {
-    let tails = drain_finished_stream_tails(store, scheduler, streams, projection_car_ids)?;
+    let tails = drain_finished_stream_tails(store, scheduler, streams, projection_car_ids).await?;
     pending.absorb(tails);
     let settings_stops = scheduler.apply_control_settings(configured, scheduler.clock.mono_now());
     stop_vehicle_streams(
@@ -1978,8 +2270,13 @@ async fn reconcile_streams(
         budget,
     )
     .await?;
+    // Limit the shorter delay to one start per reconciliation. Keep
+    // the normal spread when the service starts a fleet together.
+    let mut used_short_jitter = false;
     for vehicle in scheduler.vehicles() {
+        let short_wake_jitter = scheduler.take_wake_stream_start(vehicle.id) && !used_short_jitter;
         if scheduler.should_start_stream(vehicle.id) {
+            used_short_jitter |= short_wake_jitter;
             // Carry the existing Hub label into the stream task, never a Tesla id.
             let span =
                 tracing::info_span!(target: "collector.decision", "legacy_stream", vehicle = %scheduler.hub_label(vehicle.id));
@@ -1994,6 +2291,8 @@ async fn reconcile_streams(
                 health_timeout,
                 Some(stream_endpoint),
                 scheduler.write_guard(),
+                Arc::clone(&budget.telemetry_queued),
+                short_wake_jitter,
             );
         }
     }
@@ -2046,7 +2345,6 @@ fn process_stream_telemetry_inner(
     marks_healthy: bool,
 ) -> Result<bool, CollectorError> {
     let now = scheduler.clock.mono_now();
-    let queue_lag = now.saturating_duration_since(queued_at);
     let persist = if marks_healthy {
         scheduler.should_persist_stream_telemetry(vehicle_id, update.power, now)
     } else {
@@ -2062,6 +2360,29 @@ fn process_stream_telemetry_inner(
     if !persist {
         return Ok(false);
     }
+    store_accepted_frame(
+        store,
+        scheduler,
+        vehicle_id,
+        update,
+        queued_at,
+        projection_car_ids,
+    )
+}
+
+/// Retry only persistence. The scheduler has already judged the evidence.
+fn store_accepted_frame(
+    store: &HubStore,
+    scheduler: &mut VehicleScheduler,
+    vehicle_id: VehicleId,
+    update: &crate::tesla_stream::StreamUpdate,
+    queued_at: Instant,
+    projection_car_ids: &mut HashMap<VehicleId, StreamContext>,
+) -> Result<bool, CollectorError> {
+    let queue_lag = scheduler
+        .clock
+        .mono_now()
+        .saturating_duration_since(queued_at);
     if let std::collections::hash_map::Entry::Vacant(entry) = projection_car_ids.entry(vehicle_id) {
         // The car's identity is registered with its own store mutations: each is
         // preceded by the run's write guard (B2 fix round, P3b fix 2, R-P3bF2-1).

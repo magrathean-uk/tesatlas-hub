@@ -84,10 +84,18 @@ def read_private_json(path):
 
 def load_config(path):
     config = read_private_json(path)
-    allowed = {"binary", "seed_binary", "output_dir", "port", "lifetime_seconds", "profile_id", "profile_path", "profile_sha256", "allowed_origins", "scenario_id"}
+    allowed = {"binary", "seed_binary", "output_dir", "port", "lifetime_seconds", "profile_id", "profile_path", "profile_sha256", "allowed_origins", "scenario_id", "current_at_ms", "native_http"}
     if not isinstance(config, dict) or set(config) - allowed:
         raise ValueError("unknown config fields")
     scenario_id = config.get("scenario_id", DEFAULT_SCENARIO_ID)
+    if (type(config.get("native_http", False)) is not bool
+            or (config.get("native_http") and scenario_id != DEFAULT_SCENARIO_ID)):
+        raise ValueError("native HTTP requires a boolean and the default scenario")
+    if "current_at_ms" in config:
+        at = config["current_at_ms"]
+        if (scenario_id != DEFAULT_SCENARIO_ID or type(at) is not int
+                or not 1_788_566_400_000 <= at <= 2**53 - 1 - 60_000):
+            raise ValueError("invalid default fixture observation time")
     expected_profile = (PHYSICAL_V3_PROFILE_ID
                         if scenario_id == PHYSICAL_V3_SCENARIO_ID
                         else HTTP_PROFILE_ID)
@@ -153,6 +161,11 @@ def scenario_source(config):
 def copy_selected_scenario(root, config):
     source = scenario_source(config)
     raw = source.read_bytes()
+    if "current_at_ms" in config:
+        expected = json.loads(raw)
+        expected["observed_at_ms"] = expected["current"]["observed_at_ms"] = config["current_at_ms"]
+        expected["later_current"]["observed_at_ms"] = config["current_at_ms"] + 60_000
+        raw = (json.dumps(expected, ensure_ascii=False, indent=2) + "\n").encode()
     destination = Path(root) / "scenario.json"
     fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as output:
@@ -180,6 +193,8 @@ def seed_command(config, seed_binary, output_dir, port):
     scenario_id = config.get("scenario_id", DEFAULT_SCENARIO_ID)
     if scenario_id != DEFAULT_SCENARIO_ID:
         command.extend(("--scenario", scenario_id))
+    if "current_at_ms" in config:
+        command.extend(("--current-at-ms", str(config["current_at_ms"])))
     return command
 
 
@@ -389,7 +404,22 @@ def stage_executable(source, destination):
     return destination, hashlib.sha256(destination.read_bytes()).hexdigest()
 
 
+def write_native_descriptor(root, descriptor, tls_pin):
+    # Only the matching runner receives the single-use device credentials.
+    # Never include them in the launch record, stdout or diagnostics.
+    inputs = read_private_json(root / "http-inputs.json")
+    for key in ("invitation_path", "update_request_path", "update_receipt_path"):
+        inputs[key] = descriptor[key]
+    write_private_json(root / "conformance.json", {
+        "schema_version": 1, "kind": "hub-http-v1-actual-hub",
+        "profile_id": descriptor["profile_id"], "endpoint": descriptor["endpoint"],
+        "certificate_path": descriptor["certificate_path"], "tls_pin": tls_pin, "inputs": inputs,
+    })
+
+
 def run(config):
+    if config.get("native_http") and "current_at_ms" not in config:
+        config = dict(config, current_at_ms=time.time_ns() // 1_000_000 - 60_000)
     stop = threading.Event()
     previous = {}
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -436,6 +466,15 @@ def run(config):
         else:
             descriptor.update(update_request_path=str(root / "advance.request"),
                               update_receipt_path=str(root / "advance.json"))
+        if config.get("native_http"):
+            prepared = subprocess.run(
+                [str(seed_binary), "--prepare-native-http", str(root)], timeout=90,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            if prepared.returncode:
+                raise RuntimeError("native HTTP setup failed")
+            write_native_descriptor(root, descriptor, invitation["tlsPin"])
+            descriptor["conformance_path"] = str(root / "conformance.json")
         log_fd = os.open(root / "serve.log", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(log_fd, "wb") as log:
             process = start_owned_synthetic_serve(binary, descriptor["config_path"], log)

@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 pub mod admission;
 pub mod authority;
+pub mod backup_receipts;
 pub mod channel;
 pub mod cli;
 pub mod host;

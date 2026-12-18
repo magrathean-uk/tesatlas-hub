@@ -620,8 +620,10 @@ struct StreamView {
     /// C4 R56 e): stream receipts cannot be written. It is in memory only, and
     /// clears when a later run emits `Healthy`.
     audit_failed: bool,
-    /// The stream ended for a protocol fault or a confirmed refusal, not a plain
-    /// network loss: it cannot watch a Suspended car, so the car is read on the
+    /// Consecutive transport failures for this car since the last healthy
+    /// stream. One dropped connection still gets its normal retry.
+    transport_failures: u8,
+    /// The stream cannot watch a Suspended car, so the car is read on the
     /// Online cadence as if no stream existed (FIX-SUSPEND-FALLBACK). Clears when
     /// the stream is healthy again or is no longer wanted.
     unusable: bool,
@@ -907,6 +909,12 @@ struct ScheduledVehicle {
     /// A wake read (R34 b) is due or in flight: its result starts the wake watch
     /// (R31).
     wake_read_pending: bool,
+    /// Shorten the first stream delay after sleep if the wake read
+    /// proves motion or R35 prevents it. Consumed once, never persisted.
+    wake_stream_pending: bool,
+    /// Still asleep on a later state check. Consumed on the next state
+    /// change. A restart must get new evidence before lifting an idle limit.
+    sleep_reconfirmed: bool,
     /// The read at the end of a suspension (R33) is due or in flight.
     suspension_read: bool,
     /// When a parked power frame last made a read due: at most one per Online
@@ -970,6 +978,8 @@ impl ScheduledVehicle {
             placeholder: false,
             gated_read: None,
             wake_read_pending: false,
+            wake_stream_pending: false,
+            sleep_reconfirmed: false,
             suspension_read: false,
             last_power_trigger: None,
             stream_wanted: false,
@@ -1046,13 +1056,41 @@ impl ScheduledVehicle {
         }
     }
 
+    /// With neither stream frames nor timely polling, an entire trip can
+    /// fit between two parked reads. Watch only confirmed online vehicles
+    /// in continuous mode after a failed reconnect. A normal suspension,
+    /// service hold or provider retry must never turn into an early read.
+    fn watch_online(&self, continuous: bool) -> bool {
+        continuous
+            && self.phase == PollPhase::Online
+            && self.hold == VehicleHold::None
+            && self.reported_state.as_deref() == Some("online")
+            && self.settings.use_streaming_api
+            && self.stream.unusable
+            && self.stream.transport_failures >= 2
+    }
+
+    fn read_due_at(&self, continuous: bool) -> Option<Instant> {
+        let due = self.next_read_due?;
+        if self.watch_online(continuous)
+            && self.consecutive_failures == 0
+            && let Some(last) = self.last_read
+        {
+            // Bound the extra load at six reads per minute per online car.
+            // Keep a faster configured poll. On recovery the original due
+            // time still applies without undoing any account backoff.
+            return Some(due.min(deadline_after(last, Duration::from_secs(10))));
+        }
+        Some(due)
+    }
+
     /// The earliest instant any of the car's own timers fires.
-    fn next_due(&self) -> Option<Instant> {
+    fn next_due(&self, continuous: bool) -> Option<Instant> {
         [
-            self.next_read_due,
+            self.read_due_at(continuous),
             self.next_check_due,
             self.next_probe_due,
-            self.suspend_at,
+            self.suspend_at.filter(|_| !self.stream.unusable),
             self.suspended_until,
         ]
         .into_iter()
@@ -1084,6 +1122,8 @@ struct AccountRecord {
     /// failure count (R4).
     auth_failures: u32,
     store_failures: u32,
+    /// Last failed local commit, independent of provider retry deadlines.
+    last_store_failure: Option<Instant>,
     discovery_failures: u32,
     /// The last successful list.
     last_discovery: Option<Instant>,
@@ -1134,6 +1174,7 @@ impl AccountRecord {
             consecutive_unreachable: 0,
             auth_failures: 0,
             store_failures: 0,
+            last_store_failure: None,
             discovery_failures: 0,
             last_discovery: None,
             list_floor: None,
@@ -1190,7 +1231,7 @@ fn log_vehicle_transition_gated(
     let hub_id = vehicle
         .hub_id
         .map_or_else(|| "unmapped".to_owned(), |id| id.to_string());
-    let next_in_ms = vehicle.next_due().map(|due| {
+    let next_in_ms = vehicle.next_due(false).map(|due| {
         u64::try_from(due.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX)
     });
     tracing::info!(
@@ -1340,7 +1381,18 @@ fn apply_reported_state(
     state: &str,
     now: Instant,
     wall_ms: i64,
+    direct_recorder: bool,
 ) -> bool {
+    let from_sleep = vehicle.phase == PollPhase::Asleep
+        && vehicle.reported_state.as_deref() == Some("asleep")
+        && vehicle.hold == VehicleHold::None
+        && !vehicle.in_flight
+        && direct_recorder;
+    let confirmed_sleep = from_sleep && vehicle.sleep_reconfirmed;
+    vehicle.sleep_reconfirmed = from_sleep
+        && state == "asleep"
+        && now.saturating_duration_since(vehicle.phase_since.0)
+            >= timing.state_suspended.max(timing.state_other);
     let previously_online = vehicle.reported_state.as_deref() == Some("online");
     // A listed change of a paused car's state to `online` is new evidence that the
     // fault may have cleared, so its probe is due at once (C3 R51). The first list
@@ -1357,6 +1409,12 @@ fn apply_reported_state(
     }
     vehicle.vehicle.state = state.to_owned();
     vehicle.reported_state = Some(state.to_owned());
+    // A state check or inventory can confirm the car is still online
+    // after repeated failed reconnects. Never use a stale pre-outage
+    // online state to end suspension or ask a sleeping car for data.
+    if state == "online" && vehicle.stream.transport_failures >= 2 {
+        vehicle.stream.unusable = true;
+    }
     if vehicle.is_inactive() {
         return false;
     }
@@ -1417,7 +1475,7 @@ fn apply_reported_state(
                 && matches!(vehicle.phase, PollPhase::Asleep | PollPhase::Offline)
             {
                 // R34 (b) wake read and (e) session return, or R35's limit.
-                return online_after_sleep(timing, vehicle, now, wall_ms);
+                return online_after_sleep(timing, vehicle, now, wall_ms, confirmed_sleep);
             }
         }
         _ => {}
@@ -1469,6 +1527,15 @@ struct VehicleScheduler {
     /// The mode delivers a push stream: Legacy always, Provider only with a stream
     /// URL, never Fleet polling (C3 R28, R64). The Owner loop sets it.
     stream_delivery: bool,
+    /// A continuous recorder must watch a parked online car even if
+    /// repeated transport failures leave its stream unavailable.
+    continuous_recording: bool,
+    /// Earliest failed receipt or active poll withheld by a storage fault.
+    /// This evidence survives each rollback, outside the tick baseline.
+    failed_snapshots: BTreeMap<VehicleId, i64>,
+    /// Polled replies held after disk exhaustion or a busy BEGIN. Like the
+    /// outage evidence, these survive rollback but never a change of owner.
+    held_polls: Vec<HeldPoll>,
     /// The cars whose stream power gate the loop must revoke (C3 R36): the
     /// dispatcher's events and every transition into Suspended. The scheduler only
     /// records them; the loop owns the gates.
@@ -1482,6 +1549,10 @@ struct VehicleScheduler {
 }
 
 impl VehicleScheduler {
+    fn is_direct_recorder(&self) -> bool {
+        self.continuous_recording && self.mode == crate::config::CollectorMode::Legacy
+    }
+
     /// The Owner-wire constructor the Owner loop calls: Legacy mode, the system
     /// clock and an operating-system seeded jitter (C3 R3a). The loops call
     /// `new_for_mode`; this constructor is the tests'.
@@ -1545,6 +1616,9 @@ impl VehicleScheduler {
             baseline: None,
             alert_gaps_unnotified: 0,
             stream_delivery: mode == crate::config::CollectorMode::Legacy,
+            continuous_recording: false,
+            failed_snapshots: BTreeMap::new(),
+            held_polls: Vec::new(),
             gate_revocations: BTreeSet::new(),
             write_guard: None,
         }
@@ -1677,7 +1751,9 @@ impl VehicleScheduler {
     fn list_interval(&self) -> Duration {
         self.vehicles
             .values()
-            .filter(|vehicle| vehicle.needs_state_check())
+            .filter(|vehicle| {
+                vehicle.needs_state_check() || vehicle.watch_online(self.continuous_recording)
+            })
             .map(|vehicle| self.timing.state_interval(vehicle.phase))
             .min()
             .unwrap_or(self.timing.inventory)
@@ -1863,6 +1939,7 @@ impl VehicleScheduler {
     /// phase only through its probe (R51, R52); a successful list is the answer
     /// that ends a billing suspension (R50).
     fn accept_discovery(&mut self, vehicles: Vec<Vehicle>, now: Instant) -> Vec<Vehicle> {
+        let direct_recorder = self.is_direct_recorder();
         let wall_ms = self.wall_or_last();
         let timing = self.timing;
         let mut candidates = Vec::new();
@@ -1900,7 +1977,7 @@ impl VehicleScheduler {
             vehicle.vehicle = incoming;
             vehicle.vehicle.settings = settings;
             Self::note_listed(vehicle, now, wall_ms);
-            if apply_reported_state(&timing, vehicle, &state, now, wall_ms) {
+            if apply_reported_state(&timing, vehicle, &state, now, wall_ms, direct_recorder) {
                 revoke.push(id);
             }
             if Self::settle_unavailable(vehicle, &state) {
@@ -1933,6 +2010,7 @@ impl VehicleScheduler {
         state: String,
         now: Instant,
     ) -> Vec<Vehicle> {
+        let direct_recorder = self.is_direct_recorder();
         let wall_ms = self.wall_or_last();
         let timing = self.timing;
         let Some(vehicle) = self.vehicles.get_mut(&vehicle_id) else {
@@ -1941,7 +2019,7 @@ impl VehicleScheduler {
         vehicle.next_check_due = None;
         vehicle.stream_state_check_pending = false;
         Self::note_listed(vehicle, now, wall_ms);
-        let revoke = apply_reported_state(&timing, vehicle, &state, now, wall_ms);
+        let revoke = apply_reported_state(&timing, vehicle, &state, now, wall_ms, direct_recorder);
         let unavailable_online = Self::settle_unavailable(vehicle, &state);
         let candidates = if vehicle.is_inactive() {
             Vec::new()
@@ -1982,10 +2060,39 @@ impl VehicleScheduler {
     /// `K_MAX_IN_FLIGHT` in flight in all. They are marked in flight until
     /// `vehicle_succeeded` or `vehicle_failed_for_error` reports them.
     fn due_vehicles(&mut self, now: Instant) -> Vec<VehicleId> {
+        self.due_vehicles_with_streams(now, &mut [])
+    }
+
+    fn due_vehicles_with_streams(
+        &mut self,
+        now: Instant,
+        streams: &mut [VehicleStreamRuntime],
+    ) -> Vec<VehicleId> {
         // The timers that change a car's phase need no request, so they run
         // whether or not the account may send one (C3 R31, R33, R41).
         self.advance_timers(now);
         if !self.requests_allowed(now) {
+            // A storage failure blocks the whole account. A second active
+            // car can miss a due poll without ever returning a snapshot.
+            // Keep its first missed deadline even if this tick rolls back.
+            if self.continuous_recording
+                && self.account.state == AccountState::Collecting
+                && matches!(self.account.wait, Some((_, WaitReason::Store)))
+            {
+                let wall = self.wall_or_last();
+                for (&id, car) in &self.vehicles {
+                    if matches!(car.phase, PollPhase::Driving | PollPhase::Charging)
+                        && car.hold == VehicleHold::None
+                        && !car.in_flight
+                        && let Some(due) = car.next_read_due
+                        && due <= now
+                    {
+                        self.failed_snapshots
+                            .entry(id)
+                            .or_insert_with(|| wall_of_instant(now, wall, due));
+                    }
+                }
+            }
             return Vec::new();
         }
         let in_flight = self
@@ -1994,13 +2101,48 @@ impl VehicleScheduler {
             .filter(|vehicle| vehicle.in_flight)
             .count();
         let capacity = K_MAX_IN_FLIGHT.saturating_sub(in_flight);
+        // During a writer stall a parked reply can close a drive ahead of
+        // its tail. A moving reply can also start a drive after its first
+        // queued positions. Leave those reads due without taking a slot.
+        let mut blocked = Vec::new();
+        if streams.iter().any(|stream| stream.busy_retry().is_some()) {
+            for stream in streams.iter_mut() {
+                if let Some(car) = self.vehicles.get(&stream.vehicle_id)
+                    && car.hold == VehicleHold::None
+                    && !car.in_flight
+                    && car
+                        .read_due_at(self.continuous_recording)
+                        .is_some_and(|at| at <= now)
+                    && ((car.phase == PollPhase::Driving
+                        && (stream.busy_retry().is_some() || stream.has_backlog()))
+                        || stream.motion_before_poll())
+                {
+                    blocked.push(stream.vehicle_id);
+                }
+            }
+            // A yield may be waiting for one of the reads we just deferred.
+            // Resume its write on the next drain with the same retry count.
+            for stream in streams {
+                if let Some(wait) = stream
+                    .held_frame
+                    .as_mut()
+                    .and_then(|held| held.busy.as_mut())
+                    && blocked.contains(&wait.vehicle)
+                {
+                    wait.deadline = now;
+                }
+            }
+        }
         let mut due: Vec<(Instant, VehicleId)> = self
             .vehicles
             .iter()
             .filter(|(_, vehicle)| vehicle.hold == VehicleHold::None && !vehicle.in_flight)
             .filter_map(|(id, vehicle)| {
+                if blocked.contains(id) {
+                    return None;
+                }
                 vehicle
-                    .next_read_due
+                    .read_due_at(self.continuous_recording)
                     .filter(|due| *due <= now)
                     .map(|due| (due, *id))
             })
@@ -2050,6 +2192,7 @@ impl VehicleScheduler {
         sleep_eligible: bool,
         now: Instant,
     ) -> Option<Vehicle> {
+        let direct_recorder = self.is_direct_recorder();
         let wall_ms = self.wall_or_last();
         let timing = self.timing;
         self.note_success(now);
@@ -2072,6 +2215,18 @@ impl VehicleScheduler {
         }
         let mut revoke = false;
         let mut suspend_again = false;
+        // A snapshot proving real use ends the idle wake guard for this
+        // car. A separate charge after its next sleep may have no power
+        // signal in the stream. Idle wake flaps still share one read.
+        if direct_recorder && matches!(phase, PollPhase::Driving | PollPhase::Charging) {
+            vehicle.last_wake_read = None;
+            // After a late wake, a normal start delay can cover the
+            // rest of a short drive. Keep retries and offline returns
+            // on their ordinary schedule.
+            if wake_read && previous == PollPhase::Asleep && phase == PollPhase::Driving {
+                vehicle.wake_stream_pending = true;
+            }
+        }
         if phase.is_session() {
             let reason = if gated {
                 "use_evidence_stream"
@@ -2246,6 +2401,7 @@ impl VehicleScheduler {
         vehicle.stream.task_failures = 0;
         let audit_cleared = std::mem::take(&mut vehicle.stream.audit_failed);
         vehicle.stream.unusable = false;
+        vehicle.stream.transport_failures = 0;
         if !vehicle.stream.outage_reported {
             if audit_cleared {
                 vehicle.reason = "stream_recovered";
@@ -2477,7 +2633,7 @@ impl VehicleScheduler {
                     hold: vehicle.hold,
                     reason: vehicle.shown_reason(),
                     since_ms: vehicle.phase_since.1,
-                    next_in_ms: vehicle.next_due().map(|due| {
+                    next_in_ms: vehicle.next_due(self.continuous_recording).map(|due| {
                         u64::try_from(due.saturating_duration_since(now).as_millis())
                             .unwrap_or(u64::MAX)
                     }),
@@ -2526,7 +2682,7 @@ impl VehicleScheduler {
             for vehicle in self.vehicles.values() {
                 if vehicle.hold == VehicleHold::None
                     && !vehicle.in_flight
-                    && let Some(due) = vehicle.next_read_due
+                    && let Some(due) = vehicle.read_due_at(self.continuous_recording)
                 {
                     consider(self.after_wait(due));
                 }

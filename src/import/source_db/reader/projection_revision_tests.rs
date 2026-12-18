@@ -320,6 +320,411 @@ const LEDGER: &[Pin] = &[
         sources: "46590eee12a5ae18de85c0ae32e0fa6e6d1c175a5f7a34d9d06385fc02f92a99",
         decision: Decision::Bumped,
     },
+    Pin {
+        revision: 3,
+        sources: "c9f99c04084f6debe50704f94d5252ceb93c53360694a94e5c6c46dae97737fc",
+        decision: Decision::NoOutputChange(
+            "Native recording and takeover change how new observations are retained. Import still folds the same charge fields and omits open sessions. Stable pack verification and durable bundle selection affect delivery only. The same imported rows produce the same history and pack bytes.",
+        ),
+    },
+    Pin {
+        revision: 3,
+        sources: "5b4c01f3d625ca8e61920a98f4d4822e2d4fdc181c12339d141b256ce37dccf4",
+        decision: Decision::NoOutputChange(
+            "Only elapsed minutes at native session closure change. Imports keep their stored duration and use the same sample display and charger kind folds.",
+        ),
+    },
+    Pin {
+        revision: 3,
+        sources: "324c1048d0404655ccd980907ba7f9fa2bb3eb887b2678273bae4bd95634e645",
+        decision: Decision::NoOutputChange(
+            "Rebase a native open charge when a later odometer disproves continuation. The optional counter readings and the session fee are collector state. Imported rows and historical projections are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 3,
+        sources: "fba14ec0b61ca619c9bb12c47b781ec77bb27b14c108c19620ec4f640d2ae04f",
+        decision: Decision::NoOutputChange(
+            "Legacy bundle selection now declines ambiguity across rollback. The offer trigger guards a device decision only. The physical stage and every imported or published row are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 3,
+        sources: "913c462d329644b00b10ded3d90ec78a6bec1c2e5508417ac540b2a21cbe6d3e",
+        decision: Decision::NoOutputChange(
+            "Add local transactional progress marks and read-only collector diagnostics. No source import, projection row, pack membership or identity changes.",
+        ),
+    },
+    Pin {
+        revision: 3,
+        sources: "0236c4ab685ee32438a9faebab10a995c2caff4bf8aa08a731ccbfaceedf98df",
+        decision: Decision::NoOutputChange(
+            "Preserve a queued live position between moving polls. Only collector open-drive state and new live observations change. The mapping and physical capture of the same imported history rows are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 3,
+        sources: "57d4abe063fe5a923711cd0769547751164d8f7794e12869452d53473f166de2",
+        decision: Decision::NoOutputChange(
+            "Sync the replay directory entry before capture and adoption on every attempt. Recover interrupted private spool creation and cleanup in dependency order. Neither change alters selected rows, projection rules or pack encoding.",
+        ),
+    },
+    Pin {
+        revision: 4,
+        sources: "56bca5abb0814b448ef5c0561217fe4703ec4013dc4ad48639e796e0cbcdcae7",
+        decision: Decision::Bumped,
+    },
+    Pin {
+        revision: 4,
+        sources: "d91f6a17d8394fa71abd0ed71a099ef3b850eb247de0ce046703c5732172ccef",
+        decision: Decision::NoOutputChange(
+            "Interrupted publication reuses the rows already read by its seam. The same snapshot produces the same head. Only later concurrent writes move to their own subsequent publication.",
+        ),
+    },
+    Pin {
+        revision: 4,
+        sources: "b482cb80e9bdf27d43494aa2d943561243c75126ccc901d610cf20e5470f0eda",
+        decision: Decision::NoOutputChange(
+            "Check now retries a refused physical head after an idle repair pass. The scheduling outcome changes without editing any input or projected row.",
+        ),
+    },
+    Pin {
+        revision: 4,
+        sources: "718ae3e9bb0cb4924db4c8dfa7218d3b091e88a8be5a523984ced898961c976d",
+        decision: Decision::NoOutputChange(
+            "Only a moving live poll overtaken by stream frames can fill the open drive. No source history projection or checkpoint is changed.",
+        ),
+    },
+    Pin {
+        revision: 4,
+        sources: "c3e2f24976e35e90c69eb310ce91f54159cbc9e63ea8bbd853e0b438b06b6825",
+        decision: Decision::NoOutputChange(
+            "Handback reports a local admission refusal and continues with other vehicles. This changes no source row, projection or checkpoint.",
+        ),
+    },
+    Pin {
+        revision: 4,
+        sources: "6f67551f4bcb38ef4fa77cf66fffe14dfa1ba9f5aaa8892a1a83b46c0362cd73",
+        decision: Decision::NoOutputChange(
+            "Pending source routes return a retryable read response. Public reads share a snapshot without changing the projection, import checkpoints or stored positions.",
+        ),
+    },
+    Pin {
+        revision: 4,
+        sources: "54424932e606d9050a4c68baf27739b74551ad79c9f247d0aedbde97d35a1747",
+        decision: Decision::NoOutputChange(
+            "Check disk space and constrain main-file growth before editing a sealed stage. Admitted edits apply the same rows in the same transaction.",
+        ),
+    },
+    Pin {
+        revision: 4,
+        sources: "687f7778734cc788e88dbacc9794c64f6aad6b50bbf3499007a64a163b216c4b",
+        decision: Decision::NoOutputChange(
+            "After service rebuild, use the existing bounded read-model route pass and retry if more are due. No capture, session projection or pack output changes.",
+        ),
+    },
+    Pin {
+        revision: 4,
+        sources: "1b4b6bae7bdfcdb99a5377e0010f5b8886834d624f1da6938a615bcb00b340a8",
+        decision: Decision::NoOutputChange(
+            "A complete live vehicle group also supplies a service-mode omission when only its odometer is present. This affects new collector sessions only. Imported session timestamps and projected historical rows do not change.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "591e5793b9dbe3b6eb7140191e75ca9e30274b22ea27a42093f445570051eaf8",
+        decision: Decision::Bumped,
+    },
+    Pin {
+        revision: 5,
+        sources: "52b2456dd45d7c10986c4d52c29bc65106f314a7327af51c58557373678ef9e2",
+        decision: Decision::NoOutputChange(
+            "Decimal midpoint checks apply to new native observations and owner entries. Closed source sessions still copy the supplied counters and costs, and the shared import fold only selects charger fields. Importing the same rows produces the same digests and packs.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "b5aba3e19d42798a9ae9e641f4d8bac5cd2e6455e1ffff63b864aa8e071da4ec",
+        decision: Decision::NoOutputChange(
+            "Reusing prepared statements while materialising closed sessions leaves the SQL, row bindings, iteration order and transaction boundaries unchanged. Identical source rows still yield identical packs.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "ea2f2df5e54308bf7bb355690e403b523b50bf694b45d63cfe68636848243661",
+        decision: Decision::NoOutputChange(
+            "Rechecking a selected physical head before granting download leases changes offer admission only. The imported rows, pack bodies and published head identities are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "8120a1fad6918214ffae91c6e413bf5a9a7e9ca82ff47718e75157cfdbf65bcf",
+        decision: Decision::NoOutputChange(
+            "Keep expired offer digests out of encrypted backups until file removal. Lease accounting and sweep metadata do not change projected history.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "995416bc6e3f2c15f25f9eabe5df0949938631e34de50e4da725c9eceb0fcc85",
+        decision: Decision::NoOutputChange(
+            "Retry temporary source I/O and ambiguous SQLite space failures while rebasing. No changes to the fold, projection rows or encoded packs.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "db67df661409e702f7018c04dff4cae751bc0a686112e1f0dbb11883fcc985a2",
+        decision: Decision::NoOutputChange(
+            "Order the final seam lease commit with failed coverage writes. Only admission and rollback of offers change, never projected rows or packs.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "57fc58b169af8a63653c0b10ce1cf928375ef9926e3605761fc949be15174b30",
+        decision: Decision::NoOutputChange(
+            "Check the pack map, physical catalogue and compatibility lineage under one read-only snapshot. No projector, publication, row or wire changes.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "92d3739c63251e1979fde8b200dfcedc2bb2260d98d8e264a6a1f17ee349ff42",
+        decision: Decision::NoOutputChange(
+            "Standalone positions already travel in the direct position stream and the physical snapshot. Page their duplicate local import seed and compare the sealed rows at cutover. Neither the source projection nor any pack row changes.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "7ee9cf8b175a2b6f5a3b0c63c2cb67330495f5fd510a43d85d0705b9a00a922d",
+        decision: Decision::NoOutputChange(
+            "Rustfmt only on changed code. Formatting each source before and after gives identical bytes. No change to projected history or wire format.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "b2f062833571a7bebf90f6fe0cc715933f114f413fcb9e0bc6f0e97a193705de",
+        decision: Decision::NoOutputChange(
+            "Expose verified local lease recovery in operator status only. The diagnostic metadata never changes published rows, sessions or the protocol.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "ac194210a869fb5a8e985ba9957525f423d8d57cf9da629db59279a3d64732fd",
+        decision: Decision::NoOutputChange(
+            "Retain measured live stream points across moving polls. No change to source database projection or stored historical rows.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "7dc14a13ab31f3312ed9fa72cbde614f27fc5630506ab900ff1d4adcaa0f4bb7",
+        decision: Decision::NoOutputChange(
+            "Clarify the storage comment on repeated online discovery. Collector ordering changes do not affect imported projections or existing rows.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "70b5c17ffc292dbeb88b380d685f9fec8524ce5fb892102d82564a6ba9d04239",
+        decision: Decision::NoOutputChange(
+            "Register the exact source and vehicle together. Only local identity admission changes, with no change to imported rows or published projections.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "5ee751895268a0ed858f89cf5cb423ce40cec4d215d1ff7646e0be8a099bf60e",
+        decision: Decision::NoOutputChange(
+            "Expose the existing store directory validator to read-only startup preflight. No history inputs, materialised rows or published bytes change.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "dbb9d741561bfa7e37887554e27bf06b6c96a45caa98374398e3aeca7438c90c",
+        decision: Decision::NoOutputChange(
+            "Only the free-space check and checkpoint retry after the v81 import state migration change. Source decoding, durable history and published projections are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "810eef99a30627e7554693b5a3a941c801708a61e079a826b80f1265418d5f29",
+        decision: Decision::NoOutputChange(
+            "Only repair admission and reporting change. An unrepresentable planned component leaves other candidates eligible. The source projection and each successful repair produce the same rows.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "6a0b7611a559027272aa42e100a6b13d585bf6144b8c9d76f8f8e958f44dadbf",
+        decision: Decision::NoOutputChange(
+            "Owner edits now merge with the latest settings in one writer transaction. The settings payload format and the projection of a given source history are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "3092c7e9509244c2bd5c41530831b80ae6866669b408e5022899bccf8431cca7",
+        decision: Decision::NoOutputChange(
+            "Pin the existing temporary comparison name and recognise abandoned SQLite scratch and rollback journals during gated cleanup. The compared rows and published bytes do not change.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "d1b882764583d55bbd431c2c959801865bcd795fefdfe0a731dcf03e65f4a4a0",
+        decision: Decision::NoOutputChange(
+            "Pin decoded inspection files across processes and sweep abandoned copies under the publication gate. Verification reads the same bytes and produces the same lineage and projection.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "7caec8311c990f1573fdd5c2eb2913e656face2670c0edb8f21c2f93c1331ef4",
+        decision: Decision::NoOutputChange(
+            "Watermark counts, writer space limits, rollback cleanup, recorder gaps and lease recovery affect accounting or failed writes. Repair capture retains the same candidate rows, and the bounded SQLite writer produces identical successful packs. The imported projection and capture are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "d67b99874ea95359eab5b2c0a976b02f5b9228df0a7f8262644dad5948190d4e",
+        decision: Decision::NoOutputChange(
+            "Build the first physical snapshot for recorder-only vehicles without changing source history. The recorder path excludes import heads, intents, revisions and kept stages, retains the source car key for every import and leaves existing capture and projected rows intact.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "73b78207c1e6a7a3d50e1afce9c93cc9c34466daf73675395cc0e7ef485a13c3",
+        decision: Decision::NoOutputChange(
+            "Issue 326: only new continuous observations gain short trips measured between emitted positions. Parked odometer diagnostics remain local. No change to projection, checkpoints or physical capture of the same imported rows.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "9080fc0f525df0c4293b7562c687f372f3c504c3209730d97d2e451675e6ead4",
+        decision: Decision::NoOutputChange(
+            "Issue 239: capacity admission previews the exact same published seam forms, then rolls back the spool. It neither changes the emitted rows of an admitted successor nor invalidates a prior projection.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "dfdc9b738d4f617f33bd52af1fc2e015cca2d6fdfff9d62fff2caaf5c910d038",
+        decision: Decision::NoOutputChange(
+            "Issue 326: only continuous recorder short trips and their per-car movement diagnostic change. Source rows and imported projection snapshots use neither rule.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "3a11223313058e8ff46483ed81a64a2bd0236ecde8c060e2da58b68e5534955a",
+        decision: Decision::NoOutputChange(
+            "PR 317: identical read-only coordinate checks on completed delta packs now use fixed SELECT statements. Same columns, validity rules and import output.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "eb9575f9c76cb131e18cd73716e51bc11bb23d6ac37dd2070ee0b02602bc49a2",
+        decision: Decision::NoOutputChange(
+            "Issue 326: disclose distance outside recorded drive boundaries only in Linux continuous recording. No changes to imported rows, route points or published projection.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "caea9beb1f27b47ea7ae1b9958279b6eec11a62a3ca6ac1be8ffd48509b09d44",
+        decision: Decision::NoOutputChange(
+            "Issue 326: use corroborated parked odometer evidence only with endpoints retained by the Linux continuous writer. Imported open sessions have no such endpoints. No change to the source projection.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "51746ce27185a4a9f1b3a56e20df4cf07a0edea9b3224bc684a25b739b882a45",
+        decision: Decision::NoOutputChange(
+            "Issue 249 changes only nearest-position lookup in the sorted per-car handback list. The minimum absolute time difference, earlier time and lowest ID are unchanged, including duplicates, extremes and the empty-list source fallback.",
+        ),
+    },
+    Pin {
+        revision: 5,
+        sources: "cc5fbfbe2e56b88bbd2a370c0158013b1a0f8776d226675ed0e8eda79f53e9ff",
+        decision: Decision::NoOutputChange(
+            "Issue 234 preserves the database path before connection, reports the integer type already required by pinned car settings, and discards an unpublished stage on cancellation. Given the same source rows, successful capture, decoding and publication are unchanged.",
+        ),
+    },
+    Pin {
+        revision: 6,
+        sources: "fb6021c39dfaef246a4e82f2a32bdc4de9b779b11bad023313bad651423f1e43",
+        decision: Decision::Bumped,
+    },
+    Pin {
+        revision: 6,
+        sources: "85f1ebb10b08509a7947fa728107e6970687fb09a0eabed40c8eeb241d16e861",
+        decision: Decision::NoOutputChange(
+            "Use the same serde_json encoder to count bytes without retaining them. The direct charge recorder still hashes before the same fragment check. The changed-row spool rejection describes the existing ceiling.",
+        ),
+    },
+    Pin {
+        revision: 6,
+        sources: "248ad5a440d3173e947e143b204a108ce48963863cebdc9f9f30acfb4e792bab",
+        decision: Decision::NoOutputChange(
+            "A changed compatibility commit retires the superseded publication intent that restart already discarded. Only backup and sweep holds change. The revision, projected history and physical head are identical.",
+        ),
+    },
+    Pin {
+        revision: 7,
+        sources: "6f98e05967432108f0ffb09da71febe3b7d810a089215aa7a2c494419fde8f83",
+        decision: Decision::Bumped,
+    },
+    Pin {
+        revision: 7,
+        sources: "e77df6b8be9ff39671cbdfbe6d52f02f4d8c2ed54bde872f07ab1de85061dc9b",
+        decision: Decision::NoOutputChange(
+            "After publishing the recorder roots, handback records their highest state ID beside the receipt for the next scheduling check. It reads the already selected states and changes no source rows, pack contents, coverage or projection for an identical snapshot.",
+        ),
+    },
+    Pin {
+        revision: 7,
+        sources: "c6fb31308e012df9aa0ad5099e253a4629b1afbf10dc3b17cc009e9235397c25",
+        decision: Decision::NoOutputChange(
+            "A matching position prefix keeps a verified neighbouring JSON route readable during refresh. A different capture or restart still invalidates the range. The same source rows are imported and projected, with identical packs, digests and checkpoint encoding.",
+        ),
+    },
+    Pin {
+        revision: 7,
+        sources: "df9b7a3f4836dee59252e7c3640e64a6ec333a8f7ba82b9c034803882ecc3eb0",
+        decision: Decision::NoOutputChange(
+            "Catalogue backups hold one deferred read snapshot across SQLite page batches. This bounds work under concurrent recorder commits without changing source reads, capture, projection rows, pack bytes or digests.",
+        ),
+    },
+    Pin {
+        revision: 7,
+        sources: "6f91270fec5aa34c8c683a705660870e493029e1538834d53a9495e2956e4c6f",
+        decision: Decision::NoOutputChange(
+            "A supervised collector lease renewal waits at most 250 ms for a busy writer before deferring to the next heartbeat. This connection updates only the lease. Import queries, materialised history, projection rules and stored digests remain unchanged.",
+        ),
+    },
+    Pin {
+        revision: 7,
+        sources: "e2028509ebbfee4b22048476585ff887a5da39fda89ba282aa81b9bacb4b9cb3",
+        decision: Decision::NoOutputChange(
+            "The JSON route cache keeps a route already read by the incremental view only while its stored bytes and checkpoint still match. Returning to the published head retires stale routes. This changes cache validity alone. The same source positions, physical archives, packs and history digests are produced.",
+        ),
+    },
+    Pin {
+        revision: 7,
+        sources: "caecad0876f6fbdcd3fc3914ff584d396ba0bf41979ba1bf884d4784c4bf9fb9",
+        decision: Decision::NoOutputChange(
+            "Compare the sealed transfer against a read snapshot before locking the writer for sparse direct successors. The same authenticated row digests, binding and import head are installed atomically. No source capture, history projection or served bytes change.",
+        ),
+    },
+    Pin {
+        revision: 7,
+        sources: "557912fceef6753313b3548edf13fab9a6b5485b5199309804cbd9fc44b5700e",
+        decision: Decision::NoOutputChange(
+            "The tail reader checks an earlier range for late positions of a changed drive on the same snapshot. This brings the route cache and its change detection forward. Full capture still reads the identical ranges with the same row digests, projection, physical archives and published packs.",
+        ),
+    },
+    Pin {
+        revision: 7,
+        sources: "1a279283fa88378117cdde0f5882def18c8a5c2dca8d778547371d552755cc9f",
+        decision: Decision::NoOutputChange(
+            "Rename the gearless speed regression to describe its existing drive-opening assertions. No lifecycle or imported output changed.",
+        ),
+    },
+    Pin {
+        revision: 7,
+        sources: "dfa88090ddbb5f259a979054b90ec921cb2800028083551b93772b9752472c3e",
+        decision: Decision::NoOutputChange(
+            "Read the existing per-vehicle receiver state with its current snapshot to age individual measurements. This read-only summary path does not project or publish imported history.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -348,6 +753,65 @@ const LEDGER_CHAIN: &[&str] = &[
     "4f7c2f266be422f9b204253114211fdfccfd99c075ae5ec4fb08431c147d8970",
     "4f39c71df25b15a370406c7a049825168eabef46e46acb0184e5e2a51907ed11",
     "6d9e1a5dcaa7458f23dda8193a7f20268046aa84969b94783198751c49f4c6e9",
+    "28e35f9b66fb7f35e4b023223b4d87ad0690f5c99024c94937f3d3862588cbcf",
+    "a0e10f28f1fab90cb642caf246002410e0a560f897456d2ba8c418869c04e77b",
+    "09afcbb42ad2e8dd6d3ffdfca938a47ffad071cd8ec6f8ecdd5e686cec129937",
+    "73bb9c3ae399ae24c416f2f96dddaa818a07139d1ab2ae74d8a81548ae0df33a",
+    "873b163830a2bd03bf46d833c72486e3dee775a89c52cd7fe00d7a2e5bf92e40",
+    "c39bcfb3df24e680e2696bce248334d2e236e00cd873c53d4780a899195c390d",
+    "c67e23e51082643ec332a14d5a6a0f5f9d224c5ac57ce8bfc77f919a8124ebda",
+    "de07a0af834861a1fe979fff54d4dac2f6a6b30193c743a65a3457e745dac1d0",
+    "3597d5d0250f70a3a671074b71359561aed2d52a281c3b77ce7cb92a72da9af2",
+    "9d1604a336defa4d66935b87b019b18d5414a697c01c528b61c06742af5921be",
+    "729e68aeb9972b250e75f2821256061350f9dd9c28ada9b2334d27c1f824796e",
+    "0596c0a75d5fbc00fd1fe8501257a5a44bf7bddc6328dcd55880a782f43229e4",
+    "da573140dae33e2c5079bc1ec0dd799c30132024417d68121fd634c28f85926d",
+    "9dcce69b0c6ca39cf8b7d73d37c6e47b9a7a8202f8e8ffba068a9c443eb1b06f",
+    "a71aa6669584432ad255e2ae4acf0d24d4a143953a6981bcce6ba9fbe05035fc",
+    "1a49efc63ff7027a2562e1efe5663162069917464cbf58f2381a30638e472dcb",
+    "0dbcc00c3ebe82ae09fcb810530dbaaf45d117954627e0a4d3f5f1c20c55ab8f",
+    "6204a1c20ed8c8a0045bc8c761e46b0349ca0d73319ecbc1500e7b262196df99",
+    "a747e88587524d66aedaf60e88d78c9f3a50a4ebdbbb7f5a9d4cde2ff1c7bdf2",
+    "a2a55ef11745a9ce3b7db3fbf6a7ccbcf3771196688b7120270120f244436a86",
+    "ad9da342ab1ed46b4cb8a460103486f23560fedecb510e1d4f93390595825d21",
+    "ccb48dfd778173d9be8351b0b9660860d2e7a24dde3562909b220badc975308b",
+    "52d766fff1fb5095865b918ab2534a04351db9beff0e70becc2733f63bd7793a",
+    "6265255482c29338adaf28bf38e86b6d8277366070ccef3659524bd334a102eb",
+    "a8600442730ea8e279bb23236f564645c6264da8963eb1acfb252a9f38eba115",
+    "413c47b53baab1f52e1b373e88f220c9426d0766085d0624d388aa3b3828d3dc",
+    "60f84e3cdcede987080ac39eb8e03fb9e72f3a34e7e8f23b165472b34f860be8",
+    "394b4187292bbfe9e1c4b85e42cf0a8b01ef451305c8fc04c3d125122a6e40e7",
+    "a2684406aa6320c2c3a66fa16e606c2f93dbb72f92b8dca3ff14286b18c6b7dd",
+    "570c9a0d3ffd02d007a802174cb41d40e864a7bc85a51647bced7eaa66399294",
+    "d8512171160afc5b974cb0c03a2e072985ad76ba68f594b1397313923b2d40ce",
+    "56da4dca5b5283211192a533f71e11f1fa0d5fd4cbc4bf5998cca75a6628b413",
+    "43c34ff8f7b1c1a4e5fe895ad35623465b5455f48493704df37dd207b93f97ea",
+    "8049ad86a0e89db9c70e9f8eebd9d33c875064a5d60c8fbb8715d3c508390db8",
+    "b21357a59a80156112274c67167cf9a405bfb575db0d4972dc23f903ae24249f",
+    "ae95cb395491300f09c2d18454e3c39831b0af5938aa8ab39d74fffe2d8a9d6a",
+    "b10d358b7e42b8f3ac4a665bb8c3bb377659051e6fddb2b9f2e952f25681d633",
+    "eba950702c8286a50ebe7c9637a8bb605a75f2d15a8907de14551bdf867de79c",
+    "c4ecdbbc806af75890ccc12361168dd9cdcb5cd9ef282fdaacb1845fd6f5e839",
+    "5eaf67e86188f2a6c941eae2cde9ad2e1f2f60e7adba2a416bf96ac54993b083",
+    "17202b0b41883eec49a57e9348b26a877f5d9f70d1ba7b41ba040a57e40700ef",
+    "088257003a3acffc13c1a7e109cada4088820875a06e217242b38b853aa5397a",
+    "fdb2de77fff1f534481f81ce05130f5b4e8f00521327d81af496c488c09b7db5",
+    "0f38769d9eb92a8466569707da2318dcc7b8b9eac6c79afc18af297d1b3d346a",
+    "31736ed9c7f8ca83b50b5e1998729f3628fcb3ae6d01e4389a8b6335d709e519",
+    "81016f8000c054a84e4efb39d64097d7b98257b95e4a43d67811f63ff362375b",
+    "4075e327165d1ce7c0ab6add1b4ececbf146458845e2b8eccd728b8a17b99103",
+    "85eb6d10b71a780791cb259509cf807cf22f55506867a62be2627bd792806292",
+    "4217fc54922e70919da194fb629d7307ff20426bfb9aa7f120ecf0300ac2e00c",
+    "338478c7eabe6c19f950f2cb8f9053ed0824f4b7ec36a8553812e2a0d59e892d",
+    "090266ffdb8ef551e3b8aaab7740c140fd409b3b248d54fb904fa9606fce1226",
+    "2917d870fb0d98ca8bf500505782dd5af5fbd7fae2da1bff18ea1c1e5d2b3d82",
+    "23f4510942fd3cd979f7ae9b5035136e8a98c0a7e6305a01f59253ebb27c483a",
+    "92a1473e0ab80728d6e9a4a046d5851447124e252652c9545b3896b7869242c1",
+    "f085ecd474a1a9ad68fe90f466bbf9e01ee08cc00313da94960f325da1bc6286",
+    "63d3544951eb22f0925a2d9bd266b879288328f0d8afda1885e38f7916a810e5",
+    "cae9cbb38895b2ee68ac04fed3b69e94c986286ebd734e4053f1c32a3bee621a",
+    "3d1d9fc2d93f1e3420573ed7495abde88b8fed86faf6b4b313ed2917233dbcc0",
+    "9664b04b654e43692cb1383d6a5a3a95882dacaf056a0b544360dcfab6fb9229",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

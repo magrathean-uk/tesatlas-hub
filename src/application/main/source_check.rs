@@ -387,7 +387,17 @@ async fn run_source_check(
         }
     };
     if history_only && !explicit_history_mode && !source.is_loopback() {
-        return Err("history-only import requires a numeric loopback PostgreSQL source".into());
+        print_source_check_failure(
+            car_id,
+            "unavailable",
+            "invalid_source",
+            None,
+            "Use a numeric loopback PostgreSQL address for this compatibility check.",
+        );
+        return Err(std::io::Error::other(
+            "source application compatibility check failed; see JSON report",
+        )
+        .into());
     }
     let source = if explicit_history_mode {
         source.require_history_role()

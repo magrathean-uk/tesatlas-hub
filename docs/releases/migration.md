@@ -324,8 +324,44 @@ generation and requires a retry.
 When exactly one drive or charge is open, Hub seeds it and its children as
 provisional lifecycle state so later native collection can close it. If several
 stale drives or charges are open, Hub does not guess which parent is live. The
-newest open state row is used as current state. The reviewed rows still remain
-in the immutable physical capture.
+compatibility projection includes every closed state and the open state with
+the highest source ID for that car. The session reader uses the same ID,
+even if a clock correction puts its start time before another open row.
+Earlier open states still contribute to the source fingerprint and remain
+in the immutable physical capture with their original null end times.
+When an earlier state closes, the next import includes it in the compatibility
+history as well.
+
+Projection revision 4 applied the open-state rule to existing imports.
+Revision 5 uses the most recent completed import to identify copied drives
+and source deletions when switching between direct and compatibility
+imports. Revision 6 uses the same millisecond timestamps for direct and
+typed reads of states and software updates. A fractional millisecond
+previously rounded up may move back by one millisecond. Physical source
+timestamps keep their full precision. The one-time bridge for a legacy
+direct import still uses the earlier rounding when checking the old
+snapshot fingerprint.
+
+Revision 7 clears Hub terrain coverage when the source copy supplies
+a drive's totals. It also checks current geofences when undoing a drive
+repair after the original start fence disappears. The source rows and
+the stored repair evidence are unchanged.
+
+The first refresh from another projection revision makes one
+full pass even if the source is unchanged. Allow space for the rebuild.
+Later refreshes can reuse the new checkpoint.
+
+A direct refresh stores changed rows in a temporary spool before it
+selects the publication path. The spool holds at most 256 MiB of changed
+row data, or less when the staging budget leaves less space. The error
+gives the applicable byte limit. Free pack capacity cannot increase it.
+Keep the previous history intact if the refresh stops at this limit.
+
+A compatibility import made by an older release can leave a list of
+source IDs newer than the stored row digests. Hub refuses a sparse direct
+update in that case. Preserve the existing database and reconcile the
+published history with the source before rebasing. A new import cannot
+prove that an earlier client received every deletion.
 
 Source row identity, per-table watermarks, and a content fingerprint make a
 retry idempotent. Re-importing an unchanged capture skips a new history

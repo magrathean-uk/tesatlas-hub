@@ -110,6 +110,25 @@ fn device_pack_offers_table(connection: &Connection) -> Result<(), StoreError> {
     transaction.commit().map_err(StoreError::Migrate)
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAILED_HAND_BACK_BEFORE_OFFER_COMMIT: std::cell::Cell<Option<i64>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Only a bootstrap selects the representation for a subsequent bundle.
+/// Changes, rebases and prepared receipts can also lease physical packs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum BundleShape {
+    HeadBound,
+    Stable,
+}
+
+pub(crate) struct OfferHead<'a> {
+    pub(crate) receipt_id: &'a str,
+    pub(crate) bootstrap: Option<BundleShape>,
+}
+
 /// What an offered digest is, which decides its media type when fetched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PackOfferKind {
@@ -200,25 +219,26 @@ impl HubStore {
     /// Commit a lease for each offered digest before the signed response that
     /// names them is returned. `head_receipt_id` is the head the response was
     /// selected from; the write binds the offer to it: if it is no longer the
-    /// vehicle's public head under the source's generation and the issue #60
-    /// import revision, nothing is recorded and the answer is `HeadMoved`.
+    /// vehicle's public head under the source generation, import revision,
+    /// repair layer and coverage, nothing is recorded and the answer is
+    /// `HeadMoved`.
     /// Refused (and nothing recorded) when the device is revoked or
     /// ungranted, a digest is not catalogued for that head, or the lease caps
     /// are reached. Re-offering a digest while it is current keeps the later
     /// expiry; an old digest is never offered again, so its deadline cannot
     /// roll forward. Already issued leases are never touched here.
-    pub(crate) fn record_pack_offers_at(
+    pub(crate) fn record_response_offers_at(
         &self,
         device_id: Uuid,
         vehicle_id: Uuid,
-        head_receipt_id: &str,
+        head: OfferHead<'_>,
         offers: &[PackOffer],
         now_ms: i64,
     ) -> Result<PackOfferRecord, StoreError> {
         self.record_pack_offers_with_budgets_at(
             device_id,
             vehicle_id,
-            head_receipt_id,
+            head,
             offers,
             now_ms,
             PackOfferBudgets {
@@ -228,15 +248,37 @@ impl HubStore {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn record_pack_offers_at(
+        &self,
+        device_id: Uuid,
+        vehicle_id: Uuid,
+        receipt_id: &str,
+        offers: &[PackOffer],
+        now_ms: i64,
+    ) -> Result<PackOfferRecord, StoreError> {
+        self.record_response_offers_at(
+            device_id,
+            vehicle_id,
+            OfferHead {
+                receipt_id,
+                bootstrap: None,
+            },
+            offers,
+            now_ms,
+        )
+    }
+
     fn record_pack_offers_with_budgets_at(
         &self,
         device_id: Uuid,
         vehicle_id: Uuid,
-        head_receipt_id: &str,
+        selected: OfferHead<'_>,
         offers: &[PackOffer],
         now_ms: i64,
         budgets: PackOfferBudgets,
     ) -> Result<PackOfferRecord, StoreError> {
+        let head_receipt_id = selected.receipt_id;
         if offers.is_empty() {
             return Ok(PackOfferRecord::Recorded);
         }
@@ -269,15 +311,19 @@ impl HubStore {
             )
             .optional()
             .map_err(StoreError::Query)?;
-        let head = head.and_then(|(snapshot, generation)| {
-            let snapshot = snapshot.parse::<Uuid>().ok()?;
-            physical_v3_import_revision_serves_in(&transaction, vehicle_id, snapshot)
-                .then_some(generation)
-        });
-        let Some(generation) = head else {
+        let Some((snapshot, generation)) = head.and_then(|(id, generation)| {
+            id.parse::<Uuid>()
+                .ok()
+                .map(|snapshot| (snapshot, generation))
+        }) else {
             tracing::info!(%vehicle_id, "pack offer refused: the selected head is no longer served");
             return Ok(PackOfferRecord::HeadMoved);
         };
+        // A handback can change closed coverage before the receipt moves.
+        // Use the selector's full check inside the same immediate transaction.
+        if !self.physical_v3_admission_served_in(&transaction, vehicle_id, snapshot)? {
+            return Ok(PackOfferRecord::HeadMoved);
+        }
         let bound: bool = transaction
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM paired_devices AS device
@@ -298,6 +344,17 @@ impl HubStore {
         let mut device_bytes =
             leased_bytes(&transaction, Some(device.as_str()), expiry_cutoff_ms)?;
         let mut store_bytes = leased_bytes(&transaction, None, expiry_cutoff_ms)?;
+        // A rebase can renew physical leases without selecting a new
+        // bootstrap. Preserve the choice across the rollback guard.
+        let choice = match selected.bootstrap {
+            None if offers
+                .iter()
+                .any(|offer| matches!(offer.kind, PackOfferKind::Physical)) =>
+            {
+                recorded_bundle_shape(&transaction, device_id, vehicle_id, snapshot)?
+            }
+            other => other,
+        };
         let mut unleased = 0_usize;
         for offer in offers {
             let digest = offer.digest.to_string();
@@ -370,7 +427,33 @@ impl HubStore {
             tracing::warn!(%vehicle_id, "pack offer refused: the offer lease cap is reached");
             return Err(StoreError::PhysicalV3AdmissionConflict);
         }
+        if let Some(shape) = choice {
+            // Commit with the offers while this exact public head and the
+            // device's grant are still pinned by the write transaction.
+            transaction.execute(
+                "INSERT INTO device_bundle_selections(device_id, vehicle_id, snapshot_id, stable)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(device_id, vehicle_id) DO UPDATE SET
+                     snapshot_id=excluded.snapshot_id, stable=excluded.stable",
+                params![device, vehicle, snapshot.to_string(), matches!(shape, BundleShape::Stable)],
+            ).map_err(StoreError::Query)?;
+        }
+        #[cfg(test)]
+        if let Some(seq) = FAILED_HAND_BACK_BEFORE_OFFER_COMMIT.take() {
+            mark_coverage_unreconciled(self.database_path.parent().unwrap(), seq);
+        }
+        // A failed coverage write can withhold the head in memory even
+        // while this transaction has exclusive access to persisted state.
+        let guard = if import_seam_present_in_connection(&transaction, &vehicle)? {
+            let Some(guard) = coverage_offer_guard(&self.database_path) else {
+                return Ok(PackOfferRecord::HeadMoved);
+            };
+            Some(guard)
+        } else {
+            None
+        };
         transaction.commit().map_err(StoreError::Query)?;
+        drop(guard);
         if unleased > 0 {
             tracing::info!(
                 %vehicle_id,
@@ -559,7 +642,11 @@ pub(crate) fn expired_lease_only_pack_digests(
         return Ok(HashSet::new());
     }
     let mut leased = connection
-        .prepare("SELECT DISTINCT sha256 FROM device_pack_offers")
+        .prepare(
+            "SELECT sha256 FROM device_pack_offers
+             UNION SELECT substr(key, -64) FROM hub_metadata
+                   WHERE key GLOB 'expired_pack_offer:*'",
+        )
         .map_err(StoreError::Query)?
         .query_map([], |row| row.get::<_, String>(0))
         .map_err(StoreError::Query)?
@@ -571,22 +658,65 @@ pub(crate) fn expired_lease_only_pack_digests(
     Ok(leased)
 }
 
-/// Remove the leases that expired before `cutoff_ms` or no longer live, with
-/// the other retention rows, after the sweep's file removal.
+/// Another offer can free row and byte budget before the file sweep. Keep
+/// one digest per expired object until the sweep confirms its removal. The
+/// marker carries no device or access rights. A live reference always wins.
 fn delete_expired_pack_offers(
     transaction: &Transaction<'_>,
     cutoff_ms: i64,
 ) -> Result<(), StoreError> {
-    transaction
-        .execute(
-            concat!(
-                "DELETE FROM device_pack_offers AS offer
-                  WHERE offer.expires_at_ms <= ?1 OR NOT (",
-                live_pack_offer_predicate!(),
-                ")"
-            ),
-            params![cutoff_ms],
-        )
+    let removed = transaction
+        .prepare(concat!(
+            "DELETE FROM device_pack_offers AS offer
+              WHERE offer.expires_at_ms <= ?1 OR NOT (",
+            live_pack_offer_predicate!(),
+            ") RETURNING sha256"
+        ))
+        .map_err(StoreError::LineageCatalog)?
+        .query_map(params![cutoff_ms], |row| row.get::<_, String>(0))
+        .map_err(StoreError::LineageCatalog)?
+        .collect::<Result<HashSet<_>, _>>()
         .map_err(StoreError::LineageCatalog)?;
+    if !removed.is_empty() {
+        let mut mark = transaction
+            .prepare(
+                "INSERT INTO hub_metadata(key, value) VALUES ('expired_pack_offer:' || ?1, '1')
+                 ON CONFLICT(key) DO NOTHING",
+            )
+            .map_err(StoreError::LineageCatalog)?;
+        for digest in removed {
+            mark.execute([digest]).map_err(StoreError::LineageCatalog)?;
+        }
+    }
+    Ok(())
+}
+
+/// Run only after file-first repair or reclaim. Keep the marker on any
+/// ambiguous lookup, including a pinned file or a failed unlink.
+fn forget_removed_pack_offers(
+    transaction: &Transaction<'_>,
+    packs_dir: &std::path::Path,
+) -> Result<(), StoreError> {
+    let digests = transaction
+        .prepare("SELECT substr(key, -64) FROM hub_metadata WHERE key GLOB 'expired_pack_offer:*'")
+        .map_err(StoreError::LineageCatalog)?
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(StoreError::LineageCatalog)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(StoreError::LineageCatalog)?;
+    let mut forget = transaction
+        .prepare("DELETE FROM hub_metadata WHERE key = 'expired_pack_offer:' || ?1")
+        .map_err(StoreError::LineageCatalog)?;
+    let directory = packs_dir.join("sha256");
+    for digest in digests {
+        if is_pack_object_name(&digest)
+            && std::fs::symlink_metadata(directory.join(format!("{digest}.sqlite.zst")))
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            forget
+                .execute([digest])
+                .map_err(StoreError::LineageCatalog)?;
+        }
+    }
     Ok(())
 }

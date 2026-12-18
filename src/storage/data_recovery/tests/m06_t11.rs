@@ -382,3 +382,58 @@ fn data_recovery_m06_t11_an_interrupted_restore_is_retained_on_the_next_start() 
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
 }
+
+#[test]
+fn data_recovery_m06_t11_a_moved_destination_is_not_a_published_backup() {
+    for trust in [VolumeTrust::Posix, VolumeTrust::EncryptionOnly] {
+        let hub = hub(trust);
+        let original = hub.destination.clone();
+        let moved = hub.temporary.path().join("renamed");
+        let relocated = moved.clone();
+        set_hook(move |stage, _| {
+            if stage == "before_publish" {
+                fs::rename(&original, &relocated).unwrap();
+                fs::create_dir(&original).unwrap();
+                fs::set_permissions(&original, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            HookAction::Continue
+        });
+        let result = hub.backup(None);
+        clear_hook();
+        assert!(moved.is_dir());
+        assert_invalid_publication(result);
+        // The generation itself survived the rename. Nothing should be placed
+        // in the unrelated replacement folder.
+        assert_eq!(fs::read_dir(&hub.destination).unwrap().count(), 0);
+        let file = fs::read_dir(&moved)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.is_file())
+            .unwrap();
+        verify_encrypted_backup(&file, PASSWORD).expect("archive in moved folder");
+        hub.backup(None)
+            .expect("subsequent backup in replacement folder");
+    }
+}
+
+#[test]
+fn data_recovery_m06_t11_a_move_during_rotation_preserves_the_fallback() {
+    let hub = hub(VolumeTrust::Posix);
+    let fallback = hub.backup(None).expect("old generation");
+    tick();
+    let original = hub.destination.clone();
+    let moved = hub.temporary.path().join("during-rotation");
+    let relocated = moved.clone();
+    set_hook(move |stage, _| {
+        if stage == "rotate_before_unlink" {
+            fs::rename(&original, &relocated).unwrap();
+        }
+        HookAction::Continue
+    });
+    let result = hub.backup(Some(1));
+    clear_hook();
+    assert!(moved.is_dir());
+    let old_path = moved.join(fallback.path.file_name().unwrap());
+    verify_encrypted_backup(&old_path, PASSWORD).expect("still have the fallback");
+    assert_invalid_publication(result);
+}

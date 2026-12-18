@@ -1,41 +1,81 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+/// A bridge keeps its deletion inventory alongside the durable digests.
+/// A direct import can advance only the digests and a compatibility import
+/// can advance only the inventory. Compare their import sequences, not the
+/// live head, which can also advance through ordinary collection. Preserve
+/// legacy ownership when both import sequences tie.
+struct ImportInventoryHead {
+    source_id: String,
+    base_snapshot_id: String,
+    selected_car_id: i64,
+    use_digest_state: bool,
+    head_sequence: i64,
+}
+
+fn latest_import_inventory_head(
+    connection: &Connection,
+    vehicle_id: &str,
+) -> Result<Option<ImportInventoryHead>, StoreError> {
+    connection
+        .prepare_cached(concat!(
+            "SELECT source_id, base_snapshot_id, selected_car_id, 0 AS digest_state, head_sequence
+               FROM ",
+            crate::db::import_table_names::import_projection_heads_table!(),
+            " WHERE vehicle_id = ?1
+              UNION ALL
+             SELECT source_id, base_snapshot_id, selected_car_id, 1, head_sequence
+               FROM ",
+            crate::db::import_table_names::import_projection_state_heads_table!(),
+            " WHERE vehicle_id = ?1
+              ORDER BY head_sequence DESC, digest_state ASC LIMIT 1"
+        ))
+        .map_err(StoreError::LineageCatalog)?
+        .query_row([vehicle_id], |row| {
+            Ok(ImportInventoryHead {
+                source_id: row.get(0)?,
+                base_snapshot_id: row.get(1)?,
+                selected_car_id: row.get(2)?,
+                use_digest_state: row.get(3)?,
+                head_sequence: row.get(4)?,
+            })
+        })
+        .optional()
+        .map_err(StoreError::LineageCatalog)
+}
+
 /// C9 R40: inventory membership identifies copied closed drives even when empty.
 fn import_inventory_contains_closed_drive(
     transaction: &Transaction<'_>,
     vehicle_id: &str,
     drive_id: i64,
 ) -> Result<bool, StoreError> {
+    let Some(head) = latest_import_inventory_head(transaction, vehicle_id)? else {
+        return Ok(false);
+    };
+    let query = if head.use_digest_state {
+        concat!(
+            "SELECT EXISTS(SELECT 1 FROM ",
+            crate::db::import_table_names::import_projection_state_rows_table!(),
+            " r JOIN sources s ON s.source_id = ?3
+              WHERE r.vehicle_id = ?1 AND r.entity_ordinal = 1 AND r.entity_id = ?2
+                AND s.source_kind = ?4)"
+        )
+    } else {
+        concat!(
+            "SELECT EXISTS(SELECT 1 FROM ",
+            crate::db::import_table_names::import_projection_rows_table!(),
+            " r JOIN sources s ON s.source_id = ?3
+              WHERE r.vehicle_id = ?1 AND r.entity = 'drive' AND r.entity_id = ?2
+                AND s.source_kind = ?4)"
+        )
+    };
     transaction
+        .prepare_cached(query)
+        .map_err(StoreError::Query)?
         .query_row(
-            concat!(
-                "SELECT EXISTS(
-                SELECT 1 FROM ",
-                crate::db::import_table_names::import_projection_rows_table!(),
-                " r
-                JOIN ",
-                crate::db::import_table_names::import_projection_heads_table!(),
-                " h USING(vehicle_id)
-                JOIN sources s ON s.source_id = h.source_id
-                WHERE r.vehicle_id = ?1 AND r.entity = 'drive' AND r.entity_id = ?2
-                  AND s.source_kind = ?3
-                UNION ALL
-                SELECT 1 FROM ",
-                crate::db::import_table_names::import_projection_state_rows_table!(),
-                " r
-                JOIN ",
-                crate::db::import_table_names::import_projection_state_heads_table!(),
-                " h USING(vehicle_id)
-                JOIN sources s ON s.source_id = h.source_id
-                WHERE r.vehicle_id = ?1 AND r.entity_ordinal = 1 AND r.entity_id = ?2
-                  AND s.source_kind = ?3 AND NOT EXISTS(
-                    SELECT 1 FROM ",
-                crate::db::import_table_names::import_projection_heads_table!(),
-                " legacy
-                    WHERE legacy.vehicle_id = r.vehicle_id))"
-            ),
-            params![vehicle_id, drive_id, IMPORT_SOURCE_KIND],
-            |r| r.get(0),
+            params![vehicle_id, drive_id, head.source_id, IMPORT_SOURCE_KIND],
+            |row| row.get(0),
         )
         .map_err(StoreError::Query)
 }
@@ -47,6 +87,76 @@ fn import_inventory_contains_closed_drive(
 enum SnapshotPublisher {
     SourceImport,
     OwnHistory,
+}
+
+fn same_unpublished_pack(a: &rustix::fs::Stat, b: &rustix::fs::Stat) -> bool {
+    a.st_dev == b.st_dev
+        && a.st_ino == b.st_ino
+        && a.st_size == b.st_size
+        && a.st_mode == b.st_mode
+        && a.st_uid == b.st_uid
+        && a.st_gid == b.st_gid
+        && a.st_nlink == b.st_nlink
+        && a.st_mtime == b.st_mtime
+        && a.st_mtime_nsec == b.st_mtime_nsec
+        && a.st_ctime == b.st_ctime
+        && a.st_ctime_nsec == b.st_ctime_nsec
+}
+
+fn verify_unpublished_pack(
+    content: &File,
+    name: &str,
+    path: &Path,
+    digest: &str,
+) -> Result<Option<(File, rustix::fs::Stat)>, StoreError> {
+    let failure = |source: Errno| StoreError::CleanupUnpublishedPack {
+        path: path.to_path_buf(),
+        source: source.into(),
+    };
+    let before = match statat(content, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(value) => value,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(source) => return Err(failure(source)),
+    };
+    if !FileType::from_raw_mode(before.st_mode).is_file()
+        || before.st_uid != rustix::process::geteuid().as_raw()
+        || stat_mode(before.st_mode) != 0o640
+        || !(1..=2).contains(&before.st_nlink)
+    {
+        return Err(StoreError::UnsafeUnpublishedPackPath(path.to_path_buf()));
+    }
+    let descriptor = openat(
+        content,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map_err(failure)?;
+    let mut file = File::from(descriptor);
+    let opened = fstat(&file).map_err(failure)?;
+    if !same_unpublished_pack(&before, &opened) {
+        return Err(StoreError::UnsafeUnpublishedPackPath(path.to_path_buf()));
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|source| StoreError::CleanupUnpublishedPack {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    if hex::encode(hasher.finalize()) != digest {
+        return Err(StoreError::UnpublishedPackDigestMismatch(
+            path.to_path_buf(),
+        ));
+    }
+    Ok(Some((file, opened)))
 }
 
 impl HubStore {
@@ -315,6 +425,16 @@ impl HubStore {
         let mut connection = self.open()?;
         attach_source_db_projection_state_transfer(&connection, &transfer)?;
         let result = (|| -> Result<(), StoreError> {
+            let prepared = if retain_legacy_inventory {
+                None
+            } else {
+                PreparedProjectionDelta::prepare(
+                    &mut connection,
+                    &binding,
+                    final_delta.pack.snapshot_id,
+                    &transfer,
+                )?
+            };
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(StoreError::Begin)?;
@@ -325,7 +445,7 @@ impl HubStore {
                 &transaction,
                 &successors,
                 &binding,
-                SuccessorProjectionState::Replace(&transfer),
+                SuccessorProjectionState::Replace(&transfer, prepared.as_ref()),
             )?;
             if let Some(history) = history {
                 history.write(self, &transaction)?;
@@ -574,7 +694,10 @@ impl HubStore {
                 delta.pack.snapshot_id,
                 delta.to_sequence,
                 inventory,
-                false,
+                // A direct-only base has no legacy table entry. Creation is
+                // safe only alongside replacement of its verified existing
+                // digest state in this very transaction.
+                projection_state.is_some(),
             )?;
         }
         if let Some(projection_state) = projection_state {
@@ -633,57 +756,17 @@ impl HubStore {
         if source_id.is_nil() || selected_car_id <= 0 {
             return Err(StoreError::LineageCatalogConflict);
         }
-        let connection = self.open()?;
-        let legacy_header: Option<(String, String, i64)> = connection
-            .query_row(
-                concat!(
-                    "SELECT source_id, base_snapshot_id, selected_car_id
-                   FROM ",
-                    crate::db::import_table_names::import_projection_heads_table!(),
-                    " WHERE vehicle_id = ?1"
-                ),
-                params![vehicle_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .map_err(StoreError::LineageCatalog)?;
-        let (stored_source_id, base_snapshot_id, stored_selected_car_id, use_digest_state) =
-            if let Some((stored_source_id, base_snapshot_id, stored_selected_car_id)) =
-                legacy_header
-            {
-                (
-                    stored_source_id,
-                    base_snapshot_id,
-                    stored_selected_car_id,
-                    false,
-                )
-            } else {
-                let state_header: Option<(String, String, i64)> = connection
-                    .query_row(
-                        concat!(
-                            "SELECT source_id, base_snapshot_id, selected_car_id
-                           FROM ",
-                            crate::db::import_table_names::import_projection_state_heads_table!(),
-                            "
-                          WHERE vehicle_id = ?1"
-                        ),
-                        params![vehicle_id.to_string()],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                    )
-                    .optional()
-                    .map_err(StoreError::LineageCatalog)?;
-                let Some((stored_source_id, base_snapshot_id, stored_selected_car_id)) =
-                    state_header
-                else {
-                    return Err(StoreError::SourceDbImportInventoryMissing(vehicle_id));
-                };
-                (
-                    stored_source_id,
-                    base_snapshot_id,
-                    stored_selected_car_id,
-                    true,
-                )
-            };
+        // Choose the header and read every key on the same SQLite snapshot.
+        let mut database = self.open_read_only_connection()?;
+        let connection = database.transaction().map_err(StoreError::Begin)?;
+        let ImportInventoryHead {
+            source_id: stored_source_id,
+            base_snapshot_id,
+            selected_car_id: stored_selected_car_id,
+            use_digest_state,
+            ..
+        } = latest_import_inventory_head(&connection, &vehicle_id.to_string())?
+            .ok_or(StoreError::SourceDbImportInventoryMissing(vehicle_id))?;
         if stored_source_id != source_id.to_string()
             || stored_selected_car_id != selected_car_id
             || !connection
@@ -802,6 +885,13 @@ impl HubStore {
             .map_err(|_| StoreError::InvalidStoredUuid("projection-state source id"))?;
         let base_snapshot_id = Uuid::parse_str(&stored_base_snapshot_id)
             .map_err(|_| StoreError::InvalidStoredUuid("projection-state base snapshot id"))?;
+        // Older compatibility writers could advance the inventory alone.
+        // Its keys cannot prove the contents needed for a sparse diff.
+        if latest_import_inventory_head(&connection, &vehicle_id.to_string())?
+            .is_some_and(|head| head.head_sequence > head_sequence)
+        {
+            return Err(StoreError::SourceDbImportProjectionStateMissing(vehicle_id));
+        }
         let head_sequence =
             u64::try_from(head_sequence).map_err(|_| StoreError::InvalidStoredSequence)?;
         let header = SourceDbImportProjectionStateHeader {
@@ -1092,8 +1182,7 @@ impl HubStore {
                     &transaction,
                     vehicle_id,
                     selected_car_id,
-                    materialisation.car,
-                    materialisation.drives,
+                    materialisation,
                     ImportedProjectionRows::Attached,
                     PriorImportedDriveRows::Legacy,
                 )
@@ -1121,7 +1210,7 @@ impl HubStore {
                 candidate.head_sequence,
                 selected_car_id,
                 &transfer,
-                true,
+                ProjectionInstall::Base,
             )
             .map_err(|error| legacy_direct_bridge_state_error(vehicle_id, error))?;
             if !legacy_projection_inventory_matches_state_in_transaction(&transaction, vehicle_id)?
@@ -1304,150 +1393,110 @@ impl HubStore {
             .collect())
     }
 
-    /// Remove one newly-created but unpublished content object while the
-    /// caller owns the cross-process publication gate. The SQLite immediate
-    /// transaction also blocks older ungated catalogue writers for the whole
-    /// ownership check and unlink. A handback may have reserved the same
-    /// content object for a build outside the gate. Path traversal is
-    /// descriptor relative and the admitted inode must still match after hashing.
     pub(crate) fn remove_unretained_pack(
         &self,
-        _publication_gate: &PublicationGate,
+        publication_gate: &PublicationGate,
         sha256: Sha256Digest,
         candidate_path: &Path,
     ) -> Result<PackCleanupOutcome, StoreError> {
-        let digest = sha256.to_string();
-        let file_name = format!("{digest}.sqlite.zst");
-        let content_dir_path = self.packs_dir.join("sha256");
-        let expected_path = content_dir_path.join(&file_name);
-        if candidate_path != expected_path {
-            return Err(StoreError::UnsafeUnpublishedPackPath(
-                candidate_path.to_path_buf(),
-            ));
-        }
+        let mut outcomes =
+            self.remove_unretained_packs(publication_gate, [(sha256, candidate_path)])?;
+        Ok(outcomes.pop().expect("one cleanup candidate"))
+    }
 
-        let cutoff_ms =
-            retired_lineage_clock_ms()?.saturating_sub(RETIRED_LINEAGE_PACK_DELETE_GRACE_MS);
+    /// Verify newly created objects outside SQLite's writer lock. Bound the
+    /// number of open files, then read all ownership facts once per batch
+    /// under BEGIN IMMEDIATE. An older ungated writer cannot take ownership
+    /// between that check and unlink. Keep the file open until the final
+    /// descriptor-relative identity check to prevent inode reuse.
+    pub(crate) fn remove_unretained_packs<'p>(
+        &self,
+        _publication_gate: &PublicationGate,
+        candidates: impl IntoIterator<Item = (Sha256Digest, &'p Path)>,
+    ) -> Result<Vec<PackCleanupOutcome>, StoreError> {
+        const BATCH: usize = 32;
+        let mut candidates = candidates.into_iter().peekable();
+        let mut outcomes = Vec::new();
+        if candidates.peek().is_none() {
+            return Ok(outcomes);
+        }
+        let directory = self.packs_dir.join("sha256");
         let mut connection = self.open()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(StoreError::Begin)?;
-        if referenced_pack_rows_at(&transaction, cutoff_ms)?
-            .iter()
-            .any(|(candidate, _, _)| candidate == &digest)
-            || handback_candidate_files_in(&transaction)?
-                .is_none_or(|paths| paths.contains(&Path::new("sha256").join(&file_name)))
-        {
-            transaction.commit().map_err(StoreError::LineageCatalog)?;
-            return Ok(PackCleanupOutcome::Retained);
-        }
-
-        let content_directory =
-            open_directory_path_nofollow(&content_dir_path).map_err(|source| {
+        while candidates.peek().is_some() {
+            let mut prepared = Vec::with_capacity(BATCH);
+            let content = open_directory_path_nofollow(&directory).map_err(|source| {
                 StoreError::CleanupUnpublishedPack {
-                    path: content_dir_path.clone(),
+                    path: directory.clone(),
                     source,
                 }
             })?;
-        let before = match statat(
-            &content_directory,
-            file_name.as_str(),
-            AtFlags::SYMLINK_NOFOLLOW,
-        ) {
-            Ok(value) => value,
-            Err(Errno::NOENT) => {
-                transaction.commit().map_err(StoreError::LineageCatalog)?;
-                return Ok(PackCleanupOutcome::Missing);
+            for (sha256, path) in candidates.by_ref().take(BATCH) {
+                let digest = sha256.to_string();
+                let name = format!("{digest}.sqlite.zst");
+                if path != directory.join(&name) {
+                    return Err(StoreError::UnsafeUnpublishedPackPath(path.to_path_buf()));
+                }
+                // A retained object is never ours to remove, even if opening
+                // or validating its body failed. Defer that result until the
+                // authoritative ownership check below.
+                let check = verify_unpublished_pack(&content, &name, path, &digest);
+                prepared.push((digest, name, path, check));
             }
-            Err(source) => {
-                return Err(StoreError::CleanupUnpublishedPack {
-                    path: expected_path,
+
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(StoreError::Begin)?;
+            let now = retired_lineage_clock_ms()?;
+            let cutoff = now.saturating_sub(RETIRED_LINEAGE_PACK_DELETE_GRACE_MS);
+            let mut retained: HashSet<_> = referenced_pack_rows_at(&transaction, cutoff)?
+                .into_iter()
+                .map(|(digest, _, _)| digest)
+                .collect();
+            retained.extend(crate::data_recovery::live_backup_pack_pins(
+                &transaction,
+                now,
+            )?);
+            let reserved = handback_candidate_files_in(&transaction)?;
+            let mut removed = HashSet::new();
+            for (digest, name, path, check) in prepared {
+                if retained.contains(&digest)
+                    || reserved
+                        .as_ref()
+                        .is_none_or(|paths| paths.contains(&Path::new("sha256").join(&name)))
+                {
+                    outcomes.push(PackCleanupOutcome::Retained);
+                    continue;
+                }
+                if removed.contains(&digest) {
+                    outcomes.push(PackCleanupOutcome::Missing);
+                    continue;
+                }
+                let Some((_held, opened)) = check? else {
+                    outcomes.push(PackCleanupOutcome::Missing);
+                    continue;
+                };
+                let failure = |source: Errno| StoreError::CleanupUnpublishedPack {
+                    path: path.to_path_buf(),
                     source: source.into(),
-                });
-            }
-        };
-        if !FileType::from_raw_mode(before.st_mode).is_file()
-            || before.st_uid != rustix::process::geteuid().as_raw()
-            || stat_mode(before.st_mode) != 0o640
-            || !(1..=2).contains(&before.st_nlink)
-        {
-            return Err(StoreError::UnsafeUnpublishedPackPath(expected_path));
-        }
-        let descriptor = openat(
-            &content_directory,
-            file_name.as_str(),
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-            Mode::empty(),
-        )
-        .map_err(|source| StoreError::CleanupUnpublishedPack {
-            path: expected_path.clone(),
-            source: source.into(),
-        })?;
-        let mut file = File::from(descriptor);
-        let opened = fstat(&file).map_err(|source| StoreError::CleanupUnpublishedPack {
-            path: expected_path.clone(),
-            source: source.into(),
-        })?;
-        if opened.st_dev != before.st_dev
-            || opened.st_ino != before.st_ino
-            || opened.st_size != before.st_size
-            || opened.st_mode != before.st_mode
-            || opened.st_uid != before.st_uid
-            || opened.st_gid != before.st_gid
-            || opened.st_nlink != before.st_nlink
-        {
-            return Err(StoreError::UnsafeUnpublishedPackPath(expected_path));
-        }
-        let mut hasher = Sha256::new();
-        let mut buffer = [0_u8; 64 * 1024];
-        loop {
-            let read =
-                file.read(&mut buffer)
+                };
+                let current =
+                    statat(&content, name.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(failure)?;
+                if !same_unpublished_pack(&current, &opened) {
+                    return Err(StoreError::UnsafeUnpublishedPackPath(path.to_path_buf()));
+                }
+                unlinkat(&content, name.as_str(), AtFlags::empty()).map_err(failure)?;
+                content
+                    .sync_all()
                     .map_err(|source| StoreError::CleanupUnpublishedPack {
-                        path: expected_path.clone(),
+                        path: path.to_path_buf(),
                         source,
                     })?;
-            if read == 0 {
-                break;
+                removed.insert(digest);
+                outcomes.push(PackCleanupOutcome::Removed);
             }
-            hasher.update(&buffer[..read]);
+            transaction.commit().map_err(StoreError::LineageCatalog)?;
         }
-        if hex::encode(hasher.finalize()) != digest {
-            return Err(StoreError::UnpublishedPackDigestMismatch(expected_path));
-        }
-        let after = statat(
-            &content_directory,
-            file_name.as_str(),
-            AtFlags::SYMLINK_NOFOLLOW,
-        )
-        .map_err(|source| StoreError::CleanupUnpublishedPack {
-            path: expected_path.clone(),
-            source: source.into(),
-        })?;
-        if after.st_dev != opened.st_dev
-            || after.st_ino != opened.st_ino
-            || after.st_size != opened.st_size
-            || after.st_mode != opened.st_mode
-            || after.st_uid != opened.st_uid
-            || after.st_gid != opened.st_gid
-            || after.st_nlink != opened.st_nlink
-        {
-            return Err(StoreError::UnsafeUnpublishedPackPath(expected_path));
-        }
-        unlinkat(&content_directory, file_name.as_str(), AtFlags::empty()).map_err(|source| {
-            StoreError::CleanupUnpublishedPack {
-                path: expected_path.clone(),
-                source: source.into(),
-            }
-        })?;
-        content_directory
-            .sync_all()
-            .map_err(|source| StoreError::CleanupUnpublishedPack {
-                path: expected_path,
-                source,
-            })?;
-        transaction.commit().map_err(StoreError::LineageCatalog)?;
-        Ok(PackCleanupOutcome::Removed)
+        Ok(outcomes)
     }
 
     pub fn record_snapshot_fingerprint(
@@ -2090,8 +2139,7 @@ impl HubStore {
                     &transaction,
                     vehicle_id,
                     car_id,
-                    materialisation.car,
-                    materialisation.drives,
+                    materialisation,
                     ImportedProjectionRows::Attached,
                     PriorImportedDriveRows::None,
                 )?;
@@ -2126,7 +2174,7 @@ impl HubStore {
                 manifest.head_sequence,
                 binding.selected_car_id,
                 &transfer,
-                true,
+                ProjectionInstall::Base,
             )?;
             upsert_geofences_in_transaction(&transaction, vehicle_id, geofences)?;
             record_snapshot_fingerprint_in_transaction(&transaction, manifest, fingerprint)?;
@@ -2479,10 +2527,10 @@ impl HubStore {
                 "INSERT INTO import_generation_sessions(run_id, session_json)
                  SELECT ?1, ?2 WHERE EXISTS(
                     SELECT 1 FROM import_generations
-                    WHERE run_id = ?1 AND status = 'staging'
+                    WHERE run_id = ?1 AND status = 'staging' AND car_id = ?3
                  )
                  ON CONFLICT(run_id) DO UPDATE SET session_json = excluded.session_json",
-                params![run_id.to_string(), encoded],
+                params![run_id.to_string(), encoded, session.car_id],
             )
             .map_err(StoreError::ImportGeneration)?;
         if updated == 0 {
@@ -2617,12 +2665,28 @@ impl HubStore {
         let session: SourceDbOpenSession =
             serde_json::from_str(&encoded).map_err(|_| StoreError::InvalidLifecycleSession)?;
         if let Some(materialisation) = materialisation {
+            // The source can return to the published snapshot after an
+            // incremental edit. Reusing the physical head then skips the
+            // usual publication check. Retire the edited routes before
+            // superseding that view, in the same read-model transaction.
+            if history.is_none()
+                && current_history_refresh_view_in(&transaction, &vehicle_id.to_string())?
+                    .is_some_and(|view| !view.superseded)
+                && let Some((_, checkpoint)) =
+                    history_refresh_checkpoint_in(&transaction, vehicle_id)?
+            {
+                invalidate_retained_drive_routes_in(
+                    &transaction,
+                    vehicle_id,
+                    Some(&checkpoint),
+                    None,
+                )?;
+            }
             reconcile_imported_materialisation_in_transaction(
                 &transaction,
                 vehicle_id,
                 car_id,
-                materialisation.car,
-                materialisation.drives,
+                materialisation,
                 ImportedProjectionRows::Durable,
                 PriorImportedDriveRows::Durable,
             )?;

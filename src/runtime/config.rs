@@ -2451,12 +2451,9 @@ impl HubConfig {
         // The retired Edge table is refused by name before typed parsing, in
         // table and dotted-key form. Malformed TOML keeps its ordinary parse
         // diagnostics.
-        if let Ok(root) = source.parse::<toml::Table>()
-            && root
-                .get("collector")
-                .and_then(toml::Value::as_table)
-                .is_some_and(|collector| collector.contains_key("edge"))
-        {
+        let root = source.parse::<toml::Table>().ok();
+        let collector = root.as_ref().and_then(|t| t.get("collector")?.as_table());
+        if collector.is_some_and(|table| table.contains_key("edge")) {
             return Err(ConfigError::EdgeDeliveryRetired);
         }
         // An earlier table name is read as `[import_source]` (M05-T05).
@@ -2479,7 +2476,7 @@ impl HubConfig {
                 )
             })
         });
-        let config: Self = toml::from_str(source).map_err(|error| {
+        let mut config: Self = toml::from_str(source).map_err(|error| {
             // Rewriting a deprecated table can move fields, so its spans do
             // not identify positions in the user's file.
             let location = ConfigParseLocation::new(
@@ -2492,6 +2489,7 @@ impl HubConfig {
                 ConfigError::Parse(location)
             }
         })?;
+        config.collector.use_recorder_default(collector);
         config.validate()?;
         Ok((config, digest))
     }

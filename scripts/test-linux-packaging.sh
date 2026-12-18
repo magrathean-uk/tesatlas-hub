@@ -264,6 +264,7 @@ printf '%s\n' \
     '    [ "$state" = enabled ]' \
     '    ;;' \
     '  is-failed) [ "$failed" = 1 ] ;;' \
+    '  reset-failed) [ "${SYSTEMCTL_UNLOADED:-0}" != 1 ] ;;' \
     '  start)' \
     '    [ "${SYSTEMCTL_FAIL_START_SERVICE:-}" != "$service_name" ] || exit 1' \
     '    if [ "${SYSTEMCTL_START_LIMIT_HIT:-0}" = 1 ] && ! grep -Fqx "reset-failed $service_name" "$SYSTEMCTL_LOG"; then exit 1; fi' \
@@ -312,7 +313,8 @@ assert_sidecars_absent() {
         [ ! -e "$sidecar_file" ] || fail "$1: $sidecar_file is still there"
     done
 }
-printf '%s\n' 'data_dir = "/var/lib/tesatlas-hub"' > "$config_file"
+printf '%s\n' 'data_dir = "/var/lib/tesatlas-hub"' 'bind = "127.0.0.1:8080"' > "$config_file"
+cp "$config_file" "$test_root/minimal-config"
 
 : > "$systemctl_log"
 PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
@@ -360,28 +362,38 @@ PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
 grep -Fq 'imports folder is not a plain directory' "$test_root/imports-file-output" \
     || fail 'a file at imports has no stable warning'
 rm -f "$test_root/data/imports"
-grep -Fqx '[geocoder]' "$config_file" || fail 'minimal config did not disable geocoder explicitly'
-grep -Fqx '[terrain]' "$config_file" || fail 'minimal config did not disable terrain explicitly'
+cmp "$test_root/minimal-config" "$config_file" || fail 'configure changed the minimal config'
 
-printf '%s\n' \
-    'data_dir = "/srv/tesatlas-custom"' \
-    '[geocoder]' \
-    'provider = "offline"' \
-    '[terrain]' \
-    'enabled = true' > "$config_file"
-: > "$systemctl_log"
-PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
-    sh "$test_root/postinst" configure ''
-[ "$(grep -Ec '^[[:space:]]*enabled[[:space:]]*=' "$config_file")" -eq 2 ] \
-    || fail 'existing offline sections did not receive exactly one missing default'
+# Fresh installations still ship both explicit offline defaults. Configurations
+# that omit them are checked with the real Hub parser in the config tests.
 awk '
     /^\[geocoder\]$/ { section = "geocoder"; next }
     /^\[terrain\]$/ { section = "terrain"; next }
     /^\[/ { section = "" }
-    section == "geocoder" && /^[[:space:]]*enabled[[:space:]]*=[[:space:]]*false/ { geocoder = 1 }
-    section == "terrain" && /^[[:space:]]*enabled[[:space:]]*=[[:space:]]*true/ { terrain = 1 }
-    END { exit !(geocoder && terrain) }
-' "$config_file" || fail 'offline defaults did not preserve explicit settings'
+    section == "geocoder" && /^enabled = false$/ { geocoder++ }
+    section == "terrain" && /^enabled = false$/ { terrain++ }
+    END { exit !(geocoder == 1 && terrain == 1) }
+' "$root/packaging/linux/config.toml" || fail 'fresh config lacks explicit offline defaults'
+
+# Repeated configuration preserves even settings that a line filter
+# cannot reliably recognise, and never adds a duplicate key.
+for form in partial quoted dotted; do
+    {
+        cat "$test_root/minimal-config"
+        case "$form" in
+            partial) printf '%s\n' '[geocoder]' 'language = "en"' '[terrain]' 'enabled = true' ;;
+            quoted) printf '%s\n' '[geocoder]' '"enabled" = false # local' '[terrain]' "'enabled' = true" ;;
+            dotted) printf '%s\n' 'geocoder.enabled = false' 'terrain = { enabled = true }' ;;
+        esac
+    } > "$test_root/local-settings"
+    cp "$test_root/local-settings" "$config_file"
+    for attempt in 1 2; do
+        PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
+            sh "$test_root/postinst" configure ''
+        cmp "$test_root/local-settings" "$config_file" \
+            || fail "configure rewrote $form settings on attempt $attempt"
+    done
+done
 
 : > "$systemctl_log"
 printf '%s\n' old-binary > "$installed_binary"
@@ -389,7 +401,7 @@ printf '%s\n' old-unit > "$installed_unit"
 printf '%s\n' old-terminal-failure-target > "$installed_terminal_failure_target"
 if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
     SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
-    SYSTEMCTL_FAIL_STOP_SERVICE=tesatlas-hub.service \
+    SYSTEMCTL_UNLOADED=1 SYSTEMCTL_FAIL_STOP_SERVICE=tesatlas-hub.service \
     sh "$test_root/preinst" upgrade 1.0.0; then
     fail 'failed service stop was accepted during upgrade preparation'
 fi
@@ -415,6 +427,28 @@ PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub
 require_log 'reset-failed tesatlas-hub.service'
 require_log 'start tesatlas-hub.service'
 [ ! -e "$upgrade_backup" ] || fail 'failed-service recovery retained old payload'
+
+# Debian 13 can unload an active but disabled service after preinst stops
+# it. reset-failed then exits nonzero even though start would load the unit.
+: > "$systemctl_log"
+printf '%s\n' old-binary > "$installed_binary"
+printf '%s\n' old-unit > "$installed_unit"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=0 \
+    sh "$test_root/preinst" upgrade 1.0.0
+printf '%s\n' new-binary > "$installed_binary"
+printf '%s\n' new-unit > "$installed_unit"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=0 SYSTEMCTL_UNLOADED=1 HUB_READY=1 \
+    sh "$test_root/postinst" configure 1.0.0 \
+    || fail 'an unloaded active unit prevented the upgrade'
+require_log 'start tesatlas-hub.service'
+assert_file_is "$installed_binary" new-binary 'upgrade unexpectedly rolled back'
+[ ! -e "$maintainer_state" ] || fail 'upgrade retained service state'
+[ ! -e "$upgrade_backup" ] || fail 'upgrade retained backup'
+if grep -Fqx 'enable tesatlas-hub.service' "$systemctl_log"; then
+    fail 'an active but disabled service became enabled'
+fi
 
 # A link at imports during an upgrade: preinst stopped the Hub and dpkg unpacked
 # the new build, so postinst must warn, finish configuring and start the Hub
@@ -696,7 +730,7 @@ printf '%s\n' new-terminal-failure-target > "$installed_terminal_failure_target"
 chmod 0755 "$installed_binary"
 chmod 0644 "$installed_unit" "$installed_terminal_failure_target"
 if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
-    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_READY=0 \
+    SYSTEMCTL_UNLOADED=1 SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_READY=0 \
     sh "$test_root/postinst" configure 2026.36.1; then
     fail 'an unhealthy Hub was accepted after a Hub-only upgrade'
 fi
@@ -748,7 +782,7 @@ grep -Fq 'could not be put back' "$test_root/failed-abort-output" \
 [ -d "$upgrade_backup" ] || fail 'a failed restore copy during an aborted unpack dropped the backup'
 # With the copy working again the retained backup restores everything, with the old modes.
 PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
-    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
+    SYSTEMCTL_UNLOADED=1 SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
     sh "$test_root/postrm" abort-upgrade
 assert_old_hub_files 'aborted unpack of a Hub-only upgrade'
 [ ! -e "$maintainer_state" ] || fail 'aborted unpack kept service state'
@@ -912,8 +946,11 @@ grep -Fq 'The data itself was not changed' "$test_root/data-newer-output" \
     || fail 'older build over newer data does not say the data itself is untouched'
 grep -Fq 'What did change:' "$test_root/data-newer-output" \
     || fail 'older build over newer data does not say what did change'
-grep -Fq 'may have been rewritten with offline defaults' "$test_root/data-newer-output" \
-    || fail 'older build over newer data does not name the configuration rewrite'
+grep -Fq "$config_file ownership and mode were set to root:tesatlas and 0640" "$test_root/data-newer-output" \
+    || fail 'older build over newer data does not name the configuration permissions'
+if grep -Fq 'rewritten with offline defaults' "$test_root/data-newer-output"; then
+    fail 'downgrade warning still claims configuration changes'
+fi
 if grep -Fiq 'nothing was changed' "$test_root/data-newer-output"; then
     fail 'older build over newer data claims that nothing was changed'
 fi
@@ -991,6 +1028,30 @@ for retired_service in tesatlas-command-proxy.service tesatlas-fleet-telemetry.s
 done
 [ "$(cat "$maintainer_state")" = '1 1 1 0 0 0 0 0 0' ] \
     || fail 'remove did not preserve active/enabled Hub state'
+
+# A retry needs today's presence even when the first attempt saved a
+# different active/enabled state for a later abort-remove.
+cp "$maintainer_state" "$test_root/first-removal"
+for action in remove deconfigure; do
+    : > "$systemctl_log"
+    PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
+        SYSTEMCTL_HUB_PRESENT=1 SYSTEMCTL_ACTIVE=0 SYSTEMCTL_ENABLED=0 \
+        sh "$test_root/prerm" "$action"
+    require_log 'stop tesatlas-hub.service'
+    require_log 'disable tesatlas-hub.service'
+    cmp "$maintainer_state" "$test_root/first-removal" \
+        || fail "$action replaced the recovery receipt"
+
+    : > "$systemctl_log"
+    PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
+        SYSTEMCTL_HUB_PRESENT=0 sh "$test_root/prerm" "$action"
+    require_log 'cat tesatlas-hub.service'
+    if grep -Eq '^(stop|disable) ' "$systemctl_log"; then
+        fail "$action acted on a unit that has since disappeared"
+    fi
+    cmp "$maintainer_state" "$test_root/first-removal" \
+        || fail "$action lost the original receipt after removal"
+done
 
 : > "$systemctl_log"
 PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \

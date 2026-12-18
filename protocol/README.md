@@ -43,8 +43,9 @@ It carries three distinct contract families with different identities:
   The candidate `hub-sync-v1@1.5.0` adds a live overlay (`base_live_sequence`,
   `live_sequence`, the `sync.live` capability) to a PhysicalV3 head; a Hub that
   runs the overlay serves it. The candidates `1.6.0` (pack bundle), `1.7.0`
-  (live wait) and `1.8.0` (stable bootstrap chunks) are served to a client that
-  selects them; every other client reads what it read before.
+  (live wait) and `1.9.0` (roots-first stable bootstrap) require
+  explicit selection. A 1.8.0 selection can receive the common roots-only
+  layout or a refusal allowing the usual head-bound fallback.
 - `profiles/receiver-v1/1.0.0/`: the receiver envelope a self-hosted telemetry receiver posts to the Hub
 
 These are protocol profiles, not claims about a deployed Hub or SDK release.
@@ -80,12 +81,11 @@ or deployment instructions.
   examples, cases, and content hash. Distribute the complete directory because
   its OpenAPI references adjacent schema files. Offline checks run with
   `./conformance/run --profile hub-http-v1@1.2.0`.
-- `profiles/hub-sync-v1/1.8.0/` — candidate stable chunks: the packs of a
-  physical bootstrap manifest are keyed by content and UTC calendar month and
-  name no head, so a head rotation reuses every pack of an unchanged month. The
-  root rows travel once, in a first roots chunk, so a car or settings change
-  rewrites that chunk only. It adds no route; a client selects it with the `x-teslatlas-sync-profile`
-  header and every other client keeps the head-bound manifest.
+- `profiles/hub-sync-v1/1.9.0/` selects the roots-first stable layout
+  explicitly. The three roots travel once and unchanged months retain their
+  digests. See [selection and fallback](docs/reference/hub-sync.md).
+- `profiles/hub-sync-v1/1.8.0/` preserves the candidate stable chunk format.
+  Its selector alone cannot distinguish the two historical reader layouts.
 - `profiles/hub-sync-v1/1.7.0/` — candidate live wait: one route,
   `GET /v1/vehicles/{vehicle_id}/sync/wait`, a long poll (at most 25 s) that
   answers when the vehicle's live sequence or head moves, and the
@@ -103,6 +103,9 @@ or deployment instructions.
   relative path.
 - `profiles/hub-sync-v1/1.4.0/` — negotiated schema 2.2 PhysicalV3 changed
   sets, typed delta packs, bounded admission, no-op and full-replacement rebase.
+- [Standalone GET state](docs/reference/hub-sync.md#standalone-get-no-op-state)
+  uses the `1.3.1` contract correction and a detached signature. The POST
+  receipt and wire selectors retain their existing versions.
 - `profiles/hub-sync-v1/1.3.0/` - served changes-since, no-op, key discovery,
   schema 2.2 multi-chunk manifests, and signed prepared map months.
 - `profiles/receiver-v1/1.0.0/` — the receiver envelope schema, examples and
@@ -114,19 +117,83 @@ or deployment instructions.
 
 ## Getting started
 
-Python 3.11 or later and [uv](https://docs.astral.sh/uv/) are required. From
-the repository root, install the locked environment and run the complete
-local gate:
+Python 3.11 or later and [uv](https://docs.astral.sh/uv/) are required. Run
+these commands from this package. The portable conformance run checks the
+published fixtures without generating new ones.
 
 ```sh
 uv sync --locked
-./tools/check
+./conformance/run
 ```
+
+### Exact fixture writer
+
+The complete gate also regenerates the compressed Sync 1.3 and 1.4 packs.
+Their SQLite headers record the writer version. Both generators require
+SQLite **3.53.1** before writing or comparing bytes. This requirement only
+applies to fixture generation. Keep the existing files when the interpreter
+reports another version.
+
+The Protocol Dockerfile builds this library from a digest-checked archive.
+With a dynamically linked system Python on Linux, a C compiler and curl,
+the following runs the same writer in a temporary directory.
+
+```sh
+writer=$(mktemp -d)
+curl --fail --location --proto '=https' \
+    https://sqlite.org/2026/sqlite-amalgamation-3530100.zip -o "$writer/sqlite.zip"
+python3 tools/fixture_sqlite.py "$writer/sqlite.zip" "$writer/lib"
+uv sync --locked --python /usr/bin/python3
+LD_LIBRARY_PATH="$writer/lib" ./tools/check
+```
+
+Use a dedicated checkout if it already has an environment using a different
+Python. An interpreter that links SQLite statically needs the container or a
+different interpreter. On any platform where the locked Python environment
+already uses 3.53.1, run `./tools/check` directly.
 
 The gate checks that each retained generator reproduces its profile byte for
 byte, runs the unit suite, and runs the 65 `hub-sync-v1@1.3.0` fixture cases.
 This is local contract evidence, not installed-Hub, product, real-data, or
 release acceptance. It uses no hosted CI.
+
+### Check a receiver request before sending
+
+The served `receiver-v1@1.0.0` envelope, digest and record identities stay
+unchanged. The outer schema alone admits some requests the receiver refuses.
+The additive [payload check](conformance/receiver_payload.py) documents the
+existing route. It needs no negotiation and sends nothing. From this directory
+with the locked dependencies installed, call it on a decoded envelope with
+unique object keys.
+
+```python
+from conformance.receiver_payload import validate_envelope
+
+validate_envelope(envelope)  # raises jsonschema.ValidationError on failure
+```
+
+The [supplemental schema](conformance/receiver-payload.schema.json) acts on
+a copy with the following normalisation. Send the original bytes. For
+`tx_type`, connectivity status and field name comparisons, keep only ASCII
+letters and digits, then lowercase. Use one spelling of each member.
+
+- `v`, `data` and `vehicledata` require `payload.data`. Supply a map of
+  readings or a list of objects containing just `key` and `value`. Both
+  forms allow at most 256 fields. Names use 1–128 ASCII letters, digits,
+  dots, hyphens or underscores and must be unique after normalisation.
+  Optional members are `vin` (must match the envelope when supplied),
+  `createdAt` and `isResend`. Map `created_at` and `is_resend` to the camel-case
+  spellings for validation.
+- `connectivity` requires `payload.status` (`Status` is an alias). Accepted
+  normalised values are `connected`, `online`, `disconnected` and `offline`.
+  Map optional `connection_id` or `ConnectionId` to `connectionId`, and
+  `created_at` or `CreatedAt` to `createdAt`.
+- `alerts` and `errors` use an object without required payload members.
+
+The check covers structure and the envelope clock rule. The receiver still
+checks the raw 262144-byte body limit, event time, timestamp formats and
+individual telemetry values. The independent Protocol tests and Hub route
+use the same [request cases](conformance/receiver-payload-vectors.json).
 
 ## Documentation
 

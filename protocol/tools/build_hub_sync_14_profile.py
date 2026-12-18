@@ -11,6 +11,8 @@ import tempfile
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import zstandard
 
+from fixture_sqlite import require_writer
+
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / "profiles/hub-sync-v1/1.4.0"
 PREVIOUS = ROOT / "profiles/hub-sync-v1/1.3.0/SHA256SUMS"
@@ -236,6 +238,7 @@ def receipt_for_pack(original, compressed, name):
 
 
 def build(check):
+    require_writer()
     catalog_value = catalog()
     sql = pack_sql(catalog_value)
     previous_sha = hashlib.sha256(PREVIOUS.read_bytes()).hexdigest()

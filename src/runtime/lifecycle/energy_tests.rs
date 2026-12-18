@@ -1231,3 +1231,47 @@ fn t63_a_seeded_session_continues_live_with_baseline_zero() {
     // Only the live samples travel in the delta; the imported ones stay.
     assert_eq!(result.delta.open_charge_samples.len(), 2);
 }
+
+#[test]
+fn decimal_midpoint_survives_charging_and_close() {
+    let samples = [
+        ob(1, T0, "Charging", a7_fields(Some(0.0))),
+        ob(2, T0 + 5 * MIN, "Charging", counter_only(1.265)),
+        ob(3, T0 + 10 * MIN, "Complete", counter_only(2.135)),
+    ];
+    let result = run_all(OpenSessionState::new(), &samples);
+    let values = result
+        .delta
+        .open_charge_samples
+        .iter()
+        .map(|s| s.charge_energy_added_kwh)
+        .collect::<Vec<_>>();
+    assert_eq!(values, [Some(0.0), Some(1.27), Some(2.14)]);
+    assert_eq!(result.delta.charges[0].charge_energy_added, Some(2.14));
+}
+
+#[test]
+fn decimal_midpoint_does_not_move_adjacent_readings() {
+    for sign in [-1.0, 1.0] {
+        for (midpoint, lower, higher, precision) in [
+            (1.265_f64, 1.26, 1.27, 2),
+            (1.005, 1.00, 1.01, 2),
+            (2.675, 2.67, 2.68, 2),
+            (0.005, 0.00, 0.01, 2),
+            (0.35, 0.3, 0.4, 1),
+            (51.1234565, 51.123456, 51.123457, 6),
+        ] {
+            for (reading, expected) in [
+                (midpoint.next_down(), lower),
+                (midpoint, higher),
+                (midpoint.next_up(), higher),
+            ] {
+                assert_eq!(
+                    round_to_precision(sign * reading, precision),
+                    sign * expected,
+                    "reading {reading}, sign {sign}"
+                );
+            }
+        }
+    }
+}

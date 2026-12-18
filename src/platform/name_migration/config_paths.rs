@@ -65,6 +65,9 @@ pub fn rewrite_moved_root(config: &Path, earlier_root: &Path, current_root: &Pat
     let text = fs::read_to_string(config)?;
     // A configuration that does not parse is the loader's to report.
     let Ok(values) = text.parse::<toml::Table>() else { return Ok(ConfigOutcome::Current) };
+    if let Some(data) = values.get("data_dir").and_then(toml::Value::as_str) {
+        check_catalogue_path(Path::new(data), earlier_root)?;
+    }
     let mut expected = values.clone();
     if !move_table(&mut expected, earlier, current) {
         return Ok(ConfigOutcome::Current);
@@ -115,8 +118,34 @@ fn move_value(value: &mut toml::Value, earlier: &str, current: &str) -> bool {
 
 /// `path` under `current` when it is `earlier` or a path in it.
 fn moved(path: &str, earlier: &str, current: &str) -> Option<String> {
-    let rest = path.strip_prefix(earlier)?;
-    (rest.is_empty() || rest.starts_with('/')).then(|| format!("{current}{rest}"))
+    // Preserve a plain suffix byte for byte. For redundant separators
+    // and interior dots in the root, compare components without resolving
+    // links or requiring the old folder to still exist.
+    if let Some(rest) = path.strip_prefix(earlier)
+        && (rest.is_empty() || rest.starts_with('/'))
+    {
+        return Some(format!("{current}{rest}"));
+    }
+    let rest = Path::new(path).strip_prefix(earlier).ok()?;
+    if rest.as_os_str().is_empty() {
+        return Some(current.to_owned());
+    }
+    Path::new(current).join(rest).to_str().map(str::to_owned)
+}
+
+fn check_catalogue_path(data: &Path, earlier: &Path) -> io::Result<()> {
+    if data
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+        && earlier
+            .file_name()
+            .is_some_and(|name| data.iter().any(|part| part == name))
+    {
+        return Err(io::Error::other(
+            "data_dir contains an ambiguous parent component near the moved Hub folder",
+        ));
+    }
+    Ok(())
 }
 
 /// Whether any decoded string in `table` still names `earlier` or a path in it.
@@ -130,6 +159,46 @@ fn names_root(table: &toml::Table, earlier: &str) -> bool {
         }
     }
     table.values().any(|value| names(value, earlier))
+}
+
+/// Find the part of the configured catalogue that would move with the
+/// earlier installation. An external catalogue stays at its own path.
+pub(super) fn nested_catalogue(root: &Path) -> io::Result<Option<std::path::PathBuf>> {
+    use std::io::Read as _;
+
+    let path = root.join("config.toml");
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other(
+            "the earlier Hub configuration is not a regular file",
+        ));
+    }
+    let mut text = String::new();
+    file.take(MAX_CONFIG_BYTES + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(io::Error::other(
+            "the earlier Hub configuration is too large",
+        ));
+    }
+    let table = text
+        .parse::<toml::Table>()
+        .map_err(|_| io::Error::other("cannot read data_dir in the earlier Hub configuration"))?;
+    let dir = table
+        .get("data_dir")
+        .and_then(toml::Value::as_str)
+        .map(Path::new)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| io::Error::other("the earlier Hub needs an absolute data_dir"))?;
+    check_catalogue_path(dir, root)?;
+    Ok(dir.strip_prefix(root).ok().map(Path::to_owned))
 }
 
 /// The configuration at `config_path` before anything reads it: when its
@@ -370,5 +439,49 @@ mod tests {
         assert_eq!(fs::read_to_string(&config).unwrap(), format!("data_dir = \"{}/data\"\n", current.display()));
         let unrenamed = root.path().join("Other Hub").join("config.toml");
         assert_eq!(prepare_config_path(&unrenamed).unwrap(), ConfigOutcome::Current);
+    }
+
+    #[test]
+    fn migration_refuses_ambiguous_parent_components_before_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let (earlier, current, config) = seed(root.path());
+        let text = format!(
+            "data_dir = '{}/alias/../Earlier Hub/data'\n",
+            root.path().display()
+        );
+        fs::write(&config, &text).unwrap();
+        let error = rewrite_moved_root(&config, &earlier, &current).unwrap_err();
+        assert!(error.to_string().contains("data_dir"));
+        assert_eq!(fs::read_to_string(&config).unwrap(), text);
+    }
+
+    #[test]
+    fn migration_matches_redundant_components_without_rewriting_a_sibling() {
+        let root = tempfile::tempdir().unwrap();
+        let (earlier, current, config) = seed(root.path());
+        let old = format!("{}//./Earlier Hub", root.path().display());
+        let sibling = format!("{old} Backup/export");
+        fs::write(
+            &config,
+            format!("data_dir = '{old}/custom/history'\nother = '{sibling}'\n"),
+        )
+        .unwrap();
+        fs::create_dir_all(current.join("custom/history")).unwrap();
+        fs::write(current.join("custom/history/hub.sqlite"), b"history").unwrap();
+        assert_eq!(
+            rewrite_moved_root(&config, &earlier, &current).unwrap(),
+            ConfigOutcome::Rewritten
+        );
+        let text = fs::read_to_string(&config).unwrap();
+        let values = text.parse::<toml::Table>().unwrap();
+        let data = Path::new(values["data_dir"].as_str().unwrap());
+        assert_eq!(data, current.join("custom/history"));
+        assert_eq!(fs::read(data.join("hub.sqlite")).unwrap(), b"history");
+        assert_eq!(values["other"].as_str(), Some(sibling.as_str()));
+        assert_eq!(
+            rewrite_moved_root(&config, &earlier, &current).unwrap(),
+            ConfigOutcome::Current
+        );
+        assert!(!earlier.exists());
     }
 }

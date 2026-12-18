@@ -367,15 +367,53 @@ async fn native_complete_corpus_publishes_a_durable_manifest_when_configured() {
     .await
     .expect("full native publication");
 
-    // car + drive + 3 positions + charging process + charge + state +
-    // update + 2 addresses + geofence
-    assert_eq!(report.projected_rows, 13);
+    let projection = &report.projection;
+    assert_eq!(projection.completed_drives, 1);
+    assert_eq!(projection.projected_positions, 2);
+    assert_eq!(projection.held_open_session_positions, 1);
+    assert_eq!(projection.detached_positions, 0);
+    assert_eq!(projection.skipped_unattached_positions, 0);
+    // The thirteenth row is the open drive's position. It stays in the
+    // lifecycle until closure instead of appearing in a completed pack.
+    let held = |catalogue: &HubStore| {
+        let db = catalogue.open().unwrap();
+        let mut stmt = db
+            .prepare(
+                "SELECT p.source_row_id, p.parent_source_row_id, p.row_json
+   FROM lifecycle_open_rows p
+   JOIN lifecycle_open_rows d ON d.source_id=p.source_id
+     AND d.vehicle_id=p.vehicle_id AND d.car_id=p.car_id
+     AND d.domain='drive' AND d.source_row_id=p.parent_source_row_id
+   WHERE p.domain='position' AND p.vehicle_id=?1 AND p.car_id=1
+   ORDER BY p.source_row_id",
+            )
+            .unwrap();
+        let rows = stmt
+            .query_map([report.vehicle_id.to_string()], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        rows.into_iter().next().unwrap()
+    };
+    let open = held(&store);
+    assert_eq!(report.projected_rows, 12);
+    assert_eq!(
+        report.projected_rows + projection.held_open_session_positions,
+        13
+    );
     let manifest = store
         .manifest_for_vehicle(report.vehicle_id)
         .expect("manifest query")
         .expect("published manifest");
     assert_eq!(manifest.snapshot_id, report.snapshot_id);
-    assert_eq!(manifest.total_rows, 13);
+    assert_eq!(manifest.total_rows, report.projected_rows);
     assert!(!manifest.chunks.is_empty());
     assert_eq!(store.repair().expect("Hub repair check").status, "ok");
 
@@ -389,16 +427,42 @@ async fn native_complete_corpus_publishes_a_durable_manifest_when_configured() {
         .expect("restored manifest query")
         .expect("restored manifest");
     assert_eq!(restored_manifest, manifest);
-    for chunk in restored_manifest.chunks {
-        assert!(
-            restored
-                .pack_for_digest(chunk.sha256)
-                .expect("restored pack lookup")
-                .expect("restored pack")
-                .path
-                .is_file()
-        );
+    assert_eq!(held(&restored), open);
+    let inspection = crate::private_tempdir().unwrap();
+    let mut positions = std::collections::BTreeSet::new();
+    for (index, chunk) in restored_manifest.chunks.iter().enumerate() {
+        let pack = restored
+            .pack_for_digest(chunk.sha256)
+            .unwrap()
+            .expect("restored pack");
+        assert!(pack.path.is_file());
+        chunk
+            .verify_reader(File::open(&pack.path).unwrap(), ProtocolLimits::default())
+            .unwrap();
+        let path = inspection.path().join(format!("pack-{index}.sqlite"));
+        fs::write(
+            &path,
+            zstd::stream::decode_all(File::open(&pack.path).unwrap()).unwrap(),
+        )
+        .unwrap();
+        let db =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        let mut stmt = db
+            .prepare("SELECT id, drive_id, car_id FROM positions")
+            .unwrap();
+        let mut rows = stmt.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let id = row.get::<_, i64>(0).unwrap();
+            assert_eq!(row.get::<_, i64>(2).unwrap(), 1);
+            assert_ne!(id, open.0);
+            assert_ne!(row.get::<_, i64>(1).unwrap(), open.1);
+            assert!(positions.insert(id));
+        }
     }
+    assert_eq!(positions.len(), 2);
+    assert!(positions.insert(open.0));
+    assert_eq!(positions.len(), 3);
 }
 
 #[tokio::test]
@@ -660,4 +724,203 @@ fn design_later_60_staged_compatibility_import_records_a_headless_revision() {
         )
         .expect("markers");
     assert_eq!(markers, 0);
+}
+
+#[test]
+fn compatibility_after_bridged_direct_successor_removes_the_new_drive() {
+    direct_compatibility_round_trip(true);
+}
+
+#[test]
+fn compatibility_after_digest_only_successor_removes_the_new_drive() {
+    direct_compatibility_round_trip(false);
+}
+
+fn direct_compatibility_round_trip(keep_legacy: bool) {
+    let data = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(data.path()).unwrap();
+    let mut request = SourceDbImportRequest {
+        new_import_source: false,
+        source_key: "bridged-successor".into(),
+        scope: SourceDbImportScope::Selected(1),
+        imported_at_ms: 1_700_000_000_000,
+    };
+    let key = CursorKey::from_bytes([45; 32]);
+    let source = history();
+    let base = publish_history(&store, &key, &request, &source).unwrap();
+    let binding = store.v2_projection_binding(base.vehicle_id).unwrap();
+    let gate = store.try_acquire_publication_gate().unwrap();
+    let run = begin_direct_state_generation(&store, &binding, request.imported_at_ms + 1);
+    let mut capture = direct_projection_state_capture(
+        &store,
+        &gate,
+        run,
+        base.vehicle_id,
+        base.source_id,
+        1,
+        false,
+        direct_state_test_limits(),
+    )
+    .unwrap();
+    record_projected_direct_state(&mut capture, &project_vehicle(&source, 1).unwrap(), 1);
+    capture.seal().unwrap();
+    let physical = source_history_fingerprint(&source, 1).unwrap();
+    let logical = direct_snapshot_fingerprint(&physical, &source.geofences).unwrap();
+    store
+        .bridge_legacy_source_db_direct_import(
+            run,
+            base.source_id,
+            base.vehicle_id,
+            1,
+            physical,
+            logical,
+            &capture.into_state(),
+        )
+        .unwrap();
+    let direct_sequence = publish_direct_drive_successor(
+        &store,
+        &gate,
+        &binding,
+        &key,
+        logical,
+        request.imported_at_ms + 2,
+    );
+    drop(gate);
+    drop(store);
+
+    let store = HubStore::initialize(data.path()).unwrap();
+    let inventory = || {
+        store
+            .source_db_import_projection_inventory(base.vehicle_id, base.source_id, 1)
+            .unwrap()
+            .rows
+    };
+    if !keep_legacy {
+        // Reproduce the inventory shape of direct-only installations.
+        assert_eq!(
+            store
+                .open()
+                .unwrap()
+                .execute(
+                    concat!(
+                        "DELETE FROM ",
+                        crate::db::import_table_names::import_projection_heads_table!(),
+                        " WHERE vehicle_id = ?1"
+                    ),
+                    [base.vehicle_id.to_string()],
+                )
+                .unwrap(),
+            1
+        );
+    }
+    let direct_rows = inventory();
+    // This fixture has no terrain rows. An imported drive must be skipped
+    // before the terrain worker tries to load it for recomputation.
+    let terrain = {
+        let mut connection = store.open().unwrap();
+        let tx = connection.transaction().unwrap();
+        crate::db::recompute_terrain_drive_with_change(&tx, base.vehicle_id, 99)
+    };
+    request.imported_at_ms += 3;
+    let removed = publish_history(&store, &key, &request, &source).unwrap();
+    assert!(removed.sequence > direct_sequence);
+    let lineage = store
+        .lineage_manifest_for_vehicle(base.vehicle_id)
+        .unwrap()
+        .unwrap();
+    lineage.validate().unwrap();
+    assert_eq!(lineage.base.snapshot_id, base.snapshot_id);
+    assert_eq!(lineage.deltas.len(), 2);
+    let delta = &lineage.deltas[1];
+    let pack = store.pack_for_digest(delta.pack.sha256).unwrap().unwrap();
+    delta
+        .pack
+        .verify_reader(File::open(&pack.path).unwrap(), ProtocolLimits::default())
+        .unwrap();
+    let path = data.path().join("compatibility-delete.sqlite");
+    fs::write(
+        &path,
+        zstd::stream::decode_all(File::open(pack.path).unwrap()).unwrap(),
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(path).unwrap();
+    let deleted: Vec<(String, i64, i64)> = db
+        .prepare("SELECT entity, entity_id, car_id FROM tombstones")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        (
+            direct_rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+            matches!(terrain, Ok(false)),
+            deleted
+        ),
+        (vec![99], true, vec![("drive".into(), 99, 1)]),
+        "ownership, terrain exclusion and typed deletion must follow the direct head"
+    );
+    assert!(
+        inventory().is_empty(),
+        "the compatibility head supersedes the direct head"
+    );
+
+    // The next direct capture sees the removal too. The same source ID
+    // reappearing later has to be published as a new change.
+    let gate = store.try_acquire_publication_gate().unwrap();
+    let restored = publish_direct_drive_successor(
+        &store,
+        &gate,
+        &binding,
+        &key,
+        physical,
+        request.imported_at_ms + 1,
+    );
+    assert!(restored > removed.sequence);
+    assert_eq!(inventory()[0].id, 99);
+
+    let current = store
+        .lineage_manifest_for_vehicle(base.vehicle_id)
+        .unwrap()
+        .unwrap();
+    current.validate().unwrap();
+    assert_eq!(current.deltas.len(), 3);
+    let pack = store
+        .pack_for_digest(current.deltas[2].pack.sha256)
+        .unwrap()
+        .unwrap();
+    let path = data.path().join("direct-restore.sqlite");
+    fs::write(
+        &path,
+        zstd::stream::decode_all(File::open(pack.path).unwrap()).unwrap(),
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(path).unwrap();
+    assert_eq!(
+        db.query_row("SELECT id FROM drives", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        99
+    );
+
+    // Simulate an older compatibility writer that advanced only the legacy
+    // keys. A future direct import must not compare against stale digests.
+    let connection = store.open().unwrap();
+    connection
+        .execute(
+            concat!(
+                "UPDATE ",
+                crate::db::import_table_names::import_projection_state_heads_table!(),
+                " SET head_sequence = ?1 WHERE vehicle_id = ?2"
+            ),
+            rusqlite::params![
+                i64::try_from(direct_sequence).unwrap(),
+                base.vehicle_id.to_string()
+            ],
+        )
+        .unwrap();
+    assert!(inventory().is_empty());
+    assert!(matches!(
+        store.source_db_import_projection_state_lookup(base.vehicle_id, base.source_id, 1),
+        Err(StoreError::SourceDbImportProjectionStateMissing(id)) if id == base.vehicle_id
+    ));
 }

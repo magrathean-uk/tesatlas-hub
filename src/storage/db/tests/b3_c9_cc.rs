@@ -89,7 +89,8 @@ fn watermark(tx: &Transaction<'_>, source: Uuid, vehicle: Uuid, id: i64, date: i
                 }
             ),]
         )
-        .unwrap(),
+        .unwrap()
+        .0,
         [WatermarkDomain::Positions]
     );
 }

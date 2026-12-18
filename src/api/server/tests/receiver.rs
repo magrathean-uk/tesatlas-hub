@@ -347,6 +347,38 @@ fn log_count(log: &[String], what: &str) -> usize {
 // ---- T2: the profile's vectors ----
 
 #[tokio::test]
+async fn receiver_agrees_with_the_public_payload_checks() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/protocol/conformance/receiver-payload-vectors.json"
+    )))
+    .unwrap();
+    for case in cases {
+        let fixture = Fixture::new().await;
+        let id = case["id"].as_str().unwrap();
+        let payload = match case["generate"].as_str() {
+            None => case["payload"].clone(),
+            Some(form) => {
+                let keys = (0..case["count"].as_u64().unwrap()).map(|i| format!("Field{i}"));
+                let data = match form {
+                    "map" => Value::Object(keys.map(|key| (key, json!(1))).collect()),
+                    "list" => Value::Array(keys.map(|key| json!({"key":key,"value":1})).collect()),
+                    _ => panic!("unexpected payload form"),
+                };
+                json!({"data":data})
+            }
+        };
+        let body = envelope(id, case["tx_type"].as_str().unwrap(), T0, T0 + 100, payload);
+        let status = fixture.post(&body).await;
+        assert_eq!(
+            u64::from(status.as_u16()),
+            case["expected_status"].as_u64().unwrap(),
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn receiver_answers_the_profile_vectors() {
     let fixture = Fixture::new().await;
     let vectors: Value = serde_json::from_str(VECTORS).unwrap();
@@ -1306,6 +1338,45 @@ async fn receiver_stores_a_delayed_drive_record_that_arrives_after_a_newer_charg
     let current = fixture.current_rows("fleet_api_vehicle_data_v1");
     assert_eq!(current.len(), 1);
     assert_eq!(current[0].1, T0 + 5_000, "ordered by the newest event time");
+}
+
+#[tokio::test]
+async fn receiver_snapshot_never_refreshes_speed_from_a_heading_update() {
+    let f = Fixture::new().await;
+    let speed = vehicle("speed", T0, json!({"VehicleSpeed": {"doubleValue": 48.0}}));
+    let heading = vehicle(
+        "heading",
+        T0 + 5_000,
+        json!({"Heading": {"doubleValue": 90.0}}),
+    );
+    assert_eq!(f.post(&speed).await, StatusCode::NO_CONTENT);
+    assert_eq!(f.post(&heading).await, StatusCode::NO_CONTENT);
+    let current = |age| {
+        let rows = f.store.current_vehicle_rows(f.vehicle_id).unwrap();
+        crate::current_state::build_stored_vehicle_summary(f.vehicle_id, rows, T0 + 5_000, age)
+    };
+    assert!(current(5_000).speed_kmh.is_some());
+    let expired = current(4_999);
+    assert_eq!(expired.speed_kmh, None);
+    assert_eq!(expired.heading, Some(90.0));
+    assert_eq!(expired.observed_at_ms, Some(T0 + 5_000));
+
+    // Older catalogues may lack the state, or have a state for a different
+    // response. Neither a group time nor a mismatched clock proves motion.
+    let mut other: Value = serde_json::from_slice(&f.state_bytes().unwrap()).unwrap();
+    other["owner_data"]["drive_state"]["speed"] = json!(15.0);
+    for state in [None, Some(serde_json::to_vec(&other).unwrap())] {
+        let mut rows = f.store.current_vehicle_rows(f.vehicle_id).unwrap();
+        rows.receiver_state = state;
+        let s = crate::current_state::build_stored_vehicle_summary(
+            f.vehicle_id,
+            rows,
+            T0 + 5_000,
+            6_000,
+        );
+        assert_eq!(s.speed_kmh, None);
+        assert_eq!(s.heading, Some(90.0));
+    }
 }
 
 #[tokio::test]

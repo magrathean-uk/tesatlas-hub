@@ -319,6 +319,7 @@ fn history_reimport_switches_both_routes_in_one_commit() {
                 materialised_car: &fixture.car,
                 materialised_drives: &projected.snapshot.drives,
                 materialised_charges: &projected.snapshot.charges,
+                standalone_history: None,
                 charge_sample_stage: None,
             },
             &fixture.binding, &fixture.car, capture, &mut planned, SuccessorTarget::Head(Some(&mut input)),
@@ -1152,6 +1153,75 @@ fn design_later_60_uncommitted_retry_keeps_the_earlier_committed_intent() {
     }
 }
 
+/// A compatibility import supersedes a committed but unfinished direct
+/// publication. Backups must be possible without restarting the Hub.
+#[test]
+fn a_changed_compatibility_commit_releases_only_the_superseded_backup_hold() {
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    let vehicle = fixture.binding.vehicle_id;
+    publish_physical(
+        &fixture,
+        history_stage(root.path(), "base", &base_history()),
+        None,
+    )
+    .expect("base head")
+    .expect("served base");
+
+    let mut history = successor_history();
+    let (pending, stage, _) =
+        commit_captured_import(&fixture, root.path(), "pending", &history, T + 3 * HOUR);
+    drop(stage);
+    let (fixture, blocked) =
+        with_gate_released(fixture, |store| store.begin_backup_snapshot().err());
+    assert!(matches!(
+        blocked,
+        Some(crate::db::StoreError::BackupImportPublicationPending(id)) if id == vehicle
+    ));
+
+    history
+        .drives
+        .push(source_drive(14, T + 3 * HOUR, T + 3 * HOUR + 10 * MINUTE));
+    let projected = project_vehicle(&history, CAR).expect("projection");
+    let mut planned = plan(&fixture, &projected);
+    let run_id = begin_run(&fixture, T + 4 * HOUR);
+    fixture
+        .store
+        .record_uncaptured_import_publication(&fixture.gate, run_id, vehicle)
+        .expect("compatibility marker");
+    let capture = capture_everything(&fixture, run_id, &projected);
+    assert_eq!(
+        fixture
+            .store
+            .import_publication_intent(vehicle)
+            .unwrap()
+            .unwrap()
+            .run_id,
+        pending.run_id,
+        "staging alone must not release the previous hold"
+    );
+    publish_captured(&fixture, &projected, run_id, capture, &mut planned)
+        .expect("changed lineage commit");
+    let revision = fixture
+        .store
+        .physical_v3_import_revision(vehicle)
+        .unwrap()
+        .unwrap();
+    assert_eq!((revision.run_id, revision.head), (run_id, None));
+    assert_eq!(client(&fixture).drives.len(), 5);
+    let (fixture, backup) =
+        with_gate_released(fixture, |store| store.begin_backup_snapshot().map(drop));
+    backup.expect("the superseded capture is no longer required by this backup");
+    assert!(
+        fixture
+            .store
+            .import_publication_intent(vehicle)
+            .unwrap()
+            .is_none()
+    );
+    assert!(resume(&fixture).is_empty());
+}
+
 /// Review finding 3: a compatibility import records no capture and commits
 /// changed history into a vehicle without the seam. Its commit makes it the
 /// vehicle's import revision with no head, so the older 1.4 head is refused
@@ -1226,4 +1296,196 @@ fn pg1_handback_logs_the_resume_of_an_interrupted_import_once() {
     });
     drop(outcomes);
     assert_eq!(text.matches("phase=resume").count(), 1, "{text}");
+}
+
+#[test]
+fn a_failed_parent_sync_keeps_both_files_available_for_adoption_after_restart() {
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    let vehicle = fixture.binding.vehicle_id;
+    publish_physical(
+        &fixture,
+        history_stage(root.path(), "base", &base_history()),
+        None,
+    )
+    .expect("base head")
+    .expect("served base");
+    let (intent, stage, _) = commit_captured_import(
+        &fixture,
+        root.path(),
+        "successor",
+        &successor_history(),
+        T + 3 * HOUR,
+    );
+    let directory = physical_kept_dir(&fixture.store);
+    let paths = kept_capture_paths(&fixture, &intent);
+    let before = capture_files(&fixture);
+    assert_eq!(before.len(), 3);
+    drop(stage);
+    for _ in 0..2 {
+        crate::source_db_stage::FAIL_PARENT_SYNC_FOR
+            .with(|target| *target.borrow_mut() = Some(directory.clone()));
+        let outcomes = resume(&fixture);
+        assert!(
+            matches!(
+                outcomes.as_slice(),
+                [(_, ImportPublicationOutcome::Refused(reason))]
+                    if reason.contains("sync private stage directory")
+            ),
+            "{outcomes:?}"
+        );
+        assert!(directory.is_dir());
+        assert!(paths.iter().all(|p| !p.exists()));
+        assert_eq!(capture_files(&fixture), before);
+        assert!(
+            fixture
+                .store
+                .physical_v3_kept(vehicle)
+                .expect("kept")
+                .is_none()
+        );
+    }
+    let outcomes = resume(&fixture);
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [(_, ImportPublicationOutcome::Finished(Some(_)))]
+        ),
+        "{outcomes:?}"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .physical_v3_kept(vehicle)
+            .expect("kept")
+            .as_ref(),
+        Some(&intent.kept)
+    );
+    assert!(paths.iter().all(|p| p.is_file()));
+    assert_routes_agree(&fixture, "retry after a parent sync failure");
+}
+
+#[test]
+fn widened_charge_restarts_after_lineage_and_survives_disjoint_handback() {
+    use super::charges::{
+        charge_history, hub_charges, source_process, source_sample, store_charges,
+    };
+    for split in [true, false] {
+        let fixture = fixture();
+        let root = crate::private_tempdir().unwrap();
+        let vehicle = fixture.binding.vehicle_id;
+        let local = HUB_ID_BASE + 21;
+        let sample = HUB_ID_BASE + 2101;
+        let start = T - 10 * MINUTE;
+        let end = T + 25 * MINUTE;
+        hub_charges(
+            &fixture,
+            (1, T, T + HOUR),
+            &[(local, T + 5 * MINUTE, T + 30 * MINUTE)],
+            &[(sample, local, end)],
+            &[],
+        );
+        let mut history = charge_history(
+            vec![source_process(21, start, T + 20 * MINUTE)],
+            vec![source_sample(2101, 21, T - 5 * MINUTE)],
+        );
+        // A complete source charge has a position. The physical route
+        // needs it even after a kept sample extends the stored interval.
+        history.positions.push(source_position(1, None, start));
+        history.charging_processes[0].position_id = Some(1);
+        let (_, stage, packs) = commit_captured_import(
+            &fixture,
+            root.path(),
+            "widened-charge",
+            &history,
+            T + 3 * HOUR,
+        );
+        drop(stage);
+        assert_eq!(
+            packs.charge(21),
+            Some(crate::import::source_db::seam::PackedSession::Keep {
+                bounds: Some((start, Some(end)))
+            })
+        );
+        let check = |fixture: &Fixture| {
+            let stored = store_charges(&fixture.store, vehicle);
+            assert_eq!(stored.get(&21), Some(&(start, Some(end))));
+            assert!(!stored.contains_key(&local));
+        };
+        check(&fixture);
+        let projected = project_vehicle(&history, CAR).unwrap();
+        let (dry, _) = fixture
+            .store
+            .dry_run_handback_with_rows(
+                vehicle,
+                CAR,
+                &projected.snapshot.drives,
+                &projected.snapshot.charges,
+            )
+            .unwrap();
+        assert!(dry.ahead.restated_charges.is_empty());
+        let (fixture, outcomes) = resume_after_interruption(fixture, split);
+        assert!(
+            matches!(outcomes.as_slice(),[(id,ImportPublicationOutcome::Finished(Some(_)))] if *id==vehicle),
+            "split={split}: {outcomes:?}"
+        );
+        let env = paired(&fixture);
+        let read = || {
+            let mirror = PhysicalClient::bootstrap(&env, &fixture)
+                .expect("served charge")
+                .mirror;
+            assert_eq!(mirror.charges.get(&21), Some(&(start, Some(end))));
+            assert_eq!(mirror.samples.get(&sample), Some(&(21, end)));
+            assert_eq!(mirror.samples.get(&2101), Some(&(21, T - 5 * MINUTE)));
+            assert!(!mirror.charges.contains_key(&local));
+        };
+        read();
+        hub_charges(
+            &fixture,
+            (2, T + 4 * HOUR, T + 5 * HOUR),
+            &[],
+            &[],
+            &[(HUB_ID_BASE + 77, T + 4 * HOUR + MINUTE)],
+        );
+        let result =
+            publish_physical_after_handback(&fixture.store, &fixture.cursor_key, &fixture.gate)
+                .unwrap();
+        assert!(
+            matches!(result.as_slice(),[(id,HandbackPhysicalOutcome::Published(_))] if *id==vehicle),
+            "{result:?}"
+        );
+        check(&fixture);
+        read();
+    }
+}
+
+#[test]
+fn widened_charge_changed_after_lineage_requires_restatement() {
+    use super::charges::{charge_history, hub_charges, source_process, source_sample};
+    let fixture = fixture();
+    let root = crate::private_tempdir().unwrap();
+    let mut history = charge_history(
+        vec![source_process(21, T - 10 * MINUTE, T + 20 * MINUTE)],
+        vec![source_sample(2101, 21, T - 5 * MINUTE)],
+    );
+    history
+        .positions
+        .push(source_position(1, None, T - 10 * MINUTE));
+    history.charging_processes[0].position_id = Some(1);
+    let (_, stage, _) =
+        commit_captured_import(&fixture, root.path(), "changed-charge", &history, T - HOUR);
+    drop(stage);
+    let local = HUB_ID_BASE + 21;
+    hub_charges(
+        &fixture,
+        (1, T, T + HOUR),
+        &[(local, T + 5 * MINUTE, T + 30 * MINUTE)],
+        &[(HUB_ID_BASE + 2101, local, T + 25 * MINUTE)],
+        &[],
+    );
+    let (_, outcomes) = resume_after_interruption(fixture, true);
+    assert!(
+        matches!(outcomes.as_slice(),[(_,ImportPublicationOutcome::Refused(reason))] if reason.contains("restates an imported row")),
+        "{outcomes:?}"
+    );
 }

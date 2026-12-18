@@ -1169,3 +1169,111 @@ fn a_charge_page_is_admitted_with_the_index_pages_it_journals() {
     let write = STAGE_PAGE_WRITES.with(|writes| writes.borrow().last().copied().expect("committed"));
     assert!(write.admitted >= write.journal_bytes + write.file_after.saturating_sub(write.file_before));
 }
+
+#[test]
+fn sealed_edit_reserves_the_rollback_journal_before_touching_an_overlap() {
+    struct Available;
+    impl Drop for Available {
+        fn drop(&mut self) {
+            STAGE_AVAILABLE.with(|space| space.set(None));
+        }
+    }
+    let _reset = Available;
+    let tmp = tempdir().unwrap();
+    let floor = 2 << 20;
+    let limits = SourceDbStageLimits {
+        minimum_free_bytes: floor,
+        ..limits()
+    };
+    let mut stage = SourceDbStage::create_physical_v3(private_imports(&tmp), limits).unwrap();
+    stage
+        .insert(
+            SourceDbStageTable::Cars,
+            1,
+            &Row {
+                label: "x".repeat(380 * 1024),
+                ordinal: 1,
+            },
+        )
+        .unwrap();
+    stage.seal().unwrap();
+    let bytes = stage.file_bytes().unwrap();
+    assert!(bytes > limits.max_stage_bytes * 3 / 4);
+    let digest = stage.sealed_content_digest().unwrap();
+    // The working copy fits. Even a shrinking edit must journal the original pages.
+    STAGE_AVAILABLE.with(|space| space.set(Some(floor + 4096)));
+    let called = std::cell::Cell::new(false);
+    let result = stage.edit_sealed::<SourceDbStageError>(|edit| {
+        called.set(true);
+        edit.delete(SourceDbStageTable::Cars, 1)
+    });
+    assert!(
+        matches!(result,Err(SourceDbStageError::InsufficientFreeSpace{required,available}) if required>=bytes+floor && available==floor+4096),
+        "the edit must reserve its journal: {result:?}"
+    );
+    assert!(!called.get());
+    assert_eq!(stage.sealed_content_digest().unwrap(), digest);
+    STAGE_AVAILABLE.with(|space| space.set(Some(floor + 8 * 1024 * 1024)));
+    stage
+        .edit_sealed::<SourceDbStageError>(|edit| edit.delete(SourceDbStageTable::Cars, 1))
+        .unwrap();
+    assert_ne!(stage.sealed_content_digest().unwrap(), digest);
+}
+
+#[test]
+fn sealed_edit_limits_growth_to_room_beyond_the_journal_and_rechecks_on_retry() {
+    struct Available;
+    impl Drop for Available {
+        fn drop(&mut self) {
+            STAGE_AVAILABLE.with(|space| space.set(None));
+        }
+    }
+    let _reset = Available;
+    let tmp = tempdir().unwrap();
+    let floor = 2 << 20;
+    let limits = SourceDbStageLimits {
+        max_stage_bytes: 4 << 30,
+        minimum_free_bytes: floor,
+        ..limits()
+    };
+    let mut stage = SourceDbStage::create_physical_v3(private_imports(&tmp), limits).unwrap();
+    stage
+        .insert(
+            SourceDbStageTable::Cars,
+            1,
+            &Row {
+                label: "one".into(),
+                ordinal: 1,
+            },
+        )
+        .unwrap();
+    stage.seal().unwrap();
+    let bytes = stage.file_bytes().unwrap();
+    let digest = stage.sealed_content_digest().unwrap();
+    let row = Row {
+        label: "y".repeat(320 * 1024),
+        ordinal: 2,
+    };
+    // Find the actual admission bound. Give the main file only one extra page.
+    STAGE_AVAILABLE.with(|space| space.set(Some(floor)));
+    let required = match stage.edit_sealed::<SourceDbStageError>(|_| Ok(())) {
+        Err(SourceDbStageError::InsufficientFreeSpace { required, .. }) => required,
+        other => panic!("missing edit bound: {other:?}"),
+    };
+    assert!(required < floor + (2 << 20));
+    STAGE_AVAILABLE.with(|space| space.set(Some(required + STAGE_PAGE_BYTES)));
+    let entered = std::cell::Cell::new(false);
+    let result = stage.edit_sealed::<SourceDbStageError>(|edit| {
+        entered.set(true);
+        edit.put(SourceDbStageTable::Cars, 2, &row)
+    });
+    assert!(entered.get() && result.is_err(), "{result:?}");
+    assert_eq!(stage.sealed_content_digest().unwrap(), digest);
+    assert_eq!(stage.file_bytes().unwrap(), bytes);
+    STAGE_AVAILABLE.with(|space| space.set(Some(required + (2 << 20))));
+    stage
+        .edit_sealed::<SourceDbStageError>(|edit| edit.put(SourceDbStageTable::Cars, 2, &row))
+        .unwrap();
+    assert!(stage.file_bytes().unwrap() > bytes + STAGE_PAGE_BYTES);
+    assert_eq!(stage.stats().unwrap().row_count, 2);
+}

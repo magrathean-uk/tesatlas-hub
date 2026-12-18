@@ -37,6 +37,12 @@ The protocol uses semantic versions `MAJOR.MINOR.PATCH`.
 - A patch version clarifies text or fixes a contract defect without changing a
   valid request or response.
 
+The [HTTP readiness correction](current-hub.md#readiness-correction)
+`hub-http-v1@1.3.1` records a reason already emitted on `GET /readyz`.
+It pins the 1.3.0 manifest and supplies a replacement readiness schema,
+status-specific OpenAPI responses and test vectors. Use the existing 1.3.0
+discovery identity and runner. No additional wire selector is required.
+
 The served current-Hub HTTP profile is `hub-http-v1@1.3.0`. HTTP `1.2.0` is
 retired as an advertised revision; its frozen bytes and aliases are retained.
 Its additive policy is
@@ -59,6 +65,10 @@ and signed prepared map months, served `hub-sync-v1@1.4.0` adds schema 2.2 Physi
 changed sets and typed delta packs, and the candidate `hub-sync-v1@1.5.0` adds
 a live overlay. These are protocol profiles, not claims that a particular Hub
 or SDK release has shipped.
+
+The [1.3.1 correction](hub-sync.md#standalone-get-no-op-state) describes
+the existing schema 2.2 GET no-op state. Distribute it alongside the digest-bound
+1.3.0 directory. Keep the 1.3.0 wire selector and POST receipt unchanged.
 
 ## Capabilities
 

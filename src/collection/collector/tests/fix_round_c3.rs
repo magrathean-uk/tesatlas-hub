@@ -1000,9 +1000,16 @@ async fn r11_the_iteration_sleep_ends_at_the_drain_deadline_and_the_next_drain_t
             drop(sleeping);
             assert_eq!(healthy_taken(&seam), 0, "the sleep itself takes nothing");
             // The loop's next iteration drains first.
-            drain_streams_now(&mut budget, &store, &mut bed.scheduler, &mut streams, &mut projection)
-                .await
-                .expect("the drain");
+            drain_streams_now(
+                &mut budget,
+                &mut pending,
+                &store,
+                &mut bed.scheduler,
+                &mut streams,
+                &mut projection,
+            )
+            .await
+            .expect("the drain");
             assert_eq!(healthy_taken(&seam), 1, "the next drain takes the queued event");
             assert_instant_near(
                 *budget.marks.last().expect("a drain"),
@@ -1739,4 +1746,217 @@ async fn collect_gate_a_held_gate_puts_off_the_export_replay_and_the_owner_loop_
     })
     .await;
     bed.stop().await;
+}
+
+// A large SQLite statement can need scratch space even when the catalogue
+// itself is healthy. Refuse just the publication claim after intake, in both
+// paths used by the recorder. Every committed row must remain retriable.
+fn refuse_publication_claim(store: &HubStore, id: Uuid) {
+    store
+        .open()
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TRIGGER deny_claim BEFORE UPDATE OF claimed_until_ms ON sync_mutations
+         WHEN NEW.vehicle_id = '{id}' AND NEW.claimed_until_ms > 0
+         BEGIN SELECT RAISE(ABORT, 'publication storage unavailable'); END;"
+        ))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn collect_gate_failed_publication_keeps_recording_and_retries() {
+    let mut bed = TickBed::owner();
+    let car = bed.collect_gate_published_car().await;
+    let packs = bed.collect_gate_packs();
+    bed.collect_gate_pending_change(car, false);
+    refuse_publication_claim(&bed.store, car);
+    let latest = |bed: &TickBed| -> i64 {
+        bed.query("SELECT MAX(last_observation_id) FROM vehicle_lifecycle_state")
+    };
+    for _ in 0..2 {
+        let before = latest(&bed);
+        let outcome = bed.collect_gate_snapshot_tick().await;
+        assert_eq!(TickBed::collect_gate_snapshots_published(&outcome), 0);
+        assert!(latest(&bed) > before, "intake continued");
+        assert!(bed.store.has_unpublished_sync_mutations(car).unwrap());
+        assert_eq!(bed.identities.deferred_publication.len(), 1);
+        assert_eq!(bed.collect_gate_packs(), packs);
+        assert_eq!(bed.scheduler.account.store_failures, 0);
+    }
+    bed.store
+        .open()
+        .unwrap()
+        .execute_batch("DROP TRIGGER deny_claim")
+        .unwrap();
+    bed.collect_gate_empty_tick().await;
+    assert!(!bed.store.has_unpublished_sync_mutations(car).unwrap());
+    assert!(bed.identities.deferred_publication.is_empty());
+    assert_eq!(bed.collect_gate_packs(), packs + 1);
+}
+
+#[tokio::test]
+async fn collect_gate_failed_outbox_claim_defers_without_stopping_intake() {
+    let mut bed = TickBed::owner();
+    let car = bed.collect_gate_published_car().await;
+    bed.collect_gate_pending_change(car, false);
+    drain_mark_outbox(&bed.store, car);
+    refuse_publication_claim(&bed.store, car);
+    let now = bed.wall();
+    let result = replay_export_outbox_guarded(&bed.store, &bed.cursor_key, &[], now, false, None)
+        .await
+        .expect("publication failure left the run alive");
+    assert_eq!(result, Some(0));
+    assert!(bed.store.has_unpublished_sync_mutations(car).unwrap());
+    let rows = drain_outbox(&bed.store);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].3 > now, "retry is backed off");
+    assert_eq!(rows[0].4, 0, "lease released");
+    assert_eq!(rows[0].5.as_deref(), Some("publication_failed"));
+    bed.store
+        .open()
+        .unwrap()
+        .execute_batch("DROP TRIGGER deny_claim")
+        .unwrap();
+    let retried =
+        replay_export_outbox_guarded(&bed.store, &bed.cursor_key, &[], rows[0].3, false, None)
+            .await
+            .unwrap();
+    assert_eq!(retried, Some(1));
+    assert!(!bed.store.has_unpublished_sync_mutations(car).unwrap());
+    assert!(drain_outbox(&bed.store).is_empty());
+}
+
+#[tokio::test]
+async fn collect_gate_failed_vehicle_leaves_the_other_vehicle_publishable() {
+    let mut bed = TickBed::owner();
+    let cars = [core_vehicle(1, "online"), core_vehicle(2, "online")];
+    bed.list(cars.to_vec()).await;
+    let (count, _) = bed.read_due().await;
+    assert_eq!(count, 2);
+    let [first, second] = cars.each_ref().map(|car| bed.register(car));
+    for id in [first, second] {
+        bed.collect_gate_pending_change(id, false);
+    }
+    refuse_publication_claim(&bed.store, first);
+    bed.advance(Duration::from_secs(30));
+    bed.scheduler.begin_tick();
+    let mut batch = TickBatch::default();
+    for id in 1..=2 {
+        batch.snapshots.push(bed.read_item(id, parked_fields()));
+    }
+    batch.note_result(bed.now());
+    bed.commit(batch).await;
+    assert!(bed.store.has_unpublished_sync_mutations(first).unwrap());
+    assert!(!bed.store.has_unpublished_sync_mutations(second).unwrap());
+    assert_eq!(bed.identities.deferred_publication.len(), 1);
+    assert_eq!(bed.identities.deferred_publication[0].hub_id, first);
+    bed.store
+        .open()
+        .unwrap()
+        .execute_batch("DROP TRIGGER deny_claim")
+        .unwrap();
+    // Recovery has no dependency on the old process's in-memory queue.
+    bed.collect_gate_restart();
+    bed.list(cars.to_vec()).await;
+    bed.collect_gate_empty_tick().await;
+    assert!(!bed.store.has_unpublished_sync_mutations(first).unwrap());
+}
+
+#[tokio::test]
+async fn collect_gate_failed_pack_commit_keeps_the_supervised_outbox_retriable() {
+    let mut bed = TickBed::owner();
+    let car = bed.collect_gate_published_car().await;
+    bed.collect_gate_pending_change(car, false);
+    drain_mark_outbox(&bed.store, car);
+    bed.store
+        .open()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER deny_delta BEFORE INSERT ON sync_deltas
+         BEGIN SELECT RAISE(ABORT, 'publication storage unavailable'); END;",
+        )
+        .unwrap();
+    let guard = RunWriteGuard::new(AdmissionFence::default(), None);
+    let result = replay_export_outbox_guarded(
+        &bed.store,
+        &bed.cursor_key,
+        &[],
+        bed.wall(),
+        false,
+        Some(&guard),
+    )
+    .await
+    .expect("a pack failure must not restart the supervised recorder");
+    assert_eq!(result, Some(0));
+    assert!(bed.store.has_unpublished_sync_mutations(car).unwrap());
+    let rows = drain_outbox(&bed.store);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].5.as_deref(), Some("publication_failed"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_motion_is_durable_before_the_next_timer_while_waiting_or_asleep() {
+    for sleeping in [true, false] {
+        let mut bed = PumpBed::new();
+        let (mut streams, events) = idle_stream();
+        let mut cache = HashMap::new();
+        let mut pending = StreamDrainResult::default();
+        let t0 = Instant::now();
+        let mut budget = DrainBudget::new(t0);
+        let signal = Arc::clone(&budget.telemetry_queued);
+        let mut pump = StreamPump {
+            store: &bed.store,
+            streams: &mut streams,
+            projection_car_ids: &mut cache,
+            pending: &mut pending,
+            budget: &mut budget,
+        };
+        let seam = Arc::new(SupervisedCollectorTestSeam::default());
+        let stamp = current_epoch_millis().unwrap() - 1_000;
+        let observer = async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            for offset in [0, 1] {
+                events
+                    .try_send(StreamEvent::Telemetry {
+                        update: Box::new(frame(stamp + offset, Some("D"), Some(30), Some(10))),
+                        queued_at: Instant::now(),
+                    })
+                    .expect("frame queued");
+                signal.notify_one();
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            for offset in [0, 1] {
+                assert_eq!(
+                    commits_of_the_frame(&seam, stamp + offset),
+                    1,
+                    "both frames committed before the 100 ms drain deadline, sleeping={sleeping}"
+                );
+            }
+        };
+        let wait = async {
+            if sleeping {
+                end_iteration_sleep(pump, &mut bed.scheduler, K_STREAM_DRAIN_CAP, t0, true)
+                    .await
+                    .unwrap();
+            } else {
+                pump.while_waiting(&mut bed.scheduler, tokio::time::sleep(K_STREAM_DRAIN_CAP))
+                    .await
+                    .unwrap();
+            }
+        };
+        SUPERVISED_COLLECTOR_TEST_SEAM
+            .scope(Arc::clone(&seam), async {
+                tokio::join!(wait, observer);
+            })
+            .await;
+        assert_instant_near(
+            Instant::now(),
+            t0 + K_STREAM_DRAIN_CAP,
+            "the schedule is unchanged",
+        );
+        assert!(streams[0].events.is_empty());
+        for offset in [0, 1] {
+            assert_eq!(commits_of_the_frame(&seam, stamp + offset), 1);
+        }
+    }
 }

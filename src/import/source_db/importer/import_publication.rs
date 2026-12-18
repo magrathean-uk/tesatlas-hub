@@ -12,6 +12,52 @@
 // dropped, and a capture that cannot be used is refused, with the physical
 // head kept refused until the next import.
 
+// A SQLite stage can move with the import future. A shared reference
+// cannot cross the asynchronous observation of the second snapshot.
+fn standalone_cutover_digest(
+    history: &Option<crate::source_db_stage::OwnedSourceDbStage>,
+    policy: CaptureCutoverPolicy<'_>,
+) -> Result<Option<Sha256Digest>, SourceDbImportError> {
+    match (policy, history) {
+        (CaptureCutoverPolicy::RequireSettled, Some(owned)) => {
+            Ok(Some(owned.stage().sealed_content_digest()?))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The active-session comparison cannot see edits to archived detached
+/// positions. Compare the ordered row identities and values as well as
+/// membership, even when every source watermark is unchanged.
+fn require_same_standalone_history(
+    captured: Option<Sha256Digest>,
+    observed: Option<&crate::source_db_stage::SourceDbStage>,
+) -> Result<(), SourceDbImportError> {
+    let digest = crate::source_db_stage::SourceDbStage::sealed_content_digest;
+    if captured != observed.map(digest).transpose()? {
+        return Err(SourceDbImportError::CutoverUnsettled);
+    }
+    Ok(())
+}
+
+async fn observe_import_cutover(
+    store: &HubStore,
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    selected_car_id: i64,
+    limits: SourceDbReadLimits,
+    standalone_history: Option<Sha256Digest>,
+) -> Result<SourceDbOpenSession, SourceDbImportError> {
+    let dir = store.imports_dir();
+    let observed =
+        read_import_session(source, password, selected_car_id, limits, Some(&dir)).await?;
+    require_same_standalone_history(
+        standalone_history,
+        observed.standalone.as_ref().map(|owned| owned.stage()),
+    )?;
+    Ok(observed.session)
+}
+
 struct ImportGenerationGuard<'a> {
     store: &'a HubStore,
     run_id: Option<Uuid>,
@@ -213,15 +259,6 @@ fn sync_directory(path: &std::path::Path) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn ensure_private_dir(path: &std::path::Path) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt;
-    match std::fs::DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
 /// Removes the capture files no pending publication holds (an interrupted
 /// capture, or one whose intent was resolved), then what an interrupted
 /// capture left in the capture staging folder. The caller holds the gate.
@@ -357,6 +394,7 @@ fn capture_import_publication(
                 }),
             },
             updates: Sha256Digest::of_bytes(&updates_bytes).to_string(),
+            route_append: None,
             position_checkpoint,
             completed_dates: Some(crate::db::CompletedHistoryDates {
                 drive_end_ms: drives.iter().map(|drive| drive.end_date_ms).max(),
@@ -397,7 +435,7 @@ fn install_import_publication_capture_files(
         .ok_or_else(|| "the capture names no kept archive".to_owned())?;
     let from = import_publication_dir(store);
     let to = physical_kept_dir(store);
-    ensure_private_dir(&to)?;
+    crate::source_db_stage::ensure_replay_directory(&to).map_err(|error| error.to_string())?;
     for name in [
         kept_archive_name(vehicle_id, archive.generation),
         kept_generation_source_name(vehicle_id, archive.generation),
@@ -453,6 +491,7 @@ fn adopt_import_publication_capture(
 /// Publishes the physical head of a committed import, stamped with its
 /// revision, then clears its intent: a withheld head clears it too, leaving
 /// every earlier head refused.
+#[allow(clippy::too_many_arguments)]
 fn publish_import_physical(
     store: &HubStore,
     cursor_key: &CursorKey,
@@ -461,8 +500,9 @@ fn publish_import_physical(
     stage: crate::source_db_stage::OwnedSourceDbStage,
     seam: Option<&crate::import::source_db::seam::SeamPackPlan>,
     adopted: Option<&str>,
+    stored: Option<&crate::db::ImportSeamStoredRows>,
 ) -> Result<Option<crate::physical_publication::PhysicalV3Publication>, SourceDbImportError> {
-    let publication = publish_planned_physical_route_at_revision(
+    let publication = publish_planned_physical_route_with_stored_rows(
         store,
         cursor_key,
         intent.binding.clone(),
@@ -472,6 +512,7 @@ fn publish_import_physical(
         None,
         adopted,
         Some(intent.run_id),
+        stored,
     )?;
     import_publication_crash_point("published");
     store.clear_import_publication_intent(
@@ -519,6 +560,7 @@ fn finish_import_physical(
             stage,
             seam,
             adopted.as_deref(),
+            None,
         ),
         None => {
             store.clear_import_publication_intent(publication_gate, vehicle_id, Some(intent.run_id))?;
@@ -637,8 +679,11 @@ fn resume_import_publication(
 
     // The seam the committed lineage proved, planned again from the same
     // source sessions: the commit already applied it, so nothing restates.
-    let seam = if store.import_seam_present(vehicle_id)? {
-        let (run, applied) = store.import_seam_for_handback(
+    // The publication gate serialises publishers. A collector can still
+    // commit a new journey before the captured stage is opened. Keep the
+    // projected rows read by this decision until its head is built.
+    let (seam, stored) = if store.import_seam_present(vehicle_id)? {
+        let (run, applied, rows) = store.import_seam_for_handback_with_stored_rows(
             publication_gate,
             vehicle_id,
             intent.binding.selected_car_id,
@@ -648,10 +693,14 @@ fn resume_import_publication(
         if !applied {
             return refused("the import's seam plan now restates an imported row".into());
         }
-        Some(run.ahead.packs)
+        (Some(run.ahead.packs), Some(rows))
     } else {
-        None
+        (None, None)
     };
+    #[cfg(test)]
+    if let Some(tick) = AFTER_HANDBACK_SEAM.with(|hook| hook.borrow_mut().take()) {
+        tick();
+    }
     let adopted = match adopt_import_publication_capture(store, publication_gate, &intent) {
         Ok(stage) => stage,
         Err(reason) => return refused(format!("the capture was not adopted: {reason}")),
@@ -668,6 +717,7 @@ fn resume_import_publication(
         working,
         seam.as_ref(),
         Some(&adopted),
+        stored.as_ref(),
     ) {
         Ok(publication) => Ok(ImportPublicationOutcome::Finished(
             publication.map(|publication| publication.kind),

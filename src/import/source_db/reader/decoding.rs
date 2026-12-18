@@ -178,7 +178,7 @@ fn optional_decimal(
         .transpose()
 }
 
-fn required_timestamp_ms(
+pub(super) fn required_timestamp_ms(
     row: &Row,
     table: &'static str,
     column: &'static str,
@@ -189,7 +189,7 @@ fn required_timestamp_ms(
     timestamp_ms(value, table, column)
 }
 
-fn optional_timestamp_ms(
+pub(super) fn optional_timestamp_ms(
     row: &Row,
     table: &'static str,
     column: &'static str,

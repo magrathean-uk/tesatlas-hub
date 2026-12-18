@@ -654,21 +654,49 @@ fn recovery_test_small_rig(
 
 #[test]
 fn design_later_106_c_fill_refuse_restart_rebase_and_delta_one_publishes_once() {
+    full_lineage_recovery(true);
+}
+
+#[test]
+fn full_import_lineage_and_closed_window_recover_without_a_collector_suffix() {
+    full_lineage_recovery(false);
+}
+
+fn full_lineage_recovery(collector_suffix: bool) {
     let temporary = crate::private_tempdir().expect("temporary store");
     let path = temporary.path();
     let mut store = HubStore::initialize(path).expect("store");
     let (vehicle, binding, mut lineage) = rebase_test_imported_base(&store);
     let vehicle_id = vehicle.vehicle_id;
     let limit = ProtocolLimits::default().max_chunks;
-    // Fill: imports up to the last slot, then one collector delta into it,
-    // so the full lineage ends in a collector span and holds a published
-    // change ("other mutations").
-    rebase_test_grow_to(&store, vehicle_id, &binding, &mut lineage, limit - 1);
-    rebase_test_queue_mutation(&store, vehicle_id, &binding, true);
-    assert!(matches!(rebase_test_replay(&store, rebase_test_now_ms()), Ok(1)));
+    assert_eq!(limit, 512);
+    if collector_suffix {
+        // Keep the mixed case with one previously published change.
+        rebase_test_grow_to(&store, vehicle_id, &binding, &mut lineage, limit - 1);
+        rebase_test_queue_mutation(&store, vehicle_id, &binding, true);
+        assert!(matches!(
+            rebase_test_replay(&store, rebase_test_now_ms()),
+            Ok(1)
+        ));
+    } else {
+        // The original failure has no collector spans to compact.
+        rebase_test_grow_to(&store, vehicle_id, &binding, &mut lineage, limit);
+        assert_eq!(rebase_test_live_spans(&store, vehicle_id), 0);
+        store
+            .open()
+            .expect("catalogue")
+            .execute(
+                "INSERT INTO collection_coverage(seq, grant_digest, opened_at_ms, closed_at_ms,
+                                                  gaps_json, vehicle_ends_json, sealed)
+                 VALUES(1, 'grant', 10000, 15000, '[]', NULL, 'handback')",
+                [],
+            )
+            .expect("closed window");
+    }
     assert_eq!(store.v2_lineage_pack_count(vehicle_id).expect("packs"), limit);
     recovery_test_hub_rows(&store, vehicle_id, binding.selected_car_id);
-    rebase_test_queue_mutation(&store, vehicle_id, &binding, false);
+    rebase_test_queue_mutation(&store, vehicle_id, &binding, !collector_suffix);
+    let queued = recovery_test_kept(&store);
     let full = recovery_test_lineage(&store, vehicle_id);
 
     // Crash table, before the request: a restart keeps the old head and the
@@ -689,6 +717,12 @@ fn design_later_106_c_fill_refuse_restart_rebase_and_delta_one_publishes_once() 
     // Crash table, request written: a restart finds it due and the step
     // rebases.
     store = recovery_test_restart(store, path);
+    assert_eq!(
+        recovery_test_kept(&store),
+        queued,
+        "closed interval and pending change"
+    );
+    assert_eq!(recovery_test_lineage(&store, vehicle_id), full);
     let now = rebase_test_now_ms();
     assert!(crate::db::v2_lineage_rebase_due(path, now), "the start spawns the step");
     let outcomes = recovery_test_attempt(&store, now, V2LineageRebaseLimits::default(), &|| false);
@@ -749,6 +783,8 @@ fn design_later_106_c_fill_refuse_restart_rebase_and_delta_one_publishes_once() 
     assert_eq!(recovery_test_lineage(&store, vehicle_id), rebased);
     assert!(store.has_unpublished_sync_mutations(vehicle_id).expect("pending"));
     recovery_test_delta_one_once(&store, vehicle_id, &rebased);
+    assert_eq!(recovery_test_rows(&store, "collection_coverage"), queued[0]);
+    assert_eq!(recovery_test_rows(&store, "import_seam_links"), queued[1]);
     assert!(
         !crate::db::v2_lineage_rebase_due(path, i64::MAX / 2),
         "nothing is asked again"
@@ -1309,4 +1345,48 @@ fn rev_cx_iss106_8_a_missing_served_pack_refuses_the_head_and_is_not_retried() {
     assert_eq!(refused.head_digest, head.to_string());
     assert!(!crate::db::v2_lineage_rebase_due(path, i64::MAX / 2), "the worker is not started again");
     assert!(recovery_test_attempt(&store, i64::MAX / 2, recovery_test_limits(), &|| false).is_empty());
+}
+
+#[test]
+fn temporary_pack_open_failure_retries_the_same_head() {
+    transient_pack_failure(&crate::hub_pack::LINEAGE_FOLD_FAIL_OPEN);
+}
+
+#[test]
+fn temporary_pack_read_failure_retries_the_same_head() {
+    transient_pack_failure(&crate::hub_pack::LINEAGE_FOLD_FAIL_READ);
+}
+
+fn transient_pack_failure(fault: &'static std::thread::LocalKey<std::cell::Cell<bool>>) {
+    let temporary = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temporary.path()).unwrap();
+    let (vehicle, _, old) = recovery_test_small_rig(&store);
+    let vehicle_id = vehicle.vehicle_id;
+    let head = recovery_test_head(&store, vehicle_id);
+    let files = recovery_test_files(&store);
+    let now = rebase_test_now_ms();
+    fault.set(true);
+    let outcomes = recovery_test_attempt(&store, now, recovery_test_limits(), &|| false);
+    assert!(!fault.replace(false));
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [(_, V2LineageRebaseOutcome::Deferred(_))]
+        ),
+        "{outcomes:?}"
+    );
+    let request = rebase_test_request(&store, vehicle_id).unwrap();
+    assert_eq!(request.state, V2LineageRebaseState::Requested);
+    assert_eq!(request.head_digest, head.to_string());
+    assert_eq!(recovery_test_lineage(&store, vehicle_id), old);
+    assert_eq!(recovery_test_files(&store), files);
+    let store = recovery_test_restart(store, temporary.path());
+    let outcomes = recovery_test_attempt(&store, now + 1_000, recovery_test_limits(), &|| false);
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [(_, V2LineageRebaseOutcome::Rebased { .. })]
+        ),
+        "{outcomes:?}"
+    );
 }

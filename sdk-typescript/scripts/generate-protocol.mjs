@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { profileRoot, readinessRoot, verifyProtocolInputs } from "./protocol-inputs.mjs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -13,8 +15,6 @@ if (process.argv.length !== 2) {
     "Usage: generate-protocol.mjs (TESATLAS_PROTOCOL_OUTPUT_DIR selects a staging directory)",
   );
 }
-// The contract is read in place from the Protocol package of this repository. Nothing is vendored.
-const sourceRoot = resolve(installedRoot, "../protocol/profiles/hub-http-v1/1.3.0");
 const outputRoot = resolve(
   process.env.TESATLAS_PROTOCOL_OUTPUT_DIR ?? join(installedRoot, "src/generated"),
 );
@@ -69,7 +69,7 @@ function createAjv() {
   return ajv;
 }
 
-async function generateHubValidators() {
+async function generateHubValidators(sourceRoot) {
   const ajv = createAjv();
   addFormats(ajv);
   for (const file of [
@@ -97,18 +97,31 @@ const ajvUcs2LengthRuntime = typeof ajvUcs2Length === "function" ? ajvUcs2Length
 ${standalone}`;
 }
 
-await mkdir(outputRoot, { recursive: true });
-const hubProtocolOutput = join(outputRoot, "hub-protocol.ts");
-execFileSync(
-  process.execPath,
-  [openapiExecutable, join(sourceRoot, "openapi.json"), "--output", hubProtocolOutput],
-  { cwd: installedRoot, stdio: "inherit" },
-);
-await writeFile(
-  hubProtocolOutput,
-  `// @ts-nocheck\n// @generated\n${await readFile(hubProtocolOutput, "utf8")}`,
-);
-await writeFile(join(outputRoot, "hub-validators.js"), await generateHubValidators());
+// Both generators resolve the same effective contract, without editing the frozen files.
+await verifyProtocolInputs();
+const sourceRoot = await mkdtemp(join(tmpdir(), "tesatlas-sdk-input-"));
+try {
+  await cp(profileRoot, sourceRoot, { recursive: true });
+  const path = join(sourceRoot, "resources.schema.json");
+  const resources = await readJson(path);
+  const readiness = await readJson(join(readinessRoot, "ready.schema.json"));
+  resources.$defs.ready = { oneOf: readiness.oneOf };
+  await writeFile(path, JSON.stringify(resources));
+  await mkdir(outputRoot, { recursive: true });
+  const hubProtocolOutput = join(outputRoot, "hub-protocol.ts");
+  execFileSync(
+    process.execPath,
+    [openapiExecutable, join(sourceRoot, "openapi.json"), "--output", hubProtocolOutput],
+    { cwd: installedRoot, stdio: "inherit" },
+  );
+  await writeFile(
+    hubProtocolOutput,
+    `// @ts-nocheck\n// @generated\n${await readFile(hubProtocolOutput, "utf8")}`,
+  );
+  await writeFile(join(outputRoot, "hub-validators.js"), await generateHubValidators(sourceRoot));
+} finally {
+  await rm(sourceRoot, { recursive: true, force: true });
+}
 await writeFile(
   join(outputRoot, "hub-validators.d.ts"),
   `// @generated

@@ -10,6 +10,22 @@ sequence and source binding, and advertises
 `physical_changed_set` response kind. The 1.3 signed no-op remains valid; a
 1.4 signed 409 replacement supplies the exact 1.4 retry request.
 
+The raw 1.4 and 1.5 changes-since requests use unsigned decimal integer
+tokens for `source.generation`, `source.selected_car_id`, `from_sequence` and
+the optional live profile's `base_live_sequence`. Fractional and exponential
+spellings such as `42.0` and `42e0` receive `422`, even though JSON Schema
+considers those values integral. Apply the profile ranges after checking the
+original tokens. This restriction concerns request parsing only. The signed
+response's canonical number rules are unchanged.
+
+The Hub accepts the single input alias `tesatlas-physical-v3-delta-v1` for
+the physical changed-set format. Before applying the profile schema it
+maps that alias to the published token above. The signed `retry_request`
+always uses the published spelling. Never rewrite a signed response before
+verification. The executable wire checks are `validate_request_body` in
+[the 1.4 checker](../../conformance/hub_sync_14.py) and
+[the 1.5 checker](../../conformance/hub_sync_15.py).
+
 The 1.4 selector admits only a signed schema 2.2 PhysicalV3 bootstrap; the
 retained `2.1,2.2` header spelling does not permit a 2.1 base. Before a signed
 no-op or changed set, the Hub checks the base manifest ID, SHA-256 of the exact
@@ -38,15 +54,14 @@ most 16 MiB compressed and 256 MiB uncompressed. A valid change that cannot
 fit uses the signed `409` complete replacement; clients do not raise these
 limits locally.
 
-[`hub-sync-v1@1.8.0`](../../profiles/hub-sync-v1/1.8.0/) is a candidate the
-Hub serves for the bootstrap manifest only. A client selects it with
-`x-teslatlas-sync-profile: hub-sync-v1@1.8.0` and the same
-`x-teslatlas-supported-schemas: 2.1,2.2` companion header, each exactly once,
-and receives the signed schema 2.2 stable manifest of the vehicle's current
-head: the `manifest_id`, `receipt_id`, `sequence` and source binding of the
-head-bound manifest of that head, with a chunk list of stable chunks whose packs
-name no head, so a chunk of an unchanged month has the same digest in the next
-head. The three root rows (global settings, car, car settings) are in one roots
+[`hub-sync-v1@1.9.0`](../../profiles/hub-sync-v1/1.9.0/) selects the
+roots-first layout of [1.8.0](../../profiles/hub-sync-v1/1.8.0/) explicitly.
+A bootstrap request sends `x-teslatlas-sync-profile: hub-sync-v1@1.9.0`
+and `x-teslatlas-supported-schemas: 2.1,2.2`, each exactly once.
+The signed schema 2.2 stable manifest retains the head-bound manifest's
+`manifest_id`, `receipt_id`, `sequence` and source binding. Its stable packs
+name no head, so an unchanged month keeps its digest across heads.
+The three root rows (global settings, car, car settings) are in one roots
 chunk, always the first, and in no month chunk, so a car or settings change
 rewrites the roots chunk only. The stable chunks are fetched by digest from
 `GET /v1/packs/sha256/{object_name}` and through the 1.6 bundle route, which
@@ -55,15 +70,21 @@ head. Changes-since, the live overlay, the wait route and discovery are
 unchanged: a client that bootstrapped from a stable manifest fetches the 1.5
 manifest of the same head (or uses 1.4 changes-since from the head-bound
 manifest) for everything after the bootstrap, and the stable manifest digest is
-never a changes-since base. Every request that does not select 1.8.0 reads
-exactly what it read before. A Hub that has no stable chunks for the current
-head (a head published before it built them), no public physical head or no
-signing key answers the 1.8 selector with the empty `406` and
-`Cache-Control: no-store`, like an unserved selector, and so does any other
-`hub-sync-v1` value it does not serve (for example `hub-sync-v1@1.9.0`), a
-missing or different companion header, or a duplicate header. The `406` is the
-answer every time, never a retryable status: the client falls back once to the
-selector it used before and does not retry the refused one for that bootstrap.
+never a changes-since base. The unselected and head-bound paths are unchanged.
+
+Two candidate generations used the same 1.8.0 selector. One expects all
+three root rows in each month. The other accepts a separate first roots
+chunk. A Hub serving 1.9.0 declines an ambiguous 1.8.0 request for a
+multi-chunk roots-first history. Both readers can consume a verified
+roots-only history. The original candidate files remain frozen.
+
+When a set is unavailable, fails verification or exceeds 1,771 chunks
+including the roots, the Hub answers the stable selector with an empty
+`406` and `Cache-Control: no-store`. Missing or duplicate companion headers
+and unsupported selectors get the same refusal. A refusal leaves the last
+successful bundle selection intact. A client falls back once to its
+previous head-bound selector for this bootstrap and skips 1.8.0 on a
+refused 1.9.0 request.
 
 [`hub-sync-v1@1.5.0`](../../profiles/hub-sync-v1/1.5.0/) is a candidate that
 adds a live overlay to a PhysicalV3 head. A Hub that runs the live overlay
@@ -392,3 +413,72 @@ repository publication size is `8 + sum(40 + segment bytes)` and is at most
 8 MiB.
 Prepared route identifiers and route payloads are not admitted by
 `teslatlas-prepared-v1`. They require a separate contract decision.
+
+## Standalone GET no-op state
+
+Use the [1.3.1 contract correction](../../profiles/hub-sync-v1/1.3.1/openapi.json)
+for `GET /v1/vehicles/{vehicle_id}/sync/noop`. The original 1.3.0 OpenAPI
+entry incorrectly referenced the receipt returned by POST. The correction
+inherits the pinned 1.3.0 files. It adds no wire selector. Keep using the
+original version values for bootstrap and changes-since.
+
+A paired reader sends its bearer and `x-teslatlas-supported-schemas: 2.1,2.2`.
+The list must include 2.2. The Hub returns an empty unsigned `406` with
+`Cache-Control: no-store` for missing, invalid or incompatible schemas or
+when the signed pair is unavailable. Keep the previous checkpoint in that
+case. Never infer that the current snapshot is unchanged from an error.
+
+A successful response has a [state body](../../profiles/hub-sync-v1/1.3.1/noop-state.schema.json)
+and one `x-teslatlas-manifest-signature` header. Decode the standard base64
+signature and verify Ed25519 over the exact JSON bytes with the
+`manifestPublicKey` pinned through authenticated discovery. Do this for both
+the state and the admitted single-pack schema 2.2 manifest obtained with
+the same schema list and **no** bootstrap profile selector. The state has
+no embedded signature. Reject duplicate fields and ambiguous headers.
+Use integer tokens for counts, identifiers and sequence numbers.
+
+Match the route vehicle and the installation, account, vehicle, generation,
+snapshot, head sequence and opaque terminal cursor against that manifest.
+Match `pack_sha256` against the only chunk's digest. A mismatch requires a
+fresh snapshot check before reusing local data. This GET does not advance
+a changes-since receipt or prove live recorder freshness.
+
+Some responses include the legacy `sourceWitness` field. Its head, pack
+digest and SHA-256 of the UTF-8 cursor must identify this state. The source
+and Hub summaries must agree. Completed plus open rows must equal all rows.
+Null and empty version counts together must fit within that total. Start
+bounds are present and ordered for nonempty data, end bounds for completed
+rows. Otherwise the respective bounds are null. The producer checks the
+source revision and migrations against its supported sources. A reader
+cannot prove source provenance from a matching signature alone.
+
+Run `./conformance/run --profile hub-sync-v1@1.3.1` for the six offline cases.
+The [checker](../../conformance/hub_sync_noop.py) also accepts captured response
+bytes and header pairs for both requests and an independently pinned key.
+The examples use an opaque test cursor and a placeholder digest. They
+exercise the binding only and carry no installable history.
+
+## Checking discovery with a Sync selector
+
+Keep the plain HTTP 1.3 validator for the unselected response. Discovery
+extends the capability list for a single exact 1.6.0 or 1.7.0 Sync selector
+on a Hub with `sync.packs`. The exact additional tokens are defined in
+[1.6.0](../../profiles/hub-sync-v1/1.6.0/profile.json) and
+[1.7.0](../../profiles/hub-sync-v1/1.7.0/profile.json). A 1.7.0 selection
+includes `sync.live` only when the Hub serves the live overlay.
+
+Use `conformance.hub_http_13.check_sync_discovery` with decoded discovery
+bodies from the same Hub and the same HTTP options. Pass each selector
+header value separately, including duplicates. Establish the overlay state
+independently from the running service. An empty list of problems means the
+base document passed the HTTP checks and only the specified capabilities
+were appended.
+
+```python
+from conformance import hub_http_13 as http
+
+problems = http.check_sync_discovery(
+    http.Profile(), plain, selected,
+    sync_headers=["hub-sync-v1@1.7.0"], serves_live_overlay=True,
+)
+```

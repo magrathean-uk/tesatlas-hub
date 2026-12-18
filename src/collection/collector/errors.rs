@@ -71,6 +71,10 @@ pub enum CollectorError {
     /// due and goes out after the next commit raises the reservation.
     #[error("Fleet request resend withheld until the reservation covers it")]
     FleetResendWithheld,
+    /// A previous rotation used this tick's allowance. Its successor has
+    /// expired, so leave unsent work due without billing or a provider failure.
+    #[error("Fleet request deferred until the next refresh opportunity")]
+    FleetRefreshDeferred,
     #[error("supervised collector startup receiver closed")]
     SupervisedStartupReadyDropped,
     /// The collection window's egress gate refused the start (M04-T01): the window

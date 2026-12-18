@@ -58,6 +58,18 @@ impl Calls {
 struct FakeBackend(Arc<Calls>);
 
 impl ServiceBackend for FakeBackend {
+    fn backup_now(
+        &self,
+        destination: Option<&Path>,
+        _: Option<&Path>,
+    ) -> Result<Value, OperatorRefusal> {
+        self.0.push("manual_backup");
+        if destination == Some(Path::new("/synthetic-failure")) {
+            return Err(OperatorRefusal::new("fixture_failed", "no space"));
+        }
+        Ok(json!({"trigger":"manual","generation":"fixture-01","files":27}))
+    }
+
     fn setup(
         &self,
         material: SetupMaterial,
@@ -1447,6 +1459,26 @@ fn check_arguments(command: &str, flag: &str) -> Vec<String> {
 }
 
 #[test]
+fn direct_migration_reserves_stdin_for_stop_confirmation() {
+    let base = [
+        "tesatlas-hub",
+        "migrate",
+        "--source",
+        "postgresql://reader@127.0.0.1/sourcedb",
+        "--car-id",
+        "1",
+        "--accept-schema-evidence",
+    ];
+    let parse = |flags: &[&str]| Cli::try_parse_from(base.into_iter().chain(flags.iter().copied()));
+    let error = parse(&["--postgres-password-file", "-"]).unwrap_err();
+    assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    assert!(error.to_string().contains("--online-snapshot"));
+    assert!(parse(&["--postgres-password-file", "password"]).is_ok());
+    assert!(parse(&["--postgres-password-file=-", "--online-snapshot"]).is_ok());
+    assert!(parse(&["--postgres-password-file", "-", "--online-snapshot", "--history-only"]).is_ok());
+}
+
+#[test]
 fn source_commands_refuse_car_ids_outside_postgres_smallint() {
     for command in ["source-check", "migrate"] {
         let mut arguments = check_arguments(command, "--accept-schema-evidence");
@@ -2601,4 +2633,108 @@ fn ssa_r2_1_a_stop_asked_for_during_a_step_reaches_the_slot_before_the_step_ends
         "{granted:?} of {allowance:?}"
     );
     thread.stop_within(&budget).expect("the collector stopped");
+}
+
+#[test]
+fn collection_window_manual_backup_result_survives_client_timeout_and_a_later_failure() {
+    use std::time::{Duration, Instant};
+    let track = |id, path: Option<&str>| {
+        serde_json::from_value::<OperatorRequest>(json!({
+            "op":"backup_tracked","request_id":id,"destination":path,"password_file":null
+        }))
+        .expect("tracked manual backup")
+    };
+    let lookup = |id| {
+        serde_json::from_value::<OperatorRequest>(json!({
+            "op":"backup_result","request_id":id
+        }))
+        .expect("read-only receipt query")
+    };
+    let id = uuid::Uuid::new_v4();
+    let next = uuid::Uuid::new_v4();
+    let request = track(id, None);
+    let rig = Rig::new();
+    std::fs::create_dir_all(rig.data()).unwrap();
+    let _server = rig.serve();
+    let wait_for = |state: &str| {
+        let until = Instant::now() + TIMEOUT;
+        loop {
+            let response = rig.forward(&lookup(id));
+            if let Ok(value) = &response
+                && value["state"] == state
+            {
+                return value.clone();
+            }
+            assert!(
+                Instant::now() < until,
+                "missing {state} result: {response:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // Hold the fake runner while the original socket times out. The
+    // channel must still serve receipt lookups on another connection.
+    let blocked = rig.calls.0.lock().unwrap();
+    let result = channel::forward(&rig.data(), &request, Duration::from_millis(70));
+    let pending = wait_for("running");
+    drop(blocked);
+    assert_eq!(result.unwrap_err().code, channel::CHANNEL_FAILED);
+    assert_eq!(pending["requestId"], id.to_string());
+    let first = wait_for("completed");
+    assert_eq!(
+        first["report"],
+        json!({"trigger":"manual","generation":"fixture-01","files":27})
+    );
+    assert_eq!(
+        rig.forward(&track(next, Some("/synthetic-failure")))
+            .unwrap_err()
+            .code,
+        "fixture_failed"
+    );
+    let second = rig.forward(&lookup(next)).unwrap();
+    assert_eq!(
+        second,
+        json!({"requestId":next,"state":"failed","code":"fixture_failed","message":"no space"})
+    );
+    assert_eq!(rig.forward(&lookup(id)).unwrap(), first);
+    assert_eq!(
+        rig.forward(&request).unwrap_err().code,
+        "backup_request_exists"
+    );
+    assert_eq!(
+        rig.forward(&lookup(uuid::Uuid::new_v4())).unwrap_err().code,
+        "backup_result_unknown"
+    );
+    assert_eq!(rig.calls.all(), ["manual_backup", "manual_backup"]);
+}
+
+#[test]
+fn collection_window_backup_result_cli_routes_and_response_hints_are_specific_to_a_lost_reply() {
+    let id = uuid::Uuid::new_v4();
+    let text = id.to_string();
+    for verb in ["backup-now", "backup-result"] {
+        let cmd = parsed(&[verb, "--request-id", &text]).expect("receipt request");
+        assert_eq!(admission::route(&cmd), Route::Service);
+        assert!(parsed(&[verb, "--request-id", "invalid"]).is_err());
+    }
+    assert!(parsed(&["backup-result"]).is_err());
+    assert!(parsed(&["backup-now"]).is_ok());
+    let failure = OperatorRefusal::new(channel::CHANNEL_FAILED, "answer did not arrive");
+    let tracked = OperatorRequest::BackupTracked {
+        request_id: id,
+        destination: None,
+        password_file: None,
+    };
+    let hint = tracked.with_result_hint(failure.clone());
+    assert_eq!(hint.code, channel::CHANNEL_FAILED);
+    assert!(
+        hint.message
+            .contains(&format!("backup-result --request-id {id}"))
+    );
+    let denied = OperatorRefusal::new("backup_failed", "no space");
+    assert_eq!(tracked.with_result_hint(denied.clone()), denied);
+    assert_eq!(
+        OperatorRequest::BackupStatus.with_result_hint(failure.clone()),
+        failure
+    );
 }

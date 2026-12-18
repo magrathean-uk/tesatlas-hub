@@ -42,6 +42,8 @@ a little longer.
   `CLOUD_URL`, `VM_REFRESH`.
 
 `journey-probe.py` is a standard-library helper that the journey test copies into
-the guest: it claims a pairing link the way the phone app does (HTTPS, only the
-pinned certificate) and lists drive and charge IDs, and it summarises a Hub
-database so a backup and its restore can be compared.
+the guest. It claims a pairing link over HTTPS with the pinned certificate
+and lists each drive and charge with its position or sample IDs. A pending
+route gets up to ten seconds to become available. An empty or incomplete
+route fails the fixture comparison. The helper also summarises the Hub
+database for comparison after restore.

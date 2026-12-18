@@ -48,6 +48,34 @@ class RunnerTests(unittest.TestCase):
     def test_hub_sync_profile_runs_by_name(self) -> None:
         self.assert_full_sync_run(run_runner("--profile", SYNC_PROFILE, "--json"))
 
+    def test_a_descriptor_cannot_silently_select_an_offline_run(self) -> None:
+        private = "/private/fixture-descriptor"
+        invalid = [
+            ["--config", private],
+            ["--profile", SYNC_PROFILE, "--config", private],
+            ["--profile", "hub-sync-v1@1.3.1", "--config", private],
+        ]
+        for profile in (runner.HUB_HTTP_12_PROFILE, runner.HUB_HTTP_13_PROFILE):
+            invalid += [["--profile", profile, "--config", value] for value in ("", "  ")]
+            invalid.append(["--profile", profile, "--config", private, "--config", "different"])
+        with patch.object(runner, "run_actual_hub", return_value=73) as launch, \
+                patch.object(runner.hub_sync, "run_fixture_cases", return_value=[]) as sync, \
+                patch.object(runner.hub_sync_noop, "run_fixture_cases", return_value=[]) as noop:
+            for arguments in invalid:
+                with self.subTest(arguments=arguments), patch.object(sys, "argv", ["run", *arguments]):
+                    with self.assertRaisesRegex(ConformanceError, "--config") as error:
+                        runner.run()
+                    self.assertNotIn(private, str(error.exception))
+            launch.assert_not_called()
+            sync.assert_not_called()
+            noop.assert_not_called()
+            for profile in (runner.HUB_HTTP_12_PROFILE, runner.HUB_HTTP_13_PROFILE):
+                with patch.object(sys, "argv", ["run", "--profile", profile, "--config", private]):
+                    self.assertEqual(runner.run(), 73)
+                command = launch.call_args.args[0]
+                self.assertEqual(command.count("--config"), 1)
+                self.assertEqual(command[command.index("--config") + 1], private)
+
     def test_adapter_is_refused(self) -> None:
         refusal = {"error": "conformance runs use no adapter executable"}
         with tempfile.TemporaryDirectory() as directory:

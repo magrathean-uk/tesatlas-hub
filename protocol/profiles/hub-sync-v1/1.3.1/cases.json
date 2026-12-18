@@ -1,0 +1,24 @@
+{
+  "cases": [
+    "paired-state",
+    "empty-406",
+    "missing-signature",
+    "reserialised-state",
+    "post-receipt",
+    "other-vehicle"
+  ],
+  "headers": {
+    "manifest": {
+      "cache-control": "no-store",
+      "content-type": "application/json",
+      "x-teslatlas-manifest-signature": "WtUkSGtJER4KXG3YuMii7qFKy0oH3pAzMq50jfPpBZIxyDCpCyCqqKtBCi18L5noip40QLSPP0y0fE6I0ct+Aw=="
+    },
+    "state": {
+      "cache-control": "no-store",
+      "content-type": "application/json",
+      "x-teslatlas-manifest-signature": "hhPQ2XJjntLLqL2r9oSHs0LNpAXd65rM6wc1zw1PCPUpGtd9NqEnI1Tw7yeg+XRTGkZCWJyyp99owS3yih8nDQ=="
+    }
+  },
+  "public_key_hex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+  "vehicle_id": "00000000-0000-4000-8000-000000000003"
+}

@@ -473,6 +473,30 @@ fn st29b_a_gnss_jump_with_a_fine_odometer_is_discarded() {
 }
 
 #[test]
+fn recorder_gap_single_fine_reading_does_not_discard_a_displaced_drive() {
+    for reading in 0..3 {
+        let odo = |index| (reading == index).then_some(1000.0);
+        let samples = [
+            full(1, T0, json!("D"), json!(30), 10.0, odo(0), None),
+            full(2, T0 + MIN, json!("D"), json!(30), 10.02, odo(1), None),
+            full(3, T0 + 2 * MIN, json!("P"), json!(0), 10.045, odo(2), None),
+        ];
+        let result = run(&samples);
+        assert_eq!(result.delta.drives.len(), 1, "reading {reading}");
+        assert_eq!(result.delta.open_drive_positions.len(), 3);
+        assert!(
+            result
+                .delta
+                .open_drive_positions
+                .iter()
+                .all(|position| position.drive_id == Some(result.delta.drives[0].id))
+        );
+        assert_eq!(result.delta.drives[0].distance_km, None);
+        assert!(result.delta.discarded_drive_ids.is_empty());
+    }
+}
+
+#[test]
 fn st30_a_drive_without_an_odometer_is_kept_by_displacement() {
     let samples = [
         full(1, T0, json!("D"), json!(30), 10.0, None, None),
@@ -2046,4 +2070,383 @@ fn design_later_32_coverage_reads_the_walks_own_validity_rule() {
         assert_eq!(ElevationCoverage::from_stored(stored), coverage);
     }
     assert_eq!(ElevationCoverage::from_stored(Some("other")), ElevationCoverage::Unknown);
+}
+
+#[test]
+fn overtaken_frames_keep_measured_fields_and_chronological_elevation_after_reopen() {
+    let make = |id: i64, at: i64, height: i64, power: i64| {
+        let mut s = frame(
+            id,
+            T0 + at,
+            Some("D"),
+            Some(40),
+            10.001 + id as f64 * 0.001,
+            Some(100.1),
+        );
+        s.payload["fields"]["drive_state"]["elevation"] = json!(height);
+        s.payload["fields"]["drive_state"]["power"] = json!(power);
+        s
+    };
+    let first = make(1, 0, 100, 10);
+    let mut poll = full(
+        2,
+        T0 + 1000,
+        json!("D"),
+        json!(20),
+        10.01,
+        Some(100.2),
+        Some(72),
+    );
+    let data = &mut poll.payload["provider_raw_json"]["response"];
+    data["drive_state"]["elevation"] = json!(110);
+    data["climate_state"] = json!({"timestamp":T0+1000,"fan_status":6});
+    let mut state = run(&[first, poll]).state;
+    let endpoint = state.open_drive.as_ref().unwrap().clone();
+    for sample in [make(3, 250, 120, -12), make(4, 500, 90, 60)] {
+        let reopened = OpenSessionState::decode(&state.encode().unwrap()).unwrap();
+        let step = step_one(reopened, &sample);
+        assert_eq!(step.delta.open_drive_positions.len(), 1);
+        let position = &step.delta.open_drive_positions[0];
+        assert_eq!(position.drive_id, Some(endpoint.id));
+        assert_eq!(position.date_ms, sample.observed_at_ms);
+        assert_eq!(
+            position.fan_status, None,
+            "never copy a future poll into the route"
+        );
+        let after = step.state.open_drive.as_ref().unwrap();
+        assert_eq!(after.last_position_date_ms, endpoint.last_position_date_ms);
+        assert_eq!(after.last_latitude, endpoint.last_latitude);
+        assert_eq!(after.last_soc, Some(72));
+        assert_eq!(after.last_odometer, endpoint.last_odometer);
+        assert_eq!(after.last_motion_at_ms, endpoint.last_motion_at_ms);
+        assert_eq!(step.state.last_observed_at_ms, Some(T0 + 1000));
+        state = step.state;
+    }
+    let open = state.open_drive.as_ref().unwrap();
+    assert_eq!(open.position_count, 4);
+    assert_eq!(open.power_max, Some(60.0));
+    assert_eq!(open.power_min, Some(-12.0));
+    assert_eq!(open.elevation_count, 4);
+    let close = parked(5, T0 + MIN, 10.02, Some(100.5));
+    let step = step_one(state, &close);
+    let d = &step.delta.drives[0];
+    assert_eq!(
+        (d.ascent, d.descent),
+        elevation_totals([Some(100), Some(120), Some(90), Some(110)])
+    );
+    assert!(close_to(d.distance_km.unwrap(), 0.4 * 1.609344));
+}
+
+#[test]
+fn overtaken_frames_never_cross_a_boundary_duplicate_or_reopen_a_drive() {
+    let first = frame(1, T0, Some("D"), Some(30), 10.0, Some(100.0));
+    let poll = driving(2, T0 + 1000, 10.003, Some(100.2));
+    let initial = run(&[first, poll]).state;
+    let make = |id, t, gear| frame(id, T0 + t, Some(gear), Some(30), 10.002, Some(100.1));
+    let reject = |state: OpenSessionState, sample: LifecycleSample| {
+        let cursor = state.next_position_id;
+        let current = state.open_drive.clone();
+        let result = step_one(state, &sample);
+        assert!(result.delta.open_drive_positions.is_empty());
+        assert!(result.delta.positions.is_empty());
+        assert_eq!(result.state.next_position_id, cursor);
+        assert_eq!(result.state.open_drive, current);
+    };
+    for offset in [-1, 0, 1000] {
+        reject(initial.clone(), make(3, offset, "D"));
+    }
+    reject(initial.clone(), make(3, 500, "P"));
+    let mut imported = initial.clone();
+    imported.imported_drive_watermark_ms = Some(T0 + 500);
+    reject(imported, make(3, 500, "D"));
+    let accepted = step_one(initial.clone(), &make(3, 500, "D"));
+    assert_eq!(accepted.delta.open_drive_positions.len(), 1);
+    reject(accepted.state.clone(), make(4, 500, "D"));
+    reject(accepted.state, make(4, 400, "D"));
+    let advanced = step_one(initial.clone(), &make(3, 1200, "D"));
+    reject(advanced.state, make(4, 750, "D"));
+    let closed = step_one(initial, &parked(3, T0 + MIN, 10.01, Some(100.5)));
+    assert!(closed.state.open_drive.is_none());
+    reject(closed.state, make(4, 500, "D"));
+}
+
+#[test]
+fn a_stream_update_cannot_erase_the_moving_poll_it_overtook() {
+    // A response to a full poll crossed an incoming frame by 11 ms.
+    let make_frame = |id, t, alt| {
+        let mut p = frame(id, T0 + t, Some("D"), Some(40), 10.002, Some(100.2));
+        p.payload["fields"]["drive_state"]["elevation"] = json!(alt);
+        p
+    };
+    let poll = |id, t, gear| {
+        let mut p = full(
+            id,
+            T0 + t,
+            json!(gear),
+            json!(51),
+            10.001,
+            Some(100.1),
+            Some(71),
+        );
+        p.payload["provider_raw_json"]["response"]["drive_state"]["elevation"] = json!(120);
+        p
+    };
+    let state = run(&[make_frame(1, 0, 100), make_frame(2, 250, 110)]).state;
+    let reopened = OpenSessionState::decode(&state.encode().unwrap()).unwrap();
+    let cursor = reopened.next_position_id;
+    let mut result = step_one(reopened, &poll(3, 239, "D"));
+    assert_eq!(result.delta.open_drive_positions.len(), 1);
+    let pos = &result.delta.open_drive_positions[0];
+    assert_eq!(pos.date_ms, T0 + 239);
+    let open = result.state.open_drive.as_ref().unwrap();
+    assert_eq!(pos.drive_id, Some(open.id));
+    assert_eq!(pos.elevation, Some(120));
+    assert_eq!(open.last_position_date_ms, Some(T0 + 250));
+    assert_eq!(open.position_count, 3);
+    assert_eq!(open.elevation_ascent, 20);
+    assert_eq!(open.elevation_descent, 10);
+    assert_eq!(result.state.last_drive_timestamp_ms, Some(T0 + 250));
+    assert_eq!(result.state.next_position_id, cursor + 1);
+    // Same-source replay, old cache data and a late parked poll cannot
+    // create another position or move the current endpoint.
+    for (id, t, gear) in [(4, 239, "D"), (5, 238, "D"), (6, 249, "P"), (7, 250, "D")] {
+        result = step_one(result.state, &poll(id, t, gear));
+        assert!(result.delta.open_drive_positions.is_empty());
+        assert_eq!(result.state.next_position_id, cursor + 1);
+        assert_eq!(
+            result
+                .state
+                .open_drive
+                .as_ref()
+                .unwrap()
+                .last_position_date_ms,
+            Some(T0 + 250)
+        );
+    }
+}
+
+#[test]
+fn moving_poll_delayed_by_several_frames_keeps_only_unseen_interior_facts() {
+    let tick = |n: i64| {
+        frame(
+            n,
+            T0 + (n - 1) * 250,
+            Some("D"),
+            Some(40),
+            10.0 + 0.001 * n as f64,
+            Some(100.0),
+        )
+    };
+    let state = run(&(1..=6).map(tick).collect::<Vec<_>>()).state;
+    let poll = |id, ms| driving(id, T0 + ms, 10.002, Some(100.0));
+    // Both the timestamp of a frame inside the interval and a replayed
+    // poll remain duplicates. A parked reading cannot be inserted.
+    for denied in [
+        poll(7, 250),
+        poll(7, 750),
+        parked(7, T0 + 310, 10.003, Some(100.0)),
+    ] {
+        assert!(
+            step_one(state.clone(), &denied)
+                .delta
+                .open_drive_positions
+                .is_empty()
+        );
+    }
+    let inserted = step_one(state, &poll(7, 310));
+    assert_eq!(inserted.delta.open_drive_positions.len(), 1);
+    let state = OpenSessionState::decode(&inserted.state.encode().unwrap()).unwrap();
+    for t in [300, 310, 750, 1250] {
+        assert!(
+            step_one(state.clone(), &poll(8, t))
+                .delta
+                .open_drive_positions
+                .is_empty()
+        );
+    }
+    let next = step_one(state, &poll(8, 930));
+    assert_eq!(next.delta.open_drive_positions.len(), 1);
+    assert_eq!(next.delta.open_drive_positions[0].date_ms, T0 + 930);
+    let open = next.state.open_drive.unwrap();
+    assert_eq!(open.position_count, 8);
+    assert_eq!(open.last_position_date_ms, Some(T0 + 1250));
+}
+
+#[test]
+fn late_moving_poll_window_is_bounded_and_never_crosses_a_stop() {
+    let tick = |n: i64| {
+        frame(
+            n,
+            T0 + n * 250,
+            Some("D"),
+            Some(40),
+            10.0 + n as f64 / 10000.,
+            Some(100. + n as f64 / 100.),
+        )
+    };
+    let mut state = run(&[tick(1), tick(2)]).state;
+    for n in 3..=160 {
+        state = step_one(state, &tick(n)).state;
+    }
+    let open = state.open_drive.as_ref().unwrap();
+    let gap = open.stream_gap.as_ref().unwrap();
+    assert_eq!(gap.frames.len(), RECENT_MOVING_POSITIONS);
+    let old = driving(161, T0 + 1300, 10.003, Some(100.1));
+    assert!(
+        step_one(state.clone(), &old)
+            .delta
+            .open_drive_positions
+            .is_empty()
+    );
+    let just_before_end = driving(161, T0 + 39990, 10.016, Some(101.6));
+    let accepted = step_one(state.clone(), &just_before_end);
+    assert_eq!(accepted.delta.open_drive_positions.len(), 1);
+    let mut old_store: Value = serde_json::from_slice(&state.encode().unwrap()).unwrap();
+    old_store["open_drive"]
+        .as_object_mut()
+        .unwrap()
+        .remove("stream_gap");
+    let old = OpenSessionState::decode(&serde_json::to_vec(&old_store).unwrap()).unwrap();
+    assert!(
+        step_one(old, &just_before_end)
+            .delta
+            .open_drive_positions
+            .is_empty()
+    );
+    let closed = step_one(state, &parked(161, T0 + MIN, 10.017, Some(101.7)));
+    assert!(closed.state.open_drive.is_none());
+    let late = step_one(closed.state, &driving(162, T0 + 39990, 10.016, Some(101.6)));
+    assert!(late.state.open_drive.is_none() && late.delta.open_drive_positions.is_empty());
+}
+
+#[test]
+fn restart_replay_keeps_a_missing_stream_frame_after_several_moving_polls() {
+    // The first fresh poll at startup can be followed by another before
+    // the provider reconnects the stream and repeats the last few frames.
+    for polls in [2, 3] {
+        let stream = |id, at, height| {
+            let mut sample = frame(id, T0 + at, Some("D"), Some(30), 10.002, Some(100.1));
+            sample.payload["fields"]["drive_state"]["elevation"] = json!(height);
+            sample
+        };
+        let mut state = run(&[stream(1, 0, 100), stream(2, 250, 105)]).state;
+        state = OpenSessionState::decode(&state.encode().unwrap()).unwrap();
+        for i in 0..polls {
+            let at = T0 + 11790 + i * 1500;
+            let mut sample = full(
+                3 + i,
+                at,
+                json!("D"),
+                json!(30),
+                10.01,
+                Some(100.2),
+                Some(71),
+            );
+            sample.payload["provider_raw_json"]["response"]["drive_state"]["elevation"] =
+                json!(110 - i * 5);
+            state = step_one(state, &sample).state;
+        }
+        let endpoint = state.open_drive.as_ref().unwrap().clone();
+        let id = state.next_position_id;
+        for (i, (time, alt, added)) in [
+            (0, 100, 0),
+            (250, 105, 0),
+            (500, 120, 1),
+            (500, 120, 0),
+            (11790, 110, 0),
+            (11900, 100, 1),
+            (11900, 100, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let reopened = OpenSessionState::decode(&state.encode().unwrap()).unwrap();
+            let step = step_one(reopened, &stream(10 + i as i64, time, alt));
+            assert_eq!(
+                step.delta.open_drive_positions.len(),
+                added,
+                "polls {polls} time {time}"
+            );
+            if added != 0 {
+                let position = &step.delta.open_drive_positions[0];
+                assert_eq!(position.date_ms, T0 + time);
+                assert_eq!(position.drive_id, Some(endpoint.id));
+            }
+            state = step.state;
+        }
+        let drive = state.open_drive.as_ref().unwrap();
+        assert_eq!(state.next_position_id, id + 2);
+        assert_eq!(drive.position_count, endpoint.position_count + 2);
+        assert_eq!(drive.last_position_date_ms, endpoint.last_position_date_ms);
+        assert_eq!(drive.last_odometer, endpoint.last_odometer);
+        assert_eq!(drive.last_latitude, endpoint.last_latitude);
+        assert_eq!(drive.elevation_ascent, 25);
+        assert_eq!(drive.elevation_descent, if polls == 2 { 20 } else { 25 });
+    }
+}
+
+#[test]
+fn replay_after_moving_polls_uses_only_a_bounded_contiguous_window() {
+    let moving = |n| {
+        driving(
+            n,
+            T0 + n * 1000,
+            10.0 + n as f64 / 10_000.0,
+            Some(100.0 + n as f64 / 100.0),
+        )
+    };
+    let mut state = run(&[moving(1)]).state;
+    for n in 2..=50 {
+        state = step_one(state, &moving(n)).state;
+    }
+    let gap = state
+        .open_drive
+        .as_ref()
+        .unwrap()
+        .poll_gap
+        .as_ref()
+        .unwrap();
+    let earlier = gap.earlier.as_ref().unwrap();
+    assert_eq!(earlier.frames.len(), RECENT_MOVING_POSITIONS);
+    let delayed = |n, at| frame(n, T0 + at, Some("D"), Some(35), 10.003, Some(100.3));
+    let too_old = delayed(51, 1_250);
+    let before = delayed(52, 47_250);
+    let recent = delayed(53, 49_250);
+    assert!(
+        step_one(state.clone(), &too_old)
+            .delta
+            .open_drive_positions
+            .is_empty()
+    );
+    assert_eq!(
+        step_one(state.clone(), &before)
+            .delta
+            .open_drive_positions
+            .len(),
+        1
+    );
+    // An older store only knows the interval immediately before the last poll.
+    let mut old: Value = serde_json::from_slice(&state.encode().unwrap()).unwrap();
+    assert!(
+        old["open_drive"]["poll_gap"]
+            .as_object_mut()
+            .unwrap()
+            .remove("earlier")
+            .is_some()
+    );
+    let prior = OpenSessionState::decode(&serde_json::to_vec(&old).unwrap()).unwrap();
+    assert!(
+        step_one(prior.clone(), &before)
+            .delta
+            .open_drive_positions
+            .is_empty()
+    );
+    assert_eq!(step_one(prior, &recent).delta.open_drive_positions.len(), 1);
+    let closed = step_one(state, &parked(54, T0 + MIN, 10.006, Some(100.6)));
+    assert!(closed.state.open_drive.is_none());
+    let next = step_one(closed.state, &moving(70));
+    let next_id = next.state.open_drive.as_ref().unwrap().id;
+    let replay = step_one(next.state, &delayed(71, 49_250));
+    assert!(replay.delta.open_drive_positions.is_empty());
+    assert_eq!(replay.state.open_drive.unwrap().id, next_id);
 }

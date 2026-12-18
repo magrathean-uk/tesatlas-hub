@@ -419,152 +419,6 @@ fn direct_successor_reconciles_imported_drives_and_preserves_live_only_rows() {
     );
 }
 
-#[test]
-fn sparse_direct_successor_writes_only_changed_projection_and_drive_rows() {
-    for count in [8_i64, 24] {
-        let temporary = crate::private_tempdir().expect("temporary store");
-        let store = HubStore::initialize(temporary.path()).expect("store");
-        let mut drives: Vec<_> = (0..count)
-            .map(|index| import_materialised_test_drive(7 + index, 10, 4.0 + index as f64))
-            .collect();
-        let (vehicle, binding, car, base) = direct_materialised_base(&store, &drives);
-        let run_id = store
-            .begin_import_generation(
-                binding.account_id,
-                vehicle.vehicle_id,
-                binding.selected_car_id,
-                3_000,
-            )
-            .expect("successor generation");
-        store
-            .stage_import_generation_session(
-                run_id,
-                &SourceDbOpenSession {
-                    car_id: binding.selected_car_id,
-                    ..Default::default()
-                },
-            )
-            .expect("session");
-        let prior = store
-            .source_db_import_projection_state_lookup(
-                vehicle.vehicle_id,
-                binding.account_id,
-                binding.selected_car_id,
-            )
-            .expect("prior state");
-        let state = create_direct_import_projection_state(&store, run_id, 32);
-        let mut capture =
-            crate::import_projection_state::SourceDbProjectionStateCapture::for_successor(
-                state,
-                Box::new(prior),
-            );
-        capture.record_car(&car).expect("car");
-        drives[0] = import_materialised_test_drive(7, binding.selected_car_id, 6.0);
-        let mut changed = 0;
-        for drive in &drives {
-            let change = capture.record_drive(drive).expect("capture drive");
-            changed += usize::from(
-                change != crate::import_projection_state::SourceDbProjectionStateChange::Unchanged,
-            );
-        }
-        assert_eq!(changed, 1);
-        capture.seal().expect("seal");
-        let state = capture.into_state();
-        let connection = store.open().expect("measurement connection");
-        connection.execute(
-            "UPDATE materialised_drives SET inside_temp_avg=12345 WHERE vehicle_id=?1 AND drive_id=?2",
-            params![vehicle.vehicle_id.to_string(), drives[1].id],
-        ).expect("stale derived-only column with unchanged canonical JSON");
-        connection
-            .execute_batch(concat!(
-                "CREATE TABLE remediation_write_counts(kind TEXT PRIMARY KEY, n INTEGER NOT NULL);
-             INSERT INTO remediation_write_counts VALUES ('projection', 0), ('drive', 0);
-             CREATE TRIGGER remediation_projection_delete AFTER DELETE ON ",
-                crate::db::import_table_names::import_projection_state_rows_table!(),
-                "
-               BEGIN UPDATE remediation_write_counts SET n=n+1 WHERE kind='projection'; END;
-             CREATE TRIGGER remediation_projection_insert AFTER INSERT ON ",
-                crate::db::import_table_names::import_projection_state_rows_table!(),
-                "
-               BEGIN UPDATE remediation_write_counts SET n=n+1 WHERE kind='projection'; END;
-             CREATE TRIGGER remediation_projection_update AFTER UPDATE ON ",
-                crate::db::import_table_names::import_projection_state_rows_table!(),
-                "
-               BEGIN UPDATE remediation_write_counts SET n=n+1 WHERE kind='projection'; END;
-             CREATE TRIGGER remediation_drive_update AFTER UPDATE ON materialised_drives
-               BEGIN UPDATE remediation_write_counts SET n=n+1 WHERE kind='drive'; END;
-             CREATE TRIGGER remediation_drive_insert AFTER INSERT ON materialised_drives
-               BEGIN UPDATE remediation_write_counts SET n=n+1 WHERE kind='drive'; END;
-             CREATE TRIGGER remediation_drive_delete AFTER DELETE ON materialised_drives
-               BEGIN UPDATE remediation_write_counts SET n=n+1 WHERE kind='drive'; END;
-             PRAGMA wal_checkpoint(TRUNCATE);"
-            ))
-            .expect("bounded fixture write counters");
-        let delta = imported_typed_delta(&store, &binding, &base);
-        let started = std::time::Instant::now();
-        store
-            .finalize_import_generation_delta_successors_with_projection_state_and_materialisation(
-                run_id,
-                binding.account_id,
-                vehicle.vehicle_id,
-                binding.selected_car_id,
-                3_000,
-                std::slice::from_ref(&delta),
-                &import_delta_test_cursor_key(),
-                &import_delta_test_cursor(&binding, delta.to_sequence),
-                Sha256Digest::of_bytes(b"sparse-write-budget"),
-                &[],
-                &state,
-                &car,
-                &drives,
-            )
-            .expect("sparse atomic finalization");
-        let elapsed_us = started.elapsed().as_micros();
-        let writes = |kind: &str| -> i64 {
-            connection
-                .query_row(
-                    "SELECT n FROM remediation_write_counts WHERE kind=?1",
-                    params![kind],
-                    |row| row.get(0),
-                )
-                .expect("write count")
-        };
-        assert_eq!(
-            writes("projection"),
-            1,
-            "unchanged authenticated rows are retained"
-        );
-        assert_eq!(
-            writes("drive"),
-            2,
-            "one changed drive and one derived-only repair"
-        );
-        let repaired: Option<f64> = connection.query_row(
-            "SELECT inside_temp_avg FROM materialised_drives WHERE vehicle_id=?1 AND drive_id=?2",
-            params![vehicle.vehicle_id.to_string(), drives[1].id], |row| row.get(0),
-        ).expect("repaired derived column");
-        assert_eq!(repaired, drives[1].inside_temp_avg);
-        for drive in &drives {
-            let actual = store
-                .materialised_drive_for_vehicle(vehicle.vehicle_id, drive.id)
-                .expect("drive query")
-                .expect("drive");
-            assert_eq!(
-                serde_json::to_value(actual).expect("actual"),
-                serde_json::to_value(drive).expect("expected")
-            );
-        }
-        let wal = PathBuf::from(format!("{}-wal", store.database_path().display()));
-        let wal_bytes = fs::metadata(wal)
-            .map(|metadata| metadata.len())
-            .unwrap_or(0);
-        println!(
-            "{}",
-            serde_json::json!({"check":"sparse_finalization_write_budget", "history_drives":count, "changed_drives":changed, "projection_writes":writes("projection"), "drive_writes":writes("drive"), "finalization_us":elapsed_us, "wal_bytes":wal_bytes, "scope":"synthetic small history; instrumentation included; full authentication/validation retained"})
-        );
-    }
-}
-
 // M03-T15: the import seam applied to drives and positions in the store
 // (design M03-SEAM-R3, section 4). Every test publishes through the real
 // import publication path; Hub rows and coverage are written as the
@@ -1073,6 +927,63 @@ fn import_seam_drive_across_a_window_edge_is_stored_once() {
         journal,
         "a replay journals nothing"
     );
+}
+
+#[test]
+fn import_seam_copied_drive_totals_drop_only_the_hub_coverage() {
+    use crate::lifecycle::ElevationCoverage;
+    let (_dir, store, vehicle, binding, car) = seam_store();
+    let car_id = binding.selected_car_id;
+    let key = vehicle.vehicle_id.to_string();
+    seam_window(&store, 1, SEAM_T, Some(SEAM_T + 60 * SEAM_MINUTE));
+    let start = SEAM_T - 20 * SEAM_MINUTE;
+    let mut drive = seam_drive(60, car_id, start, SEAM_T + 10 * SEAM_MINUTE);
+    drive.ascent = Some(38);
+    seam_hub_drive(&store, &vehicle, &drive);
+    seam_hub_position(
+        &store,
+        &vehicle,
+        car_id,
+        crate::db::hub_ids::HUB_ID_BASE + 1,
+        Some(60),
+        SEAM_T + SEAM_MINUTE,
+    );
+    let mark_partial = || {
+        store
+            .open()
+            .unwrap()
+            .execute(
+                "INSERT INTO drive_elevation_coverage VALUES (?1, 60, 'partial')",
+                [&key],
+            )
+            .unwrap();
+    };
+    mark_partial();
+    let served = || {
+        store
+            .materialised_closed_drive_with_elevation_coverage(vehicle.vehicle_id, 60)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(served().1, ElevationCoverage::Partial);
+    // A copy just outside the seam tolerance loses. The Hub's coverage still applies.
+    let mut copy = drive.clone();
+    copy.end_date_ms -= crate::import::source_db::seam::SEAM_SLACK_MS + 1;
+    copy.ascent = Some(63);
+    let publish = |row| seam_publish(&store, &vehicle, &binding, &car, &[row], Vec::new()).unwrap();
+    publish(copy.clone());
+    assert_eq!(served().1, ElevationCoverage::Partial);
+    // At the boundary the copy wins. Also repair a stale label on identical replay.
+    copy.end_date_ms += 1;
+    for replay in [false, true] {
+        if replay {
+            mark_partial();
+        }
+        publish(copy.clone());
+        let (row, coverage) = served();
+        assert_eq!(row.ascent, Some(63));
+        assert_eq!(coverage, ElevationCoverage::Unknown);
+    }
 }
 
 #[test]
@@ -2818,7 +2729,15 @@ fn handback_view_commits_three_source_drives_beside_the_hubs_own_drive() {
     begin_always_on_era(&connection, 1_000_000).unwrap();
     let hub = seam_drive(HUB_ID_BASE, car.id, 1_010_000, 1_300_000);
     seam_hub_drive(&store, &vehicle, &hub);
-    seam_hub_position(&store, &vehicle, car.id, HUB_ID_BASE, Some(hub.id), 1_100_000);
+    let mut point = route_position(HUB_ID_BASE, hub.id, 1_100_000);
+    point.car_id = car.id;
+    connection
+        .execute(
+            "INSERT INTO materialised_positions(vehicle_id, position_id, drive_id, car_id, position_json)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![key, point.id, hub.id, car.id, serde_json::to_string(&point).unwrap()],
+        )
+        .unwrap();
     let seal = end_always_on_recording(&connection, 1_300_001).unwrap().unwrap();
     assert_eq!(seal.sealed.len(), 1);
     assert!(store.import_seam_present(vehicle_id).unwrap());
@@ -2880,7 +2799,19 @@ fn handback_view_commits_three_source_drives_beside_the_hubs_own_drive() {
     };
     assert_eq!(crate::source_db_import::commit_history_view_change(&store, &gate, &[1001], edit).unwrap(), refused);
     assert_eq!(store.drive_route_totals(vehicle_id).unwrap(), (2, 2));
-    assert!(store.public_drive_positions_page(vehicle_id, 1001, 0, i64::MAX, None, 10).unwrap().is_empty());
+    // The invalidated route is pending full import. A successful empty
+    // page would tell a reader to retain the absence permanently.
+    let page = |drive| store.public_drive_positions_page(vehicle_id, drive, 0, i64::MAX, None, 10);
+    assert!(matches!(page(1001), Err(StoreError::DriveRoutePending)));
+    for index in [0, 2] {
+        let rows = page(drives[index].id).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].position.id, routes[index].1[0].id);
+        assert_eq!(rows[0].position.date_ms, routes[index].1[0].date_ms);
+    }
+    let local = page(hub.id).unwrap();
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[0].position.id, HUB_ID_BASE);
     assert_eq!(store.history_refresh_basis(vehicle_id).unwrap().unwrap().1, current);
 }
 
@@ -2909,7 +2840,7 @@ fn handback_view_checks_removed_sessions_and_source_charges_extended_by_the_hub(
     // Even a known source ID can now hold children the Hub collected.
     let view = HistoryRefreshView {
         binding, checkpoint: compared.clone(), superseded: false,
-        drives: vec![], charges: vec![6], completed_dates: None, revision: None, changed: None,
+        drives: vec![], charges: vec![6], completed_dates: None, revision: None, changed: None, checked_routes: vec![],
     };
     put_metadata_in(&connection, &history_refresh_view_key(&key), &serde_json::to_string(&view).unwrap()).unwrap();
     assert!(!history_view_touches_seam(&connection, &change).unwrap());

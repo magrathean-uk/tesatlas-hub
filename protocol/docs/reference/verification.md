@@ -17,9 +17,10 @@ installed-Hub, App or SDK acceptance.
 | --- | --- |
 | Current-Hub HTTP `hub-http-v1@1.2.0` | Retired as an advertised revision. Frozen profile bytes, including the historical `status: served`, are preserved. Served until the `1.3.0` change; a current Hub now names `1.3.0` and serves a superset that a `1.2.0` client reads. A fresh native conformance run through the interop smoke passed 61 of 61 cases, complete, from the G2-2 P1 commit: native 61/61, receipt `receipt-conformance-1.2.0-<P1 sha>.md` (PROVISIONAL until R-P runs). The offline profile checks run in `./tools/check`. |
 | Current-Hub HTTP `hub-http-v1@1.3.0` | Served. The minor a current Hub names in discovery: the `1.2.0` contract plus neutral key names, each old key kept as a deprecated alias with the same value. The offline profile checks and the unit suites run in `./tools/check`; the 59 native cases (`conformance/hub_http_13.py`) run against a Hub with a private descriptor. Hub and client runtime admission is separate and remains open. |
+| HTTP readiness `hub-http-v1@1.3.1` | The 1.3.0 runner also checks the [readiness correction](current-hub.md#readiness-correction) against 13 offline cases. The runtime durability test remains separate. |
 | Hub sync `hub-sync-v1@1.3.0` | Served for the legacy and lineage 2.1 path. 65 deterministic conformance cases run in `./tools/check` and `./conformance/run`. Hub and App runtime admission is separate and remains open. |
 | Hub sync `hub-sync-v1@1.4.0` | Served through its selector. Its profile files are retained and digest-bound; the unit suites run in `./tools/check` and the conformance runner does not run it. Hub and App runtime admission is separate and remains open. |
-| Hub sync `hub-sync-v1@1.5.0` | Candidate, not served: no Hub serves the live overlay yet. Its profile files are retained and digest-bound; the unit suites run in `./tools/check`. No runtime acceptance is claimed. |
+| Hub sync `hub-sync-v1@1.5.0` | Candidate. A Hub running the live overlay serves 1.5. Other Hubs return an empty `406` for that selector. The unit suites in `./tools/check` cover the retained profile files and their digests. No runtime acceptance is claimed. |
 | Receiver envelope `receiver-v1@1.0.0` | Served by the Hub receiver route. Evidence: the independent profile tests T1 (`tests/test_receiver_profile.py`) and the Hub route tests T2 (`receiver_answers_the_profile_vectors` in `src/api/server/tests/receiver.rs`) against the same vectors. Edge delivery (`edge-delivery-v2@2.0.0`) was retired; its dated evidence below is historical. |
 
 ## Canonical bindings
@@ -27,6 +28,7 @@ installed-Hub, App or SDK acceptance.
 | Contract | Revision | Manifest SHA-256 |
 | --- | --- | --- |
 | Current-Hub HTTP | `hub-http-v1@1.3.0` | `28957c2dfcca9efeefc7d7fee230ef769ee3c73833e60e0b0769d93bcf8b7221` |
+| HTTP readiness correction | `hub-http-v1@1.3.1` | `d7a0d695a7286f9497e512d0e4dbea0894d094c64abae36e4a21c9e445d53766` |
 | Current-Hub HTTP | `hub-http-v1@1.2.0` | `7aa26deeaa9052bc77e0a6f58b89422fa21ef0ec2fd53cec1adab0361db5f7e1` |
 
 ## Accepted bounded evidence

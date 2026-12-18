@@ -16,6 +16,36 @@ use super::*;
 use crate::source_db_projection::{SourceDbCharge, SourceDbChargingProcess};
 use crate::source_db_stage::{SourceDbStage, SourceDbStageTable};
 
+#[test]
+fn handback_nearest_hub_position_preserves_order_and_ties() {
+    for mut positions in [
+        vec![],
+        vec![(-12, 3)],
+        vec![(1, 9), (1, 3), (1, 4)],
+        vec![(-3, 9), (3, 2), (3, 1), (-3, 10)],
+        vec![(i64::MIN, 8), (i64::MAX, 9), (i64::MIN, 7)],
+        (-511_i64..=511)
+            .map(|id| ((id / 4) * 3, id + 512))
+            .collect(),
+    ] {
+        positions.sort_unstable();
+        for start in (i64::MIN..=i64::MIN + 1)
+            .chain(-395..=395)
+            .chain(i64::MAX - 1..=i64::MAX)
+        {
+            let expected = positions
+                .iter()
+                .min_by_key(|(at, id)| (at.abs_diff(start), *at, *id))
+                .map(|(_, id)| *id);
+            assert_eq!(
+                nearest_hub_position(&positions, start),
+                expected,
+                "at {start}"
+            );
+        }
+    }
+}
+
 /// A source charging process.
 pub(super) fn source_process(id: i64, start_ms: i64, end_ms: i64) -> SourceDbChargingProcess {
     serde_json::from_value(serde_json::json!({
@@ -156,6 +186,7 @@ pub(super) fn import(fixture: &Fixture, history: &SourceDbHistory, at_ms: i64) -
                 car: &fixture.car,
                 drives: &projected.snapshot.drives,
                 charges: Some(&projected.snapshot.charges),
+                standalone_history: None,
                 charge_sample_stage: Some(&sample_stage),
                 sample_pack_plan: Some(&planned.seam.packs),
                 sample_stage_planned: false,
@@ -186,6 +217,7 @@ pub(super) fn import(fixture: &Fixture, history: &SourceDbHistory, at_ms: i64) -
             materialised_car: &fixture.car,
             materialised_drives: &projected.snapshot.drives,
             materialised_charges: &projected.snapshot.charges,
+            standalone_history: None,
             charge_sample_stage: Some(&sample_stage),
         },
         &fixture.binding,
@@ -1022,9 +1054,9 @@ fn charge_review_handback_moves_source_sample_off_deleted_charge() {
     );
     let projected = project_vehicle(&history, CAR).unwrap();
 
-    let (_, committed) = fixture
+    let (_, committed, _) = fixture
         .store
-        .import_seam_for_handback(
+        .import_seam_for_handback_with_stored_rows(
             &fixture.gate,
             vehicle,
             CAR,
@@ -1281,6 +1313,7 @@ fn planned_physical_charge_stage_heals_without_replanning_children() {
             car: &fixture.car,
             drives: &projected.snapshot.drives,
             charges: Some(&projected.snapshot.charges),
+            standalone_history: None,
             charge_sample_stage: Some(stage.stage()),
             sample_pack_plan: Some(&planned.seam.packs),
             sample_stage_planned: true,

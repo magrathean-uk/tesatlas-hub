@@ -133,7 +133,8 @@ where
         .supervised_collector_lease_status()?
         .map(|lease| lease.heartbeat_at_ms);
     write_guard.check("start-lease")?;
-    let collector_lease = store.acquire_supervised_collector_lease(current_epoch_millis()?)?;
+    let collector_lease = store
+        .acquire_admitted_collector_lease(current_epoch_millis()?, runtime_admission.as_deref())?;
     // Prove identity before the start transaction can reset any refusal. The
     // lease guard remains the first start boundary, including on admission loss.
     write_guard.check("credential-identity")?;
@@ -143,6 +144,11 @@ where
     // configuration changed, and close or record the downtime gap, before any
     // other start step.
     write_guard.check("start-run")?;
+    #[cfg(target_os = "linux")]
+    let recording_store =
+        store.for_recording_run(config.collector.mode == crate::config::CollectionMode::AlwaysOn);
+    #[cfg(target_os = "linux")]
+    let store = &recording_store;
     let collector_start = start_collector_run_with_identity(
         store,
         config,
@@ -249,6 +255,8 @@ where
     }
     let mut scheduler =
         VehicleScheduler::new_for_mode(cadence, collector_start.mode, Instant::now());
+    scheduler.continuous_recording =
+        config.collector.mode == crate::config::CollectionMode::AlwaysOn;
     scheduler.guard_writes_with(write_guard.clone());
     // C3 R2: every read of time in the loop goes through the scheduler's clock.
     let clock = Arc::clone(&scheduler.clock);
@@ -384,17 +392,15 @@ where
                     &mut drain_budget,
                 )
                 .await?;
-                let mut stream_drain = drain_streams_now(
+                let stream_drain = drain_streams_now(
                     &mut drain_budget,
+                    &mut pending_drain,
                     store,
                     &mut scheduler,
                     &mut streams,
                     &mut stream_projection_car_ids,
                 )
                 .await?;
-                // What the drains made during the waits since the last settling
-                // found (a rejection, a run that ended, a terminal error).
-                stream_drain.absorb(std::mem::take(&mut pending_drain));
                 // C3 R28, R36: a run that ended with an error leaves its runtime
                 // behind until the loop removes it (its next run is spaced by the
                 // scheduler), and the gates the drain's events asked to revoke are
@@ -619,7 +625,9 @@ where
                         // C3 R51, R52: the probes of held cars share the tick with the
                         // reads and count against the same in-flight cap.
                         let probes = run.scheduler.due_probe_vehicles(work_now);
-                        let due = run.scheduler.due_vehicles(work_now);
+                        let due = run
+                            .scheduler
+                            .due_vehicles_with_streams(work_now, &mut streams);
                         requests_sent |=
                             !checks.is_empty() || !probes.is_empty() || !due.is_empty();
                         let client_ref = &client;
@@ -1799,7 +1807,11 @@ fn renew_supervised_collector_heartbeat_at(
     match store.heartbeat_supervised_collector_lease(lease, state, now_ms) {
         Ok(()) => Ok(()),
         Err(StoreError::SupervisedCollectorLeaseWrite(error)) => {
-            tracing::warn!(%error, "supervised collector heartbeat deferred by local SQLite contention");
+            if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+                tracing::warn!(target: "recorder.capacity", "collector heartbeat could not be stored because the volume is full");
+            } else {
+                tracing::warn!(%error, "supervised collector heartbeat write deferred");
+            }
             Ok(())
         }
         Err(error) => Err(error.into()),
@@ -1953,7 +1965,21 @@ async fn replay_export_outbox_guarded(
     if let Some(seam) = &replay_seam {
         seam.replay_completed.fetch_add(1, Ordering::SeqCst);
     }
-    outcome
+    // A supervised run has already committed the observation. Its durable
+    // outbox can retry even if a pack, the gate or the retry write failed.
+    // Direct replays still return the original error to their caller.
+    match outcome {
+        Err(CollectorError::Store(_) | CollectorError::Projection(_)) if guard.is_some() => {
+            check_optional_write(guard, "export-deferred")?;
+            tracing::warn!(
+                target: "collector.publication",
+                reason = "publication_failed",
+                "export replay failed; outstanding work stays queued"
+            );
+            Ok(Some(0))
+        }
+        result => result,
+    }
 }
 
 fn replay_export_outbox_blocking(
@@ -1986,7 +2012,16 @@ fn replay_export_outbox_blocking(
             return Ok(0);
         }
         check_optional_write(guard, "export-sync-claim")?;
-        let Some(sync_claim) = store.claim_sync_mutations(claim.vehicle_id, now_ms, 10_000)? else {
+        let pending = match store.claim_sync_mutations(claim.vehicle_id, now_ms, 10_000) {
+            Ok(pending) => pending,
+            Err(error) => {
+                check_optional_write(guard, "export-failure-claim")?;
+                store.fail_export_outbox(&claim, "publication_failed", now_ms)?;
+                note_vehicle_failure(claim.vehicle_id, "publication_failed", error.into())?;
+                return Ok(0);
+            }
+        };
+        let Some(sync_claim) = pending else {
             if store.has_unpublished_sync_mutations(claim.vehicle_id)? {
                 check_optional_write(guard, "export-release")?;
                 store.release_export_outbox(&claim)?;
@@ -2085,7 +2120,7 @@ fn replay_export_outbox_blocking(
             Ok(1)
         }
         // The loss of the run is the run's result, not a failed publication.
-        Err(error) if loses_sensitive_access(&error) => Err(error),
+        Err(error) if ends_the_run(&error) => Err(error),
         Err(_) => {
             check_optional_write(guard, "export-failure-publication")?;
             store.fail_export_outbox(&claim, "publication_failed", now_ms)?;
@@ -2477,20 +2512,20 @@ async fn publication_wait(stop: &mut watch::Receiver<bool>, duration: Duration) 
 
 /// A vehicle's own failure (a store read or a publication turn): log it once
 /// with the Hub vehicle UUID and a fixed reason, then let the pass go on. Only
-/// the loss of sensitive access ends the pass.
+/// the loss of sensitive access or a closed window ends the run.
 fn note_vehicle_failure(
     vehicle_id: Uuid,
     reason: &'static str,
     error: CollectorError,
 ) -> Result<(), CollectorError> {
-    if loses_sensitive_access(&error) {
+    if ends_the_run(&error) {
         return Err(error);
     }
     tracing::warn!(
         target: "collector.publication",
         vehicle_id = %vehicle_id,
         reason,
-        "collector-less publication of a vehicle failed; the work is retained"
+        "publication of a vehicle failed; the work is retained"
     );
     Ok(())
 }

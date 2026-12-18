@@ -245,6 +245,13 @@ fn v2_lineage_rebase_requests_in(
 /// catalogue path the store's own admission refuses (a symlink, a foreign
 /// owner or mode), as the read-only opener does (REV-CX-ISS106 finding 7).
 pub fn v2_lineage_rebase_due(data_dir: &Path, now_ms: i64) -> bool {
+    lineage_publication_due(data_dir, now_ms, false)
+}
+
+/// Check a new recorder car and state transitions such as sleep that can
+/// follow the last session. Use the same read-only probe and publication
+/// backoff. Neither a state transition nor a probe seals any coverage.
+pub(crate) fn lineage_publication_due(data_dir: &Path, now_ms: i64, bootstrap: bool) -> bool {
     let database = data_dir.join("hub.sqlite");
     if !matches!(admit_catalogue_paths(&database), Ok(CatalogueAdmission::Admitted)) {
         return false;
@@ -260,6 +267,7 @@ pub fn v2_lineage_rebase_due(data_dir: &Path, now_ms: i64) -> bool {
     }
     v2_lineage_rebase_requests_in(&connection)
         .is_ok_and(|requests| requests.iter().any(|(_, request)| request.is_due(now_ms)))
+        || (bootstrap && recorder_bootstrap_due_in(&connection))
 }
 
 // The fresh base itself (issue #106, task b). Under the publication gate the
@@ -370,6 +378,11 @@ fn lineage_rebase_missing_pack(error: StoreError) -> StoreError {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static REBASE_FAIL_ENLARGED_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// A writer refusal at a target above the requested one: the pack outgrew a
 /// byte or row ceiling, so no larger cut fits either.
 fn lineage_rebase_pack_capacity_error(error: &ProjectionPackError) -> bool {
@@ -383,11 +396,9 @@ fn lineage_rebase_pack_capacity_error(error: &ProjectionPackError) -> bool {
                 | ProtocolError::RowCountOutOfBounds(_)
                 | ProtocolError::PackTooLarge
         ),
-        ProjectionPackError::Insert(error)
-        | ProjectionPackError::Commit(error)
-        | ProjectionPackError::FinalizeSqlite(error) => {
-            error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
-        }
+        // SQLITE_FULL also means a temporary shortage of disk or quota.
+        // Preflight cannot guarantee either during the write. Only refuse
+        // this head for a measured row or byte limit above.
         _ => false,
     }
 }
@@ -498,12 +509,21 @@ impl HubStore {
                     sequence: range,
                     snapshot: &fragment.snapshot,
                 };
-                let built = writer
-                    .write_full_snapshot_with_states_and_updates(
+                let write = || {
+                    #[cfg(test)]
+                    if oversized.is_some() && REBASE_FAIL_ENLARGED_WRITE.replace(false) {
+                        return Err(ProjectionPackError::Insert(rusqlite::Error::SqliteFailure(
+                            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+                            None,
+                        )));
+                    }
+                    writer.write_full_snapshot_with_states_and_updates(
                         &request,
                         &fragment.states,
                         &fragment.updates,
                     )
+                };
+                let built = write()
                     .map_err(|error| {
                         if let Some((digest, path)) = error.installed_object()
                             && let Err(cleanup) =

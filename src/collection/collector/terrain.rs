@@ -778,15 +778,28 @@ fn read_fleet_proxy_root_certificate_after_open(
 /// again, because the credential itself is what the 401 refuses (a Fleet
 /// credential stop, R47), and a second refresh would only repeat the evidence.
 #[derive(Default)]
-struct TickRefresh(std::sync::atomic::AtomicBool);
+struct TickRefresh {
+    refreshed: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    test_now: Option<SystemTime>,
+}
 
 impl TickRefresh {
+    fn now(&self) -> SystemTime {
+        #[cfg(test)]
+        if let Some(now) = self.test_now {
+            return now;
+        }
+        SystemTime::now()
+    }
+
     fn refreshed(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::SeqCst)
+        self.refreshed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn note(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.refreshed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -797,10 +810,17 @@ async fn refresh_for_request(
     auth_api: &FleetAuthApi,
     tick: &TickRefresh,
 ) -> Result<(), CollectorError> {
-    let before = manager.credential_generation();
-    manager.refresh_if_due(auth_api, SystemTime::now()).await?;
-    if manager.credential_generation() != before {
-        tick.note();
+    // All reads and discovery share the latch under the manager lock.
+    // An early refresh deadline may pass while other cars wait their turn.
+    if !tick.refreshed() {
+        let before = manager.credential_generation();
+        manager.refresh_if_due(auth_api, tick.now()).await?;
+        if manager.credential_generation() != before {
+            tick.note();
+        }
+    }
+    if tick.refreshed() && !manager.access_valid_at(tick.now())? {
+        return Err(CollectorError::FleetRefreshDeferred);
     }
     Ok(())
 }
@@ -812,9 +832,7 @@ async fn refresh_after_rejection(
     tick: &TickRefresh,
 ) -> Result<(), CollectorError> {
     manager.mark_refresh_due();
-    manager.refresh_if_due(auth_api, SystemTime::now()).await?;
-    tick.note();
-    Ok(())
+    refresh_for_request(manager, auth_api, tick).await
 }
 
 /// List the account's cars (C3 R24: a request of category `state`). `counting` is

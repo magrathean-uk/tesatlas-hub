@@ -25,7 +25,10 @@ struct DeltaSuccessorPublication<'a> {
 #[derive(Clone, Copy)]
 enum SuccessorProjectionState<'a> {
     /// Replaces the durable state with the attached transfer.
-    Replace(&'a SourceDbProjectionStateTransfer),
+    Replace(
+        &'a SourceDbProjectionStateTransfer,
+        Option<&'a PreparedProjectionDelta>,
+    ),
     /// The same transaction already wrote the final state on the base: only
     /// its head advances to the batch's.
     AdvanceHead,
@@ -239,8 +242,7 @@ fn publish_delta_successors_in_transaction(
                 transaction,
                 vehicle_id,
                 car_id,
-                materialisation.car,
-                materialisation.drives,
+                materialisation,
                 ImportedProjectionRows::Attached,
                 PriorImportedDriveRows::Durable,
             )?;
@@ -268,7 +270,7 @@ fn publish_delta_successors_in_transaction(
         None => refuse_unplanned_import_seam_in_transaction(transaction, &vehicle_key)?,
     }
     match projection_state {
-        SuccessorProjectionState::Replace(transfer) => {
+        SuccessorProjectionState::Replace(transfer, prepared) => {
             replace_source_db_import_projection_state_from_attached_in_transaction(
                 transaction,
                 vehicle_id,
@@ -277,7 +279,7 @@ fn publish_delta_successors_in_transaction(
                 final_delta.to_sequence,
                 binding.selected_car_id,
                 transfer,
-                false,
+                ProjectionInstall::Successor(prepared),
             )?;
             if retain_legacy_inventory {
                 replace_source_db_import_projection_inventory_from_attached_in_transaction(

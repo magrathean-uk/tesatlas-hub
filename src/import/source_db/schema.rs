@@ -1060,8 +1060,8 @@ const CARS_COLUMNS: &[ProjectionColumn] = &[
     column!("name", Text, true),
     column!("model", Text, true),
     column!("efficiency", Floating, true),
-    settings_column!("suspend_min", SmallInt, true),
-    settings_column!("suspend_after_idle_min", SmallInt, true),
+    settings_column!("suspend_min", Integer, true),
+    settings_column!("suspend_after_idle_min", Integer, true),
     settings_column!("req_not_unlocked", Boolean, true),
     settings_column!("free_supercharging", Boolean, true),
     settings_column!("use_streaming_api", Boolean, true),
@@ -1656,14 +1656,7 @@ pub fn validate_observed_schema(
                 });
             };
 
-            let compatible_type = if source_table == SourceTable::CarSettings
-                && expected_column.value_type == ValueType::SmallInt
-            {
-                matches!(actual.type_name, "int2" | "int4")
-            } else {
-                expected_column.value_type.accepts_udt(actual.type_name)
-            };
-            if !compatible_type {
+            if !expected_column.value_type.accepts_udt(actual.type_name) {
                 return Err(SchemaCompatibilityError::IncompatibleColumnType {
                     table: source_table.name(),
                     column: expected_column.source_name,

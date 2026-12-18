@@ -2,6 +2,7 @@
 
 pub(crate) struct CurrentVehicleRows {
     pub(crate) observations: Vec<ObservationRecord>,
+    pub(crate) receiver_state: Option<Vec<u8>>,
     pub(crate) car: Option<crate::hub_pack::ProjectionCar>,
     pub(crate) lifecycle: Option<LifecycleStateRecord>,
 }
@@ -605,6 +606,19 @@ impl HubStore {
             .map_err(StoreError::Query)
     }
 
+    #[cfg(target_os = "linux")]
+    fn track_continuous_trip(
+        &self,
+        mut step: crate::lifecycle::LifecycleStep,
+    ) -> crate::lifecycle::LifecycleStep {
+        // Only for_recording_run(true) sets this handle. It is present
+        // even if reserving space failed or the reserve was released.
+        if self.recording_space.is_some() {
+            step.record_first_endpoint();
+        }
+        step
+    }
+
     fn accept_stream_observation_and_lifecycle_on(
         &self,
         connection: &mut Connection,
@@ -656,6 +670,8 @@ impl HubStore {
             };
             let step = crate::lifecycle::apply_sample(state, car_id, &sample)
                 .map_err(StoreError::LifecycleProjection)?;
+            #[cfg(target_os = "linux")]
+            let step = self.track_continuous_trip(step);
             state = step.state;
             quarantined |= step.quarantined;
             crate::lifecycle::merge_step_delta(&mut delta, step.delta);
@@ -783,6 +799,8 @@ impl HubStore {
                 offline_drive_timeout,
             )
             .map_err(StoreError::LifecycleProjection)?;
+            #[cfg(target_os = "linux")]
+            let step = self.track_continuous_trip(step);
             state = step.state;
             quarantined |= step.quarantined;
             crate::lifecycle::merge_step_delta(&mut delta, step.delta);
@@ -933,8 +951,22 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Deferred)
             .map_err(StoreError::Begin)?;
+        let observations = Self::current_observations_on(&transaction, vehicle_id)?;
+        // Only a retained receiver observation needs the per-signal clocks.
+        // Keep that read bounded and on the same catalogue snapshot.
+        let receiver_state = if observations.iter().any(|row| {
+            row.payload
+                .get("provider_feed")
+                .and_then(serde_json::Value::as_str)
+                == Some("fleet_telemetry")
+        }) {
+            Self::receiver_state_on(&transaction, vehicle_id)?
+        } else {
+            None
+        };
         Ok(CurrentVehicleRows {
-            observations: Self::current_observations_on(&transaction, vehicle_id)?,
+            observations,
+            receiver_state,
             car: Self::materialised_car_on(&transaction, vehicle_id)?,
             lifecycle: load_lifecycle_state_in_transaction(&transaction, vehicle_id)?,
         })
@@ -1358,6 +1390,26 @@ impl HubStore {
         let (after_date_ms, after_id) =
             validate_public_page_arguments(from_ms, to_ms, after, limit, MAXIMUM_FETCH, (-1, 0))?;
         let connection = self.open_read_only_connection()?;
+        Self::collected_position_page_in(
+            &connection,
+            vehicle_id,
+            drive_id,
+            from_ms,
+            to_ms,
+            (after_date_ms, after_id),
+            limit,
+        )
+    }
+
+    fn collected_position_page_in(
+        connection: &Connection,
+        vehicle_id: Uuid,
+        drive_id: i64,
+        from_ms: i64,
+        to_ms: i64,
+        (after_date_ms, after_id): (i64, i64),
+        limit: u32,
+    ) -> Result<Vec<PublicPositionRow>, StoreError> {
         let mut statement = connection
             .prepare(PUBLIC_POSITIONS_PAGE_SQL)
             .map_err(StoreError::Query)?;
@@ -1992,6 +2044,9 @@ impl HubStore {
         if car_id <= 0 {
             return Err(StoreError::InvalidLifecycleCarId);
         }
+        if session.car_id != car_id {
+            return Err(StoreError::InvalidLifecycleSession);
+        }
         validate_timestamp("open session updated_at_ms", updated_at_ms)?;
         session
             .validate()
@@ -2204,7 +2259,7 @@ impl HubStore {
         // C2 R80 (g), C1 R84 (b), C9 R58: raise-only merge, all-source cursor raise,
         // then the boundary hook for changed Positions.
         let watermarks = snapshot_watermark_pairs(&session.watermarks);
-        let changed_domains = raise_source_watermarks_in_transaction(
+        let (changed_domains, watermarks_written) = raise_source_watermarks_in_transaction(
             &transaction,
             source_id,
             vehicle_id,
@@ -2250,7 +2305,7 @@ impl HubStore {
         Ok(OpenSessionSeedReport {
             provisional_rows_inserted: inserted,
             standalone_positions_inserted,
-            watermarks_written: watermarks.len(),
+            watermarks_written,
             no_op: false,
         })
     }
@@ -2407,7 +2462,7 @@ fn validate_public_page_arguments(
 /// Decimals of a manual unit price (C2 R55 (b)): the scale of a Hub-saved
 /// fence price (C8 section 1.1), so one rate policy holds on a fence and on a
 /// charge.
-const MANUAL_RATE_DECIMALS: i32 = 4;
+const MANUAL_RATE_DECIMALS: u32 = 4;
 
 /// Largest manual unit price (C2 R55 (b)), the upper bound of a Hub-saved fence
 /// price (C8 R8): a typing slip of a whole order of magnitude is refused
@@ -2416,23 +2471,15 @@ const MANUAL_RATE_MAX: f64 = 99_999.999_9;
 
 /// Decimals of a manual total (C2 R55 (c)): the scale of the cost column
 /// (R4), so the stored value does not change on a pack round trip.
-const MANUAL_TOTAL_DECIMALS: i32 = 2;
+const MANUAL_TOTAL_DECIMALS: u32 = 2;
 
 /// Round `value` half away from zero to `decimals` places, with a result of
 /// `-0.0` written `0.0` (C2 R55 (b) and (c)). `None` when the value or the
 /// scaled value is not finite, so an overflowing entry is refused instead of
 /// being stored as infinity.
-fn round_manual_amount(value: f64, decimals: i32) -> Option<f64> {
-    if !value.is_finite() {
-        return None;
-    }
-    let scale = 10_f64.powi(decimals);
-    let scaled = value * scale;
-    if !scaled.is_finite() {
-        return None;
-    }
-    let rounded = scaled.round() / scale;
-    Some(if rounded == 0.0 { 0.0 } else { rounded })
+fn round_manual_amount(value: f64, decimals: u32) -> Option<f64> {
+    let rounded = crate::lifecycle::round_to_precision(value, decimals);
+    rounded.is_finite().then_some(rounded + 0.0)
 }
 
 /// Whether the stored imported open session already equals the snapshot as the

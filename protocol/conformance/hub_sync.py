@@ -51,23 +51,42 @@ def strict_json(raw):
 
 
 def load_profile(root=PROFILE):
-    root = Path(root)
+    return _verified_profile(Path(root))[0]
+
+
+def _verified_profile(root):
+    actual = set()
+    for path in root.rglob("*"):
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise ContractError("invalid profile entry")
+        if path.is_file():
+            actual.add(path.relative_to(root).as_posix())
+    if "SHA256SUMS" not in actual:
+        raise ContractError("missing profile manifest")
+    actual.remove("SHA256SUMS")
     manifest = (root / "SHA256SUMS").read_bytes()
     listed = {}
-    for line in manifest.decode("ascii").splitlines():
-        digest, name = line.split("  ", 1)
-        if not re.fullmatch("[0-9a-f]{64}", digest) or name in listed or name.startswith("/") or ".." in Path(name).parts:
+    try:
+        lines = manifest.decode("ascii").splitlines()
+    except UnicodeDecodeError:
+        raise ContractError("invalid profile manifest") from None
+    for line in lines:
+        digest, separator, name = line.partition("  ")
+        if not separator or not re.fullmatch("[0-9a-f]{64}", digest) or name in listed or name not in actual:
             raise ContractError("invalid profile manifest")
+        listed[name] = digest
+    if set(listed) != actual:
+        raise ContractError("unlisted profile file")
+    for name, digest in listed.items():
         if hashlib.sha256((root / name).read_bytes()).hexdigest() != digest:
             raise ContractError("profile file digest mismatch")
-        listed[name] = digest
     required = {"profile.json", "changes-since-request.schema.json", "changed-set-receipt.schema.json", "rebase-hint.schema.json", "sync-manifest.schema.json", "noop.schema.json", "prepared-artefact.schema.json", "prepared-pack-v1-contract.json", "prepared-pack-v1.sql", "signing-keys.schema.json", "fixture-signing-keys.json", "sync-error.schema.json", "status-tables.schema.json", "status-tables.json", "openapi.json", "cases.json"}
     if not required <= set(listed):
         raise ContractError("incomplete profile manifest")
     profile = strict_json((root / "profile.json").read_bytes())
     if profile.get("profile_id") != PROFILE_ID:
         raise ContractError("unsupported profile identity")
-    return dict(profile, profile_sha256=hashlib.sha256(manifest).hexdigest())
+    return dict(profile, profile_sha256=hashlib.sha256(manifest).hexdigest()), listed
 
 
 def _schema(root, name, definition):
@@ -112,9 +131,19 @@ def load_signing_keys(root=PROFILE):
 
 
 def load_fixtures(root=PROFILE):
+    _, listed = _verified_profile(Path(root))
+    return _fixtures(Path(root), listed)
+
+
+def _fixtures(root, listed):
     fixtures = {}
-    for path in sorted((Path(root) / "examples").glob("*.json")):
-        value = strict_json(path.read_bytes())
+    for name, digest in sorted(listed.items()):
+        if Path(name).parent != Path("examples") or not name.endswith(".json"):
+            continue
+        raw = (root / name).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ContractError("fixture digest mismatch")
+        value = strict_json(raw)
         fixture_id = value.get("fixture_id") if isinstance(value, dict) else None
         if not isinstance(fixture_id, str) or not fixture_id or fixture_id in fixtures:
             raise ContractError("invalid fixture identifier")
@@ -342,6 +371,8 @@ def validate_control_response_body(raw, response_type, status, vehicle_id, heade
     limit = load_profile(root)["limits"]["max_response_bytes"]
     if len(raw) > limit:
         return [f"response body exceeds {limit} bytes"]
+    if response_type == "noop" and status == 406:
+        return validate_noop(status, None, vehicle_id, headers, raw=raw, root=root)
     try:
         value = strict_json(raw)
     except (UnicodeDecodeError, ValueError, json.JSONDecodeError):
@@ -353,7 +384,7 @@ def validate_control_response_body(raw, response_type, status, vehicle_id, heade
     if response_type in {"changed_set", "rebase"}:
         return validate_response(status, value, vehicle_id, headers, root)
     if response_type == "noop":
-        return validate_noop(status, value, vehicle_id, headers, root=root)
+        return validate_noop(status, value, vehicle_id, headers, raw=raw, root=root)
     if response_type == "error":
         return validate_http_error(status, value, headers, root)
     if response_type == "signing_keys":
@@ -1155,6 +1186,14 @@ def _case_errors(case, fixtures, root):
             value = response.get("response")
             if not isinstance(value, dict) or value.get("status") != status:
                 return ["sync error fixture status does not match case"]
+            # These cases share an HTTP status but exercise distinct protocol errors.
+            expected_code = {
+                "changes-since-error-unknown-base-receipt": "unknown_base_receipt",
+                "changes-since-error-invalid-schema-range": "invalid_schema_range",
+            }.get(case.get("id"))
+            if expected_code is not None and (not isinstance(value.get("body"), dict)
+                                              or value["body"].get("code") != expected_code):
+                return ["sync error code does not match case"]
             if status == 406 and request_errors != ["schema version range is unsupported"]:
                 return ["unsupported-range response lacks an unsupported request"]
             headers = {"Cache-Control": item for key, item in value.get("headers", {}).items() if key == "cache_control"}
@@ -1215,14 +1254,14 @@ def _case_errors(case, fixtures, root):
 
 
 def run_fixture_cases(root=PROFILE):
-    profile = load_profile(root)
+    profile, listed = _verified_profile(Path(root))
     cases_document = strict_json((Path(root) / "cases.json").read_bytes())
     if not isinstance(cases_document, dict) or cases_document.get("profile_id") != profile["profile_id"]:
         raise ContractError("fixture cases profile mismatch")
     cases = cases_document.get("cases")
     if not isinstance(cases, list) or not cases:
         raise ContractError("fixture cases are invalid")
-    fixtures = load_fixtures(root)
+    fixtures = _fixtures(Path(root), listed)
     results = []
     seen = set()
     for case in cases:

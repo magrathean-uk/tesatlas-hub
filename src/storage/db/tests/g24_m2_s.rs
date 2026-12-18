@@ -1122,7 +1122,9 @@ fn ct037_parallel_slots() {
     ) {
         let mut i = 0u128;
         let mut announced = false;
+        let started = std::time::Instant::now();
         while i < 200 {
+            assert!(started.elapsed().as_secs() < 120, "{name} stuck at {i}");
             let id = {
                 let mut f = shared.lock().unwrap();
                 if i == 0
@@ -2990,5 +2992,8 @@ fn source_takeover_write_gate_pairs_provenance_and_origin() {
     let fenced = f.pair_with(CredentialSlot::OwnerApi, 1, CredentialOrigin::SourceToken, RefreshOwner::Hub, b"access-0001", b"refresh-0001");
     refused(&mut f, &fenced, ReplacePolicy::OnlyIfEmpty, |error| matches!(error, StoreError::FreshSignInRequired), "opaque fence");
 }
+#[path = "g24_m2_s/owner_progress.rs"]
+mod owner_progress;
+
 #[path = "g24_m2_s/migration_addition.rs"]
 mod migration_addition;

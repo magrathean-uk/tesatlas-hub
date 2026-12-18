@@ -56,9 +56,12 @@ pub(crate) fn terrain_after_position_write_in_transaction(
 ) -> Result<TerrainRewriteApplied, StoreError> {
     let vehicle_key = vehicle_id.to_string();
     let prior: Option<(i64, f64, f64, Option<i64>, String)> = transaction
-        .query_row(
+        .prepare_cached(
             "SELECT drive_id, latitude, longitude, elevation_m, status
          FROM terrain_elevation_provenance WHERE vehicle_id = ?1 AND position_id = ?2",
+        )
+        .map_err(StoreError::Query)?
+        .query_row(
             params![&vehicle_key, position_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )

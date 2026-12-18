@@ -51,6 +51,11 @@ bounds new computation, not reuse of a verified current result.
   or regrouped between pages. Every consumer call is limited to 128 drives and
   an 8 MiB encoded-page equivalent. Each object must fit one page; an oversized
   object is rejected rather than continued on another page.
+  During `GeneratingTier`, both paged entry points report
+  `Progress.drive_count == 0` to mean that the total is still unknown.
+  Show `drives_completed` without a percentage until `PackingPayload`,
+  when both fields give the observed total. Slice entry points know the
+  total from the start.
 - `generate_tile_payload_v1_with_rdp_limit` and
   `generate_tile_payload_v1_from_pages_with_rdp_limit` add a caller-selected
   finite `u64` limit on RDP interior-point distance evaluations. One budget

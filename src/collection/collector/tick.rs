@@ -57,6 +57,9 @@ struct IdentityCache {
     /// and when another holder has it the publication that follows is queued here,
     /// one entry per car, for the first later tick that finds the gate free.
     deferred_publication: Vec<Registered>,
+    /// A derived pack can fail while intake still works. Delay only that
+    /// vehicle's next attempt, using the scheduler's monotonic clock.
+    publication_retry: HashMap<Uuid, Instant>,
     /// The process has looked once for the v2 publications a previous process
     /// committed the changes of but did not publish (its queue was in memory).
     deferred_recovered: bool,
@@ -272,6 +275,16 @@ fn store_inventory_in_transaction(
     Ok(created || changed)
 }
 
+/// SQLite refused the write lock before the capture transaction began.
+/// A failed write or commit has different recovery rules.
+fn busy_capture_begin(error: &CollectorError) -> bool {
+    matches!(
+        error,
+        CollectorError::Store(StoreError::Begin(sql))
+            if sql.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+    )
+}
+
 /// An error that ends the run rather than failing one tick's store write: the loss
 /// of the admission (C3 R47) or the end of the collection window (M04-T01).
 fn ends_the_run(error: &CollectorError) -> bool {
@@ -317,6 +330,8 @@ struct TickBatch {
     inventory: Option<Vec<Vehicle>>,
     discoveries: Vec<DiscoveryItem>,
     snapshots: Vec<SnapshotItem>,
+    /// Earlier held replies prepended to this tick, before its fresh reads.
+    retried: usize,
     hub_events: Vec<HubEventItem>,
     failures: Vec<VehicleCollectionFailure>,
     /// When the oldest result of the batch arrived: the commit logs how long it
@@ -535,11 +550,11 @@ fn cached_discovery_facts(
 /// them once. Returns the vehicle's identity use through `output`, and whether an
 /// observation was inserted.
 fn store_discovery_in_transaction(
-    store: &HubStore,
     transaction: &rusqlite::Transaction<'_>,
     commit: &TickCommit<'_>,
     registered: &Registered,
     item: &DiscoveryItem,
+    snapshots: &[SnapshotItem],
     cached: Option<(Option<String>, Option<String>, Option<i64>)>,
     output: &mut TickTxOutput,
 ) -> Result<bool, CollectorError> {
@@ -568,6 +583,22 @@ fn store_discovery_in_transaction(
         last_stored_obs_ms,
         item.received_at_ms,
     );
+    // After a long restart, the list uses the Hub receipt time but the
+    // first full reply may carry measurements just after the last fold.
+    // A periodic refresh of an unchanged online state must not split the
+    // drive before that reply can apply the gap rule on the car's clock.
+    // Keep the current row. Only a stored read can defer a due no-data
+    // event. Changed reachability and standalone discoveries still fold.
+    let action = if action == crate::db::DiscoveryAction::Deliver
+        && vehicle.state == "online"
+        && last_reach.as_deref() == Some("online")
+        && current.as_deref() == Some("online")
+        && snapshots.iter().any(|read| read.vehicle.id == vehicle.id)
+    {
+        crate::db::DiscoveryAction::WriteCurrentOnly
+    } else {
+        action
+    };
     let input = ObservationInput {
         source_id: registered.source_id,
         vehicle_id: registered.hub_id,
@@ -604,7 +635,8 @@ fn store_discovery_in_transaction(
                 registered.pack_car_id,
                 &live,
             )?;
-            inserted = store
+            inserted = commit
+                .store
                 .accept_owner_observation_and_lifecycle_in_transaction(
                     transaction,
                     &input,
@@ -870,23 +902,46 @@ fn write_tick_in_transaction(
         )?;
         committed_evidence.insert(event.vehicle.id, snapshot.last_stored_obs_ms);
     }
-    for (index, item) in batch.discoveries.iter().enumerate() {
-        let identity = registered
-            .get(&item.vehicle.id)
-            .ok_or(CollectorError::SnapshotWithoutListedVehicle)?;
-        let cached = cached_discovery_facts(scheduler, item.vehicle.id);
-        if store_discovery_in_transaction(
-            store,
-            transaction,
-            commit,
-            identity,
-            item,
-            cached,
-            &mut output,
-        )? {
-            IntakeAdmission::mark_inserted(&batch.discovery_admissions, index);
-        }
-    }
+    // A list can be the first evidence of recovery for a car that has
+    // since gone to sleep. Fold its older replies before that transition
+    // and read the resulting state inside this transaction. Other cars
+    // keep the usual discovery-before-read ordering.
+    let store_discoveries =
+        |after_replay: bool, output: &mut TickTxOutput| -> Result<(), CollectorError> {
+            for (index, item) in batch.discoveries.iter().enumerate() {
+                let id = item.vehicle.id;
+                let replay_only = batch.snapshots[..batch.retried]
+                    .iter()
+                    .any(|s| s.vehicle.id == id)
+                    && !batch.snapshots[batch.retried..]
+                        .iter()
+                        .any(|s| s.vehicle.id == id);
+                if replay_only != after_replay {
+                    continue;
+                }
+                let identity = registered
+                    .get(&item.vehicle.id)
+                    .ok_or(CollectorError::SnapshotWithoutListedVehicle)?;
+                let cached = if after_replay {
+                    None
+                } else {
+                    cached_discovery_facts(scheduler, id)
+                };
+                if store_discovery_in_transaction(
+                    transaction,
+                    commit,
+                    identity,
+                    item,
+                    &batch.snapshots,
+                    cached,
+                    output,
+                )? {
+                    IntakeAdmission::mark_inserted(&batch.discovery_admissions, index);
+                }
+            }
+            Ok(())
+        };
+    store_discoveries(false, &mut output)?;
     finish_collection_in_transaction(
         store,
         transaction,
@@ -897,6 +952,9 @@ fn write_tick_in_transaction(
         batch.failures.len(),
         &mut output,
     )?;
+    if batch.retried != 0 {
+        store_discoveries(true, &mut output)?;
+    }
     // One decision time for the transaction, sampled after its writes.
     let mut decision_ms: Option<i64> = None;
     for event in &batch.hub_events {
@@ -1060,7 +1118,7 @@ async fn commit_tick(
     commit: &TickCommit<'_>,
     identities: &mut IdentityCache,
     scheduler: &mut VehicleScheduler,
-    batch: TickBatch,
+    mut batch: TickBatch,
     now: Instant,
 ) -> Result<TickOutcome, CollectorError> {
     // The test seam may hold the commit before anything is written.
@@ -1077,8 +1135,41 @@ async fn commit_tick(
     // passes again (B2 fix round, P3b fix 1, R-P3bF-1): no transaction is begun, the
     // batch is dropped with the run, and the loop ends with the sensitive failure.
     scheduler.check_write("tick-commit")?;
+    // Stream drains and settings checks can revisit a rolled-back gap at
+    // the loop floor. Leave it queued until the earliest store retry, at
+    // most five seconds. New observations, actions and lifecycle events
+    // still take the normal path even while a provider wait is in force.
+    if scheduler.is_direct_recorder()
+        && batch.is_empty()
+        && scheduler.pending.applied_actions.is_empty()
+        && scheduler.wait_running(WaitReason::Store, now)
+        && scheduler
+            .account
+            .last_store_failure
+            .is_some_and(|at| now.saturating_duration_since(at) < K_BACKOFF_BASE / 2)
+    {
+        return Ok(TickOutcome::Idle);
+    }
     let mut tick = scheduler.take_tick();
-    let other_writes = tick_needs_transaction(scheduler, &batch, &tick);
+    // A publication also resolves identities for the other scheduled cars.
+    // Only a fresh result for the affected car can end its capture gap.
+    let mut recovered = BTreeMap::new();
+    if !scheduler.failed_snapshots.is_empty() {
+        let observations = batch
+            .snapshots
+            .iter()
+            .map(|item| item.vehicle.id)
+            .chain(batch.discoveries.iter().map(|item| item.vehicle.id));
+        for id in observations {
+            if let Some(&first) = scheduler.failed_snapshots.get(&id) {
+                recovered.insert(id, first);
+            }
+        }
+    }
+    // Only fresh replies can end an outage. Include the earlier polls in
+    // gate selection, identity resolution and publication like any full read.
+    scheduler.prepend_held_polls(&mut batch);
+    let other_writes = !recovered.is_empty() || tick_needs_transaction(scheduler, &batch, &tick);
     // The request counters join the tick (C3 R5, R25): Fleet polling writes them in
     // every commit that has any change, the Owner-wire counts ride on a commit that
     // happens anyway or wait for their hourly flush. A transaction a discovery needs
@@ -1119,7 +1210,7 @@ async fn commit_tick(
             Ok(gate) => Some(gate),
             Err(error) => {
                 log_commit_failure(&CollectorError::from(error));
-                scheduler.commit_failed(tick, now);
+                scheduler.failed_capture_tick(tick, batch, now, None);
                 return Ok(TickOutcome::Failed);
             }
         }
@@ -1129,7 +1220,7 @@ async fn commit_tick(
             Err(crate::db::StoreError::PublicationGateBusy) => None,
             Err(error) => {
                 log_commit_failure(&CollectorError::from(error));
-                scheduler.commit_failed(tick, now);
+                scheduler.failed_capture_tick(tick, batch, now, None);
                 return Ok(TickOutcome::Failed);
             }
         }
@@ -1164,12 +1255,12 @@ async fn commit_tick(
             Ok(None) => unregistered.push(vehicle),
             Err(error) => {
                 log_commit_failure(&error);
-                scheduler.commit_failed(tick, now);
+                scheduler.failed_capture_tick(tick, batch, now, None);
                 return Ok(TickOutcome::Failed);
             }
         }
     }
-    let rows = tick.to_rows_write(now_ms);
+    let mut rows = tick.to_rows_write(now_ms);
     scheduler.check_write("tick-transaction")?;
     let guard = scheduler.write_guard();
     // The intake latency (M04-T11) is measured only for a run that knows its window
@@ -1203,6 +1294,17 @@ async fn commit_tick(
                 registered.insert(vehicle.id, identity.clone());
                 fresh.push((vehicle.clone(), identity));
                 wrote = true;
+            }
+            // The same lease can recover without a restart. A second
+            // failure rolls back the gap and keeps its first receipt time.
+            for (&id, &received) in &recovered {
+                rows.gap_inserts.push(crate::db::CollectorGapInsert {
+                    vehicle_id: Some(registered[&id].hub_id),
+                    kind: "hub_down".to_owned(),
+                    started_at_ms: received,
+                    ended_at_ms: Some(now_ms.max(received)),
+                    alert: true,
+                });
             }
             let output = write_tick_in_transaction(
                 commit.store,
@@ -1255,10 +1357,15 @@ async fn commit_tick(
         Err(error) if ends_the_run(&error) => return Err(error),
         Err(error) => {
             log_commit_failure(&error);
-            scheduler.commit_failed(tick, now);
+            scheduler.failed_capture_tick(tick, batch, now, Some(&error));
             return Ok(TickOutcome::Failed);
         }
     };
+    if wrote {
+        for id in recovered.keys() {
+            scheduler.failed_snapshots.remove(id);
+        }
+    }
     // Durable now (or, for a list that changed nothing, known to be stored).
     for (vehicle, identity) in fresh {
         identities.remember(&vehicle, identity);
@@ -1359,9 +1466,8 @@ fn publishes_a_first_snapshot(
 /// Run the queued compatibility publication (COLLECT-GATE) when the publication
 /// gate is free. `held` is the gate the tick took before its transaction; without
 /// it the gate is tried once and never waited for, and another holder leaves the
-/// queue for a later tick. The queue empties only when every queued car was
-/// published, so no publication is lost; a car published twice finds nothing new
-/// (its claim is empty or its fingerprint current) and writes nothing. Returns the
+/// queue for a later tick. Keep failed vehicles queued independently so that
+/// they block neither intake nor another vehicle's publication. Returns the
 /// snapshots published, `None` when nothing ran. The gate is released on return.
 fn publish_deferred(
     commit: &TickCommit<'_>,
@@ -1397,15 +1503,40 @@ fn publish_deferred(
             }
         },
     };
-    let published = publish_compatibility_snapshots_with_identities(
-        commit.store,
-        &publication_gate,
-        commit.cursor_key,
-        &identities.deferred_publication,
-        now_ms,
-        scheduler.write_guard(),
-    )?;
-    identities.deferred_publication.clear();
+    let now = scheduler.clock.mono_now();
+    let mut published = 0;
+    let mut pending = Vec::new();
+    for car in &identities.deferred_publication {
+        if identities
+            .publication_retry
+            .get(&car.hub_id)
+            .is_some_and(|due| now < *due)
+        {
+            pending.push(car.clone());
+            continue;
+        }
+        match publish_resolved_vehicle(
+            commit.store,
+            &publication_gate,
+            commit.cursor_key,
+            car,
+            now_ms,
+            scheduler.write_guard(),
+        ) {
+            Ok(count) => {
+                published += count;
+                identities.publication_retry.remove(&car.hub_id);
+            }
+            Err(error) => {
+                note_vehicle_failure(car.hub_id, "publication_failed", error)?;
+                identities
+                    .publication_retry
+                    .insert(car.hub_id, deadline_after(now, Duration::from_secs(5)));
+                pending.push(car.clone());
+            }
+        }
+    }
+    identities.deferred_publication = pending;
     Ok(Some(published))
 }
 
@@ -1456,6 +1587,43 @@ fn recover_deferred_publications(
     }
     identities.defer_publication(found);
     identities.deferred_recovered = true;
+}
+
+impl VehicleScheduler {
+    fn failed_capture_tick(
+        &mut self,
+        tick: PendingTick,
+        mut batch: TickBatch,
+        now: Instant,
+        transaction_error: Option<&CollectorError>,
+    ) {
+        if self.continuous_recording {
+            for item in &batch.snapshots {
+                self.failed_snapshots
+                    .entry(item.vehicle.id)
+                    .and_modify(|first| *first = (*first).min(item.received_at_ms))
+                    .or_insert(item.received_at_ms);
+            }
+        }
+        let busy = self.is_direct_recorder() && transaction_error.is_some_and(busy_capture_begin);
+        if busy {
+            self.roll_back_tick(tick, now, Some(&batch));
+        } else {
+            self.commit_failed(tick, now);
+        }
+        // An unrelated failure before commit must not consume a retry.
+        if !busy && !transaction_error.is_some_and(|error| self.can_retry_full_volume_poll(error)) {
+            batch.snapshots.truncate(batch.retried);
+        }
+        if !batch.snapshots.is_empty() {
+            let limit = if busy {
+                PollCapacity::BUSY
+            } else {
+                PollCapacity::FULL
+            };
+            self.hold_failed_polls(batch, limit);
+        }
+    }
 }
 
 /// One log line for a tick that could not be stored (C3 R6, R9): the class is
@@ -1642,6 +1810,7 @@ impl RequestLog {
             // A resend the reservation did not cover (R27, R47): the first request
             // went out and was answered 401, and the resend was not sent.
             Err(CollectorError::FleetResendWithheld) => ("resend_withheld".to_owned(), Some(401)),
+            Err(CollectorError::FleetRefreshDeferred) => ("refresh_deferred".to_owned(), None),
             Err(error) => (
                 format!("{:?}", classify(error, kind, self.mode)),
                 http_status_of(error),

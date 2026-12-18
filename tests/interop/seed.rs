@@ -45,6 +45,10 @@ use tesatlas_hub::{
 };
 use uuid::Uuid;
 
+#[cfg(feature = "interop-fixture")]
+#[path = "native_http.rs"]
+pub mod native_http;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const OBSERVED_AT_MS: i64 = 1_788_566_400_000;
 /// The later observation `advance` writes: the newest time any fixture
@@ -170,11 +174,24 @@ pub fn prepare_with_scenario_and_source_id(
     scenario: FixtureScenario,
     source_id: Uuid,
 ) -> Result<PreparedFixture> {
+    prepare_with_current_time(root, port, scenario, source_id, OBSERVED_AT_MS)
+}
+
+/// Set only the two synthetic current observations. Leave every historical
+/// drive, charge and pack on the fixed scenario timeline.
+pub fn prepare_with_current_time(
+    root: &Path,
+    port: u16,
+    scenario: FixtureScenario,
+    source_id: Uuid,
+    current_at_ms: i64,
+) -> Result<PreparedFixture> {
     prepare_with_vehicle_identities(
         root,
         port,
         scenario,
         source_id,
+        current_at_ms,
         [
             FixtureVehicleIdentity {
                 vehicle_id: DEFAULT_PRIMARY_VEHICLE_ID,
@@ -226,6 +243,7 @@ pub fn prepare_with_scenario_source_and_primary_vehicle(
         port,
         scenario,
         source_id,
+        OBSERVED_AT_MS,
         [
             FixtureVehicleIdentity {
                 vehicle_id: primary_vehicle_id,
@@ -248,8 +266,13 @@ fn prepare_with_vehicle_identities(
     port: u16,
     scenario: FixtureScenario,
     source_id: Uuid,
+    current_at_ms: i64,
     vehicle_identities: [FixtureVehicleIdentity<'_>; 2],
 ) -> Result<PreparedFixture> {
+    let later_at_ms = current_at_ms
+        .checked_add(LATER_OBSERVED_AT_MS - OBSERVED_AT_MS)
+        .filter(|_| current_at_ms >= OBSERVED_AT_MS)
+        .ok_or("invalid fixture observation time")?;
     if !root.is_absolute() || port == 0 {
         return Err("fixture requires an absolute new directory and nonzero port".into());
     }
@@ -266,7 +289,7 @@ fn prepare_with_vehicle_identities(
     // serves the summary at this time, so every pinned value stays served.
     write_private(
         &data_dir.join(tesatlas_hub::server::FIXTURE_SUMMARY_CLOCK_FILE),
-        format!("{LATER_OBSERVED_AT_MS}\n").as_bytes(),
+        format!("{later_at_ms}\n").as_bytes(),
     )?;
     let key = load_or_create_cursor_key(&data_dir)?;
     let mut source = store.register_source(
@@ -443,13 +466,13 @@ fn prepare_with_vehicle_identities(
         publish_updates_schema_22(&store, &manifest, &noop)?;
         if index == 0 {
             store.append_observation(&ObservationInput {
-                source_id:source.source_id,vehicle_id,observed_at_ms:OBSERVED_AT_MS,
+                source_id:source.source_id,vehicle_id,observed_at_ms:current_at_ms,
                 payload:json!({"record_type":"owner_api_vehicle_data_v1","source_vehicle_state":"online","display_name":name,
                     "vehicle_data":{"drive_state":{"speed":10,"active_route_miles_to_arrival":12.5},
                         "charge_state":{"battery_level":0,"est_battery_range":100.0,"charging_state":"Disconnected","scheduled_charging_start_time":1788570000_i64},
                         "climate_state":{"inside_temp":21.5,"outside_temp":null},
                         "vehicle_state":{"locked":true,"odometer":10000.0}}})
-            },OBSERVED_AT_MS)?;
+            },current_at_ms)?;
         }
     }
     #[cfg(feature = "interop-fixture")]
@@ -1165,6 +1188,15 @@ pub fn advance(root: &Path) -> Result<()> {
     {
         return Err("synthetic scenario required".into());
     }
+    let later_at_ms = expected["later_current"]["observed_at_ms"]
+        .as_i64()
+        .ok_or("later fixture observation required")?;
+    if later_at_ms < LATER_OBSERVED_AT_MS
+        || expected["current"]["observed_at_ms"].as_i64()
+            != later_at_ms.checked_sub(LATER_OBSERVED_AT_MS - OBSERVED_AT_MS)
+    {
+        return Err("fixture observation interval changed".into());
+    }
     write_private(&root.join("advance.started"), b"single owned update\n")?;
     let data_dir = root.join("hub");
     let store = HubStore::initialize(&data_dir)?;
@@ -1177,16 +1209,16 @@ pub fn advance(root: &Path) -> Result<()> {
     )?;
     let vehicle_id = Uuid::parse_str("11111111-1111-4111-8111-111111111111")?;
     store.append_observation(&ObservationInput {
-        source_id: source.source_id, vehicle_id, observed_at_ms: LATER_OBSERVED_AT_MS,
+        source_id: source.source_id, vehicle_id, observed_at_ms: later_at_ms,
         payload: json!({"record_type":"owner_api_vehicle_data_v1","source_vehicle_state":"online",
             "vehicle_data":{"charge_state":{"battery_level":1},
                 "climate_state":{"inside_temp":22.5,"outside_temp":null}}})
-    }, LATER_OBSERVED_AT_MS)?;
+    }, later_at_ms)?;
     store.checkpoint_catalogue_for_immutable_read()?;
     drop(store);
     let reopened = HubStore::initialize(&data_dir)?;
     let observations = reopened.current_observations_for_vehicle(vehicle_id)?;
-    if observations.iter().map(|item| item.observed_at_ms).max() != Some(LATER_OBSERVED_AT_MS) {
+    if observations.iter().map(|item| item.observed_at_ms).max() != Some(later_at_ms) {
         return Err("later observation did not survive reopen".into());
     }
     let db = rusqlite::Connection::open_with_flags(
@@ -1212,7 +1244,7 @@ pub fn advance(root: &Path) -> Result<()> {
     write_private(
         &root.join("advance.json"),
         &serde_json::to_vec(&json!({
-        "status":"passed","observed_at_ms":LATER_OBSERVED_AT_MS,"charge":preserved,
+        "status":"passed","observed_at_ms":later_at_ms,"charge":preserved,
         "provenance":"synthetic-owned-store-reopen"}))?,
     )?;
     Ok(())

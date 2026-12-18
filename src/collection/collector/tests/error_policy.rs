@@ -1600,6 +1600,103 @@ async fn ct67_three_fleet_reads_with_an_expired_token_cause_one_refresh_and_no_f
     assert_eq!(with_new, 3, "{sent:?}");
 }
 
+// #155. The first data request refreshes on a 401. With a long tick,
+// another request can cross the successor's lead time or its expiry.
+#[tokio::test]
+async fn ct67_one_fleet_refresh_covers_a_tick_even_across_the_next_lead_time() {
+    let bed = ct67_bed().await;
+    let start = SystemTime::now();
+    let mut tick = TickRefresh {
+        test_now: Some(start),
+        ..TickRefresh::default()
+    };
+    let read = async |tick: &TickRefresh| {
+        fleet_vehicle_data_with_auth(
+            &bed.api,
+            &bed.auth_api,
+            &bed.manager,
+            &bed.vehicles[0],
+            true,
+            CountedStart::admitted(None, RequestCategory::Data),
+            tick,
+        )
+        .await
+    };
+    read(&tick).await.expect("refresh and resend");
+    assert_eq!(bed.wire.token_requests.load(Ordering::SeqCst), 1);
+    tick.test_now = Some(start + Duration::from_secs(28_799));
+    read(&tick).await.expect("the replacement is still valid");
+    assert_eq!(bed.wire.token_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(bed.wire.data_authorisations.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn ct67_an_expired_replacement_keeps_the_next_request_due_and_unbilled() {
+    let bed = ct67_bed().await;
+    bed.manager.lock().await.mark_refresh_due();
+    let start = SystemTime::now();
+    let mut tick = TickRefresh {
+        test_now: Some(start),
+        ..TickRefresh::default()
+    };
+    let ledger = LedgerBed::fleet(1_000, utc_ms(2026, 10, 15, 0));
+    ledger.reserve(&[(RequestCategory::Data, 3), (RequestCategory::State, 1)]);
+    let read = async |tick: &TickRefresh| {
+        assert_eq!(
+            ledger.ledger.start(RequestCategory::Data),
+            Admission::Admitted
+        );
+        fleet_vehicle_data_with_auth(
+            &bed.api,
+            &bed.auth_api,
+            &bed.manager,
+            &bed.vehicles[0],
+            true,
+            CountedStart::admitted(Some(&ledger.ledger), RequestCategory::Data),
+            tick,
+        )
+        .await
+    };
+    read(&tick).await.expect("proactive refresh");
+    let expiry = start + Duration::from_secs(28_800);
+    tick.test_now = Some(expiry);
+    let deferred = read(&tick)
+        .await
+        .expect_err("no request with an expired replacement");
+    assert!(matches!(deferred, CollectorError::FleetRefreshDeferred));
+    assert_eq!(
+        ledger.ledger.start(RequestCategory::State),
+        Admission::Admitted
+    );
+    let deferred = fleet_list_vehicles_with_auth(
+        &bed.api,
+        &bed.auth_api,
+        &bed.manager,
+        true,
+        Some(&ledger.ledger),
+        &tick,
+    )
+    .await
+    .expect_err("the same budget covers discovery");
+    assert!(matches!(deferred, CollectorError::FleetRefreshDeferred));
+    assert_eq!(bed.wire.token_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(bed.wire.data_authorisations.lock().unwrap().len(), 1);
+    for (kind, sent) in [(RequestCategory::State, 0), (RequestCategory::Data, 1)] {
+        let count = ledger.ledger.lock().counts[kind.index()];
+        assert_eq!(
+            (count.sent, count.billable, count.in_flight),
+            (sent, sent, 0)
+        );
+    }
+    let next = TickRefresh {
+        test_now: Some(expiry),
+        ..TickRefresh::default()
+    };
+    read(&next).await.expect("renew on the next tick");
+    assert_eq!(bed.wire.token_requests.load(Ordering::SeqCst), 2);
+    assert_eq!(bed.wire.data_authorisations.lock().unwrap().len(), 2);
+}
+
 #[tokio::test]
 async fn ct67_an_observer_makes_no_refresh_and_no_resend() {
     let bed = ct67_bed().await;

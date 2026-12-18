@@ -52,6 +52,7 @@ struct RecordedRequest {
 #[derive(Clone, Copy)]
 enum FakeResponse {
     Normal,
+    VehicleIdentity(&'static str),
     Oversized,
     ProviderError,
     OversizedProviderError,
@@ -227,6 +228,9 @@ async fn fake_handler(State(state): State<FakeState>, request: Request<Body>) ->
             return (StatusCode::GATEWAY_TIMEOUT, "").into_response();
         }
         FakeResponse::Normal => {}
+        FakeResponse::VehicleIdentity(fields) => {
+            return (StatusCode::OK, format!(r#"{{"response":{fields}}}"#)).into_response();
+        }
         FakeResponse::Reflecting { access, refresh } => {
             if route_path.ends_with("/vehicle_data") {
                 return (StatusCode::OK, reflecting_vehicle_data(access, refresh)).into_response();
@@ -1955,5 +1959,53 @@ mod egress_window_end {
             })
             .await;
         assert_eq!(sent, Err(egress::Cut::Deadline));
+    }
+}
+
+#[tokio::test]
+async fn fleet_vehicle_data_checks_the_requested_vin_independently_of_both_provider_ids() {
+    let token = FleetAccessToken::new(TEST_TOKEN).unwrap();
+    let refresh = FleetRefreshToken::new(TEST_REFRESH_TOKEN).unwrap();
+    let requested = VehicleVin::parse(TEST_VIN).unwrap();
+    let rest_id = VehicleId::try_from_i64(70).unwrap();
+    for (fields, accepted) in [
+        (r#"{"vin":"5YJ3E1EA7KF000002"}"#, false),
+        (r#"{"id":null,"vin":"5YJ3E1EA7KF000002"}"#, false),
+        (r#"{"id":70,"vin":"5YJ3E1EA7KF000002"}"#, false),
+        (r#"{"id":70,"vin":42}"#, false),
+        (r#"{"id":70,"vin":[]}"#, false),
+        (r#"{"id":70,"vin":"truncated"}"#, false),
+        (r#"{"id":71,"vin":"5YJ3E1EA7KF000001"}"#, false),
+        (
+            r#"{"id":70,"vehicle_id":71,"vin":"5YJ3E1EA7KF000001"}"#,
+            true,
+        ),
+        (r#"{"vehicle_id":71,"vin":"5yj3e1ea7kf000001"}"#, true),
+        (r#"{"id":70,"vin":null}"#, true),
+        (r#"{"id":70}"#, true),
+    ] {
+        let fake = FakeServer::spawn(FakeResponse::VehicleIdentity(fields)).await;
+        let result = fake
+            .fleet_client()
+            .vehicle_data(&token, &refresh, rest_id, &requested)
+            .await;
+        if accepted {
+            assert_eq!(
+                result.expect("matching or absent identity").vehicle_id(),
+                rest_id
+            );
+        } else {
+            assert!(
+                matches!(result, Err(FleetApiError::InvalidResponse)),
+                "unexpected acceptance for {fields}"
+            );
+        }
+        let requests = fake.state.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0]
+                .path
+                .starts_with(&format!("/api/1/vehicles/{TEST_VIN}/vehicle_data?"))
+        );
     }
 }

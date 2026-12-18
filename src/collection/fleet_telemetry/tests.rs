@@ -794,6 +794,129 @@ fn delayed_frame_of_an_ended_connection_is_regressed() {
 }
 
 #[test]
+fn a_newer_explicit_connection_survives_a_delta_then_a_late_disconnect() {
+    let mut a = FleetTelemetryAccumulator::empty(VIN).unwrap();
+    a.apply_json(&connectivity_with(T0, "CONNECTED", Some("c1")))
+        .unwrap();
+    a.apply_json(&transaction(T0 + 10, soc(80))).unwrap();
+    a.apply_json(&connectivity_with(T0 + 30, "CONNECTED", Some("c1")))
+        .unwrap();
+    a.apply_json(&transaction(
+        T0 + 40,
+        json!({"Heading": {"intValue": "90"}}),
+    ))
+    .unwrap();
+    let mut a = FleetTelemetryAccumulator::restore_complete(&a.encode_complete().unwrap()).unwrap();
+    let s = a
+        .apply_json(&connectivity_with(T0 + 20, "DISCONNECTED", None))
+        .unwrap();
+    assert_eq!(s.regressed_fields, ["Connectivity"]);
+    assert_eq!(a.connection_id.as_deref(), Some("c1"));
+    assert_eq!(s.owner_data["charge_state"]["usable_battery_level"], 80);
+}
+
+#[test]
+fn first_delayed_signal_is_not_dated_by_an_unrelated_group_member() {
+    let mut a = FleetTelemetryAccumulator::empty(VIN).unwrap();
+    a.apply_json(&transaction(T0 + 50, soc(80))).unwrap();
+    let bytes = a.encode_complete().unwrap();
+    let mut a = FleetTelemetryAccumulator::restore_complete(&bytes).unwrap();
+    let limit = json!({"ChargeLimitSoc": {"intValue": "90"}});
+    let fresh = a.apply_json(&transaction(T0 + 20, limit.clone())).unwrap();
+    assert_eq!(fresh.updated_fields, ["ChargeLimitSoc"]);
+    assert_eq!(fresh.owner_data["charge_state"]["charge_limit_soc"], 90);
+    assert_eq!(fresh.owner_data["charge_state"]["timestamp"], T0 + 50);
+    let old = a.apply_json(&transaction(T0 + 10, limit)).unwrap();
+    assert_eq!(old.regressed_fields, ["ChargeLimitSoc"]);
+    let alias = json!({"UsableBatteryLevel": {"intValue": "40"}});
+    let old = a.apply_json(&transaction(T0 + 10, alias)).unwrap();
+    assert_eq!(old.regressed_fields, ["UsableBatteryLevel"]);
+    assert_eq!(old.owner_data["charge_state"]["usable_battery_level"], 80);
+}
+
+#[test]
+fn delayed_connection_end_keeps_only_newer_signals_even_after_restart() {
+    for (status, id) in [("DISCONNECTED", None), ("CONNECTED", Some("c2"))] {
+        let mut a = FleetTelemetryAccumulator::empty(VIN).unwrap();
+        a.apply_json(&connectivity_with(T0, "CONNECTED", Some("c1")))
+            .unwrap();
+        a.apply_json(&transaction(
+            T0 + 10,
+            json!({
+                "Soc": {"intValue": "80"},
+                "PackVoltage": {"doubleValue": 400.0},
+                "ACChargingPower": {"doubleValue": 7.0}
+            }),
+        ))
+        .unwrap();
+        a.apply_json(&transaction(
+            T0 + 30,
+            json!({
+                "ChargeLimitSoc": {"intValue": "90"},
+                "PackCurrent": {"doubleValue": -40.0}
+            }),
+        ))
+        .unwrap();
+        let frame = connectivity_with(T0 + 20, status, id);
+        let s = a.apply_json(&frame).unwrap();
+        assert_eq!(a.connection_boundary_ms, Some(T0 + 20));
+        assert_eq!(s.owner_data["state"], "online");
+        assert_eq!(s.owner_data["charge_state"]["charge_limit_soc"], 90);
+        assert!(
+            s.owner_data["charge_state"]
+                .get("usable_battery_level")
+                .is_none()
+        );
+        assert_eq!(charger_power(&s.owner_data), None);
+        assert!(s.owner_data["drive_state"].get("power").is_none());
+        let mut a =
+            FleetTelemetryAccumulator::restore_complete(&a.encode_complete().unwrap()).unwrap();
+        assert_eq!(
+            a.apply_json(&frame).unwrap().regressed_fields,
+            ["Connectivity"]
+        );
+        let old = a.apply_json(&transaction(T0 + 15, soc(75))).unwrap();
+        assert_eq!(old.regressed_fields, ["Soc"]);
+        let s = a
+            .apply_json(&transaction(
+                T0 + 40,
+                json!({
+                    "PackVoltage": {"doubleValue": 350.0},
+                    "ChargerPower": {"doubleValue": 3.0}
+                }),
+            ))
+            .unwrap();
+        assert_eq!(s.owner_data["drive_state"]["power"], 14.0);
+        assert_eq!(charger_power(&s.owner_data), Some(3.0));
+    }
+}
+
+#[test]
+fn unavailable_specific_power_does_not_reenable_generic_on_that_connection() {
+    let mut a = FleetTelemetryAccumulator::empty(VIN).unwrap();
+    a.apply_json(&transaction(
+        T0,
+        json!({"DCChargingPower": {"doubleValue": 42.0}}),
+    ))
+    .unwrap();
+    a.apply_json(&transaction(
+        T0 + 10,
+        json!({"DCChargingPower": {"invalid": true}}),
+    ))
+    .unwrap();
+    let mut a = FleetTelemetryAccumulator::restore_complete(&a.encode_complete().unwrap()).unwrap();
+    let generic = json!({"ChargerPower": {"doubleValue": 5.0}});
+    let s = a
+        .apply_json(&transaction(T0 + 20, generic.clone()))
+        .unwrap();
+    assert_eq!(charger_power(&s.owner_data), None);
+    a.apply_json(&connectivity_with(T0 + 30, "CONNECTED", Some("new")))
+        .unwrap();
+    let s = a.apply_json(&transaction(T0 + 40, generic)).unwrap();
+    assert_eq!(charger_power(&s.owner_data), Some(5.0));
+}
+
+#[test]
 fn group_timestamp_is_the_newest_key_watermark() {
     let mut accumulator = FleetTelemetryAccumulator::empty(VIN).unwrap();
     accumulator

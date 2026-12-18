@@ -460,51 +460,119 @@ async fn t28_an_observer_s_stream_rejection_is_a_wait_and_never_a_refresh() {
     server.abort();
 }
 
-/// R24: a refresh whose answer cannot be written is kept and written again; it is
-/// not a loss of the credential. The previous pair stays in use while it is usable,
-/// no second token request is sent, and the account is not stopped.
+/// R24: a pending write leaves an independently usable pair available.
 #[tokio::test]
 async fn a_failed_write_of_a_refreshed_pair_is_retried_and_stops_nothing() {
+    assert_successor_write_recovery(false).await;
+}
+
+/// R39: the same write retry cannot re-admit a pair the account rejected.
+#[tokio::test]
+async fn a_confirmed_stream_rejection_waits_for_the_successor_write() {
+    assert_successor_write_recovery(true).await;
+}
+
+async fn assert_successor_write_recovery(rejected: bool) {
     let (fake, base, client, server) = auth_fake().await;
-    let (expires, next) = not_due_schedule();
+    let env = FixedAuthEnv::new();
+    let now = env.now.load(Ordering::SeqCst);
+    let next = if rejected { now + 10_800 } else { now - 10 };
     let auth = crate::legacy_auth::LegacyAuth::for_test(
         base.join("oauth2/v3").unwrap(),
         "stored-access",
         "stored-refresh",
     )
-    .with_test_schedule(expires, next);
+    .with_test_schedule(now + 18_000, next);
+    let writes = Arc::new(AtomicUsize::new(0));
+    let attempts = Arc::clone(&writes);
+    let manager = LegacyAuthManager::for_test_with_env(
+        auth,
+        Arc::new(move |_, _| {
+            if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(CredentialError::LegacyTokenStateWrite)
+            } else {
+                Ok(())
+            }
+        }),
+        Arc::clone(&env) as Arc<dyn crate::legacy_auth::attempt::AuthEnv>,
+    );
     let collection_auth = CollectionAuth::Legacy {
-        manager: Arc::new(tokio::sync::Mutex::new(LegacyAuthManager::for_test(
-            auth,
-            Arc::new(|_, _| Err(CredentialError::LegacyTokenStateWrite)),
-        ))),
+        manager: Arc::new(tokio::sync::Mutex::new(manager)),
         fuse: Arc::new(tokio::sync::Mutex::new(LegacyAuthFuse::default())),
         refresh: Arc::new(LegacyRefreshCoordinator::default()),
         allow_refresh: true,
         region: StreamRegion::Global,
     };
-    fake.reject_all.store(true, Ordering::SeqCst);
-    refresh_after_stream_authentication_rejection(
-        &client,
-        &collection_auth,
-        StreamAuthenticationTransition::Rejected,
-    )
-    .await
-    .expect("the write is retried, not fatal");
+    if rejected {
+        fake.reject_all.store(true, Ordering::SeqCst);
+        refresh_after_stream_authentication_rejection(
+            &client,
+            &collection_auth,
+            StreamAuthenticationTransition::Rejected,
+        )
+        .await
+        .expect("the write is retried, not fatal");
+        fake.reject_all.store(false, Ordering::SeqCst);
+    } else {
+        list_vehicles_counted(&client, &collection_auth, None)
+            .await
+            .expect("scheduled renewal keeps usable access");
+    }
     wait_for_legacy_refresh_before_owner(&collection_auth)
         .await
         .expect("a pending write is not a sensitive failure");
     assert_eq!(fake.token_requests(), 1);
+    assert_eq!(fake.owner_requests(), 1);
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
     let CollectionAuth::Legacy { manager, .. } = &collection_auth;
+    let status = manager.lock().await.status_now();
+    assert_eq!(status.state, AuthState::PersistencePending);
+    assert_eq!(status.collecting, !rejected);
+    let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(now as u64);
+    if rejected {
+        assert_eq!(
+            legacy_auth_wait(&collection_auth, wall),
+            AuthWait::For(Duration::from_secs(5))
+        );
+        assert!(
+            manager
+                .lock()
+                .await
+                .access_token_for_sensitive_use()
+                .is_err()
+        );
+    } else {
+        assert_eq!(legacy_auth_wait(&collection_auth, wall), AuthWait::Ready);
+        assert!(
+            manager
+                .lock()
+                .await
+                .access_token_for_sensitive_use()
+                .is_ok()
+        );
+    }
+    env.advance(4);
+    maintain_legacy_credential(&client, &collection_auth).await;
+    assert_eq!(writes.load(Ordering::SeqCst), 1, "no early retry");
+    env.advance(1);
+    maintain_legacy_credential(&client, &collection_auth).await;
+    assert_eq!(writes.load(Ordering::SeqCst), 2);
+    assert_eq!(manager.lock().await.status_now().state, AuthState::Ready);
     assert_eq!(
-        manager.lock().await.status_now().state,
-        AuthState::PersistencePending
-    );
-    // The previous pair is still handed out while it is usable.
-    assert!(matches!(
-        legacy_auth_wait(&collection_auth, SystemTime::now()),
+        legacy_auth_wait(&collection_auth, wall + Duration::from_secs(5)),
         AuthWait::Ready
-    ));
+    );
+    assert_eq!(fake.owner_requests(), 1, "maintenance sent no account read");
+    list_vehicles_counted(&client, &collection_auth, None)
+        .await
+        .expect("the persisted successor admits a read");
+    assert_eq!(
+        fake.token_requests(),
+        1,
+        "the token exchange was not repeated"
+    );
+    assert_eq!(fake.owner_requests(), 2);
+    assert_eq!(fake.owner_bearers.lock().unwrap().last().unwrap(), "AT1");
     shutdown_legacy_refresh(&collection_auth)
         .await
         .expect("the shutdown keeps its admission");

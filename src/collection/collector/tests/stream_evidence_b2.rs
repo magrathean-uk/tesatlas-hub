@@ -688,6 +688,403 @@ async fn ct31g_a_prior_delivered_discovery_advances_the_evidence() {
 }
 
 #[tokio::test]
+async fn continuous_stream_retries_the_same_frame_after_a_busy_begin() {
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .scope(seam.clone(), async {
+            let mut bed = StreamBed::new();
+            bed.core.scheduler.continuous_recording = true;
+            let start = StreamBed::now_ms();
+            let moving = |stamp| frame(stamp, Some("D"), Some(23), Some(10));
+            bed.dispatch(bed.telemetry(moving(start)));
+            let other = rusqlite::Connection::open(bed.store.database_path()).unwrap();
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            // Release only after the first attempt returns, even on a slow builder.
+            let blocker = std::sync::Mutex::new(Some(other));
+            seam.set_stream_commit_hook(Arc::new(move || {
+                if let Some(db) = blocker.lock().unwrap().take() {
+                    db.execute_batch("ROLLBACK").unwrap();
+                }
+            }));
+            for stamp in [start + 250, start + 500] {
+                bed._events.try_send(bed.telemetry(moving(stamp))).unwrap();
+            }
+            let result = drain_stream_events_with_cache(
+                &bed.store,
+                &mut bed.core.scheduler,
+                std::slice::from_mut(&mut bed.runtime),
+                &mut bed.cache,
+            )
+            .await
+            .expect("retain the blocked frame");
+            assert!(!result.backlog);
+            let db = bed.store.open().unwrap();
+            let mut rows = db
+                .prepare(
+                    "SELECT row_json FROM lifecycle_open_rows WHERE source_table = 'positions'",
+                )
+                .unwrap();
+            let mut stamps = rows
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .map(|row| {
+                    serde_json::from_str::<serde_json::Value>(&row.unwrap()).unwrap()["date_ms"]
+                        .as_i64()
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            stamps.sort_unstable();
+            assert_eq!(stamps, [start, start + 250, start + 500]);
+        })
+        .await;
+}
+
+fn busy_frame_begin() -> CollectorError {
+    CollectorError::Store(StoreError::Begin(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+        None,
+    )))
+}
+
+#[tokio::test]
+async fn a_busy_writer_outlasting_the_retry_budget_keeps_the_accepted_head_and_tail() {
+    let mut bed = StreamBed::new();
+    bed.core.scheduler.continuous_recording = true;
+    let car = core_id(1);
+    let now = bed.core.clock.mono_now();
+    let start = StreamBed::now_ms();
+    let moving = |stamp| frame(stamp, Some("D"), Some(23), Some(10));
+    bed.dispatch(bed.telemetry(moving(start)));
+    // Resume after a poll yielded back to the last retry. The other writer
+    // still owns SQLite. Failing the run here also drops its deferred polls.
+    bed.runtime.hold_front(Box::new(moving(start + 250)), now);
+    bed.runtime.held_frame.as_mut().unwrap().busy = Some(BusyFrameRetry {
+        vehicle: car,
+        due: now,
+        deadline: now,
+        remaining: 1,
+    });
+    let tail = bed.telemetry(moving(start + 500));
+    bed._events.try_send(tail).unwrap();
+    let blocked = rusqlite::Connection::open(bed.store.database_path()).unwrap();
+    blocked.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut drain = drain_stream_events_with_cache(
+        &bed.store,
+        &mut bed.core.scheduler,
+        std::slice::from_mut(&mut bed.runtime),
+        &mut bed.cache,
+    )
+    .await
+    .expect("a busy BEGIN must not terminate the active recorder");
+    assert!(!drain.backlog, "give the scheduler a turn before retrying");
+    assert_eq!(bed.runtime.busy_retry().unwrap().remaining, 0);
+    assert_eq!(bed.runtime.events.len(), 1);
+    blocked.execute_batch("ROLLBACK").unwrap();
+    drain = drain_stream_events_with_cache(
+        &bed.store,
+        &mut bed.core.scheduler,
+        std::slice::from_mut(&mut bed.runtime),
+        &mut bed.cache,
+    )
+    .await
+    .unwrap();
+    assert!(!drain.backlog);
+    assert!(bed.runtime.held_frame.is_none());
+    let db = bed.store.open().unwrap();
+    let stamps: String = db
+        .query_row(
+            "SELECT group_concat(json_extract(row_json, '$.date_ms'), ','
+                ORDER BY json_extract(row_json, '$.date_ms'))
+             FROM lifecycle_open_rows WHERE source_table = 'positions'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stamps, format!("{start},{},{}", start + 250, start + 500));
+}
+
+#[tokio::test]
+async fn a_parked_car_must_not_poll_past_the_first_queued_moving_frame() {
+    for moving in [true, false] {
+        let mut bed = StreamBed::new();
+        bed.core.scheduler.continuous_recording = true;
+        let car = core_id(1);
+        let now = bed.core.clock.mono_now();
+        let state = bed.core.scheduler.vehicles.get_mut(&car).unwrap();
+        assert_eq!(state.phase, PollPhase::Online);
+        state.next_read_due = Some(now);
+        let stamp = StreamBed::now_ms();
+        bed.runtime
+            .hold_front(Box::new(frame(stamp, Some("P"), Some(0), Some(0))), now);
+        // During the blocked parked write a short drive starts. A later
+        // moving snapshot would set the start after these first positions.
+        for index in 1..=20 {
+            let gear = if moving { "D" } else { "P" };
+            let speed = if moving { 18 } else { 0 };
+            let event = bed.telemetry(frame(stamp + 250 * index, Some(gear), Some(speed), Some(0)));
+            bed._events.try_send(event).unwrap();
+        }
+        retry_busy_stream_frame(
+            &bed.store,
+            &mut bed.core.scheduler,
+            &mut bed.runtime,
+            &mut bed.cache,
+            Some(busy_frame_begin()),
+            true,
+        )
+        .await
+        .unwrap();
+        let due = bed
+            .core
+            .scheduler
+            .due_vehicles_with_streams(now, std::slice::from_mut(&mut bed.runtime));
+        if !moving {
+            assert_eq!(due, vec![car], "keep polling for charge changes");
+            continue;
+        }
+        assert!(
+            due.is_empty(),
+            "a poll could overtake the start of the drive"
+        );
+        assert!(!bed.core.scheduler.vehicles[&car].in_flight);
+        assert!(
+            !bed.runtime
+                .busy_retry()
+                .is_some_and(|r| r.awaiting_poll(&bed.core.scheduler, now))
+        );
+        loop {
+            let result = drain_stream_events_with_cache(
+                &bed.store,
+                &mut bed.core.scheduler,
+                std::slice::from_mut(&mut bed.runtime),
+                &mut bed.cache,
+            )
+            .await
+            .unwrap();
+            if !result.backlog {
+                break;
+            }
+        }
+        let positions: i64 = bed
+            .store
+            .open()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM lifecycle_open_rows WHERE source_table = 'positions'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(positions, 20);
+    }
+}
+
+#[tokio::test]
+async fn a_blocked_frame_gives_a_due_charge_poll_a_turn_without_losing_order() {
+    let mut bed = StreamBed::new();
+    bed.core.scheduler.continuous_recording = true;
+    let now = bed.core.clock.mono_now();
+    bed.core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "online"), core_vehicle(2, "online")],
+        now,
+    );
+    let charger = core_id(2);
+    assert_eq!(bed.core.scheduler.due_vehicles(now), vec![charger]);
+    bed.core
+        .scheduler
+        .vehicle_succeeded(charger, PollPhase::Charging, true, now);
+    let due = bed.core.scheduler.vehicles[&charger].next_read_due.unwrap();
+    clock_to(&bed.core, due);
+    let stamp = StreamBed::now_ms();
+    bed.runtime
+        .hold_front(Box::new(frame(stamp, Some("D"), Some(23), Some(4))), due);
+    let tail = bed.telemetry(frame(stamp + 250, Some("D"), Some(25), Some(6)));
+    bed._events.try_send(tail).unwrap();
+    retry_busy_stream_frame(
+        &bed.store,
+        &mut bed.core.scheduler,
+        &mut bed.runtime,
+        &mut bed.cache,
+        Some(busy_frame_begin()),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(bed.stored_frames(), 0, "let the due poll run first");
+    let held = bed.runtime.busy_retry().unwrap();
+    assert_eq!(held.remaining, 7);
+    assert_eq!(held.vehicle, charger);
+    assert!(held.awaiting_poll(&bed.core.scheduler, due));
+    assert!(!held.awaiting_poll(&bed.core.scheduler, held.deadline));
+    // The owner loop can spend another SQLite busy timeout on unrelated
+    // work between the stream drain and the next dispatch.
+    bed.core.clock.advance(Duration::from_secs(5));
+    // The settings pass sees the queued tail before the regular drain.
+    let mut pending = drain_finished_stream_tails(
+        &bed.store,
+        &mut bed.core.scheduler,
+        std::slice::from_mut(&mut bed.runtime),
+        &mut bed.cache,
+    )
+    .await
+    .unwrap();
+    assert!(pending.backlog);
+    let mut budget = DrainBudget::new(Instant::now());
+    let delayed = drain_streams_now(
+        &mut budget,
+        &mut pending,
+        &bed.store,
+        &mut bed.core.scheduler,
+        std::slice::from_mut(&mut bed.runtime),
+        &mut bed.cache,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !delayed.backlog,
+        "an earlier backlog must not cancel the turn granted to the charger"
+    );
+    assert!(!pending.backlog);
+    assert_eq!(bed.stored_frames(), 0, "wait for the actual dispatch");
+    let sent = bed.core.clock.mono_now();
+    // If storage is blocked past the silence threshold, the fallback
+    // sees park before the queued moving frames can reach the store.
+    let driving = core_id(1);
+    let car = bed.core.scheduler.vehicles.get_mut(&driving).unwrap();
+    car.phase = PollPhase::Driving;
+    car.stream.outage_reported = true;
+    car.next_read_due = Some(sent);
+    assert_eq!(
+        bed.core
+            .scheduler
+            .due_vehicles_with_streams(sent, std::slice::from_mut(&mut bed.runtime)),
+        vec![charger],
+        "a parked fallback must not close the held drive"
+    );
+    assert!(!bed.core.scheduler.vehicles[&driving].in_flight);
+    bed.core.clock.advance(Duration::from_secs(2));
+    let pumping = drain_stream_events_with_cache(
+        &bed.store,
+        &mut bed.core.scheduler,
+        std::slice::from_mut(&mut bed.runtime),
+        &mut bed.cache,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !pumping.backlog,
+        "do not spin while the request is in flight"
+    );
+    assert_eq!(bed.stored_frames(), 0);
+    let received = bed.core.clock.mono_now();
+    bed.core
+        .scheduler
+        .vehicle_succeeded(charger, PollPhase::Charging, true, received);
+    let drained = drain_stream_events_with_cache(
+        &bed.store,
+        &mut bed.core.scheduler,
+        std::slice::from_mut(&mut bed.runtime),
+        &mut bed.cache,
+    )
+    .await
+    .unwrap();
+    assert!(!drained.backlog);
+    assert_eq!(
+        bed.store
+            .stream_watermark(bed.cache[&core_id(1)].registered_vehicle_id)
+            .unwrap(),
+        Some(stamp + 250)
+    );
+    let readings: i64 = bed
+        .store
+        .open()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM lifecycle_open_rows WHERE source_table = 'positions'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(readings, 2);
+    let after = bed.core.clock.mono_now();
+    bed.core
+        .scheduler
+        .vehicles
+        .get_mut(&driving)
+        .unwrap()
+        .next_read_due = Some(after);
+    assert_eq!(
+        bed.core
+            .scheduler
+            .due_vehicles_with_streams(after, std::slice::from_mut(&mut bed.runtime)),
+        vec![driving]
+    );
+}
+
+#[tokio::test]
+async fn continuous_stream_keeps_the_head_on_cancellation_and_honours_admission_loss() {
+    let mut bed = StreamBed::new();
+    bed.core.scheduler.continuous_recording = true;
+    let fence = AdmissionFence::default();
+    bed.core.scheduler.guard_writes_with(fence.clone());
+    let queued = bed.core.clock.mono_now();
+    let stamp = StreamBed::now_ms();
+    bed.runtime
+        .hold_front(Box::new(frame(stamp, Some("D"), Some(12), Some(4))), queued);
+    {
+        // Dropping the drain at its only await must leave the frame for the stop.
+        let mut waiting = std::pin::pin!(retry_busy_stream_frame(
+            &bed.store,
+            &mut bed.core.scheduler,
+            &mut bed.runtime,
+            &mut bed.cache,
+            Some(busy_frame_begin()),
+            false,
+        ));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+    }
+    let held = bed
+        .runtime
+        .held_frame
+        .as_ref()
+        .unwrap()
+        .refused
+        .as_ref()
+        .unwrap();
+    assert_eq!((held.0.timestamp_ms, held.1), (stamp, queued));
+    fence.set();
+    let error = retry_busy_stream_frame(
+        &bed.store,
+        &mut bed.core.scheduler,
+        &mut bed.runtime,
+        &mut bed.cache,
+        Some(busy_frame_begin()),
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, CollectorError::SensitiveAccessUnavailable));
+    assert_eq!(bed.stored_frames(), 0);
+}
+
+#[test]
+fn continuous_stream_does_not_retry_failed_writes_or_other_begin_errors() {
+    assert!(busy_capture_begin(&busy_frame_begin()));
+    assert!(!busy_capture_begin(&CollectorError::Store(
+        StoreError::LifecycleWrite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            None,
+        ),)
+    )));
+    assert!(!busy_capture_begin(&CollectorError::Store(
+        StoreError::Begin(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
+            None,
+        ),)
+    )));
+}
+
+#[tokio::test]
 async fn stream_pace_a_slow_commit_is_logged_with_its_duration() {
     // STREAM-PACE: the collector loop stalled for tens of seconds and the log could
     // not say whether the commits were the cause. A commit over 500 ms is logged with
@@ -1293,4 +1690,103 @@ async fn ssa_r2_new_a_control_only_queue_moves_no_stop_floor() {
     ));
     assert!(mixed[0].next_event().is_none());
     assert!(mixed[0].held_frame.is_none());
+}
+
+#[tokio::test]
+async fn restored_drive_keeps_measured_continuity_across_a_late_online_presence_refresh() {
+    for elapsed in [23_714, 9_802] {
+        let seam = Arc::new(SupervisedCollectorTestSeam::default());
+        SUPERVISED_COLLECTOR_TEST_SEAM
+            .scope(seam, async {
+                let mut bed = TickBed::owner();
+                let hub = bed.store_open_drive().await;
+                let w0 = bed.wall();
+                let id = core_id(1);
+                let vehicle = bed.scheduler.vehicles[&id].vehicle.clone();
+                assert_eq!(vehicle.state, "online");
+                let previous = bed.discovery_row(hub).unwrap().0;
+                bed.advance(Duration::from_secs(22 * 60));
+                let mut batch = bed.plan_no_data_batch();
+                assert_eq!(batch.hub_events.len(), 1);
+                batch.discoveries.push(DiscoveryItem {
+                    vehicle,
+                    received_at_ms: bed.wall(),
+                });
+                batch.snapshots.push(bed.fresh_read_item(w0 + elapsed));
+                bed.commit(batch).await;
+                assert!(bed.discovery_row(hub).unwrap().0 > previous);
+                assert!(bed.no_data_rows().is_empty());
+                assert!(bed.drive_open(hub));
+                assert!(
+                    bed.store
+                        .materialised_history(hub)
+                        .unwrap()
+                        .drives
+                        .is_empty(),
+                    "a repeated online listing must not split the drive before its measured reply"
+                );
+                bed.advance(Duration::from_millis(600_001));
+                assert_eq!(bed.no_data_tick().await.len(), 1);
+                let history = bed.store.materialised_history(hub).unwrap();
+                assert_eq!(history.drives.len(), 1);
+                assert_eq!(history.drives[0].start_date_ms, w0 - 1000);
+                assert_eq!(history.drives[0].end_date_ms, w0 + elapsed);
+                assert_eq!(bed.no_data_rows(), vec![bed.wall()]);
+            })
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn presence_refresh_with_a_stale_reply_cannot_hide_a_real_drive_gap() {
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .scope(seam, async {
+            // When the paired reply is discarded there is still no evidence
+            // on which to defer a pending no-data event.
+            let mut bed = TickBed::owner();
+            let hub = bed.store_open_drive().await;
+            let w0 = bed.wall();
+            bed.advance(Duration::from_secs(22 * 60));
+            let mut batch = bed.plan_no_data_batch();
+            assert_eq!(batch.hub_events.len(), 1);
+            batch.discoveries.push(DiscoveryItem {
+                vehicle: bed.scheduler.vehicles[&core_id(1)].vehicle.clone(),
+                received_at_ms: bed.wall(),
+            });
+            batch.snapshots.push(bed.fresh_read_item(w0 - 3000));
+            bed.commit(batch).await;
+            assert!(!bed.drive_open(hub));
+            assert_eq!(bed.no_data_rows(), vec![bed.wall()]);
+            let history = bed.store.materialised_history(hub).unwrap();
+            assert_eq!(history.drives.len(), 1);
+            assert_eq!(history.drives[0].end_date_ms, w0);
+            assert_eq!(history.positions.len(), 2);
+        })
+        .await
+}
+
+#[tokio::test]
+async fn presence_refresh_does_not_join_drives_separated_on_the_car_clock() {
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    SUPERVISED_COLLECTOR_TEST_SEAM
+        .scope(seam, async {
+            let mut bed = TickBed::owner();
+            let hub = bed.store_open_drive().await;
+            let w0 = bed.wall();
+            bed.advance(Duration::from_secs(22 * 60));
+            let mut batch = bed.plan_no_data_batch();
+            batch.discoveries.push(DiscoveryItem {
+                vehicle: bed.scheduler.vehicles[&core_id(1)].vehicle.clone(),
+                received_at_ms: bed.wall(),
+            });
+            batch.snapshots.push(bed.fresh_read_item(w0 + 600_001));
+            bed.commit(batch).await;
+            assert!(bed.drive_open(hub));
+            assert!(bed.no_data_rows().is_empty());
+            let history = bed.store.materialised_history(hub).unwrap();
+            assert_eq!(history.drives.len(), 1);
+            assert_eq!(history.drives[0].end_date_ms, w0);
+        })
+        .await
 }

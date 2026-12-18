@@ -105,26 +105,42 @@ pub fn start_service_authority(
 /// and its history refresh imports the source again. The always-on era closes
 /// at this start's wall clock. Returns whether the store was the recorder.
 pub fn hand_back_always_on_at_start(config: &crate::config::HubConfig) -> bool {
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX));
-    hand_back_always_on_at(config, now_ms)
+    hand_back_always_on_at(config, wall_clock_ms())
+}
+
+/// Stop service startup if the preceding recording period is still open.
+/// An installation which never recorded has nothing to hand back.
+pub fn require_recorder_handback_at_start(
+    config: &crate::config::HubConfig,
+) -> Result<(), &'static str> {
+    try_hand_back_always_on_at(config, wall_clock_ms())
+        .map(|_| ())
+        .map_err(|_| "recorder handback failed. Check the catalogue and retry before starting another recorder")
 }
 
 /// [`hand_back_always_on_at_start`] at `now_ms`. When the hand-back sealed
 /// what the Hub collected after its last seal, the 1.4 heads that seal left
 /// refused are planned again at once, as after a window's handback.
 pub fn hand_back_always_on_at(config: &crate::config::HubConfig, now_ms: i64) -> bool {
+    try_hand_back_always_on_at(config, now_ms).unwrap_or(false)
+}
+
+fn try_hand_back_always_on_at(
+    config: &crate::config::HubConfig,
+    now_ms: i64,
+) -> Result<bool, crate::db::CoverageError> {
+    use crate::collection::window::controller::try_hand_back_always_on_recording;
+
     if config.collector.mode == crate::config::CollectionMode::AlwaysOn {
-        return false;
+        return Ok(false);
     }
-    let Some(report) = crate::collection::window::hand_back_always_on_recording(&config.data_dir, now_ms) else {
-        return false;
+    let Some(report) = try_hand_back_always_on_recording(&config.data_dir, now_ms)? else {
+        return Ok(false);
     };
     if !report.sealed.is_empty() {
         publish_window_after_handback(&config.data_dir);
     }
-    true
+    Ok(true)
 }
 
 /// The time probe of always-on collection: it is never asked (the controller
@@ -599,6 +615,7 @@ pub fn service_trust_authority(host_id: &str) -> TrustAuthority {
 /// executable); any other process is refused there, before its request is
 /// read, so nothing here runs for it (M02-T11 review).
 pub struct OperatorService {
+    receipts: super::backup_receipts::BackupReceipts,
     controller: Arc<WindowController>,
     backend: Arc<dyn ServiceBackend>,
     kick: Box<dyn Fn() + Send + Sync>,
@@ -628,6 +645,7 @@ impl OperatorService {
             kick,
             trust,
             window_dir: super::window_dir(data_dir),
+            receipts: Default::default(),
             recovery: RecoveryGate::new(false),
             intake: IntakeRecorder::process_wide(),
             shutdown: Arc::new(crate::runtime::shutdown::ShutdownBudget::system()),
@@ -886,6 +904,17 @@ impl OperatorHandler for OperatorService {
                 self.backend
                     .backup_now(destination.as_deref(), password_file.as_deref())
             }
+            OperatorRequest::BackupTracked {
+                request_id,
+                destination,
+                password_file,
+            } => self.receipts.run(request_id, || {
+                self.handle(OperatorRequest::BackupNow {
+                    destination,
+                    password_file,
+                })
+            }),
+            OperatorRequest::BackupResult { request_id } => self.receipts.lookup(request_id),
             OperatorRequest::BackupStatus => self.backend.backup_status(),
             // The repair verbs touch only the Hub's own history and send
             // nothing to Tesla, so they need no window; the stopping and
@@ -1841,9 +1870,11 @@ impl SupervisorThread {
                             retry.outcome(),
                         );
                     }
-                    // A request for a fresh compatibility base (issue #106) that
-                    // is due starts the publication thread when none runs.
-                    if lineage_rebase_spawn_due(controller.lineage_rebase_due(), &mut publications)
+                    // Publish a newly registered recorder even before the
+                    // first closure. Leave a failed publication on its own
+                    // retry timer. Explicit rebase requests retain theirs.
+                    let bootstrap = retry.wait(std::time::Instant::now()).is_none();
+                    if lineage_rebase_spawn_due(controller.publication_due(bootstrap), &mut publications)
                     {
                         spawn_handback_publication(
                             controller.data_dir(),

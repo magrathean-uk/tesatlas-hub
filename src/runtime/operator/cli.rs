@@ -540,14 +540,15 @@ pub enum Command {
         /// Source car ID from 1 to 32767.
         #[arg(long, value_parser = clap::value_parser!(i64).range(1..=i64::from(i16::MAX)))]
         car_id: i64,
-        /// PostgreSQL password file, or `-` for stdin.
+        /// PostgreSQL password file. Use `-` for stdin only with --online-snapshot.
+        /// Direct migration needs stdin to confirm the source has stopped.
         #[arg(long)]
         postgres_password_file: PathBuf,
         /// Import and publish history only; requires --online-snapshot.
         #[arg(long, requires = "online_snapshot")]
         history_only: bool,
         /// Take one live read-only snapshot, never prompt for cutover, and leave Hub stopped.
-        #[arg(long)]
+        #[arg(long, required_if_eq("postgres_password_file", "-"))]
         online_snapshot: bool,
         /// Confirm source application release 4.5.0 or later; database evidence alone cannot prove the application release.
         #[arg(long, required = true, alias = "acknowledge-v4-2-compatible-schema")]
@@ -729,6 +730,9 @@ pub enum Command {
     /// an argument. Refused while another backup runs.
     #[command(name = "backup-now")]
     BackupNow {
+        /// Unique ID for result lookup. Generated if omitted.
+        #[arg(long)]
+        request_id: Option<uuid::Uuid>,
         /// Backup folder (default: `backup.destination`).
         #[arg(long)]
         destination: Option<PathBuf>,
@@ -736,6 +740,12 @@ pub enum Command {
         /// configured source (default: the source `backup.password_source` names).
         #[arg(long)]
         password_file: Option<PathBuf>,
+    },
+    /// Retrieve a manual backup result from the same running service.
+    #[command(name = "backup-result")]
+    BackupResult {
+        #[arg(long)]
+        request_id: uuid::Uuid,
     },
     /// Show the backup schedule's state (forwarded to the running service,
     /// read-only): last good generation, next run, whether a run is going and

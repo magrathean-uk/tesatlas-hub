@@ -129,16 +129,29 @@ fn the_v70_step_adds_the_five_collector_tables_with_their_checks() {
     };
     // The account state is closed, the singleton is one row and the fingerprint
     // is a 64-character digest.
-    let account = "INSERT INTO collector_account_state(singleton_id, mode, config_fingerprint,
-        state, reason_code, since_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, 'x', 0, 0)";
-    assert!(!fails(account, &[&1, &"legacy", &CS_FP_A, &"collecting"]));
-    assert!(fails(account, &[&2, &"legacy", &CS_FP_A, &"collecting"]));
+    let insert_state = |id: i64, mode: &str, fingerprint: &str, state: &str| {
+        connection.execute(
+            "INSERT INTO collector_account_state(singleton_id, mode, config_fingerprint,
+                state, reason_code, since_ms, updated_at_ms) VALUES (?1, ?2, ?3, ?4, 'x', 0, 0)",
+            params![id, mode, fingerprint, state],
+        )
+    };
+    let rejected = |id, mode: &str, fingerprint: &str, state: &str| {
+        let error =
+            insert_state(id, mode, fingerprint, state).expect_err("invalid collector state");
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        );
+    };
+    assert_eq!(insert_state(1, "legacy", CS_FP_A, "collecting").unwrap(), 1);
+    rejected(2, "legacy", CS_FP_A, "collecting");
     connection
         .execute("DELETE FROM collector_account_state", [])
         .unwrap();
-    assert!(fails(account, &[&1, &"legacy", &CS_FP_A, &"suspended"]));
-    assert!(fails(account, &[&1, &"legacy", &"short", &"collecting"]));
-    assert!(fails(account, &[&1, &"other", &CS_FP_A, &"collecting"]));
+    rejected(1, "legacy", CS_FP_A, "suspended");
+    rejected(1, "legacy", "short", "collecting");
+    rejected(1, "other", CS_FP_A, "collecting");
     // A counter cannot bill more than it sent, nor reserve less than it billed.
     let counter = "INSERT INTO collector_request_counters(month, mode, category, sent, billable,
         reserved, updated_at_ms) VALUES ('2026-10', 'fleet_polling', 'data', ?1, ?2, ?3, 0)";
@@ -1771,4 +1784,161 @@ fn issue_187_restore_seal_covers_inherited_charge_samples() {
         coverage_intervals_for_vehicle(&connection, &vehicle_key).unwrap(),
         vec![(opened, last_sample + 1)]
     );
+}
+
+#[test]
+fn continuous_progress_distinguishes_two_cars_frozen_data_discovery_and_sleep() {
+    let (_temporary, store) = cs_store();
+    let first = cs_vehicle(&store, "1");
+    let second = cs_vehicle(&store, "2");
+    let source = store
+        .register_source(
+            &SourceDescriptor::new("owner_api_compat", "local_installation_v1"),
+            CS_W0,
+        )
+        .unwrap();
+    let config = crate::config::CollectorConfig {
+        interval_seconds: 300,
+        online_poll_seconds: 3,
+        ..Default::default()
+    };
+    let timing = RecorderTiming {
+        cadence: config.cadence().unwrap(),
+        owner_wire: true,
+    };
+    let read = |vehicle, at| {
+        let report = store.read_recorder_progress(timing, at, true).unwrap();
+        assert_eq!(report.vehicles.len(), 2);
+        report
+            .vehicles
+            .into_iter()
+            .find(|v| v.vehicle_id == vehicle)
+            .unwrap()
+    };
+    let phase = |phase| {
+        cs_write(
+            &store,
+            &CollectorRowsWrite {
+                now_ms: CS_W0,
+                account: Some(cs_account("collecting", "collecting")),
+                vehicles: vec![
+                    cs_vehicle_row(first, phase, "none", "fixture"),
+                    cs_vehicle_row(second, "driving", "none", "fixture"),
+                ],
+                ..Default::default()
+            },
+        );
+    };
+    let input = |vehicle_id, observed_at_ms, kind: &str| ObservationInput {
+        source_id: source.source_id,
+        vehicle_id,
+        observed_at_ms,
+        payload: serde_json::json!({ "record_type": kind }),
+    };
+    phase("online");
+    let now = CS_W0 + 180_000;
+    let stale = input(first, CS_W0, "owner_api_vehicle_data_v1");
+    store.append_observation(&stale, CS_W0 + 12).unwrap();
+    let written = read(first, CS_W0 + 100)
+        .last_durable_write_ms
+        .expect("a committed write");
+    store
+        .append_observation(&input(second, now, "tesla_stream_update_v1"), now)
+        .unwrap();
+    store
+        .append_observation(&input(first, now, "owner_api_discovery_v1"), now)
+        .unwrap();
+    assert!(!store.append_observation(&stale, now).unwrap().inserted);
+    let frozen = read(first, now);
+    assert_eq!(frozen.last_durable_write_ms, Some(written));
+    assert_eq!(frozen.last_received_at_ms, Some(CS_W0 + 12));
+    assert_eq!(frozen.last_observed_at_ms, Some(CS_W0));
+    assert_eq!(frozen.capture_state, "stalled");
+    assert_eq!(read(second, now).capture_state, "current");
+    phase("asleep");
+    assert_eq!(read(first, now + 12 * 3_600_000).capture_state, "asleep");
+    phase("online");
+    store
+        .append_observation(&input(first, now, "owner_api_vehicle_data_v1"), now)
+        .unwrap();
+    assert_eq!(read(first, now).capture_state, "current");
+    assert_eq!(read(first, now - 65_000).capture_state, "clock_skew");
+}
+
+#[test]
+fn continuous_progress_publishes_only_transactional_marks() {
+    let (_temporary, store) = cs_store();
+    let vehicle = cs_vehicle(&store, "1");
+    let mut connection = store.open().unwrap();
+    let mark = format!("recorder_publish_ms:{vehicle}");
+    let tx = connection.transaction().unwrap();
+    recorder_write_mark(&tx, vehicle, "publish").unwrap();
+    assert!(metadata_value_in(&tx, &mark).unwrap().is_some());
+    tx.rollback().unwrap();
+    assert!(metadata_value_in(&connection, &mark).unwrap().is_none());
+}
+
+#[test]
+fn restarting_with_only_a_vehicle_stop_records_account_downtime() {
+    let (_temporary, store) = cs_store();
+    let vehicle = cs_vehicle(&store, "1");
+    cs_write(
+        &store,
+        &CollectorRowsWrite {
+            now_ms: CS_W0,
+            gap_inserts: vec![CollectorGapInsert {
+                vehicle_id: Some(vehicle),
+                kind: "hub_stopped".to_owned(),
+                started_at_ms: CS_W0,
+                ended_at_ms: None,
+                alert: false,
+            }],
+            ..CollectorRowsWrite::default()
+        },
+    );
+    let start = CS_W0 + 601_000;
+    let resumed = store
+        .begin_collector_run(&CollectorRunStartRequest {
+            mode: "legacy",
+            config_fingerprint: CS_FP_A,
+            start_ms: start,
+            previous_heartbeat_ms: Some(CS_W0),
+            gap_min_ms: 65_000,
+            gap_alert_ms: 600_000,
+        })
+        .unwrap();
+    assert!(
+        !resumed.stopped_gap_closed,
+        "the account had no stop to close"
+    );
+    assert!(resumed.hub_down_inserted);
+    let rows = cs_gaps(&store);
+    assert_eq!(rows.len(), 2);
+    let stop = rows.iter().find(|r| r.vehicle_id == Some(vehicle)).unwrap();
+    assert_eq!(
+        (stop.kind.as_str(), stop.ended_at_ms),
+        ("hub_stopped", None)
+    );
+    let down = rows.iter().find(|r| r.vehicle_id.is_none()).unwrap();
+    assert_eq!(
+        (down.kind.as_str(), down.started_at_ms, down.ended_at_ms),
+        ("hub_down", CS_W0, Some(start))
+    );
+    assert!(down.alert);
+}
+
+#[test]
+fn lifecycle_snapshot_only_opens_a_reader() {
+    let (_temporary, store) = cs_store();
+    let vehicle = cs_vehicle(&store, "1");
+    let before = store.sink_attempts();
+    store.instrumentation().reset();
+    assert_eq!(
+        store.collector_lifecycle_snapshot(vehicle).unwrap(),
+        CollectorLifecycleSnapshot::default()
+    );
+    let counts = store.instrumentation().snapshot();
+    assert_eq!(counts.writable_opens, 0);
+    assert_eq!(counts.read_only_opens, 1);
+    assert_eq!(store.sink_attempts(), before);
 }

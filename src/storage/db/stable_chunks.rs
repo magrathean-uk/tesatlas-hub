@@ -4,7 +4,7 @@
 // (its packs name the head) as before; beside it the Hub keeps a second,
 // stable representation of the same rows whose packs name no head, so an
 // unchanged month is the same object in the next head. The stable manifest
-// is served only to a manifest request that selects 1.8.0. These rows are
+// is served only to a compatible selector (1.8 or 1.9). These rows are
 // part of the pack reference set, so reclaim, repair and backup keep the
 // objects they name.
 
@@ -20,7 +20,25 @@ CREATE TABLE IF NOT EXISTS physical_v3_stable_chunks (
     compressed_bytes INTEGER NOT NULL CHECK(compressed_bytes BETWEEN 1 AND 16777216),
     PRIMARY KEY(vehicle_id, snapshot_id, ordinal)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS physical_v3_stable_chunks_digest ON physical_v3_stable_chunks(sha256);";
+CREATE INDEX IF NOT EXISTS physical_v3_stable_chunks_digest ON physical_v3_stable_chunks(sha256);
+CREATE TABLE IF NOT EXISTS device_bundle_selections (
+    device_id TEXT NOT NULL,
+    vehicle_id TEXT NOT NULL,
+    snapshot_id TEXT NOT NULL CHECK(length(snapshot_id) = 36),
+    stable INTEGER NOT NULL CHECK(stable IN (0, 1)),
+    PRIMARY KEY(device_id, vehicle_id),
+    FOREIGN KEY (device_id, vehicle_id) REFERENCES device_vehicle_grants(device_id, vehicle_id) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+-- A pre-selection binary can serve a different layout during rollback.
+-- Its physical offer upsert must invalidate the previous decision, even if
+-- the clock went back and the lease timestamps did not change. A current
+-- writer records or preserves the choice in the same transaction.
+CREATE TRIGGER IF NOT EXISTS invalidate_bundle_on_physical_offer
+BEFORE INSERT ON device_pack_offers WHEN NEW.kind = 'physical'
+BEGIN
+    DELETE FROM device_bundle_selections
+    WHERE device_id = NEW.device_id AND vehicle_id = NEW.vehicle_id;
+END;";
 
 /// The 1.3.0 bound on the chunks of one manifest.
 const MAX_STABLE_CHUNKS: usize = 1771;
@@ -31,6 +49,28 @@ pub(crate) struct StableChunk {
     pub(crate) ordinal: u32,
     pub(crate) sha256: Sha256Digest,
     pub(crate) compressed_bytes: u64,
+}
+
+// Binds both representations. Old writers do not write this witness; changing
+// either set on rollback invalidates it. Unwitnessed legacy sets are declined.
+fn stable_witness_key(vehicle_id: Uuid, snapshot_id: Uuid) -> String {
+    format!("physical_v3_stable_witness:{vehicle_id}:{snapshot_id}")
+}
+
+fn stable_witness(bound: &[TransportPack], stable: &[StableChunk]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"physical-v3-stable-witness-v1\0");
+    digest.update((bound.len() as u64).to_be_bytes());
+    for pack in bound {
+        digest.update(pack.sha256.as_bytes());
+        digest.update(pack.compressed_bytes.to_be_bytes());
+    }
+    digest.update((stable.len() as u64).to_be_bytes());
+    for chunk in stable {
+        digest.update(chunk.sha256.as_bytes());
+        digest.update(chunk.compressed_bytes.to_be_bytes());
+    }
+    hex::encode(digest.finalize())
 }
 
 /// Whether the stable chunk table exists. A store that has not had its first
@@ -48,10 +88,12 @@ fn physical_v3_stable_chunks_present(connection: &Connection) -> Result<bool, St
 
 fn physical_v3_stable_chunks_table(connection: &Connection) -> Result<(), StoreError> {
     let present = |connection: &Connection| -> Result<bool, StoreError> {
-        physical_v3_stable_chunks_present(connection).map_err(|error| match error {
-            StoreError::Query(error) => StoreError::Migrate(error),
-            other => other,
-        })
+        connection.query_row(
+            "SELECT COUNT(*) = 3 FROM sqlite_schema
+              WHERE (type = 'table' AND name IN ('physical_v3_stable_chunks', 'device_bundle_selections'))
+                 OR (type = 'trigger' AND name = 'invalidate_bundle_on_physical_offer')",
+            [], |row| row.get(0),
+        ).map_err(StoreError::Migrate)
     };
     if present(connection)? {
         return Ok(());
@@ -141,6 +183,7 @@ impl HubStore {
         vehicle_id: Uuid,
         snapshot_id: Uuid,
         chunks: &[StableChunk],
+        bound: &[TransportPack],
     ) -> Result<(), StoreError> {
         if chunks.is_empty()
             || chunks.len() > MAX_STABLE_CHUNKS
@@ -179,6 +222,12 @@ impl HubStore {
                 params![vehicle, snapshot],
             )
             .map_err(StoreError::Query)?;
+        let witness_prefix = format!("physical_v3_stable_witness:{vehicle_id}:");
+        transaction.execute(
+            "DELETE FROM hub_metadata WHERE substr(key, 1, ?1) = ?2 AND substr(key, ?3) != ?4
+               AND substr(key, ?3) NOT IN (SELECT snapshot_id FROM pending_physical_v3_admissions WHERE vehicle_id = ?5)",
+            params![witness_prefix.len() as i64, witness_prefix, (witness_prefix.len() + 1) as i64, snapshot, vehicle],
+        ).map_err(StoreError::Query)?;
         for chunk in chunks {
             transaction
                 .execute(
@@ -194,7 +243,30 @@ impl HubStore {
                 )
                 .map_err(StoreError::Query)?;
         }
+        transaction.execute(
+            "INSERT INTO hub_metadata(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![stable_witness_key(vehicle_id, snapshot_id), stable_witness(bound, chunks)],
+        ).map_err(StoreError::Query)?;
         transaction.commit().map_err(StoreError::Query)
+    }
+
+    pub(crate) fn stable_chunks_match_head(
+        &self,
+        vehicle_id: Uuid,
+        snapshot_id: Uuid,
+        bound: &[TransportPack],
+        chunks: &[StableChunk],
+    ) -> Result<bool, StoreError> {
+        let connection = self.open_read_only_connection()?;
+        let witness: Option<String> = connection
+            .query_row(
+                "SELECT value FROM hub_metadata WHERE key = ?1",
+                [stable_witness_key(vehicle_id, snapshot_id)],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::Query)?;
+        Ok(witness.as_deref() == Some(stable_witness(bound, chunks).as_str()))
     }
 
     /// The stable chunks of head `snapshot_id` in manifest order, or `None`
@@ -205,7 +277,47 @@ impl HubStore {
         vehicle_id: Uuid,
         snapshot_id: Uuid,
     ) -> Result<Option<Vec<StableChunk>>, StoreError> {
-        stable_chunks_in(&self.open_read_only_connection()?, vehicle_id, snapshot_id)
+        let Some(chunks) =
+            stable_chunks_in(&self.open_read_only_connection()?, vehicle_id, snapshot_id)?
+        else {
+            return Ok(None);
+        };
+        for chunk in &chunks {
+            let path = self
+                .packs_dir
+                .join("sha256")
+                .join(format!("{}.sqlite.zst", chunk.sha256));
+            let Ok(descriptor) = open(
+                &path,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+            ) else {
+                return Ok(None);
+            };
+            let mut file = File::from(descriptor);
+            let Ok(before) = file.metadata() else {
+                return Ok(None);
+            };
+            if !before.is_file() || before.len() != chunk.compressed_bytes {
+                return Ok(None);
+            }
+            let key = LineageDigestKey::new(&before, chunk.sha256);
+            if !lineage_digest_verified(&key) {
+                let Ok(digest) = sha256_open_file_hex(&mut file) else {
+                    return Ok(None);
+                };
+                let Ok(after) = file.metadata() else {
+                    return Ok(None);
+                };
+                if LineageDigestKey::new(&after, chunk.sha256) != key
+                    || digest != chunk.sha256.to_string()
+                {
+                    return Ok(None);
+                }
+                remember_verified_lineage_digest(key);
+            }
+        }
+        Ok(Some(chunks))
     }
 
     /// A stable chunk of a vehicle's served public head, for the pack route.
@@ -264,45 +376,69 @@ impl HubStore {
         Ok(None)
     }
 
-    /// After a restart, whether a bundle of head `snapshot_id` for this
-    /// device follows the head's stable manifest: the device holds a live
-    /// offer lease for every stable chunk of the head and not for every
-    /// head-bound one. Stable and head-bound digests never coincide, as their
-    /// metadata differs.
-    pub(crate) fn device_leases_only_stable_chunks_at(
+    /// Before selections were durable both manifests shared one ID and
+    /// only the running process knew which was last. Leases cannot prove
+    /// it: they can overlap, expire or be skipped at the byte budget. An
+    /// unknown representation requires a new manifest or per-digest GETs.
+    pub(crate) fn device_bundle_shape(
         &self,
         device_id: Uuid,
         vehicle_id: Uuid,
         snapshot_id: Uuid,
-        now_ms: i64,
-    ) -> Result<bool, StoreError> {
-        let connection = self.open_read_only_connection()?;
-        if !physical_v3_stable_chunks_present(&connection)? || !device_pack_offers_present(&connection)? {
-            return Ok(false);
+    ) -> Result<Option<BundleShape>, StoreError> {
+        let mut connection = self.open_read_only_connection()?;
+        let tx = connection.transaction().map_err(StoreError::Begin)?;
+        if !physical_v3_stable_chunks_present(&tx)? {
+            return Ok(Some(BundleShape::HeadBound));
         }
-        let leased = |sql: &str| -> Result<(i64, i64), StoreError> {
-            connection
-                .query_row(
-                    sql,
-                    params![device_id.to_string(), vehicle_id.to_string(), snapshot_id.to_string(), now_ms],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(StoreError::Query)
-        };
-        let (stable_total, stable_leased) = leased(
-            "SELECT count(*), count(offer.sha256) FROM physical_v3_stable_chunks AS chunk
-               LEFT JOIN device_pack_offers AS offer
-                 ON offer.sha256 = chunk.sha256 AND offer.device_id = ?1
-                AND offer.vehicle_id = ?2 AND offer.expired = 0 AND offer.expires_at_ms > ?4
-              WHERE chunk.vehicle_id = ?2 AND chunk.snapshot_id = ?3",
-        )?;
-        let (bound_total, bound_leased) = leased(
-            "SELECT count(*), count(offer.sha256) FROM pending_physical_v3_packs AS pack
-               LEFT JOIN device_pack_offers AS offer
-                 ON offer.sha256 = pack.sha256 AND offer.device_id = ?1
-                AND offer.vehicle_id = ?2 AND offer.expired = 0 AND offer.expires_at_ms > ?4
-              WHERE pack.snapshot_id = ?3",
-        )?;
-        Ok(stable_total > 0 && stable_leased == stable_total && bound_leased < bound_total)
+        let present: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+              WHERE type='table' AND name='device_bundle_selections')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Query)?;
+        if present
+            && let Some(shape) = recorded_bundle_shape(&tx, device_id, vehicle_id, snapshot_id)?
+        {
+            return Ok(Some(shape));
+        }
+        let ambiguous: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM physical_v3_stable_chunks
+              WHERE vehicle_id = ?1 AND snapshot_id = ?2)",
+                params![vehicle_id.to_string(), snapshot_id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Query)?;
+        Ok((!ambiguous).then_some(BundleShape::HeadBound))
     }
+}
+
+fn recorded_bundle_shape(
+    connection: &Connection,
+    device_id: Uuid,
+    vehicle_id: Uuid,
+    snapshot_id: Uuid,
+) -> Result<Option<BundleShape>, StoreError> {
+    connection
+        .query_row(
+            "SELECT stable FROM device_bundle_selections
+          WHERE device_id=?1 AND vehicle_id=?2 AND snapshot_id=?3",
+            params![
+                device_id.to_string(),
+                vehicle_id.to_string(),
+                snapshot_id.to_string()
+            ],
+            |row| {
+                Ok(if row.get(0)? {
+                    BundleShape::Stable
+                } else {
+                    BundleShape::HeadBound
+                })
+            },
+        )
+        .optional()
+        .map_err(StoreError::Query)
 }

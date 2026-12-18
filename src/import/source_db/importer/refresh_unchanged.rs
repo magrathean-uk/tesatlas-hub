@@ -11,9 +11,9 @@ pub enum HistoryRefreshScope {
     /// any edit, anywhere, and is what the integrity sweep runs.
     Full,
     /// The tail probe saw an append (or a small-table change) and no edit of
-    /// a position or charge sample: the stored digests below the last stored
-    /// position and charge range are kept, so the cost does not grow with the
-    /// history. Anything it cannot apply incrementally goes to the full path.
+    /// a position or charge sample. Digest the tail and check a bounded
+    /// number of earlier drive ends for late additions. Anything it cannot
+    /// apply incrementally goes to the full path.
     Tail,
     /// The probe saw an edit or deletion of a position or charge sample, which
     /// a v4.5 recorder's elevation back-fill makes of most drives: the last few
@@ -97,11 +97,12 @@ async fn refresh_if_source_unchanged(
     limits: SourceDbReadLimits,
     scope: HistoryRefreshScope,
     notes: &mut HistoryRefreshNotes,
+    route_append: &mut Option<crate::source_db_reader::VerifiedRouteAppend>,
 ) -> Result<Option<SourceDbImportReport>, SourceDbImportError> {
     // Prefer publishing every layer, including the App's packs, whenever
     // the bounded full path can handle the history.
     Ok(refresh_from_checkpoint(
-        store, source, password, request, vehicle_id, limits, limits.maximum_rows, scope, notes,
+        store, source, password, request, vehicle_id, limits, limits.maximum_rows, scope, notes, route_append,
     )
         .await?
         .map(|(report, _)| report))
@@ -139,6 +140,7 @@ async fn refresh_from_checkpoint(
     full_path_rows: usize,
     scope: HistoryRefreshScope,
     notes: &mut HistoryRefreshNotes,
+    route_append: &mut Option<crate::source_db_reader::VerifiedRouteAppend>,
 ) -> Result<Option<(SourceDbImportReport, Option<HistoryViewRefreshStats>)>, SourceDbImportError> {
     let selected_car_id = selected_car_id(request)?;
     let Some((binding, stored)) = store.history_refresh_basis(vehicle_id)? else {
@@ -212,6 +214,15 @@ async fn refresh_from_checkpoint(
                 )
                 .await
             } else {
+                // A neighbouring drive can share the range of an append.
+                // Prove the prefix before closing this checkpoint's snapshot.
+                *route_append = current
+                    .verify_route_append(&stored, changes, lease.client(), selected_car_id_i16, limits)
+                    .await
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(%error, "could not verify the appended positions; invalidating the whole range");
+                        None
+                    });
                 None
             }
         }
@@ -255,9 +266,12 @@ async fn refresh_from_checkpoint(
                 // their routes: drop the routes of the drives this change
                 // names, so none is served stale before the backfill reads it
                 // again. (A failure here only leaves the route as it was.)
-                if !changes.drives.is_empty() {
+                let invalidated = route_append.as_ref()
+                    .and_then(|proof| current.changed_routes(&stored, Some(proof)))
+                    .unwrap_or(changes.drives);
+                if !invalidated.is_empty() {
                     match store.acquire_publication_gate().await {
-                        Ok(gate) => discard_changed_routes(store, &gate, vehicle_id, &changes.drives),
+                        Ok(gate) => discard_changed_routes(store, &gate, vehicle_id, &invalidated),
                         Err(error) => tracing::warn!(%error, "history refresh could not drop changed drive routes"),
                     }
                 }

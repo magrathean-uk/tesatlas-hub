@@ -13,6 +13,14 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 --shell /usr/sbin/nologin gate
 
+COPY tools/fixture_sqlite.py /tmp/fixture_sqlite.py
+RUN curl --fail --silent --show-error --location --proto '=https' \
+        https://sqlite.org/2026/sqlite-amalgamation-3530100.zip -o /tmp/sqlite-amalgamation.zip \
+    && python /tmp/fixture_sqlite.py /tmp/sqlite-amalgamation.zip /opt/fixture-sqlite \
+    && rm /tmp/fixture_sqlite.py /tmp/sqlite-amalgamation.zip
+ENV LD_LIBRARY_PATH=/opt/fixture-sqlite
+RUN python -c 'import sqlite3; assert sqlite3.sqlite_version == "3.53.1"'
+
 WORKDIR /workspace/tesatlas-protocol
 
 COPY --from=uv /uv /uvx /bin/
@@ -25,7 +33,13 @@ COPY profiles ./profiles
 COPY tests ./tests
 COPY tools ./tools
 COPY docs ./docs
+COPY generators/README.md ./generators/README.md
 COPY Dockerfile VERSION LICENSE NOTICE README.md ./
+
+# A checkout extracted with umask 077 supplies mode 0600/0700 files.
+# Keep the sources root-owned and readable by the unprivileged runner.
+RUN chmod a+r Dockerfile VERSION LICENSE NOTICE README.md pyproject.toml uv.lock \
+    && chmod -R a+rX conformance profiles tests tools docs generators
 
 ENV PATH="/workspace/tesatlas-protocol/.venv/bin:${PATH}" \
     UV_OFFLINE=1

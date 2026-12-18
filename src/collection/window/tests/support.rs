@@ -32,7 +32,7 @@ pub struct Rig {
 
 impl Rig {
     pub fn new() -> Self {
-        let tmp = TempDir::new().expect("temp dir");
+        let tmp = crate::private_tempdir().expect("private window fixture");
         let clock = Arc::new(ManualClock::new(T0));
         let anchor = Arc::new(MemoryAnchor::new());
         let probe = Arc::new(ManualProbe::new(0.2));

@@ -4,6 +4,7 @@
 //! range handling.
 
 use super::*;
+use crate::http_range::RangeError;
 
 /// How long after its last change a pack file must have been quiet before a
 /// digest check of it is remembered. A file touched inside the same coarse
@@ -56,9 +57,6 @@ pub(super) struct PackServeCache {
     settle_seconds: i64,
     /// The served physical heads, loaded once per catalogue state.
     pub(super) heads: crate::db::ServedHeadCache,
-    /// Which bootstrap manifest (stable or head-bound) each device was last
-    /// given, for the bundle route (hub-sync-v1@1.8.0).
-    pub(super) stable_bootstraps: super::pack_bundle::StableBootstraps,
     /// Packs read and hashed, for tests that prove a check is not repeated.
     #[cfg(test)]
     pub(super) hashed: std::sync::atomic::AtomicUsize,
@@ -76,7 +74,6 @@ impl PackServeCache {
             verified: Mutex::new(HashMap::new()),
             settle_seconds,
             heads: crate::db::ServedHeadCache::default(),
-            stable_bootstraps: super::pack_bundle::StableBootstraps::default(),
             #[cfg(test)]
             hashed: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -111,20 +108,31 @@ impl PackServeCache {
 /// The `Range` a pack request may be served: none when an `If-Range` names
 /// another representation than this digest's strong ETag (a date included),
 /// so the answer is the full 200 body (RFC 9110, section 13.1.5).
-pub(super) fn pack_range_header(headers: &HeaderMap, digest: Sha256Digest) -> Option<&str> {
-    let range = headers.get(header::RANGE)?.to_str().ok()?;
-    match headers.get(header::IF_RANGE) {
-        None => Some(range),
-        Some(validator) if validator.as_bytes() == format!("\"{digest}\"").as_bytes() => {
-            Some(range)
-        }
-        Some(_) => None,
+pub(super) fn pack_range_header(
+    headers: &HeaderMap,
+    digest: Sha256Digest,
+) -> Result<Option<&str>, RangeError> {
+    let mut fields = headers.get_all(header::RANGE).iter();
+    let Some(first) = fields.next() else {
+        return Ok(None);
+    };
+    if headers
+        .get(header::IF_RANGE)
+        .is_some_and(|tag| tag.as_bytes() != format!("\"{digest}\"").as_bytes())
+    {
+        return Ok(None);
     }
+    // Multiple field lines are one comma-separated value. The pack route
+    // serves one range only. Never return just the first part of a request.
+    if fields.next().is_some() {
+        return Err(RangeError::MultipleRanges);
+    }
+    Ok(first.to_str().ok())
 }
 
 pub(super) async fn stream_pack(
     stored: StoredPack,
-    range_header: Option<&str>,
+    range_header: Result<Option<&str>, RangeError>,
     permit: tokio::sync::OwnedSemaphorePermit,
     device_slot: PackDeviceSlot,
     verify_digest: bool,
@@ -200,7 +208,7 @@ pub(super) async fn stream_pack(
         }
         Some(bytes)
     };
-    let range = match parse_single_range(range_header, metadata.len()) {
+    let range = match range_header.and_then(|field| parse_single_range(field, metadata.len())) {
         Ok(range) => range,
         Err(_) => return range_not_satisfiable(metadata.len()),
     };

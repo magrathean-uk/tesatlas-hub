@@ -90,6 +90,16 @@ fn tree_snapshot(root: &Path) -> Vec<SnapshotEntry> {
     output
 }
 
+// The Hub correctly rejects a group-writable destination even when its
+// parent is private. Create valid test targets independently of the umask.
+fn private_backup_destination(path: &Path) {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(path)
+        .expect("private backup destination");
+}
+
 fn create_fixture() -> (tempfile::TempDir, HubStore) {
     // On macOS TMPDIR may name a volume that ignores ownership. Darwin's
     // per-user temporary directory is private and on the system volume; use
@@ -109,7 +119,7 @@ fn create_fixture() -> (tempfile::TempDir, HubStore) {
             .expect("fixture parent")
     };
     #[cfg(not(target_os = "macos"))]
-    let temporary = tempfile::tempdir().expect("fixture parent");
+    let temporary = crate::private_tempdir().expect("private fixture parent");
     let data = temporary.path().join("source-data");
     let store = HubStore::initialize(&data).expect("source store");
     store
@@ -1340,7 +1350,10 @@ fn restore_refuses_existing_destination_and_leaves_it_untouched() {
     fs::write(destination.join("owner-file"), b"preserve").expect("owner file");
 
     let error = restore_data_backup(&backup, &destination).expect_err("existing destination");
-    assert!(error.to_string().contains("destination_exists"), "{error}");
+    assert!(
+        error.to_string().contains("destination_exists"),
+        "expected existing destination refusal"
+    );
     assert_eq!(
         fs::read(destination.join("owner-file")).expect("preserved owner file"),
         b"preserve"
@@ -1388,8 +1401,8 @@ fn restore_names_a_missing_destination_parent_and_its_repair() {
 
     let error = restore_data_backup(&backup, &destination).expect_err("missing parent");
     let text = error.to_string();
-    assert!(text.contains("destination_parent_missing"), "{text}");
-    assert!(text.contains("no-such-folder"), "{text}");
+    assert!(text.contains("destination_parent_missing"), "expected missing destination parent refusal");
+    assert!(text.contains("no-such-folder"), "repair guidance must identify the missing parent");
     assert!(!temporary.path().join("no-such-folder").exists(), "nothing is created");
 }
 
@@ -1428,6 +1441,9 @@ mod b2;
 
 #[path = "tests/encrypted.rs"]
 mod encrypted;
+
+#[path = "tests/plaintext_retry.rs"]
+mod plaintext_retry;
 
 #[path = "tests/m06_t02.rs"]
 mod m06_t02;
@@ -1690,7 +1706,7 @@ fn backup_restore_kept_archive_round_trip_encrypted() {
     let (temporary, store) = create_fixture();
     let fixture = keep_synthetic_kept_archive(&store);
     let destination = temporary.path().join("kept-encrypted");
-    fs::create_dir(&destination).expect("destination");
+    private_backup_destination(&destination);
     let request = kept_archive_encrypted_request(&destination);
     let created = crate::data_recovery::create_encrypted_backup(&store, &request)
         .expect("create encrypted backup");
@@ -1782,7 +1798,7 @@ fn backup_refuses_a_live_unconverted_legacy_replay_base() {
     assert!(error.to_string().contains(&vehicle_id.to_string()), "{error}");
     assert!(!refused.exists(), "nothing is published");
     let destination = temporary.path().join("legacy-encrypted");
-    fs::create_dir(&destination).expect("destination");
+    private_backup_destination(&destination);
     let request = kept_archive_encrypted_request(&destination);
     let error = crate::data_recovery::create_encrypted_backup(&store, &request)
         .expect_err("the encrypted backup refuses it too")
@@ -1837,7 +1853,7 @@ fn backup_refuses_both_formats_while_an_import_publication_is_pending() {
     assert!(error.contains("finishes the publication locally"), "{error}");
     assert!(!refused.exists(), "nothing is published");
     let destination = temporary.path().join("pending-encrypted");
-    fs::create_dir(&destination).expect("destination");
+    private_backup_destination(&destination);
     let request = kept_archive_encrypted_request(&destination);
     let error = crate::data_recovery::create_encrypted_backup(&store, &request)
         .expect_err("the encrypted backup refuses it too")
@@ -1855,7 +1871,7 @@ fn encrypted_backup_refuses_a_kept_archive_changed_or_missing() {
     let (temporary, store) = create_fixture();
     let fixture = keep_synthetic_kept_archive(&store);
     let destination = temporary.path().join("kept-changed");
-    fs::create_dir(&destination).expect("destination");
+    private_backup_destination(&destination);
     let request = kept_archive_encrypted_request(&destination);
     let live = store.packs_dir().join("physical-kept").join(&fixture.archive_name);
     let changed = live.clone();
@@ -1883,4 +1899,45 @@ fn encrypted_backup_refuses_a_kept_archive_changed_or_missing() {
     assert!(error.contains("physical-kept"), "{error}");
     assert!(create_data_backup(&store, &temporary.path().join("kept-missing")).is_err());
     assert!(!temporary.path().join("kept-missing").exists());
+}
+
+#[test]
+fn streamed_kept_directory_is_bounded_by_the_catalogue_inventory() {
+    let temp = crate::private_tempdir().unwrap();
+    let data = temp.path();
+    let folder = data.join("packs/physical-kept");
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut files = kept_archive::KeptFiles::new();
+    let generation = Uuid::from_u128(10_001);
+    let content = b"kept";
+    let digest = sha256_bytes_hex(content);
+    for id in 1..=LISTED_FORMAT_MAX_MEMBERS / 2 + 9 {
+        let vehicle = Uuid::from_u128(id as u128);
+        for suffix in ["kept", "source.json"] {
+            let name = format!("{vehicle}.{generation}.{suffix}");
+            let path = folder.join(&name);
+            fs::write(&path, content).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            files.insert(
+                name.clone(),
+                crate::db::PhysicalV3KeptFile {
+                    name,
+                    bytes: Some(4),
+                    sha256: digest.clone(),
+                },
+            );
+        }
+    }
+    assert_eq!(
+        kept_archive::validate_kept_directory(data, &files).unwrap(),
+        4 * files.len() as u64
+    );
+    let extra = folder.join("extra");
+    fs::write(&extra, content).unwrap();
+    assert!(kept_archive::validate_kept_directory(data, &files).is_err());
+    fs::remove_file(extra).unwrap();
+    let known = folder.join(files.first_key_value().unwrap().0);
+    fs::write(&known, b"lost").unwrap();
+    assert!(kept_archive::validate_kept_directory(data, &files).is_err());
 }

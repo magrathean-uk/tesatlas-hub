@@ -2,9 +2,10 @@
 
 ## Contract input and regeneration
 
-The SDK is generated and tested against the Protocol profile `hub-http-v1@1.3.0`.
-The generator reads `../protocol/profiles/hub-http-v1/1.3.0` in place. There is no
-vendored copy and no lock file. Generation emits only `src/generated/hub-protocol.ts`
+The SDK uses `hub-http-v1@1.3.0` with the
+[1.3.1 readiness correction](../../protocol/docs/reference/current-hub.md#readiness-correction).
+The generator stages the verified 1.3.0 profile in a temporary directory and
+replaces only the readiness definition for both OpenAPI and Ajv. Generation emits only `src/generated/hub-protocol.ts`
 (OpenAPI types), `src/generated/hub-validators.js` (standalone Ajv validators), and
 `src/generated/hub-validators.d.ts`.
 
@@ -13,11 +14,11 @@ npm run protocol:generate
 npm run protocol:check
 ```
 
-`protocol:check` verifies that the profile's `SHA256SUMS` lists exactly the files in
-the profile directory and that every digest matches, then regenerates into a
-temporary directory and compares the three generated files byte for byte with the
-committed ones. A change to a profile file makes it fail until the outputs are
-regenerated; do not hand-edit generated files.
+`protocol:check` verifies the pinned manifests, the exact files and each digest
+in both directories. It checks the correction's parent before regenerating and
+comparing all three files byte for byte. Keep the 1.3.0 discovery identity.
+Readiness must agree with the response status. A structured `503` preserves
+`credential_store_error`. An empty timeout remains a transient HTTP failure.
 
 ## Hub profile
 

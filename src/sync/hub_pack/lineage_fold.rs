@@ -19,6 +19,10 @@ const LINEAGE_FOLD_PACK: &str = "lineage-fold-pack.sqlite";
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static LINEAGE_FOLD_FAIL_OPEN: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+    pub(crate) static LINEAGE_FOLD_FAIL_READ: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
     /// Test only (REV-CX-ISS106 finding 3): the decoded copy of a pack is
     /// created, but every write to it fails, as on a full scratch volume.
     pub(crate) static LINEAGE_FOLD_DECODED_WRITE_FAILS: std::cell::Cell<bool> =
@@ -431,6 +435,37 @@ fn fold_inexact(message: impl Into<String>) -> LineageFoldError {
 
 fn fold_damaged(pack: &TransportPack, message: impl std::fmt::Display) -> LineageFoldError {
     LineageFoldError::Damaged(format!("pack {}: {message}", pack.sha256))
+}
+
+fn fold_source_error(pack: &TransportPack, path: &Path, source: io::Error) -> LineageFoldError {
+    if source.kind() == io::ErrorKind::NotFound {
+        return fold_damaged(pack, source);
+    }
+    LineageFoldError::Scratch(ProjectionPackError::ReadSource {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+/// The verifier and decoder can both wrap a read as a format error. Keep
+/// the original file error separately so a local failure cannot condemn
+/// a valid head. Do not mistake a bad frame or digest for a file error.
+struct FoldSource {
+    file: File,
+    failure: Option<io::Error>,
+}
+
+impl Read for FoldSource {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.file.read(buffer).map_err(|error| {
+            if error.kind() == io::ErrorKind::Interrupted {
+                return error;
+            }
+            let kind = error.kind();
+            self.failure = Some(error);
+            io::Error::new(kind, "could not read lineage pack")
+        })
+    }
 }
 
 /// Rows per table in the fold, in [`FOLD_TABLES`] order.
@@ -1051,9 +1086,26 @@ impl LineageFold {
             write_failure: None,
         })
         .map_err(|error| LineageFoldError::Scratch(ProjectionPackError::Decompress(error)))?;
-        let source = File::open(path).map_err(|error| fold_damaged(pack, error))?;
+        let open = || {
+            #[cfg(test)]
+            if LINEAGE_FOLD_FAIL_OPEN.replace(false) {
+                return Err(io::Error::other("temporary open failure"));
+            }
+            File::open(path)
+        };
+        let source = open().map_err(|error| fold_source_error(pack, path, error))?;
+        #[cfg(test)]
+        let source = if LINEAGE_FOLD_FAIL_READ.replace(false) {
+            // A directory opens on Linux but returns EISDIR when read.
+            File::open(&self.staging_dir).unwrap()
+        } else {
+            source
+        };
         let mut tee = DecodingTee {
-            inner: source,
+            inner: FoldSource {
+                file: source,
+                failure: None,
+            },
             decoder,
         };
         // A failed write of the decoded copy is the scratch volume's, not the
@@ -1065,6 +1117,9 @@ impl LineageFold {
             .map_err(|error| error.to_string())
             .and_then(|()| tee.decoder.flush().map_err(|error| error.to_string()));
         if let Err(message) = verified {
+            if let Some(error) = tee.inner.failure {
+                return Err(fold_source_error(pack, path, error));
+            }
             return Err(match tee.decoder.get_mut().write_failure.take() {
                 Some(source) => LineageFoldError::Scratch(ProjectionPackError::CreateTemporary {
                     path: decoded.path().to_path_buf(),

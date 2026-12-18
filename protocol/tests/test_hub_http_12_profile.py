@@ -3633,6 +3633,28 @@ class LoopbackTransportTests(unittest.TestCase):
         self.assertEqual(str(failure.exception), 'bounded HTTPS exchange failed')
         self.assertGreater(offset[0], 0)  # the hook ran: the exchange had read the response before it was refused
 
+    def test_short_fixed_length_json_is_rejected_before_both_native_validators(self):
+        from conformance import hub_http_13
+        raw = b'{"status":"ready"}'
+        ok = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n'
+        fixed = ok + b'Content-Length: %d\r\n\r\n'
+        self.listener.mode = 'garbage'  # send exact wire bytes and close the TLS connection
+        for module in (conf, hub_http_13):
+            with self.subTest(profile=module.PROFILE_ID):
+                client = module.NativeClient(self.listener.endpoint, str(self.certificate), self.pin, total_timeout=3.0)
+                for head, body, expected in [
+                    (fixed % len(raw), raw, raw),
+                    (ok + b'\r\n', raw, raw),
+                    (ok + b'Transfer-Encoding: chunked\r\n\r\n', b'%x\r\n' % len(raw) + raw + b'\r\n0\r\n\r\n', raw),
+                    (b'HTTP/1.1 304 Not Modified\r\nContent-Length: 25\r\n\r\n', b'', b''),
+                    (b'HTTP/1.1 204 No Content\r\n\r\n', b'', b''),
+                ]:
+                    self.listener.garbage = head + body
+                    self.assertEqual(client.exchange('GET', '/readyz').body, expected)
+                self.listener.garbage = fixed % (len(raw) + 1) + raw
+                with self.assertRaisesRegex(module.hub_http.AcceptanceError, '^HTTP response framing is invalid$'):
+                    client.exchange('GET', '/readyz')
+
     def test_a_response_over_the_byte_limit_is_read_one_byte_past_the_limit_and_reported_through_validate_raw(self):
         bearer = token('loopback bearer')
         self.listener.mode = 'big'

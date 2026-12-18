@@ -132,6 +132,23 @@ pub(crate) struct CacheTileSource<C: TileCache = TerrainCache> {
     cache: C,
 }
 
+// A proven cache hit need not consume a half-open provider probe.
+// The tile can be evicted before either lookup or get actually loads it.
+struct CachedTileAccess<'a> {
+    local: &'a dyn EgressGuard,
+    provider: &'a dyn EgressGuard,
+}
+
+impl EgressGuard for CachedTileAccess<'_> {
+    fn assert_egress_allowed(&self) -> Result<(), EgressGuardError> {
+        self.local.assert_egress_allowed()
+    }
+
+    fn assert_download_allowed(&self) -> Result<(), EgressGuardError> {
+        self.provider.assert_download_allowed()
+    }
+}
+
 impl<C: TileCache> TileSource for CacheTileSource<C> {
     fn has_pending_local_work(&self) -> bool {
         TERRAIN_BLOCKING_JOBS.load(Ordering::SeqCst) != 0
@@ -151,7 +168,11 @@ impl<C: TileCache> TileSource for CacheTileSource<C> {
                     kind: AcquireErrorKind::LocalTimeout,
                     provenance: None,
                 })?;
-            let guard = if cached { inner } else { guard };
+            let cached_access = CachedTileAccess {
+                local: inner,
+                provider: guard,
+            };
+            let guard: &dyn EgressGuard = if cached { &cached_access } else { guard };
             // C9 R14: the centre selects the same tile at degree edges and poles.
             let result = timeout(
                 K_ACQUIRE_BUDGET.saturating_sub(acquisition_started.elapsed()),
@@ -530,14 +551,30 @@ async fn acquire_group(
 }
 
 /// Forward blocking cache guard calls to the live admission owner (C9 R20).
-struct TerrainGuardRelay(
-    mpsc::UnboundedSender<std::sync::mpsc::SyncSender<Result<(), EgressGuardError>>>,
-);
+enum TerrainPermit {
+    Local,
+    Download,
+}
+
+type TerrainReply = std::sync::mpsc::SyncSender<Result<(), EgressGuardError>>;
+
+struct TerrainGuardRelay(mpsc::UnboundedSender<(TerrainPermit, TerrainReply)>);
+
+impl TerrainGuardRelay {
+    fn request(&self, permit: TerrainPermit) -> Result<(), EgressGuardError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        self.0.send((permit, send)).map_err(|_| EgressGuardError)?;
+        receive.recv().unwrap_or(Err(EgressGuardError))
+    }
+}
+
 impl EgressGuard for TerrainGuardRelay {
     fn assert_egress_allowed(&self) -> Result<(), EgressGuardError> {
-        let (send, receive) = std::sync::mpsc::sync_channel(1);
-        self.0.send(send).map_err(|_| EgressGuardError)?;
-        receive.recv().unwrap_or(Err(EgressGuardError))
+        self.request(TerrainPermit::Local)
+    }
+
+    fn assert_download_allowed(&self) -> Result<(), EgressGuardError> {
+        self.request(TerrainPermit::Download)
     }
 }
 
@@ -563,8 +600,12 @@ where
         tokio::select! {
             result = &mut task => return result.map_err(|_| TerrainCacheError::Io(std::io::Error::other("cache task failed")))?.0,
             request = receive.recv() => {
-                if let Some(reply) = request {
-                    let _ = reply.send(guard.assert_egress_allowed());
+                if let Some((permit,reply)) = request {
+                    let result = match permit {
+                        TerrainPermit::Local => guard.assert_egress_allowed(),
+                        TerrainPermit::Download => guard.assert_download_allowed(),
+                    };
+                    let _ = reply.send(result);
                 } else {
                     return task.await.map_err(|_| TerrainCacheError::Io(std::io::Error::other("cache task failed")))?.0;
                 }

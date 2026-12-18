@@ -16,6 +16,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+import tomllib
 import uuid
 from pathlib import Path
 
@@ -172,7 +173,8 @@ def git_tree(entries: dict[str, tuple[str, bytes] | dict]) -> bytes:
     return git_object(b"tree", bytes(serialized))
 
 
-def inspect_source_archive(data: bytes, source_commit: str) -> tuple[str, bytes, int]:
+def inspect_source_archive(data: bytes, source_commit: str) -> tuple[str, bytes, int, str]:
+    version = None
     root: dict[str, tuple[str, bytes] | dict] = {}
     manifest: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -203,6 +205,11 @@ def inspect_source_archive(data: bytes, source_commit: str) -> tuple[str, bytes,
                 if extracted is None:
                     fail("source archive regular member cannot be read")
                 payload = extracted.read()
+                if relative == "Cargo.toml":
+                    package = tomllib.loads(payload.decode("utf-8")).get("package")
+                    if not isinstance(package, dict) or package.get("name") != "tesatlas-hub":
+                        fail("source archive does not contain the Hub package")
+                    version = package.get("version")
                 mode = "100755" if member.mode & 0o111 else "100644"
             elif member.issym():
                 payload = member.linkname.encode()
@@ -224,7 +231,11 @@ def inspect_source_archive(data: bytes, source_commit: str) -> tuple[str, bytes,
     manifest_bytes = b"".join(
         f"{digest}  {path}\n".encode() for path, digest in manifest
     )
-    return git_tree(root).hex(), manifest_bytes, len(manifest)
+    if not isinstance(version, str) or not re.fullmatch(
+        r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version
+    ):
+        fail("source archive has no valid Hub version")
+    return git_tree(root).hex(), manifest_bytes, len(manifest), version
 
 
 def validate_cohort(value: object) -> dict[str, object]:
@@ -278,7 +289,7 @@ def validate_contract(files: dict[str, bytes], source_commit: str) -> dict[str, 
         fail("retained source archive SHA-256 does not match its record")
     if len(archive_bytes) != archive["archive_bytes"]:
         fail("retained source archive byte count does not match its record")
-    derived_tree, derived_manifest, derived_count = inspect_source_archive(
+    derived_tree, derived_manifest, derived_count, version = inspect_source_archive(
         archive_bytes, source_commit
     )
     if derived_tree != archive["tree"]:
@@ -317,6 +328,13 @@ def validate_contract(files: dict[str, bytes], source_commit: str) -> dict[str, 
     build = parse_json(files["build-summary.json"], "build-summary.json")
     if not isinstance(build, dict) or build.get("source_commit") != source_commit:
         fail("build summary is not bound to the requested commit")
+    if build.get("status") != "passed":
+        fail("build did not pass")
+    # Bind the CLI readback to this archive, independent of the checkout
+    # running the finalizer. A shell capture may omit the final newline.
+    expected = f"tesatlas-hub {version}".encode("ascii")
+    if files["version.txt"] not in (expected, expected + b"\n"):
+        fail("runtime version does not match the archived Hub package")
     cohort = validate_cohort(build.get("cohort"))
     tooling = parse_json(files["tooling.json"], "tooling.json")
     if not isinstance(tooling, dict) or tooling.get("tooling_installed_during_run") is not False:

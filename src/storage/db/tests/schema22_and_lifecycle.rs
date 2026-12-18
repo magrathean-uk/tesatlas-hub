@@ -331,6 +331,7 @@ fn initial_schema_22_finalizer_never_exposes_only_schema_21() {
                 archive: None,
             },
             updates: digest,
+            route_append: None,
             position_checkpoint: None,
             completed_dates: None,
             committed: false,
@@ -1176,9 +1177,24 @@ fn failed_repair_preserves_expired_retired_lineage_metadata() {
         .expect("remove injected corruption");
     drop(connection);
 
-    store
+    // A directory in the place of an orphan cannot be unlinked as a file.
+    // This failure does not depend on the privileges of the test runner.
+    let orphan = store.packs_dir().join(format!("{expired_pack}.sqlite.zst"));
+    std::fs::create_dir(&orphan).unwrap();
+    let connection = store.open().unwrap();
+    let pending = snapshot(&connection);
+    drop(connection);
+    let result = store.repair_at(now_ms);
+    assert!(result.is_err(), "cleanup reported success: {result:?}");
+    assert_eq!(snapshot(&store.open().unwrap()), pending);
+    std::fs::remove_dir(&orphan).unwrap();
+    std::fs::write(&orphan, b"orphan").unwrap();
+    let report = store
         .repair_at(now_ms)
         .expect("successful repair at the same cutoff");
+    assert_eq!(report.orphaned_packs_removed, 1);
+    assert_eq!(report.freed_bytes, 6);
+    assert!(!orphan.exists());
     let connection = store.open().expect("reopen after successful repair");
     let expired_parent_count: i64 = connection
         .query_row(
@@ -1734,4 +1750,159 @@ fn native_controls_update_settings_geofences_and_gpx_pages() {
             .start_geofence,
         None
     );
+}
+
+#[test]
+fn native_controls_disjoint_settings_edits_preserve_a_concurrent_pause_or_resume() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    for original in [true, false] {
+        for pause_first in [true, false] {
+            let temp = crate::private_tempdir().unwrap();
+            let store = HubStore::initialize(temp.path()).unwrap();
+            let (_, vehicle) = test_registered_vehicle(&store);
+            let id = vehicle.vehicle_id;
+            let initial = ProjectionCarSettings {
+                enabled: original,
+                lfp_battery: false,
+                ..ProjectionCarSettings::default()
+            };
+            store.upsert_car_settings(id, 1, &initial).unwrap();
+            let mut car = import_delta_test_car(1);
+            car.settings = initial.clone();
+            store.persist_materialised_car_if_absent(id, &car).unwrap();
+            let peer = HubStore::open_existing(temp.path()).unwrap();
+            let mut probe = peer.open().unwrap();
+            probe.busy_timeout(Duration::ZERO).unwrap();
+            let (start, wait) = channel();
+            let (proceed, ready) = channel();
+            let apply = move |settings: &mut ProjectionCarSettings, toggle: bool| {
+                if toggle {
+                    settings.enabled = !original;
+                } else {
+                    settings.lfp_battery = true;
+                }
+            };
+            std::thread::scope(|scope| {
+                let child = scope.spawn(move || {
+                    wait.recv().unwrap();
+                    // Try to acquire the writer immediately while the first edit
+                    // has its input. If free, commit here to force the lost update
+                    // on the old load/replace path. Otherwise queue behind it.
+                    let blocked =
+                        match probe.transaction_with_behavior(TransactionBehavior::Immediate) {
+                            Ok(transaction) => {
+                                transaction.rollback().unwrap();
+                                false
+                            }
+                            Err(error)
+                                if error.sqlite_error_code()
+                                    == Some(rusqlite::ErrorCode::DatabaseBusy) =>
+                            {
+                                true
+                            }
+                            Err(error) => panic!("unexpected writer result: {error}"),
+                        };
+                    if blocked {
+                        proceed.send(()).unwrap();
+                    }
+                    peer.edit_car_settings(id, |s| apply(s, !pause_first))
+                        .unwrap();
+                    if !blocked {
+                        proceed.send(()).unwrap();
+                    }
+                });
+                store
+                    .edit_car_settings(id, |settings| {
+                        start.send(()).unwrap();
+                        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+                        apply(settings, pause_first);
+                    })
+                    .unwrap();
+                child.join().unwrap();
+            });
+            let expected = ProjectionCarSettings {
+                enabled: !original,
+                lfp_battery: true,
+                ..initial
+            };
+            assert_eq!(store.load_car_settings(id).unwrap(), expected);
+            let db = store.open().unwrap();
+            let materialised: String = db
+                .query_row(
+                    "SELECT car_json FROM materialised_cars WHERE vehicle_id=?1",
+                    [id.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<ProjectionCar>(&materialised)
+                    .unwrap()
+                    .settings,
+                expected
+            );
+            let latest = || {
+                db.query_row("SELECT revision, payload_json FROM sync_mutations WHERE vehicle_id=?1 AND entity='car_setting' ORDER BY revision DESC LIMIT 1",[id.to_string()],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,String>(1)?))).unwrap()
+            };
+            let (revision, payload) = latest();
+            assert_eq!(
+                serde_json::from_str::<ProjectionCarSettings>(&payload).unwrap(),
+                expected
+            );
+            assert_eq!(
+                store
+                    .edit_car_settings(id, |s| s.lfp_battery = true)
+                    .unwrap(),
+                expected
+            );
+            assert!(matches!(
+                store.edit_car_settings(id, |s| s.suspend_min = 0),
+                Err(StoreError::InvalidCarSettings)
+            ));
+            assert_eq!(store.load_car_settings(id).unwrap(), expected);
+            assert_eq!(
+                latest().0,
+                revision,
+                "neither a no-op nor a refused edit publishes a revision"
+            );
+        }
+    }
+}
+
+#[test]
+fn repair_counts_only_released_pack_bytes_and_leaves_unknown_names() {
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path()).unwrap();
+    let path = store
+        .packs_dir()
+        .join(format!("{}.sqlite.zst", "ef".repeat(32)));
+    let kept = temp.path().join("still-needed");
+    std::fs::write(&kept, b"other").unwrap();
+    std::fs::hard_link(&kept, &path).unwrap();
+    let note = store.packs_dir().join("notes.sqlite.zst");
+    std::fs::write(&note, b"unrelated").unwrap();
+    let report = store.repair().unwrap();
+    assert_eq!(report.orphaned_packs_removed, 1);
+    assert_eq!(report.freed_bytes, 0);
+    assert!(!path.exists());
+    assert_eq!(std::fs::read(&note).unwrap(), b"unrelated");
+    assert_eq!(std::fs::read(&kept).unwrap(), b"other");
+}
+
+#[test]
+fn repair_refuses_a_linked_pack_directory_and_preserves_outside_files() {
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path()).unwrap();
+    let outside = crate::private_tempdir().unwrap();
+    let orphan = outside
+        .path()
+        .join(format!("{}.sqlite.zst", "db".repeat(32)));
+    std::fs::write(&orphan, b"other").unwrap();
+    let objects = store.packs_dir().join("sha256");
+    if objects.exists() {
+        std::fs::rename(&objects, temp.path().join("previous")).unwrap();
+    }
+    std::os::unix::fs::symlink(outside.path(), objects).unwrap();
+    assert!(store.repair().is_err());
+    assert_eq!(std::fs::read(&orphan).unwrap(), b"other");
 }

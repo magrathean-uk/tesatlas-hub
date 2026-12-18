@@ -78,6 +78,69 @@ def rejected(function, *arguments):
     raise AssertionError(f"accepted: {function.__name__}{arguments!r}")
 
 
+# Cargo itself can create exactly one second name for the built executable.
+# A source file or an arbitrary second name must still be refused.
+with tempfile.TemporaryDirectory(dir=tmp) as place:
+    import os
+
+    release = Path(place)
+    deps = release / "deps"
+    deps.mkdir()
+    target = release / "test-bin"
+    target.write_bytes(b"built")
+    alias = deps / "test_bin-0123456789abcdef"
+    os.link(target, alias)
+    def read_build():
+        return module.regular_bytes(target, "fixture", 10, cargo_output=True)
+
+    assert read_build() == b"built"
+    rejected(module.regular_bytes, target, "fixture", 10)
+    os.link(target, release / "unexpected")
+    rejected(read_build)
+    alias.unlink()
+    rejected(read_build)
+
+# The authenticated registry tar header carries the executable flag.
+# Only read-only modes belong in the outer archive.
+with tempfile.TemporaryDirectory(dir=tmp) as place:
+    import io
+    import stat
+    import tarfile
+
+    root = Path(place)
+    source = root / "source"
+    vendor = source / "vendor"
+    vendor.mkdir(parents=True)
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as crate:
+        for name, data, mode in (
+            ("Cargo.toml", PACKAGE, 0o644),
+            ("tool.sh", b"#!/bin/sh\nexit 0\n", 0o755),
+        ):
+            member = tarfile.TarInfo("f-1.0.0/" + name)
+            member.mode = mode
+            member.size = len(data)
+            crate.addfile(member, io.BytesIO(data))
+    data = buffer.getvalue()
+    locked = {"name": "f", "version": "1.0.0", "checksum": module.sha256_bytes(data)}
+    module.unpack_crate(data, locked, vendor)
+    archive = root / "archive.tar.gz"
+    module.write_archive(source, archive)
+    restored = root / "restored"
+    restored.mkdir()
+    module.extract_archive(archive.read_bytes(), restored)
+    module.compare_trees(source, restored, "registry")
+    package = restored / "vendor" / "f-1.0.0"
+    assert stat.S_IMODE((package / "Cargo.toml").stat().st_mode) == 0o444
+    tool = package / "tool.sh"
+    assert stat.S_IMODE(tool.stat().st_mode) == 0o555
+    tool.chmod(0o444)
+    rejected(module.compare_trees, source, restored, "registry")
+    assert not module.canonical_vendor_mode("vendor/f-1.0.0/tool.sh", 0o755)
+    assert not module.canonical_vendor_mode(".cargo/config.toml", 0o555)
+    assert not module.canonical_vendor_mode("vendor/f-1.0.0/.cargo-checksum.json", 0o555)
+
+
 members = module.parse_workspace_members
 assert members(PACKAGE) == []
 assert members(PACKAGE + b'\n[workspace]\nmembers = ["compute"]\n') == ["compute"]
@@ -678,8 +741,14 @@ EOF
 printf '%s\n' 'pub fn value() -> u8 { 7 }' >"$TMP/git-dependency/src/lib.rs"
 printf '%s\n' '#!/bin/sh' 'exit 0' >"$TMP/git-dependency/tool.sh"
 chmod 755 "$TMP/git-dependency/tool.sh"
+cat >"$TMP/git-dependency/build.rs" <<'EOF'
+fn main() {
+    let status = std::process::Command::new("./tool.sh").status().expect("execute bundled helper");
+    assert!(status.success());
+}
+EOF
 git -C "$TMP/git-dependency" init -q
-git -C "$TMP/git-dependency" add Cargo.toml src/lib.rs tool.sh
+git -C "$TMP/git-dependency" add Cargo.toml src/lib.rs tool.sh build.rs
 git -C "$TMP/git-dependency" -c user.name=fixture -c user.email=fixture@example.invalid \
   -c commit.gpgsign=false commit -q -m fixture
 git_commit=$(git -C "$TMP/git-dependency" rev-parse HEAD)
@@ -750,10 +819,38 @@ assert package["checksum"] is None
 assert package["executable_files"] == ["tool.sh"]
 assert package["git_commit"] == module.git_source(locked[0]["source"])[1]
 with tarfile.open(output / module.ARCHIVE_NAME, "r:gz") as archive:
-    names = {member.name for member in archive}
+    names = {member.name: member.mode for member in archive}
+assert names["vendor/git-fixture-0.1.0/tool.sh"] == 0o555
+assert names["vendor/git-fixture-0.1.0/build.rs"] == 0o444
 assert "git-commits/git-fixture-0.1.0.commit" in names
 assert "vendor/git-fixture-0.1.0/src/lib.rs" in names
 assert not any(name.startswith("crate-archives/") for name in names)
+
+# Keep all file digests intact. Recompute the archive receipt after
+# changing only one mode in either direction. Verification must derive
+# the executable flag independently of the modified archive.
+for relative, mode in (("tool.sh", 0o444), ("build.rs", 0o555)):
+    changed = tmp / ("mode-" + relative)
+    shutil.copytree(output, changed)
+    work = tmp / ("mode-work-" + relative)
+    work.mkdir()
+    modified = changed / module.ARCHIVE_NAME
+    module.extract_archive(modified.read_bytes(), work)
+    os.chmod(work / "vendor/git-fixture-0.1.0" / relative, mode)
+    modified.unlink()
+    module.write_archive(work, modified)
+    manifest_path = changed / module.MANIFEST_NAME
+    manifest = json.loads(manifest_path.read_text())
+    manifest["vendor_archive_sha256"] = module.sha256_bytes(modified.read_bytes())
+    manifest["vendor_archive_size"] = modified.stat().st_size
+    os.chmod(manifest_path, 0o600)
+    manifest_path.write_bytes(module.json_bytes(manifest))
+    try:
+        module.validate_directory(repo, changed)
+    except module.GateError as exc:
+        assert "mode differs from locked crate reconstruction" in str(exc), exc
+    else:
+        raise AssertionError(f"changed executable mode accepted: {relative}")
 
 forged = tmp / "git-forged"
 shutil.copytree(output, forged)
@@ -771,6 +868,7 @@ checksum = module.json_bytes({"files": dict(sorted(digests.items())), "package":
 checksum_path = work / "vendor" / "git-fixture-0.1.0" / ".cargo-checksum.json"
 os.chmod(checksum_path, 0o600)
 checksum_path.write_bytes(checksum)
+os.chmod(checksum_path, 0o444)
 package.update(
     {
         "expanded_size": sum(len(data) for data in files.values()),

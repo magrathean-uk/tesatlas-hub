@@ -32,6 +32,20 @@ class LayoutTests(unittest.TestCase):
         self.put('src/lib.rs', '// SPDX-License-Identifier: AGPL-3.0-only\n')
         for path in REQUIRED:
             self.put(path, '{}\n' if path.endswith('.json') else '# Synthetic fixture\n')
+        # Match the approved inventory shape using synthetic bytes only.
+        rows = []
+        for name in (
+            '.github/CONTRIBUTING.md', 'LICENSE', 'NOTICE',
+            'docs/governance/corporate-contributor-assignment-agreement.md',
+            'docs/governance/developer-certificate-of-origin-1.1.md',
+            'docs/governance/governance.md',
+            'docs/governance/individual-contributor-assignment-agreement.md',
+            'docs/legal/additional-terms.md', 'docs/legal/overview.md', 'docs/legal/trademarks.md',
+        ):
+            self.put(name, '# Synthetic approved file\n')
+            digest = hashlib.sha256((self.root / name).read_bytes()).hexdigest()
+            rows.append(f'{digest}  {name}\n')
+        self.put('docs/legal/owner-controlled-files.sha256', ''.join(rows))
 
     def put(self, name, text):
         path = self.root / name
@@ -88,11 +102,14 @@ class LayoutTests(unittest.TestCase):
         self.check(False)
 
     def test_owner_lock(self):
-        self.put('NOTICE', 'Approved notice\n')
-        digest = hashlib.sha256((self.root / 'NOTICE').read_bytes()).hexdigest()
-        self.put('docs/legal/owner-controlled-files.sha256', '# Owner-controlled legal files\n' + digest + '  NOTICE\n')
         self.check(True)
         self.put('NOTICE', 'Changed notice\n')
+        self.check(False)
+
+    def test_incomplete_owner_lock(self):
+        lock = self.root / 'docs/legal/owner-controlled-files.sha256'
+        lock.write_text(''.join(line for line in lock.read_text().splitlines(True)
+                                if not line.endswith('  NOTICE\n')))
         self.check(False)
 
 

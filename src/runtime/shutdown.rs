@@ -195,6 +195,8 @@ pub fn join_within<T>(
     budget: &ShutdownBudget,
     stage: &'static str,
 ) -> Result<std::thread::Result<T>, (JoinHandle<T>, ShutdownTimedOut)> {
+    // Even an already finished stage accepts the same stop as a slow one.
+    budget.begin();
     loop {
         if handle.is_finished() {
             return Ok(handle.join());
@@ -407,9 +409,20 @@ mod tests {
         let clock = Arc::new(ManualClock::default());
         let budget = budget(&clock);
         let worker = std::thread::spawn(|| "done");
+        // Exercise the fast path even when the test thread wins the race.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !worker.is_finished() {
+            assert!(Instant::now() < deadline, "test worker did not finish");
+            std::thread::yield_now();
+        }
         let joined = join_within(worker, &budget, "supervisor").expect("joined");
         assert_eq!(joined.unwrap(), "done");
         assert!(budget.is_stopping(), "waiting for a stage accepts the stop");
+        clock.advance(Duration::from_secs(1));
+        assert_eq!(
+            budget.remaining_total(),
+            SHUTDOWN_TOTAL - Duration::from_secs(1)
+        );
     }
 
     #[test]

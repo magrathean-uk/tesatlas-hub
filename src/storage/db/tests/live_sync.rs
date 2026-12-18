@@ -1960,3 +1960,426 @@ fn staged_seam_sync_keeps_only_the_batch_being_projected_in_memory() {
         );
     }
 }
+
+#[test]
+fn inspection_cleanup_reclaims_only_abandoned_private_decodes() {
+    let root = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(root.path()).unwrap();
+    let packs = store.packs_dir();
+    let write = |name: &str, mode| {
+        let path = packs.join(name);
+        fs::write(&path, b"scratch").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        path
+    };
+    let scratch = [".legacy-binding-inspection-", ".lineage-inspection-"]
+        .map(|prefix| write(&format!("{prefix}{}.sqlite", Uuid::new_v4()), 0o600));
+    let name = || format!(".lineage-inspection-{}.sqlite", Uuid::new_v4());
+    let linked = write(&name(), 0o600);
+    let other = packs.join("other");
+    fs::hard_link(&linked, &other).unwrap();
+    let link = packs.join(name());
+    std::os::unix::fs::symlink(&other, &link).unwrap();
+    let keep = [
+        write(&format!("{}.sqlite.zst", "f".repeat(64)), 0o600),
+        write(&format!("{}.zst", name()), 0o600),
+        write(".legacy-binding-inspection-no.sqlite", 0o600),
+        write(
+            &format!(".lineage-inspection-{}.sqlite", Uuid::nil()),
+            0o600,
+        ),
+        write(&name(), 0o644),
+        linked,
+        other,
+    ];
+    HubStore::initialize(root.path()).expect("restart");
+    for path in scratch {
+        assert!(
+            !path.exists(),
+            "decoded scratch survived restart at {path:?}"
+        );
+    }
+    assert!(link.is_symlink());
+    for path in keep {
+        assert_eq!(fs::read(path).unwrap(), b"scratch");
+    }
+}
+
+#[test]
+fn inspection_cleanup_defers_until_a_killed_verifier_releases_its_pin() {
+    use std::process::{Command, Stdio};
+    const CHILD: &str = "TESATLAS_TEST_LINEAGE_DECODE_CHILD";
+    if let Some(packs) = std::env::var_os(CHILD) {
+        let packs = Path::new(&packs);
+        let mut pins = Vec::new();
+        for prefix in [LineagePackInspection::LEGACY, LineagePackInspection::DELTA] {
+            let (pin, mut file) = LineagePackInspection::create(packs, prefix).unwrap();
+            file.write_all(b"partial").unwrap();
+            pins.push(pin);
+        }
+        fs::write(packs.join("ready"), b"ready").unwrap();
+        // EOF also releases the child if the parent fails an assertion.
+        let _ = std::io::stdin().read_exact(&mut [0u8]);
+        drop(pins);
+        return;
+    }
+
+    let root = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(root.path()).unwrap();
+    let packs = store.packs_dir();
+    let module = module_path!().split_once("::").unwrap().1;
+    let mut verifier = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!(
+                "{module}::inspection_cleanup_defers_until_a_killed_verifier_releases_its_pin"
+            ),
+        ])
+        .env(CHILD, packs)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !packs.join("ready").exists() {
+        assert!(verifier.try_wait().unwrap().is_none());
+        assert!(
+            Instant::now() < deadline,
+            "verifier never opened its scratch files"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let scratch: Vec<_> = fs::read_dir(packs)
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(LineagePackInspection::owns_name)
+        })
+        .collect();
+    assert_eq!(scratch.len(), 2);
+    HubStore::initialize(root.path()).expect("restart during verification");
+    store.repair().expect("repair during verification");
+    for path in &scratch {
+        assert_eq!(fs::read(path).unwrap(), b"partial");
+    }
+    verifier.kill().unwrap();
+    assert!(!verifier.wait().unwrap().success());
+    assert!(scratch.iter().all(|p| p.exists()));
+    HubStore::initialize(root.path()).expect("restart after SIGKILL");
+    assert!(scratch.iter().all(|p| !p.exists()));
+}
+
+fn retired_suffix_fixture(count: usize) -> (tempfile::TempDir, HubStore, Vec<LineageDelta>) {
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path()).unwrap();
+    let (vehicle, binding, _base) = imported_v2_base(&store);
+    let mut deltas = Vec::new();
+    for i in 0..count {
+        if i > 0 {
+            store
+                .upsert_car_settings(
+                    vehicle.vehicle_id,
+                    binding.selected_car_id,
+                    &ProjectionCarSettings {
+                        enabled: i % 2 == 0,
+                        ..ProjectionCarSettings::default()
+                    },
+                )
+                .unwrap();
+        }
+        let (claim, delta) = claimed_collector_delta(&store, vehicle.vehicle_id, &binding);
+        store
+            .commit_v2_delta_claim(
+                &claim,
+                &delta,
+                &import_delta_test_cursor_key(),
+                &import_delta_test_cursor(&binding, delta.to_sequence),
+            )
+            .unwrap();
+        deltas.push(delta);
+    }
+    let plan = store
+        .plan_live_delta_compaction(vehicle.vehicle_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.replaced_spans.len(), count);
+    let payload = store
+        .projection_delta_for_compaction(&plan, binding.clone())
+        .unwrap();
+    let built = ProjectionPackWriter::new(store.packs_dir())
+        .write_delta(&crate::hub_pack::ProjectionDeltaPackRequest {
+            pack_id: Uuid::new_v4(),
+            snapshot_id: plan.base_snapshot_id,
+            ordinal: plan.first_ordinal,
+            delta: &payload,
+        })
+        .unwrap();
+    let replacement = LineageDelta {
+        from_sequence: plan.anchor_sequence,
+        to_sequence: plan.head_sequence,
+        parent_chain_digest: plan.anchor_digest,
+        chain_digest: canonical_delta_chain_digest(plan.anchor_digest, built.metadata.sha256),
+        pack_digest: built.metadata.sha256,
+        pack: built.metadata,
+    };
+    store
+        .commit_live_delta_compaction_at(
+            &plan,
+            &replacement,
+            &import_delta_test_cursor_key(),
+            &import_delta_test_cursor(&binding, replacement.to_sequence),
+            retired_lineage_clock_ms().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .open()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM sync_retired_lineage_packs",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        count as i64
+    );
+    (temp, store, deltas)
+}
+
+#[test]
+fn one_retired_manifest_decode_per_checkpoint_checks_every_binding() {
+    let (_temp, store, deltas) = retired_suffix_fixture(24);
+    let c = store.open().unwrap();
+    let now = retired_lineage_clock_ms().unwrap();
+    RETIRED_MANIFEST_DECODES.set(0);
+    let start = std::time::Instant::now();
+    let rows = referenced_pack_rows_at(&c, now).unwrap();
+    let calls = RETIRED_MANIFEST_DECODES.get();
+    eprintln!(
+        "retired census: {} packs, {calls} decodes, {:?}",
+        deltas.len(),
+        start.elapsed()
+    );
+    for delta in &deltas {
+        assert!(rows.iter().any(|r| r.0 == delta.pack_digest.to_string()));
+    }
+    // A compaction retires just the replaced suffix. The same checks must
+    // still catch a single mismatched row inside an otherwise valid group.
+    let digest = deltas[17].pack_digest.to_string();
+    assert_eq!(c.execute("UPDATE sync_retired_lineage_packs SET compressed_bytes=compressed_bytes+1 WHERE pack_digest=?1",[digest]).unwrap(),1);
+    assert!(matches!(
+        referenced_pack_rows_at(&c, now),
+        Err(StoreError::LineageCatalogConflict)
+    ));
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn one_retired_manifest_decode_per_candidate_batch() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_temp, store, deltas) = retired_suffix_fixture(16);
+    let gate = store.try_acquire_publication_gate().unwrap();
+    let content = store.packs_dir().join("sha256");
+    let mut objects = Vec::new();
+    for i in 0..8 {
+        let bytes = format!("unpublished candidate {i}");
+        let digest: Sha256Digest = hex::encode(Sha256::digest(bytes.as_bytes()))
+            .parse()
+            .unwrap();
+        let path = content.join(format!("{digest}.sqlite.zst"));
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        objects.push((digest, path));
+    }
+    for delta in &deltas {
+        let digest = delta.pack_digest;
+        objects.push((digest, content.join(format!("{digest}.sqlite.zst"))));
+    }
+    RETIRED_MANIFEST_DECODES.set(0);
+    let start = std::time::Instant::now();
+    let outcomes = store
+        .remove_unretained_packs(
+            &gate,
+            objects
+                .iter()
+                .map(|(digest, path)| (*digest, path.as_path())),
+        )
+        .unwrap();
+    assert_eq!(outcomes[..8], [PackCleanupOutcome::Removed; 8]);
+    assert_eq!(outcomes[8..], [PackCleanupOutcome::Retained; 16]);
+    let calls = RETIRED_MANIFEST_DECODES.get();
+    eprintln!(
+        "retired cleanup: {} candidates, {calls} decodes, {:?}",
+        objects.len(),
+        start.elapsed()
+    );
+    for (i, (_, path)) in objects.iter().enumerate() {
+        assert_eq!(path.is_file(), i >= 8);
+    }
+    assert_eq!(calls, 1);
+
+    // Cross a batch boundary. Retained files remain present and the eight
+    // previously removed objects are now missing in both passes.
+    RETIRED_MANIFEST_DECODES.set(0);
+    let again = store
+        .remove_unretained_packs(
+            &gate,
+            objects
+                .iter()
+                .chain(&objects)
+                .map(|(digest, path)| (*digest, path.as_path())),
+        )
+        .unwrap();
+    assert_eq!(again.len(), 48);
+    for batch in again.chunks_exact(objects.len()) {
+        assert_eq!(batch[..8], [PackCleanupOutcome::Missing; 8]);
+        assert_eq!(batch[8..], [PackCleanupOutcome::Retained; 16]);
+    }
+    assert_eq!(RETIRED_MANIFEST_DECODES.get(), 2);
+    assert!(objects.iter().skip(8).all(|(_, path)| path.is_file()));
+}
+
+#[test]
+fn unpublished_pack_cleanup_respects_a_live_backup_pin_until_expiry() {
+    let home = crate::private_tempdir().expect("private test store");
+    let store = HubStore::initialize(home.path()).unwrap();
+    let gate = store.try_acquire_publication_gate().unwrap();
+    let bytes = b"pinned while backup is streaming";
+    let digest: Sha256Digest = hex::encode(Sha256::digest(bytes)).parse().unwrap();
+    let path = store
+        .packs_dir()
+        .join("sha256")
+        .join(format!("{digest}.sqlite.zst"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, bytes).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    let writer = store.open().unwrap();
+    writer
+        .execute(
+            "INSERT INTO backup_pack_pins (pin_id, sha256, expires_at_ms) VALUES (?1, ?2, ?3)",
+            params![Uuid::new_v4().to_string(), digest.to_string(), i64::MAX],
+        )
+        .unwrap();
+    assert_eq!(
+        store.remove_unretained_pack(&gate, digest, &path).unwrap(),
+        PackCleanupOutcome::Retained
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(
+        writer
+            .execute("UPDATE backup_pack_pins SET expires_at_ms=1", [])
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store.remove_unretained_pack(&gate, digest, &path).unwrap(),
+        PackCleanupOutcome::Removed
+    );
+    assert!(!path.exists());
+}
+
+#[test]
+fn unpublished_pack_batch_checks_ownership_after_hashing_and_before_unlink() {
+    let home = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(home.path()).unwrap();
+    let gate = store.try_acquire_publication_gate().unwrap();
+    let directory = store.packs_dir().join("sha256");
+    fs::create_dir_all(&directory).unwrap();
+    let put = |body: &[u8]| {
+        let digest: Sha256Digest = hex::encode(Sha256::digest(body)).parse().unwrap();
+        let path = directory.join(format!("{digest}.sqlite.zst"));
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        (digest, path)
+    };
+    let (pin, first) = put(b"reserved after open");
+    let (orphan, second) = put(b"remove me");
+    let writer = store.open().unwrap();
+    writer.busy_timeout(Duration::ZERO).unwrap();
+    let candidates = [
+        (pin, first.as_path()),
+        (orphan, second.as_path()),
+        (orphan, second.as_path()),
+    ];
+    let results = store
+        .remove_unretained_packs(
+            &gate,
+            candidates.into_iter().enumerate().map(|(i, item)| {
+                // Only yield the second path after an independent writer has
+                // reserved the already inspected first object. No lock wait.
+                if i == 1 {
+                    writer.execute(
+                "INSERT INTO backup_pack_pins(pin_id,sha256,expires_at_ms) VALUES (?1,?2,?3)",
+                params![Uuid::new_v4().to_string(),pin.to_string(),i64::MAX]
+            ).unwrap();
+                }
+                item
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        results,
+        [
+            PackCleanupOutcome::Retained,
+            PackCleanupOutcome::Removed,
+            PackCleanupOutcome::Missing
+        ]
+    );
+    assert_eq!(fs::read(&first).unwrap(), b"reserved after open");
+    assert!(!second.exists());
+
+    let (candidate, path) = put(b"original");
+    let (_, replacement) = put(b"replaced");
+    let candidates = [(candidate, path.as_path()), (pin, first.as_path())];
+    let cleanup = store.remove_unretained_packs(
+        &gate,
+        candidates.into_iter().enumerate().map(|(i, item)| {
+            if i == 1 {
+                fs::rename(&replacement, &path).unwrap();
+            }
+            item
+        }),
+    );
+    assert!(matches!(cleanup,Err(StoreError::UnsafeUnpublishedPackPath(p)) if p==path));
+    assert_eq!(fs::read(&path).unwrap(), b"replaced");
+    assert_eq!(fs::read(&first).unwrap(), b"reserved after open");
+}
+
+#[test]
+fn typed_delta_coordinate_verification_reads_all_four_pairs_without_writing() {
+    let connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch(
+        "CREATE TABLE drives(start_latitude REAL, start_longitude REAL, end_latitude REAL, end_longitude REAL);
+         CREATE TABLE charges(start_latitude REAL, start_longitude REAL);
+         CREATE TABLE positions(latitude REAL, longitude REAL);
+         INSERT INTO drives VALUES (NULL,NULL,90.0,-180.0),(-90.0,180.0,NULL,NULL);
+         INSERT INTO charges VALUES (47.0,0.0);
+         INSERT INTO positions VALUES (0.0,20.0);"
+    ).unwrap();
+    let check = || {
+        connection.execute_batch("PRAGMA query_only=ON").unwrap();
+        let result = HubStore::verify_typed_delta_coordinate_pairs(&connection);
+        connection.execute_batch("PRAGMA query_only=OFF").unwrap();
+        result
+    };
+    check().expect("both absent and both present are valid");
+    for invalid in [
+        "UPDATE drives SET start_longitude = NULL WHERE start_latitude IS NOT NULL",
+        "UPDATE drives SET end_latitude = 90.1 WHERE end_latitude IS NOT NULL",
+        "UPDATE charges SET start_latitude = 0.0",
+        "UPDATE positions SET longitude = -180.01",
+    ] {
+        connection.execute_batch("SAVEPOINT malformed").unwrap();
+        connection.execute(invalid, []).unwrap();
+        assert!(
+            matches!(check(), Err(StoreError::LineageCatalogConflict)),
+            "{invalid}"
+        );
+        connection
+            .execute_batch("ROLLBACK TO malformed; RELEASE malformed")
+            .unwrap();
+        check().expect("valid again after rollback");
+    }
+}

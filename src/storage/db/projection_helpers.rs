@@ -41,21 +41,27 @@ fn record_sync_mutation_in_transaction(
     payload_json: &str,
 ) -> Result<(), StoreError> {
     let next_revision: i64 = transaction
-        .query_row(
+        .prepare_cached(
             "INSERT INTO sync_mutation_sequences(vehicle_id, next_revision)
              VALUES (?1, 2)
              ON CONFLICT(vehicle_id) DO UPDATE SET next_revision = next_revision + 1
              RETURNING next_revision - 1",
+        )
+        .map_err(StoreError::LineageCatalog)?
+        .query_row(
             params![vehicle_id.to_string()],
             |row| row.get(0),
         )
         .map_err(StoreError::LineageCatalog)?;
     transaction
-        .execute(
+        .prepare_cached(
             "INSERT INTO sync_mutations(
                 vehicle_id, revision, entity, entity_id, car_id,
                 operation, payload_json, published, claimed_until_ms
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0)",
+        )
+        .map_err(StoreError::LineageCatalog)?
+        .execute(
             params![
                 vehicle_id.to_string(),
                 next_revision,
@@ -620,6 +626,20 @@ fn recompute_terrain_drive_pair_with_change(
     Ok(true)
 }
 
+fn clear_drive_elevation_coverage_in(
+    transaction: &Transaction<'_>,
+    vehicle_id: &str,
+    drive_id: i64,
+) -> Result<bool, StoreError> {
+    transaction
+        .prepare_cached(
+            "DELETE FROM drive_elevation_coverage WHERE vehicle_id = ?1 AND drive_id = ?2",
+        )
+        .and_then(|mut statement| statement.execute(params![vehicle_id, drive_id]))
+        .map(|deleted| deleted > 0)
+        .map_err(StoreError::LifecycleWrite)
+}
+
 /// Write the side coverage of one Hub-derived drive (issue #32) in the
 /// transaction that writes its totals. Unknown is stored as no row, so a drive
 /// never recomputed, or one whose copied totals are kept, reads unknown.
@@ -630,10 +650,10 @@ fn write_drive_elevation_coverage(
     coverage: crate::lifecycle::ElevationCoverage,
 ) -> Result<(), StoreError> {
     match coverage {
-        crate::lifecycle::ElevationCoverage::Unknown => transaction.execute(
-            "DELETE FROM drive_elevation_coverage WHERE vehicle_id = ?1 AND drive_id = ?2",
-            params![vehicle_id, drive_id],
-        ),
+        crate::lifecycle::ElevationCoverage::Unknown => {
+            return clear_drive_elevation_coverage_in(transaction, vehicle_id, drive_id)
+                .map(|_| ());
+        }
         known => transaction.execute(
             "INSERT INTO drive_elevation_coverage(vehicle_id, drive_id, coverage)
              VALUES (?1, ?2, ?3)

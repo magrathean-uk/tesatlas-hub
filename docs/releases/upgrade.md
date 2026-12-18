@@ -127,6 +127,12 @@ them yourself once nothing needs them.
 
 ### Installing an older package over newer data
 
+The current Debian maintainer scripts preserve the contents of the installed
+`config.toml`. They still set its owner and permissions. In this build and
+the tagged 1.0.0 and 2026.36.1 builds, geocoding and terrain lookups default
+to off when omitted. Keep a private copy of the file before changing
+versions. An older package may rewrite settings during configuration.
+
 Calendar versions make no downgrade promise. Once a newer build has migrated
 the data, an older package cannot read it. Installing one anyway is refused and
 leaves the data untouched. This build and later ones say so in these words, and
@@ -137,13 +143,13 @@ name the few other things that did change (an older build printed only
 TESATLAS_DATA_NEWER_THAN_BUILD: the Hub data in /var/lib/tesatlas-hub is newer than this package can read.
   tesatlas-hub: unsupported hub schema version 85: the data is newer than this build ...
   The data itself was not changed, and the service is left stopped.
-  What did change: /etc/tesatlas-hub/config.toml may have been rewritten with offline defaults (root:tesatlas, 0640),
+  What did change: /etc/tesatlas-hub/config.toml ownership and mode were set to root:tesatlas and 0640,
   the owner and mode of /var/lib/tesatlas-hub were set to tesatlas and 0700, and the files kept to roll back
   to the older build were removed.
 ```
 
 The package is left unconfigured, the data is untouched, and the service stays
-stopped (the three changes above are to settings and rollback files only). If you start it anyway it does not restart forever: after five
+stopped (the changes above affect permissions and rollback files). If you start it anyway it does not restart forever: after five
 starts in five minutes the unit ends `failed` and the journal shows the same
 refusal. Either install the newer package again, or
 go back to the older build with the backup you made before upgrading. The
@@ -182,6 +188,21 @@ installer-era or Rust-installed agent. It leaves the root-owned installer-era
 payload alone. Follow the [administrator cleanup](../guides/install-macos.md#installer-era-administrator-cleanup)
 only after all local users have replaced or removed their older agents.
 Local apps are ad-hoc signed and unnotarised.
+
+### Resuming an interrupted history download
+
+An older Hub may have signed two lists of packs for the same snapshot and
+kept the phone's last selection only in memory. After a restart, upgrade or
+rollback, a bundle request for that snapshot can return an empty HTTP 404.
+Keep the verified chunks. Fetch the remaining objects by digest from the
+signed manifest or request a fresh manifest. Check the signature, length
+and digest before using each object. A response with no remaining bytes
+completes the download only if every listed chunk has already been verified.
+
+Readers that understand the roots-first layout select `hub-sync-v1@1.9.0`.
+A 1.8 reader may receive HTTP 406 when the Hub cannot offer a compatible
+layout. Use the supported head-bound bootstrap in that case. The
+[Protocol guide](../../protocol/README.md) describes the selectors.
 
 ### Going back to an earlier build of the same schema
 

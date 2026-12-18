@@ -2098,6 +2098,37 @@ fn source_credential_disabled_config_rejects_credential_shaped_keys() {
     }
 }
 
+/// These mirror the Debian installer fixtures. Missing settings must be safe
+/// without a maintainer script editing an operator's configuration.
+#[test]
+fn debian_local_config_defaults_offline_and_preserves_explicit_settings() {
+    let base = valid_config(Path::new("/var/lib/tesatlas-hub"));
+    for (settings, geocoder, terrain) in [
+        ("", false, false),
+        ("[geocoder]\n[terrain]\n", false, false),
+        (
+            "[geocoder]\nlanguage = \"en\"\n[terrain]\nenabled = true\n",
+            false,
+            true,
+        ),
+        (
+            "[geocoder]\n\"enabled\" = false # local\n[terrain]\n'enabled' = true\n",
+            false,
+            true,
+        ),
+        (
+            "geocoder.enabled = false\nterrain = { enabled = true }\n",
+            false,
+            true,
+        ),
+    ] {
+        let input = format!("{base}{settings}");
+        let (parsed, _) = HubConfig::from_exact_bytes(input.as_bytes()).expect("local config");
+        assert_eq!(parsed.geocoder.enabled, geocoder);
+        assert_eq!(parsed.terrain.enabled, terrain);
+    }
+}
+
 /// The history-only example the Debian package ships must load and validate as
 /// it stands, so the guide's copy step cannot hand an operator a refused file.
 #[test]
@@ -2231,4 +2262,112 @@ fn always_on_mode_parses_defaults_to_windows_and_is_refused_on_macos() {
         "{message}"
     );
     assert!(format!("{:?}", windows.collector).contains("mode: Windows"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn always_on_guide_enables_the_collector_only_with_an_explicit_interval() {
+    let guide = include_str!("../../../docs/operations/collection-windows.md");
+    let (_, section) = guide
+        .split_once("## Always-on collection (Linux)")
+        .expect("guide section");
+    let (_, example) = section.split_once("```toml\n").expect("recorder example");
+    let (table, _) = example.split_once("```").expect("end of example");
+    let base = valid_config(Path::new("/var/lib/tesatlas"));
+    let parse = |table: &str| {
+        HubConfig::from_exact_bytes(format!("{base}{table}").as_bytes())
+            .expect("valid configuration")
+            .0
+    };
+    let config = parse(table);
+    assert_eq!(config.collector.mode, CollectionMode::AlwaysOn);
+    assert!(
+        config.collector.interval_seconds > 0,
+        "an open window alone does not poll"
+    );
+    assert_eq!(
+        parse("[collector]\nmode = \"always_on\"\n")
+            .collector
+            .interval_seconds,
+        0
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn continuous_recorder_samples_short_charges_only_on_the_direct_owner_defaults() {
+    let parse = |keys: &str| {
+        let text = format!(
+            "{}[collector]\ninterval_seconds = 300\n{keys}\n",
+            valid_config(Path::new("/var/lib/tesatlas"))
+        );
+        let (cfg, digest) = HubConfig::from_exact_bytes(text.as_bytes()).expect("recorder config");
+        assert_eq!(digest, Sha256Digest::of_bytes(text.as_bytes()));
+        let c = cfg.collector;
+        (c.online_poll_seconds, c.charging_poll_seconds)
+    };
+    let key = "mode = 'always_on'";
+    assert_eq!(
+        parse(key),
+        (10, 10),
+        "two 14 s charges can fit between reads"
+    );
+    for n in [0, 5, 10, 30, 60, 120] {
+        assert_eq!(parse(&format!("{key}\nonline_poll_seconds={n}")), (n, 10));
+        assert_eq!(parse(&format!("{key}\ncharging_poll_seconds={n}")), (10, n));
+    }
+    assert_eq!(
+        parse(&format!(
+            "{key}\nonline_poll_seconds=60\ncharging_poll_seconds=30"
+        )),
+        (60, 30)
+    );
+    assert_eq!(parse(""), (60, 30));
+    assert_eq!(parse(&format!("{key}\nprovider='fleet'")), (60, 30));
+    assert_eq!(
+        parse(&format!("{key}\nowner_api_base_url = '{PROVIDER_BASE}'")),
+        (60, 30)
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn continuous_recorder_checks_for_short_wakes_without_overriding_operator_or_fleet_policy() {
+    let parse = |keys: &str| {
+        let text = format!(
+            "{}[collector]\ninterval_seconds = 300\n{keys}\n",
+            valid_config(Path::new("/var/lib/tesatlas"))
+        );
+        let (cfg, digest) = HubConfig::from_exact_bytes(text.as_bytes()).expect("recorder config");
+        assert_eq!(digest, Sha256Digest::of_bytes(text.as_bytes()));
+        cfg.collector
+    };
+    let key = "mode = 'always_on'";
+    let owner = parse(key);
+    let timing = owner.cadence().unwrap();
+    assert_eq!(
+        timing.sleeping,
+        secs(2),
+        "a five-second inventory interval missed three- and four-second drives at wake"
+    );
+    assert_eq!(timing.suspended, secs(30));
+    assert_eq!(timing.inventory, secs(300));
+    assert_eq!(parse("").sleeping_poll_seconds, 30);
+    assert_eq!(
+        parse(&format!("{key}\nprovider='fleet'")).sleeping_poll_seconds,
+        30
+    );
+    assert_eq!(
+        parse(&format!("{key}\nowner_api_base_url = '{PROVIDER_BASE}'")).sleeping_poll_seconds,
+        30
+    );
+    for seconds in [1, 5, 15, 30, 90] {
+        let requested = parse(&format!("{key}\nsleeping_poll_seconds={seconds}"));
+        assert_eq!(requested.sleeping_poll_seconds, seconds);
+    }
+    assert!(
+        parse(&format!("{key}\nsleeping_poll_seconds=0"))
+            .cadence()
+            .is_err()
+    );
 }

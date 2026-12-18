@@ -26,6 +26,10 @@ pub(crate) struct ImportPublicationIntent {
     /// Bounded source-position ranges read from the same exported snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) position_checkpoint: Option<crate::source_db_reader::SourceDbPositionCheckpoint>,
+    /// Only this refresh checked the prior prefix. A restarted publication
+    /// must invalidate the whole changed range as before.
+    #[serde(skip)]
+    pub(crate) route_append: Option<crate::source_db_reader::VerifiedRouteAppend>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) completed_dates: Option<CompletedHistoryDates>,
     /// Set by the commit that consumed `run_id`.
@@ -228,10 +232,13 @@ fn commit_import_publication_revision_in(
             )
             .map_err(StoreError::Query)?;
     }
+    let mut superseded = None;
     if let Some(vehicle) = uncaptured.filter(|_| changes_history) {
         let vehicle_id = vehicle
             .parse::<Uuid>()
             .map_err(|_| StoreError::ImportGenerationConflict)?;
+        superseded = physical_v3_import_revision_in(connection, vehicle_id)?
+            .map(|previous| (vehicle_id, previous.run_id));
         put_physical_v3_import_revision_in(
             connection,
             vehicle_id,
@@ -244,9 +251,27 @@ fn commit_import_publication_revision_in(
         )?;
     }
     for (vehicle_id, intent) in import_publication_intents_in(connection)? {
-        let Some(mut intent) = intent.filter(|intent| intent.run_id == run_id) else {
+        let Some(mut intent) = intent else {
             continue;
         };
+        if intent.run_id != run_id {
+            // Restart would discard this publication. Release its backup
+            // hold in the same transaction that supersedes its revision.
+            // A staged, inconsistent or unreadable intent stays protected.
+            if superseded == Some((vehicle_id, intent.run_id))
+                && intent.binding.vehicle_id == vehicle_id
+                && intent.committed
+                && intent.superseding.is_none()
+            {
+                connection
+                    .execute(
+                        "DELETE FROM hub_metadata WHERE key = ?1",
+                        params![import_publication_intent_key(vehicle_id)],
+                    )
+                    .map_err(StoreError::Query)?;
+            }
+            continue;
+        }
         intent.committed = true;
         intent.superseding = None;
         let value = serde_json::to_string(&intent).map_err(StoreError::SerializeLifecycleRow)?;
@@ -422,7 +447,9 @@ fn finish_history_import_revision_in(
     }
     // Before the new checkpoint replaces the prior basis: the stored source
     // routes this revision may have changed are dropped.
-    invalidate_retained_drive_routes_in(connection, vehicle_id, recorded.position_checkpoint.as_ref())?;
+    invalidate_retained_drive_routes_in(
+        connection, vehicle_id, recorded.position_checkpoint.as_ref(), intent.route_append.as_ref(),
+    )?;
     let checkpoint_key = history_position_checkpoint_key(vehicle_id);
     if let Some(checkpoint) = recorded.position_checkpoint {
         let value = serde_json::to_string(&CommittedHistoryPositionCheckpoint {

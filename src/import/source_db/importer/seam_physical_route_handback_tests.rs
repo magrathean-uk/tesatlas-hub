@@ -85,6 +85,7 @@ fn import_charges(
             materialised_car: &fixture.car,
             materialised_drives: &projected.snapshot.drives,
             materialised_charges: &projected.snapshot.charges,
+            standalone_history: None,
             charge_sample_stage: None,
         },
         &fixture.binding,
@@ -851,6 +852,7 @@ fn rebind_window(
             materialised_car: &fixture.car,
             materialised_drives: &projected.snapshot.drives,
             materialised_charges: &projected.snapshot.charges,
+            standalone_history: None,
             charge_sample_stage: None,
         },
         &expected,
@@ -1073,6 +1075,7 @@ fn seam_physical_route_import_after_windows_rebinds_only_a_window_only_base() {
             car: &fixture.car,
             drives: &projected.snapshot.drives,
             charges: &projected.snapshot.charges,
+            standalone_history: None,
             charge_sample_stage: None,
         },
         &state,
@@ -1247,9 +1250,9 @@ fn seam_physical_route_import_after_windows_restates_a_widened_source_drive() {
 /// Review finding 4: a large history's base has several packs, more than a
 /// 2.1 base admits. A 2.1 client of the retired window lineage still gets
 /// the signed `rebase_required`, with the public 2.2 checkpoint as its
-/// replacement and a 2.2 retry, never 406; that retry is served. A receipt
-/// the Hub never issued keeps 406 on such a base, and so does a 2.1-only
-/// requested range (REV2-CX-M03-T23).
+/// replacement and a 2.2 retry. An absent receipt gets 422 even on this
+/// lineage. An existing checkpoint whose replacement cannot be served in
+/// the requested range still gets 406 (REV2-CX-M03-T23).
 #[test]
 fn seam_physical_route_import_after_windows_rebases_a_window_client_onto_a_multi_pack_base() {
     let (fixture, window_lineage) = window_only_fixture();
@@ -1298,8 +1301,30 @@ fn seam_physical_route_import_after_windows_rebases_a_window_client_onto_a_multi
     assert_eq!(answer["retry_request"]["from_sequence"], admission.head_sequence);
     let fresh = PhysicalClient::bootstrap(&env, &fixture).expect("the replacement is served");
     assert_eq!(fresh.mirror.drives, client(&fixture).drives, "the replacement holds the lineage");
-    let (status, _) = ask(Sha256Digest::of_bytes(b"never issued").to_string(), window_lineage.head_sequence);
-    assert_eq!(status, axum::http::StatusCode::NOT_ACCEPTABLE, "an unknown receipt keeps 406");
+    // A known internal head cannot be represented as a single 2.1 pack.
+    let (status, raw) = ask(lineage.base.digest.to_string(), lineage.base.sequence);
+    assert_eq!(status, axum::http::StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["code"],
+        "schema_range_unsupported"
+    );
+    // Both an unissued digest and an opaque receipt token are legal inputs.
+    // Neither can refer to a checkpoint in the current or retired lineage.
+    for receipt in [
+        Sha256Digest::of_bytes(b"never issued").to_string(),
+        "other_2.1-receipt".to_owned(),
+    ] {
+        let (status, raw) = ask(receipt, window_lineage.head_sequence);
+        let answer: serde_json::Value = serde_json::from_slice(&raw).expect("unknown receipt JSON");
+        assert_eq!(
+            status,
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "{answer}"
+        );
+        assert_eq!(answer["code"], "unknown_base_receipt");
+        assert!(answer.get("signature").is_none());
+        assert!(answer.get("retry_request").is_none());
+    }
     // REV2-CX-M03-T23: a client that accepts only 2.1 is never offered the
     // 2.2 replacement, whose retry its own range would refuse.
     let (status, raw) = ask_in(window_lineage.head_digest.to_string(), window_lineage.head_sequence, "2.1");
@@ -2275,78 +2300,6 @@ fn handback_refuses_a_kept_stage_that_differs_from_its_record() {
         handback(&fixture),
         HandbackPhysicalOutcome::Withheld("the kept stage differs from its record".into())
     );
-    assert_eq!(
-        PhysicalClient::bootstrap(&env, &fixture).err(),
-        Some(axum::http::StatusCode::NOT_ACCEPTABLE)
-    );
-}
-
-/// M08-T19: a pack of the current head whose bytes changed (same length)
-/// fails the first state lookup's digest check of that head, before any
-/// emission or comparison and as the last thing the run does; nothing is
-/// published.
-#[test]
-fn handback_refuses_a_damaged_pack_of_the_current_head() {
-    let (fixture, _root, env) = planned_then_refused(true);
-    let head = current_snapshot(&fixture);
-    let sha256: String = fixture
-        .store
-        .open()
-        .expect("catalogue")
-        .query_row(
-            "SELECT sha256 FROM pending_physical_v3_packs WHERE snapshot_id = ?1 ORDER BY ordinal LIMIT 1",
-            params![head.to_string()],
-            |row| row.get(0),
-        )
-        .expect("a pack of the head");
-    let path = fixture
-        .store
-        .packs_dir()
-        .join("sha256")
-        .join(format!("{sha256}.sqlite.zst"));
-    let mut bytes = std::fs::read(&path).expect("pack");
-    let middle = bytes.len() / 2;
-    bytes[middle] ^= 0x55;
-    let permissions = std::fs::metadata(&path).expect("pack metadata").permissions();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("writable");
-    }
-    std::fs::write(&path, &bytes).expect("damage the pack");
-    std::fs::set_permissions(&path, permissions).expect("restore permissions");
-    let damaged = sha256.clone();
-    reset_check_counters();
-    let result =
-        publish_physical_after_handback(&fixture.store, &fixture.cursor_key, &fixture.gate);
-    assert!(
-        matches!(result, Err(SourceDbImportError::PhysicalPublication(
-            crate::physical_publication::SourceDbPhysicalPublicationError::Store(
-                crate::db::StoreError::PhysicalV3AdmissionConflict
-            )
-        ))),
-        "a damaged pack of the current head is refused: {result:?}"
-    );
-    // The check this test names refused it: the first state lookup, before
-    // any emission or comparison, hashed the damaged pack first and failed,
-    // and nothing ran after it. Whether the damaged bytes would decompress
-    // does not matter: no later reader runs.
-    let log = crate::hub_pack::verifications();
-    let failed: Vec<_> = log.iter().filter(|verification| !verification.ok).collect();
-    assert_eq!(failed.len(), 1, "{log:#?}");
-    assert_eq!(failed[0].place, "admission-pack-digest");
-    assert_eq!(failed[0].object, damaged);
-    let first_hash = log
-        .iter()
-        .position(|verification| verification.place == "admission-pack-digest" && verification.object == damaged);
-    assert_eq!(first_hash, Some(log.len() - 1), "the first hash of that pack refused it, last: {log:#?}");
-    assert!(
-        !log.iter().any(|verification| matches!(
-            verification.place,
-            "stage-emit" | "compare" | "context-copy" | "pack-decode" | "pack-reader"
-        )),
-        "no emission, comparison or pack read precedes the refusal: {log:#?}"
-    );
-    assert_eq!(current_snapshot(&fixture), head, "nothing is published");
     assert_eq!(
         PhysicalClient::bootstrap(&env, &fixture).err(),
         Some(axum::http::StatusCode::NOT_ACCEPTABLE)

@@ -465,18 +465,18 @@ async fn r08_a_request_that_queued_behind_another_meets_a_pause_at_its_own_start
         let ledger = Core::owner().scheduler.request_ledger();
         let CollectionAuth::Legacy { manager, .. } = &auth;
         let mut holder = manager.lock().await;
-        let queued = tokio::spawn({
-            let (client, auth, ledger) = (client.clone(), auth.clone(), ledger.clone());
-            async move { counted_request(kind, &client, &auth, &ledger).await }
-        });
-        // The queued request asked while the unit was busy, which is `Ready` (it
-        // queues); now the request that holds the unit starts a confirmation pause.
-        sleep(Duration::from_millis(100)).await;
+        // Poll the real builder right up to the held lock. A spawned task
+        // could otherwise start only after the pause was already in effect.
+        let mut queued = std::pin::pin!(counted_request(kind, &client, &auth, &ledger));
+        assert!(
+            futures_util::poll!(queued.as_mut()).is_pending(),
+            "kind {kind}"
+        );
         holder.auth_for_test().hold_until = Some(epoch_seconds_of(SystemTime::now()) + 300);
         drop(holder);
-        let error = queued
+        let error = tokio::time::timeout(Duration::from_secs(5), queued)
             .await
-            .expect("task")
+            .expect("queued request resumed")
             .expect_err("held at its own start");
         assert!(
             matches!(

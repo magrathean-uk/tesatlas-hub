@@ -57,7 +57,7 @@ impl Drop for Tripwire {
 
 /// A stream endpoint of a port no other test uses (the reserved listener keeps it
 /// so), for a window route of its own.
-fn reserved_stream_endpoint() -> (String, std::net::TcpListener) {
+pub(super) fn reserved_stream_endpoint() -> (String, std::net::TcpListener) {
     let reserved = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve a port");
     let port = reserved.local_addr().expect("address").port();
     (format!("ws://127.0.0.1:{port}/streaming/"), reserved)
@@ -462,14 +462,16 @@ async fn collector_resilience_window_expiry_stops_the_lease_renewal() {
         .acquire_supervised_collector_lease(current_epoch_millis().expect("clock") - 1_000)
         .expect("lease");
     let initial = store.supervised_collector_lease_status().expect("lease").expect("lease");
-    let (_state, state_rx) = watch::channel(SupervisedCollectorState::Active);
+    let (state, state_rx) = watch::channel(SupervisedCollectorState::Active);
     let (_stop, stop_rx) = oneshot::channel();
+    // The first interval tick is immediate. Trigger the next renewal only
+    // after expiry so a legitimate periodic write cannot race the baseline.
     let mut heartbeat = tokio::spawn(run_supervised_collector_heartbeat_with(
         store.clone(),
         lease,
         state_rx,
         stop_rx,
-        Duration::from_millis(5),
+        Duration::from_secs(3600),
         Arc::new(SystemCollectorClock),
         None,
         AdmissionFence::default(),
@@ -485,7 +487,10 @@ async fn collector_resilience_window_expiry_stops_the_lease_renewal() {
         heartbeat_at().is_some_and(|at| at > initial.heartbeat_at_ms)
     })
     .await;
+    let last = heartbeat_at();
     window.advance(61);
+    // The window itself can already have ended the task.
+    let _ = state.send(SupervisedCollectorState::AuthenticationTerminal);
     let ended = timeout(Duration::from_secs(5), &mut heartbeat)
         .await
         .expect("the renewal ends once the window has ended")
@@ -494,8 +499,6 @@ async fn collector_resilience_window_expiry_stops_the_lease_renewal() {
         matches!(ended, Err(CollectorError::CollectionWindowClosed("window_closed"))),
         "{ended:?}"
     );
-    let last = heartbeat_at();
-    tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(heartbeat_at(), last, "no renewal after the window ended");
 }
 

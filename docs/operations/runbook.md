@@ -16,6 +16,122 @@ runuser -u tesatlas -- /usr/bin/tesatlas-hub \
 credentials, TLS, collector readiness, and configuration. Neither command sends
 a vehicle action.
 
+### Continuous recorder progress
+
+For an enabled `always_on` poller, inspect `status` and the
+`recorder.freshness` log together. A responding API and an active lease alone
+cannot establish that a car is being recorded. The local `recorderProgress`
+summary separates the following signals.
+
+- `heartbeatAtMs` and `leaseCurrent` describe the active collector lease.
+  `accountState`, `consecutiveUnreachable`, `rateLimitedUntilMs` and
+  `unreachableUntilMs` describe provider back-off. `availableBytes` estimates
+  space available to the service on the database volume.
+- On Linux, `lastLocalRecovery` records a new process taking over the same
+  locked directory before the previous lease expired. Check `count` even
+  after capture returns to normal. Compare the last `previousHeartbeatAtMs`
+  and `replacedAtMs` with the observation timeline. These times bound a
+  possible interruption. They cannot prove when capture stopped or whether
+  a frame was missed. A short interruption may leave no downtime gap.
+  The count excludes clean releases, expired leases and unverified changes
+  of owner. A missing field gives no evidence of uninterrupted capture.
+- Each entry in `vehicles` carries a Hub vehicle ID. Compare
+  `lastObservedAtMs` (provider time) with `lastReceivedAtMs` (Hub receipt)
+  and `lastDurableWriteMs` (local write time within the committed transaction).
+  The last of these becomes visible on commit. It cannot measure the moment
+  the disk finished syncing. Discovery and replaying an identical observation
+  cannot move the write marker forward.
+- An always-on Linux recorder also keeps a short trip with two or more
+  measured positions and at least 10 metres of trusted odometer advance
+  from its first position to its last. If only the end of a trip was
+  observed, the last full parked reading can count towards the 10 metres
+  within the same freshness limit as a longer drive. This requires two
+  moving positions, odometer advance between recorded positions, a
+  later full reading above the parked value and at least 10 metres of
+  displacement. The recorder uses the odometer for distance. It adds
+  no points or time before the first observed movement.
+- Check `unaccountedMovement` even when the car is current or sleeping.
+  The recorder warns when full readings show at least 10 metres of
+  travel after parking that no drive accounts for. The next reading
+  can be a parked car or the first point of a drive after a long sleep.
+  An expired parked reading cannot establish which trip owns the
+  distance. Compare `count` with the last check.
+  The latest `previousAtMs` and `observedAtMs`
+  bound the discrepancy. These are reading times. They cannot tell you
+  the route or the number of journeys. Reconcile the interval before
+  proceeding with a handover. Sparse stream readings do not establish
+  this warning. No warning does not prove full coverage.
+- Check `phase`, `hold`, `nextProbeMs`, `openDriveSinceMs` and
+  `openChargeSinceMs`. `lastCompletedDriveMs` and `lastCompletedChargeMs`
+  refer to completed local sessions. A missing time means there is no
+  evidence for it. Upgrades start recording the new write and publication
+  markers on the next qualifying commit.
+- Compare `pendingChanges` and `oldestPendingRevision` with
+  `lastLivePublicationMs` and `readerHeadSequence`. The latter is the
+  sequence available to readers. Verify the reader's own checkpoint and
+  routes separately before assuming it has caught up.
+
+The watchdog checks each car every 30 seconds. It warns on `stalled`,
+`clock_skew` and `quarantined` transitions. For active capture,
+`staleAfterMs` allows two polling intervals plus 15 seconds with a minimum
+of 60 seconds. A fresh observation from a different car cannot clear the
+warning. Expect silence for a sleeping or offline car without an open
+session. Check explicit holds and suspension deadlines before intervening.
+The watchdog also reports a missing active lease after a start-up grace
+period and an unchanged oldest pending revision for at least 60 seconds.
+It logs recovery when progress resumes. Inspect the last committed records
+and any provider restrictions before a restart. Keep one refresh owner.
+
+A `recorderProgressError` means the separate diagnostic read failed.
+The existing `recorderFreshness` field remains available. Windowed,
+disabled, history-only and Fleet Telemetry configurations keep their
+existing reporting. The watchdog never contacts the vehicle.
+
+For Linux `always_on` polling, check the service log for
+`prepared recorder reserve`, `released recorder reserve` and
+`recorder reserve unavailable`. A running collector tries to hold 32 MiB
+on the catalogue filesystem in an anonymous file. It needs at least
+128 MiB available and will skip an allocation that would take a working
+publisher below its two-pack minimum. The filesystem must support anonymous
+files and real preallocation. The OS releases the allocation on process
+exit. Below 8 MiB available, a collector write or heartbeat can release it
+early. The heartbeat checks whether it can reallocate at most once a minute.
+
+Treat a release as urgent. Other writes can use the same space. Expand the
+volume or free space outside the Hub data, then verify durable writes,
+open sessions, reader progress and backlog separately. Leave the catalogue,
+WAL, packs and recovery copies intact. `availableBytes` reports space
+currently available, excluding any held reserve. Publishing may need more
+free space than capture.
+
+If a continuous polling tick fails to store a snapshot, the running
+collector remembers its earliest failed receipt for that car. On a full
+volume, the direct always-on recorder also holds up to eight failed poll
+replies per car and sixteen in total in memory. If another writer prevents
+the transaction from starting, the limit is 32 replies per car and 64 in
+total. While a charging car has room in this queue, a busy writer alone
+cannot extend the new retry delay beyond the longer of ten seconds and
+the configured charging interval. Time spent waiting for the writer,
+provider holds and existing waits can still delay a poll. Normal backoff
+applies when the queue fills.
+
+The recorder retries replies in order on the next discovery or full read
+of that car, using the original sample and receipt times. If the disk fills
+while waiting for a writer, replies already queued keep their slots.
+A discovery can save pending readings before recording sleep, without
+another poll. A process exit, a change of recorder or a change of vehicle
+identity clears the buffer. Excess replies are lost. Check the gap even if replay succeeds.
+A poll that could not run has no sample to recover.
+
+Store backoff also blocks polling other cars. For an active drive or charge, the first
+poll deadline missed during this wait starts a gap even if there was no
+response to store. Sleeping cars receive no such alert. A successful tick
+with a fresh snapshot or discovery for the affected car records an alerting
+`hub_down` gap using local times. A process lost before recovery
+can lose that pending evidence. Check the run-wide downtime record, service
+log and source evidence as well. A resumed session cannot supply missing
+measurements by itself.
+
 Also inspect the Debian supervisor:
 
 ```sh

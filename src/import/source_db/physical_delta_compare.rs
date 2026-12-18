@@ -13,8 +13,9 @@ use thiserror::Error;
 use crate::protocol::{CursorKey, ProtocolLimits, SyncManifest};
 use crate::runtime::operator::authority::HandbackBuildStop;
 use crate::sync::hub_pack::{
-    PackCheck, PhysicalTypedRow, ProjectionBinding, ProjectionPackError, available_bytes,
-    ensure_private_staging_directory, scan_verified_physical_pack_2_2,
+    PHYSICAL_DELTA_TEMP_RANDOM_BYTES, PackCheck, PhysicalTypedRow, ProjectionBinding,
+    ProjectionPackError, available_bytes, ensure_private_staging_directory,
+    scan_verified_physical_pack_2_2,
 };
 
 #[cfg(test)]
@@ -252,6 +253,7 @@ impl PhysicalDeltaComparison {
         let scratch = tempfile::Builder::new()
             .prefix("physical-compare-")
             .suffix(".sqlite")
+            .rand_bytes(PHYSICAL_DELTA_TEMP_RANDOM_BYTES)
             .tempfile_in(&staging)?;
         let mut connection = Connection::open(scratch.path())?;
         HandbackBuildStop::watch_sql(&mut connection)?;

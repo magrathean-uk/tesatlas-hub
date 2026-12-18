@@ -800,6 +800,7 @@ fn projects_only_completed_selected_vehicle_history() {
             projected_charges: 1,
             projected_charge_samples: 1,
             projected_states: 0,
+            skipped_stale_open_states: 0,
             projected_updates: 1,
             skipped_incomplete_updates: 0,
         }
@@ -1117,4 +1118,59 @@ fn broken_drive_tracker_filters_both_cars_and_their_observations() {
     other_position.drive_id = Some(11);
     tracker.observe(&other_position);
     assert_eq!(tracker.count(), 1);
+}
+
+#[test]
+fn compatibility_keeps_the_highest_open_state_id_without_inventing_an_end() {
+    let mut source = history();
+    let state = |id, car_id, start_date_ms, end_date_ms| SourceDbState {
+        id,
+        car_id,
+        state: "online".into(),
+        start_date_ms,
+        end_date_ms,
+    };
+    source.states = vec![
+        state(17, 1, 100, None),
+        state(15, 1, 200, None),
+        state(18, 2, 210, None),
+        state(20, 1, 50, Some(70)),
+    ];
+    let projected = project_vehicle(&source, 1).expect("compatibility history");
+    assert_eq!(
+        projected
+            .states
+            .iter()
+            .map(|s| (s.id, s.end_date_ms))
+            .collect::<Vec<_>>(),
+        [(20, Some(70)), (17, None)]
+    );
+    assert_eq!(projected.report.projected_states, 2);
+    assert_eq!(projected.report.skipped_stale_open_states, 1);
+    assert_eq!(source.states.len(), 4);
+    // Closing an older state must restore it to history, without changing
+    // which state is current.
+    source.states[1].end_date_ms = Some(300);
+    let closed = project_vehicle(&source, 1).expect("late state closure");
+    assert_eq!(closed.states.len(), 3);
+    assert_eq!(closed.report.skipped_stale_open_states, 0);
+    assert_eq!(
+        projected.report.logical_row_count().unwrap() + 1,
+        closed.report.logical_row_count().unwrap()
+    );
+    assert_eq!(
+        closed
+            .states
+            .iter()
+            .filter(|s| s.end_date_ms.is_none())
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        [17]
+    );
+    source.states[1].end_date_ms = None;
+    source.states[1].state = "unsupported".into();
+    assert!(
+        project_vehicle(&source, 1).is_err(),
+        "validate stale rows too"
+    );
 }

@@ -116,13 +116,24 @@ async fn finish_connection_task(
     }
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    static DRAINED_CONNECTION: tokio::sync::mpsc::UnboundedSender<tokio::task::Id>;
+}
+
 fn spawn_connection_task_drain(connection_task: tokio::task::JoinHandle<()>) {
     // A JoinHandle detaches its task when dropped. Keep the non-cooperative
     // aborted task owned by a runtime task until it actually reaches a terminal
     // state; the bounded caller can then report the timeout without leaking an
     // unowned PostgreSQL connection task.
+    #[cfg(test)]
+    let witness = DRAINED_CONNECTION.try_with(Clone::clone).ok();
     tokio::spawn(async move {
-        let _ = connection_task.await;
+        let _result = connection_task.await;
+        #[cfg(test)]
+        if let (Some(sender), Err(error)) = (witness, _result) {
+            let _ = sender.send(error.id());
+        }
     });
 }
 

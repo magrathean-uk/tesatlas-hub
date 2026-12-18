@@ -112,7 +112,7 @@ def read_json(path):
     return strict_json(Path(path).read_bytes())
 
 
-def verify_bundle(root=DEFAULT_PROFILE):
+def verify_bundle(root=DEFAULT_PROFILE, *, identity=PROFILE_ID, required=REQUIRED_FILES):
     """SHA256SUMS must list exactly the on-disk files and every digest must match."""
     root = Path(root)
     try:
@@ -142,10 +142,10 @@ def verify_bundle(root=DEFAULT_PROFILE):
     for name, digest in listed.items():
         if hashlib.sha256((root / name).read_bytes()).hexdigest() != digest:
             raise ContractError('profile file digest mismatch')
-    if not REQUIRED_FILES <= set(listed):
+    if not required <= set(listed):
         raise ContractError('profile is incomplete')
     profile = read_json(root / 'profile.json')
-    if profile.get('profile_id') != PROFILE_ID:
+    if profile.get('profile_id') != identity:
         raise ContractError('unsupported profile identity')
     for name in profile.get('examples', {}):
         if 'examples/' + name + '.json' not in listed:
@@ -276,6 +276,21 @@ def current_alias_problems(profile, value):
 # ---------------------------------------------------------------------------
 # Profile
 # ---------------------------------------------------------------------------
+READINESS_ID = 'hub-http-v1@1.3.1'
+READINESS_ROOT = DEFAULT_PROFILE.with_name('1.3.1')
+READINESS_DIGEST = 'd7a0d695a7286f9497e512d0e4dbea0894d094c64abae36e4a21c9e445d53766'
+
+
+def readiness_contract(parent, root=READINESS_ROOT):
+    """The correction supplements the frozen default and the opt-in drives profile."""
+    correction = verify_bundle(root, identity=READINESS_ID, required={'profile.json', 'ready.schema.json', 'cases.json', 'openapi.json'})
+    if (correction['profile_sha256'] != READINESS_DIGEST
+            or correction['wire_profile_id'] != PROFILE_ID
+            or correction['base_profile_sha256'] != parent['profile_sha256']):
+        raise ContractError('unexpected readiness profile or parent')
+    return read_json(root / correction['body_schema'])
+
+
 class Profile:
     """The loaded 1.3.0 profile directory: documents, routes and validators."""
 
@@ -299,6 +314,15 @@ class Profile:
             document = strict_variant(document) if strict else copy.deepcopy(document)
             if definition:
                 document = {**document, '$ref': '#/$defs/' + definition}
+            self._validators[key] = Draft202012Validator(document, format_checker=FormatChecker())
+        return self._validators[key]
+
+    def readiness_validator(self, strict):
+        key = ('readiness', strict)
+        if key not in self._validators:
+            document = readiness_contract(self.info or verify_bundle(self.root))
+            if strict:
+                document = strict_variant(document)
             self._validators[key] = Draft202012Validator(document, format_checker=FormatChecker())
         return self._validators[key]
 
@@ -369,6 +393,44 @@ def check_discovery(value, *, profile_id=None, tokens=None):
     if profile_id is not None and value.get('profile') != profile_id:
         problems.append('discovery names a different profile')
     return problems
+
+
+def check_sync_discovery(profile, unselected, selected, *, sync_headers, serves_live_overlay):
+    """Compare two discoveries of the same Hub with the same HTTP options.
+
+    Pass each x-teslatlas-sync-profile field value separately, including duplicates.
+    The selected Sync 1.6 and 1.7 extensions append a specific list to HTTP 1.3.
+    Check the original document independently. No extension relaxes its token
+    grammar or changes any of its fields.
+    """
+    profile = as_profile(profile)
+    validator = profile.reference_validator(profile.body_reference('discovery'))
+    problems = schema_problems(validator, unselected)
+    problems += check_discovery(unselected, profile_id=PROFILE_ID, tokens=profile.profile['capabilities'])
+    if problems:
+        return problems
+    if not isinstance(selected, dict) or not isinstance(selected.get('capabilities'), list):
+        return ['selected discovery lacks a capability list']
+    base = unselected['capabilities']
+    actual = selected['capabilities']
+    if len(actual) > profile.profile['capability_grammar']['max_items']:
+        return ['selected discovery exceeds the capability limit']
+    extension = []
+    if 'sync.packs' in base and len(sync_headers) == 1:
+        if sync_headers[0] == 'hub-sync-v1@1.6.0':
+            extension = ['sync.pack_bundle']
+        elif sync_headers[0] == 'hub-sync-v1@1.7.0':
+            extension = ['sync.pack_bundle', 'sync.live_wait']
+            if serves_live_overlay:
+                extension.append('sync.live')
+    if actual != base + extension:
+        return ['selected discovery capabilities differ from the negotiated list']
+    # Compare JSON types too (in Python True == 1). The plain document has
+    # already passed both the schema and the capability-advertisement rules.
+    plain = {**selected, 'capabilities': base}
+    if json.dumps(plain, sort_keys=True) != json.dumps(unselected, sort_keys=True):
+        return ['selected discovery changed the HTTP document']
+    return []
 
 
 def check_page(profile, kind, page, *, vehicle_id=None, scope_id=None, from_ms=0, to_ms=I64_MAX, limit=None):
@@ -468,6 +530,8 @@ def validate_raw(profile, kind, status, headers, raw, *, strict=True):
         if raw and headers.get('content-type', '').startswith('text/plain'):
             return []
         return ['expected extractor text error']
+    if kind == 'ready' and status == 503 and not raw and 'content-type' in headers:
+        return ['empty readiness timeout must omit Content-Type']
     if shape == 'empty' or (shape in ('empty_or_error', 'empty_or_ready') and raw == b''):
         return [] if raw == b'' else ['expected empty response body']
     if not _json_content_type(headers):
@@ -481,7 +545,7 @@ def validate_raw(profile, kind, status, headers, raw, *, strict=True):
         if shape == 'resource':
             validator = profile.reference_validator(profile.body_reference(kind), strict)
         elif shape in ('ready', 'empty_or_ready'):
-            validator = profile.validator('resources.schema.json', 'ready', strict)
+            validator = profile.readiness_validator(strict)
         else:
             validator = profile.validator('errors.schema.json', None, strict)
         found = schema_problems(validator, value)
@@ -603,6 +667,16 @@ def _check_examples(profile, strict):
         problems = schema_problems(profile.reference_validator(reference, strict), value)
         if problems:
             raise CheckFailure('example ' + name + ' violates its ' + ('server-strict ' if strict else '') + 'schema (' + problems[0] + ')')
+
+
+def _check_readiness(profile):
+    document = readiness_contract(profile.info)
+    Draft202012Validator.check_schema(document)
+    for case in read_json(READINESS_ROOT / 'cases.json'):
+        headers = {'Content-Type': 'application/json', 'Cache-Control': 'no-store'} if 'json' in case else {}
+        raw = json.dumps(case['json']).encode() if 'json' in case else b''
+        if (not validate_raw(profile, 'ready', case['status'], headers, raw)) != case['valid']:
+            raise CheckFailure('unexpected readiness result for ' + case['id'])
 
 
 def _check_max_items(profile):
@@ -771,6 +845,7 @@ OFFLINE_CHECKS = (
     ('bundle', _check_bundle),
     ('schemas', _check_schema_documents),
     ('openapi', _check_openapi),
+    ('readiness-1.3.1', _check_readiness),
     ('examples', lambda profile: _check_examples(profile, False)),
     ('examples-server-strict', lambda profile: _check_examples(profile, True)),
     ('max-items', _check_max_items),
@@ -897,7 +972,7 @@ class NativeClient:
             connection.request(method, path, body=body, headers=request_headers)
             response = http.client.HTTPResponse(hub_http._DeadlineResponseSocket(connection.sock, deadline, self.clock), method=method)
             response.begin()
-            raw = response.read(MAX_BYTES + 1)
+            raw = hub_http.read_response_bytes(response, MAX_BYTES)
             result = Response(response.status, {key.lower(): value for key, value in response.getheaders()}, raw)
             hub_http._remaining(deadline, self.clock)
             return result

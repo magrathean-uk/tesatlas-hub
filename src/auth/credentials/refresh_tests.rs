@@ -2949,52 +2949,6 @@ async fn credential_attention_transitions_are_logged_once_and_redacted() {
 #[path = "rejection_tests.rs"]
 mod rejection_tests;
 
-/// Third always-on review: the Hub records only once its store holds a login
-/// (import, take over, serve still works); a windows-mode start hands back.
 #[cfg(not(target_os = "macos"))]
-#[tokio::test]
-async fn always_on_a_hub_becomes_the_recorder_once_it_holds_a_login() {
-    use crate::collection::window::{
-        EgressGate, ManualClock, ManualProbe, MemoryAnchor, NoHighWater, Phase, WindowConfig,
-        WindowController, WindowDeps,
-    };
-    let scratch = crate::private_tempdir().expect("scratch");
-    let rig = new_rig().await;
-    let recorder = || crate::db::always_on_recorder_since(&rig.store.open().unwrap()).unwrap();
-    let preflight = || crate::db::HubStore::preflight_import_source_key(rig.directory.path(), "default", false);
-    let deps = |clock: &Arc<ManualClock>| WindowDeps {
-        clock: clock.clone(),
-        anchor: Arc::new(MemoryAnchor::new()),
-        probe: Arc::new(ManualProbe::new(0.0)),
-        gate: EgressGate::new(clock.clone()),
-        handback: Arc::new(NoHighWater),
-    };
-    let config = || WindowConfig {
-        dir: rig.directory.path().join("window"),
-        claim_path: scratch.path().join("home/.local/state/tesatlas-hub/host-claim.lock"),
-        host_id: "host-always-on-recorder".to_owned(),
-    };
-    let clock: Arc<ManualClock> = Arc::new(ManualClock::new(T0));
-    let hub = WindowController::start_always_on_with_login_claims(
-        config(),
-        deps(&clock),
-        Some(scratch.path().join("home/.local/state/tesatlas-hub/logins")),
-    );
-    clock.advance(120);
-    assert_eq!(hub.tick(), Ok(Phase::Open));
-    assert_eq!(recorder(), None, "no login: not the recorder, the store stays importable");
-    preflight().expect("an import is admitted before the take-over");
-    let taken = OwnerTokens::from_secret_parts(jg(), "refresh-0".into()).expect("synthetic pair");
-    rig.vault().store_source_takeover(&taken).expect("takeover");
-    clock.advance(120);
-    assert_eq!(hub.tick(), Ok(Phase::Open));
-    assert!(recorder().is_some_and(|since| since <= (T0 + 240) * 1000), "the Hub with a login records");
-    let refused = preflight().expect_err("the recorder refuses an import");
-    assert!(matches!(refused, crate::db::StoreError::AlwaysOnRecorder { .. }), "{refused}");
-    assert!(refused.to_string().contains("hand back first"), "{refused}");
-
-    drop(hub);
-    let (_windows, _) = WindowController::start(config(), deps(&Arc::new(ManualClock::new(T0 + 600))));
-    assert_eq!(recorder(), None, "handed back");
-    preflight().expect("an import is admitted after the hand-back");
-}
+#[path = "recorder_start_tests.rs"]
+mod recorder_start_tests;

@@ -273,14 +273,23 @@ async fn ct55b_the_owner_loop_does_not_busy_loop_after_a_429_has_ended() {
     // the rest of the process. With the inventory list due every second under the
     // test cadence, a loop that waits for its next due time goes round about once a
     // second.
-    let bed = LoopBed::start(LoopListMode::RateLimitedOnce, |_| {}).await;
-    tokio::time::sleep(Duration::from_millis(4_500)).await;
-    let iterations = bed.seam.loop_iterations();
-    let lists = bed.wire.calls.load(Ordering::SeqCst);
-    assert!(lists >= 3, "{lists} lists: the loop kept listing after the wait");
+    let mut bed = LoopBed::start(LoopListMode::RateLimitedOnce, |_| {}).await;
+    let seam = bed.seam.clone();
+    bed.wait_for("three completed lists after the 429", || {
+        seam.tick_checkpoints()
+            .iter()
+            .any(|tick| tick.requests >= 4)
+    })
+    .await;
+    let ticks = bed.seam.tick_checkpoints();
+    let fourth = ticks
+        .iter()
+        .find(|tick| tick.requests >= 4)
+        .expect("fourth list");
     assert!(
-        iterations <= 15,
-        "{iterations} iterations in 4.5 s: an ended wait must not keep the loop at the floor rate"
+        fourth.iterations <= 15,
+        "{} iterations by the fourth list: an ended wait must not keep the loop at the floor rate",
+        fourth.iterations
     );
     bed.stop().await;
 }

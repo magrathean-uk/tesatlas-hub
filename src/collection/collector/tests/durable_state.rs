@@ -1910,8 +1910,6 @@ fn the_status_publication_carries_the_latest_value() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_loop_stores_a_sleeping_car_once_records_its_stop_and_stays_quiet_after_a_restart() {
-
-
     crate::crypto::install_default_provider();
     let temporary = crate::private_tempdir().expect("temporary Hub");
     let store = HubStore::initialize(temporary.path()).expect("Hub store");
@@ -1923,6 +1921,7 @@ async fn the_loop_stores_a_sleeping_car_once_records_its_stop_and_stays_quiet_af
     let fake = crate::collection::loopback_fixture::FakeTeslaSource::spawn_canonical()
         .await
         .expect("loopback Tesla");
+    let fake = Arc::new(fake);
     fake.set_step(crate::collection::loopback_fixture::ScenarioStep::AsleepDiscovery);
     let config = supervised_restart_test_config(temporary.path());
 
@@ -1933,6 +1932,19 @@ async fn the_loop_stores_a_sleeping_car_once_records_its_stop_and_stays_quiet_af
         let issuer = fake.oauth_issuer_url();
         let stream_endpoint = fake.stream_endpoint().to_owned();
         let data_dir = temporary.path().to_path_buf();
+        let seam = Arc::new(SupervisedCollectorTestSeam::default());
+        let observed = Arc::downgrade(&fake);
+        let lists = move || {
+            observed
+                .upgrade()
+                .expect("live fixture")
+                .audited_requests()
+                .iter()
+                .filter(|r| !r.rejected && r.path == "/api/1/products")
+                .count()
+        };
+        let before = lists();
+        seam.set_requests_probe(Arc::new(lists));
         async move {
             let manager = LegacyAuthManager::from_hub_legacy_owner_store_with_issuer(
                 store.clone(),
@@ -1952,7 +1964,7 @@ async fn the_loop_stores_a_sleeping_car_once_records_its_stop_and_stays_quiet_af
             let (ready_tx, ready_rx) = oneshot::channel();
             let (shutdown_tx, shutdown_rx) = oneshot::channel();
             let task_store = store.clone();
-            let mut task = tokio::spawn(async move {
+            let scoped = SUPERVISED_COLLECTOR_TEST_SEAM.scope(seam.clone(), async move {
                 run_supervised_with_access(
                     &task_store,
                     &config,
@@ -1969,6 +1981,7 @@ async fn the_loop_stores_a_sleeping_car_once_records_its_stop_and_stays_quiet_af
                 )
                 .await
             });
+            let mut task = tokio::spawn(scoped);
             let _cursor =
                 wait_for_supervised_signal_or_abort("collector readiness", &mut task, ready_rx)
                     .await;
@@ -1987,8 +2000,12 @@ async fn the_loop_stores_a_sleeping_car_once_records_its_stop_and_stays_quiet_af
                 })
                 .await;
             } else {
-                // A restart: give the loop several lists, then stop it.
-                tokio::time::sleep(Duration::from_millis(2_500)).await;
+                wait_for_supervised_restart_condition("two completed lists after restart", || {
+                    seam.tick_checkpoints()
+                        .iter()
+                        .any(|tick| tick.requests >= before + 2)
+                })
+                .await;
             }
             shutdown_tx.send(()).expect("shutdown");
             join_supervised_restart_task("collector join", &mut task)
@@ -2070,6 +2087,10 @@ async fn the_loop_stores_a_sleeping_car_once_records_its_stop_and_stays_quiet_af
         )
         .expect("discovery row");
     assert_eq!(again, discovery_id, "no second discovery was stored");
+    Arc::try_unwrap(fake)
+        .expect("released probes")
+        .shutdown()
+        .await;
 }
 
 // ---- Review round: R60 on the live path, R6/R7 faults, R7 fingerprint ------------------------
@@ -2973,3 +2994,6 @@ fn intake_latency_belongs_to_one_window_and_survives_its_retries() {
     assert_eq!(restarted.status(&window_b)["count"], 1);
     assert_eq!(restarted.status(&intake_window(13))["count"], 0);
 }
+
+include!("storage_pressure.rs");
+include!("recorder_history.rs");

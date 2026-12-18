@@ -2461,3 +2461,84 @@ mod fix_tests;
 
 #[path = "r3_fix_tests.rs"]
 mod r3_fix_tests;
+
+#[tokio::test]
+async fn rejected_access_followed_by_invalid_grant_stops_before_another_read_or_restart() {
+    for per_vehicle in [false, true] {
+        let bed = new_bed().await;
+        seed_quiet(&bed);
+        bed.fake.reject(&jg());
+        bed.fake
+            .script_tokens(vec![Reply::json(400, r#"{"error":"invalid_grant"}"#)]);
+        let mut manager = bed.manager();
+        let mut fuse = LegacyAuthFuse::default();
+        let error = if per_vehicle {
+            bed.probe(&mut manager, &mut fuse, 1)
+                .await
+                .expect_err("account confirmation refused")
+        } else {
+            bed.list(&mut manager, &mut fuse)
+                .await
+                .expect_err("account refused")
+        };
+        let attempts = bed.fake.all().len();
+        assert_eq!(bed.fake.posts().len(), 1);
+        assert_eq!(
+            bed.rig.state(),
+            ("signed_out".into(), Some("refresh_token_rejected".into())),
+            "a rejected access token cannot keep the collector ready after a refused renewal"
+        );
+        assert_eq!(
+            legacy_error(error),
+            LegacyAuthError::SignedOut {
+                reason: SignOutReason::RefreshTokenRejected
+            }
+        );
+        bed.at(T0 + 1);
+        assert!(bed.list(&mut manager, &mut fuse).await.is_err());
+        drop(manager);
+        let mut restarted = bed.manager();
+        let mut fresh_fuse = LegacyAuthFuse::default();
+        bed.at(T0 + 90);
+        assert!(bed.list(&mut restarted, &mut fresh_fuse).await.is_err());
+        assert_eq!(
+            bed.fake.all().len(),
+            attempts,
+            "no retry of the rejected generation"
+        );
+    }
+}
+
+#[tokio::test]
+async fn rejected_access_cannot_cancel_the_wait_for_a_transient_refresh_failure() {
+    let bed = new_bed().await;
+    seed_quiet(&bed);
+    bed.fake.reject(&jg());
+    bed.fake.script_tokens(vec![Reply::json(503, "down")]);
+    let mut manager = bed.manager();
+    let mut fuse = LegacyAuthFuse::default();
+    let error = bed
+        .list(&mut manager, &mut fuse)
+        .await
+        .expect_err("refused");
+    assert_eq!(unavailable_at(error), Some(T0 + 60));
+    assert_eq!(
+        manager.wait_view(T0),
+        AuthWait::For(Duration::from_secs(60))
+    );
+    assert!(!manager.status_now().collecting);
+    let requests = bed.fake.all().len();
+    for offset in [1, 10, 59] {
+        bed.at(T0 + offset);
+        assert!(manager.access_token_for_sensitive_use().is_err());
+        assert!(bed.list(&mut manager, &mut fuse).await.is_err());
+        assert_eq!(bed.fake.all().len(), requests);
+    }
+    bed.at(T0 + 60);
+    bed.rig.refresh(&mut manager).await.expect("retry");
+    assert_eq!(manager.wait_view(T0 + 60), AuthWait::Ready);
+    assert!(manager.status_now().collecting);
+    bed.list(&mut manager, &mut fuse).await.expect("new token");
+    assert_eq!(bed.fake.posts().len(), 2);
+    assert_eq!(fuse.consecutive(), 0);
+}

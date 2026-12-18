@@ -34,6 +34,32 @@ make_fixture() {
     for name in allow pins milestones; do
         printf '%s\n' '{}' >"$destination/scripts/name-policy/$name.json"
     done
+    python3 - "$destination" <<'PY'
+import hashlib
+from pathlib import Path
+import sys
+
+repo = Path(sys.argv[1])
+rows = ["# Synthetic approved files"]
+for relative in (
+    ".github/CONTRIBUTING.md",
+    "LICENSE",
+    "NOTICE",
+    "docs/governance/corporate-contributor-assignment-agreement.md",
+    "docs/governance/developer-certificate-of-origin-1.1.md",
+    "docs/governance/governance.md",
+    "docs/governance/individual-contributor-assignment-agreement.md",
+    "docs/legal/additional-terms.md",
+    "docs/legal/overview.md",
+    "docs/legal/trademarks.md",
+):
+    path = repo / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.write_text(f"Approved fixture for {relative}\n", encoding="utf-8")
+    rows.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {relative}")
+(repo / "docs/legal/owner-controlled-files.sha256").write_text("\n".join(rows) + "\n", encoding="utf-8")
+PY
     git -C "$destination" add .
 }
 
@@ -91,15 +117,23 @@ if python3 "$VERIFIER" --repo "$TMP/oversized-source" >/dev/null 2>&1; then
     exit 1
 fi
 
+lock=docs/legal/owner-controlled-files.sha256
+for problem in omitted duplicate empty untracked; do
+    bad="$TMP/lock-$problem"
+    cp -R "$TMP/valid" "$bad"
+    case "$problem" in
+        omitted) sed '/  NOTICE$/d' "$TMP/valid/$lock" >"$bad/$lock" ;;
+        duplicate) grep '  LICENSE$' "$TMP/valid/$lock" >>"$bad/$lock" ;;
+        empty) printf '%s\n' '# No entries' >"$bad/$lock" ;;
+        untracked) git -C "$bad" rm -q --cached -- "$lock" ;;
+    esac
+    if python3 "$VERIFIER" --repo "$bad" >/dev/null 2>&1; then
+        echo "repository layout test: $problem owner checksum was accepted" >&2
+        exit 1
+    fi
+done
+
 cp -R "$TMP/valid" "$TMP/legal-lock"
-mkdir -p "$TMP/legal-lock/docs/legal"
-printf '%s\n' 'Approved notice' >"$TMP/legal-lock/NOTICE"
-digest=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' \
-    "$TMP/legal-lock/NOTICE")
-printf '%s\n' '# Owner-controlled legal files' "$digest  NOTICE" \
-    >"$TMP/legal-lock/docs/legal/owner-controlled-files.sha256"
-git -C "$TMP/legal-lock" add NOTICE docs/legal/owner-controlled-files.sha256
-python3 "$VERIFIER" --repo "$TMP/legal-lock" >/dev/null
 printf '%s\n' 'Changed notice' >"$TMP/legal-lock/NOTICE"
 if python3 "$VERIFIER" --repo "$TMP/legal-lock" >/dev/null 2>&1; then
     echo 'repository layout test: changed owner-controlled legal file was accepted' >&2

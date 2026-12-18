@@ -75,6 +75,9 @@ pub(super) struct AcceptedRow<'a> {
     pub(super) kind: RowKind,
     pub(super) record: &'a ObservationRecord,
     root: &'a Map<String, Value>,
+    // None for ordinary observations. An empty map means that this merged
+    // receiver snapshot has no matching per-signal evidence.
+    receiver_clocks: Option<std::collections::BTreeMap<String, i64>>,
 }
 
 impl<'a> AcceptedRow<'a> {
@@ -114,10 +117,11 @@ impl<'a> AcceptedRow<'a> {
 /// The rows of `vehicle_id` the summary reads (C6 R22). A row's type is the
 /// payload's root `record_type` when that is a string; every other row is
 /// ignored entirely, also for `observed_at_ms`.
-pub(super) fn accepted_rows(
+pub(super) fn accepted_rows<'a>(
     vehicle_id: Uuid,
-    observations: &[ObservationRecord],
-) -> Vec<AcceptedRow<'_>> {
+    observations: &'a [ObservationRecord],
+    receiver_state: Option<&[u8]>,
+) -> Vec<AcceptedRow<'a>> {
     observations
         .iter()
         .filter(|record| record.vehicle_id == vehicle_id)
@@ -130,7 +134,25 @@ pub(super) fn accepted_rows(
                 SOURCE_DB_POSITION_RECORD_TYPE => RowKind::ImportPosition,
                 _ => return None,
             };
-            Some(AcceptedRow { kind, record, root })
+            let mut row = AcceptedRow {
+                kind,
+                record,
+                root,
+                receiver_clocks: None,
+            };
+            if kind == RowKind::VehicleData
+                && root.get("provider_feed").and_then(Value::as_str) == Some("fleet_telemetry")
+            {
+                let clocks = receiver_state.and_then(|bytes| {
+                    crate::fleet_telemetry::FleetTelemetryAccumulator::retained_clocks(
+                        bytes,
+                        row.data_object()?,
+                        record.observed_at_ms,
+                    )
+                });
+                row.receiver_clocks = Some(clocks.unwrap_or_default());
+            }
+            Some(row)
         })
         .collect()
 }
@@ -148,6 +170,7 @@ pub(super) struct Statement<'a> {
     pub(super) value: &'a Value,
     pub(super) time_ms: i64,
     pub(super) row_observed_at_ms: i64,
+    has_measurement_time: bool,
     pub(super) observation_id: i64,
     /// The row is a vehicle-data row of a full source: a vehicle-data record
     /// type without a non-empty root `provider_feed` (C6 R36, C1 R32, R76).
@@ -186,11 +209,21 @@ impl<'a> Statements<'a> {
             let id = row.record.observation_id;
             let full_vehicle_data = row.kind == RowKind::VehicleData && !row.is_sparse();
             let mut push = |group: &'static str, key: &'a str, value: &'a Value, time_ms: i64| {
+                let measured = row
+                    .receiver_clocks
+                    .as_ref()
+                    .map_or(Some(time_ms), |clocks| {
+                        clocks
+                            .get(&key.replace('_', ""))
+                            .copied()
+                            .filter(|t| *t <= time_ms)
+                    });
                 statements.push(Statement {
                     group,
                     key,
                     value,
-                    time_ms,
+                    time_ms: measured.unwrap_or(time_ms),
+                    has_measurement_time: measured.is_some(),
                     row_observed_at_ms: observed,
                     observation_id: id,
                     full_vehicle_data,
@@ -413,6 +446,7 @@ impl Visibility {
             Class::Persistent => true,
             Class::Transient => {
                 !self.quiet
+                    && statement.has_measurement_time
                     && self
                         .row_floor_ms
                         .is_none_or(|floor| statement.row_observed_at_ms >= floor)

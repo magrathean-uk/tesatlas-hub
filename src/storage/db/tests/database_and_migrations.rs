@@ -668,6 +668,48 @@ fn publication_gate_rejects_an_incompatible_existing_lock_inode() {
 }
 
 #[test]
+fn a_busy_heartbeat_leaves_time_for_scheduled_reads_and_can_renew_after_release() {
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let lease = store.acquire_supervised_collector_lease(1_000).unwrap();
+    let blocker = store.open().unwrap();
+    blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let began = std::time::Instant::now();
+    let error = store
+        .heartbeat_supervised_collector_lease(lease, SupervisedCollectorState::Active, 6_000)
+        .unwrap_err();
+    let waited = began.elapsed();
+    assert!(
+        matches!(error, StoreError::SupervisedCollectorLeaseWrite(ref e)
+        if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy))
+    );
+    assert_eq!(
+        store
+            .supervised_collector_lease_status()
+            .unwrap()
+            .unwrap()
+            .heartbeat_at_ms,
+        1_000
+    );
+    blocker.execute_batch("ROLLBACK").unwrap();
+    store
+        .heartbeat_supervised_collector_lease(lease, SupervisedCollectorState::Active, 11_000)
+        .unwrap();
+    assert_eq!(
+        store
+            .supervised_collector_lease_status()
+            .unwrap()
+            .unwrap()
+            .heartbeat_at_ms,
+        11_000
+    );
+    assert!(
+        waited < SUPERVISED_COLLECTOR_HEARTBEAT_INTERVAL / 2,
+        "one busy renewal must not consume the next heartbeat, waited {waited:?}"
+    );
+}
+
+#[test]
 fn supervised_collector_lease_fences_kill_stale_and_recovery_transitions() {
     let temporary = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temporary.path()).expect("store");
@@ -1618,4 +1660,345 @@ fn design_later_51_a_concurrent_installation_is_not_an_orphan() {
         .expect("scan");
     assert_eq!(committed.unreferenced_finals, 0);
     assert!(committed.complete);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn supervised_collector_restart_requires_new_owner_of_the_same_local_lock() {
+    use crate::hub_user_process::AdmittedUserHub;
+    use crate::user_lifetime_lock::LOCK_FILE_NAME;
+
+    let timing = RecorderTiming {
+        cadence: crate::config::CollectorConfig::default().cadence().unwrap(),
+        owner_wire: true,
+    };
+    let local_recovery = |store: &HubStore, now, details| {
+        let report = store.read_recorder_progress(timing, now, details).unwrap();
+        let report = serde_json::to_value(report).unwrap();
+        let recovery = report.get("lastLocalRecovery").cloned();
+        assert_ne!(recovery, Some(serde_json::Value::Null));
+        recovery.unwrap_or_default()
+    };
+    for scenario in [
+        "same_lock",
+        "released",
+        "expired",
+        "replaced_lock",
+        "unwitnessed",
+        "other_directory",
+        "damaged",
+        "changed_lease",
+        "clock_reversed",
+        "failed_commit",
+    ] {
+        let temporary = crate::private_tempdir().unwrap();
+        let dir = temporary.path();
+        let store = HubStore::initialize(dir).unwrap();
+        let owner = AdmittedUserHub::admit(dir).unwrap();
+        let first = if scenario == "unwitnessed" {
+            store.acquire_supervised_collector_lease(1_000).unwrap()
+        } else {
+            store
+                .acquire_admitted_collector_lease(1_000, Some(&owner))
+                .unwrap()
+        };
+        // The same supervisor cannot supersede its own stalled run. A second
+        // process cannot take the directory lock while it is held either.
+        assert!(AdmittedUserHub::admit(dir).is_err());
+        assert!(matches!(
+            store.acquire_admitted_collector_lease(2_000, Some(&owner)),
+            Err(StoreError::SupervisedCollectorLeaseHeld)
+        ));
+        store
+            .heartbeat_supervised_collector_lease(first, SupervisedCollectorState::Active, 3_000)
+            .unwrap();
+        if scenario == "released" {
+            store.release_supervised_collector_lease(first).unwrap();
+        }
+        drop(owner);
+        if scenario == "replaced_lock" {
+            fs::rename(dir.join(LOCK_FILE_NAME), dir.join("old-instance-lock")).unwrap();
+        }
+        let other = crate::private_tempdir().unwrap();
+        let next = AdmittedUserHub::admit(if scenario == "other_directory" {
+            other.path()
+        } else {
+            dir
+        })
+        .unwrap();
+        let reopened = HubStore::initialize(dir).unwrap();
+        match scenario {
+            "damaged" => reopened.open().unwrap().execute_batch(
+                "UPDATE hub_metadata SET value = value || 'x' WHERE key = 'collector_local_lease_v1'"
+            ).unwrap(),
+            "changed_lease" => {
+                reopened.open().unwrap().execute("UPDATE supervised_collector_lease SET instance_id=?1", [Uuid::new_v4().to_string()]).unwrap();
+            }
+            "failed_commit" => reopened.open().unwrap().execute_batch(
+                "CREATE TRIGGER fail_witness BEFORE UPDATE ON hub_metadata WHEN NEW.key='collector_local_lease_v1'
+                 BEGIN SELECT RAISE(ABORT,'fixture failure'); END"
+            ).unwrap(),
+            _ => {}
+        }
+        let now = match scenario {
+            "clock_reversed" => 2_000,
+            "expired" => 3_000 + SUPERVISED_COLLECTOR_LEASE_MS,
+            _ => 10_000,
+        };
+        let outcome = reopened.acquire_admitted_collector_lease(now, Some(&next));
+        assert!(local_recovery(&store, now, false).is_null());
+        if scenario != "same_lock" {
+            assert!(local_recovery(&store, now, true).is_null(), "{scenario}");
+            if matches!(scenario, "released" | "expired") {
+                outcome.unwrap();
+                continue;
+            }
+            if scenario == "failed_commit" {
+                assert!(matches!(outcome, Err(StoreError::Query(_))));
+            } else {
+                assert!(
+                    matches!(outcome, Err(StoreError::SupervisedCollectorLeaseHeld)),
+                    "{scenario}"
+                );
+            }
+            assert_eq!(
+                store
+                    .supervised_collector_lease_status()
+                    .unwrap()
+                    .unwrap()
+                    .heartbeat_at_ms,
+                3_000
+            );
+            assert_eq!(
+                store
+                    .open()
+                    .unwrap()
+                    .query_row("SELECT COUNT(*) FROM collection_gaps", [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+            continue;
+        }
+        let replacement = outcome.expect("proven same-host restart before lease expiry");
+        assert_ne!(replacement.instance_id, first.instance_id);
+        assert!(matches!(
+            store.heartbeat_supervised_collector_lease(
+                first,
+                SupervisedCollectorState::Active,
+                11_000
+            ),
+            Err(StoreError::SupervisedCollectorLeaseLost)
+        ));
+        store.release_supervised_collector_lease(first).unwrap();
+        assert_eq!(
+            reopened
+                .supervised_collector_lease_status()
+                .unwrap()
+                .unwrap()
+                .instance_id,
+            replacement.instance_id.to_string()
+        );
+        let start_ms: i64 = reopened.open().unwrap().query_row(
+            "SELECT started_at_ms FROM collection_gaps WHERE kind='hub_down' AND ended_at_ms IS NULL",
+            [], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(
+            start_ms, 3_000,
+            "durable outage starts at the last heartbeat"
+        );
+        assert_eq!(
+            local_recovery(&store, now, true),
+            serde_json::json!({
+                "count": 1,
+                "previousHeartbeatAtMs": 3_000,
+                "replacedAtMs": 10_000,
+            })
+        );
+
+        // Another crash while the first downtime record is still open.
+        drop(next);
+        let third = AdmittedUserHub::admit(dir).unwrap();
+        store
+            .acquire_admitted_collector_lease(12_000, Some(&third))
+            .unwrap();
+        assert_eq!(
+            local_recovery(&reopened, 12_000, true),
+            serde_json::json!({
+                "count": 2,
+                "previousHeartbeatAtMs": 10_000,
+                "replacedAtMs": 12_000,
+            })
+        );
+
+        // The status record conveys no ownership. A damaged counter must
+        // not obstruct capture or leak invalid timing into the operator view.
+        put_metadata_in(&store.open().unwrap(), "collector_local_recovery_v1", "{").unwrap();
+        assert!(local_recovery(&store, 13_000, true).is_null());
+        drop(third);
+        let fourth = AdmittedUserHub::admit(dir).unwrap();
+        store
+            .acquire_admitted_collector_lease(14_000, Some(&fourth))
+            .unwrap();
+        assert_eq!(
+            local_recovery(&reopened, 14_000, true),
+            serde_json::json!({
+                "count": 1,
+                "previousHeartbeatAtMs": 12_000,
+                "replacedAtMs": 14_000,
+            })
+        );
+    }
+}
+
+#[test]
+fn import_state_compaction_reserves_both_files_on_one_volume() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = compaction_scratch_directory(&Connection::open_in_memory().unwrap()).unwrap();
+    let temporary = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(scratch)
+        .unwrap();
+    let store = HubStore::initialize(temporary.path()).unwrap();
+    let connection = store.open().unwrap();
+    connection
+        .pragma_update(None, "temp_store", "FILE")
+        .unwrap();
+    let pages: i64 = connection
+        .query_row(
+            "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(pages > 0);
+    let bytes = u64::try_from(pages).unwrap() + IMPORT_STATE_COMPACTION_MARGIN_BYTES;
+    connection
+        .execute(
+            "INSERT INTO hub_metadata(key,value) VALUES(?1,'v81')",
+            [IMPORT_STATE_COMPACTION_OWED_KEY],
+        )
+        .unwrap();
+    let version = || {
+        connection
+            .query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    set_import_state_compaction_available_bytes(Some(bytes));
+    let result = import_state_compaction_rung(&connection);
+    set_import_state_compaction_available_bytes(None);
+    assert!(
+        matches!(result,Err(StoreError::Migrate(rusqlite::Error::SqliteFailure(e,_))) if e.code==rusqlite::ErrorCode::DiskFull),
+        "{result:?}"
+    );
+    assert_eq!(version(), before);
+    assert!(import_state_compaction_owed(&connection).unwrap());
+}
+
+#[test]
+fn import_state_compaction_keeps_distinct_volumes_and_sequential_phases_separate() {
+    let vacuum = CompactionStepBudget::Vacuum;
+    let rebuild = CompactionStepBudget::Rebuild;
+    assert_eq!(
+        vacuum.copies(false),
+        (1, 1, IMPORT_STATE_REFUSAL_AFTER_CUT_OVER)
+    );
+    assert_eq!(
+        vacuum.copies(true),
+        (2, 0, IMPORT_STATE_REFUSAL_AFTER_CUT_OVER)
+    );
+    assert_eq!(
+        rebuild.copies(false),
+        (2, 1, IMPORT_STATE_REFUSAL_BEFORE_CUT_OVER)
+    );
+    assert_eq!(rebuild.copies(true), rebuild.copies(false));
+}
+
+#[test]
+fn import_state_compaction_retries_a_busy_checkpoint_without_vacuum() {
+    let (temporary, store) = try_test_store().unwrap();
+    let connection = store.open().unwrap();
+    connection.busy_timeout(std::time::Duration::ZERO).unwrap();
+    assert_eq!(
+        connection
+            .query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "wal"
+    );
+    connection
+        .execute(
+            "INSERT INTO hub_metadata(key,value) VALUES(?1,'v81')",
+            [IMPORT_STATE_COMPACTION_OWED_KEY],
+        )
+        .unwrap();
+    let reader = import_state_raw_catalogue(temporary.path());
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM hub_metadata;")
+        .unwrap();
+    let result = import_state_compaction_rung(&connection);
+    assert!(
+        matches!(result, Err(StoreError::CatalogueCheckpointIncomplete)),
+        "{result:?}"
+    );
+    assert!(import_state_compaction_owed(&connection).unwrap());
+    let version = |c: &Connection| {
+        c.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let compacted = version(&connection);
+    reader.execute_batch("COMMIT;").unwrap();
+    let next = import_state_raw_catalogue(temporary.path());
+    set_import_state_compaction_available_bytes(Some(0));
+    let retry = import_state_compaction_rung(&next);
+    set_import_state_compaction_available_bytes(None);
+    retry.expect("retry just the busy checkpoint");
+    assert_eq!(version(&next), compacted);
+    assert!(!import_state_compaction_owed(&next).unwrap());
+    assert_eq!(
+        std::fs::metadata(temporary.path().join("hub.sqlite-wal"))
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        next.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "ok"
+    );
+}
+
+#[test]
+fn import_state_compaction_charges_the_catalogue_and_sqlite_scratch_devices() {
+    let (directory, store) = try_test_store().unwrap();
+    let connection = store.open().unwrap();
+    connection
+        .pragma_update(None, "temp_store", "FILE")
+        .unwrap();
+    let scratch = compaction_scratch_directory(&connection).unwrap();
+    let shared =
+        fs::metadata(directory.path()).unwrap().dev() == fs::metadata(&scratch).unwrap().dev();
+    let size = connection
+        .query_row(
+            "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap();
+    let bytes = u64::try_from(size).unwrap();
+    assert!(bytes > 0);
+    let budget = |copies| {
+        set_import_state_compaction_available_bytes(Some(
+            bytes * copies + IMPORT_STATE_COMPACTION_MARGIN_BYTES,
+        ));
+        let result =
+            admit_import_state_compaction_budget(&connection, CompactionStepBudget::Vacuum);
+        set_import_state_compaction_available_bytes(None);
+        result
+    };
+    eprintln!("SQLite scratch shares catalogue filesystem: {shared}");
+    assert!(budget(0u64).is_err());
+    let one = budget(1u64);
+    assert_eq!(one.is_ok(), !shared, "{one:?}");
+    budget(2u64).unwrap();
 }

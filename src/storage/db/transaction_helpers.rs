@@ -179,6 +179,9 @@ fn promote_imported_open_session_in_transaction(
     if source_id.is_nil() || vehicle_id.is_nil() || car_id <= 0 {
         return Err(StoreError::InvalidLifecycleCarId);
     }
+    if session.car_id != car_id {
+        return Err(StoreError::InvalidLifecycleSession);
+    }
     validate_timestamp("open session updated_at_ms", updated_at_ms)?;
     session
         .validate()
@@ -249,12 +252,92 @@ fn promote_imported_open_session_in_transaction(
         }
         _ => None,
     };
+    // Predecessors persisted offered IDs even when a native parent
+    // prevented admission. Repair only a missing parent with evidence of
+    // native ownership. A completed row or a recorded seam decision wins.
+    let mut previous_state = previous_state;
+    if let Some(state) = previous_state.as_mut()
+        && let Some(refs) = state.imported_open.as_mut()
+        && refs.source_id == source_id.to_string()
+    {
+        let deferred = |domain: &str, id: i64, retained: Option<i64>| -> Result<bool, StoreError> {
+            let sql = match domain {
+                "drive" => "SELECT
+                    (?3 OR EXISTS(SELECT 1 FROM materialised_drives WHERE vehicle_id=?1 AND drive_id>=?4))
+                    AND NOT EXISTS(SELECT 1 FROM materialised_drives WHERE vehicle_id=?1 AND drive_id=?2)
+                    AND NOT EXISTS(SELECT 1 FROM import_seam_links WHERE vehicle_id=?1 AND entity='drive' AND loser_id=?2)",
+                _ => "SELECT
+                    (?3 OR EXISTS(SELECT 1 FROM materialised_charges WHERE vehicle_id=?1 AND charge_id>=?4))
+                    AND NOT EXISTS(SELECT 1 FROM materialised_charges WHERE vehicle_id=?1 AND charge_id=?2)
+                    AND NOT EXISTS(SELECT 1 FROM import_seam_links WHERE vehicle_id=?1 AND entity='charge' AND loser_id=?2)",
+            };
+            transaction
+                .query_row(
+                    sql,
+                    params![
+                        vehicle_key,
+                        id,
+                        retained.is_some(),
+                        crate::db::hub_ids::HUB_ID_BASE
+                    ],
+                    |row| row.get(0),
+                )
+                .map_err(StoreError::Query)
+        };
+        if let Some(id) = refs.drive_source_row_id
+            && session.drive.as_ref().is_some_and(|drive| drive.id == id)
+            && state.open_drive.as_ref().is_none_or(|drive| drive.id != id)
+            && deferred("drive", id, kept_open)?
+        {
+            refs.drive_source_row_id = None;
+            refs.drive_position_count = 0;
+        }
+        if let Some(id) = refs.charge_source_row_id
+            && session
+                .charge
+                .as_ref()
+                .is_some_and(|charge| charge.id == id)
+            && state
+                .open_charge
+                .as_ref()
+                .is_none_or(|charge| charge.id != id)
+            && deferred("charge", id, kept_open_charge)?
+        {
+            refs.charge_source_row_id = None;
+            refs.charge_sample_count = 0;
+        }
+    }
     let mut seeded = crate::lifecycle::seed_imported_open_session_state(
         source_id,
         session,
         previous_state.as_ref(),
     )
     .map_err(|_| StoreError::InvalidLifecycleSession)?;
+    // The digest identifies the input. Only claim parents whose rows
+    // were admitted. An unchanged retry can then adopt a deferred parent
+    // after handback without resurrecting a previously adopted one.
+    if let Some(refs) = seeded.imported_open.as_mut() {
+        let prior = previous_state
+            .as_ref()
+            .and_then(|state| state.imported_open.as_ref())
+            .filter(|old| {
+                old.source_id == refs.source_id && old.content_sha256 == refs.content_sha256
+            });
+        if kept_open.is_some()
+            && kept_open != refs.drive_source_row_id
+            && prior.and_then(|old| old.drive_source_row_id).is_none()
+        {
+            refs.drive_source_row_id = None;
+            refs.drive_position_count = 0;
+        }
+        if kept_open_charge.is_some()
+            && kept_open_charge != refs.charge_source_row_id
+            && prior.and_then(|old| old.charge_source_row_id).is_none()
+        {
+            refs.charge_source_row_id = None;
+            refs.charge_sample_count = 0;
+        }
+    }
     if kept_open.is_some()
         && let Some(previous) = previous_state.as_ref()
     {
@@ -307,7 +390,17 @@ fn promote_imported_open_session_in_transaction(
     // lower how far an imported class reaches (for `charging_processes`, C2
     // R5's import bound W(V)).
     let mut inserted = 0;
-    if let Some(row) = session.drive.as_ref().filter(|_| kept_open.is_none()) {
+    let adopt_drive = kept_open.is_none()
+        && seeded
+            .open_drive
+            .as_ref()
+            .is_some_and(|open| session.drive.as_ref().is_some_and(|row| row.id == open.id));
+    let adopt_charge = kept_open_charge.is_none()
+        && seeded
+            .open_charge
+            .as_ref()
+            .is_some_and(|open| session.charge.as_ref().is_some_and(|row| row.id == open.id));
+    if let Some(row) = session.drive.as_ref().filter(|_| adopt_drive) {
         inserted += insert_open_row(
             transaction,
             &source,
@@ -320,7 +413,7 @@ fn promote_imported_open_session_in_transaction(
             row,
         )?;
     }
-    for row in session.drive_positions.iter().filter(|_| kept_open.is_none()) {
+    for row in session.drive_positions.iter().filter(|_| adopt_drive) {
         inserted += insert_open_row(
             transaction,
             &source,
@@ -333,7 +426,7 @@ fn promote_imported_open_session_in_transaction(
             row,
         )?;
     }
-    if let Some(row) = session.charge.as_ref().filter(|_| kept_open_charge.is_none()) {
+    if let Some(row) = session.charge.as_ref().filter(|_| adopt_charge) {
         inserted += insert_open_row(
             transaction,
             &source,
@@ -349,7 +442,7 @@ fn promote_imported_open_session_in_transaction(
     for row in session
         .charge_samples
         .iter()
-        .filter(|_| kept_open_charge.is_none())
+        .filter(|_| adopt_charge)
     {
         inserted += insert_open_row(
             transaction,
@@ -394,31 +487,13 @@ fn promote_imported_open_session_in_transaction(
     // not written; outside it the source's is. Source ids never reach the
     // Hub's range, so no source position can take a Hub row's key.
     let coverage = import_seam_coverage_in_transaction(transaction, &vehicle)?;
-    let mut standalone_positions_inserted = 0;
-    for row in &session.standalone_positions {
-        if crate::db::hub_ids::is_hub_id(row.id) || row.id > crate::db::hub_ids::HUB_ID_MAX {
-            return Err(StoreError::InvalidImportGeneration);
-        }
-        if coverage.contains(row.date_ms) {
-            continue;
-        }
-        let position = crate::lifecycle::imported_position(row);
-        let json = serde_json::to_string(&position).map_err(StoreError::SerializeLifecycleRow)?;
-        standalone_positions_inserted += transaction.execute(
-            "INSERT INTO materialised_positions(vehicle_id, position_id, drive_id, car_id, position_json,
-                speed, power, est_battery_range_km, fan_status, driver_temp_setting, passenger_temp_setting,
-                is_climate_on, is_rear_defroster_on, is_front_defroster_on, battery_heater, battery_heater_on,
-                battery_heater_no_power, tpms_pressure_fl, tpms_pressure_fr, tpms_pressure_rl, tpms_pressure_rr)
-             VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
-             ON CONFLICT(vehicle_id, position_id) DO NOTHING",
-            params![vehicle, position.id, car_id, json, position.speed, position.power, position.est_battery_range_km,
-                position.fan_status, position.driver_temp_setting, position.passenger_temp_setting,
-                position.is_climate_on.map(i64::from), position.is_rear_defroster_on.map(i64::from),
-                position.is_front_defroster_on.map(i64::from), position.battery_heater.map(i64::from),
-                position.battery_heater_on.map(i64::from), position.battery_heater_no_power.map(i64::from),
-                position.tpms_pressure_fl, position.tpms_pressure_fr, position.tpms_pressure_rl, position.tpms_pressure_rr],
-        ).map_err(StoreError::LifecycleWrite)?;
-    }
+    let standalone_positions_inserted = materialise_standalone_positions(
+        transaction,
+        &vehicle,
+        car_id,
+        &coverage,
+        &session.standalone_positions,
+    )?;
     // C2 R80 (g), C2 R80 (d), C1 R84 (b), C1 R90, C9 R58: raise-only merge,
     // all-source cursor raise, then the boundary hook for changed Positions.
     // #76: the stored drive reach is the reach the seam admitted; the raw
@@ -427,10 +502,10 @@ fn promote_imported_open_session_in_transaction(
         transaction,
         &vehicle,
         session,
-        session.drive.as_ref().filter(|_| kept_open.is_none()),
+        session.drive.as_ref().filter(|_| adopt_drive),
     )?;
     let watermarks = snapshot_watermark_pairs(&admitted);
-    let changed_domains =
+    let (changed_domains, watermarks_written) =
         raise_source_watermarks_in_transaction(transaction, source_id, vehicle_id, &watermarks)?;
     raise_id_cursors_above_watermarks(transaction, vehicle_id, &mut seeded)?;
     if changed_domains.contains(&WatermarkDomain::Positions) {
@@ -450,7 +525,7 @@ fn promote_imported_open_session_in_transaction(
     Ok(OpenSessionSeedReport {
         provisional_rows_inserted: inserted,
         standalone_positions_inserted,
-        watermarks_written: watermarks.len(),
+        watermarks_written,
         no_op: false,
     })
 }
@@ -511,6 +586,66 @@ fn admitted_import_watermarks_in_transaction(
         admitted.drives.max_timestamp_ms = None;
     }
     Ok(admitted)
+}
+
+/// Retained session rows and paged history use the same ownership rule
+/// and the same projection. No statement or history page spans a commit.
+fn materialise_standalone_positions<'a>(
+    transaction: &Transaction<'_>,
+    vehicle: &str,
+    car_id: i64,
+    coverage: &crate::import::source_db::seam::HubCoverage,
+    rows: impl IntoIterator<Item = &'a crate::source_db_projection::SourceDbPosition>,
+) -> Result<usize, StoreError> {
+    let mut statement = transaction.prepare_cached(
+        "INSERT INTO materialised_positions(vehicle_id, position_id, drive_id, car_id, position_json,
+                speed, power, est_battery_range_km, fan_status, driver_temp_setting, passenger_temp_setting,
+                is_climate_on, is_rear_defroster_on, is_front_defroster_on, battery_heater, battery_heater_on,
+                battery_heater_no_power, tpms_pressure_fl, tpms_pressure_fr, tpms_pressure_rl, tpms_pressure_rr)
+             VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+             ON CONFLICT(vehicle_id, position_id) DO NOTHING",
+    ).map_err(StoreError::LifecycleWrite)?;
+    let mut standalone_positions_inserted = 0;
+    for row in rows {
+        if row.id <= 0
+            || row.car_id != car_id
+            || row.drive_id.is_some()
+            || crate::db::hub_ids::is_hub_id(row.id)
+            || row.id > crate::db::hub_ids::HUB_ID_MAX
+        {
+            return Err(StoreError::InvalidImportGeneration);
+        }
+        if coverage.contains(row.date_ms) {
+            continue;
+        }
+        let position = crate::lifecycle::imported_position(row);
+        let json = serde_json::to_string(&position).map_err(StoreError::SerializeLifecycleRow)?;
+        standalone_positions_inserted += statement
+            .execute(params![
+                vehicle,
+                position.id,
+                car_id,
+                json,
+                position.speed,
+                position.power,
+                position.est_battery_range_km,
+                position.fan_status,
+                position.driver_temp_setting,
+                position.passenger_temp_setting,
+                position.is_climate_on.map(i64::from),
+                position.is_rear_defroster_on.map(i64::from),
+                position.is_front_defroster_on.map(i64::from),
+                position.battery_heater.map(i64::from),
+                position.battery_heater_on.map(i64::from),
+                position.battery_heater_no_power.map(i64::from),
+                position.tpms_pressure_fl,
+                position.tpms_pressure_fr,
+                position.tpms_pressure_rl,
+                position.tpms_pressure_rr
+            ])
+            .map_err(StoreError::LifecycleWrite)?;
+    }
+    Ok(standalone_positions_inserted)
 }
 
 /// The collection coverage of one vehicle, read inside a publication
@@ -649,7 +784,7 @@ fn apply_import_seam_to_drives_in_transaction(
             drive.start_date_ms = *start_ms;
             drive.end_date_ms = end_ms.unwrap_or(drive.end_date_ms);
         }
-        let changed = upsert_imported_drive_in_transaction(transaction, &vehicle_key, &drive)?;
+        let changed = copy_source_drive_in_transaction(transaction, &vehicle_key, &drive)?;
         if changed && hub_side.contains(id) {
             // The Hub's inherited row now holds the source copy.
             let drive_json =
@@ -898,6 +1033,19 @@ fn insert_settled_hub_position_in_transaction(
         "upsert",
         &json,
     )
+}
+
+/// Source totals have no Hub terrain coverage. Even an identical row
+/// can replace an inherited drive or carry a label from an older build.
+/// A change to just the label must still be visible to readers.
+fn copy_source_drive_in_transaction(
+    transaction: &Transaction<'_>,
+    vehicle_key: &str,
+    drive: &ProjectionDrive,
+) -> Result<bool, StoreError> {
+    let written = upsert_imported_drive_in_transaction(transaction, vehicle_key, drive)?;
+    let cleared = clear_drive_elevation_coverage_in(transaction, vehicle_key, drive.id)?;
+    Ok(written || cleared)
 }
 
 /// Stores one imported drive; an unchanged row is not rewritten. Returns

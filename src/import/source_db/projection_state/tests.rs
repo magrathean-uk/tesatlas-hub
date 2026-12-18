@@ -130,6 +130,48 @@ fn drive(id: i64, distance_km: Option<f64>) -> ProjectionDrive {
 }
 
 #[test]
+fn changed_rows_name_the_spool_budget_before_packing() {
+    let temporary = tempfile::tempdir().unwrap();
+    let mut state = SourceDbProjectionState::create(
+        temporary.path(),
+        SourceDbProjectionStateLimits {
+            max_rows: 10,
+            max_state_bytes: 128 * 1024,
+            max_changed_payload_bytes: 8,
+            minimum_free_bytes: 0,
+        },
+    )
+    .unwrap();
+    let mut prior = MemoryPrior::default();
+    let mut add = |id| {
+        state.record_if_changed(
+            &mut prior,
+            SourceDbProjectionStateEntity::Position,
+            id,
+            1,
+            &serde_json::json!({"id": id}),
+        )
+    };
+    // Each 8-byte JSON object fits individually. Only the cumulative
+    // change budget is exhausted. Retrying an identical row stays safe.
+    add(1).unwrap();
+    add(1).unwrap();
+    let refusal = add(2).unwrap_err();
+    assert!(matches!(
+        refusal,
+        SourceDbProjectionStateError::ChangedPayloadLimitExceeded { maximum: 8 }
+    ));
+    state.seal().unwrap();
+    assert_eq!(state.stats().row_count, 1);
+    assert_eq!(state.stats().changed_payload_bytes, 8);
+    let message = refusal.to_string();
+    assert!(
+        message.contains("spool") && message.contains("8 bytes") && message.contains("pack"),
+        "{message}"
+    );
+}
+
+#[test]
 fn retains_only_changed_payloads_and_pages_digests() {
     let temporary = tempfile::tempdir().expect("temporary directory");
     let mut state = SourceDbProjectionState::create(

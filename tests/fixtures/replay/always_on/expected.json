@@ -20,7 +20,7 @@
               "major": 2,
               "minor": 2
             },
-            "total_rows": 63
+            "total_rows": 46
           },
           "import_summary": {
             "checkedFromMs": 1796110200000,
@@ -42,10 +42,10 @@
             "addresses": 0,
             "charges": 7,
             "charging_processes": 1,
-            "drives": 2,
+            "drives": 1,
             "geofences": 0,
-            "positions": 47,
-            "sha256": "1744f03579cccc38c5544f5881dd95e89388efad68358ecd58f73664f63b21ec",
+            "positions": 31,
+            "sha256": "1b439170338a8588f32120ba60dc412d3ddc0a16f71deaa88b8d77c54dda7c70",
             "states": 2,
             "updates": 1
           },

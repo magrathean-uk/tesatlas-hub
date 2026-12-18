@@ -245,11 +245,19 @@ enum Movement {
 /// car that has not moved far enough to be a drive has not moved far enough to
 /// be a different plug-in either.
 fn movement_between(earlier_km: Option<f64>, later_km: Option<f64>) -> Movement {
+    movement_with_tolerance(earlier_km, later_km, K_DMIN_KM)
+}
+
+fn movement_with_tolerance(
+    earlier_km: Option<f64>,
+    later_km: Option<f64>,
+    tolerance: f64,
+) -> Movement {
     match (
         earlier_km.filter(|value| value.is_finite()),
         later_km.filter(|value| value.is_finite()),
     ) {
-        (Some(earlier), Some(later)) if later - earlier >= K_DMIN_KM => Movement::Moved,
+        (Some(earlier), Some(later)) if later - earlier >= tolerance => Movement::Moved,
         (Some(_), Some(_)) => Movement::Unmoved,
         _ => Movement::Unknown,
     }
@@ -473,8 +481,8 @@ fn charge_ledger_odometer_while_open(state: &mut OpenSessionState, observation: 
 /// reading of the other class, is judged against the ledger before the sample
 /// is folded. A move ends the plug-in the record tentatively continued: the
 /// ledger renews with this reading, and the record counts from 0 and takes the
-/// fee. A counter already folded keeps its floor (the larger of the old
-/// baseline and that counter).
+/// fee. Rebase the measured prefix and peak too. The interval sums are
+/// already independent of the baseline and need no replay.
 fn charge_ledger_late_odometer(state: &mut OpenSessionState, observation: &Observation<'_>) {
     let parsed = observation.parsed;
     let Some((km, coarse)) = parsed
@@ -503,6 +511,22 @@ fn charge_ledger_late_odometer(state: &mut OpenSessionState, observation: &Obser
         return;
     }
     *ledger = ChargeLedger::renewed(Some((km, coarse)));
+    if let Some(dip) = open.initial_dip.take() {
+        open.pre_sample_kwh = open.pre_sample_kwh.map(|_| dip.first_kwh);
+        open.max_energy_added = Some(dip.peak_kwh);
+    } else {
+        // A missing first counter gives no prefix. Older blobs keep only
+        // the floored value, except when the sole reading is still known.
+        let baseline = open.first_energy_added.unwrap_or(0.0);
+        if open.sample_count == 1
+            && let Some(counter) = open.last_energy_added
+        {
+            open.max_energy_added = Some(counter);
+            open.pre_sample_kwh = open.pre_sample_kwh.map(|_| counter);
+        } else {
+            open.pre_sample_kwh = open.pre_sample_kwh.map(|prefix| prefix + baseline);
+        }
+    }
     open.first_energy_added = Some(0.0);
     open.preset_last_kwh = None;
     open.continues_plug_in = Some(false);
@@ -618,9 +642,9 @@ fn after_gap_charge(
     snapshot: &ParkedSnapshot,
     parsed: &ParsedSample,
     class: ChargeEvidence,
+    unmoved: bool,
 ) -> Option<AfterGapCharge> {
     let start_ms = snapshot.at_ms?;
-    let unmoved = movement_between(snapshot.odometer_km, parsed.odometer) == Movement::Unmoved;
     let class_fits = match class {
         ChargeEvidence::Hold | ChargeEvidence::Complete => true,
         ChargeEvidence::Disconnected => unmoved,
@@ -799,11 +823,22 @@ pub(crate) fn miles_to_km_rounded(miles: f64, precision: u32) -> f64 {
     round_to_precision(miles_to_km(miles), precision)
 }
 
-/// Round half away from zero to `precision` decimal places (C1 R34). The
-/// standard nearest rounding of `f64::round`, deterministic across replays.
+/// Round half away from zero to `precision` decimal places (C1 R34).
+/// Compare the reading with the midpoint in its original units. Scaling
+/// the reading first can put a decimal tie such as 1.265 just below 126.5
+/// or move the preceding float onto a tie. For the accepted field ranges
+/// the half-integer numerator and power of ten are both exact, so a parsed
+/// decimal midpoint and this division yield the same float.
 pub(crate) fn round_to_precision(value: f64, precision: u32) -> f64 {
     let scale = 10f64.powi(precision as i32);
-    (value * scale).round() / scale
+    let scaled = value.abs() * scale;
+    let lower = scaled.floor();
+    let units = if scaled != lower && value.abs() >= (lower + 0.5) / scale {
+        lower + 1.0
+    } else {
+        lower
+    };
+    (units / scale).copysign(value)
 }
 
 /// Miles per hour to whole kilometres per hour (C1 R34).

@@ -50,7 +50,7 @@ impl ReadOnlySource {
         if url.password().is_some() {
             return Err(SourceDbError::EmbeddedSecret);
         }
-        if url.path().trim_matches('/').is_empty() {
+        if database_path(&url).is_empty() {
             return Err(SourceDbError::Database);
         }
         if url.fragment().is_some() {
@@ -70,7 +70,7 @@ impl ReadOnlySource {
                 true
             }
         };
-        let database = decode_postgres_name(url.path().trim_start_matches('/'))?;
+        let database = decode_postgres_name(database_path(&url))?;
         let user = (!url.username().is_empty())
             .then(|| decode_postgres_name(url.username()))
             .transpose()?;
@@ -185,6 +185,12 @@ fn is_single_source_host(host: &str) -> bool {
         })
 }
 
+/// The first slash separates the host and path. Any further slash
+/// belongs to the database name, just like a percent-encoded slash.
+fn database_path(url: &Url) -> &str {
+    url.path().strip_prefix('/').unwrap_or(url.path())
+}
+
 impl fmt::Debug for ReadOnlySource {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -193,7 +199,7 @@ impl fmt::Debug for ReadOnlySource {
             .field("userinfo", &self.user().map(|_| "[redacted]"))
             .field("host", &self.host())
             .field("port", &self.port())
-            .field("database", &self.url.path().trim_start_matches('/'))
+            .field("database", &database_path(&self.url))
             .finish()
     }
 }
@@ -209,7 +215,7 @@ impl fmt::Display for ReadOnlySource {
             "{}:{}/{}",
             self.host(),
             self.port(),
-            self.url.path().trim_start_matches('/')
+            database_path(&self.url)
         )?;
         if self.require_verified_tls {
             write!(formatter, "?sslmode=verify-full")?;
@@ -298,6 +304,29 @@ mod tests {
                 ),
                 "{source}"
             );
+        }
+    }
+
+    #[test]
+    fn source_connection_consumes_only_the_url_separator_before_the_database_name() {
+        for (path, database) in [
+            ("/db", "db"),
+            ("//db", "/db"),
+            ("/%2Fdb", "/db"),
+            ("///db", "//db"),
+            ("//", "/"),
+            ("/db/", "db/"),
+        ] {
+            let text = format!("postgresql://127.0.0.1:5432{path}");
+            let source = ReadOnlySource::parse(&text).expect("nonempty database");
+            assert_eq!(source.database_name(), database);
+            assert_eq!(source.to_string(), text);
+        }
+        for url in ["postgresql://127.0.0.1", "postgresql://127.0.0.1/"] {
+            assert!(matches!(
+                ReadOnlySource::parse(url),
+                Err(SourceDbError::Database)
+            ));
         }
     }
 

@@ -688,3 +688,72 @@ fn the_stale_staging_cleanup_counts_each_removal_and_its_directory_sync() {
         crate::platform::file_attempts::entries_under(temporary.path())
     );
 }
+
+#[test]
+fn restart_reclaims_interrupted_physical_comparison_only() {
+    let root = crate::private_tempdir().unwrap();
+    let store = crate::db::HubStore::initialize(root.path()).unwrap();
+    let staging = store.packs_dir().join(".staging");
+    ensure_private_staging_directory(&staging).unwrap();
+    // Retain the original tempfile name, as left behind by older comparisons.
+    let (_, scratch) = tempfile::Builder::new()
+        .prefix("physical-compare-")
+        .suffix(".sqlite")
+        .tempfile_in(&staging)
+        .unwrap()
+        .keep()
+        .unwrap();
+    let keep = [
+        "physical-compare-a9X1Qt.zst",
+        "physical-compare-a9X1Qt.sqlite.save",
+        "physical-compare-a9X1Q_.sqlite",
+        "physical-compare-a9X1Q.sqlite",
+        "physical-compare-a9X1QtX.sqlite",
+    ]
+    .map(|name| {
+        let path = staging.join(name);
+        fs::write(&path, b"keep").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    });
+    drop(store);
+    crate::db::HubStore::initialize(root.path()).unwrap();
+    assert!(!scratch.exists(), "comparison scratch survived restart");
+    for path in keep {
+        assert_eq!(fs::read(path).unwrap(), b"keep");
+    }
+}
+
+#[test]
+fn restart_reclaims_interrupted_typed_delta_journal_only() {
+    let root = crate::private_tempdir().unwrap();
+    let store = crate::db::HubStore::initialize(root.path()).unwrap();
+    let staging = store.packs_dir().join(".staging");
+    ensure_private_staging_directory(&staging).unwrap();
+    let mut staged = StagedFile::create(&staging, "projection-delta.sqlite").unwrap();
+    let journal = staged.path().with_extension("tmp-journal");
+    let db = rusqlite::Connection::open(staged.path()).unwrap();
+    db.execute_batch("PRAGMA journal_mode=OFF; CREATE TABLE t(n INTEGER);")
+        .unwrap();
+    drop(db);
+    // Like write_delta_rows, reopen the SQLite file. Capture a real rollback
+    // journal and leave it in place after the orderly close removes it.
+    let db = rusqlite::Connection::open(staged.path()).unwrap();
+    db.execute_batch("BEGIN; INSERT INTO t VALUES(1);").unwrap();
+    let bytes = fs::read(&journal).unwrap();
+    assert!(!bytes.is_empty());
+    drop(db);
+    fs::write(&journal, bytes).unwrap();
+    fs::set_permissions(&journal, fs::Permissions::from_mode(0o600)).unwrap();
+    staged.retain_for_repair();
+    let unrelated = staging.join("notes.projection-delta.sqlite.tmp-journal");
+    fs::write(&unrelated, b"keep").unwrap();
+    drop(store);
+    crate::db::HubStore::initialize(root.path()).unwrap();
+    assert!(!staged.path().exists());
+    assert!(
+        !journal.exists(),
+        "typed delta rollback journal survived restart"
+    );
+    assert_eq!(fs::read(unrelated).unwrap(), b"keep");
+}

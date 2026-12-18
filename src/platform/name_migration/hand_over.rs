@@ -223,12 +223,14 @@ pub fn prepare(layout: &Layout, launchd: &mut dyn Launchd) -> Report {
 }
 
 fn prepare_inner(layout: &Layout, launchd: &mut dyn Launchd) -> io::Result<Report> {
-    let (Some(earlier_label), Some(data)) = (spelling::earlier(&layout.label), layout.data_move()) else {
+    let (Some(earlier_label), Some(mut data)) =
+        (spelling::earlier(&layout.label), layout.data_move())
+    else {
         return Ok(Report::new(Status::Inert));
     };
     let earlier_service = layout.service(&earlier_label);
-    let resumed = read_note(&data.current)?;
     let earlier_data = is_folder(&data.earlier)?;
+    let resumed = read_note(&data.current)?;
     let earlier_plist = layout.plist(&earlier_label).is_file();
     // An earlier folder left beside a current Hub after an earlier hand-over
     // (both kept) is not handed over again: the current one is in use.
@@ -240,6 +242,15 @@ fn prepare_inner(layout: &Layout, launchd: &mut dyn Launchd) -> io::Result<Repor
         let mut report = finish_without_hand_over(layout, launchd, &earlier_label)?;
         report.data = orphaned.then_some(FolderOutcome::BothKept);
         return Ok(report);
+    }
+
+    // A nested catalogue carries its own lifetime lock. Keep the
+    // default guard as well for installations that changed data_dir.
+    if earlier_data && let Some(relative) = config_paths::nested_catalogue(&data.earlier)? {
+        let lock = relative.join(crate::user_lifetime_lock::LOCK_FILE_NAME);
+        if !data.locks.contains(&lock) {
+            data.locks.push(lock);
+        }
     }
 
     // The note records the state once, before anything changes it.
@@ -501,7 +512,10 @@ fn write_note(folder: &Path, note: &Note) -> io::Result<()> {
 
 fn is_folder(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) => Ok(metadata.file_type().is_dir()),
+        Ok(metadata) if metadata.is_dir() => Ok(true),
+        Ok(_) => Err(io::Error::other(
+            "the Hub data root is not a plain folder and was left alone",
+        )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
@@ -602,3 +616,7 @@ pub fn print_disabled_lists(output: &str, label: &str) -> bool {
             && matches!(line[quoted.len()..].trim().strip_prefix("=>").map(str::trim), Some("disabled" | "true"))
     })
 }
+
+#[cfg(test)]
+#[path = "portable_tests.rs"]
+mod portable_tests;

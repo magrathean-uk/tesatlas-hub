@@ -63,9 +63,7 @@ use crate::{
         project_vehicle,
     },
     source_db_projection::{SourceDbOpenSession, SourceDbWatermark},
-    source_db_reader::{
-        SourceDbReadLimits, read_open_session, read_selected_car,
-    },
+    source_db_reader::{SourceDbReadLimits, read_import_session, read_selected_car},
     source_db_stage::{SourceDbStage, SourceDbStageFormat, SourceDbStageTable},
     updates_delivery::{
         ProductionUpdatesPublication, UpdatesDeliveryError,
@@ -230,6 +228,7 @@ enum CaptureCutoverPolicy<'a> {
 }
 
 struct HistoryRefreshBudget {
+    route_append: Option<crate::source_db_reader::VerifiedRouteAppend>,
     deadline: std::time::Instant,
     stop: tokio_util::sync::CancellationToken,
 }
@@ -253,9 +252,7 @@ async fn settle_captured_session<F, Fut>(
 ) -> Result<SourceDbCutoverReconciliation, SourceDbImportError>
 where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<
-            Output = Result<SourceDbOpenSession, crate::source_db_reader::SourceDbReaderError>,
-        >,
+    Fut: std::future::Future<Output = Result<SourceDbOpenSession, SourceDbImportError>>,
 {
     captured
         .validate()
@@ -620,11 +617,12 @@ pub async fn refresh_selected_history_scoped(
     if stop.is_cancelled() {
         return Err(SourceDbImportError::HistoryRefreshInterrupted);
     }
+    let mut route_append = None;
     let unchanged = tokio::select! {
         biased;
         _ = stop.cancelled() => return Err(SourceDbImportError::HistoryRefreshInterrupted),
         _ = tokio::time::sleep(HISTORY_REFRESH_CHECKPOINT_DEADLINE) => return Err(SourceDbImportError::HistoryRefreshTimedOut),
-        unchanged = refresh_if_source_unchanged(store, source, password, request, vehicle_id, limits, scope, notes) => unchanged?,
+        unchanged = refresh_if_source_unchanged(store, source, password, request, vehicle_id, limits, scope, notes, &mut route_append) => unchanged?,
     };
     if let Some(report) = unchanged {
         backfill_drive_routes(store, source, password, request, vehicle_id, limits, &stop).await;
@@ -632,6 +630,7 @@ pub async fn refresh_selected_history_scoped(
     }
     let route_stop = stop.clone();
     let budget = HistoryRefreshBudget {
+        route_append,
         deadline: std::time::Instant::now() + Duration::from_secs(180),
         stop,
     };
@@ -964,32 +963,23 @@ async fn import_pass(
     } else {
         None
     };
-    let (registered_source, source_created) = store.register_source_db_import_source(
+    // The preliminary car is only a hint. Keep the source and its
+    // provisional row atomic until the exported snapshot proves identity.
+    let (registered_source, vehicle, registration_checkpoint) = store.provision_import_vehicle(
         &source_descriptor,
         request.imported_at_ms,
         request.new_import_source,
+        |source_id| VehicleDescriptor {
+            source_id,
+            source_vehicle_key: source_vehicle_key.clone(),
+            vin: nonblank(car.vin.as_deref()).map(ToOwned::to_owned),
+            display_name: nonblank(car.name.as_deref()).map(ToOwned::to_owned),
+            tesla_eid: (car.eid > 0).then_some(car.eid),
+            tesla_vid: car.vid.filter(|value| *value > 0),
+        },
     )?;
     let deterministic_vehicle_id =
         Uuid::new_v5(&registered_source.source_id, source_vehicle_key.as_bytes());
-    let identity_hint = VehicleDescriptor {
-        source_id: registered_source.source_id,
-        source_vehicle_key: source_vehicle_key.clone(),
-        vin: nonblank(car.vin.as_deref()).map(ToOwned::to_owned),
-        display_name: nonblank(car.name.as_deref()).map(ToOwned::to_owned),
-        tesla_eid: (car.eid > 0).then_some(car.eid),
-        tesla_vid: car.vid.filter(|value| *value > 0),
-    };
-    // The pre-read car selects the deterministic local key, but it is not yet
-    // trusted to create VIN/EID/VID aliases.  Persist only an alias-free row;
-    // the exported repeatable-read snapshot below must prove the exact tuple
-    // before any strong identity becomes visible.
-    let (vehicle, registration_checkpoint) = store.provision_source_db_import_identity(
-        &registered_source,
-        source_created,
-        &identity_hint,
-        request.imported_at_ms,
-        deterministic_vehicle_id,
-    )?;
     let mut identity_registration_guard = SourceDbIdentityRegistrationGuard {
         store,
         checkpoint: Some(registration_checkpoint),
@@ -1035,6 +1025,10 @@ async fn import_pass(
     }
     let capture_snapshot_id = Uuid::new_v4();
     let capture_sequence = match prior_v2_head {
+        // A failed first capture must be able to roll back its provisional
+        // identity. A persisted reservation would reference that vehicle.
+        // The publication gate protects this preview until identity proof.
+        None => store.next_full_snapshot_sequence_preview(vehicle.vehicle_id)?,
         Some((_, head_sequence, _)) if legacy_bridge => u64::try_from(head_sequence)
             .map_err(|_| crate::db::StoreError::InvalidStoredSequence)?,
         _ => store.reserve_next_full_snapshot_sequence(&publication_gate, vehicle.vehicle_id)?,
@@ -1124,7 +1118,15 @@ async fn import_pass(
         .into());
     }
     identity_registration_guard.disarm();
+    if prior_v2_head.is_none()
+        && store.reserve_next_full_snapshot_sequence(&publication_gate, vehicle.vehicle_id)?
+            != capture_sequence
+    {
+        return Err(StoreError::ImportGenerationConflict.into());
+    }
     let open_session = first_capture.open_session;
+    let captured_digest =
+        standalone_cutover_digest(&first_capture.standalone_history, cutover_policy)?;
     let materialised_car = first_capture.materialised_car;
     let materialised_drives = first_capture.materialised_drives;
     let materialised_charges = first_capture.materialised_charges;
@@ -1140,7 +1142,14 @@ async fn import_pass(
         .map(|_| (materialised_drives.clone(), materialised_charges.clone()));
     let source_basis = SourceDbImportBasis::of(&materialised_drives, &materialised_charges);
     let cutover = match settle_captured_session(open_session, cutover_policy, || {
-        read_open_session(source, password, selected_car_id, limits)
+        observe_import_cutover(
+            store,
+            source,
+            password,
+            selected_car_id,
+            limits,
+            captured_digest,
+        )
     })
     .await
     {
@@ -1150,6 +1159,10 @@ async fn import_pass(
             return Err(error);
         }
     };
+    let standalone_history = first_capture
+        .standalone_history
+        .as_ref()
+        .map(|owned| owned.stage());
     // The tail always comes from the history snapshot. Credential/collector
     // handover additionally requires a settled source; explicit history-only
     // publication needs no ownership transfer or later source observation.
@@ -1209,7 +1222,10 @@ async fn import_pass(
             &updates_v2_2,
             position_checkpoint,
         ) {
-            Ok(intent) => Some(intent),
+            Ok(mut intent) => {
+                intent.route_append = refresh_budget.and_then(|budget| budget.route_append.clone());
+                Some(intent)
+            }
             Err(error) => {
                 store.abort_import_generation(run_id)?;
                 return Err(error);
@@ -1282,6 +1298,7 @@ async fn import_pass(
                     drives: &materialised_drives,
                     charges: Some(&materialised_charges),
                     charge_sample_stage,
+                    standalone_history,
                     sample_pack_plan: physical_seam.as_ref(),
                     sample_stage_planned: history.is_some(),
                 },
@@ -1347,6 +1364,7 @@ async fn import_pass(
                 drives: &materialised_drives,
                 charges: Some(&materialised_charges),
                 charge_sample_stage,
+                standalone_history,
                 sample_pack_plan: physical_seam.as_ref(),
                 sample_stage_planned: history.is_some(),
             }),
@@ -1476,6 +1494,7 @@ async fn import_pass(
                     materialised_car: &materialised_car,
                     materialised_drives: &materialised_drives,
                     materialised_charges: &materialised_charges,
+                    standalone_history,
                     charge_sample_stage: physical_stage
                         .as_ref()
                         .map(|stage| stage.stage())
@@ -1565,6 +1584,7 @@ async fn import_pass(
                 materialised_car: &materialised_car,
                 materialised_drives: &materialised_drives,
                 materialised_charges: &materialised_charges,
+                standalone_history,
                 charge_sample_stage: physical_stage.as_ref().map(|stage| stage.stage()).or_else(
                     || {
                         compatibility_charge_samples
@@ -1721,6 +1741,7 @@ async fn import_pass(
                 drives: &materialised_drives,
                 charges: Some(&materialised_charges),
                 charge_sample_stage,
+                standalone_history,
                 sample_pack_plan: physical_seam.as_ref(),
                 sample_stage_planned: history.is_some(),
             },
@@ -1744,6 +1765,7 @@ async fn import_pass(
                 drives: &materialised_drives,
                 charges: Some(&materialised_charges),
                 charge_sample_stage,
+                standalone_history,
                 sample_pack_plan: physical_seam.as_ref(),
                 sample_stage_planned: history.is_some(),
             },
@@ -1768,6 +1790,7 @@ async fn import_pass(
                 drives: &materialised_drives,
                 charges: Some(&materialised_charges),
                 charge_sample_stage,
+                standalone_history,
                 sample_pack_plan: physical_seam.as_ref(),
                 sample_stage_planned: history.is_some(),
             },
@@ -1899,24 +1922,19 @@ fn publish_staged_history_with_limits(
     let car = stage
         .get::<SourceDbCar>(SourceDbStageTable::Cars, selected_car_id)?
         .ok_or(SourceDbImportError::SelectedCarMissing)?;
-    let (source, _) = store.register_source_db_import_source(
+    let source_vehicle_key = stable_vehicle_key_for_car(&car)?;
+    let (source, vehicle) = store.register_import_vehicle(
         &SourceDescriptor::new(IMPORT_SOURCE_KIND, request.source_key.clone()),
         request.imported_at_ms,
         request.new_import_source,
-    )?;
-    let source_vehicle_key = stable_vehicle_key_for_car(&car)?;
-    let deterministic_vehicle_id = Uuid::new_v5(&source.source_id, source_vehicle_key.as_bytes());
-    let vehicle = store.register_vehicle_with_id(
-        &VehicleDescriptor {
-            source_id: source.source_id,
+        |source_id| VehicleDescriptor {
+            source_id,
             source_vehicle_key,
             vin: nonblank(car.vin.as_deref()).map(ToOwned::to_owned),
             display_name: nonblank(car.name.as_deref()).map(ToOwned::to_owned),
             tesla_eid: Some(car.eid),
             tesla_vid: car.vid,
         },
-        request.imported_at_ms,
-        deterministic_vehicle_id,
     )?;
     // Staged publication has no later lifecycle writer to materialise the
     // selected car. Persist the car/settings before the immutable base is
@@ -2390,11 +2408,6 @@ pub fn publish_history(
         .cars
         .first()
         .expect("projection guarantees one selected car");
-    let (source, _) = store.register_source_db_import_source(
-        &SourceDescriptor::new(IMPORT_SOURCE_KIND, request.source_key.clone()),
-        request.imported_at_ms,
-        request.new_import_source,
-    )?;
     let source_vehicle_key = stable_vehicle_key_for_car(
         history
             .cars
@@ -2402,18 +2415,18 @@ pub fn publish_history(
             .find(|candidate| candidate.id == selected_car_id)
             .ok_or(SourceDbImportError::SelectedCarMissing)?,
     )?;
-    let deterministic_vehicle_id = Uuid::new_v5(&source.source_id, source_vehicle_key.as_bytes());
-    let vehicle = store.register_vehicle_with_id(
-        &VehicleDescriptor {
-            source_id: source.source_id,
+    let (source, vehicle) = store.register_import_vehicle(
+        &SourceDescriptor::new(IMPORT_SOURCE_KIND, request.source_key.clone()),
+        request.imported_at_ms,
+        request.new_import_source,
+        |source_id| VehicleDescriptor {
+            source_id,
             source_vehicle_key,
             vin: nonblank(car.vin.as_deref()).map(ToOwned::to_owned),
             display_name: Some(car.name.clone()),
             tesla_eid: car.source_eid,
             tesla_vid: car.source_vid,
         },
-        request.imported_at_ms,
-        deterministic_vehicle_id,
     )?;
     let inventory = SourceDbImportProjectionInventory {
         source_id: source.source_id,
@@ -2540,6 +2553,35 @@ pub fn publish_history(
     })
 }
 
+fn capture_projection_digests(
+    capture: &mut SourceDbProjectionStateCapture,
+    projected: &SourceDbProjection,
+    selected_car_id: i64,
+) -> Result<(), SourceDbProjectionStateError> {
+    for car in &projected.snapshot.cars {
+        capture.record_car(car)?;
+    }
+    for drive in &projected.snapshot.drives {
+        capture.record_drive(drive)?;
+    }
+    for position in &projected.snapshot.positions {
+        capture.record_position(position)?;
+    }
+    for charge in &projected.snapshot.charges {
+        capture.record_charge(charge)?;
+    }
+    for sample in &projected.snapshot.charge_samples {
+        capture.record_charge_sample(selected_car_id, sample)?;
+    }
+    for state in &projected.states {
+        capture.record_state(state)?;
+    }
+    for update in &projected.updates {
+        capture.record_update(update)?;
+    }
+    Ok(())
+}
+
 /// After an immutable base exists, changed source database history is published as a
 /// typed delta under the base snapshot identity — never as a second base.
 fn publish_history_as_import_delta(
@@ -2565,6 +2607,21 @@ fn publish_history_as_import_delta(
         selected_car_id,
     )?;
     let tombstones = source_db_inventory_tombstones(&prior_inventory.rows, &inventory.rows)?;
+    // This compatibility path has the complete projection. When a direct
+    // importer already owns digests, replace those too or its next diff can
+    // skip a row that this delta removed and the source later restored.
+    let digests = if store.source_db_import_projection_state_exists(vehicle_id)? {
+        let state = crate::import_projection_state::SourceDbProjectionState::create(
+            store.database_path().parent().expect("Hub data directory"),
+            SourceDbProjectionStateLimits::default(),
+        )?;
+        let mut capture = SourceDbProjectionStateCapture::for_initial_base(state);
+        capture_projection_digests(&mut capture, projected, selected_car_id)?;
+        capture.seal()?;
+        Some(capture.into_state())
+    } else {
+        None
+    };
     let to_sequence = store.reserve_next_full_snapshot_sequence(publication_gate, vehicle_id)?;
     if to_sequence <= from_sequence {
         return Err(crate::db::StoreError::LineageCatalogConflict.into());
@@ -2642,15 +2699,28 @@ fn publish_history_as_import_delta(
         },
     )
     .map_err(crate::db::StoreError::Manifest)?;
-    store.finalize_source_db_import_delta_successor(
-        vehicle_id,
-        &lineage_delta,
-        cursor_key,
-        &terminal_cursor,
-        fingerprint,
-        geofences,
-        inventory,
-    )?;
+    if let Some(digests) = digests {
+        store.finalize_source_db_import_delta_successor_with_projection_state(
+            vehicle_id,
+            &lineage_delta,
+            cursor_key,
+            &terminal_cursor,
+            fingerprint,
+            geofences,
+            inventory,
+            &digests,
+        )?;
+    } else {
+        store.finalize_source_db_import_delta_successor(
+            vehicle_id,
+            &lineage_delta,
+            cursor_key,
+            &terminal_cursor,
+            fingerprint,
+            geofences,
+            inventory,
+        )?;
+    }
     Ok(SourceDbImportReport {
         source_id: source.source_id,
         vehicle_id,
@@ -2747,12 +2817,13 @@ fn discard_unpublished_chunks(
     publication_gate: &PublicationGate,
     chunks: &[BuiltProjectionPack],
 ) -> Result<(), SourceDbImportError> {
-    for chunk in chunks {
-        if !chunk.may_remove_unpublished_file() {
-            continue;
-        }
-        store.remove_unretained_pack(publication_gate, chunk.metadata.sha256, &chunk.path)?;
-    }
+    store.remove_unretained_packs(
+        publication_gate,
+        chunks
+            .iter()
+            .filter(|chunk| chunk.may_remove_unpublished_file())
+            .map(|chunk| (chunk.metadata.sha256, chunk.path.as_path())),
+    )?;
     Ok(())
 }
 

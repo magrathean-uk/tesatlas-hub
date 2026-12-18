@@ -165,6 +165,7 @@ impl BrokenDriveCandidateIndex {
 
 #[derive(Debug, Clone, Copy)]
 struct CapturedDrive {
+    selected: bool,
     start_ms: i64,
     end_ms: Option<i64>,
     distance_km: Option<f64>,
@@ -180,19 +181,21 @@ struct CapturedDrive {
 pub struct BrokenDriveCandidateCapture {
     car_id: i64,
     drives: HashMap<i64, CapturedDrive>,
+    order: Vec<i64>,
     charges: Vec<(i64, Option<i64>)>,
     states: Vec<(bool, i64, Option<i64>)>,
 }
 
 impl BrokenDriveCandidateCapture {
     pub fn new(drives: &[SourceDbDrive], car_id: i64) -> Self {
-        let drives = drives
+        let mut drives: HashMap<_, _> = drives
             .iter()
             .filter(|drive| drive.car_id == car_id)
             .map(|drive| {
                 (
                     drive.id,
                     CapturedDrive {
+                        selected: false,
                         start_ms: drive.start_date_ms,
                         end_ms: drive.end_date_ms,
                         distance_km: drive.distance_km,
@@ -204,9 +207,21 @@ impl BrokenDriveCandidateCapture {
                 )
             })
             .collect();
+        // The input already fixes which drives can appear in the index.
+        // Keep every neighbour for ordering, but only collect samples for
+        // unclosed fragments and their immediate successors.
+        let mut order: Vec<_> = drives.keys().copied().collect();
+        order.sort_unstable_by_key(|id| (drives[id].start_ms, *id));
+        let mut previous_unclosed = false;
+        for id in &order {
+            let drive = drives.get_mut(id).expect("key from the drive map");
+            drive.selected = previous_unclosed || drive.end_ms.is_none();
+            previous_unclosed = drive.end_ms.is_none();
+        }
         Self {
             car_id,
             drives,
+            order,
             charges: Vec::new(),
             states: Vec::new(),
         }
@@ -219,6 +234,9 @@ impl BrokenDriveCandidateCapture {
         let Some(drive) = position.drive_id.and_then(|id| self.drives.get_mut(&id)) else {
             return;
         };
+        if !drive.selected {
+            return;
+        }
         let sample = RepairSample::observed(position);
         let key = |s: &RepairSample| (s.date_ms, s.position_id);
         drive.sample_count = drive.sample_count.saturating_add(1);
@@ -268,29 +286,15 @@ impl BrokenDriveCandidateCapture {
     }
 
     pub fn finish(self) -> BrokenDriveCandidateIndex {
-        let mut order = self
-            .drives
-            .iter()
-            .map(|(&id, drive)| (drive.start_ms, id))
-            .collect::<Vec<_>>();
-        order.sort_unstable();
-        let mut selected = vec![false; order.len()];
-        for (position, &(_, id)) in order.iter().enumerate() {
-            if self.drives[&id].end_ms.is_none() {
-                selected[position] = true;
-                if let Some(next) = selected.get_mut(position + 1) {
-                    *next = true;
-                }
-            }
-        }
-        let rows = order
+        let rows = self
+            .order
             .iter()
             .enumerate()
-            .filter(|(position, _)| selected[*position])
-            .map(|(position, &(_, id))| {
+            .filter(|&(_, id)| self.drives[id].selected)
+            .map(|(position, &id)| {
                 let drive = self.drives[&id];
-                let previous = position.checked_sub(1).map(|p| order[p].1);
-                let next = order.get(position + 1).map(|&(_, next)| next);
+                let previous = position.checked_sub(1).map(|p| self.order[p]);
+                let next = self.order.get(position + 1).copied();
                 let gap_to_next = match (drive.end_ms, drive.last_sample, next) {
                     (None, Some(last), Some(next)) => self.drives[&next]
                         .first_sample

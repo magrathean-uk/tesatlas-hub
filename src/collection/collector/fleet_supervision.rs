@@ -52,10 +52,16 @@ where
         .supervised_collector_lease_status()?
         .map(|lease| lease.heartbeat_at_ms);
     write_guard.check("start-lease")?;
-    let collector_lease = store.acquire_supervised_collector_lease(current_epoch_millis()?)?;
+    let collector_lease =
+        store.acquire_admitted_collector_lease(current_epoch_millis()?, Some(&admission))?;
     // C3 R7 step 1 and R8, before any other start step. Fleet polling has no
     // stream endpoint.
     write_guard.check("start-run")?;
+    #[cfg(target_os = "linux")]
+    let recording_store =
+        store.for_recording_run(config.collector.mode == crate::config::CollectionMode::AlwaysOn);
+    #[cfg(target_os = "linux")]
+    let store = &recording_store;
     let collector_start = start_collector_run_with_identity(store, config, &cadence, "", previous_heartbeat_ms, &credential_identity)?;
     let (collector_state, collector_state_rx) = watch::channel(SupervisedCollectorState::Active);
     let (heartbeat_shutdown, heartbeat_stop) = oneshot::channel();
@@ -124,6 +130,8 @@ where
         crate::config::CollectorMode::FleetPolling,
         Instant::now(),
     );
+    scheduler.continuous_recording =
+        config.collector.mode == crate::config::CollectionMode::AlwaysOn;
     scheduler.guard_writes_with(write_guard.clone());
     // C3 R2: every read of time in the loop goes through the scheduler's clock.
     let clock = Arc::clone(&scheduler.clock);
@@ -654,7 +662,9 @@ async fn run_fleet_tick(
                             // admitted start records the downtime (R8).
                             return Err(error);
                         }
-                        if matches!(error, CollectorError::FleetResendWithheld) {
+                        if matches!(error, CollectorError::FleetRefreshDeferred) {
+                            run.scheduler.keep_list_due(clock.mono_now());
+                        } else if matches!(error, CollectorError::FleetResendWithheld) {
                             // C3 R27, R47: the list went out and its resend is not
                             // covered by the persisted reservation. Nothing failed
                             // and nothing waits: the list stays due, and the raise
@@ -796,6 +806,10 @@ async fn run_fleet_tick(
                             // C3 R47, B2 clarification: as for the list; the run ends
                             // and `drive_requests` stores nothing.
                             return Err(error);
+                        }
+                        if matches!(error, CollectorError::FleetRefreshDeferred) {
+                            run.scheduler.request_withheld(vehicle_id);
+                            return Ok(ReadFlow::Continue);
                         }
                         if matches!(error, CollectorError::FleetResendWithheld) {
                             // C3 R27, R47: the read's resend is not covered by the

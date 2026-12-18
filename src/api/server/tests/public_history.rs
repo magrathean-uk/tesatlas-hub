@@ -2584,3 +2584,66 @@ async fn a_stored_drive_route_answers_the_positions_route_as_collected_positions
     // An unknown or unfinished drive is still a drive that is not found.
     expect_error(call(&app, &format!("/v1/vehicles/{vehicle}/drives/15/positions")).await, StatusCode::NOT_FOUND, "drive_not_found").await;
 }
+
+#[tokio::test]
+async fn a_history_drive_waiting_for_backfill_cannot_be_cached_as_an_empty_route() {
+    let history = History::new();
+    let app = history.app();
+    let vehicle = vehicle_a();
+    let base = format!("/v1/vehicles/{vehicle}/drives/10/positions");
+    let rows = history
+        .store
+        .drive_positions_window_page(vehicle, 10, 0, i64::MAX, None, 100)
+        .unwrap();
+    let expected = walk(&app, &base, "limit=2").await;
+    assert_eq!(rows.len(), 5);
+    let empty = |pages: Vec<serde_json::Value>| {
+        pages.len() == 1 && pages[0]["items"].as_array().unwrap().is_empty()
+    };
+    // A history import has published its checkpoint. Collector positions,
+    // including an empty filtered page, remain readable.
+    let db = history.store.open().unwrap();
+    db.execute(
+        "INSERT INTO hub_metadata(key,value) VALUES (?1,'{}')",
+        [format!("history_position_checkpoint:{vehicle}")],
+    )
+    .unwrap();
+    assert_eq!(walk(&app, &base, "limit=2").await, expected);
+    assert!(empty(walk(&app, &base, "from_ms=20&to_ms=25").await));
+    db.execute(
+        "DELETE FROM materialised_positions WHERE vehicle_id=?1 AND drive_id=10",
+        [vehicle.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    // The backfill is held here. The parent exists, its route is pending.
+    expect_error(
+        call(&app, &base).await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "service_unavailable",
+    )
+    .await;
+    expect_error(
+        call(&app, &format!("/v1/vehicles/{vehicle}/drives/15/positions")).await,
+        StatusCode::NOT_FOUND,
+        "drive_not_found",
+    )
+    .await;
+    let gate = history.store.acquire_publication_gate().await.unwrap();
+    let routes = vec![
+        (10, rows.into_iter().map(|row| row.position).collect()),
+        (16, Vec::new()),
+    ];
+    assert_eq!(
+        history
+            .store
+            .commit_drive_routes(&gate, vehicle, &routes)
+            .unwrap(),
+        2
+    );
+    drop(gate);
+    assert_eq!(walk(&app, &base, "limit=2").await, expected);
+    assert!(empty(walk(&app, &base, "from_ms=20&to_ms=25").await));
+    let empty_drive = format!("/v1/vehicles/{vehicle}/drives/16/positions");
+    assert!(empty(walk(&app, &empty_drive, "").await));
+}

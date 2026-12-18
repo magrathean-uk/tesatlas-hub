@@ -53,6 +53,8 @@ pub enum TerrainCacheError {
     Io(#[source] io::Error),
     #[error("terrain cache network operation failed")]
     Network(#[source] reqwest::Error),
+    #[error("terrain tile is unavailable at this source")]
+    TileUnavailable,
     #[error("terrain source returned an unusable response")]
     BadResponse,
     #[error("terrain source archive is invalid or too large")]
@@ -483,7 +485,12 @@ impl TerrainCache {
                 Err(TerrainCacheError::EgressDenied) => {
                     return Err(TerrainCacheError::EgressDenied);
                 }
-                Err(_) => self.download(&tile, false, egress_guard).await?,
+                // Absence is definitive only if both sources said so. A
+                // missing fallback cannot erase a primary outage or error.
+                Err(primary) => match self.download(&tile, false, egress_guard).await {
+                    Err(TerrainCacheError::TileUnavailable) => return Err(primary),
+                    other => other?,
+                },
             };
             permit(egress_guard)?;
             let may_remove = || permit(egress_guard).is_ok();
@@ -699,12 +706,15 @@ impl TerrainCache {
             return Err(TerrainCacheError::InvalidConfig);
         }
         egress_guard
-            .assert_egress_allowed()
+            .assert_download_allowed()
             .map_err(|_| TerrainCacheError::EgressDenied)?;
         let response = timeout(self.options.connect_timeout, self.client.get(url).send())
             .await
             .map_err(|_| TerrainCacheError::BadResponse)?
             .map_err(TerrainCacheError::Network)?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(TerrainCacheError::TileUnavailable);
+        }
         if !response.status().is_success() {
             return Err(TerrainCacheError::BadResponse);
         }

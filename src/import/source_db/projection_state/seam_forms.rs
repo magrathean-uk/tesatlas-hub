@@ -169,21 +169,26 @@ impl SourceDbProjectionState {
                 |row| row.get(0),
             )
             .map_err(SourceDbProjectionStateError::Sqlite)?;
-        self.connection
-            .execute_batch("BEGIN IMMEDIATE")
-            .map_err(SourceDbProjectionStateError::Sqlite)?;
+        // Publish in one transaction as usual. The capacity check owns
+        // a surrounding rollback-only transaction on the same spool.
+        let nested = !self.connection.is_autocommit();
+        if !nested {
+            self.connection
+                .execute_batch("BEGIN IMMEDIATE")
+                .map_err(SourceDbProjectionStateError::Sqlite)?;
+        }
         let result = if scan {
             self.apply_seam_forms_in_transaction(retained, prior, form)
         } else {
             self.drop_seam_retained(retained).map(|()| SeamFormsApplied::default())
         };
-        let finish = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
-        let finished = self
-            .connection
-            .execute_batch(finish)
-            .map_err(SourceDbProjectionStateError::Sqlite);
+        if !nested {
+            let finish = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
+            self.connection
+                .execute_batch(finish)
+                .map_err(SourceDbProjectionStateError::Sqlite)?;
+        }
         let applied = result?;
-        finished?;
         let (changed_rows, changed_bytes): (i64, i64) = self
             .connection
             .query_row(

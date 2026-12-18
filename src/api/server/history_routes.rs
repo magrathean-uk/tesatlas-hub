@@ -372,6 +372,9 @@ pub(super) async fn drive_positions(
         lookahead_limit(query),
     ) {
         Ok(rows) => rows,
+        Err(crate::db::StoreError::DriveRoutePending) => {
+            return service_unavailable(POSITION_HISTORY_TEXT.unavailable);
+        }
         Err(error) => {
             tracing::error!(%error, %vehicle_id, "cannot load public position page");
             return service_unavailable(POSITION_HISTORY_TEXT.unavailable);

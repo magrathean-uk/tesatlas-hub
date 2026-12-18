@@ -171,6 +171,7 @@ fn is_stream_power_not_confirmed(error: &CollectorError) -> bool {
 fn clear_pending_reads(vehicle: &mut ScheduledVehicle) {
     vehicle.next_read_due = None;
     vehicle.wake_read_pending = false;
+    vehicle.wake_stream_pending = false;
     vehicle.gated_read = None;
     vehicle.suspension_read = false;
 }
@@ -234,8 +235,8 @@ fn begin_suspension(
 }
 
 /// End a suspension early because the car's stream cannot watch it
-/// (FIX-SUSPEND-FALLBACK): the stream ended for a protocol fault or a confirmed
-/// refusal, so a drive that starts during the suspension would go unseen until its
+/// (FIX-SUSPEND-FALLBACK): a protocol fault, a confirmed refusal or repeated
+/// transport failures could hide a drive that starts during suspension until its
 /// end. The car, still reported online, goes back to Online with a read due now and
 /// the Online cadence after it, as if no stream watcher existed; the Online idle
 /// timer does not suspend it again while the stream stays unusable. Only a car
@@ -278,12 +279,18 @@ fn end_suspension_for_unusable_stream(
 ///   Suspended until `last_wake_read + suspend_min` (`wake_read_limited`). A car
 ///   that flaps between asleep and online every few minutes would otherwise get one
 ///   read per flap; this bounds wake reads to one per `suspend_min` per car, and
-///   with it their Fleet cost.
+///   with it their Fleet cost. In direct Owner continuous recording a
+///   snapshot confirming a drive or charge ends that idle guard. The next
+///   independent wake then qualifies for a read even if parked stream
+///   power stays at zero. After an idle response a second asleep report
+///   at least one state-check interval later also proves a separate sleep
+///   cycle. A single report, a brief flap or going offline cannot do this.
 fn online_after_sleep(
     timing: &Timing,
     vehicle: &mut ScheduledVehicle,
     now: Instant,
     wall_ms: i64,
+    confirmed_sleep: bool,
 ) -> bool {
     if vehicle.phase == PollPhase::Offline && vehicle.offline_from_session {
         vehicle.next_read_due = Some(now);
@@ -298,9 +305,10 @@ fn online_after_sleep(
         return false;
     }
     let suspend = vehicle.settings.suspend;
-    let allowed = vehicle
-        .last_wake_read
-        .is_none_or(|last| now.saturating_duration_since(last) >= suspend);
+    let allowed = confirmed_sleep
+        || vehicle
+            .last_wake_read
+            .is_none_or(|last| now.saturating_duration_since(last) >= suspend);
     if allowed {
         vehicle.last_wake_read = Some(now);
         vehicle.wake_read_pending = true;
@@ -315,6 +323,7 @@ fn online_after_sleep(
         );
         return false;
     }
+    let from_sleep = vehicle.phase == PollPhase::Asleep;
     let until = vehicle
         .last_wake_read
         .map_or(now, |last| deadline_after(last, suspend));
@@ -327,6 +336,7 @@ fn online_after_sleep(
         "wake_read_limited",
         false,
     );
+    vehicle.wake_stream_pending = from_sleep;
     true
 }
 
@@ -756,6 +766,23 @@ impl VehicleScheduler {
         }
     }
 
+    /// Only a confirmed sleep-to-online transition qualifies. Consume the
+    /// signal even if a hold, an outage or a disabled stream prevents the
+    /// start. A later run must retain its normal spacing.
+    fn take_wake_stream_start(&mut self, id: VehicleId) -> bool {
+        let Some(car) = self.vehicles.get_mut(&id) else {
+            return false;
+        };
+        std::mem::take(&mut car.wake_stream_pending)
+            && self.continuous_recording
+            && self.mode == crate::config::CollectorMode::Legacy
+            && matches!(car.phase, PollPhase::Suspended | PollPhase::Driving)
+            && car.hold == VehicleHold::None
+            && car.stream.task_failures == 0
+            && car.stream.restart_not_before.is_none()
+            && self.should_start_stream(id)
+    }
+
     /// The cars for which `should_start_stream` turned false since the last call:
     /// the loop disconnects their streams (C3 R28; C4 R56 a, b). A car that stops
     /// being wanted for a reason of C3's own (asleep, offline, a setting) also loses
@@ -783,6 +810,7 @@ impl VehicleScheduler {
                     .is_some_and(|restart| now < restart);
                 if !waiting {
                     vehicle.stream.unusable = false;
+                    vehicle.stream.transport_failures = 0;
                     vehicle.stream.outage_reported = false;
                     vehicle.stream.outage_started = None;
                     vehicle.stream.outage_failures = 0;
@@ -904,7 +932,7 @@ impl VehicleScheduler {
     fn next_action_in_ms(&self, id: VehicleId, now: Instant) -> Option<u64> {
         self.vehicles
             .get(&id)
-            .and_then(ScheduledVehicle::next_due)
+            .and_then(|vehicle| vehicle.next_due(self.continuous_recording))
             .map(|due| {
                 u64::try_from(due.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX)
             })

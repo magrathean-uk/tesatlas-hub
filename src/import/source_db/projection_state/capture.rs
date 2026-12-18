@@ -282,6 +282,36 @@ impl SourceDbProjectionStateCapture {
         self.seam_forms
     }
 
+    /// Apply a candidate plan to the sealed, private spool for sizing only.
+    /// Roll back both the retained payloads and their published forms even
+    /// when a batch limit or a lookup fails. The real publication (or a
+    /// retry with different coverage) must start from the source forms.
+    pub(crate) fn preview_seam<T, E>(
+        &mut self,
+        preview: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<SourceDbProjectionStateError>,
+    {
+        self.state.require_sealed()?;
+        let forms = self.seam_forms;
+        let rows = self.state.changed_row_count;
+        let bytes = self.state.changed_payload_bytes;
+        self.state
+            .connection
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(SourceDbProjectionStateError::Sqlite)?;
+        let result = preview(self);
+        self.state
+            .connection
+            .execute_batch("ROLLBACK")
+            .map_err(SourceDbProjectionStateError::Sqlite)?;
+        self.seam_forms = forms;
+        self.state.changed_row_count = rows;
+        self.state.changed_payload_bytes = bytes;
+        result
+    }
+
     /// Holds the seam's published forms (see `apply_seam_forms` on the state)
     /// for the pack plan with digest `plan`; a base capture has nothing to
     /// hold. Applied once per capture.

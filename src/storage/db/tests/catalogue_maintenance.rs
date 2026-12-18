@@ -411,9 +411,9 @@ fn storage_reclaim_keeps_a_blocked_rotations_predecessor_for_its_recovery() {
 #[test]
 #[ignore = "lab: needs a store copy"]
 fn storage_census_of_a_lab_store_copy() {
-    let Some(data_dir) = std::env::var_os("TESATLAS_HUB_CENSUS_STORE") else {
-        return;
-    };
+    let data_dir = std::env::var_os("TESATLAS_HUB_CENSUS_STORE")
+        .filter(|path| !path.is_empty())
+        .expect("set TESATLAS_HUB_CENSUS_STORE to a private lab copy");
     let store = HubStore::open_read_only(&data_dir).expect("store copy");
     let census = store.storage_census().expect("census");
     println!("{}", serde_json::to_string(&census).expect("census JSON"));

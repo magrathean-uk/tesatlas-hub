@@ -3,7 +3,7 @@
 """Guest-side helper for scripts/test-linux-history.sh (Python 3 standard library only).
 
   journey-probe.py pair  URI HOST PORT STATE   claim a pairing link, keep the bearer and pin in STATE
-  journey-probe.py snap  STATE                 print each vehicle's drive and charge IDs as JSON
+  journey-probe.py snap  STATE                 print session IDs with their position and sample IDs as JSON
   journey-probe.py db    DATA_DIR              print row counts, schema hash and drive/charge IDs of hub.sqlite
 
 The API talks HTTPS to the Hub's private-LAN listener and accepts only the certificate whose
@@ -17,6 +17,7 @@ import sqlite3
 import ssl
 import sys
 import tempfile
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -70,14 +71,27 @@ def pair(uri, host, port, state_file):
 
 def pages(state, path):
     found, cursor = [], None
+    deadline = time.monotonic() + 10
+    retries = 0
     while True:
         suffix = "?limit=200" + ("&cursor=" + urllib.parse.quote(cursor) if cursor else "")
         status, body = call(state, "GET", path + suffix)
+        # A new parent can be visible just before the saved route. Retry
+        # only the pending page, preserving both the cursor and the limit.
+        if (status == 503 and path.endswith("/positions")
+                and body.get("error", {}).get("code") == "service_unavailable"
+                and body["error"].get("message") == "drive positions are temporarily unavailable"
+                and time.monotonic() < deadline):
+            retries += 1
+            time.sleep(0.1)
+            continue
         if status != 200:
             raise SystemExit("GET %s: HTTP %s %s" % (path, status, body))
         found += [item["id"] for item in body["items"]]
         cursor = body.get("next_cursor")
         if not cursor:
+            if retries:
+                print("route ready after %d temporary responses" % retries, file=sys.stderr)
             return sorted(found)
 
 
@@ -88,11 +102,15 @@ def snap(state_file):
         raise SystemExit("GET /v1/vehicles: HTTP %s %s" % (status, listing))
     vehicles = []
     for vehicle in listing["vehicles"]:
-        vid = vehicle["vehicle_id"]
+        base = "/v1/vehicles/%s" % vehicle["vehicle_id"]
+        drives = pages(state, base + "/drives")
+        charges = pages(state, base + "/charges")
         vehicles.append({
             "name": vehicle.get("display_name"),
-            "drives": pages(state, "/v1/vehicles/%s/drives" % vid),
-            "charges": pages(state, "/v1/vehicles/%s/charges" % vid),
+            "drives": drives,
+            "charges": charges,
+            "positions": [pages(state, base + "/drives/%s/positions" % d) for d in drives],
+            "samples": [pages(state, base + "/charges/%s/samples" % c) for c in charges],
         })
     print(json.dumps({"vehicles": vehicles}, sort_keys=True))
 

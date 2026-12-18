@@ -497,6 +497,57 @@ class NeutralEntryTests(unittest.TestCase):
 class ReadinessTests(unittest.TestCase):
     """C6 ST-S54 (a): nothing of the collection minor, and every readiness entry equals the base."""
 
+    def test_existing_credential_store_outage_is_a_readiness_response(self):
+        profile = conf.Profile()
+        body = b'{"status":"not_ready","reason":"credential_store_error"}'
+        headers = {'Content-Type': 'application/json', 'Cache-Control': 'no-store'}
+        self.assertEqual(conf.validate_raw(profile, 'ready', 503, headers, body), [])
+        self.assertEqual(conf.validate_raw(profile, 'ready', 503, {}, b''), [])
+        self.assertTrue(conf.validate_raw(profile, 'ready', 503, headers, b''))
+        self.assertTrue(conf.validate_raw(profile, 'ready', 200, headers, body))
+        self.assertTrue(conf.validate_raw(profile, 'ready', 503, headers, body.replace(b'error', b'unknown')))
+        self.assertTrue(conf.validate_raw(profile, 'ready', 503, {}, body))
+        self.assertTrue(conf.validate_raw(profile, 'ready', 503, headers, b'{"status":"ready"}'))
+
+    def test_readiness_correction_is_reproducible_and_bound_to_the_frozen_profile(self):
+        subprocess.run([sys.executable, str(ROOT / 'tools/build_hub_http_readiness.py'), '--check'],
+                       capture_output=True, check=True)
+        parent = conf.verify_bundle()
+        corrected = conf.readiness_contract(parent)
+        Draft202012Validator.check_schema(corrected)
+        original = load('resources.schema.json')['$defs']['ready']
+        reasons = original['oneOf'][1]['properties']['reason']['enum']
+        self.assertNotIn('credential_store_error', reasons)
+        reasons.append('credential_store_error')
+        self.assertEqual(original['oneOf'], corrected['oneOf'])
+        root = conf.READINESS_ROOT
+        responses = load('openapi.json', root)['paths']['/readyz']['get']['responses']
+        for index, status in enumerate(('200', '503')):
+            self.assertEqual(responses[status]['content']['application/json']['schema'],
+                             {'$ref': f'ready.schema.json#/oneOf/{index}'})
+        self.assertTrue(responses['503']['x-empty-body-allowed'])
+        example = load('examples/credential-store-error.json', root)
+        self.assertTrue(Draft202012Validator(corrected['oneOf'][1]).is_valid(example))
+        self.assertFalse(Draft202012Validator(corrected['oneOf'][0]).is_valid(example))
+        self.assertEqual(len(load('cases.json', root)), 13)
+        self.assertEqual(len({case['id'] for case in load('cases.json', root)}), 13)
+        with self.assertRaises(conf.ContractError):
+            conf.readiness_contract(dict(parent, profile_sha256='0' * 64))
+        with tempfile.TemporaryDirectory() as temp:
+            bad = Path(temp) / 'correction'
+            shutil.copytree(root, bad)
+            with (bad / 'ready.schema.json').open('a') as target:
+                target.write(' ')
+            with self.assertRaises(conf.ContractError):
+                conf.readiness_contract(parent, bad)
+
+    def test_correction_keeps_server_strictness_and_forward_compatible_readers(self):
+        profile = conf.Profile()
+        headers = {'Content-Type': 'application/json', 'Cache-Control': 'no-store'}
+        body = b'{"status":"not_ready","reason":"credential_store_error","other":true}'
+        self.assertTrue(conf.validate_raw(profile, 'ready', 503, headers, body, strict=True))
+        self.assertEqual(conf.validate_raw(profile, 'ready', 503, headers, body, strict=False), [])
+
     def test_the_readiness_entries_equal_the_base_as_json_values(self):
         base_openapi, openapi = load('openapi.json', BASE), load('openapi.json')
         self.assertEqual(openapi['paths']['/readyz'], base_openapi['paths']['/readyz'])
@@ -601,6 +652,7 @@ class OfflineTests(unittest.TestCase):
         results = conf.check_offline()
         self.assertEqual([item['status'] for item in results], ['passed'] * len(results), results)
         self.assertIn('offline/aliases', [item['case_id'] for item in results])
+        self.assertIn('offline/readiness-1.3.1', [item['case_id'] for item in results])
 
     def test_the_alias_check_reports_each_defect(self):
         def check(change):
@@ -870,7 +922,7 @@ class RunnerTests(unittest.TestCase):
         result = subprocess.run([str(ROOT / 'conformance/run'), '--profile', PROFILE_ID, '--json'], capture_output=True, timeout=120)
         summary = json.loads(result.stdout.decode().splitlines()[-1])
         self.assertEqual(summary['profile_id'], PROFILE_ID)
-        self.assertEqual((summary['failed'], summary['runs']), (0, 12 + BASE_CASE_COUNT + 9))
+        self.assertEqual((summary['failed'], summary['runs']), (0, 13 + BASE_CASE_COUNT + 9))
         mixed = subprocess.run([str(ROOT / 'conformance/run'), '--profile', PROFILE_ID, '--profile', 'hub-sync-v1@1.3.0'], capture_output=True, timeout=120)
         self.assertEqual(mixed.returncode, 2)
         self.assertIn('must run separately', mixed.stdout.decode())

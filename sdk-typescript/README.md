@@ -13,7 +13,7 @@
 
 ## Overview
 
-The Tesatlas TypeScript SDK is a private, protocol-derived client for the Tesatlas Hub read API on Node.js. It talks to one fixed Hub endpoint through typed methods and validates every JSON discovery, resource, pairing, and error response against validators generated from the in-repository `hub-http-v1@1.3.0` contract before returning it to the caller. There is no browser client.
+The Tesatlas TypeScript SDK is a private, protocol-derived client for the Tesatlas Hub read API on Node.js. It talks to one fixed Hub endpoint through typed methods and validates every JSON discovery, resource, pairing, and error response against validators generated from the in-repository `hub-http-v1@1.3.0` contract and its 1.3.1 readiness correction before returning it to the caller. There is no browser client.
 
 The package is private and is not a registry release. The package manifest identifies version `2026.36.2`, Apache-2.0 licensing, and an evidence-only runtime policy. Local fixtures and unit checks demonstrate SDK behavior against checked-in inputs. They do not establish the behavior of a live Hub or a production deployment.
 
@@ -69,7 +69,7 @@ npm run pack:check
 npm run test:package
 ```
 
-Types and validators are generated from `../protocol/profiles/hub-http-v1/1.3.0`, which the generator reads in place. `npm run protocol:generate` regenerates them, and `npm run protocol:check` verifies the profile's `SHA256SUMS` and that the committed output matches a fresh generation.
+Types and validators are generated from `../protocol/profiles/hub-http-v1/1.3.0` and the [1.3.1 readiness correction](docs/compatibility.md#contract-input-and-regeneration). `npm run protocol:generate` regenerates them, and `npm run protocol:check` checks both manifests and compares committed output with a fresh generation.
 
 ## Further reading
 

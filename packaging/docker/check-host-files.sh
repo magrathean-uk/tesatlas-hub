@@ -32,6 +32,7 @@ docker image inspect "$image" >/dev/null 2>&1 || {
 }
 
 # kind: cfg = file the Hub may read when owned by 10001 or root, no group/other write
+#       leaf = server certificate owned by 10001, no group/other write
 #       key = file owned by 10001 only, no group/other access (TLS key, password)
 #       dir = directory owned by 10001 only, no group/other write
 if [ "$profile" = core ]; then
@@ -39,7 +40,7 @@ if [ "$profile" = core ]; then
     compose="docker compose"
     entries="cfg:config.toml:/etc/tesatlas-hub/config.toml
 dir:tls:/etc/tesatlas-hub/tls
-cfg:tls/server.pem:/etc/tesatlas-hub/tls/server.pem
+leaf:tls/server.pem:/etc/tesatlas-hub/tls/server.pem
 key:tls/server-key.pem:/etc/tesatlas-hub/tls/server-key.pem
 cfg:tls/ca.pem:/etc/tesatlas-hub/tls/ca.pem"
 else
@@ -101,11 +102,19 @@ echo "container user 10001:10001 is host $host_owner on this Docker host"
 check() {
     problems=
     container_paths=$(printf '%s\n' "$entries" | cut -d: -f3)
-    # One stat per path: a path inside a directory the container user cannot
-    # enter reports "unreadable" instead of stopping the check.
+    # Stat can succeed even when the service cannot read a root-owned file.
+    # Check access as the service user, including search permission on tls/.
     # shellcheck disable=SC2086
     seen=$($compose run --rm --no-deps -T --entrypoint /bin/sh "$service" -c \
-        'for path; do /usr/bin/stat -c "%n %u %a" "$path" 2>/dev/null || echo "$path ? 000"; done' \
+        'for path; do
+            access=denied
+            if [ "$path" = /etc/tesatlas-hub/tls ]; then
+                if [ -d "$path" ] && [ -x "$path" ]; then access=ok; fi
+            elif [ -f "$path" ] && [ -r "$path" ]; then
+                access=ok
+            fi
+            /usr/bin/stat -c "%n %u %a $access" "$path" 2>/dev/null || echo "$path ? 000 denied"
+        done' \
         sh $container_paths)
     while IFS= read -r entry; do
         kind=$(printf '%s' "$entry" | cut -d: -f1)
@@ -114,19 +123,20 @@ check() {
         line=$(printf '%s\n' "$seen" | grep -F "$container_path " | head -n 1)
         owner=$(printf '%s' "$line" | cut -d' ' -f2)
         mode=$(printf '%s' "$line" | cut -d' ' -f3)
+        access=$(printf '%s\n' "$line" | cut -d' ' -f4)
         good=0
         case "$kind" in
             cfg) { [ "$owner" = 10001 ] || [ "$owner" = 0 ]; } && [ $((0$mode & 022)) -eq 0 ] && good=1 ;;
             key) [ "$owner" = 10001 ] && [ $((0$mode & 077)) -eq 0 ] && good=1 ;;
-            dir) [ "$owner" = 10001 ] && [ $((0$mode & 022)) -eq 0 ] && good=1 ;;
+            leaf|dir) [ "$owner" = 10001 ] && [ $((0$mode & 022)) -eq 0 ] && good=1 ;;
         esac
-        if [ "$good" -eq 1 ]; then
+        if [ "$good" -eq 1 ] && [ "$access" = ok ]; then
             echo "ok    $host_path (container sees uid $owner mode $mode)"
         else
-            echo "BAD   $host_path (container sees uid $owner mode $mode; '?' means missing or unreadable)"
+            echo "BAD   $host_path (container sees uid $owner mode $mode, access ${access:-unknown})"
             case "$kind" in
-                cfg) fix_mode=0644 ;;
-                key) fix_mode=0600 ;;
+                leaf) fix_mode=0644 ;;
+                cfg|key) fix_mode=0600 ;;
                 dir) fix_mode=0700 ;;
             esac
             # One record per path: the mode, a tab, the path.

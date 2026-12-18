@@ -136,7 +136,7 @@ impl ViewFixture {
     async fn checkpoint_first(&self) -> Option<(SourceDbImportReport, Option<HistoryViewRefreshStats>)> {
         refresh_from_checkpoint(
             &self.store, &self.source, &self.password, &self.request, self.vehicle, view_refresh_limits(), 0,
-            HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(),
+            HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(), &mut None,
         )
             .await
             .expect("checkpoint-first refresh")
@@ -380,7 +380,7 @@ async fn interrupted_incremental_view_refresh_keeps_the_last_view() {
     fixture.store.inject_stream_fault(crate::db::StreamFaultPoint::Commit);
     let failed = refresh_from_checkpoint(
         &fixture.store, &fixture.source, &fixture.password, &fixture.request, fixture.vehicle, view_refresh_limits(), 0,
-        HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(),
+        HistoryRefreshScope::Full, &mut HistoryRefreshNotes::default(), &mut None,
     )
     .await;
     assert!(failed.is_err(), "the injected commit fault fails the refresh: {failed:?}");
@@ -457,4 +457,308 @@ async fn incremental_view_drive_removal_is_not_journalled_and_a_full_import_leav
         "no pending mutation after the full import"
     );
     fixture.assert_checkpoint_only("after the full import").await;
+}
+
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn direct_import_pages_standalone_history_separately_from_the_active_drive() {
+    let fixture = view_fixture("large-standalone-positions").await;
+    fixture.change("detached history", "INSERT INTO public.positions(id, car_id, drive_id, date, latitude, longitude, odometer)
+SELECT 1000000+n,101,NULL,'2024-01-01'::timestamp+n*interval '4 minutes',-38.1-n*0.0000002,-15.1,1.0+n*0.0001 FROM generate_series(1,100001) a(n);
+INSERT INTO public.positions(id, car_id, drive_id, date, latitude, longitude, odometer)
+SELECT 2000000+n,202,NULL,'2024-01-01'::timestamp+n*interval '4 minutes',-39.1,-16.1,2.0+n*0.0001 FROM generate_series(1,509) a(n);").await;
+    let (root, store, vehicle) = import_view_store(
+        &fixture.source,
+        &fixture.password,
+        &fixture.cursor_key,
+        &fixture.request,
+    )
+    .await;
+    let db = rusqlite::Connection::open_with_flags(
+        store.database_path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let summary: (i64, i64, i64, i64) = db
+        .query_row(
+            "SELECT COUNT(*), MIN(position_id), MAX(position_id), COUNT(DISTINCT position_id)
+           FROM materialised_positions WHERE drive_id IS NULL AND vehicle_id=?1",
+            [vehicle.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(summary, (100_001, 1_000_001, 1_100_001, 100_001));
+    let other: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM materialised_positions WHERE car_id<>101 OR position_id>2000000",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(other, 0);
+    let held: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM lifecycle_open_rows
+             WHERE domain='position' AND parent_source_row_id=1102",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(held, 1);
+    let parked: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM lifecycle_open_rows WHERE domain='standalone_position'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(parked, 1);
+    drop(db);
+    drop(store);
+    let reopened = HubStore::initialize(root.path().join("hub")).unwrap();
+    reopened.readiness_check().unwrap();
+    let again = rusqlite::Connection::open_with_flags(
+        reopened.database_path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let count: i64 = again
+        .query_row(
+            "SELECT COUNT(*) FROM materialised_positions WHERE drive_id IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 100_001);
+}
+
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn direct_import_standalone_cutover_compares_values_and_enforces_budgets() {
+    use crate::source_db_reader::SourceDbReaderError;
+    use crate::source_db_stage::SourceDbStageError;
+    let fixture = view_fixture("paged-standalone-cutover").await;
+    fixture
+        .change(
+            "paged history",
+            "INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude)
+        SELECT 1000000+n,101,NULL,'2025-01-01'::timestamp+n*interval '1 minute',-38.1,-15.1
+        FROM generate_series(1,10001) AS sample(n)",
+        )
+        .await;
+    // The highest ID need not be the most recent observation. Preserve
+    // the time anchor used to seed last_observed_at_ms on handover.
+    fixture
+        .change(
+            "newest by time",
+            "UPDATE public.positions SET date='2026-12-02 09:00'
+        WHERE id=1000973 AND car_id=101",
+        )
+        .await;
+    let dir = fixture.store.imports_dir();
+    let limits = SourceDbReadLimits {
+        page_size: 513,
+        ..view_import_limits()
+    };
+    let first = read_import_session(&fixture.source, &fixture.password, 101, limits, Some(&dir))
+        .await
+        .unwrap();
+    assert_eq!(first.session.standalone_positions.len(), 1);
+    assert_eq!(first.session.standalone_positions[0].id, 1_000_973);
+    assert_eq!(first.session.drive_positions.len(), 1);
+    let stage = first.standalone.as_ref().unwrap().stage();
+    assert_eq!(stage.stats().unwrap().row_count, 10001);
+    let digest =
+        standalone_cutover_digest(&first.standalone, CaptureCutoverPolicy::RequireSettled).unwrap();
+    assert!(digest.is_some());
+    let observe = || {
+        observe_import_cutover(
+            &fixture.store,
+            &fixture.source,
+            &fixture.password,
+            101,
+            limits,
+            digest,
+        )
+    };
+    assert_eq!(observe().await.unwrap(), first.session);
+    fixture
+        .change(
+            "edit old value without moving any watermark",
+            "UPDATE public.positions SET latitude=-39.0 WHERE car_id=101 AND id=1004097",
+        )
+        .await;
+    let edited = read_import_session(&fixture.source, &fixture.password, 101, limits, Some(&dir))
+        .await
+        .unwrap();
+    assert_eq!(first.session, edited.session);
+    assert!(matches!(
+        settle_captured_session(
+            first.session.clone(),
+            CaptureCutoverPolicy::RequireSettled,
+            observe
+        )
+        .await,
+        Err(SourceDbImportError::CutoverUnsettled)
+    ));
+    assert!(matches!(
+        require_same_standalone_history(digest, None),
+        Err(SourceDbImportError::CutoverUnsettled)
+    ));
+    drop(edited);
+    drop(first);
+    let before = std::fs::read_dir(dir.join(".staging")).unwrap().count();
+    assert!(matches!(
+        read_import_session(
+            &fixture.source,
+            &fixture.password,
+            101,
+            SourceDbReadLimits {
+                maximum_rows: 7000,
+                ..limits
+            },
+            Some(&dir)
+        )
+        .await,
+        Err(SourceDbReaderError::MaximumRowsExceeded { maximum: 7000 })
+    ));
+    let small = read_import_session(
+        &fixture.source,
+        &fixture.password,
+        101,
+        SourceDbReadLimits {
+            maximum_stage_bytes: 256 * 1024,
+            ..limits
+        },
+        Some(&dir),
+    )
+    .await;
+    assert!(
+        matches!(
+            small,
+            Err(SourceDbReaderError::Stage(
+                SourceDbStageError::PayloadByteLimitExceeded { .. }
+                    | SourceDbStageError::DatabaseByteLimitExceeded { .. }
+            ))
+        ),
+        "unexpected small stage result {:?}",
+        small.err()
+    );
+    assert_eq!(
+        std::fs::read_dir(dir.join(".staging")).unwrap().count(),
+        before
+    );
+    fixture
+        .change(
+            "active drive still has a hard bound",
+            "INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude)
+        SELECT 2000000+n,101,1102,'2026-12-01 12:10'::timestamp+n*interval '1 second',-38.1,-15.1
+        FROM generate_series(1,100000) AS sample(n)",
+        )
+        .await;
+    assert!(matches!(
+        read_import_session(&fixture.source, &fixture.password, 101, limits, Some(&dir)).await,
+        Err(SourceDbReaderError::MaterializedOpenPositionLimitExceeded { maximum: 100000 })
+    ));
+}
+
+#[tokio::test]
+#[ignore = "needs the disposable two-car PostgreSQL fixture"]
+async fn direct_import_invalid_first_identity_does_not_pin_the_source() {
+    let fixture = view_fixture("identity-precondition").await;
+    let root = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(root.path()).unwrap();
+    let before = identity_registry_image(&store);
+    let run = async |key: &str| {
+        let request = view_request(key);
+        assert!(!request.new_import_source);
+        import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+            &store,
+            &fixture.source,
+            &fixture.password,
+            &fixture.cursor_key,
+            &request,
+            view_import_limits(),
+            Default::default(),
+        )
+        .await
+    };
+    fixture
+        .change(
+            "invalid first display name",
+            "UPDATE public.cars SET name=repeat('x',257) WHERE id=101",
+        )
+        .await;
+    let rejected = run("mistyped-key").await;
+    assert!(
+        matches!(
+            rejected,
+            Err(SourceDbImportError::Store(StoreError::IdentityTooLong {
+                field: "vehicle display name",
+                ..
+            }))
+        ),
+        "unexpected first import result: {:?}",
+        rejected.err()
+    );
+    assert_eq!(identity_registry_image(&store), before);
+    fixture
+        .change(
+            "restore supported name",
+            "UPDATE public.cars SET name='corrected' WHERE id=101",
+        )
+        .await;
+    run("corrected-key")
+        .await
+        .expect("retry without allowing another source");
+    let after = identity_registry_image(&store);
+    assert_ne!(after, before);
+    assert!(run("mistyped-key").await.is_err());
+    assert_eq!(identity_registry_image(&store), after);
+}
+
+#[test]
+fn failing_vehicle_insert_cannot_reserve_the_first_import_key() {
+    for staged in [false, true] {
+        let temp = crate::private_tempdir().unwrap();
+        let store = HubStore::initialize(temp.path().join("hub")).unwrap();
+        let before = identity_registry_image(&store);
+        let cursor_key = CursorKey::from_bytes([72; 32]);
+        let source = history();
+        let stage = broken_drive_stage(&source, &temp.path().join("stage"));
+        let run = |key: &str| {
+            let request = SourceDbImportRequest {
+                new_import_source: false,
+                source_key: key.to_owned(),
+                scope: SourceDbImportScope::Selected(1),
+                imported_at_ms: 1_700_000_000_000,
+            };
+            if staged {
+                publish_staged_history(&store, &cursor_key, &request, &stage)
+            } else {
+                publish_history(&store, &cursor_key, &request, &source)
+            }
+        };
+        let db = store.open().unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_first_vehicle BEFORE INSERT ON vehicles
+ BEGIN SELECT RAISE(ABORT, 'test vehicle write failure'); END;",
+        )
+        .unwrap();
+        let rejected = run("mistyped");
+        assert!(
+            matches!(
+                rejected,
+                Err(SourceDbImportError::Store(StoreError::RegisterVehicle(_)))
+            ),
+            "expected a database refusal, received {rejected:?}"
+        );
+        assert_eq!(identity_registry_image(&store), before, "staged {staged}");
+        db.execute_batch("DROP TRIGGER reject_first_vehicle")
+            .unwrap();
+        let admitted = run("corrected").unwrap();
+        assert_eq!(run("corrected").unwrap().vehicle_id, admitted.vehicle_id);
+        assert!(store.check_current_import_source_key("mistyped").is_err());
+        store.check_current_import_source_key("corrected").unwrap();
+    }
 }

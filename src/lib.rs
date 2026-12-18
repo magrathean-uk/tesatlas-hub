@@ -152,6 +152,28 @@ pub(crate) mod test_log_capture {
     #[derive(Clone, Copy)]
     struct Capture;
 
+    // Keep level delimiters, but omit wall time. At 10.5 and 20.5 seconds
+    // past the minute the real timer matches the privacy sentinels used
+    // by the terrain tests, even with a completely empty event payload.
+    impl tracing_subscriber::fmt::time::FormatTime for Capture {
+        fn format_time(
+            &self,
+            writer: &mut tracing_subscriber::fmt::format::Writer<'_>,
+        ) -> std::fmt::Result {
+            writer.write_str("test")
+        }
+    }
+
+    #[test]
+    fn captured_lines_keep_decimal_event_fields_without_a_wall_clock() {
+        arm();
+        tracing::debug!(sample = 10.5, second = 20.5, "test event");
+        let captured = disarm();
+        assert!(captured.starts_with("test DEBUG "));
+        assert!(captured.contains("sample=10.5"));
+        assert!(captured.contains("second=20.5"));
+    }
+
     impl Write for Capture {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             if let Some(buffer) = BUFFERS
@@ -185,6 +207,7 @@ pub(crate) mod test_log_capture {
                 tracing_subscriber::fmt()
                     .with_ansi(false)
                     .with_max_level(tracing::Level::TRACE)
+                    .with_timer(Capture)
                     .with_writer(Capture)
                     .finish(),
             )

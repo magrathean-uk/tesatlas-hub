@@ -1199,3 +1199,184 @@ fn m08_t39_restart_gap_is_not_guessed_when_the_store_cannot_say() {
     assert!(handback.gaps.is_empty(), "no Hub row is tombstoned on a guess");
     assert_eq!(handback.coverage_seconds, 800);
 }
+
+#[test]
+fn repair_reservation_excludes_a_window_open_in_both_orders() {
+    use crate::runtime::broken_drive_repair::{
+        Deferral, MaintenanceExclusion, reserve_repair_pass,
+    };
+    let rig = Rig::new();
+    let hub = Arc::new(rig.trusted_hub());
+    let turn = MaintenanceExclusion::default();
+    let data = hub.data_dir().unwrap();
+    let grant = rig.grant(0, 600);
+    let import = hub.import_guard().unwrap();
+    assert!(matches!(
+        reserve_repair_pass(&hub, &data, &turn, || {}),
+        Err(Deferral::Import)
+    ));
+    drop(import);
+    let hold = reserve_repair_pass(&hub, &data, &turn, || {}).expect("closed and reconciled");
+    assert_eq!(hub.open(&grant).unwrap_err(), Refusal::ImportRunning);
+    assert!(turn.try_take().is_none());
+    drop(hold);
+    let result = reserve_repair_pass(&hub, &data, &turn, || {
+        assert_eq!(hub.open(&grant).unwrap().phase, Phase::Open);
+    });
+    assert!(
+        matches!(result, Err(Deferral::Window)),
+        "an open immediately before the exclusive reservation must defer repair"
+    );
+    assert!(turn.try_take().is_some());
+    hub.close(CloseReason::OperatorClose);
+    assert!(matches!(
+        reserve_repair_pass(&hub, &data, &turn, || {}),
+        Err(Deferral::Window)
+    ));
+    let mut supervisor = Supervisor::new(hub.clone(), FakeSlot::default());
+    supervisor.step();
+    let _pass = reserve_repair_pass(&hub, &data, &turn, || {}).expect("admitted after handback");
+}
+
+#[test]
+fn repair_refuses_a_changed_trust_record_or_a_different_store() {
+    let rig = Rig::new();
+    let (before, _) = rig.start_hub();
+    let data = before.data_dir().unwrap();
+    let guard = before
+        .repair_guard(&data)
+        .expect("unconfigured closed window");
+    drop(guard);
+    let configured = rig.trusted_hub();
+    assert_eq!(
+        before.repair_guard(&data).unwrap_err(),
+        Refusal::StateUnverifiable
+    );
+    assert_eq!(
+        configured
+            .repair_guard(&rig.tmp.path().join("other"))
+            .unwrap_err(),
+        Refusal::StateUnverifiable
+    );
+    let (second, _) = rig.start_hub();
+    configured.open(&rig.grant(0, 600)).unwrap();
+    assert_eq!(
+        second.repair_guard(&data).unwrap_err(),
+        Refusal::WindowActive
+    );
+}
+
+#[test]
+fn window_resume_interrupted_open_preserves_the_only_receipt_and_coverage() {
+    use super::import_seam_coverage::{data_dir, raw, store_with_vehicles};
+
+    for expired in [false, true] {
+        let rig = Rig::new();
+        let (_store, _, _) = store_with_vehicles(&rig);
+        let hub = open_hub(&rig, 60, 600);
+        let store = WindowStore::new(&rig.window_dir());
+        let pending = store.load().unwrap().state;
+        rig.clock.advance(65);
+        assert_eq!(hub.tick().unwrap(), Phase::Open);
+        let original = store.load().unwrap().state;
+        drop(hub);
+        // Simulate loss of the atomic state replacement after the actual
+        // coverage write and Opened fsync. No request was admitted.
+        store.write_state(&pending).unwrap();
+        if expired {
+            // A second interruption just after the resume receipt must
+            // not create a fresh window or discard the first gap.
+            let seq = pending.grant.as_ref().unwrap().body.seq;
+            store
+                .append(HubEntry::Resumed { seq, at: T0 + 75 })
+                .unwrap();
+        }
+        rig.clock.advance(if expired { 650 } else { 30 });
+        let (hub, outcome) = rig.start_hub();
+        let handback = if expired {
+            assert_eq!(outcome, ResumeOutcome::ClosedAtStart(CloseReason::Expired));
+            assert!(permit_refused(&hub));
+            hub.status().last_handback.unwrap()
+        } else {
+            assert_eq!(hub.tick().unwrap(), Phase::Open);
+            let state = store.load().unwrap();
+            let openings: Vec<_> = state
+                .ledger
+                .iter()
+                .filter_map(|line| match line.entry {
+                    HubEntry::Opened { at, mono, .. } => Some((at, mono)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(openings, [(T0 + 65, original.anchor_mono)]);
+            assert_eq!(outcome, ResumeOutcome::Resumed(Phase::Open));
+            assert_eq!(state.state.deadline_mono, original.deadline_mono);
+            assert_eq!(state.state.anchor_mono, original.anchor_mono);
+            assert_eq!(hub.status().deadline, Some(T0 + 660));
+            rig.clock.advance(40);
+            hub.close(CloseReason::OperatorClose);
+            hub.finish_close().unwrap().unwrap()
+        };
+        let end = if expired { T0 + 660 } else { T0 + 135 };
+        assert_eq!(handback.opened_at, Some(T0 + 65));
+        assert_eq!(handback.closed_at, end);
+        assert_eq!(
+            handback.gaps,
+            [Gap {
+                start: T0 + 65,
+                end: if expired { end } else { T0 + 95 }
+            }]
+        );
+        assert_eq!(handback.coverage_seconds, if expired { 0 } else { 40 });
+        assert_eq!(closed_entries(&rig), 1);
+        let (start_ms, end_ms, gaps): (i64, i64, String) = raw(&data_dir(&rig))
+            .query_row(
+                "SELECT opened_at_ms, closed_at_ms, gaps_json FROM collection_coverage WHERE seq = ?1",
+                [handback.seq as i64],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((start_ms, end_ms), ((T0 + 65) * 1000, end * 1000));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&gaps).unwrap(),
+            serde_json::json!([{
+                "vehicle_id": null,
+                "start_ms": start_ms,
+                "end_ms": handback.gaps[0].end * 1000
+            }])
+        );
+    }
+}
+
+#[test]
+fn window_resume_interrupted_open_refuses_a_conflicting_ledger() {
+    for bad in ["early", "late", "other", "duplicate", "backwards"] {
+        let rig = Rig::new();
+        drop(open_hub(&rig, 60, 600));
+        let store = WindowStore::new(&rig.window_dir());
+        let pending = store.load().unwrap().state;
+        let seq = pending.grant.unwrap().body.seq;
+        let receipt = HubEntry::Opened {
+            seq: if bad == "other" { seq + 1 } else { seq },
+            at: match bad {
+                "early" => T0 + 59,
+                "late" => T0 + 660,
+                _ => T0 + 60,
+            },
+            mono: if bad == "backwards" {
+                pending.anchor_mono - 1
+            } else {
+                pending.anchor_mono + 60
+            },
+        };
+        store.append(receipt.clone()).unwrap();
+        if bad == "duplicate" {
+            store.append(receipt).unwrap();
+        }
+        rig.clock.advance(80);
+        let (hub, outcome) = rig.start_hub();
+        assert_eq!(outcome, ResumeOutcome::Faulted, "{bad}");
+        assert!(permit_refused(&hub));
+        assert_eq!(store.load().unwrap().state.phase, Phase::Pending);
+    }
+}

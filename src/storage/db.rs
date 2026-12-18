@@ -362,6 +362,8 @@ pub struct HubStore {
     /// this store's clones, because the store that refused a receipt would refuse a
     /// write of this signal too. Readiness reads it beside the stored rows.
     stream_audit_failed_cars: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(target_os = "linux")]
+    recording_space: Option<std::sync::Arc<std::sync::Mutex<RecordingSpace>>>,
     #[cfg(test)]
     stream_fault: Arc<Mutex<Option<StreamFaultPoint>>>,
     #[cfg(test)]
@@ -645,6 +647,8 @@ impl StreamObservationWriter {
         car_id: i64,
         now: Instant,
     ) -> Result<StreamObservationResult, StoreError> {
+        #[cfg(target_os = "linux")]
+        self.store.check_recording_space(false);
         let flush = self
             .last_device_flush
             .is_none_or(|at| now.saturating_duration_since(at) >= STREAM_DEVICE_FLUSH_INTERVAL);
@@ -1410,6 +1414,7 @@ impl PriorProjectionStateLookup for SourceDbImportProjectionStateLookup {
 /// compressed typed delta before the catalogue can reference it.
 struct LineagePackInspection {
     path: PathBuf,
+    directory: std::os::fd::OwnedFd,
 }
 
 struct LegacyV2BaseBindingCandidate {
@@ -1445,6 +1450,51 @@ enum LineagePackVerification {
 }
 
 impl LineagePackInspection {
+    const LEGACY: &'static str = ".legacy-binding-inspection-";
+    const DELTA: &'static str = ".lineage-inspection-";
+
+    /// Legacy binding verification can precede the publication gate. Pin the
+    /// directory before creating the file and keep it pinned through Drop.
+    fn create(packs: &Path, prefix: &str) -> Result<(Self, File), StoreError> {
+        let name = format!("{prefix}{}.sqlite", Uuid::new_v4());
+        let path = packs.join(&name);
+        let failed = |source: Errno| StoreError::CreateLineagePackInspection {
+            path: path.clone(),
+            source: source.into(),
+        };
+        let directory = open(
+            packs,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(failed)?;
+        flock(&directory, FlockOperation::LockShared).map_err(failed)?;
+        crate::platform::file_attempts::note(&path);
+        let output = openat(
+            &directory,
+            name.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(failed)?;
+        Ok((Self { path, directory }, File::from(output)))
+    }
+
+    fn owns_name(name: &str) -> bool {
+        let Some(id) = name
+            .strip_prefix(Self::LEGACY)
+            .or_else(|| name.strip_prefix(Self::DELTA))
+            .and_then(|rest| rest.strip_suffix(".sqlite"))
+        else {
+            return false;
+        };
+        Uuid::parse_str(id).is_ok_and(|uuid| {
+            uuid.get_version_num() == 4
+                && uuid.get_variant() == uuid::Variant::RFC4122
+                && uuid.hyphenated().to_string() == id
+        })
+    }
+
     /// One attempt to create, fill, sync or remove the transient file, counted in tests
     /// whatever follows (B2 fix round, P3b fix 5, R-P3bF5-3): the file is gone when the
     /// inspection ends and leaves the pack files as they were.
@@ -1456,7 +1506,9 @@ impl LineagePackInspection {
 impl Drop for LineagePackInspection {
     fn drop(&mut self) {
         self.note_attempt();
-        let _ = fs::remove_file(&self.path);
+        if let Some(name) = self.path.file_name() {
+            let _ = unlinkat(&self.directory, name, AtFlags::empty());
+        }
     }
 }
 
@@ -1526,6 +1578,8 @@ include!("db/pack_offers.rs");
 include!("db/stable_chunks.rs");
 include!("db/frozen_physical_base.rs");
 include!("db/live_sync.rs");
+#[cfg(target_os = "linux")]
+include!("db/recording_space.rs");
 include!("db/import_finalization.rs");
 include!("db/lineage_verification.rs");
 include!("db/lineage_digest_cache.rs");
@@ -1535,6 +1589,7 @@ include!("db/device_credentials.rs");
 include!("db/device_grants.rs");
 include!("db/observations_and_lifecycle.rs");
 include!("db/collector_state.rs");
+include!("db/recorder_progress.rs");
 include!("db/auth_state.rs");
 include!("db/owner_refresh.rs");
 include!("db/readiness.rs");

@@ -33,7 +33,7 @@ use crate::{
         SourceDbAddress, SourceDbCar, SourceDbCharge, SourceDbChargingProcess, SourceDbDrive,
         SourceDbGeofence, SourceDbPosition, SourceDbProjectionError, SourceDbState, SourceDbUpdate,
         handed_over_drive_id, project_car, project_charge, project_charge_sample, project_drive,
-        project_position, project_state, project_update,
+        project_position, project_state, project_update, retain_current_open_state,
     },
     source_db_stage::{SourceDbStage, SourceDbStageError, SourceDbStageFormat, SourceDbStageTable},
 };
@@ -349,7 +349,8 @@ fn write_staged_full_snapshot_once(
     let update_summary = staged_update_summary(stage, binding.selected_car_id)?;
     let source_evidence_fingerprint = staged_source_evidence_fingerprint(stage)?;
     let projected_car = project_car(&car, update_summary.latest_firmware.clone())?;
-    let states = project_staged_states(stage, binding.selected_car_id)?;
+    let mut states = project_staged_states(stage, binding.selected_car_id)?;
+    let skipped_stale_open_states = retain_current_open_state(&mut states)?;
     let projected_states =
         u64::try_from(states.len()).map_err(|_| SourceDbFragmentError::ReportOverflow)?;
     let geofences = staged_geofences(stage)?;
@@ -361,6 +362,7 @@ fn write_staged_full_snapshot_once(
     }
     let mut report = ProjectionReport {
         projected_states,
+        skipped_stale_open_states,
         ..ProjectionReport::default()
     };
 
@@ -1959,9 +1961,28 @@ impl FragmentAccumulator {
 }
 
 pub(crate) fn serialized_bytes<T: Serialize>(value: &T) -> Result<u64, SourceDbFragmentError> {
-    serde_json::to_vec(value)
-        .map(|encoded| u64::try_from(encoded.len()).expect("usize fits u64"))
-        .map_err(SourceDbFragmentError::SerializeProjectedValue)
+    #[derive(Default)]
+    struct Size(u64);
+
+    impl std::io::Write for Size {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let len = u64::try_from(bytes.len()).expect("usize fits u64");
+            self.0 = self
+                .0
+                .checked_add(len)
+                .ok_or_else(|| std::io::Error::other("projected JSON byte count overflow"))?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut size = Size::default();
+    serde_json::to_writer(&mut size, value)
+        .map_err(SourceDbFragmentError::SerializeProjectedValue)?;
+    Ok(size.0)
 }
 
 #[derive(Debug, Error)]

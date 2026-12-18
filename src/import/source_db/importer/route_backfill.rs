@@ -6,6 +6,46 @@
 // a bounded amount per refresh. The source is read on one exported snapshot
 // and never written; a failure here never fails the refresh that ran it.
 
+/// Run the service's full rebuild and start restoring any routes the new
+/// publication invalidated. A quiet recorder may give the probe no reason
+/// to schedule another comparison until the next integrity sweep. The
+/// standalone snapshot import still uses just its original source snapshot.
+#[allow(clippy::too_many_arguments)]
+pub async fn rebuild_selected_history_with_routes(
+    store: &HubStore,
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    cursor_key: &CursorKey,
+    request: &SourceDbImportRequest,
+    limits: SourceDbReadLimits,
+    progress: SourceDbMigrationProgressReporter,
+    stop: &tokio_util::sync::CancellationToken,
+) -> Result<SourceDbSelectedImportReport, SourceDbImportError> {
+    if !source.verifies_history_role() || request.new_import_source {
+        return Err(SourceDbDirectError::HistoryCheckpointRequired(
+            HistoryRefreshLimit::DifferentHistory,
+        )
+        .into());
+    }
+    let selected = import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        store, source, password, cursor_key, request, limits, progress,
+    )
+    .await?;
+    if !stop.is_cancelled() {
+        backfill_drive_routes(
+            store,
+            source,
+            password,
+            request,
+            selected.import.vehicle_id,
+            limits,
+            stop,
+        )
+        .await;
+    }
+    Ok(selected)
+}
+
 /// How long, and how many positions, one refresh spends on the backfill. A
 /// history of twelve million positions is filled over many refreshes, newest
 /// drives first.

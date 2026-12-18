@@ -329,22 +329,8 @@ impl HubStore {
             .uncompressed_bytes
             .checked_add(1)
             .ok_or(StoreError::LineageCatalogConflict)?;
-        let inspection = LineagePackInspection {
-            path: self.packs_dir.join(format!(
-                ".legacy-binding-inspection-{}.sqlite",
-                Uuid::new_v4()
-            )),
-        };
-        inspection.note_attempt();
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&inspection.path)
-            .map_err(|source| StoreError::CreateLineagePackInspection {
-                path: inspection.path.clone(),
-                source,
-            })?;
+        let (inspection, mut output) =
+            LineagePackInspection::create(&self.packs_dir, LineagePackInspection::LEGACY)?;
         inspection.note_attempt();
         let decoded = std::io::copy(&mut decoder.take(maximum), &mut output)
             .map_err(StoreError::DecodeLineagePack)?;
@@ -652,32 +638,32 @@ impl HubStore {
         Ok(())
     }
 
-    fn verify_typed_delta_coordinate_pairs(
-        connection: &Connection,
-        table: &str,
-        latitude_column: &str,
-        longitude_column: &str,
-    ) -> Result<(), StoreError> {
-        let mut statement = connection
-            .prepare(&format!(
-                "SELECT {latitude_column}, {longitude_column} FROM {table}"
-            ))
-            .map_err(StoreError::LineageCatalog)?;
-        let coordinates = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, Option<f64>>(0)?, row.get::<_, Option<f64>>(1)?))
-            })
-            .map_err(StoreError::LineageCatalog)?;
-        for coordinate in coordinates {
-            match coordinate.map_err(StoreError::LineageCatalog)? {
-                (None, None) => {}
-                (Some(latitude), Some(longitude))
-                    if latitude.is_finite()
-                        && longitude.is_finite()
-                        && (-90.0..=90.0).contains(&latitude)
-                        && (-180.0..=180.0).contains(&longitude)
-                        && (latitude != 0.0 || longitude != 0.0) => {}
-                _ => return Err(StoreError::LineageCatalogConflict),
+    fn verify_typed_delta_coordinate_pairs(connection: &Connection) -> Result<(), StoreError> {
+        for query in [
+            "SELECT start_latitude, start_longitude FROM drives",
+            "SELECT end_latitude, end_longitude FROM drives",
+            "SELECT start_latitude, start_longitude FROM charges",
+            "SELECT latitude, longitude FROM positions",
+        ] {
+            let mut statement = connection
+                .prepare(query)
+                .map_err(StoreError::LineageCatalog)?;
+            let coordinates = statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, Option<f64>>(0)?, row.get::<_, Option<f64>>(1)?))
+                })
+                .map_err(StoreError::LineageCatalog)?;
+            for coordinate in coordinates {
+                match coordinate.map_err(StoreError::LineageCatalog)? {
+                    (None, None) => {}
+                    (Some(latitude), Some(longitude))
+                        if latitude.is_finite()
+                            && longitude.is_finite()
+                            && (-90.0..=90.0).contains(&latitude)
+                            && (-180.0..=180.0).contains(&longitude)
+                            && (latitude != 0.0 || longitude != 0.0) => {}
+                    _ => return Err(StoreError::LineageCatalogConflict),
+                }
             }
         }
         Ok(())
@@ -787,14 +773,7 @@ impl HubStore {
         ] {
             Self::verify_typed_delta_real_values(connection, table, column, nonnegative)?;
         }
-        for (table, latitude, longitude) in [
-            ("drives", "start_latitude", "start_longitude"),
-            ("drives", "end_latitude", "end_longitude"),
-            ("charges", "start_latitude", "start_longitude"),
-            ("positions", "latitude", "longitude"),
-        ] {
-            Self::verify_typed_delta_coordinate_pairs(connection, table, latitude, longitude)?;
-        }
+        Self::verify_typed_delta_coordinate_pairs(connection)?;
         for (table, column) in [
             ("drives", "start_soc"),
             ("drives", "end_soc"),
@@ -896,21 +875,8 @@ impl HubStore {
             .uncompressed_bytes
             .checked_add(1)
             .ok_or(StoreError::LineageCatalogConflict)?;
-        let inspection = LineagePackInspection {
-            path: self
-                .packs_dir
-                .join(format!(".lineage-inspection-{}.sqlite", Uuid::new_v4())),
-        };
-        inspection.note_attempt();
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&inspection.path)
-            .map_err(|source| StoreError::CreateLineagePackInspection {
-                path: inspection.path.clone(),
-                source,
-            })?;
+        let (inspection, mut output) =
+            LineagePackInspection::create(&self.packs_dir, LineagePackInspection::DELTA)?;
         inspection.note_attempt();
         let decoded = std::io::copy(&mut decoder.take(maximum), &mut output)
             .map_err(StoreError::DecodeLineagePack)?;
@@ -1278,6 +1244,28 @@ impl HubStore {
     ) -> Result<Option<LineageManifestV2>, StoreError> {
         let catalogue = self.open_read_only_connection()?;
         let connection = catalogue.unchecked_transaction().map_err(StoreError::Begin)?;
+        let Some(lineage) = Self::lineage_manifest_in(&connection, vehicle_id)? else {
+            return Ok(None);
+        };
+        // Release the catalogue snapshot before potentially expensive file hashing.
+        drop(connection);
+        for pack in lineage
+            .base
+            .packs
+            .iter()
+            .chain(lineage.deltas.iter().map(|delta| &delta.pack))
+        {
+            self.verify_lineage_pack_for_mode(pack, verification)?;
+        }
+        Ok(Some(lineage))
+    }
+
+    /// Read and validate the lineage in the caller's catalogue snapshot.
+    /// File verification remains with the caller so hashing never pins a read.
+    fn lineage_manifest_in(
+        connection: &Connection,
+        vehicle_id: Uuid,
+    ) -> Result<Option<LineageManifestV2>, StoreError> {
         let base_row: Option<(String, i64, String, Vec<u8>)> = connection
             .query_row(
                 "SELECT snapshot_id, base_sequence, base_digest, packs_json
@@ -1417,7 +1405,7 @@ impl HubStore {
                     )
                 }
             } else {
-                let binding = Self::v2_projection_binding_in(&connection, vehicle_id)?;
+                let binding = Self::v2_projection_binding_in(connection, vehicle_id)?;
                 (
                     binding.installation_id,
                     binding.account_id,
@@ -1447,16 +1435,6 @@ impl HubStore {
             terminal_cursor,
         };
         lineage.validate().map_err(StoreError::Manifest)?;
-        // Release the catalogue snapshot before potentially expensive file hashing.
-        drop(connection);
-        for pack in lineage
-            .base
-            .packs
-            .iter()
-            .chain(lineage.deltas.iter().map(|delta| &delta.pack))
-        {
-            self.verify_lineage_pack_for_mode(pack, verification)?;
-        }
         Ok(Some(lineage))
     }
 }

@@ -32,9 +32,9 @@
 //! still do: nothing is killed or signalled, so a launchd request or check
 //! already under way may still complete after it.
 
-use std::process::ExitCode;
+use std::{ffi::OsString, process::ExitCode};
 #[cfg(any(test, target_os = "macos"))]
-use std::{ffi::OsString, io, path::Path, time::Duration};
+use std::{io, path::Path, time::Duration};
 #[cfg(target_os = "macos")]
 use std::{
     path::PathBuf,
@@ -58,11 +58,13 @@ pub const DEFERRED_EXIT: u8 = 75;
 
 /// Runs the step when the command line asks for it; `None` otherwise.
 pub fn run_if_requested() -> Option<ExitCode> {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    if arguments.first().map(String::as_str) != Some(VERB) {
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next()? != VERB {
         return None;
     }
-    let report = match parse(&arguments[1..]) {
+    // Two optional flags are valid. A third argument always means usage.
+    let flags = arguments.take(3).collect::<Vec<_>>();
+    let report = match parse(&flags) {
         Some(step) => run(step),
         None => Report::failed_with("usage: migrate-names [--complete [--start]]"),
     };
@@ -76,11 +78,13 @@ enum Step {
     Complete { start: bool },
 }
 
-fn parse(arguments: &[String]) -> Option<Step> {
-    match arguments.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+fn parse(arguments: &[OsString]) -> Option<Step> {
+    match arguments {
         [] => Some(Step::Prepare),
-        ["--complete"] => Some(Step::Complete { start: false }),
-        ["--complete", "--start"] => Some(Step::Complete { start: true }),
+        [complete] if complete == "--complete" => Some(Step::Complete { start: false }),
+        [complete, start] if complete == "--complete" && start == "--start" => {
+            Some(Step::Complete { start: true })
+        }
         _ => None,
     }
 }
@@ -312,8 +316,8 @@ pub(super) fn serving_verdict(success: bool, stdout: &[u8], stderr: &[u8]) -> io
 mod tests {
     use super::*;
 
-    fn strings(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| (*value).to_owned()).collect()
+    fn strings(values: &[&str]) -> Vec<OsString> {
+        values.iter().map(OsString::from).collect()
     }
 
     #[test]

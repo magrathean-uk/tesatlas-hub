@@ -547,6 +547,7 @@ async fn cors_native_tls_listener_uses_configuration_and_accepts_its_own_origin(
     let cert = root.path().join("cert.pem");
     let key = root.path().join("key.pem");
     std::fs::write(&cert, identity.cert.pem()).unwrap();
+    std::fs::set_permissions(&cert, std::fs::Permissions::from_mode(0o644)).unwrap();
     std::fs::write(&key, identity.signing_key.serialize_pem()).unwrap();
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     let text = format!(

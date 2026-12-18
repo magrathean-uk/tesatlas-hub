@@ -494,10 +494,12 @@ fn p3bf2_a_stream_frame_is_written_while_the_guard_allows() {
 fn p05_f04_a_dequeued_frame_survives_the_window_close() {
     let (_temporary, bed) = GuardBed::new();
     let window = crate::fleet_api::egress::test_support::TestWindow::open(60);
-    let endpoint = "ws://127.0.0.1:9/p05-f04/streaming/";
-    let _route = window.route(endpoint);
+    // Routes share a host and port across all tests. Closing a window
+    // on port 9 also closes unrelated collector runs using that port.
+    let (endpoint, _port) = collector_resilience::reserved_stream_endpoint();
+    let _route = window.route(&endpoint);
     let permit = crate::fleet_api::egress::ask(
-        endpoint,
+        &endpoint,
         crate::fleet_api::egress::Provider::Legacy,
         crate::fleet_api::egress::PermitKind::Stream,
     )
@@ -579,10 +581,7 @@ fn p05_f04_a_stopped_stream_keeps_its_refused_frames_for_the_shutdown_stop() {
     for single in [false, true] {
         let (_temporary, bed) = GuardBed::new();
         let window = crate::fleet_api::egress::test_support::TestWindow::open(60);
-        // A port of its own: a route is per host and port, and tests run in parallel.
-        let reserved = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve a port");
-        let port = reserved.local_addr().expect("address").port();
-        let endpoint = format!("ws://127.0.0.1:{port}/p05-f04-final/streaming/");
+        let (endpoint, _port) = collector_resilience::reserved_stream_endpoint();
         let _route = window.route(&endpoint);
         let permit = crate::fleet_api::egress::ask(
             &endpoint,
@@ -2200,6 +2199,8 @@ fn p3bf2_stream_run(fenced: bool) -> (i64, Option<Result<(), crate::tesla_stream
             Duration::from_secs(60),
             Some("ws://127.0.0.1:9/"),
             Some(&bed.guard),
+            Arc::default(),
+            false,
         ));
         let mut task = streams[0].task.take().expect("the run's task");
         if fenced {

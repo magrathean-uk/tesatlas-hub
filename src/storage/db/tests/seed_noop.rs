@@ -296,3 +296,44 @@ fn t69_e_a_changed_open_row_is_still_not_a_no_op() {
     assert!(!t69_seed(&store, &source, &vehicle, &changed_watermark, T69_T0).no_op);
     assert_eq!(bound_of_vehicle(&store, v), 50);
 }
+
+#[test]
+fn report_counts_only_watermarks_actually_written() {
+    for promotion in [false, true] {
+        let (_dir, store, source, vehicle) = t69_store("watermark-write-count");
+        let save = |session: &crate::source_db_projection::SourceDbOpenSession| {
+            if !promotion {
+                return t69_seed(&store, &source, &vehicle, session, T69_T0);
+            }
+            let mut c = store.open().unwrap();
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            let report = promote_imported_open_session_in_transaction(
+                &tx,
+                source.source_id,
+                vehicle.vehicle_id,
+                1,
+                session,
+                T69_T0,
+                None,
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            report
+        };
+        let mut session = t69_s((Some(50), Some(T69_T0 - 10 * T69_MIN)));
+        // The initial write includes rows with both bounds unknown.
+        assert_eq!(save(&session).watermarks_written, 6);
+        session.watermarks.states.max_id = Some(999);
+        let changed = save(&session);
+        assert!(!changed.no_op);
+        assert_eq!(changed.watermarks_written, 1, "promotion={promotion}");
+        let same = save(&session);
+        assert_eq!(same.watermarks_written, 0);
+        session.charge_samples[0].charge_energy_added_kwh = Some(1.50);
+        let row_only = save(&session);
+        assert!(!row_only.no_op);
+        assert_eq!(row_only.watermarks_written, 0);
+    }
+}

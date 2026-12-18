@@ -89,8 +89,10 @@ start_recorded_service() {
     previous_active=$3
     [ "$previous_present" = 1 ] && [ "$previous_active" = 1 ] \
         && unit_available "$configured_service" || return 0
-    systemctl reset-failed "$configured_service" \
-        && systemctl start "$configured_service" \
+    # A disabled unit can be unloaded after a stop. Only start and
+    # the subsequent checks can tell whether it will run again.
+    systemctl reset-failed "$configured_service" 2>/dev/null || true
+    systemctl start "$configured_service" \
         && wait_service_active "$configured_service"
 }
 
@@ -155,54 +157,6 @@ remove_stale_library_folder() {
     [ -z "$(find "$stale_library" ! -type d ! -name host-claim.lock 2>/dev/null | head -n 1)" ] \
         || return 0
     find "$stale_library" -depth -delete 2>/dev/null || true
-}
-
-ensure_offline_defaults() {
-    [ -f "$config_file" ] && [ ! -L "$config_file" ] || return 0
-    offline_tmp="${config_file}.tesatlas.$$"
-    (umask 077 && awk '
-        function flush_default() {
-            if (current != "" && !has_enabled) {
-                print "enabled = false"
-            }
-        }
-        {
-            header = $0
-            sub(/[[:space:]]*#.*/, "", header)
-            sub(/^[[:space:]]*/, "", header)
-            sub(/[[:space:]]*$/, "", header)
-            if (header ~ /^\[\[?[^]]+\]\]?$/) {
-                flush_default()
-                current = ""
-                has_enabled = 0
-                if (header == "[geocoder]") {
-                    current = "geocoder"
-                    found_geocoder = 1
-                } else if (header == "[terrain]") {
-                    current = "terrain"
-                    found_terrain = 1
-                }
-            }
-            if (current != "" && $0 ~ /^[[:space:]]*enabled[[:space:]]*=/) {
-                has_enabled = 1
-            }
-            print
-        }
-        END {
-            flush_default()
-            if (!found_geocoder) {
-                print ""
-                print "[geocoder]"
-                print "enabled = false"
-            }
-            if (!found_terrain) {
-                print ""
-                print "[terrain]"
-                print "enabled = false"
-            }
-        }
-    ' "$config_file" > "$offline_tmp")
-    mv -f "$offline_tmp" "$config_file"
 }
 
 remove_upgrade_backup() {
@@ -316,8 +270,7 @@ begin_forward_only() {
 # The installed data was written by a newer build than this package. The data
 # is untouched and the service stays stopped, and the operator gets the way
 # back. Other things did change before this point, and the message says so: the
-# configuration was rewritten with offline defaults where it lacked them (and
-# set to root:tesatlas 0640), the data folder's own owner and mode were set, and
+# configuration and data folder ownership and permissions were set, and
 # the files kept for rolling back to the older build were removed.
 fail_data_newer() {
     newer_detail=$(printf '%s\n' "$bootstrap_output" | grep -F 'unsupported hub schema version' | head -n 1)
@@ -326,7 +279,7 @@ fail_data_newer() {
         echo "TESATLAS_DATA_NEWER_THAN_BUILD: the Hub data in $data_dir is newer than this package can read."
         [ -z "$newer_detail" ] || echo "  $newer_detail"
         echo "  The data itself was not changed, and the service is left stopped."
-        echo "  What did change: $config_file may have been rewritten with offline defaults (root:tesatlas, 0640),"
+        echo "  What did change: $config_file ownership and mode were set to root:tesatlas and 0640,"
         echo "  the owner and mode of $data_dir were set to tesatlas and 0700, and the files kept to roll back"
         echo "  to the older build were removed."
         echo "  To go back to this build, restore a pre-upgrade backup into $data_dir with this build's"
@@ -405,7 +358,8 @@ if [ -e "$config_file" ] || [ -L "$config_file" ]; then
         echo "Tesatlas Hub configuration is not a regular file" >&2
         exit 1
     }
-    ensure_offline_defaults
+    # The Hub disables both optional lookups by default. Preserve local TOML
+    # verbatim, including quoted keys, dotted paths and inline tables.
     chown root:tesatlas "$config_file"
     chmod 0640 "$config_file"
 fi
@@ -444,8 +398,10 @@ if [ -d /run/systemd/system ]; then
             || fail_upgrade "Hub service could not remain stopped"
 
         if [ "$hub_active" = 1 ]; then
-            systemctl reset-failed "$service" \
-                && systemctl start "$service" \
+            # A disabled unit can be unloaded after a stop. Only start and
+            # the subsequent checks can tell whether it will run again.
+            systemctl reset-failed "$service" 2>/dev/null || true
+            systemctl start "$service" \
                 || fail_upgrade "New Hub failed to start"
         else
             systemctl stop "$service" || true

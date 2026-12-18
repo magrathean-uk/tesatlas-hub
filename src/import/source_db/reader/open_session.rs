@@ -38,9 +38,32 @@ pub async fn read_open_session(
     selected_car_id: i64,
     limits: SourceDbReadLimits,
 ) -> Result<SourceDbOpenSession, SourceDbReaderError> {
+    Ok(
+        read_import_session(source, password, selected_car_id, limits, None)
+            .await?
+            .session,
+    )
+}
+
+/// The active session stays bounded. A larger detached history travels with
+/// the direct capture until either the whole publication commits or it drops.
+pub(crate) struct ImportSessionRead {
+    pub(crate) session: SourceDbOpenSession,
+    pub(crate) standalone: Option<crate::source_db_stage::OwnedSourceDbStage>,
+}
+
+pub(crate) async fn read_import_session(
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    selected_car_id: i64,
+    limits: SourceDbReadLimits,
+    imports_dir: Option<&Path>,
+) -> Result<ImportSessionRead, SourceDbReaderError> {
     let (session, selected_car_id_i16) =
         open_snapshot_session(source, password, selected_car_id, limits).await?;
-    let result = read_open_session_in_client(session.client(), selected_car_id_i16, limits).await;
+    let result =
+        read_open_session_in_client(session.client(), selected_car_id_i16, limits, imports_dir)
+            .await;
     let finish = session.finish().await;
     match (result, finish) {
         (Err(error), _) => Err(error),
@@ -53,7 +76,8 @@ pub(crate) async fn read_open_session_in_client(
     client: &Client,
     selected_car_id: i16,
     limits: SourceDbReadLimits,
-) -> Result<SourceDbOpenSession, SourceDbReaderError> {
+    imports_dir: Option<&Path>,
+) -> Result<ImportSessionRead, SourceDbReaderError> {
     let mut retained_rows = 0_usize;
     let drives = read_open_drives(client, selected_car_id, limits, &mut retained_rows).await?;
     let processes =
@@ -68,17 +92,44 @@ pub(crate) async fn read_open_session_in_client(
     let drive = unique_open_parent(drives);
     let charge = unique_open_parent(processes);
     let state = states.into_iter().max_by_key(|state| state.id);
-    let positions = read_open_positions(
-        client,
-        selected_car_id,
-        drive.as_ref().map(|drive| drive.id),
-        limits,
-        &mut retained_rows,
-    )
-    .await?;
-    let (drive_positions, standalone_positions): (Vec<_>, Vec<_>) = positions
-        .into_iter()
-        .partition(|position| position.drive_id.is_some());
+    let mut active = 0;
+    let drive_positions = if let Some(drive) = &drive {
+        read_open_position_branch(
+            client,
+            selected_car_id,
+            OpenPositionBranch::ActiveDrive(drive.id),
+            limits,
+            &mut retained_rows,
+            &mut active,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
+    let (standalone_positions, standalone) = if let Some(dir) = imports_dir {
+        read_standalone_history(
+            client,
+            selected_car_id,
+            limits,
+            &mut retained_rows,
+            active,
+            dir,
+        )
+        .await?
+    } else {
+        (
+            read_open_position_branch(
+                client,
+                selected_car_id,
+                OpenPositionBranch::Standalone,
+                limits,
+                &mut retained_rows,
+                &mut active,
+            )
+            .await?,
+            None,
+        )
+    };
     let charge_samples = if charge.is_some() {
         read_open_charges(client, selected_car_id, limits, &mut retained_rows).await?
     } else {
@@ -97,7 +148,10 @@ pub(crate) async fn read_open_session_in_client(
     result
         .validate()
         .map_err(SourceDbReaderError::OpenSessionProjection)?;
-    Ok(result)
+    Ok(ImportSessionRead {
+        session: result,
+        standalone,
+    })
 }
 
 fn unique_open_parent<T>(mut rows: Vec<T>) -> Option<T> {
@@ -131,38 +185,100 @@ async fn read_open_drives(
     .await
 }
 
-async fn read_open_positions(
+/// A direct import already projects these rows into history. Stage large
+/// sets for the local read model and settled cutover instead of treating
+/// them as current activity. Small sessions retain the existing seed shape.
+async fn read_standalone_history(
     client: &Client,
     selected_car_id: i16,
-    active_drive_id: Option<i64>,
     limits: SourceDbReadLimits,
     retained_rows: &mut usize,
-) -> Result<Vec<SourceDbPosition>, SourceDbReaderError> {
-    let mut materialized_positions = 0_usize;
-    let mut positions = read_open_position_branch(
-        client,
-        selected_car_id,
-        OpenPositionBranch::Standalone,
-        limits,
-        retained_rows,
-        &mut materialized_positions,
-    )
-    .await?;
-    if let Some(active_drive_id) = active_drive_id {
-        positions.extend(
-            read_open_position_branch(
-                client,
-                selected_car_id,
-                OpenPositionBranch::ActiveDrive(active_drive_id),
-                limits,
-                retained_rows,
-                &mut materialized_positions,
-            )
-            .await?,
+    active_positions: usize,
+    imports_dir: &Path,
+) -> Result<
+    (
+        Vec<SourceDbPosition>,
+        Option<crate::source_db_stage::OwnedSourceDbStage>,
+    ),
+    SourceDbReaderError,
+> {
+    use crate::source_db_stage::OwnedSourceDbStage;
+    let template = open_position_projection_template(OpenPositionBranch::Standalone);
+    let page_size = limits.page_size.clamp(1, 4096) as usize;
+    let mut after = 0_i32;
+    let mut stage: Option<OwnedSourceDbStage> = None;
+    let mut latest: Option<SourceDbPosition> = None;
+    loop {
+        let limit = page_size.min(
+            limits
+                .maximum_rows
+                .saturating_sub(*retained_rows)
+                .saturating_add(1),
         );
+        let sql = render_projection_template(&template, after, &limit.to_string(), selected_car_id);
+        let mut rows = open_bounded_copy(
+            client,
+            &format!("COPY ({sql}) TO STDOUT WITH (FORMAT BINARY)"),
+            position_copy_types(),
+            "positions",
+            limits.page_budget(),
+        )
+        .await?;
+        let mut page = SourceDbOpenSession {
+            car_id: i64::from(selected_car_id),
+            ..Default::default()
+        };
+        while let Some(row) = rows.next_row().await? {
+            retain_row(retained_rows, limits.maximum_rows)?;
+            let position = decode_binary_position(&row)?;
+            let id = i32::try_from(position.id)
+                .ok()
+                .filter(|id| *id > after)
+                .ok_or(SourceDbReaderError::NonProgressingPage { table: "positions" })?;
+            after = id;
+            page.standalone_positions.push(position);
+        }
+        page.validate()
+            .map_err(SourceDbReaderError::OpenSessionProjection)?;
+        let count = page.standalone_positions.len();
+        if stage.is_none()
+            && count < limit
+            && count <= MAX_MATERIALIZED_OPEN_POSITIONS.saturating_sub(active_positions)
+        {
+            return Ok((page.standalone_positions, None));
+        }
+        // The seed's last_observed_at_ms includes parked observations.
+        // Keep that anchor by measurement time, even if a lower source ID
+        // arrived later. A full active drive retains its entire allowance.
+        let key = |row: &SourceDbPosition| (row.date_ms, row.id);
+        if active_positions < MAX_MATERIALIZED_OPEN_POSITIONS
+            && let Some(newest) = page.standalone_positions.iter().max_by_key(|row| key(row))
+            && latest.as_ref().is_none_or(|old| key(newest) > key(old))
+        {
+            latest = Some(newest.clone());
+        }
+        let archive = match &mut stage {
+            Some(archive) => archive,
+            None => stage.insert(OwnedSourceDbStage::new(SourceDbStage::create(
+                imports_dir,
+                SourceDbStageLimits {
+                    max_rows: limits.maximum_rows as u64,
+                    max_stage_bytes: limits.maximum_stage_bytes,
+                    minimum_free_bytes: limits.minimum_free_bytes,
+                },
+            )?)),
+        };
+        archive.stage_mut().insert_page(
+            SourceDbStageTable::Positions,
+            page.standalone_positions
+                .into_iter()
+                .map(|position| (position.id, position)),
+        )?;
+        if count < limit {
+            archive.stage_mut().seal()?;
+            return Ok((latest.into_iter().collect(), stage));
+        }
     }
-    positions.sort_unstable_by_key(|position| position.id);
-    Ok(positions)
 }
 
 async fn read_open_position_branch(

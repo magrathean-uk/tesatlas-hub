@@ -1056,16 +1056,41 @@ mod tests {
             synced.iter().any(|path| std::fs::canonicalize(path).ok().as_deref() == Some(parent.as_path())),
             "the parent of the new kept directory is synced: {synced:?}"
         );
-        // An existing directory is not a new entry: nothing more to sync.
+        // An existing directory may be the result of a failed first sync.
+        // Even an independent writer must make its entry durable.
         crate::source_db_stage::PARENT_SYNCS.with(|syncs| syncs.borrow_mut().clear());
         stage
             .write_kept_archive(kept_dir(root.path()), "second.kept", IDENTITY)
             .expect("second archive");
         let again = crate::source_db_stage::PARENT_SYNCS.with(|syncs| syncs.borrow().clone());
         assert!(
-            !again.iter().any(|path| std::fs::canonicalize(path).ok().as_deref() == Some(parent.as_path())),
+            again
+                .iter()
+                .any(|path| std::fs::canonicalize(path).ok().as_deref() == Some(parent.as_path())),
             "{again:?}"
         );
+    }
+
+    #[test]
+    fn a_failed_parent_sync_blocks_the_kept_archive_on_creation_and_retry() {
+        let root = crate::private_tempdir().expect("root");
+        let (stage, _) = synthetic_stage(root.path(), 50);
+        let directory = kept_dir(root.path());
+        let archive = directory.join("base.kept");
+        for _ in 0..2 {
+            crate::source_db_stage::FAIL_PARENT_SYNC_FOR
+                .with(|target| *target.borrow_mut() = Some(directory.clone()));
+            assert!(matches!(
+                stage.write_kept_archive(&directory, "base.kept", IDENTITY),
+                Err(SourceDbStageError::SyncStageDirectory { .. })
+            ));
+            assert!(directory.is_dir());
+            assert!(!archive.exists());
+        }
+        stage
+            .write_kept_archive(&directory, "base.kept", IDENTITY)
+            .expect("safe retry");
+        assert!(archive.is_file());
     }
 
     #[test]

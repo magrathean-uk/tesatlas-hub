@@ -23,10 +23,12 @@ service_state() {
 }
 
 record_service_state() {
-    [ ! -e "$state_file" ] && [ ! -L "$state_file" ] || return 0
-
+    # Stop only a unit present on this attempt. Keep the first attempt's
+    # receipt so an abort can restore its original state.
     service_state "$service"
     hub_present=$inspected_present
+    [ ! -e "$state_file" ] && [ ! -L "$state_file" ] || return 0
+
     hub_active=$inspected_active
     hub_enabled=$inspected_enabled
 

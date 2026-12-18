@@ -21,7 +21,7 @@ use crate::db::{
     CoverageError, WindowCoverage, coverage_gaps_from_seconds, coverage_unreconciled_in,
     coverage_unreconciled_pending, mark_coverage_unreconciled, open_coverage_store,
     record_coverage_handback, record_coverage_open, seal_restored_open_windows,
-    v2_lineage_rebase_due, AlwaysOnSealReport, begin_always_on_era, end_always_on_recording,
+    lineage_publication_due, AlwaysOnSealReport, begin_always_on_era, end_always_on_recording,
     seal_always_on_coverage, store_holds_login,
 };
 
@@ -360,6 +360,17 @@ pub(crate) fn write_coverage_handback(dir: &Path, window: &WindowCoverage) -> bo
 /// recorder; else what the closing seal sealed (its 1.4 heads are planned
 /// again when it sealed anything).
 pub fn hand_back_always_on_recording(data_dir: &Path, now_ms: i64) -> Option<AlwaysOnSealReport> {
+    try_hand_back_always_on_recording(data_dir, now_ms)
+        .ok()
+        .flatten()
+}
+
+/// The service must distinguish an idle store from a failed transaction
+/// before it starts a history refresh or opens a listener.
+pub(crate) fn try_hand_back_always_on_recording(
+    data_dir: &Path,
+    now_ms: i64,
+) -> Result<Option<AlwaysOnSealReport>, CoverageError> {
     let ended = open_coverage_store(data_dir).and_then(|connection| match connection {
         Some(connection) => end_always_on_recording(&connection, now_ms),
         None => Ok(None),
@@ -372,16 +383,16 @@ pub fn hand_back_always_on_recording(data_dir: &Path, now_ms: i64) -> Option<Alw
                 "always-on recording handed back: this Hub collects in windows again and its source \
                  database may be imported again"
             );
-            Some(report)
+            Ok(Some(report))
         }
-        Ok(None) => None,
+        Ok(None) => Ok(None),
         Err(error) => {
             tracing::warn!(
                 %error,
                 "always-on recording could not be handed back; the next start that does not collect \
                  always-on retries"
             );
-            None
+            Err(error)
         }
     }
 }
@@ -459,7 +470,7 @@ impl WindowController {
         }
         {
             let mut inner = controller.lock();
-            if controller.claim_always_on(&mut inner) {
+            if controller.claim_always_on(&mut inner, false) {
                 controller.record_always_on_era(&mut inner);
             }
         }
@@ -469,6 +480,21 @@ impl WindowController {
     /// Whether this controller runs always-on collection.
     pub fn is_always_on(&self) -> bool {
         self.always_on
+    }
+
+    /// Setup and recovery can replace the login just after a tick. Never
+    /// launch a collector on a cached claim or before its import fence is
+    /// durable. With no login the gate stays available for setup.
+    pub(super) fn prepare_collector_start(&self) -> bool {
+        if !self.always_on || self.login_claims.is_none() {
+            return true;
+        }
+        let mut inner = self.lock();
+        if !self.claim_always_on(&mut inner, true) {
+            return false;
+        }
+        self.record_always_on_era(&mut inner);
+        inner.always_on.era_recorded
     }
 
     /// Whether always-on collection sealed coverage since the last call: the
@@ -481,7 +507,7 @@ impl WindowController {
     /// when this controller does not hold it yet, and keeps the gate open
     /// while it does. Without it the gate is shut: another Hub of this user
     /// collects. Returns whether the claim is held.
-    fn claim_always_on(&self, inner: &mut Inner) -> bool {
+    fn claim_always_on(&self, inner: &mut Inner, starting: bool) -> bool {
         if inner.claim.is_none() {
             let claimed = if always_on_permitted() {
                 HostClaim::acquire(&self.claim_path)
@@ -510,7 +536,7 @@ impl WindowController {
                 }
             }
         }
-        if !self.claim_login(inner) {
+        if !self.claim_login(inner, starting) {
             self.gate.close();
             inner.always_on.until = None;
             return false;
@@ -523,17 +549,18 @@ impl WindowController {
     /// [`super::login_claim`]), checked at start and then once per
     /// [`ALWAYS_ON_SEAL_CHECK_SECONDS`]. Returns whether this Hub may use it:
     /// no login stored, or the claim held and the login this data
-    /// directory's. A store that cannot be read keeps the last answer, and
-    /// refuses when no claim was ever held.
-    fn claim_login(&self, inner: &mut Inner) -> bool {
+    /// directory's. An unreadable store can keep an established run on its
+    /// last answer. Starting a new run always needs a fresh check.
+    fn claim_login(&self, inner: &mut Inner, starting: bool) -> bool {
         let Some(claims) = &self.login_claims else {
             return true;
         };
         let mono = self.clock.mono();
-        if inner
-            .always_on
-            .login_checked_mono
-            .is_some_and(|checked| mono.saturating_sub(checked) < ALWAYS_ON_SEAL_CHECK_SECONDS)
+        if !starting
+            && inner
+                .always_on
+                .login_checked_mono
+                .is_some_and(|checked| mono.saturating_sub(checked) < ALWAYS_ON_SEAL_CHECK_SECONDS)
         {
             return !inner.always_on.login_blocked;
         }
@@ -551,7 +578,7 @@ impl WindowController {
             Ok(login) => login,
             Err(error) => {
                 tracing::warn!(%error, "always-on collection: the stored login could not be read");
-                if inner.always_on.login.is_none() {
+                if starting || inner.always_on.login.is_none() {
                     inner.always_on.login_blocked = true;
                 }
                 return !inner.always_on.login_blocked;
@@ -1102,13 +1129,8 @@ impl WindowController {
             at: wall,
             mono,
         })?;
-        inner.state.phase = Phase::Open;
-        inner.state.opened_at = Some(wall);
-        inner.state.watermark = inner.state.watermark.max(wall);
         let guard = ClockGuard::anchored(wall, mono, grant.expires_at, inner.state.watermark);
-        inner.state.anchor_wall = wall;
-        inner.state.anchor_mono = mono;
-        inner.state.deadline_mono = guard.deadline_mono;
+        Self::apply_opening(&mut inner.state, &guard);
         inner.guard = Some(guard);
         self.store.write_state(&inner.state)?;
         self.gate.open(grant.seq, grant.expires_at, guard.deadline_mono);
@@ -1116,6 +1138,16 @@ impl WindowController {
             self.gate.arm_drive_grace(arm);
         }
         Ok(())
+    }
+
+    /// Reflect a durable Opened receipt in state. Gate admission is separate.
+    fn apply_opening(state: &mut WindowState, guard: &ClockGuard) {
+        state.phase = Phase::Open;
+        state.opened_at = Some(guard.anchor_wall);
+        state.watermark = guard.watermark;
+        state.anchor_wall = guard.anchor_wall;
+        state.anchor_mono = guard.anchor_mono;
+        state.deadline_mono = guard.deadline_mono;
     }
 
     /// A failure after the grant was consumed: it stays dead, the window never
@@ -1257,6 +1289,10 @@ impl WindowController {
     /// is due (issue #106); the supervisor then runs the hand-back
     /// publication thread, as for unreconciled coverage. It writes nothing.
     pub fn lineage_rebase_due(&self) -> bool {
+        self.publication_due(false)
+    }
+
+    pub(crate) fn publication_due(&self, bootstrap: bool) -> bool {
         let Some(dir) = self.data_dir() else {
             return false;
         };
@@ -1265,7 +1301,7 @@ impl WindowController {
             .ok()
             .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
             .unwrap_or(0);
-        v2_lineage_rebase_due(&dir, now_ms)
+        lineage_publication_due(&dir, now_ms, bootstrap && self.is_always_on())
     }
 
     /// A window open in the store with no window open on this host is the
@@ -1312,7 +1348,7 @@ impl WindowController {
             // No clock guard, time probe or deadline: the gate is kept open
             // while the collection claim is held, and what the collector
             // stored is sealed for the 1.4 heads.
-            if !self.claim_always_on(&mut inner) {
+            if !self.claim_always_on(&mut inner, false) {
                 return Ok(Phase::Closed);
             }
             self.seal_always_on(&mut inner);
@@ -1861,8 +1897,11 @@ impl WindowController {
                 }
             }
             Phase::Pending | Phase::Open => {
-                if self.verify_persisted(inner, &loaded).is_err() {
+                let Ok(opening) = self.verify_persisted(inner, &loaded) else {
                     return self.fault_locked(inner);
+                };
+                if let Some(guard) = opening {
+                    Self::apply_opening(&mut inner.state, &guard);
                 }
                 // The drive grace journal is adopted before the restart gap is
                 // measured, so the gap runs to the grace's end, not the
@@ -1941,8 +1980,13 @@ impl WindowController {
     /// consumption must be this grant; Pending and Open must have no close
     /// after it, a monotonic deadline that follows from the anchor and the
     /// signed expiry, and, when Open, an `opened` line repeating the anchor.
+    /// Returns the opening anchor if the state replacement was interrupted.
     /// A parseable but inconsistent state is refused.
-    fn verify_persisted(&self, inner: &Inner, loaded: &Loaded) -> Result<(), Refusal> {
+    fn verify_persisted(
+        &self,
+        inner: &Inner,
+        loaded: &Loaded,
+    ) -> Result<Option<ClockGuard>, Refusal> {
         let bad = Refusal::StateUnverifiable;
         let trust = inner.trust.as_ref().ok_or(bad)?;
         let state = &inner.state;
@@ -2031,7 +2075,34 @@ impl WindowController {
                         && opened == Some((state.anchor_wall, state.anchor_mono))
                 }
             };
-        if consistent { Ok(()) } else { Err(bad) }
+        if !consistent {
+            return Err(bad);
+        }
+        if state.phase != Phase::Pending || after.is_empty() {
+            return Ok(None);
+        }
+        // Opened was synced before the Open state replacement. A second
+        // crash can also leave Resumed lines before that replacement.
+        // Recover the original anchor and use the ordinary Open restart
+        // checks and gap accounting. Never issue a second opening.
+        let HubEntry::Opened { seq, at, mono } = after[0].entry else {
+            return Err(bad);
+        };
+        if seq != body.seq
+            || !(body.starts_at..body.expires_at).contains(&at)
+            || mono < state.anchor_mono
+            || !after[1..]
+                .iter()
+                .all(|line| matches!(line.entry, HubEntry::Resumed { seq, .. } if seq == body.seq))
+        {
+            return Err(bad);
+        }
+        Ok(Some(ClockGuard::anchored(
+            at,
+            mono,
+            body.expires_at,
+            state.watermark,
+        )))
     }
 
     /// The consumption anchor outside the data directory must name this
@@ -2290,6 +2361,19 @@ impl WindowController {
     /// import, so `window open` is refused `import_running` meanwhile; import
     /// during Pending, Open or Closing is refused `window_active`.
     pub fn import_guard(&self) -> Result<ImportGuard, Refusal> {
+        self.closed_guard(LockMode::Shared)
+    }
+
+    /// A repair needs the same closed phase and synced ledger as an
+    /// import, but must exclude imports as well as window openings.
+    pub(crate) fn repair_guard(&self, data_dir: &Path) -> Result<ImportGuard, Refusal> {
+        if self.data_dir().as_deref() != Some(data_dir) {
+            return Err(Refusal::StateUnverifiable);
+        }
+        self.closed_guard(LockMode::Exclusive)
+    }
+
+    fn closed_guard(&self, mode: LockMode) -> Result<ImportGuard, Refusal> {
         // Always-on collection is a window that never closes: no import,
         // repair pass or recovery runs beside it under this lock.
         if self.always_on {
@@ -2303,14 +2387,27 @@ impl WindowController {
             return Err(Refusal::WindowActive);
         }
         self.store.ensure_dir()?;
-        if inner.trust.is_some() {
+        // Keep the controller mutex from the phase check through flock.
+        // Window opening takes both in this order. Keep the same file
+        // reservation from the ledger check to the end of the pass.
+        let lock = FileLock::acquire(&self.store.lock_path(), mode, false)?.ok_or(match mode {
+            LockMode::Shared => Refusal::WindowActive,
+            LockMode::Exclusive => Refusal::ImportRunning,
+        })?;
+        if inner.trust.is_some() || mode == LockMode::Exclusive {
             let loaded = self.store.load()?;
+            if mode == LockMode::Exclusive {
+                if loaded.trust != inner.trust {
+                    return Err(Refusal::StateUnverifiable);
+                }
+                if loaded.state.phase != Phase::Closed {
+                    return Err(Refusal::WindowActive);
+                }
+            }
             if !ledger_synced(&loaded.ledger) {
                 return Err(Refusal::HandbackPending);
             }
         }
-        let lock = FileLock::acquire(&self.store.lock_path(), LockMode::Shared, false)?
-            .ok_or(Refusal::WindowActive)?;
         Ok(ImportGuard { _lock: lock })
     }
 }

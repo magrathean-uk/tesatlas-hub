@@ -75,7 +75,7 @@ fn data_recovery_m06_t10_child_run_above_the_old_ceiling() {
     publish_schema_22_fixture(&store);
     write_synthetic_packs(&store, packs);
     let destination = temporary.path().join("destination");
-    fs::create_dir(&destination).expect("destination");
+    private_backup_destination(&destination);
     let expected_members = packs + 3;
     assert!(expected_members > OLD_CEILING);
 
@@ -168,7 +168,7 @@ fn rig() -> (tempfile::TempDir, HubStore, PathBuf) {
     let (temporary, store) = create_fixture();
     publish_schema_22_fixture(&store);
     let destination = temporary.path().join("destination");
-    fs::create_dir(&destination).expect("destination");
+    private_backup_destination(&destination);
     (temporary, store, destination)
 }
 
@@ -232,6 +232,7 @@ fn data_recovery_m06_t10_older_format_bundle_still_verifies_and_restores() {
         "the format version tells the older bundle apart"
     );
 
+    assert_catalogue_rebuild_space(&archive, temporary.path());
     let verified = verify_encrypted_backup(&archive, PASSWORD).expect("older bundle verifies");
     assert_eq!(verified.member_count, manifest.members.len());
     let restored_path = temporary.path().join("restored");
@@ -349,7 +350,7 @@ fn data_recovery_m06_t10_streamed_bundle_with_broken_order_or_totals_is_refused(
     ];
     for (label, manifest_bytes, records, expected) in cases {
         let folder = temporary.path().join(label);
-        fs::create_dir(&folder).expect("case folder");
+        private_backup_destination(&folder);
         let borrowed: Vec<(&str, &[u8])> = records
             .iter()
             .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
@@ -367,4 +368,29 @@ fn data_recovery_m06_t10_streamed_bundle_with_broken_order_or_totals_is_refused(
             "{label}: nothing staged or published"
         );
     }
+}
+
+fn assert_catalogue_rebuild_space(archive: &Path, parent: &Path) {
+    let manifest = archive_manifest(archive, PASSWORD).unwrap();
+    let (count, payload) = manifest_totals(&manifest).unwrap();
+    let block = allocation_block_bytes(parent).unwrap();
+    let storage = member_storage_bytes(payload, count as u64, block).unwrap();
+    let one_copy = staging_required_bytes(storage).unwrap();
+    let target = parent.join("low-space");
+    space_seam::set(move |_| Some(one_copy));
+    let result = restore_encrypted_backup(archive, PASSWORD, &target);
+    space_seam::clear();
+    assert!(
+        matches!(result, Err(DataRecoveryError::InsufficientFreeSpace { required, .. }) if required > one_copy),
+        "{result:?}"
+    );
+    assert!(!target.exists());
+}
+
+#[test]
+fn streamed_restore_reserves_catalogue_rebuild_space() {
+    let (temporary, store, destination) = rig();
+    let created = create_encrypted_backup(&store, &request(&destination)).unwrap();
+    assert_catalogue_rebuild_space(&created.path, temporary.path());
+    restore_encrypted_backup(&created.path, PASSWORD, &temporary.path().join("restored")).unwrap();
 }

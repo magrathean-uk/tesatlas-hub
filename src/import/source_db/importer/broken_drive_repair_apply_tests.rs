@@ -88,15 +88,21 @@ struct Setup {
 /// A vehicle whose import left the two runs and kept its raw stage, with a
 /// served head an existing 1.4 client holds, and both runs planned.
 fn setup() -> Setup {
+    setup_with_stage(|_| {})
+}
+
+fn setup_with_stage(edit: impl FnOnce(&mut crate::source_db_stage::OwnedSourceDbStage)) -> Setup {
     let fixture = fixture();
     let root = crate::private_tempdir().expect("stage root");
     seed_imported(&fixture.store, fixture.binding.vehicle_id, &RUNS);
     let drives = stored_drives(&fixture);
+    let mut stage = journey::stage(root.path(), "base", &RUNS);
+    edit(&mut stage);
     publish_physical_route(
         &fixture.store,
         &fixture.cursor_key,
         fixture.binding.clone(),
-        Some(journey::stage(root.path(), "base", &RUNS)),
+        Some(stage),
         &fixture.gate,
         None,
         Some((&drives, &[])),
@@ -806,4 +812,175 @@ fn pg1_finding3_repair_recovery_logs_one_line_per_vehicle_and_phase() {
         .and_then(|passes| passes.parse().ok())
         .expect("a passes field");
     assert!(passes >= 2, "every walk is in the line: {phase_lines:?}");
+}
+
+#[test]
+fn broken_drive_repair_apply_cannot_report_idle_with_a_withheld_head() {
+    for protect_during_activation in [false, true] {
+        let mut setup = setup();
+        let vehicle = setup.fixture.binding.vehicle_id;
+        assert!(matches!(
+            apply_bounded(&setup, 5),
+            DriveRepairApplyOutcome::Served { .. }
+        ));
+        assert_agree(&mut setup);
+        let store = &setup.fixture.store;
+        let kept = store.physical_v3_kept(vehicle).unwrap().unwrap();
+        let source = kept_source_path(store, vehicle, &kept);
+        let saved = std::fs::read(&source).unwrap();
+        let protect = move |store: &HubStore| {
+            for run in RUNS {
+                store
+                    .record_drive_edit_protection(
+                        vehicle,
+                        DriveRepairEntity::Drive,
+                        run.first,
+                        DriveProtectionReason::Edit,
+                        NOW,
+                    )
+                    .unwrap();
+            }
+            damage_kept_source(store);
+            Ok(())
+        };
+        if protect_during_activation {
+            hook(DriveRepairHookPoint::BeforeActivation, protect);
+        } else {
+            protect(store).unwrap();
+        }
+        let result = apply(&setup);
+        assert!(!served(&setup.fixture));
+        assert!(
+            matches!(result, DriveRepairApplyOutcome::Refused(_)),
+            "Check now must retry a withheld head"
+        );
+        std::fs::write(source, saved).unwrap();
+        assert!(matches!(apply(&setup), DriveRepairApplyOutcome::Idle(_)));
+        assert!(served(&setup.fixture));
+        assert_agree(&mut setup);
+    }
+}
+
+#[test]
+fn broken_drive_repair_apply_isolates_an_unrepresentable_destination() {
+    use crate::source_db_projection::SourceDbDrivePhysicalV2_2;
+    use crate::source_db_stage::{SourceDbStageError, SourceDbStageTable};
+
+    for limit in [1_000, 5] {
+        let mut setup = setup_with_stage(|stage| {
+            stage
+                .stage_mut()
+                .edit_sealed(|edit| -> Result<(), SourceDbStageError> {
+                    let id = RUNS[0].destination();
+                    let mut drive: SourceDbDrivePhysicalV2_2 =
+                        edit.get(SourceDbStageTable::Drives, id)?.unwrap();
+                    assert!(drive.distance.is_some());
+                    drive.end_km = None;
+                    edit.put(SourceDbStageTable::Drives, id, &drive)?;
+                    Ok(())
+                })
+                .unwrap();
+        });
+        let vehicle = setup.fixture.binding.vehicle_id;
+        let candidates = setup
+            .fixture
+            .store
+            .drive_repair_activation_candidates(vehicle, 1_000)
+            .unwrap();
+        let (bad, good) = (candidates[0].component_key, candidates[1].component_key);
+        assert_eq!(candidates[0].destination_drive_id, RUNS[0].destination());
+        let journal = mutations(&setup.fixture);
+        let outcome = apply_bounded(&setup, limit);
+        let DriveRepairApplyOutcome::Served { activation, .. } = outcome else {
+            panic!("valid repair blocked: {outcome:?}")
+        };
+        assert_eq!(activation.superseded, vec![bad]);
+        assert_eq!(activation.unrepresentable, vec![(bad, "distance")]);
+        assert_eq!(activation.activated, vec![good]);
+        assert_eq!(mutations(&setup.fixture) - journal, 3);
+        let (drives, positions) = hub_reads(&setup.fixture);
+        let bad_id = RUNS[0].destination();
+        assert_eq!(drives[&bad_id], setup.before.0[&bad_id]);
+        for (id, ..) in RUNS[0].samples() {
+            assert_eq!(positions[&id], setup.before.1[&id]);
+        }
+        assert_eq!(
+            drives[&RUNS[1].destination()],
+            (RUNS[1].start, RUNS[1].end())
+        );
+        assert_eq!(
+            layered_heads(&setup.fixture)[&current_head(&setup.fixture).to_string()].components,
+            vec![hex::encode(good)]
+        );
+        assert!(matches!(apply(&setup), DriveRepairApplyOutcome::Idle(_)));
+        assert_agree(&mut setup);
+    }
+}
+
+#[test]
+fn broken_drive_repair_apply_damaged_base_refuses_the_entire_batch() {
+    let setup = setup();
+    let fixture = &setup.fixture;
+    let head = current_head(fixture);
+    let journal = mutations(fixture);
+    damage_kept_source(&fixture.store);
+    let outcome = apply(&setup);
+    assert!(
+        matches!(outcome, DriveRepairApplyOutcome::Refused(_)),
+        "{outcome:?}"
+    );
+    let summary = fixture
+        .store
+        .drive_repair_summary(fixture.binding.vehicle_id)
+        .unwrap();
+    assert_eq!(
+        (summary.planned, summary.active, summary.superseded),
+        (2, 0, 0)
+    );
+    assert_eq!(current_head(fixture), head);
+    assert_eq!(mutations(fixture), journal);
+    assert_eq!(hub_reads(fixture), setup.before);
+}
+
+#[test]
+fn broken_drive_repair_apply_all_unrepresentable_is_idle_with_no_mutation() {
+    use crate::source_db_projection::SourceDbDrivePhysicalV2_2;
+    use crate::source_db_stage::{SourceDbStageError, SourceDbStageTable};
+    let mut setup = setup_with_stage(|stage| {
+        stage
+            .stage_mut()
+            .edit_sealed(|edit| -> Result<(), SourceDbStageError> {
+                for run in RUNS {
+                    let id = run.destination();
+                    let mut drive: SourceDbDrivePhysicalV2_2 =
+                        edit.get(SourceDbStageTable::Drives, id)?.unwrap();
+                    assert!(drive.distance.is_some());
+                    drive.end_km = None;
+                    edit.put(SourceDbStageTable::Drives, id, &drive)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    });
+    let head = current_head(&setup.fixture);
+    let journal = mutations(&setup.fixture);
+    for _ in 0..2 {
+        let outcome = apply_bounded(&setup, 5);
+        let DriveRepairApplyOutcome::Idle(activation) = outcome else {
+            panic!("unexpected {outcome:?}")
+        };
+        assert_eq!(sorted(activation.superseded), sorted(setup.keys.clone()));
+        assert_eq!(activation.unrepresentable.len(), 2);
+        assert!(activation.activated.is_empty());
+        assert_eq!(activation.changed_rows, 0);
+        assert_eq!(current_head(&setup.fixture), head);
+        assert_eq!(mutations(&setup.fixture), journal);
+        assert_eq!(hub_reads(&setup.fixture), setup.before);
+        assert_agree(&mut setup);
+        let fixture = &setup.fixture;
+        fixture
+            .store
+            .plan_drive_repairs(fixture.binding.vehicle_id, NOW)
+            .expect("replan as on the next scheduled pass");
+    }
 }

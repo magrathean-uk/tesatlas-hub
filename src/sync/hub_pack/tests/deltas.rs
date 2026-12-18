@@ -1005,3 +1005,99 @@ fn compare_delta_v2_fixtures_with_regenerated_packs() {
     assert!(manifest_equal, "manifest fields differ");
     assert!(old_lineage.is_empty() && new_lineage.is_empty());
 }
+
+#[test]
+fn delta_row_writer_enforces_its_own_page_budget_before_compression() {
+    let dir = crate::private_tempdir().unwrap();
+    let mut delta = sparse_delta();
+    let sample = delta.positions[0].clone();
+    delta.positions = (0..8192)
+        .map(|n| {
+            let mut row = sample.clone();
+            row.id += n;
+            row.date_ms += n * 1000;
+            row
+        })
+        .collect();
+    let request = delta_request(&delta);
+    let empty = ProjectionSnapshot {
+        cars: Vec::new(),
+        positions: Vec::new(),
+        drives: Vec::new(),
+        charges: Vec::new(),
+        charge_samples: Vec::new(),
+    };
+    let schema = ProjectionPackRequest {
+        pack_id: request.pack_id,
+        snapshot_id: request.snapshot_id,
+        ordinal: 0,
+        binding: delta.binding.clone(),
+        sequence: delta.sequence,
+        snapshot: &empty,
+    };
+    let path = dir.path().join("delta.sqlite");
+    let mut limits = ProtocolLimits::default();
+    write_projection_sqlite(
+        &path,
+        &schema,
+        limits,
+        HUB_PROJECTION_SCHEMA_V2,
+        &[],
+        &[],
+        0,
+    )
+    .unwrap();
+    let initial = fs::metadata(&path).unwrap().len();
+    limits.max_uncompressed_pack_bytes = initial + 8 * 4096 + 4095;
+    let count = validate_delta(&request, limits).expect("within the row budget");
+    let result = write_delta_rows(&path, &request, limits, count);
+    let bytes = fs::metadata(&path).unwrap().len();
+    assert!(
+        bytes <= limits.max_uncompressed_pack_bytes,
+        "delta grew to {bytes} bytes with budget {}",
+        limits.max_uncompressed_pack_bytes
+    );
+    assert!(
+        matches!(
+            result,
+            Err(ProjectionPackError::Protocol(ProtocolError::PackTooLarge))
+        ),
+        "capacity fallback must recognise this error: {result:?}"
+    );
+    let writer = ProjectionPackWriter::with_limits(dir.path().join("packs"), limits);
+    assert!(matches!(
+        writer.write_delta(&request),
+        Err(ProjectionPackError::Protocol(ProtocolError::PackTooLarge))
+    ));
+    assert_eq!(
+        fs::read_dir(dir.path().join("packs/.staging"))
+            .unwrap()
+            .count(),
+        0
+    );
+    writer
+        .write_delta(&delta_request(&sparse_delta()))
+        .expect("small successor still fits");
+    let good = ProjectionPackWriter::new(dir.path().join("full"))
+        .write_delta(&request)
+        .expect("same large delta under the normal cap");
+    assert!(good.metadata.uncompressed_bytes > limits.max_uncompressed_pack_bytes);
+}
+
+#[test]
+fn delta_capacity_classification_preserves_physical_full_and_io_failures() {
+    let failed = |code| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+    for code in [
+        rusqlite::ffi::SQLITE_FULL,
+        rusqlite::ffi::SQLITE_IOERR_WRITE,
+    ] {
+        let error = delta_capacity_error(ProjectionPackError::Commit(failed(code)));
+        assert!(
+            matches!(error,ProjectionPackError::Commit(rusqlite::Error::SqliteFailure(source,_)) if source.extended_code==code)
+        );
+    }
+    let read = rusqlite::ffi::SQLITE_IOERR_READ;
+    assert!(
+        matches!(delta_capacity_error(ProjectionPackError::Insert(failed(read))),ProjectionPackError::Insert(rusqlite::Error::SqliteFailure(source,_)) if source.extended_code==read)
+    );
+}

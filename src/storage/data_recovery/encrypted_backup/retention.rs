@@ -502,6 +502,21 @@ pub(super) fn confirm_publication(
     Ok(held)
 }
 
+/// The archive is written through the held descriptor, but the operator
+/// receives the canonical path. A rename or new mount can separate the two.
+/// Only use the path for comparison. All rotation stays on held directories.
+fn destination_still_named(destination: &AdmittedDirectory) -> bool {
+    let Ok(named) = fs::symlink_metadata(&destination.path) else {
+        return false;
+    };
+    named.is_dir()
+        && destination
+            .fd
+            .try_clone()
+            .and_then(|fd| File::from(fd).metadata())
+            .is_ok_and(|held| FileIdentity::of(&held) == FileIdentity::of(&named))
+}
+
 /// The last step before success: on a volume that enforces ownership the
 /// confirmed generation must still be unchanged and under its own name.
 /// `removed` older generations went before this check; the error says so.
@@ -510,6 +525,13 @@ pub(super) fn confirm_still_published(
     newest: &Held,
     removed: usize,
 ) -> Result<(), DataRecoveryError> {
+    if !destination_still_named(destination) {
+        return Err(invalid_publication_after(
+            &destination.path.join(&newest.name),
+            "cannot be confirmed because the destination path changed or became unavailable",
+            removed,
+        ));
+    }
     if destination.trust == VolumeTrust::Posix && !newest.intact(&destination.fd) {
         return Err(invalid_publication_after(
             &destination.path.join(&newest.name),
@@ -841,12 +863,25 @@ fn rotate(
     let mut kept: Vec<Held> = Vec::new();
     let mut removed = 0;
     let mut failure: Option<String> = None;
-    for candidate in candidates {
+    // Select the newest authenticated generations from the front.
+    // Once protected, exhaust the remaining surplus from the back, so
+    // an interruption leaves the most recent recoverable copies in place.
+    let mut remaining = candidates.into_iter();
+    loop {
+        let retaining = kept.len() + 1 < keep;
+        let next = if retaining {
+            remaining.next()
+        } else {
+            remaining.next_back()
+        };
+        let Some(candidate) = next else {
+            break;
+        };
         if cancelled(cancel).is_err() {
             note("rotation was cancelled; no further generation was removed".to_owned());
             break;
         }
-        if kept.len() + 1 < keep {
+        if retaining {
             match hold_authenticated(
                 &destination.fd,
                 &destination.path,
@@ -895,7 +930,7 @@ fn rotate(
             break;
         };
         let guard = KeptGenerations {
-            directory: &destination.fd,
+            destination,
             newest,
             kept: &kept,
         };
@@ -971,7 +1006,7 @@ fn ranked_candidates(
 /// The generations a removal must leave good: the confirmed newest and the
 /// kept older ones.
 struct KeptGenerations<'a> {
-    directory: &'a OwnedFd,
+    destination: &'a AdmittedDirectory,
     newest: &'a Held,
     kept: &'a [Held],
 }
@@ -980,7 +1015,10 @@ impl KeptGenerations<'_> {
     /// Every kept generation is unchanged since it authenticated and still
     /// under its own name.
     fn intact(&self) -> bool {
-        self.newest.intact(self.directory) && self.kept.iter().all(|held| held.intact(self.directory))
+        let directory = &self.destination.fd;
+        self.newest.intact(directory)
+            && self.kept.iter().all(|held| held.intact(directory))
+            && destination_still_named(self.destination)
     }
 }
 

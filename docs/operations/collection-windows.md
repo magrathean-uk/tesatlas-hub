@@ -24,8 +24,8 @@ opening, stopping, rolling back, restarting and removing refused credentials. `t
 lists the verbs.
 
 `window status`, `window trust`, `window open`, `window close`, `setup`, the
-credential-recovery commands, `purge-refused-credentials`, `backup-now` and
-`backup-status` are forwarded to
+credential-recovery commands, `purge-refused-credentials`, `backup-now`,
+`backup-result` and `backup-status` are forwarded to
 the running Hub service, which
 holds the window authority. With no service running they are refused with
 `service_not_running` before they read any file, standard input or the
@@ -65,13 +65,48 @@ sign out in Hub before restarting the source application. See the
 
 ## Always-on collection (Linux)
 
-A Linux Hub (the Debian package, the container or any other non-macOS build)
-can record continuously, with no collection window:
+For continuous recording on Linux, configure both the mode and a positive
+inventory interval. Apply this example only after a handover to a single
+recorder. Leave collection disabled for a history-only installation.
 
 ```toml
 [collector]
 mode = "always_on"
+interval_seconds = 300
 ```
+
+The interval defaults to zero, which disables polling even if the collection
+window reports `open`. Fresh setup can set the interval when it configures a
+car. Check the saved configuration after a restore or upgrade. The 300 seconds
+govern the vehicle list when no state check is due. [Vehicle data uses separate
+intervals](../guides/configuration.md). With a direct Owner login and no
+explicit `sleeping_poll_seconds`, this configuration checks the shared
+vehicle list every two seconds during sleep. To retain the previous
+30-second cadence, set `sleeping_poll_seconds = 30`. An entire short trip
+can fit between two checks. While online in the idle window and while
+charging, the same direct login defaults to a full read every ten seconds.
+Set `online_poll_seconds` and `charging_poll_seconds` independently to
+override these defaults. An interruption entirely between reads may be
+invisible even when the stream is healthy.
+
+After the vehicle list reports a car awake, a full read can catch a charge
+even when the parked stream shows zero power. For a direct Owner login in
+always-on mode a confirmed drive or charge clears the previous idle wake
+limit for that car. A new sleep and wake can then trigger another read.
+After an idle response, a new sleep cycle also qualifies when the car is
+reported asleep again at least one state-check interval after the first
+asleep report. This uses the longer of the suspended and sleeping
+intervals (30 seconds by default). Only a subsequent online report
+allows the read. A restart discards this evidence.
+
+Brief state changes, a single asleep report or going offline still share
+the idle limit. In those cases a charge with no stream signal entirely
+inside the suspension interval can be missed. The Hub sends no wake
+command.
+
+Verify that the collector holds its lease and the selected car's durable
+observation advances when the car is in use. A responsive service or an open
+window alone cannot establish that the car is being recorded.
 
 - The service starts the collector when it starts and restarts it after a
   failure, with a backoff that doubles from 4 seconds up to 60. Token refresh
@@ -96,8 +131,13 @@ mode = "always_on"
   stopped or crashed, so a copied refresh token is never used twice. To move
   a login to another data directory, stop the old Hub and remove its data
   directory, or delete its `login-*.owner` file. A fresh sign-in starts a
-  login of its own and needs neither. Hubs of different OS users keep
-  separate claims, so they must never share a login.
+  login of its own and needs neither. These claims are local to a user on
+  one host. Never share the refresh login across users or hosts. Before
+  handing over, stop the old recorder and prevent automatic restarts,
+  including after a reboot. Verify exclusive ownership before starting the
+  new recorder. A backup of the old login may no longer be usable after a
+  refresh. Rehearse a fresh sign-in and verify new durable observations on
+  return.
 - The collector only reads: the products list, the vehicle state, vehicle
   data, the legacy stream and the token refresh. No build can wake a car or
   send it a command.
@@ -122,13 +162,19 @@ mode = "always_on"
   car's drives. A record ends after the newest stored row of the car's closed
   sessions and before any of its sessions still open, which the collector
   carries on (also across a restart).
-- The Hub is the recorder: once an always-on Hub holds its claim and its
-  store holds a login (taken over or its own), the store records it. From then
-  on the source database is history up to the take-over and is never
-  imported again: `migrate`, a history refresh or rebuild, and any other
-  import into that store are refused with an error that says so, before the
-  source is contacted, and the source's current-position reader does not
-  run. A 1.4 publication only composes heads from the history imported
+- For a car recorded from scratch, a change of state such as going to
+  sleep can arrive after the last session closes. The service checks
+  which state the signed history contains and schedules a refresh if it
+  falls behind. A transition during a build remains due for the next
+  pass. This check does not extend session coverage or contact the car.
+- Before each collector launch the service checks the stored login claim
+  again, including immediately after setup. The store must record the Hub's
+  role before capture starts. If that write fails, the supervisor retries
+  and the collector stays stopped. Once the store records the Hub's role,
+  the source database supplies history only up to the take-over. The Hub
+  refuses `migrate`, history refresh, rebuild and other imports before
+  contacting the source. Its source current-position reader stays off.
+  A 1.4 publication only composes heads from the history imported
   before and the Hub's own store: it never removes, replaces or merges away a
   drive, charge, position or charge sample the Hub collected, and leaves
   every row not yet recorded as coverage alone until its record. A 1.4
@@ -141,24 +187,27 @@ mode = "always_on"
   the store stays importable until the take-over. After a take-over the
   report reads `"firstRefresh": "collector_start"`: the first refresh goes
   out when the service next starts the collector.
-- To import from the source again, hand back first: stop the service, set
-  `mode = "windows"` (or switch the Hub to a history-only configuration, with
-  no `[collector]`) and start it once. Any start that does not collect
-  always-on ends the recording (logged as "always-on recording handed back");
-  the rows the Hub collected stay, and
-  an import never removes those recorded during always-on that lie outside
-  closed coverage. The hand-back closes the always-on period at that start:
-  what the Hub collected since its last seal is sealed up to its newest row,
-  and a later always-on start begins a new period from its own start, so
-  what the source records and the Hub imports in between stays the source's
-  and is never replaced by a later night's coverage. Give the login back to
-  the source application before it records again.
+- To resume imports, stop the service, set `mode = "windows"` or switch
+  the Hub to history-only, then start it once. Check the service log for
+  "always-on recording handed back". The Hub keeps its own rows, including
+  observations outside closed coverage. At successful handback, the Hub
+  seals each car's history through its newest eligible row. The next
+  always-on period starts when collection resumes. Rows imported from
+  the source in between stay in place.
+- If `serve` reports `recorder handback failed`, it exits before opening
+  the listener or starting a source refresh. Keep automatic restarts off.
+  Check the catalogue error and available space. Correct the fault and
+  retry the same handback. Verify each car's last drive and charge, including
+  any open or deferred sessions. Check that the Hub has stopped collecting
+  before giving the source application sole control of the login. Check
+  that application for new durable observations after it starts.
 - macOS refuses `mode = "always_on"` when it loads the configuration, and an
   always-on controller built on macOS never opens its gate; the Mac Hub keeps
   collection windows.
 
-To switch, stop the service, set the key and start it again. Removing the key
-(or `mode = "windows"`) returns to the window model.
+To change modes, stop the service and update the configuration. Recheck the
+recorder handover before starting it again. Removing the mode key (or setting
+`mode = "windows"`) returns to the window model.
 
 ## How a window works
 

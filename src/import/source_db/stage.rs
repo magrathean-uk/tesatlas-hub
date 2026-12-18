@@ -1409,7 +1409,10 @@ fn ensure_private_stage_path(path: &Path) -> Result<PrivateStagePath, SourceDbSt
 
 #[cfg(test)]
 thread_local! {
-    /// The parents synced after a private directory was newly created (tests).
+    /// Fail before syncing the entry for this directory (one attempt).
+    pub(crate) static FAIL_PARENT_SYNC_FOR: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+    /// The parents synced before a private directory is used for writing.
     pub(crate) static PARENT_SYNCS: std::cell::RefCell<Vec<PathBuf>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -1462,8 +1465,27 @@ fn private_directory(path: &Path, create: bool) -> Result<PrivateDirectory, Sour
                 source,
             }
         })?;
-        // The new entry must reach disk before anything that is committed
-        // elsewhere (a catalogue record) relies on the directory.
+    }
+    let directory = finish_private_directory(directory, &absolute)?;
+    if create {
+        // A prior attempt may have created the directory but failed before
+        // its parent reached disk. Seeing the name again proves no durability.
+        // Every writer must confirm it before publishing or moving files.
+        #[cfg(test)]
+        if FAIL_PARENT_SYNC_FOR.with(|target| {
+            let mut target = target.borrow_mut();
+            if target.as_deref() == Some(absolute.as_path()) {
+                target.take();
+                true
+            } else {
+                false
+            }
+        }) {
+            return Err(SourceDbStageError::SyncStageDirectory {
+                path: parent_path.to_path_buf(),
+                source: rustix::io::Errno::IO,
+            });
+        }
         fsync(&parent).map_err(|source| SourceDbStageError::SyncStageDirectory {
             path: parent_path.to_path_buf(),
             source,
@@ -1471,7 +1493,13 @@ fn private_directory(path: &Path, create: bool) -> Result<PrivateDirectory, Sour
         #[cfg(test)]
         PARENT_SYNCS.with(|syncs| syncs.borrow_mut().push(parent_path.to_path_buf()));
     }
-    finish_private_directory(directory, &absolute)
+    Ok(directory)
+}
+
+/// Adoption uses the same private directory and durability checks as
+/// capture, before moving either member of the replay pair.
+pub(crate) fn ensure_replay_directory(path: &Path) -> Result<(), SourceDbStageError> {
+    ensure_private_directory(path).map(drop)
 }
 
 fn absolute_stage_path(path: &Path) -> Result<PathBuf, SourceDbStageError> {
@@ -1845,10 +1873,15 @@ thread_local! {
 }
 
 /// Refuse unless `required` bytes are free where the stage lives.
-fn ensure_stage_room(path: &Path, required: u64) -> Result<(), SourceDbStageError> {
+fn stage_available_bytes(path: &Path) -> Result<u64, SourceDbStageError> {
     let available = available_bytes(path)?;
     #[cfg(test)]
     let available = STAGE_AVAILABLE.with(|space| space.get().unwrap_or(available));
+    Ok(available)
+}
+
+fn ensure_stage_room(path: &Path, required: u64) -> Result<(), SourceDbStageError> {
+    let available = stage_available_bytes(path)?;
     if available < required {
         return Err(SourceDbStageError::InsufficientFreeSpace {
             required,

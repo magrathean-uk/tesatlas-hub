@@ -415,7 +415,7 @@ impl HubStore {
         &self,
         candidate: &crate::sync::physical_fragments::StagedPhysicalProjectionV3,
     ) -> Result<PendingPhysicalV3Admission, StoreError> {
-        if self.v2_projection_binding(candidate.binding.vehicle_id)? != candidate.binding {
+        if self.physical_projection_binding(candidate.binding.vehicle_id)? != candidate.binding {
             return Err(StoreError::PhysicalV3AdmissionInvalid);
         }
         self.verify_physical_v3_candidate(candidate)
@@ -1336,26 +1336,7 @@ impl HubStore {
     /// only when the plan restates no source row; otherwise nothing is
     /// applied. Returns the plan and whether it committed. Planning takes no
     /// write lock (PG-2); only applying an accepted plan does.
-    pub(crate) fn import_seam_for_handback(
-        &self,
-        publication_gate: &PublicationGate,
-        vehicle_id: Uuid,
-        car_id: i64,
-        drives: &[ProjectionDrive],
-        charges: &[crate::hub_pack::ProjectionCharge],
-    ) -> Result<(ImportSeamDryRun, bool), StoreError> {
-        self.import_seam_for_handback_with_stored_rows(
-            publication_gate,
-            vehicle_id,
-            car_id,
-            drives,
-            charges,
-        )
-        .map(|(run, committed, _)| (run, committed))
-    }
-
-    /// As [`HubStore::import_seam_for_handback`], with the stored rows the
-    /// store holds once the seam is applied, read from the snapshot the seam
+    /// The returned rows are read from the snapshot the seam
     /// was planned from (PG-2): a writer committing after the seam adds
     /// nothing to them, so a head planned with them holds only rows the seam
     /// decided, and later rows reach the next head.
@@ -1520,7 +1501,7 @@ impl HubStore {
         if !stored_matches {
             return Err(StoreError::PhysicalV3AdmissionConflict);
         }
-        let current_binding = Self::v2_projection_binding_in(&transaction, vehicle_id)
+        let current_binding = Self::physical_projection_binding_in(&transaction, vehicle_id)
             .map_err(|_| StoreError::PhysicalV3AdmissionInvalid)?;
         if self.installation_id()? != computed.installation_id
             || !self.vehicle_is_active(vehicle_id)?
@@ -1783,7 +1764,7 @@ impl HubStore {
             return Err(StoreError::PhysicalV3AdmissionConflict);
         }
         let current_binding = self
-            .v2_projection_binding(vehicle_id)
+            .physical_projection_binding(vehicle_id)
             .map_err(|_| StoreError::PhysicalV3AdmissionInvalid)?;
         if self.installation_id()? != computed.installation_id
             || !self.vehicle_is_active(vehicle_id)?
@@ -2122,7 +2103,7 @@ impl HubStore {
                 |row| row.get(0),
             )
             .map_err(StoreError::Query)?;
-        let binding = Self::v2_projection_binding_in(&transaction, vehicle_id).ok();
+        let binding = Self::physical_projection_binding_in(&transaction, vehicle_id).ok();
         let seam_present = import_seam_present_in_connection(&transaction, &vehicle)?;
         let repair_layer = drive_repair_layer_in(&transaction, vehicle_id)?;
         let repair_pre_rows = active_drive_repair_keys_in(&transaction, &vehicle)?
@@ -2870,3 +2851,5 @@ impl ServedHeadCache {
         Ok(head)
     }
 }
+
+include!("recorder_history.rs");

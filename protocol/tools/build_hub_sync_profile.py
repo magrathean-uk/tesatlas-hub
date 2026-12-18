@@ -14,6 +14,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import zstandard
 
+from fixture_sqlite import require_writer
+
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / "profiles/hub-sync-v1/1.3.0"
 PROFILE_ID = "hub-sync-v1@1.3.0"
@@ -415,6 +417,7 @@ def sign_fixture(value):
 
 
 def bundle():
+    require_writer()
     fixture_public_key = base64.b64encode(FIXTURE_PUBLIC_KEY_BYTES).decode()
     vehicle_id = "11111111-1111-4111-8111-111111111111"
     request = document("changes-since-request", {"$defs": {
@@ -1394,6 +1397,11 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     files = bundle()
+    for entry in PROFILE.rglob("*"):
+        if entry.is_symlink() or not (entry.is_dir() or entry.is_file()):
+            raise SystemExit("invalid Hub sync profile entry")
+        if entry.is_file() and entry.relative_to(PROFILE).as_posix() not in files:
+            raise SystemExit("unlisted Hub sync artifact")
     stale = [name for name, value in files.items() if not (PROFILE / name).is_file() or (PROFILE / name).read_bytes() != value]
     if args.check:
         if stale:

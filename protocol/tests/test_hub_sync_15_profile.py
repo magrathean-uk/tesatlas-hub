@@ -560,6 +560,8 @@ class LiveOverlayProfileTests(unittest.TestCase):
             document = json.loads((root / "cases.json").read_text())
             by_id = {case["id"]: case for case in document["cases"]}
             by_id["live-advance"]["expected_errors"] = ["live sequence gap"]
+            by_id["live-bootstrap-then-overlay"]["status"] = 200.0
+            by_id["live-no-op-when-current"]["status"] = 500
             by_id["live-gap-rejected"]["expected_errors"] = []
             by_id["live-rebase-after-import"]["status"] = 200
             # A negative case with the wrong status must not pass because its own expected error still occurs.
@@ -573,6 +575,10 @@ class LiveOverlayProfileTests(unittest.TestCase):
             (root / "cases.json").write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
             results = {item["case_id"]: item for item in self.contract.run_cases(root)}
         self.assertFalse(results["live-advance"]["passed"])
+        for name in ("live-bootstrap-then-overlay", "live-no-op-when-current"):
+            with self.subTest(case=name):
+                self.assertFalse(results[name]["passed"])
+                self.assertEqual(results[name]["errors"], ["case status does not match the response kind"])
         self.assertFalse(results["live-gap-rejected"]["passed"])
         self.assertFalse(results["live-rebase-after-import"]["passed"])
         self.assertFalse(results["live-wrong-head-rejected"]["passed"])
@@ -583,7 +589,7 @@ class LiveOverlayProfileTests(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertFalse(results[name]["passed"])
                 self.assertEqual(results[name]["errors"], ["case status does not match the response kind"])
-        self.assertTrue(results["live-no-op-when-current"]["passed"])
+        self.assertTrue(results["live-rebase-after-retention"]["passed"])
 
     def test_case_guards_refuse_an_unknown_validator_and_a_fixture_outside_the_14_profile(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -951,6 +957,39 @@ class LiveOverlayProfileTests(unittest.TestCase):
             self.contract.verify_no_op(self.current, noop_13, self.vehicle)
 
     # Rebase
+
+    def test_wire_alias_resolves_before_validation_and_signed_retry_uses_profile_token(self):
+        request, hint, target, vehicle = self.stale, self.head_changed, self.head_raw, self.vehicle
+        alias = "tesatlas-physical-v3-delta-v1"
+        newer = {**request, "accepted_changed_set_formats": [alias]}
+        for offered in (request, newer):
+            raw = json.dumps(offered).encode()
+            self.assertTrue(self.contract.verify_rebase_body(raw, json.dumps(hint).encode(), vehicle, target))
+            self.assertEqual(self.contract.validate_request_body(raw), request)
+        # Only the input has an alias. The published signature and schema still
+        # require the single negotiated token in a retry.
+        bad = copy.deepcopy(hint)
+        bad["retry_request"]["accepted_changed_set_formats"] = [alias]
+        with self.assertRaisesRegex(self.contract.ContractError, "rebase violates"):
+            self.contract.verify_rebase_body(json.dumps(newer), json.dumps(bad), vehicle, target)
+        for tokens in ([alias, alias], [alias.upper()], [alias, *request["accepted_changed_set_formats"]]):
+            with self.assertRaises(self.contract.ContractError):
+                self.contract.validate_request_body(json.dumps({**request, "accepted_changed_set_formats": tokens}))
+
+    def test_wire_request_requires_integer_tokens_without_changing_signed_number_canonicalisation(self):
+        request = self.request
+        raw = json.dumps(request)
+        self.assertEqual(self.contract.validate_request_body(raw), request)
+        for key in ("from_sequence", "generation", "selected_car_id", "base_live_sequence"):
+            value = request[key] if key in request else request["source"][key]
+            field = f'"{key}": {value}'
+            self.assertEqual(raw.count(field), 1)
+            for spelling in (f"{value}.0", f"{value}e0"):
+                encoded = raw.replace(field, f'"{key}": {spelling}')
+                self.assertEqual(json.loads(encoded), request)
+                with self.subTest(field=key, spelling=spelling), self.assertRaisesRegex(
+                        self.contract.ContractError, "integer token"):
+                    self.contract.validate_request_body(encoded)
 
     def test_rebase_after_import_and_after_retention_name_a_newer_head_and_retry_from_zero(self):
         self.assertTrue(self.contract.verify_rebase(self.stale, self.head_changed, self.vehicle, self.head_raw))
@@ -1348,8 +1387,9 @@ class LiveOverlayProfileTests(unittest.TestCase):
         def ledger(position, mark, serve_head, paused, other_position=2):
             return {"heads": {
                 base["base_receipt_id"]: {"manifest_id": base["base_manifest_id"], "manifest_sha256": base["base_manifest_sha256"],
-                                          "sequence": base["from_sequence"], "position": position, "high_water_mark": mark},
-                "receipt_demo_000044": {"manifest_id": "manifest_demo_000044", "manifest_sha256": "a" * 64, "sequence": 44,
+                                          "sequence": base["from_sequence"], "source": dict(base["source"]),
+                                          "position": position, "high_water_mark": mark},
+                "receipt_demo_000044": {"manifest_id": "manifest_demo_000044", "manifest_sha256": "a" * 64, "sequence": 44, "source": dict(base["source"]),
                                         "position": other_position, "high_water_mark": other_position}},
                 "serve": base["base_receipt_id"] if serve_head else "receipt_demo_000044", "paused": paused}
         answers = {"unsigned_422": UNSIGNED_422, "rebase": rules["base_resolution"][1]["answer"]}
@@ -1402,6 +1442,29 @@ class LiveOverlayProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(self.contract.ContractError, "base resolution is not total"):
             self.contract.resolve_base({"base_resolution": rules["base_resolution"][:2]}, ledger(1, 1, True, False), base)
 
+    def test_old_source_metadata_is_unknown_before_current_retired_or_paused_resolution(self):
+        rules = json.loads((PROFILE / "profile.json").read_text())["live_rules"]
+        base = self.request
+        receipt = base["base_receipt_id"]
+        row = {"manifest_id": base["base_manifest_id"], "manifest_sha256": base["base_manifest_sha256"],
+               "sequence": base["from_sequence"], "source": dict(base["source"]),
+               "position": base["base_live_sequence"], "high_water_mark": base["base_live_sequence"]}
+        changes = {}
+        for key, value in base["source"].items():
+            changes[key] = value + 1 if isinstance(value, int) else ("0" if value[0] != "0" else "1") + value[1:]
+        self.assertEqual(set(changes), {"installation_id", "account_id", "vehicle_id", "generation", "selected_car_id"})
+        for served in (receipt, "newer-head"):
+            for paused in (False, True):
+                ledger = {"heads": {receipt: row}, "serve": served, "paused": paused}
+                for key, changed in changes.items():
+                    request = {**base, "source": {**base["source"], key: changed}}
+                    with self.subTest(served=served, paused=paused, key=key):
+                        self.contract.validate_request(request)
+                        self.assertEqual(self.contract.resolve_base(rules, ledger, request), UNSIGNED_422)
+                incomplete = {k: v for k, v in row.items() if k != "source"}
+                self.assertEqual(self.contract.resolve_base(rules, {**ledger, "heads": {receipt: incomplete}}, base),
+                                 UNSIGNED_422)
+
     def test_a_backup_restore_turns_no_legitimate_base_into_a_dead_end(self):
         profile = json.loads((PROFILE / "profile.json").read_text())
         rules = profile["live_rules"]
@@ -1409,8 +1472,8 @@ class LiveOverlayProfileTests(unittest.TestCase):
         # The restored ledger rolled head 43 back to position 3 and mark 5, and the Hub rotated to head 44 before resuming.
         restored = {"heads": {
             base["base_receipt_id"]: {"manifest_id": base["base_manifest_id"], "manifest_sha256": base["base_manifest_sha256"],
-                                      "sequence": 43, "position": 3, "high_water_mark": 5},
-            "receipt_demo_000044": {"manifest_id": "manifest_demo_000044", "manifest_sha256": "a" * 64, "sequence": 44,
+                                      "sequence": 43, "source": dict(base["source"]), "position": 3, "high_water_mark": 5},
+            "receipt_demo_000044": {"manifest_id": "manifest_demo_000044", "manifest_sha256": "a" * 64, "sequence": 44, "source": dict(base["source"]),
                                     "position": 0, "high_water_mark": 0}},
             "serve": "receipt_demo_000044", "paused": False}
         # A client of the superseded head, above even the restored mark, is told the head changed: a signed rebase.
@@ -1723,17 +1786,46 @@ class LiveOverlayProfileTests(unittest.TestCase):
 
     # Profile document and prose
 
-    def test_docs_say_the_profile_is_a_candidate_that_no_hub_serves_and_state_the_new_rules(self):
+    def assert_conditional_overlay_serving(self, readme, doc):
+        self.assertIn("`sync.live` capability) to a PhysicalV3 head; a Hub that runs the overlay serves it.", readme)
+        self.assertIn("is a candidate that adds a live overlay to a PhysicalV3 head. A Hub that runs the live overlay "
+                      "serves it; any other Hub answers its selector with the empty `406`.", doc)
+        for text in (readme, doc):
+            self.assertNotIn("No Hub serves it yet", text)
+            self.assertNotIn("no Hub serves it yet", text)
+
+    def test_overlay_serving_docs_reject_unconditional_availability_and_absence(self):
+        readme = " ".join((ROOT / "README.md").read_text().split())
+        doc = " ".join((ROOT / "docs/reference/hub-sync.md").read_text().split())
+        self.assert_conditional_overlay_serving(readme, doc)
+        for incorrect in ("All Hubs serve it.", "No Hub serves it yet."):
+            with self.subTest(incorrect=incorrect), self.assertRaises(AssertionError):
+                self.assert_conditional_overlay_serving(
+                    readme.replace("a Hub that runs the overlay serves it.", incorrect), doc)
+            with self.subTest(incorrect=incorrect, document="reference"), self.assertRaises(AssertionError):
+                self.assert_conditional_overlay_serving(
+                    readme, doc.replace("A Hub that runs the live overlay serves it; any other Hub answers its "
+                                        "selector with the empty `406`.", incorrect))
+
+    def test_version_and_verification_references_agree_on_conditional_serving(self):
+        for page in ("product-versioning.md", "verification.md"):
+            with self.subTest(page=page):
+                text = " ".join((ROOT / "docs/reference" / page).read_text().split())
+                self.assertIn("hub-sync-v1@1.5.0", text)
+                self.assertIn("A Hub running the live overlay serves 1.5. Other Hubs return an empty `406` "
+                              "for that selector.", text)
+                self.assertNotIn("no Hub serves the live overlay yet", text)
+                self.assertNotIn("is a candidate and is not served", text)
+
+    def test_docs_say_the_profile_is_a_conditionally_served_candidate_and_state_the_new_rules(self):
         def squashed(path):
             return " ".join((ROOT / path).read_text().split())
         readme, doc = squashed("README.md"), squashed("docs/reference/hub-sync.md")
         self.assertIn("The candidate `hub-sync-v1@1.5.0` adds a live overlay", readme)
-        self.assertIn("`sync.live` capability) to a PhysicalV3 head; no Hub serves it yet.", readme)
         self.assertIn("`profiles/hub-sync-v1/1.5.0/` — candidate live overlay", readme)
-        self.assertIn("is a candidate that adds a live overlay to a PhysicalV3 head. No Hub serves it yet. A Hub lists the "
-                      "discovery capability `sync.live` if and only if it serves the overlay and the discovery profile it "
-                      "names defines that token; a Hub that does not serve the overlay answers the 1.5 selector with an "
-                      "empty `406`.", doc)
+        self.assertIn("A Hub lists the discovery capability `sync.live` if and only if it serves the overlay and the "
+                      "discovery profile it names defines that token; a Hub that does not serve the overlay answers the "
+                      "1.5 selector with an empty `406`.", doc)
         self.assertIn(DOC_CAPABILITY_SENTENCE, doc)
         self.assertIn(DOC_RETENTION_SENTENCE, doc)
         self.assertIn(DOC_WATERMARK_SENTENCE, doc)

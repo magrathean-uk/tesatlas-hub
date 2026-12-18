@@ -931,11 +931,11 @@ async fn c9_st33_cache_guard() {
         cache
             .lookup_with_egress_guard(10.5, 21.5, Duration::from_secs(2), &TestGuard(true))
             .await,
-        Err(TerrainCacheError::BadResponse)
+        Err(TerrainCacheError::TileUnavailable)
     ));
     assert!(matches!(
         cache.get_with_egress_guard(b, &TestGuard(true)).await,
-        Err(TerrainCacheError::BadResponse)
+        Err(TerrainCacheError::TileUnavailable)
     ));
     assert_eq!(
         *requests.lock().unwrap(),
@@ -1464,4 +1464,154 @@ async fn c9_st53_breaker() {
         BreakerState::HalfOpen { permit_held: false }
     );
     assert!(state.memo.entries.is_empty());
+}
+
+async fn terrain_response_fixture() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    CacheTileSource,
+    Arc<Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::{
+        Router,
+        body::Body,
+        http::{StatusCode, Uri},
+        response::Response,
+        routing::any,
+    };
+    use std::io::Write;
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let counter = requests.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        "/{*path}",
+        any(move |uri: Uri| {
+            counter.lock().unwrap().push(uri.path().to_owned());
+            async move {
+                let path = uri.path();
+                if path.ends_with("N10E023.hgt.gz") {
+                    let mut gzip =
+                        flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                    gzip.write_all(&bytes()).unwrap();
+                    return Response::new(Body::from(gzip.finish().unwrap()));
+                }
+                let status =
+                    if path.ends_with("N10E022.hgt.gz") || path.ends_with("N10E024.hgt.zip") {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    } else {
+                        StatusCode::NOT_FOUND
+                    };
+                Response::builder()
+                    .status(status)
+                    .body(Body::empty())
+                    .unwrap()
+            }
+        }),
+    );
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let data = crate::private_tempdir().unwrap();
+    let root = crate::private_tempdir().unwrap();
+    let cache = TerrainCache::new(TerrainCacheOptions {
+        root: root.path().to_owned(),
+        store: HubStore::initialize(data.path()).unwrap(),
+        min_free_bytes: 1,
+        max_cache_bytes: 512 * 1024 * 1024,
+        connect_timeout: Duration::from_secs(3),
+        read_timeout: Duration::from_secs(3),
+        aws_base: format!("{base}aws/"),
+        esa_base: format!("{base}esa/"),
+        free_space_override: Some(u64::MAX),
+    })
+    .unwrap();
+    (data, root, CacheTileSource { cache }, requests, server)
+}
+
+#[tokio::test]
+async fn two_confirmed_absences_leave_the_next_tile_available() {
+    let _serial = super::TERRAIN_CACHE_TEST_SERIAL.lock().await;
+    let (_data, _root, source, requests, server) = terrain_response_fixture().await;
+    let mut state = TerrainWorkerState::default();
+    let clock = AcquisitionClock::new();
+    let guard = TestGuard(true);
+    for name in ["N10E020", "N10E021"] {
+        let tile = id(name);
+        failed(
+            acquire_group(&mut state, &source, &guard, &clock, tile).await,
+            "tile_unavailable",
+            FailureClass::Absent,
+        );
+        assert!(breaker(&state).2.is_empty());
+        assert_eq!(breaker(&state).0, BreakerState::Closed);
+        failed(
+            acquire_group(&mut state, &source, &guard, &clock, tile).await,
+            "tile_unavailable",
+            FailureClass::Absent,
+        );
+    }
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    assert!(matches!(
+        acquire_group(&mut state, &source, &guard, &clock, id("N10E023")).await,
+        GroupAcquisition::Tile(_)
+    ));
+    assert_eq!(requests.lock().unwrap().len(), 5);
+    for name in ["N10E022", "N10E024"] {
+        let mut mixed = TerrainWorkerState::default();
+        failed(
+            acquire_group(&mut mixed, &source, &guard, &clock, id(name)).await,
+            "invalid_response",
+            FailureClass::Provider,
+        );
+        assert_eq!(breaker(&mixed).2.len(), 1);
+    }
+    assert_eq!(requests.lock().unwrap().len(), 9);
+    server.abort();
+}
+
+#[tokio::test]
+async fn evicted_between_cache_probe_and_read_rechecks_provider_backoff() {
+    struct Evict(std::path::PathBuf);
+    impl EgressGuard for Evict {
+        fn assert_egress_allowed(&self) -> Result<(), EgressGuardError> {
+            if self.0.exists() {
+                std::fs::remove_file(&self.0).unwrap();
+            }
+            Ok(())
+        }
+    }
+    let _serial = super::TERRAIN_CACHE_TEST_SERIAL.lock().await;
+    let (data, root, source, requests, server) = terrain_response_fixture().await;
+    let tile = id("N10E020");
+    let path = root.path().join("N10E020.hgt");
+    std::fs::write(&path, bytes()).unwrap();
+    HubStore::initialize(data.path())
+        .unwrap()
+        .record_terrain_tile_digest(&tile.name(), &hgt(tile).sha256_hex().unwrap(), T0)
+        .unwrap();
+    assert!(source.cache.has_cached_tile(&tile).await);
+    let mut state = TerrainWorkerState::default();
+    state.breaker.lock().unwrap().state = BreakerState::Open {
+        until_ms: T0 + 10_000,
+    };
+    let before = breaker(&state);
+    let result = acquire_group(
+        &mut state,
+        &source,
+        &Evict(path.clone()),
+        &AcquisitionClock::new(),
+        tile,
+    )
+    .await;
+    assert!(!path.exists());
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "a positive cache probe cannot authorise a download"
+    );
+    assert!(matches!(result, GroupAcquisition::Deferred));
+    assert_eq!(breaker(&state), before);
+    assert!(state.memo.entries.is_empty());
+    server.abort();
 }

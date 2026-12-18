@@ -1,0 +1,209 @@
+{
+  "cases": [
+    {
+      "id": "stable19-1.8.0-1",
+      "selectors": [
+        "hub-sync-v1@1.8.0"
+      ],
+      "supported_schemas": [
+        "2.1,2.2"
+      ],
+      "chunk_count": 1,
+      "eligible": true,
+      "expect": "stable"
+    },
+    {
+      "id": "stable19-1.9.0-1",
+      "selectors": [
+        "hub-sync-v1@1.9.0"
+      ],
+      "supported_schemas": [
+        "2.1,2.2"
+      ],
+      "chunk_count": 1,
+      "eligible": true,
+      "expect": "stable"
+    },
+    {
+      "id": "stable19-1.8.0-2",
+      "selectors": [
+        "hub-sync-v1@1.8.0"
+      ],
+      "supported_schemas": [
+        "2.1,2.2"
+      ],
+      "chunk_count": 2,
+      "eligible": true,
+      "expect": "refused"
+    },
+    {
+      "id": "stable19-1.9.0-2",
+      "selectors": [
+        "hub-sync-v1@1.9.0"
+      ],
+      "supported_schemas": [
+        "2.1,2.2"
+      ],
+      "chunk_count": 2,
+      "eligible": true,
+      "expect": "stable"
+    },
+    {
+      "id": "stable19-1.8.0-1771",
+      "selectors": [
+        "hub-sync-v1@1.8.0"
+      ],
+      "supported_schemas": [
+        "2.1,2.2"
+      ],
+      "chunk_count": 1771,
+      "eligible": true,
+      "expect": "refused"
+    },
+    {
+      "id": "stable19-1.9.0-1771",
+      "selectors": [
+        "hub-sync-v1@1.9.0"
+      ],
+      "supported_schemas": [
+        "2.1,2.2"
+      ],
+      "chunk_count": 1771,
+      "eligible": true,
+      "expect": "stable"
+    },
+    {
+      "id": "stable19-1.8.0-1772",
+      "selectors": [
+        "hub-sync-v1@1.8.0"
+      ],
+      "supported_schemas": [
+        "2.1,2.2"
+      ],
+      "chunk_count": 1772,
+      "eligible": true,
+      "expect": "refused"
+    },
+    {
+      "id": "stable19-1.9.0-1772",
+      "selectors": [
+        "hub-sync-v1@1.9.0"
+      ],
+      "supported_schemas": [
+        "2.1,2.2"
+      ],
+      "chunk_count": 1772,
+      "eligible": true,
+      "expect": "refused"
+    },
+    {
+      "id": "stable19-missing-schema",
+      "selectors": [
+        "hub-sync-v1@1.9.0"
+      ],
+      "supported_schemas": [],
+      "chunk_count": 2,
+      "eligible": true,
+      "expect": "refused"
+    },
+    {
+      "id": "stable19-short-schema",
+      "selectors": [
+        "hub-sync-v1@1.9.0"
+      ],
+      "supported_schemas": [
+        "2.2"
+      ],
+      "chunk_count": 2,
+      "eligible": true,
+      "expect": "refused"
+    },
+    {
+      "id": "stable19-duplicate-schema",
+      "selectors": [
+        "hub-sync-v1@1.9.0"
+      ],
+      "supported_schemas": [
+        "2.1,2.2",
+        "2.1,2.2"
+      ],
+      "chunk_count": 2,
+      "eligible": true,
+      "expect": "refused"
+    },
+    {
+      "id": "stable19-duplicate-selector",
+      "selectors": [
+        "hub-sync-v1@1.9.0",
+        "hub-sync-v1@1.9.0"
+      ],
+      "supported_schemas": [
+        "2.1,2.2"
+      ],
+      "chunk_count": 2,
+      "eligible": true,
+      "expect": "refused"
+    },
+    {
+      "id": "stable19-mixed-selectors",
+      "selectors": [
+        "hub-sync-v1@1.8.0",
+        "hub-sync-v1@1.9.0"
+      ],
+      "supported_schemas": [
+        "2.1,2.2"
+      ],
+      "chunk_count": 2,
+      "eligible": true,
+      "expect": "refused"
+    },
+    {
+      "id": "stable19-unknown",
+      "selectors": [
+        "hub-sync-v1@1.10.0"
+      ],
+      "supported_schemas": [
+        "2.1,2.2"
+      ],
+      "chunk_count": 2,
+      "eligible": true,
+      "expect": "refused"
+    },
+    {
+      "id": "stable19-unverified",
+      "selectors": [
+        "hub-sync-v1@1.9.0"
+      ],
+      "supported_schemas": [
+        "2.1,2.2"
+      ],
+      "chunk_count": 2,
+      "eligible": false,
+      "expect": "refused"
+    },
+    {
+      "id": "stable19-unavailable",
+      "selectors": [
+        "hub-sync-v1@1.9.0"
+      ],
+      "supported_schemas": [
+        "2.1,2.2"
+      ],
+      "chunk_count": 0,
+      "eligible": false,
+      "expect": "refused"
+    },
+    {
+      "id": "stable19-head-bound",
+      "selectors": [
+        "hub-sync-v1@1.4.0"
+      ],
+      "supported_schemas": [
+        "2.1,2.2"
+      ],
+      "chunk_count": 2,
+      "eligible": true,
+      "expect": "head_bound"
+    }
+  ]
+}

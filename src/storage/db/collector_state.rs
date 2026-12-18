@@ -228,8 +228,9 @@ pub(crate) struct CollectorLifecycleSnapshot {
 pub(crate) enum DiscoveryAction {
     /// Store nothing: the state equals what the lifecycle already holds.
     Skip,
-    /// Store only the car's current discovery row: the state equals the
-    /// lifecycle's last reachability but the car has no such row.
+    /// Update only the current discovery row when the lifecycle already
+    /// knows this reachability. This fills a missing row or refreshes it
+    /// alongside a full read of the same online car.
     WriteCurrentOnly,
     /// Deliver the discovery to the lifecycle (raw row, current row, projection).
     Deliver,
@@ -555,6 +556,8 @@ impl HubStore {
     where
         E: From<StoreError>,
     {
+        #[cfg(target_os = "linux")]
+        self.check_recording_space(false);
         let mut connection = self.open()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -814,11 +817,11 @@ impl HubStore {
     }
 
     /// The lease acquisition's part of C3 R8 (B2 round 3, MIG-R3-1; B2 apply, K1),
-    /// inside the acquisition's transaction. Replacing an expired predecessor's lease
+    /// inside the acquisition's transaction. Replacing a previous lease
     /// overwrites its heartbeat, which is the only record of when it fell silent, and
     /// the start's own downtime record is a separate commit that can fail after the
     /// acquisition. So the evidence is made durable in the acquisition itself: when
-    /// the lease being replaced has expired and no account-level `hub_stopped` or
+    /// the lease expired or its holder exited and no account-level `hub_stopped` or
     /// `hub_down` gap is open, an open account-level `hub_down` gap starts at the
     /// predecessor's heartbeat, whatever the silence so far (created now, no end, no
     /// notification, alerting when a car was awake at the persisted phases, as the
@@ -834,6 +837,7 @@ impl HubStore {
     pub(crate) fn record_predecessor_downtime_in_transaction(
         transaction: &Transaction<'_>,
         now_ms: i64,
+        predecessor_exited: bool,
     ) -> Result<bool, StoreError> {
         let predecessor: Option<(i64, i64)> = transaction
             .query_row(
@@ -848,7 +852,13 @@ impl HubStore {
             return Ok(false);
         };
         if lease_until_ms > now_ms {
-            return Ok(false);
+            if !predecessor_exited || heartbeat_ms > now_ms {
+                return Ok(false);
+            }
+            // The same-directory lifetime proof survives neither a clean
+            // release nor expiry. Record each replacement even when an
+            // existing gap spans it or a brief silence will be suppressed.
+            RecorderLocalRecovery::record(transaction, heartbeat_ms, now_ms)?;
         }
         let open_account_gap: bool = transaction
             .query_row(
@@ -1037,7 +1047,7 @@ impl HubStore {
         let open_stop: Option<i64> = transaction
             .query_row(
                 "SELECT gap_id FROM collection_gaps
-                  WHERE kind = 'hub_stopped' AND ended_at_ms IS NULL
+                  WHERE kind = 'hub_stopped' AND vehicle_id IS NULL AND ended_at_ms IS NULL
                   ORDER BY gap_id LIMIT 1",
                 [],
                 |row| row.get(0),
@@ -1406,7 +1416,7 @@ impl HubStore {
         &self,
         vehicle_id: Uuid,
     ) -> Result<CollectorLifecycleSnapshot, StoreError> {
-        let mut connection = self.open()?;
+        let mut connection = self.open_read_only_connection()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Deferred)
             .map_err(StoreError::Begin)?;

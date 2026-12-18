@@ -361,3 +361,42 @@ fn broken_drive_repair_plan_p2_changed_sample_field_changes_the_input_digest() {
     assert_eq!(before.rows[1].input_digest(), after.rows[1].input_digest(), "the destination is unchanged");
     assert_ne!(before.capture_digest(), after.capture_digest());
 }
+
+#[test]
+fn unrelated_history_does_not_capture_repair_samples() {
+    // The successor of a fragment is determined by (time, id), independent
+    // of input order. Its neighbours still identify the boundary.
+    let drives = [
+        drive(14, T0 + 600_000, Some(T0 + 640_000), Some(3.0)),
+        drive(12, T0, None, None),
+        drive(11, T0 - 120_000, Some(T0 - 10_000), Some(1.0)),
+        drive(13, T0, Some(T0 + 360_000), Some(2.0)),
+    ];
+    let mut c = BrokenDriveCandidateCapture::new(&drives, 1);
+    for id in [14, 13, 12, 11] {
+        c.observe_position(&position(id + 1_000, Some(id), T0 + id, 50.0));
+    }
+    for id in [11, 14] {
+        let other = &c.drives[&id];
+        assert_eq!(other.sample_count, 0);
+        assert!(other.first_sample.is_none() && other.last_sample.is_none());
+    }
+    let index = c.finish();
+    assert_eq!(
+        index
+            .rows
+            .iter()
+            .map(|row| row.drive_id)
+            .collect::<Vec<_>>(),
+        [12, 13]
+    );
+    assert_eq!(index.rows[0].previous_drive_id, Some(11));
+    assert_eq!(index.rows[1].next_drive_id, Some(14));
+    assert!(index.rows.iter().all(|row| row.sample_count == 1
+        && row.first_sample.is_some()
+        && row.last_sample.is_some()));
+    let mut complete = BrokenDriveCandidateCapture::new(&drives[..1], 1);
+    complete.observe_position(&position(1_014, Some(14), T0 + 600_000, 50.0));
+    assert!(complete.drives[&14].first_sample.is_none());
+    assert!(complete.finish().rows.is_empty());
+}

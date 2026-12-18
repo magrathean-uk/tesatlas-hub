@@ -14,6 +14,7 @@ pub(super) const HUB_SYNC_PROFILE_15: &str = "hub-sync-v1@1.5.0";
 /// Stable chunks: the bootstrap manifest of the same head, cut into
 /// month-keyed packs that name no head. Selected for the manifest only.
 pub(super) const HUB_SYNC_PROFILE_18: &str = "hub-sync-v1@1.8.0";
+pub(super) const HUB_SYNC_PROFILE_19: &str = "hub-sync-v1@1.9.0";
 pub(super) const PHYSICAL_DELTA_FORMAT: &str = "teslatlas-physical-v3-delta-v1"; // rename:keep (the App switches in lockstep, DEC-160)
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,12 +219,18 @@ enum CurrentCheckpoint<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StableLayout {
+    RootsOnly,
+    RootsFirst,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BootstrapSelection {
     Legacy,
     Selected,
     Selected14,
     Selected15,
-    Selected18,
+    Stable(StableLayout),
     Unsupported,
 }
 
@@ -246,7 +253,11 @@ pub(super) fn bootstrap_selection(headers: &HeaderMap) -> BootstrapSelection {
     } else if has_exact_single_header(headers, SYNC_PROFILE_HEADER, HUB_SYNC_PROFILE_18.as_bytes())
         && has_exact_single_header(headers, SUPPORTED_SCHEMAS_HEADER, b"2.1,2.2")
     {
-        BootstrapSelection::Selected18
+        BootstrapSelection::Stable(StableLayout::RootsOnly)
+    } else if has_exact_single_header(headers, SYNC_PROFILE_HEADER, HUB_SYNC_PROFILE_19.as_bytes())
+        && has_exact_single_header(headers, SUPPORTED_SCHEMAS_HEADER, b"2.1,2.2")
+    {
+        BootstrapSelection::Stable(StableLayout::RootsFirst)
     } else {
         BootstrapSelection::Unsupported
     }
@@ -284,6 +295,7 @@ pub(super) async fn bootstrap_manifest(
                     scope,
                     vehicle_id,
                     &admission.receipt_id,
+                    Some(crate::db::BundleShape::HeadBound),
                     physical_offers(&admission),
                 ) {
                     Ok(true) => {}
@@ -294,7 +306,6 @@ pub(super) async fn bootstrap_manifest(
                     Ok(false) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
                     Err(response) => return response,
                 }
-                record_head_bound_bootstrap(state, scope, vehicle_id);
                 return signed_control_response(
                     StatusCode::OK,
                     &Manifest22Payload {
@@ -328,14 +339,6 @@ pub(super) async fn bootstrap_manifest(
         .await
 }
 
-/// A later bundle of this device for the head follows the head-bound
-/// manifest it was just given (hub-sync-v1@1.8.0 shares the manifest id).
-fn record_head_bound_bootstrap(state: &AppState, scope: VehicleScope, vehicle_id: Uuid) {
-    if let VehicleScope::Device(device_id) = scope {
-        state.pack_cache.stable_bootstraps.record_head_bound(device_id, vehicle_id);
-    }
-}
-
 /// A chunk of a vehicle's served physical head for the pack route: a
 /// head-bound pack, or a stable chunk of its hub-sync-v1@1.8.0 manifest.
 pub(super) fn current_physical_pack(
@@ -350,17 +353,31 @@ pub(super) fn current_physical_pack(
     }
 }
 
-/// The hub-sync-v1@1.8.0 bootstrap: the signed schema 2.2 manifest of the
+/// The stable bootstrap: the signed schema 2.2 manifest of the
 /// vehicle's public physical head, naming its stable chunks instead of its
 /// head-bound packs. Every member but `chunks` is the 1.3/1.4 manifest's. A
 /// head with no stable chunks (published before this release, or its stable
 /// build failed), a vehicle with no public physical head and a Hub without a
 /// signing key all answer with the empty `406` of an unserved selector, so a
 /// client falls back to the selector it used before, once.
-pub(super) fn bootstrap_manifest_stable(
+pub(super) async fn bootstrap_manifest_stable(
     state: &AppState,
     scope: VehicleScope,
     vehicle_id: Uuid,
+    layout: StableLayout,
+) -> Response {
+    state
+        .sync_control_response(move |state| {
+            verified_stable_manifest(&state, scope, vehicle_id, layout)
+        })
+        .await
+}
+
+fn verified_stable_manifest(
+    state: &AppState,
+    scope: VehicleScope,
+    vehicle_id: Uuid,
+    layout: StableLayout,
 ) -> Response {
     let Some(signing) = state.manifest_signing.as_deref() else {
         tracing::error!(%vehicle_id, "manifest signing key is unavailable");
@@ -390,11 +407,31 @@ pub(super) fn bootstrap_manifest_stable(
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         };
+        // Both generations of the 1.8 reader recognise a single roots
+        // chunk. Only 1.9 explicitly accepts rootless month chunks. Refuse
+        // before an offer can change the device's previous bundle selection.
+        if layout == StableLayout::RootsOnly && chunks.len() != 1 {
+            return unavailable_bootstrap_manifest();
+        }
+        match state.store.stable_chunks_match_head(
+            vehicle_id,
+            admission.snapshot_id,
+            &admission.manifest.chunks,
+            &chunks,
+        ) {
+            Ok(true) => {}
+            Ok(false) => return unavailable_bootstrap_manifest(),
+            Err(error) => {
+                tracing::error!(%error, %vehicle_id, "cannot verify stable chunk witness");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        }
         match record_pack_offers(
             state,
             scope,
             vehicle_id,
             &admission.receipt_id,
+            Some(crate::db::BundleShape::Stable),
             chunks
                 .iter()
                 .map(|chunk| (chunk.sha256, crate::db::PackOfferKind::Physical)),
@@ -406,12 +443,6 @@ pub(super) fn bootstrap_manifest_stable(
             }
             Ok(false) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
             Err(response) => return response,
-        }
-        if let VehicleScope::Device(device_id) = scope {
-            state
-                .pack_cache
-                .stable_bootstraps
-                .record(device_id, vehicle_id, admission.snapshot_id);
         }
         return signed_control_response(
             StatusCode::OK,
@@ -662,7 +693,7 @@ fn parse_live_changes_since_request(
 }
 
 fn validate_physical_changes_since_request(
-    request: PhysicalChangesSinceRequest,
+    mut request: PhysicalChangesSinceRequest,
 ) -> Result<PhysicalChangesSinceRequest, RequestValidationError> {
     if request.base_manifest_schema != "2.2"
         || request.schema_version_range.minimum != "2.2"
@@ -684,6 +715,13 @@ fn validate_physical_changes_since_request(
         || !(1..=MAX_I_JSON_INTEGER as i64).contains(&request.source.selected_car_id)
     {
         return Err(RequestValidationError::InvalidRequest);
+    }
+    // Both spellings identify the same format. Signed 1.4 and 1.5 retry
+    // instructions must use the spelling in the published profile.
+    if let [format] = request.accepted_changed_set_formats.as_mut_slice()
+        && format != PHYSICAL_DELTA_FORMAT
+    {
+        PHYSICAL_DELTA_FORMAT.clone_into(format);
     }
     Ok(request)
 }
@@ -796,9 +834,13 @@ fn serve_changes_since(
         }
     };
     // A base too large for one 2.1 pack serves no 2.1 checkpoint of its
-    // own, but a retired 2.1 checkpoint still gets its signed rebase.
+    // own. Distinguish a known but unservable head from a retired
+    // checkpoint (signed rebase) and a receipt never issued (422).
     let base_pack = admitted_schema_21_base(&lineage);
-    if let Some(checkpoint) = base_pack.and_then(|_| resolve_current_checkpoint(&lineage, &request)) {
+    if let Some(checkpoint) = resolve_current_checkpoint(&lineage, &request) {
+        if base_pack.is_none() {
+            return schema_range_unsupported();
+        }
         return match checkpoint {
             CurrentCheckpoint::Changed(delta) => {
                 if !pack_is_admitted(&delta.pack) || !sequence_is_admitted(delta.to_sequence) {
@@ -838,7 +880,6 @@ fn serve_changes_since(
 
     let receipt = match request.base_receipt_id.parse::<Sha256Digest>() {
         Ok(receipt) => receipt,
-        Err(_) if base_pack.is_none() => return schema_range_unsupported(),
         Err(_) => return unknown_base_receipt(),
     };
     match state.store.retired_lineage_contains_checkpoint(
@@ -849,7 +890,6 @@ fn serve_changes_since(
         Ok(true) if base_pack.is_none() => {
             retired_21_checkpoint_physical_rebase(state, scope, vehicle_id, &lineage, request, signing)
         }
-        Ok(false) if base_pack.is_none() => schema_range_unsupported(),
         Ok(true) => {
             let Some(base_pack) = base_pack else {
                 return schema_range_unsupported();
@@ -1087,7 +1127,14 @@ pub(super) fn bootstrap_manifest_live(state: &AppState, scope: VehicleScope, veh
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         };
-        match record_pack_offers(state, scope, vehicle_id, &admission.receipt_id, physical_offers(&admission)) {
+        match record_pack_offers(
+            state,
+            scope,
+            vehicle_id,
+            &admission.receipt_id,
+            Some(crate::db::BundleShape::HeadBound),
+            physical_offers(&admission),
+        ) {
             Ok(true) => {}
             Ok(false) if !reselected => {
                 reselected = true;
@@ -1096,7 +1143,6 @@ pub(super) fn bootstrap_manifest_live(state: &AppState, scope: VehicleScope, veh
             Ok(false) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
             Err(response) => return response,
         }
-        record_head_bound_bootstrap(state, scope, vehicle_id);
         return match signing.signed_physical_manifest_document_live(&admission) {
             Ok(bytes) => bounded_control_json_bytes(StatusCode::OK, bytes, false)
                 .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response()),
@@ -1539,6 +1585,7 @@ pub(super) fn record_pack_offers(
     scope: VehicleScope,
     vehicle_id: Uuid,
     head_receipt_id: &str,
+    bootstrap: Option<crate::db::BundleShape>,
     offers: impl IntoIterator<Item = (Sha256Digest, crate::db::PackOfferKind)>,
 ) -> Result<bool, Response> {
     let VehicleScope::Device(device_id) = scope else {
@@ -1551,7 +1598,9 @@ pub(super) fn record_pack_offers(
     let now_ms = current_epoch_ms().map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
     match state
         .store
-        .record_pack_offers_at(device_id, vehicle_id, head_receipt_id, &offers, now_ms)
+        .record_response_offers_at(
+            device_id, vehicle_id, crate::db::OfferHead { receipt_id: head_receipt_id, bootstrap }, &offers, now_ms,
+        )
     {
         Ok(crate::db::PackOfferRecord::Recorded) => Ok(true),
         Ok(crate::db::PackOfferRecord::HeadMoved) => Ok(false),
@@ -1572,7 +1621,7 @@ fn require_pack_offers(
     head_receipt_id: &str,
     offers: impl IntoIterator<Item = (Sha256Digest, crate::db::PackOfferKind)>,
 ) -> Result<(), Response> {
-    match record_pack_offers(state, scope, vehicle_id, head_receipt_id, offers)? {
+    match record_pack_offers(state, scope, vehicle_id, head_receipt_id, None, offers)? {
         true => Ok(()),
         false => Err(StatusCode::SERVICE_UNAVAILABLE.into_response()),
     }

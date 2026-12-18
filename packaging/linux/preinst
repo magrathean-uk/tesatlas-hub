@@ -189,7 +189,9 @@ stop_if_active() {
 }
 
 start_after_reset() {
-    systemctl reset-failed "$1" && systemctl start "$1"
+    # A disabled unit can be unloaded after a stop. Still try to start it.
+    systemctl reset-failed "$1" 2>/dev/null || true
+    systemctl start "$1"
 }
 
 # A copy keeps the original owner and mode: a rollback must not widen them.

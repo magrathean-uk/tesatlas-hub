@@ -628,33 +628,64 @@ fn design_later_98_offer_byte_budgets_cap_each_device_and_the_store() {
     assert!(objects.len() >= 3, "the fixture offers at least three objects");
     let size = |index: usize| catalogued_bytes(store, objects[index].digest);
     let at = fixture.now_ms + 10;
-    let offer = |device: Uuid, budgets: PackOfferBudgets| {
+    let offer = |device: Uuid, budgets: PackOfferBudgets, at: i64| {
         store
-            .record_pack_offers_with_budgets_at(device, vehicle_id, &head, &objects, at, budgets)
+            .record_pack_offers_with_budgets_at(
+                device,
+                vehicle_id,
+                OfferHead {
+                    receipt_id: &head,
+                    bootstrap: None,
+                },
+                &objects,
+                at,
+                budgets,
+            )
             .expect("offer is served")
     };
     // Device cap: only the first object fits; the response is still served.
     let device_cap = PackOfferBudgets { device_bytes: size(0), store_bytes: i64::MAX };
-    assert_eq!(offer(fixture.other_device, device_cap), PackOfferRecord::Recorded);
+    assert_eq!(offer(fixture.other_device, device_cap, at), PackOfferRecord::Recorded);
     assert!(leased(&fixture, fixture.other_device, objects[0].digest, at));
     for later in &objects[1..] {
         assert!(!leased(&fixture, fixture.other_device, later.digest, at));
     }
-    // A re-offer of the leased object is not charged again.
-    assert_eq!(offer(fixture.other_device, device_cap), PackOfferRecord::Recorded);
-    assert!(leased(&fixture, fixture.other_device, objects[0].digest, at));
+    // Re-offer later at the same cap and probe beyond the original lease.
+    let renewed = at + 100;
+    assert_eq!(
+        offer(fixture.other_device, device_cap, renewed),
+        PackOfferRecord::Recorded
+    );
+    assert!(leased(
+        &fixture,
+        fixture.other_device,
+        objects[0].digest,
+        renewed
+    ));
     // Store cap: the first object is already held across the store, so a
     // third device fits it and the second object, and nothing after.
-    let third = pair(store, "third phone", at);
+    let third = pair(store, "third phone", renewed);
     let store_cap = PackOfferBudgets { device_bytes: i64::MAX, store_bytes: size(0) + size(1) };
-    assert_eq!(offer(third, store_cap), PackOfferRecord::Recorded);
-    assert!(leased(&fixture, third, objects[0].digest, at));
-    assert!(leased(&fixture, third, objects[1].digest, at));
+    assert_eq!(offer(third, store_cap, renewed), PackOfferRecord::Recorded);
+    assert!(leased(&fixture, third, objects[0].digest, renewed));
+    assert!(leased(&fixture, third, objects[1].digest, renewed));
     for later in &objects[2..] {
         if objects[..2].iter().all(|held| held.digest != later.digest) {
-            assert!(!leased(&fixture, third, later.digest, at));
+            assert!(!leased(&fixture, third, later.digest, renewed));
         }
     }
+    assert!(leased(
+        &fixture,
+        fixture.other_device,
+        objects[0].digest,
+        at + RETENTION
+    ));
+    assert!(!leased(
+        &fixture,
+        fixture.other_device,
+        objects[0].digest,
+        renewed + RETENTION
+    ));
     // The shipped budgets are 1 GiB per device and 4 GiB per store.
     assert_eq!((MAX_LEASED_BYTES_PER_DEVICE, MAX_LEASED_BYTES_PER_STORE), (1 << 30, 4 << 30));
 }
@@ -718,7 +749,10 @@ fn design_later_98_byte_budgets_count_expired_leases_inside_their_grace() {
             .record_pack_offers_with_budgets_at(
                 device,
                 vehicle_id,
-                &head,
+                OfferHead {
+                    receipt_id: &head,
+                    bootstrap: None,
+                },
                 &objects[object..=object],
                 at,
                 budgets,
@@ -753,4 +787,79 @@ fn design_later_98_byte_budgets_count_expired_leases_inside_their_grace() {
     let after = start + RETENTION + GRACE + 1;
     assert_eq!(offer(fixture.other_device, 1, after, device_cap), PackOfferRecord::Recorded);
     assert_eq!((rows(0), rows(1)), (0, 1));
+}
+
+#[test]
+fn another_offer_keeps_the_expired_rotated_pack_out_of_encrypted_backup() {
+    use crate::data_recovery::{
+        EncryptedBackupRequest, TestKdfParams, create_encrypted_backup, restore_encrypted_backup,
+    };
+    let f = rotated(1);
+    let store = &f.store;
+    let old = f.delta_digests[0];
+    let current = f.current.manifest.chunks[0].sha256;
+    assert!(leased(&f, f.device, old, f.now_ms + 10));
+    // Age the lease, leaving its file for a later storage sweep.
+    assert_eq!(
+        store
+            .open()
+            .unwrap()
+            .execute(
+                "UPDATE device_pack_offers SET offered_at_ms=1,expires_at_ms=2 WHERE sha256=?1",
+                [old.to_string()],
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .record_pack_offers_at(
+                f.other_device,
+                f.binding.vehicle_id,
+                &f.current.receipt_id,
+                &[PackOffer {
+                    digest: current,
+                    kind: PackOfferKind::Physical
+                }],
+                f.now_ms + 20
+            )
+            .unwrap(),
+        PackOfferRecord::Recorded
+    );
+    assert!(object(store, old).is_file());
+    assert!(leased(&f, f.other_device, current, f.now_ms + 20));
+    let outside = crate::private_tempdir().unwrap();
+    let destination = crate::private_tempdir().unwrap();
+    let stray = prepared_object(&f, 0xa3);
+    let password = uuid::Uuid::new_v4().to_string();
+    let mut request = EncryptedBackupRequest::new(destination.path(), &password);
+    request.kdf = TestKdfParams {
+        memory_kib: 64,
+        passes: 1,
+        lanes: 1,
+    };
+    request.chunk_bytes = 4096;
+    let archive = create_encrypted_backup(store, &request).unwrap();
+    let restored = outside.path().join("restored");
+    restore_encrypted_backup(&archive.path, &password, &restored).unwrap();
+    let pack = |digest: Sha256Digest| {
+        restored
+            .join("packs/sha256")
+            .join(format!("{digest}.sqlite.zst"))
+    };
+    assert!(pack(current).is_file());
+    assert!(pack(stray).is_file());
+    assert!(!pack(old).exists());
+    assert!(object(store, old).is_file());
+    assert!(
+        !leased(&f, f.device, old, 1),
+        "a clock step cannot revive the expired lease"
+    );
+    let expired =
+        || expired_lease_only_pack_digests(&store.open().unwrap(), f.now_ms + 30).unwrap();
+    assert!(expired().contains(&old.to_string()));
+    store.reclaim_storage_at(f.now_ms + 30).unwrap();
+    assert!(!object(store, old).exists());
+    assert!(object(store, current).is_file());
+    assert!(!expired().contains(&old.to_string()));
 }

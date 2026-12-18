@@ -89,8 +89,7 @@ fn publish_import_base_in_transaction(
             transaction,
             vehicle_id,
             car_id,
-            materialisation.car,
-            materialisation.drives,
+            materialisation,
             ImportedProjectionRows::Attached,
             if let Some(BaseReplacement::Import(_)) = replacement {
                 PriorImportedDriveRows::Durable
@@ -143,7 +142,7 @@ fn publish_import_base_in_transaction(
         manifest.head_sequence,
         binding.selected_car_id,
         transfer,
-        true,
+        ProjectionInstall::Base,
     )?;
     if retain_legacy_inventory {
         replace_source_db_import_projection_inventory_from_attached_in_transaction(

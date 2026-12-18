@@ -2,6 +2,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import shutil
 from pathlib import Path
 import sqlite3
 import struct
@@ -30,6 +31,98 @@ class HubSyncProfileTests(unittest.TestCase):
 
     def fixture(self, name):
         return json.loads((PROFILE / "examples" / (name + ".json")).read_text())
+
+    def test_named_422_cases_require_the_expected_error_code(self):
+        cases = json.loads((PROFILE / "cases.json").read_text())["cases"]
+        for name in ("unknown-base-receipt", "invalid-schema-range"):
+            case = next(item for item in cases if item["id"] == "changes-since-error-" + name)
+            fixtures = {case[key]: self.fixture(case[key].removesuffix("-v1"))
+                        for key in ("request_fixture", "response_fixture") if key in case}
+            self.assertEqual(self.sync._case_errors(case, fixtures, PROFILE), [])
+            for code in ("invalid_request", "invalid_schema_range", "unknown_base_receipt"):
+                if code != name.replace("-", "_"):
+                    with self.subTest(case=name, code=code):
+                        fixtures[case["response_fixture"]]["response"]["body"]["code"] = code
+                        self.assertEqual(self.sync._case_errors(case, fixtures, PROFILE),
+                                         ["sync error code does not match case"])
+
+    def test_raw_noop_406_checks_empty_bytes_and_cache_policy_before_json(self):
+        unavailable = self.fixture("sync-noop-unavailable")["response"]
+        status = unavailable["status"]
+        headers = {"Cache-Control": unavailable["headers"]["cache_control"]}
+        check = self.sync.validate_control_response_body
+        self.assertEqual(check(b"", "noop", status, VEHICLE_ID, headers), [])
+        for body, fields in [(b"{}", headers), (b" ", headers), (b"", {}), (b"", {"cache-control": "private"})]:
+            with self.subTest(body=body, fields=fields):
+                self.assertEqual(check(body, "noop", status, VEHICLE_ID, fields),
+                                 ["no-op unavailable must be empty no-store"])
+        receipt = self.fixture("sync-noop-signed")["receipt"]
+        self.assertEqual(check(json.dumps(receipt).encode(), "noop", 200, VEHICLE_ID), [])
+        self.assertEqual(check(b"", "noop", 200, VEHICLE_ID), ["response body is not valid JSON"])
+        self.assertEqual(check(b"", "manifest", status, VEHICLE_ID), ["response body is not valid JSON"])
+
+    def test_extra_fixture_and_unlisted_profile_files_are_not_admitted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profile = root / "profiles/hub-sync-v1/1.3.0"
+            shutil.copytree(PROFILE, profile)
+            tools = root / "tools"
+            tools.mkdir()
+            for name in ("build_hub_sync_profile.py", "fixture_sqlite.py"):
+                shutil.copy(ROOT / "tools" / name, tools)
+            check = [sys.executable, str(tools / "build_hub_sync_profile.py"), "--check"]
+            extra = profile / "examples/extra-valid.json"
+            document = self.fixture("changes-since-request")
+            document["fixture_id"] = "independent-unlisted-example"
+            extra.write_text(json.dumps(document))
+            for loader in (self.sync.load_profile, self.sync.load_fixtures, self.sync.run_fixture_cases):
+                with self.subTest(loader=loader.__name__), self.assertRaises(self.sync.ContractError):
+                    loader(profile)
+            result = subprocess.run(check, capture_output=True, timeout=90)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"unlisted", result.stderr)
+            extra.rename(profile / "unexpected.txt")
+            with self.assertRaises(self.sync.ContractError):
+                self.sync.load_profile(profile)
+            (profile / "unexpected.txt").unlink()
+            self.assertEqual(self.sync.load_profile(profile), self.sync.load_profile())
+            self.assertEqual(self.sync.load_fixtures(profile), self.sync.load_fixtures())
+            self.assertNotIn(document["fixture_id"], self.sync.load_fixtures(profile))
+            marker = profile / "examples/SHA256SUMS"
+            marker.write_text("")
+            with self.assertRaises(self.sync.ContractError):
+                self.sync.load_profile(profile)
+            marker.unlink()
+            target = profile / "examples/changes-since-request.json"
+            target.unlink()
+            target.symlink_to(PROFILE / "examples/changes-since-request.json")
+            with self.assertRaises(self.sync.ContractError):
+                self.sync.load_profile(profile)
+
+    def test_exact_builders_name_the_required_sqlite_writer_before_opening_a_database(self):
+        for name in ("build_hub_sync_profile.py", "build_hub_sync_14_profile.py"):
+            with self.subTest(name=name):
+                script = ROOT / "tools" / name
+                # Present a different runtime to both real entry points. Even a
+                # write invocation must fail before creating a database.
+                code = (
+                    "import runpy, sqlite3, sys\n"
+                    "sys.path.insert(0,sys.argv[1])\n"
+                    "sqlite3.sqlite_version = '3.54.0'\n"
+                    "def refuse_open(*args, **kwargs): raise AssertionError('database opened')\n"
+                    "sqlite3.connect = refuse_open\n"
+                    "sys.argv = sys.argv[2:]\n"
+                    "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+                )
+                for flag in ([], ["--check"]):
+                    result = subprocess.run(
+                        [sys.executable, "-B", "-c", code, str(script.parent), str(script), *flag],
+                        capture_output=True, text=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("requires SQLite 3.53.1", result.stderr)
+                    self.assertIn("found 3.54.0", result.stderr)
+                    self.assertNotIn("database opened", result.stderr)
 
     def test_bundle_is_deterministic_and_has_no_product_version_pin(self):
         result = subprocess.run([sys.executable, str(ROOT / "tools/build_hub_sync_profile.py"), "--check"], capture_output=True)

@@ -699,6 +699,26 @@ async fn sc58_a_new_run_starts_with_fresh_counters_jitter_and_correlation_id() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn continuous_recorder_limits_only_the_first_jitter_on_a_confirmed_wake() {
+    for (wake, expected) in [(true, millis(95)), (false, millis(950))] {
+        let peer = plan_peer(vec![Plan::ends(End::Close(1000)), Plan::hold()]).await;
+        let mut rig = Rig::for_peer(&peer, Creds::offline("tok-1"));
+        rig.jitter = vec![0.95, 0.0];
+        let started = Instant::now();
+        let mut run = rig.start_after_wake(wake);
+        peer.log.wait_for("accept", 2).await;
+        let times = peer.log.times("accept");
+        assert_eq!(times[0] - started, expected);
+        assert_eq!(
+            times[1] - times[0],
+            secs(1),
+            "retry spacing must stay intact"
+        );
+        run.shut_down().await.expect("shutdown");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn r42_the_first_attempt_of_a_run_waits_u_times_one_second() {
     for (draw, expected) in [
         (0.0, Duration::ZERO),

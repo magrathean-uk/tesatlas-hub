@@ -622,7 +622,9 @@ pub enum SourceDbProjectionStateError {
     },
     #[error("projection-state row limit exceeded ({maximum})")]
     RowLimitExceeded { maximum: u64 },
-    #[error("projection-state changed payload limit exceeded ({maximum} bytes)")]
+    #[error(
+        "changed rows exceed the projection-state spool limit of {maximum} bytes (separate from pack capacity)"
+    )]
     ChangedPayloadLimitExceeded { maximum: u64 },
     #[error(
         "projection-state changed payload row is too large ({payload_bytes} bytes; maximum {maximum})"

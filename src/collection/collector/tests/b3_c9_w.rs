@@ -752,9 +752,9 @@ async fn c9_st60_cadence() {
     );
     start(&mut w).await;
     settle().await;
-    while scalar(&s, "SELECT COUNT(*) FROM terrain_elevation_provenance") < 1000 {
-        tokio::task::yield_now().await;
-    }
+    let filled = || scalar(&s, "SELECT COUNT(*) FROM terrain_elevation_provenance");
+    settle_until(|| filled() >= 1000).await;
+    assert_eq!(filled(), 1000, "the first bounded batch must finish");
     settle().await;
     drain(&mut rx);
     advance(1_999).await;
@@ -2886,4 +2886,63 @@ async fn c9_worker_phase_log_error_dedup() {
     sender.send_modify(|status| status.last_error_code = None);
     w.log_status_phase();
     assert_eq!(log.lines("DEBUG", "terrain worker phase"), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn short_terrain_batches_rotate_without_waiting_for_another_wake() {
+    let _serial = SERIAL.lock().await;
+    let (d, s, first) = fixture(false);
+    let other = s
+        .register_source(&SourceDescriptor::new("owner_api_compat", "c9-other"), T0)
+        .unwrap();
+    let second = s
+        .register_vehicle(&VehicleDescriptor::new(other.source_id, "other"), T0)
+        .unwrap()
+        .vehicle_id;
+    assert_ne!(first, second);
+    seed(&s, first, vec![point(1, 1, 20.5, None)]);
+    seed(&s, second, vec![point(2, 2, 21.5, None)]);
+    let source = Source::new();
+    let (mut w, mut rx) = launch(
+        &s,
+        d.path(),
+        true,
+        Some(source.clone()),
+        Arc::new(TokioOffsetClock::new()),
+        access(),
+    );
+    start(&mut w).await;
+    let count = || {
+        scalar(
+            &s,
+            "SELECT COUNT(DISTINCT vehicle_id) FROM terrain_elevation_provenance WHERE elevation_m IS NOT NULL",
+        )
+    };
+    settle_until(|| count() == 1).await;
+    assert_eq!(count(), 1);
+    assert_eq!(source.count(), 1);
+    let pending = s.terrain_backlog(NOW, 10).unwrap();
+    assert_eq!(pending.rows_unexamined, 1);
+    settle().await;
+    assert_eq!(w.status.borrow().state, TerrainWorkerPhase::Working);
+    drain(&mut rx);
+    advance(1_999).await;
+    assert_eq!(source.count(), 1);
+    advance(1).await;
+    seen_labelled(
+        "short_terrain_batches",
+        &mut rx,
+        NOW + 2_000,
+        TerrainWorkerPhase::Idle,
+    )
+    .await;
+    assert_eq!(count(), 2);
+    assert_eq!(source.count(), 2);
+    assert_eq!(
+        s.terrain_backlog(NOW + 2_000, 10).unwrap().rows_unexamined,
+        0
+    );
+    advance(10_000).await;
+    assert!(drain(&mut rx).is_empty());
+    w.shutdown(false).await.unwrap();
 }

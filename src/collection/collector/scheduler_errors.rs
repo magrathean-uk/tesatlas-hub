@@ -794,6 +794,23 @@ impl VehicleScheduler {
         } else {
             Some(deadline_after(now, delay))
         };
+        // An open stream can go silent when a parked vehicle falls
+        // asleep. A transient response is not proof of sleep. Ask for
+        // the account state once, respecting the ordinary state cadence
+        // and the shared list floor, without moving the data retry.
+        if self.continuous_recording
+            && vehicle.phase == PollPhase::Online
+            && vehicle.hold == VehicleHold::None
+            && vehicle.reported_state.as_deref() == Some("online")
+            && class == ErrorClass::Transient
+            && http_status != Some(408)
+        {
+            let due = self.account.last_discovery.map_or(now, |last| {
+                deadline_after(last, timing.state_interval(vehicle.phase)).max(now)
+            });
+            self.account.list_wanted =
+                Some(self.account.list_wanted.map_or(due, |old| old.min(due)));
+        }
         log_read_failure(vehicle, http_status, now);
         self.pause_if_persistent(id, now);
     }
@@ -1073,5 +1090,144 @@ impl VehicleScheduler {
             _ => self.count_vehicle_failure(id, class, http_status, now),
         }
         FailureEffect::Counted
+    }
+}
+
+/// A poll held for lack of space or a busy writer. Only the current direct
+/// recorder can retry it, through the next receipt for this same vehicle.
+struct HeldPoll {
+    item: SnapshotItem,
+    admitted_at: Option<Instant>,
+}
+
+struct PollCapacity {
+    per_car: usize,
+    total: usize,
+}
+
+impl PollCapacity {
+    // A full volume still needs the ordinary store backoff. A refused
+    // BEGIN can keep taking timed charge readings. Allow two cars a
+    // five-minute stall at ten-second intervals, with a little headroom.
+    const FULL: Self = Self {
+        per_car: 8,
+        total: 16,
+    };
+    const BUSY: Self = Self {
+        per_car: 32,
+        total: 64,
+    };
+}
+
+impl VehicleScheduler {
+    fn can_retry_full_volume_poll(&self, error: &CollectorError) -> bool {
+        self.is_direct_recorder()
+            && matches!(error,
+                CollectorError::Store(
+                    StoreError::LifecycleWrite(sql)
+                    | StoreError::AppendObservation(sql)
+                    | StoreError::Begin(sql)
+                ) if sql.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
+            )
+    }
+
+    // Count the pending batch too. A fresh poll may follow a retained
+    // charging reply with a stopped state before the next reconnect.
+    fn can_buffer_charge_poll(&self, batch: &TickBatch) -> bool {
+        if self.held_polls.len() + batch.snapshots.len() >= PollCapacity::BUSY.total {
+            return false;
+        }
+        batch.snapshots[batch.retried..].iter().any(|fresh| {
+            let id = fresh.vehicle.id;
+            let mut charging = self
+                .vehicles
+                .get(&id)
+                .is_some_and(|v| v.phase == PollPhase::Charging);
+            let mut count = 0;
+            for item in batch.snapshots.iter().filter(|p| p.vehicle.id == id) {
+                count += 1;
+                charging |= poll_phase(&item.snapshot) == PollPhase::Charging;
+            }
+            // prepend_held_polls has already moved this car's pending
+            // snapshots to the front of this batch.
+            charging && count < PollCapacity::BUSY.per_car
+        })
+    }
+
+    fn hold_failed_polls(&mut self, batch: TickBatch, limit: PollCapacity) {
+        // Store backoff limits how many replies can arrive. Bound memory
+        // independently of backoff and leave room for a second car. Keep
+        // only the existing, projected replies, never a transport buffer.
+        let mut dropped = 0;
+        for (index, item) in batch.snapshots.into_iter().enumerate() {
+            let waiting = &mut self.held_polls;
+            // The retry prefix already occupied its slots. A full disk
+            // after a busy writer must not shrink that prefix on rollback.
+            if index >= batch.retried
+                && (waiting.len() >= limit.total
+                    || waiting
+                        .iter()
+                        .filter(|p| p.item.vehicle.id == item.vehicle.id)
+                        .count()
+                        >= limit.per_car)
+            {
+                dropped += 1;
+                continue;
+            }
+            let admitted_at = batch
+                .snapshot_admissions
+                .iter()
+                .find(|a| a.index == index)
+                .map(|a| a.admitted_at);
+            waiting.push(HeldPoll { item, admitted_at });
+        }
+        if dropped != 0 {
+            tracing::warn!(target: "recorder.capacity", dropped,
+                "recorder poll retry limit reached while storage is unavailable");
+        }
+    }
+
+    fn prepend_held_polls(&mut self, batch: &mut TickBatch) {
+        if self.held_polls.is_empty()
+            || (batch.snapshots.is_empty() && batch.discoveries.is_empty())
+        {
+            return;
+        }
+        let mut snapshots = Vec::new();
+        let mut admissions = Vec::new();
+        for held in std::mem::take(&mut self.held_polls) {
+            let car = &held.item.vehicle;
+            let mut fresh = batch
+                .snapshots
+                .iter()
+                .map(|s| &s.vehicle)
+                .chain(batch.discoveries.iter().map(|s| &s.vehicle))
+                .filter(|v| v.id == car.id)
+                .peekable();
+            if fresh.peek().is_none() {
+                self.held_polls.push(held);
+                continue;
+            }
+            if fresh.any(|vehicle| vehicle.vin != car.vin) {
+                tracing::warn!(target: "recorder.capacity",
+                    "discarded a deferred poll after a vehicle identity change");
+                continue;
+            }
+            if let Some(start) = held.admitted_at {
+                // A rolled-back insert must not count as a successful one.
+                admissions.push(IntakeAdmission::new(snapshots.len(), start));
+            }
+            snapshots.push(held.item);
+        }
+        if !snapshots.is_empty() {
+            for admission in &mut batch.snapshot_admissions {
+                admission.index += snapshots.len();
+            }
+            batch.retried = snapshots.len();
+            snapshots.append(&mut batch.snapshots);
+            admissions.append(&mut batch.snapshot_admissions);
+            batch.snapshots = snapshots;
+            batch.snapshot_admissions = admissions;
+        }
     }
 }

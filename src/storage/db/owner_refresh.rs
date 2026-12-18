@@ -44,7 +44,7 @@ const OWNER_LINEAGE_SQL: &str = "WITH RECURSIVE lineage(generation) AS (
 impl HubStore {
     /// B5 (M09-T16): the refresh progress of the stored Owner API login, or
     /// `None` when no login is stored. Precedence: a stop, then an unresolved
-    /// send, then a completed successor, then nothing sent.
+    /// send, then a spent pair without its receipt, a completed successor or nothing sent.
     pub(crate) fn owner_refresh_progress(&self) -> Result<Option<OwnerRefreshProgress>, StoreError> {
         let connection = self.open_read_only_connection()?;
         let version: i32 = connection
@@ -91,6 +91,17 @@ impl HubStore {
                  AND r.outcome = 'started')",
         )? {
             return Ok(Some(OwnerRefreshProgress::AttemptRecorded));
+        }
+        // The receipt expires with the outbound log. The fence on the input
+        // survives and still prevents this pair from refreshing.
+        if fact(
+            "SELECT EXISTS(SELECT 1 FROM credential_pairs p
+                JOIN credential_refresh_fences f ON f.fingerprint = p.refresh_fingerprint
+               WHERE p.account_id = 1 AND p.slot = 'owner_api' AND p.generation = ?1
+                 AND f.kind = 'attempt' AND NOT EXISTS
+                     (SELECT 1 FROM credential_refresh_attempts a WHERE a.fence_id = f.fence_id))",
+        )? {
+            return Ok(Some(OwnerRefreshProgress::SignInRequired));
         }
         if fact(
             "SELECT EXISTS(SELECT 1 FROM credential_refresh_attempts a

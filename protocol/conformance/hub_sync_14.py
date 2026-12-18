@@ -23,7 +23,11 @@ class ContractError(ValueError):
     pass
 
 
-def _strict_json(raw):
+class _RequestIntegerError(ContractError):
+    pass
+
+
+def _strict_json(raw, **decoders):
     def unique(pairs):
         value = {}
         for key, item in pairs:
@@ -31,7 +35,7 @@ def _strict_json(raw):
                 raise ContractError("duplicate JSON member")
             value[key] = item
         return value
-    return json.loads(raw, object_pairs_hook=unique)
+    return json.loads(raw, object_pairs_hook=unique, **decoders)
 
 
 def read_json(path):
@@ -78,17 +82,40 @@ def _check_encoded_size(value, limit, label):
         raise ContractError(f"{label} exceeds byte limit")
 
 
-def _bounded_json(raw, limit, label):
+def _bounded_json(raw, limit, label, **decoders):
     if len(raw.encode("utf-8") if isinstance(raw, str) else raw) > limit:
         raise ContractError(f"{label} exceeds byte limit")
     try:
-        return _strict_json(raw)
+        # json.loads(bytes) also accepts UTF-16 and UTF-32. Wire JSON is UTF-8.
+        text = raw if isinstance(raw, str) else raw.decode("utf-8")
+        return _strict_json(text, **decoders)
+    except _RequestIntegerError:
+        raise
     except (UnicodeDecodeError, ValueError) as exc:
         raise ContractError(f"{label} is not valid JSON") from exc
 
 
+def _request_integer(token):
+    # The unsigned request binds typed integers. JSON Schema alone cannot
+    # distinguish 42 from 42.0, 42e0 or a decimal rounded during parsing.
+    if not token.isascii() or not token.isdecimal():
+        raise _RequestIntegerError("request requires an unsigned integer token")
+    return int(token)
+
+
+def physical_request_body(raw):
+    value = _bounded_json(raw, MAX_REQUEST_BYTES, "request", parse_int=_request_integer,
+                          parse_float=_request_integer, parse_constant=_request_integer)
+    # The renamed spelling is an input alias only. Never transform a signed
+    # response or an unrecognised format into something that might verify.
+    formats = "accepted_changed_set_formats"
+    if isinstance(value, dict) and value.get(formats) == ["tesatlas-physical-v3-delta-v1"]:
+        value[formats] = ["teslatlas-physical-v3-delta-v1"]
+    return value
+
+
 def validate_request_body(raw, root=PROFILE):
-    return validate_request(_bounded_json(raw, MAX_REQUEST_BYTES, "request"), root)
+    return validate_request(physical_request_body(raw), root)
 
 
 def verify_receipt_body(request_raw, receipt_raw, route_vehicle_id, root=PROFILE):

@@ -548,7 +548,7 @@ fn plan_handback_stage(
             vehicle_id,
             &active.components,
             stage,
-            Some(&mut stale_repairs),
+            DriveRepairPass::Publication(&mut stale_repairs),
         )?;
         (Some(active.layer), first)
     } else {
@@ -662,8 +662,13 @@ fn apply_drive_repair_layer(
         return Ok(None);
     };
     let mut stale = Vec::new();
-    let first =
-        layer_drive_repair_components_noting_stale(store, vehicle_id, &active.components, stage, Some(&mut stale))?;
+    let first = layer_drive_repair_components_noting_stale(
+        store,
+        vehicle_id,
+        &active.components,
+        stage,
+        DriveRepairPass::Publication(&mut stale),
+    )?;
     let mut layer = Some(active.layer);
     if !stale.is_empty() {
         // REV-CX-RECHECK-T27 P2: the source changed under these components
@@ -719,18 +724,22 @@ fn layer_drive_repair_components(
     Vec<([u8; 32], crate::import::broken_drive_repair::layer::ComponentPreRows)>,
     PhysicalPlanError,
 > {
-    layer_drive_repair_components_noting_stale(store, vehicle_id, components, stage, None)
+    layer_drive_repair_components_noting_stale(store, vehicle_id, components, stage, DriveRepairPass::Activation)
 }
 
-/// [`layer_drive_repair_components`]; with `stale`, a component whose
-/// recorded pre-rows differ from the stage's is noted there and left off
-/// the stage instead of refusing the plan.
+enum DriveRepairPass<'a> {
+    Activation,
+    Publication(&'a mut Vec<[u8; 32]>),
+}
+
+/// Only a publication can retire a stale active component. Only a dry
+/// run can pass a rejected candidate on for transactional revalidation.
 fn layer_drive_repair_components_noting_stale(
     store: &HubStore,
     vehicle_id: Uuid,
     components: &[crate::db::ActiveDriveRepair],
     stage: &mut SourceDbStage,
-    mut stale: Option<&mut Vec<[u8; 32]>>,
+    mut pass: DriveRepairPass<'_>,
 ) -> Result<
     Vec<([u8; 32], crate::import::broken_drive_repair::layer::ComponentPreRows)>,
     PhysicalPlanError,
@@ -854,13 +863,22 @@ fn layer_drive_repair_components_noting_stale(
                 changed_rows: 0,
                 members: Vec::new(),
             };
-            let layered = match layer_component(&planned, &pre, recorded.as_ref()) {
-                Ok(layered) => layered,
-                Err(LayerError::PreRowsDigestMismatch) if stale.is_some() => {
-                    stale.as_mut().expect("checked").push(*key);
+            let layered = match (layer_component(&planned, &pre, recorded.as_ref()), &mut pass) {
+                (Ok(layered), _) => layered,
+                (Err(LayerError::PreRowsDigestMismatch), DriveRepairPass::Publication(stale)) => {
+                    stale.push(*key);
                     continue;
                 }
-                Err(error) => return Err(refused(key, error.to_string())),
+                (Err(LayerError::TotalUnrepresentable(_)), DriveRepairPass::Activation)
+                    if component.before.is_none() =>
+                {
+                    // The activation transaction checks the source and materialised
+                    // rows again before reporting this refusal. Leave its stage
+                    // untouched so independent components can still be checked.
+                    first.push((*key, pre));
+                    continue;
+                }
+                (Err(error), _) => return Err(refused(key, error.to_string())),
             };
             for &id in &layered.effective.removed_drive_ids {
                 edit.delete(SourceDbStageTable::Drives, i64::from(id))?;
@@ -880,6 +898,25 @@ fn layer_drive_repair_components_noting_stale(
         Ok(())
     })?;
     Ok(first)
+}
+
+/// The Hub positions are sorted by (time, id). Only the first timestamp
+/// at or after the charge and the preceding timestamp can win. On a tie
+/// take the earlier one, then the lowest id even if the earlier timestamp
+/// occurs many times. An empty list still permits the source fallback.
+fn nearest_hub_position(hub_positions: &[(i64, i64)], start: i64) -> Option<i64> {
+    let split = hub_positions.partition_point(|&(at, _)| at < start);
+    let after = hub_positions.get(split);
+    let Some(&(before, _)) = hub_positions[..split].last() else {
+        return after.map(|&(_, id)| id);
+    };
+    if let Some(&(at, id)) = after
+        && at.abs_diff(start) < before.abs_diff(start)
+    {
+        return Some(id);
+    }
+    let first = hub_positions[..split].partition_point(|&(at, _)| at < before);
+    Some(hub_positions[first].1)
 }
 
 /// Plans the sealed physical stage of one vehicle with the import seam, in
@@ -1036,10 +1073,7 @@ fn plan_physical_stage(
         }
         for charge in stored.charges.iter().filter(|charge| !packed(packs.charge(charge.id))) {
             let start = charge.start_date_ms;
-            let nearest = hub_positions
-                .iter()
-                .min_by_key(|(at, id)| (at.abs_diff(start), *at, *id))
-                .map(|(_, id)| *id);
+            let nearest = nearest_hub_position(&hub_positions, start);
             let position_id = match nearest {
                 Some(id) => id,
                 None => edit.nearest_position(pg_us(start))?.ok_or_else(|| {

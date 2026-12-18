@@ -310,7 +310,11 @@ case "$1" in
         shift
         for path in "$@"; do
             line=$(grep -F "$path " "$FAKE_STAT" || true)
-            if [ -n "$line" ]; then printf '%s\n' "$line"; else printf '%s ? 000\n' "$path"; fi
+            case "$line" in
+                '') printf '%s ? 000 denied\n' "$path" ;;
+                *" denied") printf '%s\n' "$line" ;;
+                *) printf '%s ok\n' "$line" ;;
+            esac
         done ;;
 esac
 FAKE
@@ -331,6 +335,15 @@ FAKE
         '/etc/tesatlas-hub/tls/ca.pem 0 644' > "$FAKE_STAT"
     sh ./check-host-files.sh core >"$case_root/good.out"
     grep -F 'ok    config.toml' "$case_root/good.out" >/dev/null
+    # The server admits its leaf certificate only when the service owns it.
+    # The CA used by the probe is allowed to be root-owned.
+    sed 's@tls/server.pem 10001 644@tls/server.pem 0 644@' "$FAKE_STAT" > "$case_root/root-leaf"
+    if FAKE_STAT="$case_root/root-leaf" sh ./check-host-files.sh core >"$case_root/root.out" 2>"$case_root/root.err"; then
+        printf '%s\n' 'check-host-files.sh accepted a root-owned server identity' >&2
+        exit 1
+    fi
+    grep -F 'BAD   tls/server.pem' "$case_root/root.out" >/dev/null
+    grep -F 'ok    tls/ca.pem' "$case_root/root.out" >/dev/null
     # A config the user created with cp (their own uid) and a key that is group readable.
     printf '%s\n' \
         '/etc/tesatlas-hub/config.toml 3001 644' \
@@ -358,6 +371,16 @@ FAKE
         '/run/secrets/recorder-password 10001 600' > "$FAKE_STAT"
     sh ./check-host-files.sh history >"$case_root/history.out"
     grep -F 'ok    ./secrets/recorder-password' "$case_root/history.out" >/dev/null
+    # Successful stat is insufficient. Verify effective access from the service.
+    for denied in config password; do
+        sed -e '/config.toml/s/0 644/0 600/' -e "/$denied/s/$/ denied/" "$FAKE_STAT" > "$case_root/denied"
+        if FAKE_STAT="$case_root/denied" sh ./check-host-files.sh history >"$case_root/denied.out" 2>"$case_root/denied.err"; then
+            printf 'check-host-files.sh accepted an unreadable %s\n' "$denied" >&2
+            exit 1
+        fi
+        grep -F 'BAD   ' "$case_root/denied.out" | grep -F "$denied" >/dev/null
+        grep -F 'chmod 0600' "$case_root/denied.err" >/dev/null
+    done
     printf '%s\n' \
         '/etc/tesatlas-hub/config.toml 0 644' \
         '/run/secrets/recorder-password 3001 600' > "$FAKE_STAT"

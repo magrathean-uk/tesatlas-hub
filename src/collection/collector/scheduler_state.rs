@@ -7,9 +7,9 @@
 // neither grows past the layout gate; both are included into the collector
 // module.
 
-/// The kinds of collection gap the scheduler raises (C3 R4, R8). The gaps
-/// `hub_down` and `hub_stopped` belong to the start and stop of a run and are
-/// written by the store (`begin_collector_run`, `end_collector_run`).
+/// The kinds of open collection gap the scheduler manages (C3 R4, R8).
+/// The store owns run-wide `hub_down` and `hub_stopped` gaps. A failed
+/// continuous snapshot creates a closed, car-specific `hub_down` on recovery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum GapKind {
     HostSuspended,
@@ -1151,6 +1151,7 @@ impl VehicleScheduler {
         }
         if self.account.store_failures > 0 {
             self.account.store_failures = 0;
+            self.account.last_store_failure = None;
             if self
                 .account
                 .wait
@@ -1184,6 +1185,10 @@ impl VehicleScheduler {
     /// fault would otherwise repeat the tick's requests at loop speed, and results
     /// that cannot be stored only spend Tesla's tolerance or money.
     fn commit_failed(&mut self, tick: PendingTick, now: Instant) {
+        self.roll_back_tick(tick, now, None);
+    }
+
+    fn roll_back_tick(&mut self, tick: PendingTick, now: Instant, busy: Option<&TickBatch>) {
         // A clock gap that was not stored is stored with the next tick.
         let mut gaps = tick.gaps;
         gaps.append(&mut self.pending.gaps);
@@ -1213,10 +1218,18 @@ impl VehicleScheduler {
         {
             self.account.next_billing_probe = Some(armed);
         }
+        self.account.last_store_failure = Some(now);
         let first = self.account.store_failures == 0;
         self.account.store_failures = self.account.store_failures.saturating_add(1);
         let draw = self.jitter.draw();
-        let delay = backoff_delay(self.account.store_failures, self.timing.max_backoff, draw);
+        let mut delay = backoff_delay(self.account.store_failures, self.timing.max_backoff, draw);
+        // A refused BEGIN can leave a reply queued for the same direct
+        // recorder. A long store wait can then hide an entire unplug.
+        // Keep the failure count, configured charging cadence and any
+        // longer account wait. Resume normal backoff as the queue fills.
+        if busy.is_some_and(|batch| self.can_buffer_charge_poll(batch)) {
+            delay = delay.min(K_BACKOFF_BASE.max(self.timing.charging));
+        }
         let until = deadline_after(now, delay);
         match self.account.wait {
             Some((current, _)) if current >= until => {}

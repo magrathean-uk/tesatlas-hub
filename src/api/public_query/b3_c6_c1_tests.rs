@@ -915,9 +915,14 @@ pub(super) fn schema_allows(defs: &Value, schema: &Value, value: &Value) -> bool
         Some("null") => value.is_null(),
         Some("boolean") => value.is_boolean(),
         Some("number") => value.is_number(),
-        Some("integer") => value.is_i64() || value.is_u64(),
+        Some("integer") => value.as_i64().is_some_and(|n| {
+            schema["minimum"].as_i64().is_none_or(|min| n >= min)
+                && schema["maximum"].as_i64().is_none_or(|max| n <= max)
+        }),
         Some("string") => value.as_str().is_some_and(|text| {
             text.chars().count() as u64 <= schema["maxLength"].as_u64().unwrap_or(u64::MAX)
+                && (schema["format"] != "uuid"
+                    || uuid::Uuid::parse_str(text).is_ok_and(|id| id.to_string() == text))
         }),
         Some("object") => {
             let Some(object) = value.as_object() else {
@@ -939,6 +944,22 @@ pub(super) fn schema_allows(defs: &Value, schema: &Value, value: &Value) -> bool
 }
 
 // ---------------------------------------------------------------------- test
+
+#[test]
+fn history_profile_signed_limits_and_canonical_vehicle_ids() {
+    let schema = resources_schema_1_2_0();
+    let defs = &schema["$defs"];
+    let drive = &defs["drive"]["properties"];
+    let accepts = |key: &str, value: Value| schema_allows(defs, &drive[key], &value);
+    assert!(accepts("id", Value::from(i64::MIN)));
+    assert!(accepts("id", Value::from(i64::MAX)));
+    assert!(!accepts("id", Value::from(i64::MAX as u64 + 1)));
+    let id = "9ea2acf3-b1e3-4c0e-a84d-c871cf079a94";
+    assert!(accepts("vehicle_id", Value::from(id)));
+    for invalid in [id.to_uppercase(), id.replace('-', ""), id.replace('9', "g")] {
+        assert!(!accepts("vehicle_id", Value::from(invalid)));
+    }
+}
 
 #[test]
 fn c6_st_s45_history_aliases() {

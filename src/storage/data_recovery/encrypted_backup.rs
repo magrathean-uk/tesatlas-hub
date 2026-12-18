@@ -139,7 +139,7 @@ use super::{
     checked_capacity_add, current_epoch_ms, current_noop_manifest,
     current_schema_22_noop_pairs_in, excluded_host_state_strings, expected_protocol,
     finalize_restore, immutable_database_identity_at_schema, invalid, io_error,
-    manifest_totals, member_storage_bytes, open_regular_nonblocking, parse_canonical_json,
+    manifest_totals, open_regular_nonblocking, parse_canonical_json, sealing_storage_bytes,
     prepare_new_destination, report, schema_22_noop_member_filename, seal_backup_credentials, seal_backup_credentials_checked,
     seal_host_authority, staging_required_bytes, vacuum_sealed_catalogue, validate_manifest,
     validate_member, validate_restored_data_tree, validate_schema_22_noop_bytes, VolumeFile,
@@ -458,7 +458,9 @@ fn cancelled(cancel: Option<&AtomicBool>) -> Result<(), DataRecoveryError> {
 }
 
 /// A test seam: stages are "space_measured" (the scratch folder, after the
-/// needs are measured and before any scratch exists), "scratch_copied" (the
+/// needs are measured and before any scratch exists), "publication_busy"
+/// (between attempts at the publication lock), "catalogue_step" (between
+/// successful page batches), "scratch_copied" (the
 /// encrypted image, under the gate), "catalogue_copied" (under the gate), "catalogue_sealed", "write", "record", "before_publish" and
 /// "rotate_remove". Production builds compile this to nothing.
 #[cfg(test)]
@@ -824,13 +826,17 @@ fn live_catalogue_bytes(store: &HubStore) -> Result<u64, DataRecoveryError> {
 /// Copy `source` into `destination` with the online backup API, a few pages
 /// at a time; `too_large` stops a copy that grows past `limit_bytes`.
 fn step_backup(
-    source: &Connection,
+    source: &mut Connection,
     destination: &mut Connection,
     page_size: u64,
     limit_bytes: u64,
     too_large: impl Fn() -> DataRecoveryError,
 ) -> Result<(), DataRecoveryError> {
-    let backup = Backup::new(source, destination).map_err(DataRecoveryError::CatalogueIdentity)?;
+    // Hold the read snapshot only while copying, never during scratch
+    // preparation, encryption, verification or retention.
+    let snapshot = HubStore::backup_read_transaction(source)?;
+    let backup =
+        Backup::new(&snapshot, destination).map_err(DataRecoveryError::CatalogueIdentity)?;
     let mut busy = 0_u32;
     loop {
         match backup
@@ -838,7 +844,14 @@ fn step_backup(
             .map_err(DataRecoveryError::CatalogueIdentity)?
         {
             StepResult::Done => break,
-            StepResult::More => busy = 0,
+            StepResult::More => {
+                busy = 0;
+                #[cfg(test)]
+                hook(
+                    "catalogue_step",
+                    Path::new(snapshot.path().expect("live catalogue path")),
+                )?;
+            }
             _ => {
                 busy += 1;
                 if busy > BACKUP_BUSY_RETRIES {
@@ -865,7 +878,7 @@ fn step_backup(
 pub(super) fn copy_catalogue_into_memory(
     store: &HubStore,
 ) -> Result<Connection, DataRecoveryError> {
-    let source = store.open()?;
+    let mut source = store.open()?;
     let (page_size, image_bytes) = catalogue_geometry(&source)?;
     let too_large = || {
         invalid(format!(
@@ -882,7 +895,7 @@ pub(super) fn copy_catalogue_into_memory(
         .execute_batch("PRAGMA temp_store = MEMORY;")
         .map_err(DataRecoveryError::CatalogueIdentity)?;
     step_backup(
-        &source,
+        &mut source,
         &mut memory,
         page_size,
         MAX_CATALOGUE_IMAGE_BYTES,
@@ -975,7 +988,7 @@ fn copy_catalogue_into_scratch(
     prepared: &PreparedScratch,
 ) -> Result<(Connection, EncryptedScratch), DataRecoveryError> {
     let limit = prepared.limit;
-    let source = store.open()?;
+    let mut source = store.open()?;
     let (page_size, image_bytes) = catalogue_geometry(&source)?;
     refuse_over_budget(image_bytes, scratch_need(image_bytes)?, limit.budget)?;
     let room = limit
@@ -996,7 +1009,7 @@ fn copy_catalogue_into_scratch(
     hook("scratch_attached", &scratch.image())?;
     scratch.create_private_file(SCRATCH_COPY)?;
     let mut copy = open_scratch_database(&scratch.path(SCRATCH_COPY))?;
-    step_backup(&source, &mut copy, page_size, room, too_large)?;
+    step_backup(&mut source, &mut copy, page_size, room, too_large)?;
     Ok((copy, scratch))
 }
 
@@ -1211,12 +1224,39 @@ struct Snapshot<'a> {
     pins: PackPins<'a>,
 }
 
-fn take_snapshot(
-    store: &HubStore,
+/// Only the service's encrypted backup worker waits for publication.
+/// No publication lock, write transaction or pack pin is held while
+/// waiting. A short collision must not repeat key derivation or rotation.
+pub(super) fn wait_for_backup_snapshot<'s>(
+    store: &'s HubStore,
+    cancel: Option<&AtomicBool>,
+    timeout: Duration,
+) -> Result<crate::db::HubBackupSnapshot<'s>, DataRecoveryError> {
+    let started = std::time::Instant::now();
+    loop {
+        cancelled(cancel)?;
+        match store.begin_backup_snapshot() {
+            Err(StoreError::PublicationGateBusy) => {
+                let left = timeout.saturating_sub(started.elapsed());
+                if left.is_zero() {
+                    return Err(StoreError::PublicationGateBusy.into());
+                }
+                hook("publication_busy", store.database_path())?;
+                std::thread::sleep(left.min(Duration::from_millis(50)));
+            }
+            result => return result.map_err(DataRecoveryError::Store),
+        }
+    }
+}
+
+fn take_snapshot<'s>(
+    store: &'s HubStore,
     scratch: Option<PreparedScratch>,
     admitted_pin_rows: u64,
-) -> Result<Snapshot<'_>, DataRecoveryError> {
-    let gate = store.begin_backup_snapshot()?;
+    cancel: Option<&AtomicBool>,
+) -> Result<Snapshot<'s>, DataRecoveryError> {
+    let gate = wait_for_backup_snapshot(store, cancel, Duration::from_secs(10))?;
+    cancelled(cancel)?;
     check_backup_admission(&gate)?;
     let catalogue = match scratch {
         Some(prepared) => {
@@ -1505,7 +1545,7 @@ pub fn create_encrypted_backup(
         kept,
         packs,
         mut pins,
-    } = take_snapshot(store, scratch, live_packs)?;
+    } = take_snapshot(store, scratch, live_packs, cancel)?;
     let generation = Uuid::new_v4();
     let partial_name = format!("{PARTIAL_PREFIX}{generation}{PARTIAL_SUFFIX}");
     let partial = destination.join(&partial_name);
@@ -2273,9 +2313,22 @@ pub fn restore_encrypted_backup(
     let (member_count, payload_bytes) = manifest_totals(&opened.manifest)?;
     let (member_count, payload_bytes) = (member_count as u64, payload_bytes);
     let block = allocation_block_bytes(&parent.path)?;
+    // Listed archives tell us the catalogue size here. A streamed archive
+    // authenticates that size in the catalogue record, before the first write.
+    let mut catalogue_bytes = opened
+        .manifest
+        .members
+        .iter()
+        .find(|member| member.path == CATALOGUE_MEMBER)
+        .map(|member| member.size);
     admit_staging_capacity(
         &parent.path,
-        member_storage_bytes(payload_bytes, member_count, block)?,
+        sealing_storage_bytes(
+            payload_bytes,
+            member_count,
+            block,
+            catalogue_bytes.unwrap_or(0),
+        )?,
     )?;
     let space = parent.path.clone();
     let mut staging = restore_staging::HeldStaging::create(parent)?;
@@ -2285,13 +2338,22 @@ pub fn restore_encrypted_backup(
         hook("restore_member", &root)?;
         // The rest of the bundle, with its overhead, plus the reserve must
         // still fit before another file is made.
-        let remaining = member_storage_bytes(
+        let first_catalogue = member.path == CATALOGUE_MEMBER && catalogue_bytes.is_none();
+        if first_catalogue {
+            catalogue_bytes = Some(member.size);
+        }
+        let remaining = sealing_storage_bytes(
             payload_bytes.saturating_sub(created_bytes),
             member_count.saturating_sub(created),
             block,
-        )
-        .and_then(|bytes| checked_capacity_add(bytes, COPY_CAPACITY_FIXED_HEADROOM_BYTES))?;
-        admit_known_capacity(&space, remaining, available_bytes(&space)?)?;
+            catalogue_bytes.unwrap_or(0),
+        )?;
+        if first_catalogue {
+            admit_staging_capacity(&space, remaining)?;
+        } else {
+            let required = checked_capacity_add(remaining, COPY_CAPACITY_FIXED_HEADROOM_BYTES)?;
+            admit_known_capacity(&space, required, available_bytes(&space)?)?;
+        }
         let file = staging.create_member(member)?;
         created += 1;
         created_bytes = created_bytes.saturating_add(member.size);

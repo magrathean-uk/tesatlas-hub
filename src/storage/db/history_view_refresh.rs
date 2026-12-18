@@ -48,6 +48,10 @@ struct HistoryRefreshView {
     /// listed ID then counts as changed.
     #[serde(default)]
     changed: Option<HistoryViewChanged>,
+    /// Only routes read on this view's own snapshot. A backfill can use a
+    /// different snapshot, so the drive ID alone is insufficient evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checked_routes: Vec<(i64, Sha256Digest)>,
 }
 
 /// See [`HistoryRefreshView::changed`].
@@ -465,7 +469,11 @@ impl HubStore {
         for id in commit.drive_ids {
             match commit.drives.binary_search_by_key(id, |drive| drive.id) {
                 Ok(index) => {
-                    if upsert_imported_drive_in_transaction(&transaction, &vehicle_key, &commit.drives[index])? {
+                    if copy_source_drive_in_transaction(
+                        &transaction,
+                        &vehicle_key,
+                        &commit.drives[index],
+                    )? {
                         writes.drives_written += 1;
                         changed.drives.push(*id);
                     }
@@ -516,6 +524,7 @@ impl HubStore {
                 return Err(StoreError::InvalidImportGeneration);
             }
         }
+        let mut checked_routes = Vec::with_capacity(commit.routes.len());
         // A replaced route whose bytes differ is a change of the drive's
         // positions. A first route of a drive (none stored yet) is not by
         // itself: the side table is a cache of what the read model already
@@ -541,6 +550,9 @@ impl HubStore {
                 )
                 .map_err(StoreError::Query)?;
             let written = put_drive_routes_in(&transaction, &vehicle_key, std::slice::from_ref(route), true)?;
+            if let Some(digest) = stored_route_digest_in(&transaction, &vehicle_key, route.0)? {
+                checked_routes.push((route.0, digest));
+            }
             writes.routes_written += written;
             if written > 0 && stored {
                 changed.drives.push(route.0);
@@ -718,6 +730,7 @@ impl HubStore {
             completed_dates: Some(completed_dates),
             revision,
             changed,
+            checked_routes,
         };
         let value = serde_json::to_string(&view).map_err(StoreError::SerializeLifecycleRow)?;
         put_metadata_in(&transaction, &history_refresh_view_key(&vehicle_key), &value)?;
@@ -897,6 +910,28 @@ fn delete_drive_routes_in(transaction: &Connection, vehicle_key: &str, drive_ids
     Ok(removed)
 }
 
+fn stored_route_digest_in(
+    connection: &Connection,
+    vehicle: &str,
+    drive: i64,
+) -> Result<Option<Sha256Digest>, StoreError> {
+    connection
+        .prepare_cached(
+            "SELECT position_count, json_bytes, positions FROM drive_route_positions
+             WHERE vehicle_id = ?1 AND drive_id = ?2",
+        )
+        .map_err(StoreError::Query)?
+        .query_row(params![vehicle, drive], |row| {
+            let mut digest = Sha256::new();
+            digest.update(row.get::<_, i64>(0)?.to_be_bytes());
+            digest.update(row.get::<_, i64>(1)?.to_be_bytes());
+            digest.update(row.get_ref(2)?.as_blob()?);
+            Ok(Sha256Digest::from_bytes(digest.finalize().into()))
+        })
+        .optional()
+        .map_err(StoreError::Query)
+}
+
 /// A full import publishes every drive's positions from the source again, and
 /// records the checkpoint it read them at. A stored route read before a source
 /// change would then disagree with the head for good: an equal checkpoint
@@ -911,6 +946,7 @@ fn invalidate_retained_drive_routes_in(
     connection: &Connection,
     vehicle_id: Uuid,
     new: Option<&crate::source_db_reader::SourceDbPositionCheckpoint>,
+    append: Option<&crate::source_db_reader::VerifiedRouteAppend>,
 ) -> Result<u64, StoreError> {
     let present: bool = connection
         .query_row(
@@ -926,23 +962,36 @@ fn invalidate_retained_drive_routes_in(
     let prior = metadata_value_in(connection, &history_position_checkpoint_key(vehicle_id))?
         .and_then(|value| serde_json::from_str::<CommittedHistoryPositionCheckpoint>(&value).ok())
         .filter(|recorded| recorded.binding.vehicle_id == vehicle_id);
-    let mut bases = Vec::new();
-    if let Some(prior) = prior {
+    let mut changed = None;
+    if let (Some(new), Some(prior)) = (new, prior)
+        && let Some(ids) = new.changed_routes(&prior.checkpoint, append)
+    {
+        let mut drives: std::collections::BTreeSet<_> = ids.into_iter().collect();
+        // Materialisation already marked the view superseded in this
+        // transaction. Its revision still identifies the previous head.
         if let Some(view) = history_refresh_view_in(connection, &vehicle_key)?
             && view.revision == Some(prior.run_id)
         {
-            bases.push(view.checkpoint);
+            if let Some(since_view) = new.changed_routes(&view.checkpoint, append) {
+                // An incremental refresh may already have served the new
+                // positions and their neighbours. Retain only those exact
+                // rows. A later change always wins, including a reversion.
+                if view.binding == prior.binding {
+                    for (id, digest) in view.checked_routes {
+                        if drives.contains(&id)
+                            && stored_route_digest_in(connection, &vehicle_key, id)? == Some(digest)
+                        {
+                            drives.remove(&id);
+                        }
+                    }
+                }
+                drives.extend(since_view);
+                changed = Some(drives);
+            }
+        } else {
+            changed = Some(drives);
         }
-        bases.push(prior.checkpoint);
     }
-    let changed: Option<std::collections::BTreeSet<i64>> = match new {
-        Some(new) if !bases.is_empty() => bases
-            .iter()
-            .map(|basis| new.refresh_changes(basis).map(|changes| changes.drives))
-            .collect::<Option<Vec<_>>>()
-            .map(|lists| lists.into_iter().flatten().collect()),
-        _ => None,
-    };
     match changed {
         Some(drives) => delete_drive_routes_in(connection, &vehicle_key, &drives.into_iter().collect::<Vec<_>>()),
         None => Ok(u64::try_from(
@@ -955,6 +1004,13 @@ fn invalidate_retained_drive_routes_in(
 }
 
 impl HubStore {
+    /// A bounded route pass may leave work even when no recorder rows
+    /// change. Only request another pass if the read model permits one.
+    pub fn drive_route_backfill_pending(&self, vehicle_id: Uuid) -> Result<bool, StoreError> {
+        Ok(self.can_backfill_drive_routes(vehicle_id)?
+            && !self.drive_ids_missing_route(vehicle_id, 1)?.is_empty())
+    }
+
     /// Source drives of the vehicle that have no stored route yet, newest
     /// first (the drives an App needs first), at most `limit`.
     pub(crate) fn drive_ids_missing_route(&self, vehicle_id: Uuid, limit: u32) -> Result<Vec<i64>, StoreError> {
@@ -1048,8 +1104,10 @@ impl HubStore {
     /// `(date_ms, id)` order inside the half-open window `[from_ms, to_ms)`,
     /// after the keyset `after`, with the arguments and limits of
     /// `drive_positions_window_page`. A drive with a stored route is served
-    /// from it; any other drive (one the Hub collected itself) from its
-    /// collected positions. The caller looks the parent drive up first.
+    /// from it. A collected drive uses its own positions. An imported
+    /// drive awaiting its first route is unavailable until the backfill
+    /// records the result, including a genuinely empty route. The caller
+    /// looks the parent drive up first.
     pub fn public_drive_positions_page(
         &self,
         vehicle_id: Uuid,
@@ -1067,8 +1125,11 @@ impl HubStore {
         }
         let (after_date_ms, after_id) =
             validate_public_page_arguments(from_ms, to_ms, after, limit, PUBLIC_POSITIONS_MAXIMUM_FETCH, (-1, 0))?;
-        let stored: Option<(i64, i64, Vec<u8>)> = self
-            .open_read_only_connection()?
+        let mut connection = self.open_read_only_connection()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(StoreError::Begin)?;
+        let stored: Option<(i64, i64, Vec<u8>)> = transaction
             .query_row(
                 "SELECT position_count, json_bytes, positions FROM drive_route_positions
                   WHERE vehicle_id = ?1 AND drive_id = ?2",
@@ -1078,8 +1139,32 @@ impl HubStore {
             .optional()
             .map_err(StoreError::Query)?;
         let Some((count, json_bytes, blob)) = stored else {
-            return self.drive_positions_window_page(vehicle_id, drive_id, from_ms, to_ms, after, limit);
+            let page = Self::collected_position_page_in(
+                &transaction,
+                vehicle_id,
+                drive_id,
+                from_ms,
+                to_ms,
+                (after_date_ms, after_id),
+                limit,
+            )?;
+            // Decide on the same snapshot as both reads. A filtered empty
+            // page is valid if the collector has positions outside the window.
+            if page.is_empty()
+                && !hub_ids::is_hub_id(drive_id)
+                && transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM hub_metadata WHERE key = ?1)
+                        AND NOT EXISTS(SELECT 1 FROM materialised_positions INDEXED BY materialised_positions_drive
+                                        WHERE vehicle_id = ?2 AND drive_id = ?3)",
+                    params![history_position_checkpoint_key(vehicle_id), vehicle_id.to_string(), drive_id],
+                    |row| row.get::<_, bool>(0),
+                ).map_err(StoreError::Query)?
+            {
+                return Err(StoreError::DriveRoutePending);
+            }
+            return Ok(page);
         };
+        drop(transaction);
         let mut positions = decode_drive_route(&blob, json_bytes, count, drive_id)?;
         positions.retain(|position| {
             position.date_ms >= from_ms

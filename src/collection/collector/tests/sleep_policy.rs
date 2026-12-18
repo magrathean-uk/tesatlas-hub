@@ -572,6 +572,261 @@ fn ct25_a_wake_read_inside_the_suspension_length_is_limited() {
 }
 
 #[test]
+fn only_confirmed_sleep_can_rearm_an_idle_direct_recorder_on_a_fresh_wake() {
+    use crate::config::CollectorMode;
+    for (case, mode, continuous, read) in [
+        ("list", CollectorMode::Legacy, true, true),
+        ("record", CollectorMode::Legacy, true, true),
+        ("short", CollectorMode::Legacy, true, false),
+        ("unconfirmed", CollectorMode::Legacy, true, false),
+        ("offline", CollectorMode::Legacy, true, false),
+        ("windowed", CollectorMode::Legacy, false, false),
+        ("custom", CollectorMode::Provider, true, false),
+    ] {
+        let mut core = Core::owner();
+        core.scheduler.mode = mode;
+        core.scheduler.continuous_recording = continuous;
+        core.scheduler.timing.state_other = Duration::from_secs(2);
+        core.scheduler.timing.state_suspended = Duration::from_secs(45);
+        let id = core_id(1);
+        let t1 = core.at(600);
+        asleep_then_online(&mut core, t1);
+        assert_eq!(core.scheduler.due_vehicles(t1), vec![id]);
+        core.scheduler.stream_healthy(id, t1);
+        core.scheduler
+            .vehicle_succeeded(id, PollPhase::Online, true, t1);
+        let mut reports = vec![(10, "asleep")];
+        if case != "unconfirmed" {
+            reports.push((if case == "short" { 54 } else { 55 }, "asleep"));
+        }
+        if case == "offline" {
+            reports.push((58, "offline"));
+        }
+        reports.push((120, "online"));
+        for (seconds, state) in reports {
+            let now = t1 + Duration::from_secs(seconds);
+            clock_to(&core, now);
+            if case == "record" {
+                core.scheduler
+                    .accept_vehicle_state(id, state.to_owned(), now);
+            } else {
+                core.scheduler
+                    .accept_discovery(vec![core_vehicle(1, state)], now);
+            }
+            let expected = if read && state == "online" {
+                vec![id]
+            } else {
+                vec![]
+            };
+            assert_eq!(core.scheduler.due_vehicles(now), expected, "{case} {state}");
+            if state == "online" {
+                assert_eq!(
+                    core.scheduler.vehicles[&id].reason,
+                    if read {
+                        "wake_read"
+                    } else {
+                        "wake_read_limited"
+                    }
+                );
+                assert!(core.scheduler.due_vehicles(now).is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn continuous_recorder_rechecks_a_fresh_wake_after_a_confirmed_drive_or_charge() {
+    // A parked stream can show zero power throughout a charge. The next
+    // independent wake must get a snapshot, even inside the idle guard.
+    for (phase, mode, continuous, expect_read) in [
+        (
+            PollPhase::Charging,
+            crate::config::CollectorMode::Legacy,
+            true,
+            true,
+        ),
+        (
+            PollPhase::Driving,
+            crate::config::CollectorMode::Legacy,
+            true,
+            true,
+        ),
+        (
+            PollPhase::Updating,
+            crate::config::CollectorMode::Legacy,
+            true,
+            false,
+        ),
+        (
+            PollPhase::Charging,
+            crate::config::CollectorMode::Legacy,
+            false,
+            false,
+        ),
+        (
+            PollPhase::Charging,
+            crate::config::CollectorMode::Provider,
+            true,
+            false,
+        ),
+    ] {
+        let mut core = Core::owner();
+        core.scheduler.continuous_recording = continuous;
+        core.scheduler.mode = mode;
+        let id = core_id(1);
+        let t1 = core.at(600);
+        asleep_then_online(&mut core, t1);
+        assert_eq!(core.scheduler.due_vehicles(t1), vec![id]);
+        core.scheduler.vehicle_succeeded(id, phase, false, t1);
+        let end = t1 + Duration::from_secs(60);
+        clock_to(&core, end);
+        core.scheduler
+            .vehicle_succeeded(id, PollPhase::Online, true, end);
+        for (seconds, state) in [(90, "asleep"), (160, "online")] {
+            let now = t1 + Duration::from_secs(seconds);
+            clock_to(&core, now);
+            core.scheduler
+                .accept_discovery(vec![core_vehicle(1, state)], now);
+            let expected = expect_read && state == "online";
+            let due = core.scheduler.due_vehicles(now);
+            assert_eq!(
+                due,
+                if expected { vec![id] } else { vec![] },
+                "{phase:?} {mode:?} {continuous} {state}"
+            );
+            if expected {
+                assert_eq!(core.scheduler.vehicles[&id].reason, "wake_read");
+                core.scheduler.stream_healthy(id, now);
+                core.scheduler
+                    .vehicle_succeeded(id, PollPhase::Online, true, now);
+                assert_eq!(core.scheduler.vehicles[&id].last_wake_read, Some(now));
+            }
+        }
+        // One idle response reinstates the bound. Repeated flaps stay quiet.
+        for (seconds, state) in [(200, "asleep"), (280, "online")] {
+            let now = t1 + Duration::from_secs(seconds);
+            clock_to(&core, now);
+            core.scheduler
+                .accept_discovery(vec![core_vehicle(1, state)], now);
+            assert!(core.scheduler.due_vehicles(now).is_empty());
+        }
+        assert_eq!(core.scheduler.vehicles[&id].reason, "wake_read_limited");
+    }
+}
+
+#[test]
+fn a_wake_read_proving_motion_brings_forward_only_the_first_stream_start() {
+    for case in [
+        "windowed", "provider", "offline", "idle", "charge", "retry", "hold", "disabled", "driving",
+    ] {
+        let mut core = Core::owner();
+        core.scheduler.continuous_recording = case != "windowed";
+        if case == "provider" {
+            core.scheduler.mode = crate::config::CollectorMode::Provider;
+        }
+        let id = core_id(1);
+        let now = core.at(600);
+        if case == "offline" {
+            core.scheduler
+                .accept_discovery(vec![core_vehicle(1, "offline")], core.t0);
+            clock_to(&core, now);
+            core.scheduler
+                .accept_discovery(vec![core_vehicle(1, "online")], now);
+        } else {
+            asleep_then_online(&mut core, now);
+        }
+        assert!(!core.scheduler.take_wake_stream_start(id), "{case}");
+        assert_eq!(core.scheduler.due_vehicles(now), vec![id], "{case}");
+        let phase = match case {
+            "idle" => PollPhase::Online,
+            "charge" => PollPhase::Charging,
+            _ => PollPhase::Driving,
+        };
+        core.scheduler
+            .vehicle_succeeded(id, phase, case == "idle", now);
+        let vehicle = core.scheduler.vehicles.get_mut(&id).unwrap();
+        match case {
+            "retry" => vehicle.stream.task_failures = 1,
+            "hold" => vehicle.hold = VehicleHold::Service,
+            "disabled" => vehicle.settings.use_streaming_api = false,
+            _ => {}
+        }
+        let due = vehicle.next_read_due;
+        assert_eq!(
+            core.scheduler.take_wake_stream_start(id),
+            case == "driving",
+            "{case}"
+        );
+        let vehicle = core.scheduler.vehicles.get_mut(&id).unwrap();
+        vehicle.stream.task_failures = 0;
+        vehicle.hold = VehicleHold::None;
+        vehicle.settings.use_streaming_api = true;
+        assert_eq!(vehicle.next_read_due, due);
+        assert!(!core.scheduler.take_wake_stream_start(id), "{case}");
+        core.scheduler
+            .vehicle_succeeded(id, PollPhase::Driving, false, now);
+        assert!(!core.scheduler.take_wake_stream_start(id), "{case}");
+    }
+}
+
+#[test]
+fn continuous_recorder_shortens_a_single_stream_start_only_on_a_read_limited_wake() {
+    for case in [
+        "wake", "offline", "windowed", "provider", "retry", "service", "disabled",
+    ] {
+        let mut core = Core::owner();
+        core.scheduler.continuous_recording = case != "windowed";
+        if case == "provider" {
+            core.scheduler.mode = crate::config::CollectorMode::Provider;
+        }
+        let id = core_id(1);
+        let t1 = core.at(600);
+        asleep_then_online(&mut core, t1);
+        assert!(!core.scheduler.take_wake_stream_start(id));
+        assert_eq!(core.scheduler.due_vehicles(t1), vec![id]);
+        core.scheduler.stream_healthy(id, t1);
+        core.scheduler
+            .vehicle_succeeded(id, PollPhase::Online, true, t1);
+        let sleep = t1 + Duration::from_secs(120);
+        let state = if case == "offline" {
+            "offline"
+        } else {
+            "asleep"
+        };
+        clock_to(&core, sleep);
+        core.scheduler
+            .accept_discovery(vec![core_vehicle(1, state)], sleep);
+        let now = sleep + Duration::from_secs(120);
+        clock_to(&core, now);
+        core.scheduler
+            .accept_discovery(vec![core_vehicle(1, "online")], now);
+        assert_eq!(
+            core.scheduler.vehicles[&id].reason, "wake_read_limited",
+            "{case}"
+        );
+        assert!(core.scheduler.due_vehicles(now).is_empty());
+        let vehicle = core.scheduler.vehicles.get_mut(&id).unwrap();
+        match case {
+            "retry" => vehicle.stream.task_failures = 1,
+            "service" => vehicle.hold = VehicleHold::Service,
+            "disabled" => vehicle.settings.use_streaming_api = false,
+            _ => {}
+        }
+        assert_eq!(
+            core.scheduler.take_wake_stream_start(id),
+            case == "wake",
+            "{case}"
+        );
+        let vehicle = core.scheduler.vehicles.get_mut(&id).unwrap();
+        vehicle.stream.task_failures = 0;
+        vehicle.hold = VehicleHold::None;
+        vehicle.settings.use_streaming_api = true;
+        assert!(!core.scheduler.take_wake_stream_start(id), "{case}");
+        assert!(core.scheduler.due_vehicles(now).is_empty());
+    }
+}
+
+#[test]
 fn ct25_stream_evidence_still_triggers_a_gated_read_inside_the_limit() {
     let mut core = Core::owner();
     let id = core_id(1);
@@ -1291,4 +1546,236 @@ fn an_asleep_car_with_an_unusable_stream_is_not_woken() {
         assert_eq!(record.next_read_due, None);
         assert!(!record.wake_read_pending);
     }
+}
+
+#[test]
+fn recorder_gap_repeated_transport_loss_checks_state_before_polling_a_suspended_car() {
+    for answer in ["online", "asleep", "offline"] {
+        let mut bed = StreamBed::new();
+        bed.core = Core::owner();
+        suspended_with_stream(&mut bed.core);
+        let id = core_id(1);
+        let t = minutes(&bed.core, 20);
+        clock_to(&bed.core, t);
+        bed.dispatch(StreamEvent::TransportUnavailable);
+        assert!(bed.core.scheduler.due_vehicles(t).is_empty());
+        assert!(bed.core.scheduler.due_offline_state_vehicles(t).is_empty());
+        let retry = t + Duration::from_secs(2);
+        clock_to(&bed.core, retry);
+        bed.dispatch(StreamEvent::TransportUnavailable);
+        // An old online report by itself cannot authorise a fresh data read.
+        assert!(bed.core.scheduler.due_vehicles(retry).is_empty());
+        assert_eq!(bed.core.scheduler.due_offline_state_vehicles(retry), [id]);
+        bed.core
+            .scheduler
+            .accept_vehicle_state(id, answer.to_owned(), retry);
+        let due = bed.core.scheduler.due_vehicles(retry);
+        if answer == "online" {
+            assert_eq!(due, [id]);
+            assert_eq!(bed.core.scheduler.vehicles[&id].phase, PollPhase::Online);
+            bed.core
+                .scheduler
+                .vehicle_succeeded(id, PollPhase::Online, true, retry);
+            assert_eq!(bed.core.scheduler.vehicles[&id].phase, PollPhase::Online);
+            assert_eq!(
+                bed.core.scheduler.vehicles[&id].next_read_due,
+                Some(retry + Duration::from_secs(60))
+            );
+            bed.dispatch(StreamEvent::Healthy);
+            assert!(!bed.core.scheduler.vehicles[&id].stream.unusable);
+        } else {
+            assert!(due.is_empty(), "{answer} must not be polled");
+        }
+    }
+}
+
+#[test]
+fn recorder_gap_transport_recovery_and_another_car_do_not_share_a_failure_streak() {
+    let mut bed = StreamBed::new();
+    bed.core = Core::owner();
+    suspended_with_stream(&mut bed.core);
+    let t = minutes(&bed.core, 20);
+    clock_to(&bed.core, t);
+    bed.dispatch(StreamEvent::TransportUnavailable);
+    bed.dispatch(StreamEvent::Healthy);
+    bed.dispatch(StreamEvent::TransportUnavailable);
+    bed.core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "online"), core_vehicle(2, "online")],
+        t,
+    );
+    assert!(!bed.core.scheduler.due_vehicles(t).contains(&core_id(1)));
+    assert_eq!(
+        bed.core.scheduler.vehicles[&core_id(1)].phase,
+        PollPhase::Suspended
+    );
+    assert!(bed.core.scheduler.due_offline_state_vehicles(t).is_empty());
+    bed.dispatch(StreamEvent::TransportUnavailable);
+    bed.core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "online"), core_vehicle(2, "online")],
+        t,
+    );
+    assert!(bed.core.scheduler.due_vehicles(t).contains(&core_id(1)));
+    assert!(!bed.core.scheduler.vehicles[&core_id(2)].stream.unusable);
+}
+
+#[test]
+fn recorder_gap_continuous_stream_failure_finds_a_short_online_trip() {
+    let mut bed = StreamBed::new();
+    let id = core_id(1);
+    bed.core.scheduler.continuous_recording = true;
+    let t0 = bed.core.t0;
+    // A parked read was just accepted. A complete 45 s journey can fit
+    // between this and the next 60 s online poll if both reconnects fail.
+    clock_to(&bed.core, t0 + Duration::from_secs(2));
+    bed.dispatch(StreamEvent::TransportUnavailable);
+    assert_eq!(
+        bed.core.scheduler.vehicles[&id].next_read_due,
+        Some(t0 + Duration::from_secs(60))
+    );
+    clock_to(&bed.core, t0 + Duration::from_secs(4));
+    bed.dispatch(StreamEvent::TransportUnavailable);
+    assert_eq!(bed.core.scheduler.list_interval(), Duration::from_secs(30));
+    assert!(
+        bed.core
+            .scheduler
+            .delay_until_next_action(t0 + Duration::from_secs(4))
+            <= Duration::from_secs(6)
+    );
+    for sec in [10, 20, 30, 40] {
+        let due = t0 + Duration::from_secs(sec);
+        let early = due - Duration::from_millis(1);
+        clock_to(&bed.core, early);
+        assert!(bed.core.scheduler.due_vehicles(early).is_empty());
+        clock_to(&bed.core, due);
+        assert_eq!(bed.core.scheduler.due_vehicles(due), [id], "second {sec}");
+        let phase = if sec == 10 {
+            PollPhase::Online
+        } else {
+            PollPhase::Driving
+        };
+        bed.core.scheduler.vehicle_succeeded(id, phase, true, due);
+    }
+}
+
+#[test]
+fn recorder_gap_watch_respects_backoff_sleep_and_stream_recovery() {
+    for stop in ["asleep", "offline", "backoff", "healthy", "windows"] {
+        let mut bed = StreamBed::new();
+        let id = core_id(1);
+        bed.core.scheduler.continuous_recording = stop != "windows";
+        let t0 = bed.core.t0;
+        bed.dispatch(StreamEvent::TransportUnavailable);
+        bed.dispatch(StreamEvent::TransportUnavailable);
+        match stop {
+            "asleep" | "offline" => {
+                bed.core
+                    .scheduler
+                    .accept_discovery(vec![core_vehicle(1, stop)], t0);
+            }
+            "backoff" => {
+                let record = bed.core.scheduler.vehicles.get_mut(&id).unwrap();
+                record.consecutive_failures = 1;
+                record.next_read_due = Some(t0 + Duration::from_secs(120));
+            }
+            "healthy" => {
+                bed.dispatch(StreamEvent::Healthy);
+            }
+            _ => {}
+        }
+        let t = t0 + Duration::from_secs(45);
+        clock_to(&bed.core, t);
+        assert!(bed.core.scheduler.due_vehicles(t).is_empty(), "{stop}");
+    }
+}
+
+#[test]
+fn recorder_parked_transient_refreshes_state_before_retrying_a_silent_car() {
+    for continuous in [true, false] {
+        let mut core = Core::owner();
+        core.scheduler.continuous_recording = continuous;
+        first_read_parked(&mut core);
+        let id = core_id(1);
+        let failed = core.at(60);
+        clock_to(&core, failed);
+        assert_eq!(core.scheduler.due_vehicles(failed), vec![id]);
+        core.scheduler
+            .vehicle_class_failure(id, ErrorClass::Transient, Some(503), failed);
+        assert_eq!(core.scheduler.vehicles[&id].phase, PollPhase::Online);
+        assert_eq!(
+            core.scheduler.vehicles[&id].next_read_due,
+            Some(core.at(120))
+        );
+        assert_eq!(core.scheduler.discovery_due(failed), continuous);
+        if !continuous {
+            continue;
+        }
+        core.scheduler
+            .accept_discovery(vec![core_vehicle(1, "asleep")], failed);
+        assert_eq!(core.scheduler.vehicles[&id].phase, PollPhase::Asleep);
+        let later = core.at(300);
+        clock_to(&core, later);
+        assert!(core.scheduler.due_vehicles(later).is_empty());
+        core.scheduler
+            .accept_discovery(vec![core_vehicle(1, "online")], later);
+        assert_eq!(core.scheduler.due_vehicles(later), vec![id]);
+    }
+}
+
+#[test]
+fn recorder_parked_transient_preserves_retry_and_does_not_delay_charging() {
+    let mut core = Core::owner();
+    core.scheduler.continuous_recording = true;
+    let (one, two) = (core_id(1), core_id(2));
+    let online = || vec![core_vehicle(1, "online"), core_vehicle(2, "online")];
+    core.scheduler.accept_discovery(online(), core.t0);
+    assert_eq!(core.scheduler.due_vehicles(core.t0).len(), 2);
+    core.scheduler
+        .vehicle_succeeded(one, PollPhase::Online, true, core.t0);
+    core.scheduler
+        .vehicle_succeeded(two, PollPhase::Charging, false, core.t0);
+    let first = core.at(30);
+    clock_to(&core, first);
+    assert_eq!(core.scheduler.due_vehicles(first), vec![two]);
+    core.scheduler
+        .vehicle_succeeded(two, PollPhase::Charging, false, first);
+    let retry = core.at(60);
+    clock_to(&core, retry);
+    assert_eq!(core.scheduler.due_vehicles(retry).len(), 2);
+    core.scheduler
+        .vehicle_class_failure(one, ErrorClass::Transient, Some(503), retry);
+    core.scheduler
+        .vehicle_succeeded(two, PollPhase::Charging, false, retry);
+    assert!(core.scheduler.discovery_due(retry));
+    core.scheduler.accept_discovery(online(), retry);
+    assert_eq!(
+        core.scheduler.vehicles[&one].next_read_due,
+        Some(core.at(120))
+    );
+    let next = core.at(90);
+    clock_to(&core, next);
+    assert_eq!(core.scheduler.due_vehicles(next), vec![two]);
+}
+
+#[test]
+fn recorder_parked_transient_shares_state_cadence_and_respects_list_floor() {
+    let mut core = Core::owner();
+    core.scheduler.continuous_recording = true;
+    first_read_parked(&mut core);
+    let recent = core.at(54);
+    clock_to(&core, recent);
+    core.scheduler
+        .accept_discovery(vec![core_vehicle(1, "online")], recent);
+    let failed = core.at(60);
+    clock_to(&core, failed);
+    let id = core_id(1);
+    assert_eq!(core.scheduler.due_vehicles(failed), vec![id]);
+    core.scheduler
+        .vehicle_class_failure(id, ErrorClass::Transient, Some(503), failed);
+    assert_eq!(core.scheduler.list_due_at(), Some(core.at(84)));
+    core.scheduler.account.list_floor = Some(core.at(111));
+    assert_eq!(core.scheduler.list_due_at(), Some(core.at(111)));
+    assert_eq!(
+        core.scheduler.vehicles[&id].next_read_due,
+        Some(core.at(120))
+    );
 }

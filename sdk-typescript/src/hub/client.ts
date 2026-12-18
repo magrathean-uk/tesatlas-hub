@@ -279,7 +279,7 @@ class StaticHubClient implements HubClient {
 
   async readiness(options: HubRequestOptions = {}) {
     const operation = this.#beginOperation(options.signal);
-    return this.#read(
+    const result = await this.#read(
       this.#unauthenticatedTransport,
       "/readyz",
       validateHubReady,
@@ -287,6 +287,10 @@ class StaticHubClient implements HubClient {
       operation,
       [200, 503],
     );
+    if (result.value.status !== (result.metadata.status === 200 ? "ready" : "not_ready")) {
+      throw new ProtocolValidationError("HubReadiness.status");
+    }
+    return result;
   }
 
   async claimPairing(
@@ -736,6 +740,13 @@ class StaticHubClient implements HubClient {
           path === discoveryPath ? "discovery" : "other",
           operation,
         );
+      }
+      // The handler budget can expire before the readiness document is built.
+      // Only a truly empty reply without a media type has this form.
+      if (path === "/readyz" && response.status === 503 && !response.headers.has("Content-Type")) {
+        await requireEmptyResponseBody(response, operation.signal, validatorName);
+        this.#assertOperation(operation);
+        throw new HubHttpError(response.status, "hub_http_error");
       }
       const value = await decodeResponse(response, validator, validatorName, operation.signal);
       this.#assertOperation(operation);

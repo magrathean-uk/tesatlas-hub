@@ -220,6 +220,7 @@ struct SupervisedCollectorTestSeam {
     /// While set, every tick transaction that would commit fails instead and
     /// rolls back.
     tick_commit_fault: AtomicBool,
+    tick_volume_full: AtomicBool,
     /// Run inside every tick transaction just before it commits (M04-T11).
     tick_commit_hook: std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// While set, the start function fails right after its transaction committed and
@@ -722,6 +723,14 @@ impl SupervisedCollectorTestSeam {
             .lock()
             .expect("tick commit times")
             .push(Instant::now());
+        if self.tick_volume_full.load(Ordering::SeqCst) {
+            return Err(CollectorError::Store(StoreError::LifecycleWrite(
+                rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL),
+                    None,
+                ),
+            )));
+        }
         if self.tick_commit_fault.load(Ordering::SeqCst) {
             Err(CollectorError::Store(StoreError::SyncMutation(
                 "injected tick commit fault".to_owned(),

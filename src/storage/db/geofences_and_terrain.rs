@@ -689,8 +689,11 @@ impl HubStore {
     ) -> Result<TerrainRewriteApplied, StoreError> {
         let position_json =
             serde_json::to_string(position).map_err(StoreError::SerializeLifecycleRow)?;
+        // A long trip closes thousands of rows under the recorder's writer
+        // lock. Reuse statements on this connection while retaining the
+        // per-row terrain check, mutation order and single commit.
         transaction
-            .execute(
+            .prepare_cached(
                 "INSERT INTO materialised_positions(
                     vehicle_id, position_id, drive_id, car_id, position_json,
                     speed, power, est_battery_range_km, fan_status,
@@ -720,6 +723,9 @@ impl HubStore {
                     tpms_pressure_fr = excluded.tpms_pressure_fr,
                     tpms_pressure_rl = excluded.tpms_pressure_rl,
                     tpms_pressure_rr = excluded.tpms_pressure_rr",
+            )
+            .map_err(StoreError::LifecycleWrite)?
+            .execute(
                 params![
                     commit.vehicle_id.to_string(),
                     position.id,
@@ -784,13 +790,16 @@ impl HubStore {
         let sample_json =
             serde_json::to_string(sample).map_err(StoreError::SerializeLifecycleRow)?;
         transaction
-            .execute(
+            .prepare_cached(
                 "INSERT INTO materialised_charge_samples(
                     vehicle_id, sample_id, charge_id, sample_json
                 ) VALUES (?1, ?2, ?3, ?4)
                 ON CONFLICT(vehicle_id, sample_id) DO UPDATE SET
                     charge_id = excluded.charge_id,
                     sample_json = excluded.sample_json",
+            )
+            .map_err(StoreError::LifecycleWrite)?
+            .execute(
                 params![
                     commit.vehicle_id.to_string(),
                     sample.id,
@@ -1100,28 +1109,60 @@ impl HubStore {
         let sqlite_integrity = catalogue_quick_check_label(&connection)?;
         let (mut orphaned_packs_removed, mut freed_bytes) =
             cleanup_pack_staging_with_reservations(self.packs_dir(), reserved.as_ref())?;
-        for packs_dir in [
-            self.packs_dir().to_path_buf(),
-            self.packs_dir().join("sha256"),
-        ] {
-            if let Ok(entries) = std::fs::read_dir(packs_dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    let is_orphaned = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .and_then(|name| name.strip_suffix(".sqlite.zst"))
-                        .is_some_and(|sha| !catalog_shas.contains(sha));
-                    if is_orphaned
-                        && reserved.as_ref().is_some_and(|paths| {
-                            !paths.contains(path.strip_prefix(self.packs_dir()).expect("pack scan path"))
-                        })
+        let packs = self.packs_dir();
+        if let Some(reserved) = &reserved
+            && let Some(root) = open_pack_tree_directory(None, "", packs)?
+        {
+            let objects = packs.join("sha256");
+            let directories = [
+                Some((root.clone(), packs.to_path_buf())),
+                open_pack_tree_directory(Some(&root), "sha256", &objects)?
+                    .map(|directory| (directory, objects)),
+            ];
+            for (directory, path) in directories.into_iter().flatten() {
+                let inspect = |source: Errno| StoreError::InspectCatalogPack {
+                    path: path.clone(),
+                    source: source.into(),
+                };
+                for entry in Dir::read_from(&*directory).map_err(inspect)? {
+                    let entry = entry.map_err(inspect)?;
+                    let Ok(name) = entry.file_name().to_str() else {
+                        continue;
+                    };
+                    let Some(digest) = name
+                        .strip_suffix(".sqlite.zst")
+                        .filter(|s| is_pack_object_name(s))
+                    else {
+                        continue;
+                    };
+                    let file = path.join(name);
+                    if catalog_shas.contains(digest)
+                        || reserved.contains(file.strip_prefix(packs).expect("pack scan path"))
                     {
-                        if let Ok(metadata) = entry.metadata() {
-                            freed_bytes += metadata.len();
-                        }
-                        if std::fs::remove_file(&path).is_ok() {
+                        continue;
+                    }
+                    let stat = match statat(&*directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+                        Ok(stat) => stat,
+                        Err(Errno::NOENT) => continue,
+                        Err(error) => return Err(inspect(error)),
+                    };
+                    if !FileType::from_raw_mode(stat.st_mode).is_file() {
+                        return Err(StoreError::UnsafeUnpublishedPackPath(file));
+                    }
+                    match unlinkat(&*directory, name, AtFlags::empty()) {
+                        Ok(()) => {
                             orphaned_packs_removed += 1;
+                            if stat.st_nlink == 1 {
+                                freed_bytes = freed_bytes
+                                    .saturating_add(u64::try_from(stat.st_size).unwrap_or(0));
+                            }
+                        }
+                        Err(Errno::NOENT) => continue,
+                        Err(source) => {
+                            return Err(StoreError::CleanupUnpublishedPack {
+                                path: file,
+                                source: source.into(),
+                            });
                         }
                     }
                 }
@@ -1130,7 +1171,7 @@ impl HubStore {
         // Retention metadata stays retryable if any validation or filesystem
         // cleanup above fails; make its deletion the final fallible operation.
         let transaction = connection.transaction().map_err(StoreError::Query)?;
-        delete_expired_pack_retention_rows(&transaction, retired_cleanup_cutoff)?;
+        delete_expired_pack_retention_rows(&transaction, self.packs_dir(), retired_cleanup_cutoff)?;
         // An ended grace window (`valid_until_ms <= now`, the bound a grace
         // retry and a grace authentication refuse at) has no use for the
         // successor sealed in it. The row and its digest stay.

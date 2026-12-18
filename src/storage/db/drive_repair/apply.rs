@@ -29,6 +29,8 @@ pub(crate) struct DriveRepairActivation {
     pub(crate) activated: Vec<[u8; 32]>,
     /// Refused by revalidation; they leave the plan.
     pub(crate) superseded: Vec<[u8; 32]>,
+    /// The subset superseded because a combined total could not be represented.
+    pub(crate) unrepresentable: Vec<([u8; 32], &'static str)>,
     /// Still planned: their materialised rows are not the dry run's.
     pub(crate) waiting: Vec<[u8; 32]>,
     /// Materialised rows written, one `sync_mutations` row each.
@@ -220,8 +222,9 @@ fn repaired_drive_holds(stored: &ProjectionDrive, after: &ProjectionDrive) -> bo
 
 /// The pre-repair destination to restore over `stored`: its end labels are
 /// the stored ones (a repair keeps the end), and its start label is the
-/// current fences' answer for its own start point when a label changed
-/// since the repair, otherwise the one it had.
+/// current fences' answer for its own start point if the repaired label
+/// changed or the original start had a label. A repaired start can lie
+/// outside a deleted fence and a different site can use the same name.
 fn restored_destination_in(
     transaction: &Transaction<'_>,
     vehicle_id: Uuid,
@@ -234,13 +237,14 @@ fn restored_destination_in(
         end_geofence: stored.end_geofence.clone(),
         ..pre.clone()
     };
-    if stored.start_geofence != after.start_geofence
+    let relabelled = stored.start_geofence != after.start_geofence;
+    if (relabelled || pre.start_geofence.is_some())
         && let (Some(latitude), Some(longitude)) = (pre.start_latitude, pre.start_longitude)
+        && crate::geo::location::Wgs84Point::new(latitude, longitude).is_ok()
     {
         let fences = load_geofence_fences(transaction, vehicle_id)?;
-        if let Some(name) = crate::lifecycle::match_geofence_name(latitude, longitude, &fences) {
-            restored.start_geofence = Some(name);
-        }
+        restored.start_geofence =
+            crate::lifecycle::match_geofence_name(latitude, longitude, &fences);
     }
     Ok(restored)
 }
@@ -647,6 +651,10 @@ impl HubStore {
             let layered = match crate::import::broken_drive_repair::layer::layer_component(planned, pre, None) {
                 Ok(layered) => layered,
                 Err(error) => {
+                    use crate::import::broken_drive_repair::layer::LayerError;
+                    if let LayerError::TotalUnrepresentable(field) = error {
+                        report.unrepresentable.push((*key, field));
+                    }
                     tracing::info!(%vehicle_id, component = %hex::encode(key), %error,
                         "a planned repair cannot be layered; it leaves the plan");
                     supersede_planned_in(&transaction, &vehicle, key, now_ms)?;

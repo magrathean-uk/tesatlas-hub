@@ -185,7 +185,13 @@ impl TransportPackWriter {
 
         let verified = verify_file(&metadata, compressed_temp.path(), self.limits)?;
         let final_path = self.content_path(sha256);
-        publish_immutable(compressed_temp.path(), &final_path, &metadata, self.limits)?;
+        publish_immutable(
+            compressed_temp.path(),
+            &final_path,
+            &metadata,
+            self.limits,
+            sync_parent_directory,
+        )?;
 
         Ok(BuiltTransportPack {
             metadata,
@@ -606,6 +612,7 @@ fn publish_immutable(
     final_path: &Path,
     metadata: &TransportPack,
     limits: ProtocolLimits,
+    sync_directory: impl Fn(&Path) -> Result<(), TransportError>,
 ) -> Result<(), TransportError> {
     fs::set_permissions(
         temporary_path,
@@ -622,7 +629,7 @@ fn publish_immutable(
             source,
         })?;
     match fs::hard_link(temporary_path, final_path) {
-        Ok(()) => sync_parent_directory(final_path)?,
+        Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             if verify_file(metadata, final_path, limits).is_err() {
                 return Err(TransportError::ExistingPackInvalid(
@@ -637,13 +644,16 @@ fn publish_immutable(
             });
         }
     }
+    // A prior attempt can have linked successfully and failed to sync the
+    // destination directory. Verifying its bytes cannot establish durability.
+    sync_directory(final_path)?;
     // Keep `.staging` private even after the immutable final hard link becomes
     // group-readable. A completed publication removes and syncs this alias.
     fs::remove_file(temporary_path).map_err(|source| TransportError::Publish {
         path: temporary_path.to_path_buf(),
         source,
     })?;
-    sync_parent_directory(temporary_path)
+    sync_directory(temporary_path)
 }
 
 fn sync_parent_directory(path: &Path) -> Result<(), TransportError> {
@@ -874,6 +884,44 @@ mod tests {
         assert_eq!(user_version, TRANSPORT_SCHEMA_V1.sqlite_user_version());
         assert_eq!(count, rows.len() as i64);
         assert_eq!(mode, "incremental");
+    }
+
+    #[test]
+    fn immutable_retry_syncs_the_verified_destination_before_unlinking() {
+        let root = tempfile::tempdir().unwrap();
+        let writer = TransportPackWriter::new(root.path().join("packs"));
+        let built = writer.write_pack(&request(&rows())).unwrap();
+        let staged = root.path().join("staging");
+        let destination = root.path().join("destination");
+        fs::copy(&built.path, &staged).unwrap();
+        let limits = ProtocolLimits::default();
+        // Both the initial link and the retry must see the destination sync failure.
+        for _ in 0..2 {
+            let result =
+                publish_immutable(&staged, &destination, &built.metadata, limits, |path| {
+                    if path == destination {
+                        return Err(TransportError::Publish {
+                            path: path.to_owned(),
+                            source: io::Error::other("injected directory sync failure"),
+                        });
+                    }
+                    sync_parent_directory(path)
+                });
+            assert!(
+                matches!(result, Err(TransportError::Publish { path, .. }) if path == destination)
+            );
+            assert!(staged.exists() && destination.exists());
+        }
+        publish_immutable(
+            &staged,
+            &destination,
+            &built.metadata,
+            limits,
+            sync_parent_directory,
+        )
+        .unwrap();
+        assert!(!staged.exists());
+        verify_file(&built.metadata, &destination, limits).unwrap();
     }
 
     #[test]

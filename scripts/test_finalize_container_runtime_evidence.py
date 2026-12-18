@@ -66,7 +66,7 @@ CLEANUP_FLAGS = (
 
 def fixture(path: Path) -> None:
     path.mkdir()
-    source_content = b"ok\n"
+    source_content = b'[package]\nname = "tesatlas-hub"\nversion = "2026.36.2"\n'
     source_manifest = hashlib.sha256(source_content).hexdigest().encode() + b"  Cargo.toml\n"
     archive_buffer = io.BytesIO()
     with tarfile.open(
@@ -86,7 +86,7 @@ def fixture(path: Path) -> None:
         member.mtime = 0
         archive.addfile(member, io.BytesIO(source_content))
     source_archive = archive_buffer.getvalue()
-    blob = hashlib.sha1(b"blob 3\0" + source_content).digest()
+    blob = hashlib.sha1(f"blob {len(source_content)}\0".encode() + source_content).digest()
     source_tree = hashlib.sha1(b"tree 38\0" + b"100644 Cargo.toml\0" + blob).hexdigest()
     defaults = {name: b"ok\n" for name in PRE_FILES}
     defaults.update(
@@ -113,6 +113,7 @@ def fixture(path: Path) -> None:
             ).encode(),
             "binary-sha256.txt": b"3" * 64 + b"  /usr/local/bin/tesatlas-hub\n",
             "database-sha256.txt": b"4" * 64 + b"  hub.sqlite\n",
+            "version.txt": b"tesatlas-hub 2026.36.2\n",
             "source-output.txt": (
                 f"https://github.com/magrathean-uk/tesatlas-hub/tree/{COMMIT}\n"
             ).encode(),
@@ -218,6 +219,34 @@ class EvidenceBundleTests(unittest.TestCase):
                 "prepare", "--input", source, "--output", root / "symlink", "--source-commit", COMMIT
             )
             self.assertNotEqual(result.returncode, 0)
+
+    def test_prepare_requires_a_passing_build_and_exact_candidate_version(self) -> None:
+        for change, expected in (
+            ({"status": "failed"}, "build did not pass"),
+            ({"status": True}, "build did not pass"),
+            ({}, "build did not pass"),
+            (b"ok\n", "runtime version"),
+            (b"tesatlas-hub 2026.36.1\n", "runtime version"),
+            (b"other-hub 2026.36.2\n", "runtime version"),
+            (b"tesatlas-hub 2026.36.2\nother output\n", "runtime version"),
+        ):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source, bundle = root / "source", root / "bundle"
+                fixture(source)
+                if isinstance(change, bytes):
+                    (source / "version.txt").write_bytes(change)
+                else:
+                    report = source / "build-summary.json"
+                    build = json.loads(report.read_bytes())
+                    del build["status"]
+                    report.write_text(json.dumps({**build, **change}))
+                result = self.run_script(
+                    "prepare", "--input", source, "--output", bundle, "--source-commit", COMMIT
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertFalse(bundle.exists())
 
     def test_prepare_rejects_manifest_not_bound_to_archive_record(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
