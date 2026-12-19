@@ -550,7 +550,15 @@ fn import_state_compaction_rung(connection: &Connection) -> Result<(), StoreErro
     if schema_version(connection)? >= IMPORT_STATE_COMPACT_SCHEMA_VERSION
         && import_state_compaction_owed(connection)?
     {
-        compact_catalogue_after_import_state_rebuild(connection)?;
+        match compact_catalogue_after_import_state_rebuild(connection) {
+            // A reader holding a snapshot only delays the WAL truncation.
+            // The catalogue is already compact and the marker stays, so the
+            // next open retries; never refuse to start for it.
+            Err(StoreError::CatalogueCheckpointIncomplete) => tracing::warn!(
+                "catalogue WAL checkpoint is busy after import-state compaction; retrying on the next open"
+            ),
+            other => other?,
+        }
     }
     Ok(())
 }

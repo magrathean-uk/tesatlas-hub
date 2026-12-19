@@ -396,6 +396,23 @@ fn verified_stable_manifest(
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         };
+        // Both generations of the 1.8 reader recognise a single roots
+        // chunk. Only 1.9 explicitly accepts rootless month chunks. Refuse
+        // before an offer can change the device's previous bundle selection,
+        // and before every chunk file is hashed.
+        if layout == StableLayout::RootsOnly {
+            match state
+                .store
+                .physical_v3_stable_chunk_count(vehicle_id, admission.snapshot_id)
+            {
+                Ok(Some(1)) => {}
+                Ok(_) => return unavailable_bootstrap_manifest(),
+                Err(error) => {
+                    tracing::error!(%error, %vehicle_id, "cannot count the stable chunks of the head");
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+            }
+        }
         let chunks = match state
             .store
             .physical_v3_stable_chunks(vehicle_id, admission.snapshot_id)
@@ -407,12 +424,6 @@ fn verified_stable_manifest(
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         };
-        // Both generations of the 1.8 reader recognise a single roots
-        // chunk. Only 1.9 explicitly accepts rootless month chunks. Refuse
-        // before an offer can change the device's previous bundle selection.
-        if layout == StableLayout::RootsOnly && chunks.len() != 1 {
-            return unavailable_bootstrap_manifest();
-        }
         match state.store.stable_chunks_match_head(
             vehicle_id,
             admission.snapshot_id,
@@ -972,7 +983,7 @@ fn retired_21_checkpoint_physical_rebase(
         tracing::error!(%vehicle_id, "physical checkpoint does not bind the active lineage");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    if let Err(response) = require_pack_offers(
+    if let Err(response) = require_head_bound_offers(
         state,
         scope,
         vehicle_id,
@@ -1073,7 +1084,7 @@ fn serve_physical_changes_since(
         tracing::error!(%vehicle_id, "retained physical checkpoint does not bind active replacement");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    if let Err(response) = require_pack_offers(
+    if let Err(response) = require_head_bound_offers(
         state,
         scope,
         vehicle_id,
@@ -1275,7 +1286,7 @@ async fn serve_live_changes_since(
                 "schema_version": "2.2",
             });
             if let Err(response) =
-                require_pack_offers(state, scope, vehicle_id, &admission.receipt_id, physical_offers(&admission))
+                require_head_bound_offers(state, scope, vehicle_id, &admission.receipt_id, physical_offers(&admission))
             {
                 return response;
             }
@@ -1472,7 +1483,7 @@ fn serve_physical_changes_since_14(
         "sequence":base.head_sequence,
         "schema_version":"2.2",
     });
-    if let Err(response) = require_pack_offers(
+    if let Err(response) = require_head_bound_offers(
         state,
         scope,
         vehicle_id,
@@ -1622,6 +1633,31 @@ fn require_pack_offers(
     offers: impl IntoIterator<Item = (Sha256Digest, crate::db::PackOfferKind)>,
 ) -> Result<(), Response> {
     match record_pack_offers(state, scope, vehicle_id, head_receipt_id, None, offers)? {
+        true => Ok(()),
+        false => Err(StatusCode::SERVICE_UNAVAILABLE.into_response()),
+    }
+}
+
+/// [`require_pack_offers`] for a rebase that delivers the head-bound chunks of
+/// the replacement head. The device now holds that representation, so it
+/// replaces an earlier stable choice for the same head and a later bundle
+/// request streams the matching packs.
+#[allow(clippy::result_large_err)]
+fn require_head_bound_offers(
+    state: &AppState,
+    scope: VehicleScope,
+    vehicle_id: Uuid,
+    head_receipt_id: &str,
+    offers: impl IntoIterator<Item = (Sha256Digest, crate::db::PackOfferKind)>,
+) -> Result<(), Response> {
+    match record_pack_offers(
+        state,
+        scope,
+        vehicle_id,
+        head_receipt_id,
+        Some(crate::db::BundleShape::HeadBound),
+        offers,
+    )? {
         true => Ok(()),
         false => Err(StatusCode::SERVICE_UNAVAILABLE.into_response()),
     }

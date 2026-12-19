@@ -30,6 +30,13 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   and returning to the source application. History-only imports remain
   credential-free.
 
+- Stable bootstrap chunks are built only for a head published after the upgrade.
+  An existing head never gains them, so hub-sync-v1@1.8.0 and 1.9.0 readers fall
+  back to the head-bound manifest until the next head is published.
+- The TypeScript SDK `readiness()` now throws `ProtocolValidationError` when the
+  body `status` disagrees with the HTTP status (`ready` with 200, `not_ready`
+  with 503).
+
 - Import checks use `source-check` and `--accept-schema-evidence`. Earlier
   command/configuration names are refused with neutral replacement guidance.
   The earlier schema flag remains a hidden deprecated alias and emits one

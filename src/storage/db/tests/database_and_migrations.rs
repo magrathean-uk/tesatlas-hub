@@ -1936,11 +1936,13 @@ fn import_state_compaction_retries_a_busy_checkpoint_without_vacuum() {
     reader
         .execute_batch("BEGIN; SELECT count(*) FROM hub_metadata;")
         .unwrap();
-    let result = import_state_compaction_rung(&connection);
-    assert!(
-        matches!(result, Err(StoreError::CatalogueCheckpointIncomplete)),
-        "{result:?}"
-    );
+    import_state_compaction_rung(&connection)
+        .expect("a busy checkpoint is logged and retried, not fatal");
+    assert!(import_state_compaction_owed(&connection).unwrap());
+    // The whole start succeeds while the reader still holds its snapshot.
+    drop(connection);
+    HubStore::initialize(temporary.path()).expect("start with a reader holding a snapshot");
+    let connection = store.open().unwrap();
     assert!(import_state_compaction_owed(&connection).unwrap());
     let version = |c: &Connection| {
         c.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))

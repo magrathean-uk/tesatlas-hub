@@ -857,3 +857,56 @@ async fn stable_chunk_limit_counts_roots_and_preserves_the_last_offer_on_overflo
         );
     }
 }
+
+#[tokio::test]
+async fn a_rebase_replaces_an_earlier_stable_choice_with_the_head_bound_one() {
+    let _stable = StableChunksOn::new();
+    let hub = hub();
+    let first = hub.publish("first", SMALL).await;
+    let head = hub.publish("second", History { extra_day: true, ..SMALL }).await;
+    let bundle_uri = format!("/v1/vehicles/{}/sync/bundle?manifest_id={}", hub.vehicle_id, head.snapshot_id);
+    // The device took the stable manifest of the head, then asks to resume
+    // from the earlier head and is told to rebase onto the head-bound chunks.
+    assert_eq!(hub.selected(STABLE).await.status(), StatusCode::OK);
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/vehicles/{}/sync/changes-since", hub.vehicle_id))
+        .header(header::AUTHORIZATION, format!("Bearer {}", hub.phone.bearer))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({
+                "base_receipt_id": first.receipt_id,
+                "base_manifest_schema": "2.2",
+                "from_sequence": first.head_sequence,
+                "schema_version_range": {"minimum": "2.1", "maximum": "2.2"}
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let response = hub.app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = String::from_utf8(bytes_of(response).await).unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("rebase_required"), "{body}");
+    // The bundle now follows the head-bound chunks the rebase delivered.
+    let signing = ManifestSigning::from_cursor_key(&hub.key);
+    let bound: serde_json::Value =
+        serde_json::from_slice(&signing.signed_physical_manifest_document(&head).unwrap()).unwrap();
+    let expected: Vec<_> = chunk_list(&bound).iter().enumerate().map(|(i, (d, _))| (i as u32, *d)).collect();
+    let response = hub.get(&bundle_uri).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(bundle_digests(&bundle_body(response).await), expected);
+}
+
+#[tokio::test]
+async fn a_refused_1_8_request_hashes_no_stable_chunk() {
+    let _stable = StableChunksOn::new();
+    let hub = hub();
+    hub.publish("head", SMALL).await;
+    // The head has many chunks, so the 1.8 reader is refused on the count.
+    assert_eq!(hub.selected(AMBIGUOUS).await.status(), StatusCode::NOT_ACCEPTABLE);
+    assert!(hub.store.lineage_pack_hash_log().is_empty(), "refused before any hashing");
+    // The 1.9 reader pays for the proof once, so the seam does record hashing.
+    assert_eq!(hub.selected(STABLE).await.status(), StatusCode::OK);
+    assert!(!hub.store.lineage_pack_hash_log().is_empty());
+}

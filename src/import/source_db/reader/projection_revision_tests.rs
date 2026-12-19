@@ -731,6 +731,13 @@ const LEDGER: &[Pin] = &[
             "A month with no drives skips the positions scan it never used, a single row larger than the byte target is refused after a flush instead of written oversized, and the sealed-stage publisher takes an injected clock in tests. Rows that published before produce the same fragments, packs and served bytes.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "1baeb0a16c88f9e693d711c6ad25235b0600ca1ffcc669c3001f6728bfbdacf1",
+        decision: Decision::NoOutputChange(
+            "A busy WAL checkpoint during import-state compaction is logged and retried on the next open instead of refusing startup. The compaction steps, imported rows and published history are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -819,6 +826,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "3d1d9fc2d93f1e3420573ed7495abde88b8fed86faf6b4b313ed2917233dbcc0",
     "9664b04b654e43692cb1383d6a5a3a95882dacaf056a0b544360dcfab6fb9229",
     "26b3c35bf60acfe0e45e7ce2d74651b6be9c6e07591132dd60b1b197b8692a6d",
+    "361c1ffe8be8b18c2530e0bccd321f2a817acb2d959110500ffe52cbf82f42e7",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

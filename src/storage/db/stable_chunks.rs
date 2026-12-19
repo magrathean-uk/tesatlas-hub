@@ -269,6 +269,20 @@ impl HubStore {
         Ok(witness.as_deref() == Some(stable_witness(bound, chunks).as_str()))
     }
 
+    /// How many stable chunks head `snapshot_id` has, or `None` when it has
+    /// none. Reads the catalogue only, so a caller can refuse a head by chunk
+    /// count before [`Self::physical_v3_stable_chunks`] hashes every file.
+    pub(crate) fn physical_v3_stable_chunk_count(
+        &self,
+        vehicle_id: Uuid,
+        snapshot_id: Uuid,
+    ) -> Result<Option<usize>, StoreError> {
+        Ok(
+            stable_chunks_in(&self.open_read_only_connection()?, vehicle_id, snapshot_id)?
+                .map(|chunks| chunks.len()),
+        )
+    }
+
     /// The stable chunks of head `snapshot_id` in manifest order, or `None`
     /// when the head has none (published before stable chunks, or its stable
     /// build failed).
@@ -303,6 +317,8 @@ impl HubStore {
             }
             let key = LineageDigestKey::new(&before, chunk.sha256);
             if !lineage_digest_verified(&key) {
+                #[cfg(test)]
+                self.record_lineage_pack_hash(chunk.sha256);
                 let Ok(digest) = sha256_open_file_hex(&mut file) else {
                     return Ok(None);
                 };
