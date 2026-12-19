@@ -610,6 +610,8 @@ struct HubSnapshot {
     var readinessReason: String?
     var collectionAttention: String?
     var historyFreshness: HubHistoryFreshness?
+    /// `status` `recorderFreshness`: when the recorder last wrote and whether that is stale; nil when absent.
+    var recorderFreshness: HubRecorderFreshness?
     /// Set when the Hub is healthy and waiting between collection windows (M02-T26).
     /// `health` stays `.running`; only the words and colours change.
     var betweenWindows: HubBetweenWindows?
@@ -8546,6 +8548,7 @@ final class HubController {
         parsed.effectiveAddressLookupEnabled = root["effectiveAddressLookupEnabled"] as? Bool
         parsed.collectionAttention = root["collectionAttention"] as? String
         parsed.historyFreshness = HubHistoryFreshness.parse(root["historyFreshness"])
+        parsed.recorderFreshness = HubRecorderFreshness.parse(root["recorderFreshness"])
         return parsed
     }
 

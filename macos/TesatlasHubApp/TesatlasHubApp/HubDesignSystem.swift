@@ -107,7 +107,6 @@ enum HubMetrics {
     static let diagnosticsSheetSize = NSSize(width: 680, height: 520)
     static let logsSheetSize = NSSize(width: 760, height: 500)
     static let serviceDetailsSheetSize = NSSize(width: 580, height: 500)
-    static let modalHeaderHeight: CGFloat = 38
     static let contentWidth: CGFloat = 744
     static let pageInset: CGFloat = 28
     static let pageTopInset: CGFloat = 32

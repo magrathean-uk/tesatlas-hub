@@ -15,20 +15,10 @@ enum HubOverviewRefreshPolicy {
 
 final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let controller: HubController
-    private let heroDot = NSImageView()
-    private let heroTitle = NSTextField(labelWithString: "")
-    private let heroSubtitle = NSTextField(labelWithString: "")
-    private let heroStateIcon = NSImageView()
-    private let heroProgress = NSProgressIndicator()
-    private let serviceValue = NSTextField(labelWithString: "")
-    private let accountValue = NSTextField(labelWithString: "")
-    private let databaseValue = NSTextField(labelWithString: "")
     private let vehicleControlName = NSTextField(labelWithString: HubL10n.text("hub.MainWindowController.15.1766", fallback: "Vehicle"))
     private let vehicleControlStatus = NSTextField(labelWithString: "")
     private let vehicleSelector = NSPopUpButton()
-    private let serviceDot = NSImageView()
     private let activityStack = NSStackView()
-    private let versionLabel = NSTextField(labelWithString: "")
     private let stopButton = HubActionButton(title: HubL10n.text("hub.MainWindowController.22.1768", fallback: "Stop Hub"), target: nil, action: nil)
     private let restartButton = HubActionButton(title: HubL10n.text("hub.MainWindowController.23.1769", fallback: "Restart"), target: nil, action: nil)
     private let installButton = HubActionButton(title: HubL10n.text("hub.HubDashboardView.98.1354", fallback: "Set Up Hub"), target: nil, action: nil)
@@ -91,7 +81,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private weak var embeddedReturnResponder: NSView?
     private var displayOptionsObserver: NSObjectProtocol?
     private var appearancePreference: HubAppearancePreference
-    private var sessionActivity = HubSessionActivityStore(limit: 3, now: Date.init)
+    private var sessionActivity = HubSessionActivityStore(limit: HubSessionActivityStore.sessionLimit, now: Date.init)
     private var lastPresentedSnapshot: HubSnapshot
     private var lifecycleObservation: HubLifecycleAuthority.Observation?
     private var lastLifecycleKey: String?
@@ -422,9 +412,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     var canImportSource: Bool {
-        navigationAvailable && lifecycleIdle
-            && (lastPresentedSnapshot.shouldOfferSourceImport
-                || (lastPresentedSnapshot.shouldOfferImportAfterWindows && importAfterWindowsSheet == nil))
+        guard navigationAvailable && lifecycleIdle else { return false }
+        switch HubImportRoute.route(for: lastPresentedSnapshot) {
+        case .none: return false
+        case .firstSetup: return true
+        case .afterWindows: return importAfterWindowsSheet == nil
+        }
     }
 
     func selectMainSection(_ section: HubMainSection) {
@@ -458,6 +451,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         controller.reloadAddressLookupPreference { [weak self] in
             guard let self else { return }
             self.settingsPage.apply(snapshot: self.lastPresentedSnapshot)
+            self.dashboardView?.setAddressLookup(self.controller.addressLookupPreference)
         }
     }
 
@@ -557,52 +551,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let vehicleControlsEnabled = acceptedVehicleControlsEnabled(for: snapshot)
         dashboardView.setVehicleControlsEnabled(vehicleControlsEnabled)
         dashboardView.apply(snapshot: snapshot, transition: nil, activity: sessionActivity.activities)
+        dashboardView.setAddressLookup(controller.addressLookupPreference)
         activityPage.apply(snapshot: snapshot, activity: sessionActivity.activities)
         settingsPage.apply(snapshot: snapshot)
-        heroDot.image = NSApplication.shared.applicationIconImage
-        heroDot.isHidden = false
-        heroProgress.stopAnimation(nil)
-        heroProgress.isHidden = true
-        heroStateIcon.isHidden = false
-        heroTitle.stringValue = snapshot.statusTitle
-        switch snapshot.health {
-        case .running:
-            if let idle = snapshot.betweenWindows {
-                heroStateIcon.image = NSImage(systemSymbolName: "moon.zzz",
-                                              accessibilityDescription: "Idle between windows")
-                heroStateIcon.contentTintColor = .secondaryLabelColor
-                heroSubtitle.stringValue = idle.subtitle()
-                break
-            }
-            heroStateIcon.image = NSImage(systemSymbolName: "checkmark.shield",
-                                          accessibilityDescription: "Running")
-            heroStateIcon.contentTintColor = .secondaryLabelColor
-            heroSubtitle.stringValue = HubL10n.text("hub.HubDashboardView.514.1389", fallback: "Hub runs in the background. You can close this window.")
-        case .stopped:
-            heroStateIcon.image = NSImage(systemSymbolName: "pause.circle",
-                                          accessibilityDescription: "Stopped")
-            heroStateIcon.contentTintColor = .secondaryLabelColor
-            heroSubtitle.stringValue = HubL10n.text("hub.HubDashboardView.515.1390", fallback: "Vehicle data is not being collected.")
-        case .needsInstall:
-            heroStateIcon.image = NSImage(systemSymbolName: "person.badge.key",
-                                          accessibilityDescription: "Setup required")
-            heroStateIcon.contentTintColor = .secondaryLabelColor
-            heroSubtitle.stringValue = HubL10n.text("hub.HubDashboardView.516.1391", fallback: "Choose how Hub connects to Tesla.")
-        case .degraded:
-            heroStateIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle",
-                                          accessibilityDescription: "Attention needed")
-            heroStateIcon.contentTintColor = .systemOrange
-            heroSubtitle.stringValue = HubL10n.text("hub.HubDashboardView.517.1392", fallback: "Open diagnostics for details.")
-        }
-        if snapshot.checkingStatus {
-            heroTitle.stringValue = "Checking Hub"
-            heroSubtitle.stringValue = "Waiting for the initial Hub status report."
-            heroProgress.isHidden = false
-            heroProgress.startAnimation(nil)
-            heroStateIcon.isHidden = true
-        }
-        serviceValue.stringValue = snapshot.service
-        accountValue.stringValue = snapshot.accountDisplay
         updateVehicleSelection(snapshot)
         vehiclesView.apply(snapshot: snapshot,
                            selectedVehicleID: selectedControlVehicleID,
@@ -612,9 +563,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                && !serviceDetailsMutationPending
                                && !diagnosticsOperationPending
                                && lifecycleIdle)
-        databaseValue.stringValue = snapshot.database
-        versionLabel.stringValue = HubRelease.bundledVersion
-        serviceDot.contentTintColor = snapshot.statusColor
 
         stopButton.isHidden = snapshot.health == .needsInstall
         installButton.isHidden = snapshot.health != .needsInstall
@@ -942,19 +890,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         dashboardView.apply(snapshot: lastPresentedSnapshot,
                             transition: transition,
                             activity: sessionActivity.activities)
-        heroDot.isHidden = false
-        heroStateIcon.isHidden = true
-        heroProgress.isHidden = false
-        heroProgress.setAccessibilityLabel(transition.title)
-        heroProgress.setAccessibilityValue(transition.subtitle)
-        heroProgress.startAnimation(nil)
-        heroTitle.stringValue = transition.title
-        heroStateIcon.image = NSImage(systemSymbolName: transition.symbol,
-                                      accessibilityDescription: transition.title)
-        heroStateIcon.contentTintColor = .controlAccentColor
-        heroSubtitle.stringValue = transition.subtitle
-        serviceValue.stringValue = transition.service
-        serviceDot.contentTintColor = .controlAccentColor
         stopButton.isHidden = true
         restartButton.isHidden = true
         installButton.isHidden = true
@@ -1173,12 +1108,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func importPressed() {
-        if lastPresentedSnapshot.shouldOfferSourceImport {
-            showOnboarding(route: .migration)
-            return
+        switch HubImportRoute.route(for: lastPresentedSnapshot) {
+        case .firstSetup: showOnboarding(route: .migration)
+        case .afterWindows: showImportAfterWindows()
+        case .none: return
         }
-        guard lastPresentedSnapshot.shouldOfferImportAfterWindows else { return }
-        showImportAfterWindows()
     }
 
     /// DEC-149: Import History on a signed-in Hub, as a sheet of this window.
@@ -1230,7 +1164,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard canPresentEmbeddedDetail else { HubUIPresentation.playRefusalSound(); return }
         let logs = LogsWindowController(controller: controller, embedded: true)
         let page = logs.makeEmbeddedPage { [weak self] in self?.dismissEmbeddedDetail() }
-        presentEmbeddedDetail(logs, page: page, from: .activity)
+        presentEmbeddedDetail(logs, page: page, home: .activity)
     }
 
     func showEmbeddedDiagnostics() {
@@ -1243,7 +1177,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
         )
         let page = diagnostics.makeEmbeddedPage { [weak self] in self?.dismissEmbeddedDetail() }
-        presentEmbeddedDetail(diagnostics, page: page, from: .settings)
+        presentEmbeddedDetail(diagnostics, page: page, home: .settings)
     }
 
     private func setDiagnosticsOperationPending(_ pending: Bool) {
@@ -1294,7 +1228,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         details.reloadMaintenance()
         detailsWindow = details
         let page = details.makeEmbeddedPage { [weak self] in self?.dismissEmbeddedDetail() }
-        presentEmbeddedDetail(details, page: page, from: .settings)
+        presentEmbeddedDetail(details, page: page, home: .settings, directEntry: revealBackups)
         if revealBackups, let backup = details.backupSettings,
            let scroll = backup.enclosingScrollView, let document = scroll.documentView {
             let origin = document.convert(backup.bounds, from: backup).origin
@@ -1314,7 +1248,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func presentEmbeddedDetail(_ controller: NSWindowController,
                                        page: NSView,
-                                       from section: HubMainSection) {
+                                       home: HubMainSection,
+                                       directEntry: Bool = false) {
+        let section = HubEmbeddedOrigin.parent(selected: selectedSection, existing: embeddedParentSection,
+                                               directEntry: directEntry, home: home)
         HubMotion.transition(pageContainer, forward: true)
         embeddedReturnResponder = normalizedResponderView()
         clearEmbeddedDetail()
@@ -1343,7 +1280,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let returnResponder = embeddedReturnResponder
         selectMainSection(section)
         embeddedReturnResponder = nil
-        if let returnResponder, returnResponder.window === window,
+        if let returnResponder, returnResponder.window === window, !returnResponder.isHiddenOrHasHiddenAncestor,
            window?.makeFirstResponder(returnResponder) == true {
             window?.initialFirstResponder = returnResponder
         } else {

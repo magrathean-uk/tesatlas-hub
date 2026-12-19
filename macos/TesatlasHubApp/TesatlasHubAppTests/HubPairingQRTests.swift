@@ -95,6 +95,61 @@ final class HubPairingQRTests: XCTestCase {
         XCTAssertEqual(view.pairingLinkField.stringValue, "")
     }
 
+    func testExpiryUnrelatedDeviceAndDismissalLeaveDistinctNoticesWithANewLinkAction() throws {
+        let backend = QRBackend()
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let view = DeviceListView(backend: backend, confirmationPresenter: { _, _ in .alertFirstButtonReturn },
+                                  now: { clock }, claimPollInterval: 3600)
+        func invite() {
+            backend.pairResult = .success(HubPairingInvitation(link: Self.fixtureLink, expiresAt: clock.addingTimeInterval(900)))
+            view.pairButton.performClick(nil)
+        }
+        XCTAssertTrue(view.pairingNotice.isHidden)
+        invite()
+        XCTAssertTrue(view.pairingNotice.isHidden, "a live invitation shows no notice")
+
+        clock = clock.addingTimeInterval(900)
+        view.expirePairingLinkIfDue()
+        let expired = view.pairingNoticeLabel.stringValue
+        XCTAssertEqual(expired, HubPairingOutcome.expired.notice)
+        XCTAssertFalse(view.pairingNotice.isHidden)
+        XCTAssertFalse(view.newLinkButton.isHidden)
+
+        view.newLinkButton.performClick(nil)
+        XCTAssertFalse(view.pairingPanel.isHidden, "the notice action creates another invitation")
+        XCTAssertTrue(view.pairingNotice.isHidden)
+
+        backend.devices = [HubPairedDevice(id: UUID(), name: "Other", created: nil, expires: nil, revoked: nil, lastSeen: nil, vehicles: [])]
+        view.reload()
+        XCTAssertEqual(view.pairingNoticeLabel.stringValue, HubPairingOutcome.deviceListChanged.notice)
+        XCTAssertFalse(view.pairingNoticeLabel.stringValue.contains("paired successfully"), "no claim is asserted")
+        view.reload()
+        XCTAssertEqual(view.pairingNoticeLabel.stringValue, HubPairingOutcome.deviceListChanged.notice, "reloads keep it")
+
+        invite()
+        view.pairingDoneButton.performClick(nil)
+        XCTAssertEqual(view.pairingNoticeLabel.stringValue, HubPairingOutcome.dismissed.notice)
+        XCTAssertEqual(Set([expired, HubPairingOutcome.deviceListChanged.notice, HubPairingOutcome.dismissed.notice]).count, 3)
+    }
+
+    func testAFailedRenderOffersCopyInstructionsWithoutAskingToScan() {
+        let withCode = HubPairingOutcome.instructions(hasQRCode: true, expires: "later")
+        let withoutCode = HubPairingOutcome.instructions(hasQRCode: false, expires: "later")
+        XCTAssertTrue(withCode.contains("Scan the code"))
+        XCTAssertFalse(withoutCode.contains("Scan"))
+        XCTAssertTrue(withoutCode.contains("Copy the link"))
+        XCTAssertTrue(withoutCode.contains("later"))
+    }
+
+    func testTheQRIsDrawnAtWholePixelsForStandardAndRetinaDisplays() throws {
+        let image = try XCTUnwrap(HubPairingQRCode.image(for: Self.fixtureLink))
+        // NSImage(cgImage:) keeps a CGImage representation, not an NSBitmapImageRep; measure its pixels.
+        var rect = NSRect(origin: .zero, size: image.size)
+        let pixels = try XCTUnwrap(image.cgImage(forProposedRect: &rect, context: nil, hints: nil))
+        XCTAssertEqual(CGFloat(pixels.width) / image.size.width, 2, "two whole pixels per point")
+        XCTAssertEqual(image.size.width, image.size.width.rounded())
+    }
+
     func testTheQRIsDroppedWhenTheViewLeavesItsWindow() throws {
         let backend = QRBackend()
         let view = DeviceListView(backend: backend, confirmationPresenter: { _, _ in .alertFirstButtonReturn })

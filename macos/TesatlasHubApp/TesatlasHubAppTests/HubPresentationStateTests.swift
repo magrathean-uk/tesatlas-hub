@@ -25,12 +25,193 @@ final class HubPresentationStateTests: XCTestCase {
         let attention = try status("needs_attention", stale: true)
         let importing = try status("current", stale: true, importing: true)
         XCTAssertEqual(Set([empty, current, stale, offline, attention, importing].map(\.subtitle)).count, 6)
+        // Missing dates alone never prove empty history: a stale report without dates says stale.
+        let staleWithoutDates = try status(nil, stale: true, recorded: false)
+        XCTAssertEqual(staleWithoutDates.subtitle, stale.subtitle)
+        XCTAssertNotEqual(staleWithoutDates.subtitle, empty.subtitle)
         XCTAssertEqual(importing.latestDriveEndMs, current.latestDriveEndMs)
         XCTAssertEqual(offline.latestChargeEndMs, current.latestChargeEndMs)
         XCTAssertEqual(attention.latestDriveEndMs, current.latestDriveEndMs)
         XCTAssertEqual(attention.latestChargeEndMs, current.latestChargeEndMs)
         XCTAssertEqual(attention.subtitle, "Hub could not refresh this source. Your saved history is still available. Check your source connection or see Refresh a large history manually in the Mac setup guide.")
         XCTAssertNil(empty.latestDriveEndMs)
+    }
+
+    private func overviewSnapshot(health: HubHealth = .running,
+                                  history: [String: Any]? = nil,
+                                  recorder: [String: Any]? = nil,
+                                  checking: Bool = false) -> HubSnapshot {
+        var snapshot = HubSnapshot(health: health, service: "Service", account: "Account", accountState: .connected,
+                                   provider: nil, vehicleName: "Vehicle", vehicle: "Vehicle", hasConfiguredVehicle: true,
+                                   controlVehicleID: nil, controlVehicles: [], database: "Database",
+                                   databaseState: .healthy, activity: [], version: HubRelease.bundledVersion,
+                                   dataDirectory: nil, diagnosticLines: [])
+        snapshot.checkingStatus = checking
+        snapshot.historyFreshness = HubHistoryFreshness.parse(history)
+        snapshot.recorderFreshness = HubRecorderFreshness.parse(recorder)
+        return snapshot
+    }
+
+    func testOverviewStatusKeepsStoppedServiceVisibleDespiteFreshHistory() {
+        let fresh: [String: Any] = ["stale": false, "importing": false, "outcome": "current",
+                                    "latestDriveEndMs": 1_799_999_000_000]
+        let status = HubOverviewStatus.make(for: overviewSnapshot(health: .stopped, history: fresh))
+        XCTAssertEqual(status.action, .start)
+        XCTAssertEqual(status.tone, .warning)
+        XCTAssertNotEqual(status.subtitle, HubHistoryFreshness.parse(fresh)?.subtitle)
+    }
+
+    func testOverviewStatusOffersDiagnosticsForStaleRecorderOnRunningService() {
+        let stale: [String: Any] = ["recorderLastWroteMs": 1_700_000_000_000, "recorderStale": true,
+                                    "recorderStatusReason": "recorder_stale"]
+        let status = HubOverviewStatus.make(for: overviewSnapshot(recorder: stale))
+        XCTAssertEqual(status.action, .diagnostics)
+        XCTAssertEqual(status.tone, .warning)
+        XCTAssertEqual(status.symbol, "exclamationmark.triangle")
+    }
+
+    func testOverviewStatusKeepsRecorderObservationsDistinct() {
+        func recorder(_ reason: String?, stale: Bool, wrote: Int64?) -> [String: Any] {
+            var payload: [String: Any] = ["recorderStale": stale]
+            if let wrote { payload["recorderLastWroteMs"] = wrote }
+            if let reason { payload["recorderStatusReason"] = reason }
+            return payload
+        }
+        let stale = HubRecorderFreshness.parse(recorder("recorder_stale", stale: true, wrote: 1))
+        let quiet = HubRecorderFreshness.parse(recorder("no_new_data", stale: true, wrote: 1))
+        let unknown = HubRecorderFreshness.parse(recorder("recorder_observation_unavailable", stale: false, wrote: nil))
+        let fresh = HubRecorderFreshness.parse(recorder(nil, stale: false, wrote: 1))
+        XCTAssertEqual([stale, quiet, unknown, fresh].map { $0?.kind }, [.stale, .noNewData, .unavailable, .fresh])
+        XCTAssertEqual(Set([stale, quiet, unknown, fresh].compactMap { $0?.rowValue }).count, 4)
+        // No new data and an unknown observation never raise a diagnostics action.
+        XCTAssertEqual(HubOverviewStatus.make(for: overviewSnapshot(recorder: recorder("no_new_data", stale: true, wrote: 1))).action, .none)
+        XCTAssertEqual(HubOverviewStatus.make(for: overviewSnapshot(recorder: recorder("recorder_observation_unavailable", stale: false, wrote: nil))).action, .none)
+    }
+
+    func testOverviewStatusChecksImportsAndRecoversConsistently() {
+        let checking = HubOverviewStatus.make(for: overviewSnapshot(checking: true))
+        XCTAssertEqual(checking.tone, .neutral)
+        XCTAssertEqual(checking.action, .none)
+        let importing: [String: Any] = ["stale": true, "importing": true, "outcome": "current"]
+        let stalledRecorder: [String: Any] = ["recorderStale": true, "recorderStatusReason": "recorder_stale"]
+        let whileImporting = HubOverviewStatus.make(for: overviewSnapshot(history: importing, recorder: stalledRecorder))
+        XCTAssertEqual(whileImporting.subtitle, HubHistoryFreshness.parse(importing)?.subtitle)
+        let degraded = HubOverviewStatus.make(for: overviewSnapshot(health: .degraded))
+        XCTAssertEqual(degraded.action, .diagnostics)
+        XCTAssertEqual(degraded.tone, .danger)
+        let normal = HubOverviewStatus.make(for: overviewSnapshot())
+        XCTAssertEqual(normal.tone, .success)
+        XCTAssertEqual(normal.action, .none)
+    }
+
+    func testOverviewLayoutUsesTwoBoundedColumnsOnlyWhenThereIsRoom() {
+        XCTAssertEqual(HubOverviewLayout.make(forWidth: 820), .singleColumn)
+        XCTAssertEqual(HubOverviewLayout.make(forWidth: 960), .singleColumn)
+        XCTAssertEqual(HubOverviewLayout.make(forWidth: 1_099), .singleColumn)
+        XCTAssertEqual(HubOverviewLayout.make(forWidth: 1_200), .twoColumns)
+        XCTAssertEqual(HubOverviewLayout.make(forWidth: 1_440), .twoColumns)
+        // The reading column keeps its inset at the minimum and never stretches past the bound.
+        XCTAssertEqual(HubOverviewLayout.singleColumn.contentWidth(forWidth: 820), HubMetrics.contentWidth)
+        XCTAssertEqual(HubOverviewLayout.singleColumn.contentWidth(forWidth: 760), 760 - 2 * HubMetrics.pageInset)
+        XCTAssertEqual(HubOverviewLayout.twoColumns.contentWidth(forWidth: 1_100), 1_100 - 2 * HubMetrics.pageInset)
+        XCTAssertEqual(HubOverviewLayout.twoColumns.contentWidth(forWidth: 1_200), HubOverviewLayout.twoColumnContentWidth)
+        XCTAssertEqual(HubOverviewLayout.twoColumns.contentWidth(forWidth: 1_440), HubOverviewLayout.twoColumnContentWidth)
+        XCTAssertLessThan(HubOverviewLayout.twoColumnContentWidth, 1_440 - 2 * HubMetrics.pageInset)
+        XCTAssertEqual(HubOverviewLayout.twoColumns.contentWidth(forWidth: 0), 0)
+    }
+
+    func testPrivacyNoteAgreesWithTheAddressLookupSettingInEveryState() {
+        let unavailable = HubPrivacyNote.text(addressLookup: nil)
+        let on = HubPrivacyNote.text(addressLookup: HubAddressLookupPreference(enabled: true, appliesAfterRestart: false))
+        let off = HubPrivacyNote.text(addressLookup: HubAddressLookupPreference(enabled: false, appliesAfterRestart: false))
+        let pending = HubPrivacyNote.text(addressLookup: HubAddressLookupPreference(enabled: true, appliesAfterRestart: true))
+        XCTAssertEqual(unavailable, "History is stored on this Mac.")
+        XCTAssertTrue(on.hasPrefix(unavailable))
+        XCTAssertTrue(on.contains(HubController.addressLookupProviderName), "names who receives positions")
+        XCTAssertTrue(off.contains("Address lookup is off"))
+        XCTAssertFalse(off.contains(HubController.addressLookupProviderName))
+        XCTAssertTrue(pending.contains("Applies after restart."))
+        XCTAssertEqual(Set([unavailable, on, off, pending]).count, 4)
+        XCTAssertFalse(unavailable.contains("stays on this Mac"), "no unconditional claim")
+    }
+
+    func testEmbeddedUtilitiesReturnToTheActualStartingPage() {
+        for start in [HubMainSection.dashboard, .vehicles, .activity, .settings] {
+            XCTAssertEqual(HubEmbeddedOrigin.parent(selected: start, existing: nil, directEntry: false, home: .settings), start)
+        }
+        // A second utility opened from the first still returns to the first page.
+        XCTAssertEqual(HubEmbeddedOrigin.parent(selected: .settings, existing: .dashboard, directEntry: false, home: .settings), .dashboard)
+        // A notification has no starting page, so it uses the utility's home.
+        XCTAssertEqual(HubEmbeddedOrigin.parent(selected: .dashboard, existing: nil, directEntry: true, home: .settings), .settings)
+    }
+
+    func testNavigationSizingFitsTranslatedTitlesAndDropsIconsBeforeTruncating() {
+        let english = HubNavigationSizing.layout(titleWidths: [30, 30, 30, 30])
+        XCTAssertTrue(english.showsIcons)
+        XCTAssertEqual(english.widths, [96, 96, 96, 96], "very short titles keep the minimum width")
+        // German "Einstellungen" needs more than the old fixed 120 points.
+        let german = HubNavigationSizing.layout(titleWidths: [56, 66, 58, 92])
+        XCTAssertTrue(german.showsIcons)
+        XCTAssertGreaterThan(german.widths[3], 120)
+        XCTAssertEqual(german.widths[3], 92 + 32 + 24)
+        // Long titles: the compact form has no icons and every title still fits whole.
+        let long = HubNavigationSizing.layout(titleWidths: [90, 100, 95, 130])
+        XCTAssertFalse(long.showsIcons)
+        XCTAssertEqual(long.widths, [122, 132, 127, 162])
+        XCTAssertLessThanOrEqual(long.total, HubNavigationSizing.maximumGroupWidth)
+        // Beyond that the group never exceeds the bound.
+        let huge = HubNavigationSizing.layout(titleWidths: [300, 300, 300, 300])
+        XCTAssertLessThanOrEqual(huge.total, HubNavigationSizing.maximumGroupWidth)
+        XCTAssertEqual(huge.widths.count, 4)
+    }
+
+    func testImportRouteIsOneDecisionSharedByFileSettingsAndOverview() {
+        var snapshot = overviewSnapshot(health: .stopped)
+        snapshot.accountState = .notConfigured
+        snapshot.databaseState = .awaitingSetup
+        XCTAssertEqual(HubImportRoute.route(for: snapshot), .firstSetup)
+        XCTAssertTrue(HubImportRoute.route(for: snapshot).isAvailable)
+
+        // A signed-in Hub with a working database imports from the sheet; Settings used to hide this.
+        let signedIn = overviewSnapshot(health: .running)
+        XCTAssertEqual(HubImportRoute.route(for: signedIn), .afterWindows)
+        XCTAssertTrue(HubImportRoute.route(for: signedIn).isAvailable)
+        XCTAssertNotEqual(HubImportRoute.afterWindows.settingsDetail, HubImportRoute.firstSetup.settingsDetail)
+
+        // Neither route: a running Hub with no account, or an unknown database.
+        var running = overviewSnapshot(health: .running)
+        running.accountState = .notConfigured
+        running.databaseState = .awaitingSetup
+        XCTAssertEqual(HubImportRoute.route(for: running), .none)
+        var unknown = overviewSnapshot(health: .stopped)
+        unknown.accountState = .unknown
+        unknown.databaseState = .unknown
+        XCTAssertEqual(HubImportRoute.route(for: unknown), .none)
+        XCTAssertFalse(HubImportRoute.none.isAvailable)
+    }
+
+    func testActivityKeepsASessionListWhileOverviewPreviewsThree() {
+        var store = HubSessionActivityStore(limit: HubSessionActivityStore.sessionLimit, now: { Date(timeIntervalSince1970: 100) })
+        [HubSessionEvent.hubSetUp, .hubStarted, .hubStopped, .hubRestarted, .accountDisconnected].forEach { store.record($0) }
+        XCTAssertEqual(store.activities.count, 5, "the fourth and fifth events stay in the session list")
+        XCTAssertEqual(store.overviewPreview.count, HubSessionActivityStore.overviewPreviewCount)
+        XCTAssertEqual(store.overviewPreview.map(\.message), Array(store.activities.map(\.message).prefix(3)))
+        XCTAssertTrue(store.activities.map(\.message).contains("Hub set up and started"))
+        XCTAssertFalse(store.overviewPreview.map(\.message).contains("Hub set up and started"))
+    }
+
+    func testDiagnosticsLeadsWithTheFirstFailingCheckItsAgeAndAnAction() {
+        let rows = [
+            HubDiagnosticRow(title: "Database", detail: "Readable.", outcome: .passed),
+            HubDiagnosticRow(title: "Credentials", detail: "Sign in again.\nMore text", outcome: .failed),
+            HubDiagnosticRow(title: "Backups", detail: "Folder missing.", outcome: .failed)
+        ]
+        let ranAt = Date(timeIntervalSince1970: 1_000)
+        let lead = HubDiagnosticsPresentation.leadSummary(rows: rows, ranAt: ranAt, now: ranAt.addingTimeInterval(5))
+        XCTAssertEqual(lead, "Needs attention first: Credentials. Sign in again. Other checks that failed: 1. Checked just now. Open its row below for details, fix it, then run diagnostics again.")
+        XCTAssertNil(HubDiagnosticsPresentation.leadSummary(rows: [rows[0]], ranAt: ranAt, now: ranAt))
+        XCTAssertNil(HubDiagnosticsPresentation.leadSummary(rows: [], ranAt: nil, now: ranAt))
+        XCTAssertFalse(HubDiagnosticsPresentation.leadSummary(rows: [rows[2]], ranAt: nil, now: ranAt)!.contains("Checked"), "age only when known")
     }
 
     func testModalStateReusesSameKindAndReplacesDifferentKind() {

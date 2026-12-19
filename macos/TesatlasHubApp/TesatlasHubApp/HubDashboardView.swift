@@ -60,6 +60,22 @@ enum HubServiceTransition: Equatable {
     }
 }
 
+/// The Overview footer: where history is stored, and whether address lookup sends positions out.
+enum HubPrivacyNote {
+    static func text(addressLookup: HubAddressLookupPreference?) -> String {
+        let stored = HubL10n.text("hub.privacy.stored", fallback: "History is stored on this Mac.")
+        guard let addressLookup else { return stored }
+        var lookup = addressLookup.enabled
+            ? HubL10n.format("hub.privacy.lookupOn", fallback: "Address lookup is on and sends positions to %1$@.",
+                             arguments: [HubController.addressLookupProviderName])
+            : HubL10n.text("hub.privacy.lookupOff", fallback: "Address lookup is off, so no positions leave this Mac.")
+        if addressLookup.appliesAfterRestart {
+            lookup += " " + HubL10n.text("hub.privacy.lookupAfterRestart", fallback: "Applies after restart.")
+        }
+        return stored + " " + lookup
+    }
+}
+
 struct HubDashboardActions {
     let start: () -> Void
     let stop: () -> Void
@@ -116,6 +132,8 @@ final class HubDashboardView: HubSurfaceView {
                                               detail: "")
     private let databaseRow = HubStatusRowView(symbol: "cylinder", title: HubL10n.text("hub.HubDashboardView.105.1361", fallback: "Local database"),
                                                detail: "")
+    private let recorderRow = HubStatusRowView(symbol: "record.circle",
+        title: HubL10n.text("hub.recorderStatus.title", fallback: "Recorder"), detail: "")
     private let historyRows = NSStackView()
     private let sourceObservationRow = HubStatusRowView(symbol: "clock",
         title: HubL10n.text("hub.historyStatus.lastObservation", fallback: "Last source observation"), detail: "")
@@ -125,9 +143,17 @@ final class HubDashboardView: HubSurfaceView {
         title: HubL10n.text("hub.historyStatus.lastDrive", fallback: "Latest completed drive"), detail: "")
     private let completedChargeRow = HubStatusRowView(symbol: "bolt",
         title: HubL10n.text("hub.historyStatus.lastCharge", fallback: "Latest completed charge"), detail: "")
+    /// Overview's body: status facts on one side, vehicles and activity on the other when there is room.
+    private let body = NSStackView()
+    private let primaryColumn = NSStackView()
+    private let secondaryColumn = NSStackView()
+    private var contentWidthConstraint: NSLayoutConstraint!
+    private var singleColumnWidths: [NSLayoutConstraint] = []
+    private var overviewLayout: HubOverviewLayout?
     private let vehicleSummaryStack = NSStackView()
     private let activityStack = NSStackView()
     private let versionLabel = NSTextField(labelWithString: "")
+    private let privacy = NSTextField(wrappingLabelWithString: "")
     private var renderedVehicles: [HubControlVehicle]?
     private var renderedStatusUnavailable = false
     private var renderedActivity: [String]?
@@ -160,7 +186,7 @@ final class HubDashboardView: HubSurfaceView {
             historyRows.addArrangedSubview(separator())
             historyRows.addArrangedSubview(row)
         }
-        let statusStack = NSStackView(views: [serviceRow, separator(), accountRow, separator(), databaseRow, historyRows])
+        let statusStack = NSStackView(views: [serviceRow, separator(), accountRow, separator(), databaseRow, recorderRow, historyRows])
         statusStack.orientation = .vertical
         statusStack.spacing = 0
         statusStack.translatesAutoresizingMaskIntoConstraints = false
@@ -230,9 +256,11 @@ final class HubDashboardView: HubSurfaceView {
         privacyIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
         privacyIcon.contentTintColor = HubPalette.mutedForeground
         privacyIcon.widthAnchor.constraint(equalToConstant: 16).isActive = true
-        let privacy = NSTextField(labelWithString: HubL10n.text("hub.HubDashboardView.201.1372", fallback: "Your data stays on this Mac."))
+        privacy.stringValue = HubPrivacyNote.text(addressLookup: nil)
         privacy.font = .systemFont(ofSize: 11.5)
         privacy.textColor = HubPalette.mutedForeground
+        privacy.maximumNumberOfLines = 2
+        privacy.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let footerLine = separator()
         let footerRow = NSStackView(views: [privacyIcon, privacy, NSView(), details, folder, versionLabel])
         footerRow.alignment = .centerY
@@ -241,8 +269,16 @@ final class HubDashboardView: HubSurfaceView {
         footer.orientation = .vertical
         footer.spacing = 10
 
-        let content = NSStackView(views: [hero, statusCard, vehiclesSection, activitySection,
-                                          NSView(), footer])
+        primaryColumn.setViews([statusCard], in: .top)
+        secondaryColumn.setViews([vehiclesSection, activitySection], in: .top)
+        for column in [primaryColumn, secondaryColumn] {
+            column.orientation = .vertical
+            column.alignment = .leading
+            column.spacing = HubMetrics.sectionSpacing
+        }
+        body.setViews([primaryColumn, secondaryColumn], in: .top)
+        body.spacing = HubMetrics.sectionSpacing
+        let content = NSStackView(views: [hero, body, NSView(), footer])
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = HubMetrics.sectionSpacing
@@ -260,7 +296,9 @@ final class HubDashboardView: HubSurfaceView {
         scroll.documentView = document
         scroll.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scroll)
+        contentWidthConstraint = content.widthAnchor.constraint(equalToConstant: HubMetrics.contentWidth)
         NSLayoutConstraint.activate([
+            contentWidthConstraint,
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
             scroll.topAnchor.constraint(equalTo: topAnchor),
@@ -272,32 +310,57 @@ final class HubDashboardView: HubSurfaceView {
                                              constant: HubMetrics.pageInset),
             content.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor,
                                               constant: -HubMetrics.pageInset),
-            content.widthAnchor.constraint(equalToConstant: HubMetrics.contentWidth),
             content.topAnchor.constraint(equalTo: document.topAnchor, constant: HubMetrics.pageTopInset),
             content.bottomAnchor.constraint(equalTo: document.bottomAnchor,
                                               constant: -HubMetrics.pageInset),
             hero.widthAnchor.constraint(equalTo: content.widthAnchor),
-            statusCard.widthAnchor.constraint(equalTo: content.widthAnchor),
-            vehiclesSection.widthAnchor.constraint(equalTo: content.widthAnchor),
+            body.widthAnchor.constraint(equalTo: content.widthAnchor),
+            statusCard.widthAnchor.constraint(equalTo: primaryColumn.widthAnchor),
+            vehiclesSection.widthAnchor.constraint(equalTo: secondaryColumn.widthAnchor),
             vehiclesCard.widthAnchor.constraint(equalTo: vehiclesSection.widthAnchor),
-            activitySection.widthAnchor.constraint(equalTo: content.widthAnchor),
+            activitySection.widthAnchor.constraint(equalTo: secondaryColumn.widthAnchor),
             activityCard.widthAnchor.constraint(equalTo: activitySection.widthAnchor),
             footer.widthAnchor.constraint(equalTo: content.widthAnchor),
             footerLine.widthAnchor.constraint(equalTo: footer.widthAnchor),
             footerRow.widthAnchor.constraint(equalTo: footer.widthAnchor)
         ])
+        applyOverviewLayout(forWidth: HubMetrics.windowSize.width)
+    }
+
+    override func layout() {
+        if bounds.width > 0 { applyOverviewLayout(forWidth: bounds.width) }
+        super.layout()
+    }
+
+    /// Chooses one or two columns and the content width for the current window width.
+    /// Changes only when the choice or width changes, so resizing never loops.
+    private func applyOverviewLayout(forWidth width: CGFloat) {
+        let layout = HubOverviewLayout.make(forWidth: width)
+        let contentWidth = layout.contentWidth(forWidth: width)
+        if contentWidthConstraint.constant != contentWidth { contentWidthConstraint.constant = contentWidth }
+        guard layout != overviewLayout else { return }
+        overviewLayout = layout
+        let wide = layout == .twoColumns
+        body.orientation = wide ? .horizontal : .vertical
+        body.distribution = wide ? .fillEqually : .gravityAreas
+        body.alignment = wide ? .top : .leading
+        NSLayoutConstraint.deactivate(singleColumnWidths)
+        singleColumnWidths = wide ? [] : [primaryColumn.widthAnchor.constraint(equalTo: body.widthAnchor),
+                                          secondaryColumn.widthAnchor.constraint(equalTo: body.widthAnchor)]
+        NSLayoutConstraint.activate(singleColumnWidths)
     }
 
     func apply(snapshot: HubSnapshot,
                transition: HubServiceTransition?,
                activity: [HubActivity]) {
-        let title = transition?.title ?? (snapshot.checkingStatus ? "Checking Hub" : snapshot.statusTitle)
+        let status = HubOverviewStatus.make(for: snapshot)
+        let title = transition?.title ?? status.title
         if !heroTitle.stringValue.isEmpty, heroTitle.stringValue != title { HubMotion.transition(hero) }
         heroTitle.stringValue = title
-        heroSubtitle.stringValue = transition?.subtitle ?? (snapshot.checkingStatus ? "Waiting for the initial Hub status report." : subtitle(for: snapshot))
-        heroSymbol.image = NSImage(systemSymbolName: transition?.symbol ?? symbol(for: snapshot),
+        heroSubtitle.stringValue = transition?.subtitle ?? status.subtitle
+        heroSymbol.image = NSImage(systemSymbolName: transition?.symbol ?? status.symbol,
                                    accessibilityDescription: nil)
-        let tone: HubStatusTone = snapshot.checkingStatus ? .neutral : tone(for: snapshot)
+        let tone = status.tone
         heroTile.tone = tone
         heroSymbol.contentTintColor = tone.color
         let waiting = transition != nil || snapshot.checkingStatus
@@ -309,6 +372,11 @@ final class HubDashboardView: HubSurfaceView {
         serviceRow.statusTone = tone
         accountRow.value = snapshot.accountDisplay
         databaseRow.value = snapshot.database
+        recorderRow.isHidden = snapshot.recorderFreshness == nil
+        if let recorder = snapshot.recorderFreshness {
+            recorderRow.value = recorder.rowValue
+            recorderRow.statusTone = recorder.kind == .stale ? .warning : (recorder.kind == .fresh ? .success : .neutral)
+        }
         historyRows.isHidden = snapshot.historyFreshness == nil
         if let dates = snapshot.historyFreshness {
             sourceObservationRow.value = HubHistoryFreshness.dateLabel(dates.lastSourceObservationMs)
@@ -335,8 +403,13 @@ final class HubDashboardView: HubSurfaceView {
                           emptyTitle: snapshot.vehicleName,
                           emptyStatus: snapshot.vehicle)
         renderVehicles(snapshot.controlVehicles, statusUnavailable: snapshot.statusUnavailable)
-        updateHeroActions(snapshot: snapshot, transition: transition)
+        updateHeroActions(snapshot: snapshot, transition: transition, action: status.action)
         render(activity: activity.isEmpty ? snapshot.activity : activity)
+    }
+
+    /// The footer follows the effective address lookup setting that Settings shows.
+    func setAddressLookup(_ preference: HubAddressLookupPreference?) {
+        privacy.stringValue = HubPrivacyNote.text(addressLookup: preference)
     }
 
     func setInteractionsEnabled(_ enabled: Bool) { interactionsEnabled = enabled }
@@ -403,11 +476,11 @@ final class HubDashboardView: HubSurfaceView {
         hero.addArrangedSubview(controls)
     }
 
-    private func updateHeroActions(snapshot: HubSnapshot, transition: HubServiceTransition?) {
+    private func updateHeroActions(snapshot: HubSnapshot, transition: HubServiceTransition?, action: HubOverviewAction) {
         let enabled = interactionsEnabled && transition == nil
         startStopButton.isHidden = snapshot.health == .running || snapshot.health == .needsInstall
         restartButton.isHidden = snapshot.health == .running || snapshot.health == .needsInstall
-        diagnosticsButton.isHidden = snapshot.health == .running || snapshot.health == .needsInstall
+        diagnosticsButton.isHidden = (snapshot.health == .running || snapshot.health == .needsInstall) && action != .diagnostics
         setupButton.isHidden = snapshot.health != .needsInstall
         [startStopButton, restartButton, diagnosticsButton, setupButton].forEach { $0.isEnabled = enabled }
 
@@ -426,10 +499,11 @@ final class HubDashboardView: HubSurfaceView {
         diagnosticsButton.hubStyle = .neutral
         setupButton.hubStyle = .primary
         setupButton.keyEquivalent = snapshot.health == .needsInstall ? "\r" : ""
-        diagnosticsButton.keyEquivalent = snapshot.health == .degraded ? "\r" : ""
+        diagnosticsButton.keyEquivalent = snapshot.health == .degraded || action == .diagnostics ? "\r" : ""
     }
 
-    private func render(activity: [HubActivity]) {
+    private func render(activity fullActivity: [HubActivity]) {
+        let activity = Array(fullActivity.prefix(HubSessionActivityStore.overviewPreviewCount))
         let signature = activity.map { $0.message + "|" + $0.age }
         guard renderedActivity != signature else { return }
         if renderedActivity != nil { HubMotion.transition(activityStack) }
@@ -440,7 +514,7 @@ final class HubDashboardView: HubSurfaceView {
         }
         let entries = activity.isEmpty
             ? [HubActivity(message: HubL10n.text("hub.HubDashboardView.399.1383", fallback: "No recent app actions. See Logs for collector activity."), age: "", color: HubPalette.mutedForeground)]
-            : Array(activity.prefix(3))
+            : activity
         for (index, entry) in entries.enumerated() {
             if index > 0 {
                 let line = separator()
@@ -551,48 +625,6 @@ final class HubDashboardView: HubSurfaceView {
 
     private func compactServiceValue(_ snapshot: HubSnapshot) -> String {
         snapshot.health == .running && snapshot.betweenWindows == nil ? HubL10n.text("hub.ServiceDetailsWindowController.114.2185", fallback: "Active") : snapshot.service
-    }
-
-    private func subtitle(for snapshot: HubSnapshot) -> String {
-        if let history = snapshot.historyFreshness { return history.subtitle }
-        if let idle = snapshot.betweenWindows { return idle.subtitle() }
-        return subtitle(for: snapshot.health)
-    }
-
-    private func symbol(for snapshot: HubSnapshot) -> String {
-        snapshot.betweenWindows == nil ? symbol(for: snapshot.health) : "moon.zzz"
-    }
-
-    private func tone(for snapshot: HubSnapshot) -> HubStatusTone {
-        if snapshot.betweenWindows != nil { return .neutral }
-        return snapshot.needsCollectionAttention ? tone(for: .degraded) : tone(for: snapshot.health)
-    }
-
-    private func subtitle(for health: HubHealth) -> String {
-        switch health {
-        case .running: return HubL10n.text("hub.HubDashboardView.514.1389", fallback: "Hub runs in the background. You can close this window.")
-        case .stopped: return HubL10n.text("hub.HubDashboardView.515.1390", fallback: "Vehicle data is not being collected.")
-        case .needsInstall: return HubL10n.text("hub.HubDashboardView.516.1391", fallback: "Choose how Hub connects to Tesla.")
-        case .degraded: return HubL10n.text("hub.HubDashboardView.517.1392", fallback: "Open diagnostics for details.")
-        }
-    }
-
-    private func symbol(for health: HubHealth) -> String {
-        switch health {
-        case .running: return "checkmark.shield"
-        case .stopped: return "pause.circle"
-        case .needsInstall: return "wrench.and.screwdriver"
-        case .degraded: return "exclamationmark.triangle"
-        }
-    }
-
-    private func tone(for health: HubHealth) -> HubStatusTone {
-        switch health {
-        case .running: return .success
-        case .stopped: return .warning
-        case .needsInstall: return .neutral
-        case .degraded: return .danger
-        }
     }
 
     @objc private func startStopPressed() {

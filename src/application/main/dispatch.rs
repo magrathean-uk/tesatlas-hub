@@ -2727,10 +2727,13 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             pair_with_configured_tls(
                 &store,
                 config.tls.as_ref(),
-                &label,
-                expires_in_seconds,
-                PairingFormat::new(json, show_qr),
-                pairing_scope_from_flags(vehicles, all_vehicles),
+                PairingRequest {
+                    label: &label,
+                    expires_in_seconds,
+                    format: PairingFormat::new(json, show_qr),
+                    qr_columns: pairing_terminal_columns(&stdout),
+                    scope: pairing_scope_from_flags(vehicles, all_vehicles),
+                },
                 &mut stdout,
             )
             .await?;

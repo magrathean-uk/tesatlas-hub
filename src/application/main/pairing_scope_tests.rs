@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::{io, write_test_identity};
 use crate::{
-    Cli, Command, ControlCommand, PairingCommandError, PairingCommandInput, execute_pairing_at, pair_with_configured_tls,
+    Cli, Command, ControlCommand, PairingCommandError, PairingCommandInput, execute_pairing_at, pair_with_configured_tls, PairingRequest,
     paired_devices_json, pairing_grants_text, pairing_scope_from_flags, run_control,
 };
 
@@ -89,6 +89,7 @@ impl Fixture {
                 expires_in_seconds: 900,
                 json,
                 qr: false,
+                qr_columns: usize::MAX,
                 public_url: "https://hub.example/",
                 certificate_path: &self.certificate,
                 private_key_path: &self.private_key,
@@ -536,6 +537,7 @@ async fn an_unknown_or_retired_vehicle_is_rejected_before_anything_is_persisted(
                 expires_in_seconds: 900,
                 json: true,
                 qr: false,
+                qr_columns: usize::MAX,
                 public_url: "https://hub.example/",
                 certificate_path: &fixture.certificate,
                 private_key_path: &fixture.private_key,
@@ -572,10 +574,13 @@ async fn control_pair_works_while_another_process_holds_the_instance_lock() {
     pair_with_configured_tls(
         &control_store,
         Some(&tls),
-        "control phone",
-        900,
-        crate::PairingFormat::Json,
-        PairingScope::Vehicles(vec![fixture.named]),
+        PairingRequest {
+            label: "control phone",
+            expires_in_seconds: 900,
+            format: crate::PairingFormat::Json,
+            qr_columns: usize::MAX,
+            scope: PairingScope::Vehicles(vec![fixture.named]),
+        },
         &mut output,
     )
     .await
@@ -597,10 +602,13 @@ async fn control_pair_works_while_another_process_holds_the_instance_lock() {
     let error = pair_with_configured_tls(
         &control_store,
         None,
-        "no tls",
-        900,
-        crate::PairingFormat::Text { qr: false },
-        PairingScope::AllVehicles,
+        PairingRequest {
+            label: "no tls",
+            expires_in_seconds: 900,
+            format: crate::PairingFormat::Text { qr: false },
+            qr_columns: usize::MAX,
+            scope: PairingScope::AllVehicles,
+        },
         &mut Vec::new(),
     )
     .await
@@ -735,6 +743,60 @@ mod pairing_qr {
         assert_eq!(width, code.width() + 8);
     }
 
+    fn present_within(uri: &str, invitation: &tesatlas_hub::db::PairingInvitation, json: bool, qr: bool, columns: usize) -> String {
+        let bytes = crate::build_pairing_presentation_within(
+            PairingFormat::new(json, qr),
+            columns,
+            "https://hub.example:8443/",
+            &"ab".repeat(32),
+            uri,
+            invitation,
+            900,
+            GRANTS,
+        )
+        .expect("presentation");
+        String::from_utf8(bytes.to_vec()).expect("UTF-8")
+    }
+
+    #[test]
+    fn the_qr_is_intact_or_a_clear_fallback_at_every_terminal_width() {
+        let (uri, invitation) = link_and_invitation();
+        let side = qrcode::QrCode::with_error_correction_level(uri.as_bytes(), qrcode::EcLevel::L)
+            .expect("QR")
+            .width()
+            + 8;
+        for (columns, fits) in [(side - 1, false), (side, true), (side + 1, true), (usize::MAX, true)] {
+            let text = present_within(&uri, &invitation, false, true, columns);
+            if fits {
+                let (rows, width) = modules_from_text(&text);
+                assert_eq!(width, side);
+                assert_eq!(decode(&rows, width), vec![uri.to_string()], "columns={columns}");
+            } else {
+                assert!(!text.contains('\u{2580}') && !text.contains('\u{2588}'), "no partial code");
+                assert!(text.starts_with("This terminal is too narrow for the QR"), "{text}");
+                assert!(text.contains(&format!("{} columns, {side} needed", columns)));
+                assert!(text.contains("paste this link in Tesatlas:\n"));
+                assert!(text.contains(&*uri), "the link is still printed");
+            }
+        }
+    }
+
+    #[test]
+    fn json_and_plain_text_ignore_the_terminal_width() {
+        let (uri, invitation) = link_and_invitation();
+        assert_eq!(
+            present_within(&uri, &invitation, true, false, 10),
+            present(&uri, &invitation, true, false)
+        );
+        assert_eq!(
+            present_within(&uri, &invitation, false, false, 10),
+            present(&uri, &invitation, false, false)
+        );
+        let long = format!("teslatlas-hub://pair?endpoint=https://hub.example/{}", "a".repeat(1_200));
+        assert!(present_within(&long, &invitation, false, true, 10)
+            .starts_with("The link is too long for a terminal QR.\n"));
+    }
+
     #[test]
     fn without_a_qr_the_text_and_json_are_unchanged() {
         let (uri, invitation) = link_and_invitation();
@@ -816,6 +878,7 @@ mod pairing_qr {
                 expires_in_seconds: 900,
                 json: false,
                 qr: true,
+                qr_columns: usize::MAX,
                 public_url: "https://hub.example/",
                 certificate_path: &fixture.certificate,
                 private_key_path: &fixture.private_key,

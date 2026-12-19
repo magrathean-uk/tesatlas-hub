@@ -14,6 +14,29 @@ struct HubDiagnosticRow: Equatable {
 }
 
 enum HubDiagnosticsPresentation {
+    /// The failing check to read first, with when it was checked and what to do, so the owner
+    /// need not read every row. Nil when nothing failed. Only these rows (a check just run)
+    /// feed it; historical logs are a separate page.
+    static func leadSummary(rows: [HubDiagnosticRow], ranAt: Date?, now: Date) -> String? {
+        let failed = rows.filter { $0.outcome == .failed }
+        guard let first = failed.first else { return nil }
+        var parts = [HubL10n.format("hub.diagnostics.lead.first", fallback: "Needs attention first: %1$@.", arguments: [first.title])]
+        let detail = first.detail.components(separatedBy: .newlines).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !detail.isEmpty {
+            parts.append(detail.count > 160 ? String(detail.prefix(160)) + "…" : detail)
+        }
+        if failed.count > 1 {
+            parts.append(HubL10n.format("hub.diagnostics.lead.others", fallback: "Other checks that failed: %1$@.", arguments: [String(failed.count - 1)]))
+        }
+        if let ranAt {
+            parts.append(HubL10n.format("hub.diagnostics.lead.age", fallback: "Checked %1$@.",
+                                        arguments: [HubSessionActivityStore.age(from: ranAt, to: now)]))
+        }
+        parts.append(HubL10n.text("hub.diagnostics.lead.action", fallback: "Open its row below for details, fix it, then run diagnostics again."))
+        return parts.joined(separator: " ")
+    }
+
     static func rows(from report: String, bundle: Bundle = .main) -> [HubDiagnosticRow] {
         report.components(separatedBy: "\n\n").compactMap { parseSection($0, bundle: bundle) }
     }

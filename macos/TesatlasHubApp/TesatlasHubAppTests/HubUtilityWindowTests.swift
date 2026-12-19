@@ -7,7 +7,7 @@ import XCTest
 final class HubUtilityWindowTests: XCTestCase {
     func testUtilityDestinationsRenderInsideMainWindow() throws {
         for (scene, identifier, section): (HubPreviewScene, String, HubMainSection) in [
-            (.diagnostics, "hub.embedded.diagnostics", .settings),
+            (.diagnostics, "hub.embedded.diagnostics", .vehicles),
             (.logs, "hub.embedded.activity-logs", .activity),
             (.serviceDetails, "hub.embedded.service-details", .settings)
         ] {
@@ -34,7 +34,7 @@ final class HubUtilityWindowTests: XCTestCase {
         }
     }
 
-    func testSourceImportIsHiddenForRunningHubAndShownWhenNeeded() throws {
+    func testSourceImportIsOfferedInSettingsAfterWindowsAndInFirstSetup() throws {
         var workingSnapshot = HubSnapshot.previewRunning
         workingSnapshot.database = "Healthy · 24 MB"
         let running = MainWindowController(controller: HubController(
@@ -46,7 +46,9 @@ final class HubUtilityWindowTests: XCTestCase {
         let runningRow = try XCTUnwrap(descendants(running.window?.contentView).first {
             $0.identifier?.rawValue == "hub.settings.import-history"
         })
-        XCTAssertTrue(runningRow.isHidden)
+        // #344: a signed-in Hub with a healthy database imports history from Settings (the
+        // after-Windows route); only the first-setup toolbar button stays hidden.
+        XCTAssertFalse(runningRow.isHidden)
         XCTAssertTrue(running.importButton.isHidden)
 
         let firstRun = MainWindowController(controller: HubController(

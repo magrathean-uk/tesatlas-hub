@@ -12,6 +12,8 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
     private let onOperationStateChanged: (Bool) -> Void
     private let savePanelPresenter: SavePanelPresenter
     private let statusDetail = NSTextField(labelWithString: "")
+    /// The most important failing check of the report just run, before the grouped rows.
+    private let leadLabel = NSTextField(wrappingLabelWithString: "")
     private let rowsStack = NSStackView()
     private let rowsContainer = HubFlippedSurfaceView(fill: .card)
     private let rowsCard = HubCardView()
@@ -102,6 +104,11 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
         statusDetail.font = .systemFont(ofSize: 12.5)
         statusDetail.textColor = HubPalette.mutedForeground
         statusDetail.setAccessibilityLabel("Diagnostics status")
+        leadLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
+        leadLabel.textColor = HubPalette.danger
+        leadLabel.isSelectable = true
+        leadLabel.isHidden = true
+        leadLabel.identifier = NSUserInterfaceItemIdentifier("hub.diagnostics.lead")
 
         rowsStack.orientation = .vertical
         rowsStack.alignment = .leading
@@ -170,13 +177,13 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
         privacy.maximumNumberOfLines = 2
         privacy.isHidden = controller.previewMode
 
-        let body = NSStackView(views: [statusDetail, rowsScroll, reportActions, rawScroll, privacy])
+        let body = NSStackView(views: [statusDetail, leadLabel, rowsScroll, reportActions, rawScroll, privacy])
         body.orientation = .vertical
         body.alignment = .leading
         body.spacing = 10
         body.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(body)
-        for view in [statusDetail, rowsScroll, reportActions, rawScroll, privacy] {
+        for view in [statusDetail, leadLabel, rowsScroll, reportActions, rawScroll, privacy] {
             view.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
         }
         NSLayoutConstraint.activate([
@@ -224,6 +231,8 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
         copyButton.isEnabled = false
         saveButton.isEnabled = false
         latestReport = nil
+        leadLabel.isHidden = true
+        leadLabel.stringValue = ""
         rawTextView.string = ""
         rawDisclosure.title = HubL10n.text("hub.DiagnosticsWindowController.20.203", fallback: "Show raw redacted report")
         rawScroll.isHidden = true
@@ -242,6 +251,9 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
                 self.rawTextView.string = safeReport
                 let rows = HubDiagnosticsPresentation.rows(from: safeReport)
                 self.render(rows: rows)
+                let lead = HubDiagnosticsPresentation.leadSummary(rows: rows, ranAt: Date(), now: Date())
+                self.leadLabel.stringValue = lead ?? ""
+                self.leadLabel.isHidden = lead == nil
                 let passed = rows.filter { $0.outcome == .passed }.count
                 self.statusDetail.stringValue = rows.isEmpty
                     ? HubL10n.text("hub.DiagnosticsWindowController.227.230", fallback: "No structured checks were returned.")

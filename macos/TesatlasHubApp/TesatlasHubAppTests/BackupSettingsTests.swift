@@ -545,6 +545,51 @@ final class BackupSettingsTests: XCTestCase {
         XCTAssertEqual(view.noteLabel.stringValue, "Choose a backup folder outside the Hub data folder.")
     }
 
+    func testSavingDuringARunKeepsProgressAndShowsThePendingRestartUntilItIsKnown() {
+        let backend = FakeMaintenanceBackend()
+        backend.schedule = HubBackupSchedule(intervalHours: 24, keep: 7)
+        let view = makeView(backend)
+        view.reload()
+        XCTAssertEqual(view.scheduleState, .savedEffectUnknown, "a fresh window does not claim an effective schedule")
+        XCTAssertEqual(view.scheduleStateLabel.stringValue, HubBackupScheduleState.savedEffectUnknown.text)
+
+        view.backUpNowButton.performClick(nil)
+        XCTAssertTrue(view.runState.isBusy)
+        view.keepStepper.integerValue = 9
+        view.controlsChanged()
+        view.saveButton.performClick(nil)
+        XCTAssertEqual(backend.saved.last?.0.keep, 9)
+        XCTAssertTrue(view.runState.isBusy, "saving does not end the run")
+        XCTAssertEqual(view.progressLabel.stringValue, HubBackupRunState.running.text)
+        XCTAssertEqual(view.scheduleState, .awaitingRestart)
+
+        view.controlsChanged()
+        view.reload()
+        XCTAssertEqual(view.scheduleState, .awaitingRestart, "edits and refreshes keep the pending-restart notice")
+        XCTAssertEqual(view.scheduleStateLabel.stringValue, HubBackupScheduleState.awaitingRestart.text)
+        XCTAssertNotEqual(HubBackupScheduleState.awaitingRestart.text, HubBackupScheduleState.savedEffectUnknown.text)
+    }
+
+    func testRefreshingKeepsUnsavedEditsAndAPasswordBeingTyped() {
+        let backend = FakeMaintenanceBackend()
+        backend.schedule = HubBackupSchedule(intervalHours: 24, keep: 7)
+        let view = makeView(backend)
+        view.reload()
+        view.keepStepper.integerValue = 11
+        view.controlsChanged()
+        view.reload()
+        XCTAssertTrue(view.hasPendingEdits)
+        XCTAssertEqual(view.keepField.integerValue, 11, "a status refresh does not discard the edit")
+
+        view.saveButton.performClick(nil)
+        XCTAssertFalse(view.hasPendingEdits)
+        view.passwordField.stringValue = "half typed"
+        backend.schedule = HubBackupSchedule(intervalHours: 24, keep: 3)
+        view.reload()
+        XCTAssertEqual(view.passwordField.stringValue, "half typed")
+        XCTAssertEqual(view.keepField.integerValue, 11)
+    }
+
     func testDelayedScheduleLoadCannotOverwriteTheNewerViewState() throws {
         let backend = FakeMaintenanceBackend()
         backend.deferredLoads = []

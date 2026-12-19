@@ -239,6 +239,45 @@ final class BrokenDriveRepairTests: XCTestCase {
         XCTAssertTrue(view.shownRows.isEmpty)
     }
 
+    func testACompletedOperationAndAFailedRefreshAreBothShownAndRefreshDoesNotRepeatIt() throws {
+        let (backend, _) = try loaded()
+        let view = make(backend)
+        view.reload()
+        XCTAssertTrue(view.refreshButton.isHidden)
+        backend.actAnswers = [.success(.repaired(batchId: 9))]
+        backend.summaryAnswer = .failure(HubActionError.commandExited(1, "Error: repair_unavailable: no schedule"))
+        view.checkNowButton.performClick(nil)
+        XCTAssertEqual(backend.acts.count, 1)
+        let text = view.messageLabel.stringValue
+        XCTAssertTrue(text.contains("History repaired (batch 9)"), text)
+        XCTAssertTrue(text.contains("Repairs are not available in this Hub."), text)
+        XCTAssertFalse(view.refreshButton.isHidden)
+        backend.summaryAnswer = .success(try XCTUnwrap(HubRepairSummary(report: summaryJSON())))
+        view.refreshButton.performClick(nil)
+        XCTAssertEqual(backend.acts.count, 1, "Refresh never repeats the operation")
+        XCTAssertTrue(view.refreshButton.isHidden)
+        XCTAssertNil(view.lastRefreshError)
+    }
+
+    func testPromptsNameTheCarAndCancellingKeepsTheSelectionAndSummary() throws {
+        let (backend, summary) = try loaded()
+        var requests: [HubRepairInputRequest] = []
+        let view = make(backend, input: { requests.append($0); return nil })
+        view.reload()
+        view.retryButton.performClick(nil)
+        view.undoButton.performClick(nil)
+        XCTAssertEqual(requests.count, 2)
+        for request in requests {
+            XCTAssertTrue(request.info.contains("Car: Model Y"), request.info)
+        }
+        XCTAssertTrue(requests[0].info.contains("Set-aside repairs for this car: 4."), requests[0].info)
+        XCTAssertTrue(requests[1].info.contains("Repairs in effect for this car: 5."), requests[1].info)
+        XCTAssertTrue(requests[1].info.contains("Hub does not list earlier batches"), "no reference is invented")
+        XCTAssertTrue(backend.acts.isEmpty)
+        XCTAssertEqual(view.summary, summary)
+        XCTAssertFalse(view.shownRows.isEmpty)
+    }
+
     func testTheVerbsAndTheirResultsAreMapped() throws {
         XCTAssertEqual(HubRepairAction.checkNow.arguments, ["check-now"])
         XCTAssertEqual(HubRepairAction.automatic(on: true, phoneWitness: true).arguments, ["automatic", "on", "--phone-witness"])

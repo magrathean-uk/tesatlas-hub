@@ -25,7 +25,7 @@ final class HubEmbeddedUtilityPage: HubSurfaceView {
         backButton = back
         back.hubStyle = .neutral
         back.hubFont = HubTypography.action
-        back.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")
+        back.image = NSImage(systemSymbolName: "chevron.backward", accessibilityDescription: "Back")
         back.imagePosition = .imageLeading
         back.heightAnchor.constraint(equalToConstant: HubMetrics.compactControlHeight).isActive = true
         back.widthAnchor.constraint(greaterThanOrEqualToConstant: HubMetrics.actionMinimumWidth).isActive = true

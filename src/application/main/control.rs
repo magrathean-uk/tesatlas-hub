@@ -561,10 +561,13 @@ async fn run_control(
             pair_with_configured_tls(
                 &store,
                 config.tls.as_ref(),
-                label,
-                *expires_in_seconds,
-                PairingFormat::new(*json, show_qr),
-                pairing_scope_from_flags(vehicles.clone(), *all_vehicles),
+                PairingRequest {
+                    label,
+                    expires_in_seconds: *expires_in_seconds,
+                    format: PairingFormat::new(*json, show_qr),
+                    qr_columns: pairing_terminal_columns(&stdout),
+                    scope: pairing_scope_from_flags(vehicles.clone(), *all_vehicles),
+                },
                 &mut stdout,
             )
             .await?;

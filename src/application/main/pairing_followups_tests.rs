@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::write_test_identity;
 use crate::{
     Cli, Command, ControlCommand, MAX_PAIRING_EXPIRY_SECONDS, PairingCommandError,
-    PairingCommandInput, execute_pairing_at, pair_with_configured_tls, paired_devices_json_at,
+    PairingCommandInput, execute_pairing_at, pair_with_configured_tls, PairingRequest, paired_devices_json_at,
     revoke_pairing_json,
 };
 
@@ -50,6 +50,7 @@ impl Fixture {
                 expires_in_seconds,
                 json: true,
                 qr: false,
+                qr_columns: usize::MAX,
                 public_url: "https://hub.example/",
                 certificate_path: &self.certificate,
                 private_key_path: &self.private_key,
@@ -189,10 +190,13 @@ async fn the_cap_is_refused_before_the_missing_tls_configuration() {
     let error = pair_with_configured_tls(
         &fixture.store,
         None,
-        "phone",
-        MAX_PAIRING_EXPIRY_SECONDS + 1,
-        crate::PairingFormat::Json,
-        PairingScope::AllVehicles,
+        PairingRequest {
+            label: "phone",
+            expires_in_seconds: MAX_PAIRING_EXPIRY_SECONDS + 1,
+            format: crate::PairingFormat::Json,
+            qr_columns: usize::MAX,
+            scope: PairingScope::AllVehicles,
+        },
         &mut Vec::new(),
     )
     .await

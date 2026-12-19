@@ -3,6 +3,47 @@
 import AppKit
 import Darwin
 
+/// Why an invitation is no longer on screen, so each ending can say something different.
+/// Hub cannot tell which device used an invitation (the device list carries no invitation
+/// id), so a new device is only ever described as a change to the list, never as a claim.
+enum HubPairingOutcome: Equatable {
+    case expired
+    case dismissed
+    case deviceListChanged
+
+    var notice: String {
+        switch self {
+        case .expired:
+            return HubL10n.text("hub.pairing.outcome.expired", fallback: "The pairing link expired and was cleared. Create a new link to pair a phone.")
+        case .dismissed:
+            return HubL10n.text("hub.pairing.outcome.dismissed", fallback: "The pairing link was cleared from this window. Create a new link if you still need to pair a phone.")
+        case .deviceListChanged:
+            return HubL10n.text("hub.pairing.outcome.listChanged", fallback: "A new device appeared in the list, so the pairing link was cleared. Hub cannot tell whether that device used this link. Check the list, and create a new link if you still need one.")
+        }
+    }
+
+    /// What the invitation panel tells the owner to do; never asks for a scan without a code.
+    static func instructions(hasQRCode: Bool, expires: String) -> String {
+        hasQRCode
+            ? HubL10n.format("hub.pairing.expiry", fallback: "Scan the code with the Tesatlas App or the iPhone Camera, or paste the link in Tesatlas. It works once and expires %1$@.", arguments: [expires])
+            : HubL10n.format("hub.pairing.expiryNoCode", fallback: "The code could not be drawn. Copy the link and paste it in Tesatlas. It works once and expires %1$@.", arguments: [expires])
+    }
+}
+
+/// Everything a device row shows, so an unchanged four-second poll can skip rebuilding them.
+struct DeviceRowsSignature: Equatable {
+    let devices: [HubPairedDevice]
+    let vehicleNames: [UUID: String]
+    /// Expiry moves a device from active to inactive without the list changing.
+    let active: [Bool]
+
+    init(devices: [HubPairedDevice], vehicleNames: [UUID: String]) {
+        self.devices = devices
+        self.vehicleNames = vehicleNames
+        active = devices.map(\.isActive)
+    }
+}
+
 /// Paired devices in Service details (M06-T04): each device with the cars it may read
 /// (`control paired-devices`) and Revoke through the existing route
 /// (`control revoke-device`), after a confirmation whose default is Cancel. The
@@ -29,6 +70,10 @@ final class DeviceListView: NSView {
     let pairingHostField = NSTextField(wrappingLabelWithString: "")
     let pairingFingerprintField = NSTextField(wrappingLabelWithString: "")
     let pairingExpiryLabel = NSTextField(wrappingLabelWithString: "")
+    /// Why the last invitation went away; it outlives device list reloads.
+    let pairingNoticeLabel = NSTextField(wrappingLabelWithString: "")
+    let newLinkButton = HubActionButton(title: HubL10n.text("hub.pairing.newLink", fallback: "Create a new link"), target: nil, action: nil)
+    let pairingNotice = NSStackView()
     let copyLinkButton = HubActionButton(title: HubL10n.text("hub.pairing.copy", fallback: "Copy"), target: nil, action: nil)
     let pairingDoneButton = HubActionButton(title: HubL10n.text("hub.pairing.done", fallback: "Done"), target: nil, action: nil)
     private let pasteboard: NSPasteboard
@@ -42,6 +87,9 @@ final class DeviceListView: NSView {
     private var pairingExpiryTimer: Timer?
     private var pairingClaimTimer: Timer?
     private var windowCloseObserver: NSObjectProtocol?
+    /// What the rows on screen were built from; an identical poll keeps those views.
+    private var renderedRows: DeviceRowsSignature?
+    private(set) var rowRebuildCount = 0
 
     init(backend: HubMaintenanceBackend,
          mutationAllowed: @escaping () -> Bool = { true },
@@ -165,7 +213,7 @@ final class DeviceListView: NSView {
     @objc func copyLinkPressed(_ sender: Any?) {
         guard !pairingPanel.isHidden, let invitation = pairingInvitation else { return }
         guard invitation.expiresAt > Date() else {
-            hidePairingLink()
+            hidePairingLink(outcome: .expired)
             showMessage(HubL10n.text("hub.pairing.invalid", fallback: "This pairing link is invalid or expired. Create a new link and try again."), isError: true)
             return
         }
@@ -175,7 +223,7 @@ final class DeviceListView: NSView {
     }
 
     @objc func pairingDonePressed(_ sender: Any?) {
-        hidePairingLink()
+        hidePairingLink(outcome: .dismissed)
         reload()
     }
 
@@ -224,13 +272,15 @@ final class DeviceListView: NSView {
             showMessage(HubL10n.text("hub.pairing.invalid", fallback: "This pairing link is invalid or expired. Create a new link and try again."), isError: true)
             return
         }
+        clearPairingNotice()
         pairingInvitation = invitation
         pairingLinkField.stringValue = invitation.link
         pairingHostField.stringValue = identity.origin
         pairingFingerprintField.stringValue = identity.fingerprint
         pairingQRView.image = HubPairingQRCode.image(for: invitation.link)
         pairingQRView.isHidden = pairingQRView.image == nil
-        pairingExpiryText = HubL10n.format("hub.pairing.expiry", fallback: "Scan the code with the Tesatlas App or the iPhone Camera, or paste the link in Tesatlas. It works once and expires %1$@.", arguments: [date(invitation.expiresAt)])
+        pairingExpiryText = HubPairingOutcome.instructions(hasQRCode: pairingQRView.image != nil,
+                                                           expires: date(invitation.expiresAt))
         pairingExpiryLabel.stringValue = pairingExpiryText
         messageLabel.isHidden = true
         pairingPanel.isHidden = false
@@ -241,7 +291,13 @@ final class DeviceListView: NSView {
 
     /// Drops the link and its QR: on Done, when the invitation is claimed or expires, and
     /// when the window or view that shows it goes away.
-    private func hidePairingLink() {
+    private func hidePairingLink(outcome: HubPairingOutcome? = nil) {
+        if let outcome {
+            pairingNoticeLabel.stringValue = outcome.notice
+            pairingNotice.isHidden = false
+        } else {
+            clearPairingNotice()
+        }
         pairingExpiryTimer?.invalidate()
         pairingExpiryTimer = nil
         pairingClaimTimer?.invalidate()
@@ -259,6 +315,11 @@ final class DeviceListView: NSView {
         pairingPanel.isHidden = true
     }
 
+    private func clearPairingNotice() {
+        pairingNoticeLabel.stringValue = ""
+        pairingNotice.isHidden = true
+    }
+
     private func armPairingTimers(expiresAt: Date) {
         pairingExpiryTimer?.invalidate()
         pairingExpiryTimer = Timer.scheduledTimer(withTimeInterval: max(0, expiresAt.timeIntervalSince(now())),
@@ -274,7 +335,7 @@ final class DeviceListView: NSView {
     /// Hides the link and QR once the invitation's expiry has passed.
     func expirePairingLinkIfDue() {
         guard let expiresAt = pairingExpiresAt, now() >= expiresAt else { return }
-        hidePairingLink()
+        hidePairingLink(outcome: .expired)
     }
 
     override func viewDidMoveToWindow() {
@@ -305,18 +366,25 @@ final class DeviceListView: NSView {
         self.devices = devices
         // A device that was not there when the invitation was shown claimed it.
         if !pairingPanel.isHidden, !Set(devices.map(\.id)).subtracting(devicesWhenPairingShown).isEmpty {
-            hidePairingLink()
-        }
-        rowsStack.arrangedSubviews.forEach {
-            rowsStack.removeArrangedSubview($0)
-            $0.removeFromSuperview()
+            hidePairingLink(outcome: .deviceListChanged)
         }
         messageLabel.isHidden = true
+        let names = backend.vehicleNames
+        let signature = DeviceRowsSignature(devices: devices, vehicleNames: names)
+        let unchanged = signature == renderedRows
+        if !unchanged {
+            renderedRows = signature
+            rowRebuildCount += 1
+            rowsStack.arrangedSubviews.forEach {
+                rowsStack.removeArrangedSubview($0)
+                $0.removeFromSuperview()
+            }
+        }
         guard !devices.isEmpty else {
             showMessage(HubL10n.text("hub.devices.none", fallback: "No paired devices."), isError: false)
             return
         }
-        let names = backend.vehicleNames
+        guard !unchanged else { return }
         for (index, device) in devices.enumerated() {
             if index > 0 {
                 let line = HubModalChrome.divider()
@@ -446,7 +514,21 @@ final class DeviceListView: NSView {
         pairingPanel.addArrangedSubview(pairingText)
         pairingPanel.isHidden = true
         linkRow.widthAnchor.constraint(equalTo: pairingText.widthAnchor).isActive = true
-        let contents = NSStackView(views: [header, detail, pairingPanel, rowsStack, messageLabel])
+        pairingNoticeLabel.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingNotice")
+        pairingNoticeLabel.font = HubTypography.caption
+        pairingNoticeLabel.textColor = HubPalette.magraSecondary
+        newLinkButton.target = self
+        newLinkButton.action = #selector(pairPressed(_:))
+        newLinkButton.identifier = NSUserInterfaceItemIdentifier("hub.devices.pairingNewLink")
+        newLinkButton.hubStyle = .flat
+        newLinkButton.hubFont = HubTypography.action
+        pairingNotice.orientation = .vertical
+        pairingNotice.alignment = .leading
+        pairingNotice.spacing = CGFloat(MagraNativeTokens.spacing4)
+        pairingNotice.addArrangedSubview(pairingNoticeLabel)
+        pairingNotice.addArrangedSubview(newLinkButton)
+        pairingNotice.isHidden = true
+        let contents = NSStackView(views: [header, detail, pairingPanel, pairingNotice, rowsStack, messageLabel])
         contents.orientation = .vertical
         contents.alignment = .leading
         contents.spacing = CGFloat(MagraNativeTokens.spacing8)
@@ -469,7 +551,7 @@ final class DeviceListView: NSView {
             header.widthAnchor.constraint(equalTo: contents.widthAnchor),
             pairingPanel.widthAnchor.constraint(equalTo: contents.widthAnchor)
         ])
-        for view in [detail, messageLabel, pairingExpiryLabel, pairingHostField, pairingFingerprintField] {
+        for view in [detail, messageLabel, pairingNoticeLabel, pairingExpiryLabel, pairingHostField, pairingFingerprintField] {
             view.widthAnchor.constraint(lessThanOrEqualTo: contents.widthAnchor).isActive = true
         }
     }

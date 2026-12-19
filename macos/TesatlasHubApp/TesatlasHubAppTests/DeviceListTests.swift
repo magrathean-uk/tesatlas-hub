@@ -289,6 +289,44 @@ final class DeviceListTests: XCTestCase {
         XCTAssertEqual(view.messageLabel.stringValue, "the Hub is not running")
     }
 
+    func testAnUnchangedPollKeepsTheDeviceRowViewsAndAChangedOneRebuildsThem() throws {
+        let backend = FakeMaintenanceBackend()
+        backend.devicesAnswer = .success(try XCTUnwrap(HubPairedDevice.list(from: listing())))
+        let view = makeView(backend)
+        view.reload()
+        let rows = view.rowsStack.arrangedSubviews
+        XCTAssertFalse(rows.isEmpty)
+        XCTAssertEqual(view.rowRebuildCount, 1)
+        view.reload()
+        view.reload()
+        XCTAssertEqual(view.rowRebuildCount, 1, "identical polls do not rebuild")
+        XCTAssertTrue(zip(rows, view.rowsStack.arrangedSubviews).allSatisfy { $0 === $1 }, "row identity is kept")
+        XCTAssertTrue(view.messageLabel.isHidden)
+
+        var changed = try XCTUnwrap(HubPairedDevice.list(from: listing()))
+        changed.removeLast()
+        backend.devicesAnswer = .success(changed)
+        view.reload()
+        XCTAssertEqual(view.rowRebuildCount, 2)
+        XCTAssertLessThan(view.rowsStack.arrangedSubviews.count, rows.count)
+    }
+
+    func testServiceDetailsKeepItsRowsWhenAStatusPollReportsTheSameFacts() throws {
+        let controller = HubController(environment: ["TESATLAS_HUB_UI_PREVIEW": "1"])
+        let details = ServiceDetailsWindowController(snapshot: .previewRunning, controller: controller,
+                                                     lifecycleActions: .init(start: {}, stop: {}, restart: {}))
+        defer { details.window?.close() }
+        let first = details.detailRebuildCount
+        details.update(snapshot: .previewRunning)
+        details.update(snapshot: .previewRunning)
+        XCTAssertEqual(details.detailRebuildCount, first, "the same status does not rebuild the rows")
+        var changed = HubSnapshot.previewRunning
+        changed.database = "Changed database line"
+        details.update(snapshot: changed)
+        XCTAssertEqual(details.detailRebuildCount, first + 1)
+        XCTAssertTrue(details.renderedDetails?.contains { $0.value == "Changed database line" } == true)
+    }
+
     func testServiceDetailsShowBackupsAndDevicesOnlyWithABackendAndOnceStatusIsKnown() throws {
         let backend = FakeMaintenanceBackend()
         backend.devicesAnswer = .success(try XCTUnwrap(HubPairedDevice.list(from: listing())))

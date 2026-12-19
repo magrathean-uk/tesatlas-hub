@@ -40,11 +40,15 @@ final class HistoryRepairsView: NSView {
     let protectButton = HubActionButton(title: HubL10n.text("hub.repairs.protect", fallback: "Protect…"), target: nil, action: nil)
     let undoButton = HubActionButton(title: HubL10n.text("hub.repairs.undo", fallback: "Undo…"), target: nil, action: nil)
     let retryButton = HubActionButton(title: HubL10n.text("hub.repairs.retry", fallback: "Retry…"), target: nil, action: nil)
+    /// Shown only after the summary failed to load, so a refresh never repeats an operation.
+    let refreshButton = HubActionButton(title: HubL10n.text("hub.repairs.refresh", fallback: "Refresh"), target: nil, action: nil)
 
     private(set) var vehicles: [(id: UUID, name: String)] = []
     private(set) var summary: HubRepairSummary?
     private(set) var shownRows: [HubServiceDetail] = []
     private(set) var busy = false
+    /// Why the last summary load failed, in the app's words; nil when it loaded.
+    private(set) var lastRefreshError: String?
     private var loadingSummary = false
     /// The batch the last check of this session made, offered when Undo asks for one.
     private(set) var lastBatchId: Int64?
@@ -87,6 +91,7 @@ final class HistoryRepairsView: NSView {
         carRow.isHidden = vehicles.count < 2
         guard let vehicle = selectedVehicle else {
             summary = nil
+            lastRefreshError = nil
             loadingSummary = false
             show(rows: [])
             showMessage(HubL10n.text("hub.repairs.noCars", fallback: "No cars to show."), isError: false)
@@ -102,9 +107,11 @@ final class HistoryRepairsView: NSView {
             switch result {
             case let .success(summary):
                 self.summary = summary
+                self.lastRefreshError = nil
                 self.show(rows: Self.rows(for: summary, date: self.date))
             case let .failure(error):
                 self.summary = nil
+                self.lastRefreshError = Self.message(for: error)
                 self.show(rows: [])
                 self.showMessage(Self.message(for: error), isError: true)
             }
@@ -188,6 +195,49 @@ final class HistoryRepairsView: NSView {
         }
     }
 
+    /// The operation's own result and the summary refresh that followed it, kept side by side:
+    /// a failed refresh never hides what the operation did, and the reverse.
+    static func outcomeMessage(operation: String?, operationFailed: Bool,
+                               refreshError: String?) -> (text: String, isError: Bool)? {
+        switch (operation, refreshError) {
+        case (nil, nil): return nil
+        case let (operation?, nil): return (operation, operationFailed)
+        case let (nil, refresh?): return (refresh, true)
+        case let (operation?, refresh?):
+            let note = HubL10n.format("hub.repairs.refreshFailed",
+                                      fallback: "The summary could not be refreshed: %1$@ Choose Refresh to try again.",
+                                      arguments: [refresh])
+            return (operation + "\n" + note, true)
+        }
+    }
+
+    /// A prompt that names the car and what Hub holds for it. Unknown details are left out.
+    static func promptInfo(_ info: String, vehicle: String?, summary: HubRepairSummary?, key: String,
+                           suggestsBatch: Bool) -> String {
+        var lines = [info]
+        if let vehicle {
+            lines.append(HubL10n.format("hub.repairs.prompt.car", fallback: "Car: %1$@", arguments: [vehicle]))
+        }
+        switch key {
+        case "undo":
+            if let summary {
+                lines.append(HubL10n.format("hub.repairs.prompt.undoCount", fallback: "Repairs in effect for this car: %1$@.",
+                                            arguments: [String(summary.active)]))
+            }
+            lines.append(suggestsBatch
+                ? HubL10n.text("hub.repairs.prompt.undoSuggested", fallback: "The number filled in is the batch the last check in this window repaired.")
+                : HubL10n.text("hub.repairs.prompt.undoWhere", fallback: "The batch number appears in the message after a check repairs history. Hub does not list earlier batches here, so enter the reference you were given."))
+        case "retry":
+            if let summary {
+                lines.append(HubL10n.format("hub.repairs.prompt.retryCount", fallback: "Set-aside repairs for this car: %1$@.",
+                                            arguments: [String(summary.suppressed)]))
+            }
+            lines.append(HubL10n.text("hub.repairs.prompt.retryWhere", fallback: "Hub does not list component keys in this window, so enter the one you were given."))
+        default: break
+        }
+        return lines.joined(separator: "\n")
+    }
+
     // MARK: Input
 
     static func parseDriveIds(_ text: String) -> [Int64]? {
@@ -252,6 +302,11 @@ final class HistoryRepairsView: NSView {
         reload()
     }
 
+    @objc func refreshPressed(_ sender: Any?) {
+        guard !busy, !loadingSummary else { return }
+        reload()
+    }
+
     @objc func checkNowPressed(_ sender: Any?) { perform(.checkNow) }
 
     @objc func automaticPressed(_ sender: Any?) {
@@ -309,7 +364,9 @@ final class HistoryRepairsView: NSView {
         }
         return inputPresenter(HubRepairInputRequest(
             title: HubL10n.text("hub.repairs.\(key).title", fallback: title),
-            info: HubL10n.text("hub.repairs.\(key).info", fallback: info),
+            info: Self.promptInfo(HubL10n.text("hub.repairs.\(key).info", fallback: info),
+                                  vehicle: vehicles.first { $0.id == selectedVehicle }?.name,
+                                  summary: summary, key: key, suggestsBatch: !prefill.isEmpty),
             confirm: HubL10n.text("hub.repairs.\(key).confirm", fallback: confirm),
             choosesEntity: choosesEntity, prefill: prefill))
     }
@@ -338,7 +395,10 @@ final class HistoryRepairsView: NSView {
                 note = (Self.message(for: error), true)
             }
             self.reload {
-                if let text = note.0 { self.showMessage(text, isError: note.1) } else { self.messageLabel.isHidden = true }
+                if let shown = Self.outcomeMessage(operation: note.0, operationFailed: note.1,
+                                                   refreshError: self.lastRefreshError) {
+                    self.showMessage(shown.text, isError: shown.isError)
+                } else { self.messageLabel.isHidden = true }
             }
         }
     }
@@ -378,6 +438,8 @@ final class HistoryRepairsView: NSView {
             ? HubL10n.text("hub.repairs.turnOff", fallback: "Turn off automatic repairs")
             : HubL10n.text("hub.repairs.turnOn", fallback: "Turn on automatic repairs…")
         carPopUp.isEnabled = !busy
+        refreshButton.isHidden = lastRefreshError == nil
+        refreshButton.isEnabled = !busy && !loadingSummary && selectedVehicle != nil
     }
 
     private func build() {
@@ -400,7 +462,8 @@ final class HistoryRepairsView: NSView {
             (attestButton, "attest", #selector(attestPressed(_:)), .flat),
             (protectButton, "protect", #selector(protectPressed(_:)), .flat),
             (undoButton, "undo", #selector(undoPressed(_:)), .flat),
-            (retryButton, "retry", #selector(retryPressed(_:)), .flat)
+            (retryButton, "retry", #selector(retryPressed(_:)), .flat),
+            (refreshButton, "refresh", #selector(refreshPressed(_:)), .neutral)
         ]
         for (button, name, action, style) in buttons {
             button.target = self
@@ -422,7 +485,7 @@ final class HistoryRepairsView: NSView {
         carRow.isHidden = true
         let header = NSStackView(views: [title, NSView(), automaticButton])
         header.alignment = .centerY
-        let actions = NSStackView(views: [checkNowButton, attestButton, protectButton, undoButton, retryButton, NSView()])
+        let actions = NSStackView(views: [checkNowButton, attestButton, protectButton, undoButton, retryButton, refreshButton, NSView()])
         actions.alignment = .centerY
         actions.spacing = 8
         let contents = NSStackView(views: [header, detail, carRow, rowsStack, messageLabel, actions])

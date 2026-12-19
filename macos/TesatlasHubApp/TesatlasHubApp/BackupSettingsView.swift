@@ -2,6 +2,24 @@
 
 import AppKit
 
+/// What the schedule controls can claim about the running Hub. The app reads the saved
+/// configuration only; it is never told which schedule the service is using now.
+enum HubBackupScheduleState: Equatable {
+    /// Read from the configuration; whether the running Hub uses it is not reported.
+    case savedEffectUnknown
+    /// Saved in this window; the running Hub keeps its earlier schedule until it restarts.
+    case awaitingRestart
+
+    var text: String {
+        switch self {
+        case .savedEffectUnknown:
+            return HubL10n.text("hub.backup.state.unknown", fallback: "These are the saved settings. Whether the running Hub already uses them is not reported.")
+        case .awaitingRestart:
+            return HubL10n.text("hub.backup.state.awaitingRestart", fallback: "Saved. The running Hub keeps its earlier schedule until it restarts.")
+        }
+    }
+}
+
 /// Backups in Service details (M06-T04): the last good generation and the next run as
 /// the service reports them (`backup-status`), Back up now with its progress, and the
 /// schedule settings bound to the `[backup]` configuration. A typed recovery password
@@ -33,6 +51,8 @@ final class BackupSettingsView: NSView {
     let passwordField = NSSecureTextField(string: "")
     let saveButton = HubActionButton(title: HubL10n.text("hub.backup.saveSchedule", fallback: "Save schedule"), target: nil, action: nil)
     let noteLabel = NSTextField(wrappingLabelWithString: "")
+    /// Saved versus effective schedule; unlike `noteLabel` it survives edits and refreshes.
+    let scheduleStateLabel = NSTextField(wrappingLabelWithString: "")
     /// The three space needs of a backup and the scratch budget (M06-T21).
     let spaceLabel = NSTextField(wrappingLabelWithString: "")
 
@@ -43,6 +63,13 @@ final class BackupSettingsView: NSView {
     private var pollGeneration = 0
     private var settingsRequest = 0
     private var settingsWorkPending = false
+    private var hasUnsavedEdits = false
+    private(set) var scheduleState: HubBackupScheduleState = .savedEffectUnknown {
+        didSet { scheduleStateLabel.stringValue = scheduleState.text }
+    }
+
+    /// Edits the owner has made and not saved; a refresh must not overwrite them.
+    var hasPendingEdits: Bool { hasUnsavedEdits || !passwordField.stringValue.isEmpty }
 
     init(backend: HubMaintenanceBackend,
          mutationAllowed: @escaping () -> Bool = { true },
@@ -81,6 +108,7 @@ final class BackupSettingsView: NSView {
             guard let self, self.finishSettingsWork(request) else { return }
             switch result {
             case let .success(loaded):
+                guard !self.hasPendingEdits else { return }
                 self.show(settings: loaded)
                 self.noteLabel.stringValue = loaded.passwordNotice ?? ""
                 self.noteLabel.textColor = loaded.passwordNotice == nil ? HubPalette.mutedForeground : HubPalette.danger
@@ -203,17 +231,20 @@ final class BackupSettingsView: NSView {
         chooseFolder(panel, window) { [weak self] url in
             guard let self, self.settingsRequest == request, let url else { return }
             self.settings.destination = url.path
+            self.hasUnsavedEdits = true
             self.destinationLabel.stringValue = (url.path as NSString).abbreviatingWithTildeInPath
             self.noteLabel.stringValue = ""
         }
     }
 
     @objc func controlsChanged() {
+        hasUnsavedEdits = true
         keepField.integerValue = keepStepper.integerValue
         noteLabel.stringValue = ""
     }
 
     @objc func keepFieldChanged() {
+        hasUnsavedEdits = true
         keepStepper.integerValue = keepField.integerValue
         noteLabel.stringValue = ""
     }
@@ -243,6 +274,8 @@ final class BackupSettingsView: NSView {
             guard let self, self.finishSettingsWork(request) else { return }
             switch result {
             case let .success(saved):
+                self.hasUnsavedEdits = false
+                self.scheduleState = .awaitingRestart
                 self.show(settings: saved)
                 let confirmation = passwordChanged
                     ? HubL10n.text("hub.backup.changedPasswordNote", fallback: "Saved. The schedule applies when the Hub restarts. Use the previous password for older backups.")
@@ -447,13 +480,17 @@ final class BackupSettingsView: NSView {
         passwordRow.alignment = .centerY
         passwordRow.spacing = 8
 
+        scheduleStateLabel.identifier = NSUserInterfaceItemIdentifier("hub.backup.schedule-state")
+        scheduleStateLabel.font = HubTypography.caption
+        scheduleStateLabel.textColor = HubPalette.mutedForeground
+        scheduleStateLabel.stringValue = scheduleState.text
         noteLabel.identifier = NSUserInterfaceItemIdentifier("hub.backup.note")
         noteLabel.font = HubTypography.caption
         noteLabel.textColor = HubPalette.mutedForeground
 
         let divider = HubModalChrome.divider()
         let contents = NSStackView(views: [title, detail, spaceLabel, rowsStack, blockedLabel, runRow, divider,
-                                           scheduleTitle, enabledCheckbox, cadenceRow, folderRow, passwordRow, noteLabel])
+                                           scheduleTitle, enabledCheckbox, cadenceRow, folderRow, passwordRow, scheduleStateLabel, noteLabel])
         contents.orientation = .vertical
         contents.alignment = .leading
         contents.spacing = 8
@@ -475,7 +512,7 @@ final class BackupSettingsView: NSView {
             contents.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
             divider.widthAnchor.constraint(equalTo: contents.widthAnchor)
         ])
-        for view in [detail, spaceLabel, blockedLabel, noteLabel, folderRow, rowsStack] {
+        for view in [detail, spaceLabel, blockedLabel, scheduleStateLabel, noteLabel, folderRow, rowsStack] {
             view.widthAnchor.constraint(lessThanOrEqualTo: contents.widthAnchor).isActive = true
         }
         show(settings: settings)

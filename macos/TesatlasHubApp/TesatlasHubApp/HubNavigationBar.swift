@@ -66,13 +66,13 @@ final class HubNavigationBar: NSView {
             button.layer?.cornerRadius = 8
             button.layer?.cornerCurve = .continuous
             button.translatesAutoresizingMaskIntoConstraints = false
-            button.widthAnchor.constraint(equalToConstant: 120).isActive = true
             button.heightAnchor.constraint(equalToConstant: 36).isActive = true
             buttons.append(button)
             stack.addArrangedSubview(button)
         }
         stack.setAccessibilityElement(false)
         addSubview(stack)
+        applyTitleSizing()
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -81,6 +81,25 @@ final class HubNavigationBar: NSView {
             heightAnchor.constraint(equalToConstant: 36)
         ])
         select(.dashboard)
+    }
+
+    /// Width the group needs for these titles; the toolbar item matches it.
+    private(set) var groupWidth: CGFloat = 492
+
+    private var widthConstraints: [NSLayoutConstraint] = []
+
+    /// Sizes each button to its translated title, dropping icons before truncating.
+    private func applyTitleSizing() {
+        let font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        let layout = HubNavigationSizing.layout(titleWidths: items.map {
+            ($0.title as NSString).size(withAttributes: [.font: font]).width
+            + HubNavigationSizing.labelCellPadding // the label cell adds 2 points a side
+        })
+        NSLayoutConstraint.deactivate(widthConstraints)
+        widthConstraints = zip(buttons, layout.widths).map { $0.widthAnchor.constraint(equalToConstant: $1) }
+        NSLayoutConstraint.activate(widthConstraints)
+        for button in buttons { button.imagePosition = layout.showsIcons ? .imageLeading : .noImage }
+        groupWidth = layout.total
     }
 
     func select(_ section: HubMainSection) {
@@ -163,7 +182,7 @@ final class HubMainToolbar: NSObject, NSToolbarDelegate {
         item.paletteLabel = HubL10n.text("hub.HubNavigationBar.navigation_label", fallback: "Navigation")
         item.view = navigationBar
         item.isBordered = false
-        navigationBar.widthAnchor.constraint(equalToConstant: 492).isActive = true
+        navigationBar.widthAnchor.constraint(equalToConstant: navigationBar.groupWidth).isActive = true
         return item
     }
 }
@@ -384,7 +403,12 @@ final class HubActivityView: HubCompactPageView, NSSearchFieldDelegate {
             rowsHost.topAnchor.constraint(equalTo: card.topAnchor),
             rowsHost.bottomAnchor.constraint(equalTo: card.bottomAnchor)
         ])
-        addSection(title: HubL10n.text("hub.HubNavigationBar.378.1483", fallback: "Recent"), view: card)
+        addSection(title: HubL10n.text("hub.activity.session", fallback: "This session"), view: card)
+        let scope = NSTextField(wrappingLabelWithString: HubL10n.text("hub.activity.scope", fallback: "Events since this app opened, newest first. Overview shows only the latest three. Hub service history is in Logs."))
+        scope.font = HubTypography.label
+        scope.textColor = HubPalette.mutedForeground
+        content.addArrangedSubview(scope)
+        scope.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
 
         content.addArrangedSubview(NSView())
         let lock = NSImageView(image: NSImage(systemSymbolName: "lock",
@@ -503,7 +527,9 @@ final class HubSettingsView: HubCompactPageView {
     func apply(snapshot: HubSnapshot) {
         accountRow.value = snapshot.accountDisplay
         databaseRow.value = snapshot.database
-        let hideImport = !snapshot.shouldOfferSourceImport
+        let importRoute = HubImportRoute.route(for: snapshot)
+        let hideImport = !importRoute.isAvailable
+        importRow.detail = importRoute.settingsDetail
         importRow.isHidden = hideImport
         if let stack = importRow.superview as? NSStackView,
            let index = stack.arrangedSubviews.firstIndex(of: importRow), index > 0 {

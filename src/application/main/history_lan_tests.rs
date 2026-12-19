@@ -12,7 +12,7 @@ use std::{
 };
 
 use super::{
-    Cli, Command, HistoryLanRequest, lan_tls_form, HubConfig, LAN_TLS_PORT, pair_with_configured_tls,
+    Cli, Command, HistoryLanRequest, lan_tls_form, HubConfig, LAN_TLS_PORT, pair_with_configured_tls, PairingRequest,
     setup_history_lan_tls, setup_history_lan_tls_observed,
 };
 
@@ -243,10 +243,13 @@ async fn pairing_link_carries_the_ip_endpoint_and_leaf_pin() {
     pair_with_configured_tls(
         &store,
         config.tls.as_ref(),
-        "Linux test phone",
-        900,
-        crate::PairingFormat::Json,
-        tesatlas_hub::db::PairingScope::AllVehicles,
+        PairingRequest {
+            label: "Linux test phone",
+            expires_in_seconds: 900,
+            format: crate::PairingFormat::Json,
+            qr_columns: usize::MAX,
+            scope: tesatlas_hub::db::PairingScope::AllVehicles,
+        },
         &mut output,
     )
     .await

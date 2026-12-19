@@ -57,6 +57,9 @@ final class ServiceDetailsWindowController: NSWindowController, NSWindowDelegate
     private(set) var historyRepairs: HistoryRepairsView?
     private var maintenanceRequested = false
     private var maintenanceLoaded = false
+    /// The detail rows on screen; a poll that reports the same rows leaves their views alone.
+    private(set) var renderedDetails: [HubServiceDetail]?
+    private(set) var detailRebuildCount = 0
     private var maintenanceReady = false
     private var embeddedBody: NSView?
     private var serviceHealth: HubHealth
@@ -171,11 +174,21 @@ final class ServiceDetailsWindowController: NSWindowController, NSWindowDelegate
         serviceIdle = snapshot.betweenWindows
         maintenanceReady = !snapshot.checkingStatus && snapshot.health != .needsInstall
         defer { loadMaintenanceIfReady() }
+        let details = Self.details(for: snapshot)
+        if details != renderedDetails {
+            renderedDetails = details
+            detailRebuildCount += 1
+            rebuildRows(details)
+        }
+        updateLifecycleButtons()
+    }
+
+    private func rebuildRows(_ details: [HubServiceDetail]) {
         rowsStack.arrangedSubviews.forEach {
             rowsStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
         }
-        for (index, detail) in Self.details(for: snapshot).enumerated() {
+        for (index, detail) in details.enumerated() {
             if index > 0 {
                 let line = HubModalChrome.divider()
                 rowsStack.addArrangedSubview(line)
@@ -185,7 +198,6 @@ final class ServiceDetailsWindowController: NSWindowController, NSWindowDelegate
             rowsStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
         }
-        updateLifecycleButtons()
     }
 
     func setMutationsEnabled(_ enabled: Bool) {
