@@ -235,7 +235,10 @@ struct DevelopmentHubConfiguration: Equatable {
 
     var standardOutputLog: URL { logDirectory.appendingPathComponent("hub.out.log") }
     var standardErrorLog: URL { logDirectory.appendingPathComponent("hub.err.log") }
-    static func from(environment: [String: String], ownerUID: uid_t = getuid()) throws -> Self? {
+    /// `homeDirectory` locates the default control directory (`dev/machine/runtime`); a test
+    /// passes a fixture on its private volume so nothing under the real home is read.
+    static func from(environment: [String: String], ownerUID: uid_t = getuid(),
+                     homeDirectory: String = NSHomeDirectory()) throws -> Self? {
         let variables = [
             enableVariable, binaryVariable, configVariable, stateVariable, logVariable, modeVariable, controlVariable
         ]
@@ -275,7 +278,7 @@ struct DevelopmentHubConfiguration: Equatable {
             stateDirectory: try requiredPath(stateVariable),
             logDirectory: try requiredPath(logVariable),
             controlDirectory: environment[controlVariable] == nil
-                ? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("dev/machine/runtime", isDirectory: true)
+                ? URL(fileURLWithPath: homeDirectory, isDirectory: true).appendingPathComponent("dev/machine/runtime", isDirectory: true)
                 : try requiredPath(controlVariable),
             ownerUID: ownerUID,
             mode: mode

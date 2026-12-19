@@ -122,6 +122,13 @@ TEST_RUNNER_TESATLAS_HUB_TEST_VOLUME=$hub_test_volume
 export TEST_RUNNER_TESATLAS_HUB_TEST_VOLUME
 TEST_RUNNER_TESATLAS_HUB_ADDITIONAL_TERMS="$root/docs/legal/additional-terms.md"
 export TEST_RUNNER_TESATLAS_HUB_ADDITIONAL_TERMS
+# #230: the LaunchAgent label test always compares the app's label with the Rust service's.
+TEST_RUNNER_TESATLAS_HUB_LAUNCH_AGENT_SOURCE="$root/src/platform/macos_launch_agent.rs"
+[ -r "$TEST_RUNNER_TESATLAS_HUB_LAUNCH_AGENT_SOURCE" ] || {
+    echo 'test-macos-appkit-focused: the Rust LaunchAgent source is missing' >&2
+    exit 69
+}
+export TEST_RUNNER_TESATLAS_HUB_LAUNCH_AGENT_SOURCE
 
 set -- "$@"
 only_testing=

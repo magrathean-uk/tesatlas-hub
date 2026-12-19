@@ -62,8 +62,24 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         var environment = fixture.environment
         environment.removeValue(forKey: DevelopmentHubConfiguration.controlVariable)
-        let configuration = try XCTUnwrap(DevelopmentHubConfiguration.from(environment: environment))
-        XCTAssertEqual(configuration.controlDirectory.path, HubTestScratch.realHomePath + "/dev/machine/runtime")
+        // The default names `<home>/dev/machine/runtime`. Only the spelling is checked against the
+        // real home: the hosted test process may not read it (EPERM, #355), and a test must not
+        // touch the home (R-E1F6-22).
+        let real = try XCTUnwrap(DevelopmentHubConfiguration.from(environment: environment))
+        XCTAssertEqual(real.controlDirectory.path, HubTestScratch.realHomePath + "/dev/machine/runtime")
+        XCTAssertEqual(real.plist.deletingLastPathComponent(), real.controlDirectory)
+        // The same default under a home on the private test volume is validated for real.
+        let home = fixture.root.appendingPathComponent("home", isDirectory: true).path
+        let runtime = URL(fileURLWithPath: home).appendingPathComponent("dev/machine/runtime", isDirectory: true)
+        try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true)
+        for directory in [runtime.deletingLastPathComponent().deletingLastPathComponent(),
+                          runtime.deletingLastPathComponent(), runtime, URL(fileURLWithPath: home)] {
+            try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o700)],
+                                                  ofItemAtPath: directory.path)
+        }
+        let configuration = try XCTUnwrap(DevelopmentHubConfiguration.from(environment: environment,
+                                                                           homeDirectory: home))
+        XCTAssertEqual(configuration.controlDirectory.path, runtime.path)
         XCTAssertEqual(configuration.plist.deletingLastPathComponent(), configuration.controlDirectory)
         let descriptor = try DevelopmentEventLog.validateDirectoryReadOnly(configuration.controlDirectory, allowOwnedGroupWritableAncestors: false)
         close(descriptor)

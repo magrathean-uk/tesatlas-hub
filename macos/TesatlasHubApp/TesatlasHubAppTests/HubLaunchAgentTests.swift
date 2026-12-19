@@ -664,15 +664,16 @@ final class HubLaunchAgentTests: XCTestCase {
         XCTAssertEqual(Self.rustLabel(in: "// c\nconst LABEL: &str = \"com.example.x\";\n"), "com.example.x")
         XCTAssertEqual(Self.rustLabel(in: "pub(crate) const LABEL: &str = \"com.example.y\";"), "com.example.y")
         XCTAssertNil(Self.rustLabel(in: "const OTHER: &str = \"x\";"))
-        // `LABEL` in src/platform/macos_launch_agent.rs (a `pub(crate)` declaration). The
-        // focused harness stages only the app folder, so the Rust file is reachable only
-        // when the tests run from a checkout; there the label is compared to it as well.
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        if let source = try? String(contentsOf: root.appendingPathComponent("src/platform/macos_launch_agent.rs"),
-                                    encoding: .utf8) {
-            XCTAssertEqual(HubLaunchAgentContract.label, Self.rustLabel(in: source), "Rust LABEL drifted")
-        }
+        // `LABEL` in src/platform/macos_launch_agent.rs. Both AppKit runners export the file's
+        // path (the app folder is all they stage), so the comparison is never skipped: a run
+        // without it fails instead of passing without comparing.
+        let path = try XCTUnwrap(
+            ProcessInfo.processInfo.environment["TESATLAS_HUB_LAUNCH_AGENT_SOURCE"],
+            "The AppKit runner must supply the Rust LaunchAgent source"
+        )
+        let source = try String(contentsOf: URL(fileURLWithPath: path), encoding: .utf8)
+        XCTAssertEqual(HubLaunchAgentContract.label, try XCTUnwrap(Self.rustLabel(in: source), "no LABEL in the Rust source"),
+                       "Rust LABEL drifted")
         XCTAssertEqual(HubLaunchAgentContract.label, "com.tesatlas.hub")
         XCTAssertEqual(HubLaunchAgentContract.plistName, "com.tesatlas.hub.plist")
         XCTAssertEqual(HubLaunchAgentContract.identityVariable, "TESATLAS_HUB_EXECUTABLE_IDENTITY")

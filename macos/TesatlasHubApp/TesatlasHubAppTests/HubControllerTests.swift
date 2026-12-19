@@ -1932,6 +1932,8 @@ final class HubControllerTests: XCTestCase {
         {"status":"ok","version":"\(HubRelease.bundledVersion)","database":{"path":"/tmp/hub/catalogue.sqlite3","bytes":1},"ready":true,"provider":"legacy","credentials":{"present":true}}
         """
         let installed = RecordingCommandRunner(result: .success(status))
+        // Start is recorded only once the Hub confirms it is serving (#220).
+        installed.servingResult = .success(#"{"status":"serving","readiness":"ready"}"#)
         let service = PendingServiceRunner(loadState: .unloaded)
         let controller = HubController(commandRunner: installed,
                                        serviceRunner: service,
@@ -5197,6 +5199,68 @@ final class HubControllerTests: XCTestCase {
         XCTAssertFalse(controller.hasPendingImportRecovery)
     }
 
+    // #220: an ordinary Start is recorded only once the Hub is confirmed serving.
+    func testOrdinaryStartStaysPendingUntilASlowHubConfirmsServing() throws {
+        let events = EventRecorder()
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        _ = try writeSignedInConfig(in: home)
+        let runner = SlowServingRunner(events: events)
+        let controller = HubController(commandRunner: runner,
+                                       serviceRunner: ScriptedService(events: events),
+                                       homeDirectory: home, serviceInstalledOverride: true,
+                                       initialSnapshot: signedInSnapshot(health: .stopped))
+        var outcomes: [Result<Void, Error>] = []
+        controller.startHub { outcomes.append($0) }
+        spinUntilHeld(runner)
+        // The LaunchAgent has loaded and the Hub is still upgrading its catalogue.
+        XCTAssertEqual(events.values, ["service:start", "serving"])
+        XCTAssertTrue(outcomes.isEmpty, "Start must not be recorded while the Hub is not serving")
+        XCTAssertFalse(controller.lifecycleCapabilities.isIdle, "Start still owns the lifecycle")
+
+        runner.confirm(.success(#"{"status":"serving","readiness":"ready"}"#))
+        let finished = expectation(description: "start settled")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { finished.fulfill() }
+        wait(for: [finished], timeout: 3)
+        XCTAssertEqual(outcomes.count, 1, "exactly one Start outcome")
+        if case let .failure(error) = outcomes[0] { XCTFail("start failed: \(error)") }
+        XCTAssertTrue(controller.lifecycleCapabilities.isIdle)
+        XCTAssertTrue(try XCTUnwrap(runner.arguments.last).contains("300"), "the long start wait is used")
+    }
+
+    func testOrdinaryStartReportsAServingCheckTimeoutTruthfully() throws {
+        let events = EventRecorder()
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        _ = try writeSignedInConfig(in: home)
+        let runner = SlowServingRunner(events: events)
+        let controller = HubController(commandRunner: runner,
+                                       serviceRunner: ScriptedService(events: events),
+                                       homeDirectory: home, serviceInstalledOverride: true,
+                                       initialSnapshot: signedInSnapshot(health: .stopped))
+        var outcomes: [Result<Void, Error>] = []
+        controller.startHub { outcomes.append($0) }
+        spinUntilHeld(runner)
+        runner.confirm(.failure(HubActionError.commandTimedOut))
+        let finished = expectation(description: "start settled")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { finished.fulfill() }
+        wait(for: [finished], timeout: 3)
+        guard case let .failure(error) = try XCTUnwrap(outcomes.first), outcomes.count == 1 else {
+            return XCTFail("a timed-out serving check was recorded as a successful Start")
+        }
+        let message = error.localizedDescription
+        XCTAssertTrue(message.contains("did not confirm that it is serving in time"), message)
+        XCTAssertTrue(controller.lifecycleCapabilities.isIdle)
+    }
+
+    private func spinUntilHeld(_ runner: SlowServingRunner) {
+        let deadline = Date().addingTimeInterval(3)
+        while !runner.isHolding, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertTrue(runner.isHolding, "the serving check was never asked")
+    }
+
     func testAnExplicitStopAfterAnUnconfirmedImportRestartKeepsHubStoppedAtTheNextLaunch() throws {
         let events = EventRecorder()
         let home = try temporaryHome()
@@ -5598,7 +5662,8 @@ private final class CountingRunner: HubCommandRunning {
 
     func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
         calls += 1
-        completion(.success(""))
+        // Start waits for the serving check, which a quiet fake confirms.
+        completion(.success(arguments.contains("serving-check") ? #"{"status":"serving","readiness":"ready"}"# : ""))
     }
 
     func run(arguments: [String], stdin: String, completion: @escaping (Result<String, Error>) -> Void) {
@@ -5626,12 +5691,18 @@ private final class CommandMapRunner: HubCommandRunning {
 
 private final class RecordingCommandRunner: HubCommandRunning {
     var result: Result<String, Error>
+    /// What `serving-check` answers; the ordinary result when nil.
+    var servingResult: Result<String, Error>?
     private(set) var arguments: [[String]] = []
 
     init(result: Result<String, Error>) { self.result = result }
 
     func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
         self.arguments.append(arguments)
+        if arguments.contains("serving-check"), let servingResult {
+            completion(servingResult)
+            return
+        }
         completion(result)
     }
 }
@@ -7204,6 +7275,36 @@ private final class AfterWindowsRunner: HubCommandRunning {
         if arguments.contains("serving-check") {
             events.append("serving")
             completion(servingResult)
+            return
+        }
+        events.append("command")
+        completion(.failure(HubActionError.commandFailed("unexpected command")))
+    }
+}
+
+/// #220: a Hub that has loaded but is still upgrading: its serving check is held until the
+/// test confirms or fails it.
+private final class SlowServingRunner: HubCommandRunning {
+    private let events: EventRecorder
+    private let lock = NSLock()
+    private var held: ((Result<String, Error>) -> Void)?
+    private var argumentLog: [[String]] = []
+
+    init(events: EventRecorder) { self.events = events }
+
+    var arguments: [[String]] { lock.lock(); defer { lock.unlock() }; return argumentLog }
+    var isHolding: Bool { lock.lock(); defer { lock.unlock() }; return held != nil }
+
+    func confirm(_ result: Result<String, Error>) {
+        lock.lock(); let release = held; held = nil; lock.unlock()
+        release?(result)
+    }
+
+    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+        lock.lock(); argumentLog.append(arguments); lock.unlock()
+        if arguments.contains("serving-check") {
+            events.append("serving")
+            lock.lock(); held = completion; lock.unlock()
             return
         }
         events.append("command")

@@ -74,6 +74,10 @@ const VOLUME_PREFIX: &str = "TeslatlasHubBackupScratch-"; // rename:keep
 const IMAGE_NAME: &str = "scratch.sparseimage";
 const LOCK_NAME: &str = "lock";
 const MOUNT_RECORD: &str = "mount";
+/// Written, with the volume's name, before hdiutil attaches anything: a stop
+/// between the attach and the mount record still leaves this behind, so the
+/// next start can find and detach the volume (#216).
+const ATTACH_INTENT: &str = "attach-intent";
 #[cfg(target_os = "macos")]
 const HDIUTIL: &str = "/usr/bin/hdiutil";
 /// A scratch folder without a lock is someone's run starting up, unless it is
@@ -213,12 +217,8 @@ impl Drop for EncryptedScratch {
         // A volume that cannot be detached now (still busy) is left to the
         // next run's sweep; its image stays encrypted. One whose attachment
         // failed part-way is found through its mount record.
-        let mount = if self.mount.as_os_str().is_empty() {
-            read_mount_record(&self.folder)
-        } else {
-            Some(self.mount.clone())
-        };
-        if mount.is_none_or(|mount| detach(&mount)) {
+        let known = (!self.mount.as_os_str().is_empty()).then(|| self.mount.clone());
+        if release(&self.folder, &self.name, known, &SystemAttacher) {
             remove_root(&self.parent, &self.name, &self.folder);
         }
         // The lock goes last, so a sweep never finds this folder unlocked
@@ -409,36 +409,14 @@ fn attach_new_volume(
         "creating the encrypted backup scratch image",
     )?;
     protect_file(folder, IMAGE_NAME, root)?;
-    let output = hdiutil(
-        &[
-            "attach",
-            "-nobrowse",
-            "-noautoopen",
-            "-noverify",
-            "-owners",
-            "on",
-            "-stdinpass",
-        ],
+    let mount = attach_image(
+        folder,
+        root,
+        &volume,
         &image,
         passphrase.as_bytes(),
-        "attaching the encrypted backup scratch image",
+        &SystemAttacher,
     )?;
-    let mount = mount_point(&output, &volume).ok_or_else(|| {
-        invalid("the encrypted backup scratch volume was attached without a mount point")
-    })?;
-    // Recorded before anything is written there, so a later sweep can detach
-    // it if this process dies.
-    let record = root.join(MOUNT_RECORD);
-    let file = openat(
-        folder,
-        MOUNT_RECORD,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
-    )
-    .map_err(at_error("recording the backup scratch mount", &record))?;
-    File::from(file)
-        .write_all(mount.as_os_str().as_encoded_bytes())
-        .map_err(|source| io_error("recording the backup scratch mount", &record, source))?;
     // The volume must be a separate, empty file system that only this user
     // can enter.
     let mounted = fs::symlink_metadata(&mount)
@@ -455,6 +433,173 @@ fn attach_new_volume(
     fs::set_permissions(&mount, fs::Permissions::from_mode(PRIVATE_DIRECTORY_MODE))
         .map_err(|source| io_error("protecting the backup scratch volume", &mount, source))?;
     Ok(mount)
+}
+
+/// What attaching, finding and detaching a scratch volume needs from the
+/// system. The Hub uses `hdiutil`; tests use a fake that never touches a disk.
+trait Attacher {
+    /// Attach `image` with `passphrase`; returns the tool's output.
+    #[cfg(any(target_os = "macos", test))]
+    fn attach(&self, image: &Path, passphrase: &[u8]) -> Result<String, DataRecoveryError>;
+    /// Mounted volumes of this user whose name starts with `volume`.
+    fn attached_under(&self, volume: &str) -> Vec<PathBuf>;
+    /// Detach the volume at `mount`; true when nothing is attached there.
+    fn detach(&self, mount: &Path) -> bool;
+}
+
+struct SystemAttacher;
+
+impl Attacher for SystemAttacher {
+    #[cfg(target_os = "macos")]
+    fn attach(&self, image: &Path, passphrase: &[u8]) -> Result<String, DataRecoveryError> {
+        hdiutil(
+            &[
+                "attach",
+                "-nobrowse",
+                "-noautoopen",
+                "-noverify",
+                "-owners",
+                "on",
+                "-stdinpass",
+            ],
+            image,
+            passphrase,
+            "attaching the encrypted backup scratch image",
+        )
+    }
+
+    /// Test builds off macOS never attach through the system; only the fake does.
+    #[cfg(all(test, not(target_os = "macos")))]
+    fn attach(&self, _image: &Path, _passphrase: &[u8]) -> Result<String, DataRecoveryError> {
+        unreachable!("the system attacher only attaches on macOS")
+    }
+
+    #[cfg(target_os = "macos")]
+    fn attached_under(&self, volume: &str) -> Vec<PathBuf> {
+        let uid = rustix::process::getuid().as_raw();
+        let (Ok(parent), Ok(entries)) = (fs::metadata("/Volumes"), fs::read_dir("/Volumes")) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(volume))
+            .map(|entry| entry.path())
+            .filter(|path| {
+                fs::symlink_metadata(path).is_ok_and(|found| {
+                    found.is_dir() && found.uid() == uid && found.dev() != parent.dev()
+                })
+            })
+            .collect()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn attached_under(&self, _volume: &str) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    fn detach(&self, mount: &Path) -> bool {
+        detach(mount)
+    }
+}
+
+/// The volume name a scratch folder named `folder_name` was given.
+fn volume_for(folder_name: &str) -> Option<String> {
+    let id = folder_name.strip_prefix(SCRATCH_PREFIX)?;
+    (id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| format!("{VOLUME_PREFIX}{}", &id[..16]))
+}
+
+/// Persist the intent to attach `volume`, durably, before anything attaches.
+#[cfg(any(target_os = "macos", test))]
+fn write_attach_intent(
+    folder: &OwnedFd,
+    root: &Path,
+    volume: &str,
+) -> Result<(), DataRecoveryError> {
+    let path = root.join(ATTACH_INTENT);
+    let file = openat(
+        folder,
+        ATTACH_INTENT,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .map_err(at_error(
+        "recording the backup scratch attach intent",
+        &path,
+    ))?;
+    let mut file = File::from(file);
+    file.write_all(volume.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|source| io_error("recording the backup scratch attach intent", &path, source))
+}
+
+/// The volume named by the intent, accepted only when it is the one this
+/// folder's own name implies.
+fn read_attach_intent(folder: &OwnedFd, folder_name: &str) -> Option<String> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file = openat(folder, ATTACH_INTENT, flags, Mode::empty()).ok()?;
+    let mut bytes = Vec::new();
+    File::from(file).take(256).read_to_end(&mut bytes).ok()?;
+    let volume = String::from_utf8(bytes).ok()?;
+    (volume_for(folder_name)? == volume).then_some(volume)
+}
+
+/// Attach `image`, with the intent on disk first and the mount recorded as
+/// soon as it is known. Any failure after the attach leaves the intent, which
+/// [`release`] uses to find the volume.
+#[cfg(any(target_os = "macos", test))]
+fn attach_image(
+    folder: &OwnedFd,
+    root: &Path,
+    volume: &str,
+    image: &Path,
+    passphrase: &[u8],
+    attacher: &dyn Attacher,
+) -> Result<PathBuf, DataRecoveryError> {
+    write_attach_intent(folder, root, volume)?;
+    let output = attacher.attach(image, passphrase)?;
+    let mount = mount_point(&output, volume).ok_or_else(|| {
+        invalid("the encrypted backup scratch volume was attached without a mount point")
+    })?;
+    // Recorded before anything is written there, so a later sweep can detach
+    // it if this process dies.
+    let record = root.join(MOUNT_RECORD);
+    let file = openat(
+        folder,
+        MOUNT_RECORD,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .map_err(at_error("recording the backup scratch mount", &record))?;
+    File::from(file)
+        .write_all(mount.as_os_str().as_encoded_bytes())
+        .map_err(|source| io_error("recording the backup scratch mount", &record, source))?;
+    Ok(mount)
+}
+
+/// Detach everything this scratch folder may have attached: the mount it
+/// knows, the recorded one, and any volume of the folder's own name found
+/// through the attach intent. True when nothing is left attached, so the
+/// folder may go.
+fn release(
+    folder: &OwnedFd,
+    folder_name: &str,
+    known: Option<PathBuf>,
+    attacher: &dyn Attacher,
+) -> bool {
+    let mut mounts: Vec<PathBuf> = known.into_iter().collect();
+    mounts.extend(read_mount_record(folder));
+    if let Some(volume) = read_attach_intent(folder, folder_name) {
+        mounts.extend(attacher.attached_under(&volume));
+    }
+    mounts.sort();
+    mounts.dedup();
+    // Every mount is tried, even after one refuses to detach.
+    let mut clear = true;
+    for mount in &mounts {
+        clear &= attacher.detach(mount);
+    }
+    clear
 }
 
 /// Make `name` in the held folder readable and writable by its owner only.
@@ -509,7 +654,7 @@ fn hdiutil(
 }
 
 /// The mount point hdiutil printed for the volume named `volume`.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 fn mount_point(output: &str, volume: &str) -> Option<PathBuf> {
     output.lines().find_map(|line| {
         let field = line.split('\t').map(str::trim).next_back()?;
@@ -574,7 +719,7 @@ fn detach(_mount: &Path) -> bool {
 /// run's at once instead of keeping the remaining plaintext copy for
 /// [`ORPHAN_AGE`].
 fn removal_order(names: Vec<String>) -> Vec<String> {
-    [IMAGE_NAME, MOUNT_RECORD]
+    [IMAGE_NAME, MOUNT_RECORD, ATTACH_INTENT]
         .into_iter()
         .map(str::to_owned)
         .chain(names.into_iter().filter(|name| name != LOCK_NAME))
@@ -632,6 +777,10 @@ pub(super) fn sweep_held(place: &AdmittedDirectory) {
 /// `parent`: a scratch folder of this user whose lock nobody holds. A folder
 /// whose lock is held belongs to a live run and stays.
 fn sweep_stale(parent: &OwnedFd) {
+    sweep_stale_with(parent, &SystemAttacher);
+}
+
+fn sweep_stale_with(parent: &OwnedFd, attacher: &dyn Attacher) {
     let Ok(entries) = Dir::read_from(parent) else {
         return;
     };
@@ -678,8 +827,7 @@ fn sweep_stale(parent: &OwnedFd) {
         if lock.try_lock().is_err() {
             continue;
         }
-        let detached = read_mount_record(&folder).is_none_or(|mount| detach(&mount));
-        if detached {
+        if release(&folder, &name, None, attacher) {
             remove_root(parent, &name, &folder);
         }
     }
@@ -720,5 +868,227 @@ mod removal_order_tests {
         for name in [IMAGE_NAME, MOUNT_RECORD, "catalogue.sqlite", "sealed.sqlite-journal"] {
             assert!(order.iter().any(|entry| entry == name), "{name} is removed");
         }
+    }
+}
+
+#[cfg(test)]
+mod attach_intent_tests {
+    use std::{cell::RefCell, os::fd::OwnedFd};
+
+    use super::*;
+
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    /// An attacher that records what it was asked and touches no disk.
+    #[derive(Default)]
+    struct Fake {
+        /// Volumes it reports as attached (the OS did attach them).
+        attached: RefCell<Vec<PathBuf>>,
+        /// Print no mount point, as if the output could not be parsed.
+        silent: bool,
+        detached: RefCell<Vec<PathBuf>>,
+        /// Refuse to detach until this many attempts have been made.
+        busy: RefCell<u32>,
+        attach_calls: RefCell<u32>,
+    }
+
+    impl Attacher for Fake {
+        fn attach(&self, _image: &Path, _passphrase: &[u8]) -> Result<String, DataRecoveryError> {
+            *self.attach_calls.borrow_mut() += 1;
+            let mount = PathBuf::from(format!("/Volumes/{}", volume()));
+            self.attached.borrow_mut().push(mount.clone());
+            Ok(if self.silent {
+                "nothing useful".to_owned()
+            } else {
+                format!("/dev/disk9s1\tApple_APFS\t{}", mount.display())
+            })
+        }
+
+        fn attached_under(&self, volume: &str) -> Vec<PathBuf> {
+            self.attached
+                .borrow()
+                .iter()
+                .filter(|mount| {
+                    mount
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with(volume))
+                })
+                .cloned()
+                .collect()
+        }
+
+        fn detach(&self, mount: &Path) -> bool {
+            if *self.busy.borrow() > 0 {
+                *self.busy.borrow_mut() -= 1;
+                return false;
+            }
+            self.attached.borrow_mut().retain(|kept| kept != mount);
+            self.detached.borrow_mut().push(mount.to_path_buf());
+            true
+        }
+    }
+
+    fn name() -> String {
+        format!("{SCRATCH_PREFIX}{ID}")
+    }
+
+    fn volume() -> String {
+        volume_for(&name()).expect("a well formed scratch folder name")
+    }
+
+    /// A scratch folder `name()` under a fresh parent, both held open.
+    fn scratch() -> (tempfile::TempDir, PathBuf, OwnedFd, OwnedFd) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().join(name());
+        fs::create_dir(&root).expect("scratch folder");
+        // The lock a killed run left behind: present, and held by nobody.
+        fs::write(root.join(LOCK_NAME), b"").expect("lock file");
+        let parent = rustix::fs::open(dir.path(), FOLDER_FLAGS, Mode::empty()).expect("parent");
+        let folder = rustix::fs::open(&root, FOLDER_FLAGS, Mode::empty()).expect("folder");
+        (dir, root, parent, folder)
+    }
+
+    fn attach(folder: &OwnedFd, root: &Path, fake: &Fake) -> Result<PathBuf, DataRecoveryError> {
+        attach_image(
+            folder,
+            root,
+            &volume(),
+            Path::new("/x/scratch.sparseimage"),
+            b"key",
+            fake,
+        )
+    }
+
+    #[test]
+    fn the_intent_is_on_disk_before_the_attacher_runs() {
+        struct Peek<'a>(&'a Path);
+        impl Attacher for Peek<'_> {
+            fn attach(&self, _: &Path, _: &[u8]) -> Result<String, DataRecoveryError> {
+                assert!(self.0.join(ATTACH_INTENT).exists(), "intent written first");
+                Err(invalid("stopped"))
+            }
+            fn attached_under(&self, _: &str) -> Vec<PathBuf> {
+                Vec::new()
+            }
+            fn detach(&self, _: &Path) -> bool {
+                true
+            }
+        }
+        let (_dir, root, _parent, folder) = scratch();
+        let result = attach_image(
+            &folder,
+            &root,
+            &volume(),
+            Path::new("/x"),
+            b"k",
+            &Peek(&root),
+        );
+        assert!(result.is_err());
+        assert_eq!(read_attach_intent(&folder, &name()), Some(volume()));
+    }
+
+    #[test]
+    fn a_stop_after_attach_without_a_mount_point_is_still_detached() {
+        let (_dir, root, parent, folder) = scratch();
+        let fake = Fake {
+            silent: true,
+            ..Fake::default()
+        };
+        assert!(attach(&folder, &root, &fake).is_err());
+        assert!(
+            read_mount_record(&folder).is_none(),
+            "no mount record exists"
+        );
+        assert_eq!(fake.attached.borrow().len(), 1);
+
+        assert!(release(&folder, &name(), None, &fake));
+        assert!(
+            fake.attached.borrow().is_empty(),
+            "the attachment was detached"
+        );
+        remove_root(&parent, &name(), &folder);
+        assert!(!root.exists(), "the folder and its intent are removed");
+    }
+
+    #[test]
+    fn a_failed_mount_record_write_is_found_through_the_intent() {
+        let (_dir, root, _parent, folder) = scratch();
+        // A record already in place makes the exclusive create fail after the attach.
+        fs::write(root.join(MOUNT_RECORD), b"").expect("blocking record");
+        let fake = Fake::default();
+        assert!(attach(&folder, &root, &fake).is_err());
+        // The blocking record names nothing usable, so only the intent can find it.
+        assert!(read_mount_record(&folder).is_none());
+        assert!(release(&folder, &name(), None, &fake));
+        assert_eq!(fake.detached.borrow().len(), 1);
+    }
+
+    #[test]
+    fn the_sweep_reclaims_an_interrupted_attachment_and_removes_the_folder() {
+        let (dir, root, parent, folder) = scratch();
+        let fake = Fake {
+            silent: true,
+            ..Fake::default()
+        };
+        assert!(attach(&folder, &root, &fake).is_err());
+        drop(folder);
+
+        sweep_stale_with(&parent, &fake);
+        assert!(fake.attached.borrow().is_empty());
+        assert!(!root.exists());
+        drop(dir);
+    }
+
+    #[test]
+    fn a_volume_that_will_not_detach_keeps_the_folder_and_its_intent() {
+        let (_dir, root, parent, folder) = scratch();
+        let fake = Fake {
+            silent: true,
+            busy: RefCell::new(1),
+            ..Fake::default()
+        };
+        assert!(attach(&folder, &root, &fake).is_err());
+        drop(folder);
+
+        sweep_stale_with(&parent, &fake);
+        assert!(root.join(ATTACH_INTENT).exists(), "kept for the next start");
+        assert_eq!(fake.attached.borrow().len(), 1);
+
+        sweep_stale_with(&parent, &fake);
+        assert!(fake.attached.borrow().is_empty());
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn an_intent_naming_another_volume_detaches_nothing() {
+        let (_dir, root, _parent, folder) = scratch();
+        let fake = Fake::default();
+        fake.attached.borrow_mut().push(PathBuf::from(format!(
+            "/Volumes/{VOLUME_PREFIX}ffffffffffffffff"
+        )));
+        fs::write(
+            root.join(ATTACH_INTENT),
+            format!("{VOLUME_PREFIX}ffffffffffffffff"),
+        )
+        .expect("forged");
+        assert_eq!(read_attach_intent(&folder, &name()), None);
+        assert!(release(&folder, &name(), None, &fake));
+        assert!(fake.detached.borrow().is_empty());
+        assert_eq!(fake.attached.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_clean_attach_records_the_mount_and_one_attach_runs() {
+        let (_dir, root, _parent, folder) = scratch();
+        let fake = Fake::default();
+        let mount = attach(&folder, &root, &fake).expect("attached");
+        assert_eq!(read_mount_record(&folder), Some(mount.clone()));
+        assert_eq!(*fake.attach_calls.borrow(), 1);
+        assert!(release(&folder, &name(), Some(mount), &fake));
+        assert_eq!(
+            fake.detached.borrow().len(),
+            1,
+            "the known and recorded mount detach once"
+        );
     }
 }

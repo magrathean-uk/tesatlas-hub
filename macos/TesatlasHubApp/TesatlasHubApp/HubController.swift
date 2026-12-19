@@ -4561,6 +4561,15 @@ final class HubController {
     /// install: the wait is long enough for that, and the app shows it is still starting.
     static let servingCheckStartWaitSeconds = 300
 
+    /// A Start whose serving check timed out: the service was started but is not confirmed
+    /// serving, so the owner is told that, never that Start succeeded. Other errors pass through.
+    static func startNotConfirmed(_ error: Error) -> Error {
+        guard case HubActionError.commandTimedOut = HubActionError.settingQuiescenceAside(error) else { return error }
+        return HubActionError.commandFailed(HubL10n.text(
+            "hub.start.notConfirmed",
+            fallback: "Hub was started but did not confirm that it is serving in time. It may still be upgrading its catalogue. Check its status before choosing Start Hub again."))
+    }
+
     /// A start's serving check outlasts its own wait by a margin for the process.
     static func servingCheckTimeout(for arguments: [String]) -> TimeInterval {
         let margin: TimeInterval = 30
@@ -6616,22 +6625,21 @@ final class HubController {
             case .success:
                 let owedByImport = hasPendingImportRecovery
                 runServiceCommand(op, ["service", "start"]) { [self] result in
-                    // An interrupted import's obligation is met only by a Hub confirmed serving.
+                    // Start is recorded only once a Hub is confirmed serving, however slowly it
+                    // comes up (a catalogue upgrade): the bounded serving check, not the
+                    // LaunchAgent loading. An interrupted import's record is retired on the
+                    // same confirmation, and only when that obligation exists.
                     guard case .success = result else {
                         op.finish(result, completion: completion)
-                        return
-                    }
-                    guard owedByImport else {
-                        op.finish(Result { try Self.removeDurably(addressLookupRestartRecord) }, completion: completion)
                         return
                     }
                     confirmServing(op) { [self] error in
                         DispatchQueue.main.async { [self] in
                             if let error {
-                                op.finish(.failure(error), completion: completion)
+                                op.finish(.failure(Self.startNotConfirmed(error)), completion: completion)
                                 return
                             }
-                            retireImportRecoveryAfterConfirmedStart()
+                            if owedByImport { retireImportRecoveryAfterConfirmedStart() }
                             op.finish(Result { try Self.removeDurably(addressLookupRestartRecord) }, completion: completion)
                         }
                     }
