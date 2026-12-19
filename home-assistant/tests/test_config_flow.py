@@ -1337,9 +1337,10 @@ async def test_reconfigure_keeps_old_endpoint_when_saved_bearer_cannot_read_new_
     )
 
     assert result["type"] is FlowResultType.FORM
-    assert result["errors"] == {"base": "invalid_auth"}
+    assert result["step_id"] == "reconfigure_pair"
     assert entry.data[CONF_HOST] == "old-hub.local"
     assert entry.data[CONF_TLS_PIN] == "c" * 64
+    assert entry.data[CONF_ACCESS_TOKEN] == "old-device-bearer"
     assert client_factory.call_args.kwargs["bearer_token"] == "old-device-bearer"
 
 
@@ -1442,3 +1443,218 @@ async def test_reauth_changed_hub_never_receives_pairing_secret(
     assert result["reason"] == "wrong_hub"
     assert claim_requests == 0
     assert entry.data[CONF_ACCESS_TOKEN] == "old-device-bearer"
+
+
+SAME_PIN_MOVE_INPUT = {
+    CONF_HOST: "moved-hub.local",
+    CONF_PORT: 8443,
+    CONF_USE_TLS: True,
+    CONF_TLS_PIN: "c" * 64,
+}
+
+
+class GatedFlowClient(StrictFlowClient):
+    """Hold one phase until the test has removed the flow."""
+
+    def __init__(self, phase: str | None, started, release) -> None:
+        super().__init__()
+        self._phase = phase
+        self._started = started
+        self._release = release
+
+    async def _gate(self, phase: str) -> None:
+        if self._phase == phase:
+            self._started.set()
+            await self._release.wait()
+
+    async def async_probe(self):
+        await self._gate("probe")
+        return await super().async_probe()
+
+    async def async_snapshot(self):
+        await self._gate("snapshot")
+        return await super().async_snapshot()
+
+
+@pytest.fixture
+def gated_factory(hass: HomeAssistant):
+    """Create clients; a bearer-carrying snapshot or the first probe can be held."""
+    state = {"phase": None, "snapshot_error": None}
+    started, release = asyncio.Event(), asyncio.Event()
+    clients: list[GatedFlowClient] = []
+    calls: list[dict] = []
+
+    def create(_endpoint, **kwargs):
+        bearer = kwargs.get("bearer_token")
+        phase = state["phase"]
+        if phase == "snapshot" and bearer is None:
+            phase = None
+        if phase == "probe" and clients:
+            phase = None
+        client = GatedFlowClient(phase, started, release)
+        client.pairing_expires_at_ms = 2**63 - 1
+        if bearer == "old-device-bearer":
+            client.snapshot_error = state["snapshot_error"]
+        clients.append(client)
+        calls.append(kwargs)
+        return client
+
+    reload = AsyncMock(return_value=True)
+    with (
+        patch("custom_components.tesatlas_hub.config_flow.create_client", new=create),
+        patch.object(hass.config_entries, "async_reload", reload),
+    ):
+        yield state, started, release, clients, calls, reload
+
+
+async def test_same_pin_move_after_expiry_repairs_in_place(
+    hass: HomeAssistant, gated_factory
+) -> None:
+    """An expired saved bearer at a verified moved endpoint offers re-pairing."""
+    state, _started, _release, clients, calls, reload = gated_factory
+    state["snapshot_error"] = HubAuthenticationError("expired")
+    entry = _entry(hass)
+    original = dict(entry.data)
+    original_ids = (entry.entry_id, entry.unique_id)
+    device_registry = dr.async_get(hass)
+    device = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "hub-fixture_vehicle-alpha")},
+    )
+    entity_registry = er.async_get(hass)
+    entity = entity_registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        "hub-fixture_vehicle-alpha_state_of_charge",
+        config_entry=entry,
+        device_id=device.id,
+    )
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+        data=entry.data,
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], SAME_PIN_MOVE_INPUT
+    )
+
+    # Identity is proved first; the saved bearer is only sent to the verified hub
+    # and is never used for the replacement claim. No TLS approval is needed.
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure_pair"
+    assert dict(entry.data) == original
+    assert calls[0].get("bearer_token") is None
+    assert calls[1]["bearer_token"] == "old-device-bearer"
+    assert calls[1]["expected_hub_id"] == "hub-fixture"
+    assert len(calls) == 2
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], PAIRING_INPUT
+    )
+    assert result["reason"] == "reconfigure_successful"
+    assert "bearer_token" not in calls[2]
+    assert dict(entry.data) == original | SAME_PIN_MOVE_INPUT | {
+        CONF_ACCESS_TOKEN: FIXTURE_ACCESS_TOKEN,
+        CONF_DEVICE_ID: FIXTURE_DEVICE_ID,
+        CONF_TOKEN_EXPIRES_AT_MS: 2**63 - 1,
+    }
+    assert calls[-1]["bearer_token"] == FIXTURE_ACCESS_TOKEN
+    assert clients[2].pairing_ids == [PAIRING_INPUT[CONF_PAIRING_ID]]
+    assert (entry.entry_id, entry.unique_id) == original_ids
+    assert device_registry.async_get(device.id) == device
+    assert entity_registry.async_get(entity.entity_id) == entity
+    reload.assert_awaited_once_with(entry.entry_id)
+    assert all(client.closed for client in clients)
+
+
+async def test_same_pin_move_with_other_hub_never_offers_repairing(
+    hass: HomeAssistant, gated_factory
+) -> None:
+    """A different Hub identity aborts before any credential or invitation use."""
+    state, _started, _release, clients, _calls, _reload = gated_factory
+    state["snapshot_error"] = HubIdentityError("different hub")
+    entry = _entry(hass)
+    original = dict(entry.data)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+        data=entry.data,
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], SAME_PIN_MOVE_INPUT
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_hub"
+    assert dict(entry.data) == original
+    assert all(not client.pairing_ids for client in clients)
+
+
+@pytest.mark.parametrize("phase", ["probe", "snapshot"])
+async def test_removed_same_pin_reconfigure_cannot_update_or_reload(
+    hass: HomeAssistant, gated_factory, phase: str
+) -> None:
+    """Manager removal during an endpoint check leaves the saved entry intact."""
+    state, started, release, clients, _calls, reload = gated_factory
+    state["phase"] = phase
+    entry = _entry(hass)
+    original = dict(entry.data)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+        data=entry.data,
+    )
+    configure = asyncio.create_task(
+        hass.config_entries.flow.async_configure(
+            result["flow_id"], SAME_PIN_MOVE_INPUT
+        )
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        hass.config_entries.flow.async_abort(result["flow_id"])
+        release.set()
+        result = await asyncio.wait_for(configure, 5)
+        await hass.async_block_till_done()
+    finally:
+        release.set()
+        if not configure.done():
+            configure.cancel()
+        await asyncio.gather(configure, return_exceptions=True)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_cancelled"
+    assert dict(entry.data) == original
+    reload.assert_not_called()
+    assert all(client.closed for client in clients)
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+
+async def test_removed_replacement_reconfigure_cannot_update_or_reload(
+    hass: HomeAssistant, gated_factory
+) -> None:
+    """Manager removal while the issued bearer is validated keeps the entry."""
+    state, started, release, clients, _calls, reload = gated_factory
+    entry = _entry(hass)
+    original = dict(entry.data)
+    result = await _start_replacement(hass, entry)
+    result = await _approve_replacement(hass, result)
+    assert result["step_id"] == "reconfigure_pair"
+    state["phase"] = "snapshot"
+    configure = asyncio.create_task(
+        hass.config_entries.flow.async_configure(result["flow_id"], PAIRING_INPUT)
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        hass.config_entries.flow.async_abort(result["flow_id"])
+        release.set()
+        result = await asyncio.wait_for(configure, 5)
+        await hass.async_block_till_done()
+    finally:
+        release.set()
+        if not configure.done():
+            configure.cancel()
+        await asyncio.gather(configure, return_exceptions=True)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_cancelled"
+    assert dict(entry.data) == original
+    reload.assert_not_called()
+    assert all(client.closed for client in clients)

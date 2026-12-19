@@ -24,6 +24,7 @@ from .const import (
     CONF_HUB_ID,
     CONF_TOKEN_EXPIRES_AT_MS,
     DOMAIN,
+    ROTATION_MAX_LIFETIME,
 )
 from .credentials import (
     epoch_milliseconds,
@@ -66,6 +67,8 @@ class TesatlasDataCoordinator(DataUpdateCoordinator[HubSnapshot]):
         self._now = now or (lambda: datetime.now(UTC))
         self._rotation_lock = asyncio.Lock()
         self._shutdown_task: asyncio.Task[None] | None = None
+        self._terminal_credential: tuple[str, int] | None = None
+        self.rotation_reason: str | None = None
 
     @property
     def last_event_id(self) -> None:
@@ -114,6 +117,12 @@ class TesatlasDataCoordinator(DataUpdateCoordinator[HubSnapshot]):
             )
             if expires_at_ms - epoch_milliseconds(self._now()) > ROTATION_LEAD_TIME_MS:
                 return
+            current = (self.config_entry.data.get(CONF_ACCESS_TOKEN), expires_at_ms)
+            if self._terminal_credential == current:
+                # The Hub already said this credential cannot be extended.
+                return
+            self._terminal_credential = None
+            self.rotation_reason = None
 
             rotated = await self.client.async_rotate()
             if rotated.info.hub_id != self.config_entry.data[CONF_HUB_ID]:
@@ -130,6 +139,18 @@ class TesatlasDataCoordinator(DataUpdateCoordinator[HubSnapshot]):
                 rotated.expires_at_ms,
                 now_ms=epoch_milliseconds(self._now()),
             )
+            if rotated.reason == ROTATION_MAX_LIFETIME:
+                if current != (rotated.access_token, rotated.expires_at_ms):
+                    raise HubContractError(
+                        "A max_lifetime rotation must return the current credential"
+                    )
+                # Reads keep using the valid credential; the owner must re-pair.
+                self._terminal_credential = current
+                self.rotation_reason = rotated.reason
+                self.config_entry.async_start_reauth(self.hass)
+                return
+            if rotated.reason is not None:
+                raise HubContractError("Unsupported rotation reason")
 
             updated_data: dict[str, Any] = {
                 **self.config_entry.data,

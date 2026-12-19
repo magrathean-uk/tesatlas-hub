@@ -52,7 +52,7 @@
       },
       "reconfigure_pair": {
         "title": "Pair with the approved Hub endpoint",
-        "description": "Enter a fresh private invitation from the same Hub. The invitation is not stored.",
+        "description": "Enter a fresh private invitation from the same Hub. Use this when the saved device credential has expired or was rejected at the verified endpoint. The invitation is not stored.",
         "data": {
           "pairing_id": "Pairing ID",
           "pairing_secret": "Pairing secret",
@@ -87,6 +87,7 @@
       "reauth_successful": "Authentication was repaired",
       "reauth_cancelled": "Authentication repair was cancelled. The saved credential was kept.",
       "reconfigure_successful": "The endpoint was updated",
+      "reconfigure_cancelled": "Endpoint change was cancelled. The saved connection was kept.",
       "wrong_hub": "The endpoint resolved to a different Hub identity",
       "replacement_not_approved": "The replacement certificate was not approved. The saved connection was kept."
     }

@@ -20,6 +20,7 @@ CONF_TLS_PIN: Final = "tls_pin"
 CONF_TOKEN_EXPIRES_AT_MS: Final = "token_expires_at_ms"
 CONF_USE_TLS: Final = "use_tls"
 
+ROTATION_MAX_LIFETIME: Final = "max_lifetime"
 CONFIG_ENTRY_MINOR_VERSION: Final = 2
 CONFIG_ENTRY_VERSION: Final = 1
 DEFAULT_PORT: Final = 443

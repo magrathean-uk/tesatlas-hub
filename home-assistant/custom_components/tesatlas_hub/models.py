@@ -36,6 +36,7 @@ class PairingResult:
     access_token: str = field(repr=False)
     device_id: str
     expires_at_ms: int
+    reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

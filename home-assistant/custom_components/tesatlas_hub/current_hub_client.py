@@ -30,6 +30,7 @@ from .client import (
     HubIdentityError,
     HubPairingError,
 )
+from .const import ROTATION_MAX_LIFETIME
 from .credentials import (
     epoch_milliseconds,
     validate_access_token,
@@ -48,6 +49,7 @@ from .models import (
 
 PROFILE_ID = "hub-http-v1@1.3.0"
 PROFILE_SHA256 = "28957c2dfcca9efeefc7d7fee230ef769ee3c73833e60e0b0769d93bcf8b7221"
+MAX_LIFETIME_REASON = ROTATION_MAX_LIFETIME
 MAX_RESPONSE_BYTES = 1_048_576
 MAX_CURRENT_READS = 4
 MAX_VEHICLES = 10_000
@@ -487,11 +489,25 @@ class CurrentHubClient:
         validate_current_hub_credential(
             token, device_id, expires_at_ms, now_ms=epoch_milliseconds(self._now())
         )
+        reason = payload.get("reason")
+        if reason is not None:
+            # The profile defines one terminal reason: the Hub issued nothing and
+            # returned the current bearer and expiry unchanged.
+            if reason != MAX_LIFETIME_REASON:
+                raise HubContractError("Unsupported rotation reason")
+            if (
+                token != self._bearer_token
+                or expires_at_ms != self._bearer_expires_at_ms
+            ):
+                raise HubContractError(
+                    "A max_lifetime rotation must return the current credential"
+                )
         return PairingResult(
             info=info,
             access_token=token,
             device_id=device_id,
             expires_at_ms=expires_at_ms,
+            reason=reason,
         )
 
     def set_bearer(self, access_token: str, expires_at_ms: int) -> None:

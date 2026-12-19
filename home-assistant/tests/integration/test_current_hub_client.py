@@ -1398,6 +1398,46 @@ async def test_issued_credential_accepts_signed64_maximum_expiry(
     assert result.expires_at_ms == 2**63 - 1
 
 
+@pytest.mark.parametrize("returned_token", [TOKEN, "b" * 64])
+async def test_rotation_reports_max_lifetime_only_for_the_unchanged_credential(
+    hass: HomeAssistant, aiohttp_server, returned_token: str
+) -> None:
+    """The terminal reason is kept, and only when nothing new was issued."""
+
+    async def discovery(_request: web.Request) -> web.Response:
+        return web.json_response(_discovery())
+
+    async def rotate(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "access_token": returned_token,
+                "device_id": "55555555-5555-4555-8555-555555555555",
+                "expires_at_ms": 2_000_000_000_000,
+                "reason": "max_lifetime",
+            }
+        )
+
+    app = web.Application()
+    app.router.add_get("/.well-known/teslatlas-hub", discovery)
+    app.router.add_post("/v1/device/rotate", rotate)
+    server = await aiohttp_server(app)
+    client = CurrentHubClient(
+        async_get_clientsession(hass),
+        _endpoint(server),
+        bearer_token=TOKEN,
+        expected_hub_id=HUB_ID,
+        bearer_expires_at_ms=2_000_000_000_000,
+    )
+    if returned_token == TOKEN:
+        result = await client.async_rotate()
+        assert result.reason == "max_lifetime"
+        assert result.access_token == TOKEN
+    else:
+        with pytest.raises(HubContractError, match="current credential"):
+            await client.async_rotate()
+    assert client._bearer_token == TOKEN
+
+
 async def _numeric_snapshot(
     hass: HomeAssistant, aiohttp_server, field: str, token: str
 ):

@@ -133,6 +133,11 @@ class TesatlasHubConfigFlow(ConfigFlow, domain=DOMAIN):
             self._pending_pairing_result = None
         super().async_remove()
 
+    def _reconfigure_cancelled_result(self) -> ConfigFlowResult:
+        """Abort a removed reconfigure flow without touching the entry."""
+        self._clear_replacement()
+        return self.async_abort(reason="reconfigure_cancelled")
+
     def _reauth_is_current(self, generation: int) -> bool:
         return not self._flow_removed and generation == self._reauth_generation
 
@@ -571,6 +576,10 @@ class TesatlasHubConfigFlow(ConfigFlow, domain=DOMAIN):
                 tls_pin=user_input.get(CONF_TLS_PIN) or None,
             )
             client, info, error = await self._async_probe(endpoint)
+            if self._flow_removed:
+                if client is not None:
+                    await client.async_close()
+                return self._reconfigure_cancelled_result()
             if error is not None:
                 errors["base"] = error
             else:
@@ -578,9 +587,13 @@ class TesatlasHubConfigFlow(ConfigFlow, domain=DOMAIN):
                 assert info is not None
                 try:
                     await self.async_set_unique_id(info.hub_id)
+                    if self._flow_removed:
+                        return self._reconfigure_cancelled_result()
                     self._abort_if_unique_id_mismatch(reason="wrong_hub")
                 finally:
                     await client.async_close()
+                if self._flow_removed:
+                    return self._reconfigure_cancelled_result()
                 if not self._has_saved_origin_binding(entry.data, endpoint):
                     if (
                         not endpoint.use_tls
@@ -599,8 +612,20 @@ class TesatlasHubConfigFlow(ConfigFlow, domain=DOMAIN):
                         access_token=entry.data[CONF_ACCESS_TOKEN],
                         expires_at_ms=entry.data.get(CONF_TOKEN_EXPIRES_AT_MS),
                     )
+                    if self._flow_removed:
+                        return self._reconfigure_cancelled_result()
                     if error == "wrong_hub":
                         return self.async_abort(reason="wrong_hub")
+                    if error == "invalid_auth":
+                        # Same hub and saved certificate pin, but the saved
+                        # credential was rejected (for example after expiry at a
+                        # new address). The identity check above already ran
+                        # before the saved credential was sent; offer in-place
+                        # re-pairing at this verified endpoint.
+                        self._replacement_endpoint = endpoint
+                        self._replacement_hub_id = entry.data[CONF_HUB_ID]
+                        self._replacement_approved = True
+                        return await self.async_step_reconfigure_pair()
                     if error is not None:
                         errors["base"] = error
                     else:
@@ -677,6 +702,8 @@ class TesatlasHubConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "invalid_contract"
             finally:
                 await client.async_close()
+            if self._flow_removed:
+                return self._reconfigure_cancelled_result()
             if (
                 not self._replacement_approved
                 or self._replacement_endpoint is not endpoint
@@ -717,6 +744,8 @@ class TesatlasHubConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._clear_replacement()
                 return self.async_abort(reason="wrong_hub")
             error = await self._async_validate_issued_access(endpoint, result, hub_id)
+            if self._flow_removed:
+                return self._reconfigure_cancelled_result()
             if entry.data[CONF_HUB_ID] != hub_id:
                 self._clear_replacement()
                 return self.async_abort(reason="wrong_hub")

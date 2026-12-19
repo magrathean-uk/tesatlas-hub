@@ -108,6 +108,76 @@ async def test_due_bearer_rotation_persists_before_switching_client(
     await coordinator.async_shutdown()
 
 
+async def test_max_lifetime_rotation_prompts_once_and_stops_retrying(
+    hass: HomeAssistant,
+) -> None:
+    """A terminal reason keeps reads alive, prompts once and suppresses rotation."""
+    clock = [datetime(2026, 9, 26, tzinfo=UTC)]
+    entry = _entry(hass)
+    expires_at = clock[0] + timedelta(days=3)
+    _set_expiry(hass, entry, expires_at)
+    original = dict(entry.data)
+    client = FixtureHubClient()
+    client.rotation_reason = "max_lifetime"
+    client.rotated_access_token = FIXTURE_ACCESS_TOKEN
+    client.rotation_expires_at_ms = int(expires_at.timestamp() * 1000)
+    coordinator = TesatlasDataCoordinator(hass, entry, client, now=lambda: clock[0])
+
+    with patch.object(entry, "async_start_reauth") as start_reauth:
+        for _ in range(5):
+            snapshot = await coordinator._async_update_data()
+            assert snapshot is not None
+            clock[0] += timedelta(seconds=30)
+
+    assert client.rotation_calls == 1
+    assert client.snapshot_calls == 5
+    start_reauth.assert_called_once_with(hass)
+    assert coordinator.rotation_reason == "max_lifetime"
+    assert dict(entry.data) == original
+    assert client.bearer_updates == []
+
+    # A re-paired credential ends the suppression and rotation resumes.
+    client.rotation_reason = None
+    client.rotated_access_token = FIXTURE_ROTATED_ACCESS_TOKEN
+    client.rotation_expires_at_ms = 2_000_000_000_000
+    hass.config_entries.async_update_entry(
+        entry,
+        data={
+            **entry.data,
+            CONF_ACCESS_TOKEN: "c" * 64,
+            CONF_TOKEN_EXPIRES_AT_MS: int(expires_at.timestamp() * 1000),
+        },
+    )
+    await coordinator._async_update_data()
+    assert client.rotation_calls == 2
+    assert coordinator.rotation_reason is None
+    assert entry.data[CONF_ACCESS_TOKEN] == FIXTURE_ROTATED_ACCESS_TOKEN
+    await coordinator.async_shutdown()
+
+
+async def test_max_lifetime_rotation_with_a_new_credential_is_rejected(
+    hass: HomeAssistant,
+) -> None:
+    """The terminal reason cannot carry a different bearer into storage."""
+    now = datetime(2026, 9, 26, tzinfo=UTC)
+    entry = _entry(hass)
+    _set_expiry(hass, entry, now + timedelta(days=3))
+    client = FixtureHubClient()
+    client.rotation_reason = "max_lifetime"
+    coordinator = TesatlasDataCoordinator(hass, entry, client, now=lambda: now)
+
+    with (
+        patch.object(entry, "async_start_reauth") as start_reauth,
+        pytest.raises(UpdateFailed, match="current credential"),
+    ):
+        await coordinator._async_update_data()
+
+    start_reauth.assert_not_called()
+    assert entry.data[CONF_ACCESS_TOKEN] == FIXTURE_ACCESS_TOKEN
+    assert client.bearer_updates == []
+    await coordinator.async_shutdown()
+
+
 async def test_rotation_failure_keeps_existing_credential(
     hass: HomeAssistant,
 ) -> None:

@@ -123,6 +123,7 @@ class FixtureHubClient:
         self.event_cursors: list[str | None] = []
         self.snapshot_calls = 0
         self.rotation_calls = 0
+        self.rotation_reason: str | None = None
         self.bearer_updates: list[tuple[str, int]] = []
         self.block_after_events = True
         self.stream_blocked = asyncio.Event()
@@ -179,6 +180,7 @@ class FixtureHubClient:
             access_token=self.rotated_access_token,
             device_id=self.rotated_device_id,
             expires_at_ms=self.rotation_expires_at_ms,
+            reason=self.rotation_reason,
         )
 
     def set_bearer(self, access_token: str, expires_at_ms: int) -> None:
