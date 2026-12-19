@@ -377,15 +377,18 @@ final class HubLaunchAgentWriter: HubLaunchAgentManaging {
         }
     }
 
-    private func libraryExists(_ configuration: HubLaunchAgentConfiguration) -> Bool {
+    /// Only a definite "no such entry" is absence; any other failed lookup is unsafe, not empty.
+    private func libraryExists(_ configuration: HubLaunchAgentConfiguration) throws -> Bool {
         var entry = stat()
-        return lstat(configuration.home.appendingPathComponent("Library").path, &entry) == 0
+        if lstat(configuration.home.appendingPathComponent("Library").path, &entry) == 0 { return true }
+        if errno == ENOENT { return false }
+        throw Self.failure("library_unsafe", "The Library folder is not safe to use.")
     }
 
     /// `~/Library/LaunchAgents`: created 0700 when missing and `create` is set, never
     /// chmod-ed when it exists. nil when absent and not created.
     private func openLaunchAgents(_ configuration: HubLaunchAgentConfiguration, create: Bool) throws -> Int32? {
-        guard libraryExists(configuration) else {
+        guard try libraryExists(configuration) else {
             if create { throw Self.failure("library_unsafe", "The Library folder is not safe to use.") }
             return nil
         }

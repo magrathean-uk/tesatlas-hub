@@ -608,7 +608,18 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         endFleetSignIn()
     }
 
+    /// A wizard that goes away takes its termination observer with it; recreated wizards must not pile up blocks.
+    private func removeQuitObservation() {
+        if let quitObservation { NotificationCenter.default.removeObserver(quitObservation) }
+        quitObservation = nil
+    }
+
+    var hasQuitObservationForTests: Bool { quitObservation != nil }
+
+    deinit { removeQuitObservation() }
+
     func windowWillClose(_ notification: Notification) {
+        removeQuitObservation()
         sourceEncryptionKey.stringValue = ""
         endFleetSignIn()
         fleetStateReading &+= 1
@@ -2098,9 +2109,18 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
             authWindow?.window?.makeKeyAndOrderFront(nil)
             return
         }
+        // A completed takeover continues through verification or handover; Back must not reopen import.
+        if state.route == .verify, controller.hasPendingMigrationHandover { return }
         errorMessage = nil
         errorFromWindowCheck = false
         signInIdle = false
+        if state.route == .migration, !importedAwaitingTakeover, !controller.hasPendingMigrationHandover {
+            // Leaving a prepared migration closes its session and clears its connection state.
+            closeMigrationSession()
+            connectedMigrationIdentity = nil
+            compatibility = nil
+            migrationVersionAcknowledgement.state = .off
+        }
         if state.route == .fleet { endFleetSignIn() }
         if state.route == .fleet, fleetPreparationFailed != nil {
             // Back from a failed preparation leaves the route; entering it again prepares again.

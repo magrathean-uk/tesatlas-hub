@@ -9,12 +9,19 @@ import XCTest
 extension HubControllerTests {
     // MARK: helpers
 
+    /// Admission on a fresh rig is a precondition: an unexpected refusal fails the test with its reason.
+    fileprivate struct LifecycleAdmissionRefused: Error, CustomStringConvertible {
+        let refusal: String
+        let during: String
+        var description: String { "unexpected lifecycle refusal while \(during): \(refusal)" }
+    }
+
     fileprivate typealias Rig = OwnerRig
 
     fileprivate func acquireForeign(_ rig: Rig, _ family: HubLifecycleFamily = .diagnostics) throws -> HubLifecycleToken {
         switch rig.controller.lifecycle.acquire(family) {
         case let .success(token): return token
-        case let .failure(refusal): throw XCTSkip("could not take the foreign owner: \(refusal)")
+        case let .failure(refusal): throw LifecycleAdmissionRefused(refusal: "\(refusal)", during: "taking the foreign owner")
         }
     }
 
@@ -71,7 +78,9 @@ extension HubControllerTests {
     func testStaleTokenCannotAdvanceOrReleaseANewerOwner() throws {
         let authority = HubLifecycleAuthority()
         let first = try { () throws -> HubLifecycleToken in
-            guard case let .success(token) = authority.acquire(.start) else { throw XCTSkip("no token") }
+            guard case let .success(token) = authority.acquire(.start) else {
+                throw LifecycleAdmissionRefused(refusal: "no token", during: "the first start admission")
+            }
             return token
         }()
         XCTAssertTrue(authority.advance(first, to: "policy"))
@@ -961,6 +970,23 @@ extension HubControllerTests {
         XCTAssertTrue(rig.service.calls.contains("run:start"))
     }
 
+    func testImportCannotOverwriteACommittedHandoverMarker() throws {
+        for phase in ["awaiting_verification", "awaiting_handover"] {
+            let rig = try Rig(.init(installed: false, marker: phase, markerInterval: 60))
+            defer { rig.tearDown() }
+            let before = try Data(contentsOf: rig.markerPath)
+            var refused = false
+            rig.controller.importSourceOnline(source: "postgresql://reader@127.0.0.1:55439/sourcedb",
+                                              carID: "1", passwordFile: "/p", acceptSchemaEvidence: true) {
+                if case .failure = $0 { refused = true }
+            }
+            spinUntil(5) { refused }
+            XCTAssertTrue(refused, phase)
+            XCTAssertEqual(try Data(contentsOf: rig.markerPath), before, phase)
+            XCTAssertEqual(rig.runner.count("migrate"), 0, phase)
+        }
+    }
+
     // MARK: R-E1F6-9
 
     func testMigrationAcquiresBeforePreparationOrMarkerWrites() throws {
@@ -1011,6 +1037,24 @@ extension HubControllerTests {
         XCTAssertEqual(rig.controller.registeredMigrationSessionCount, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(rig.connector.directories.first).path),
                        "the controller removed the temporary directory")
+    }
+
+    // MARK: Offline verification of a fresh takeover (no installed agent)
+
+    func testOfflineVerificationAcceptsAnUnloadedAgentThatWasNeverInstalled() throws {
+        for (loaded, expected) in [(HubServiceLoadState.unloaded, true),
+                                   (.loaded, false),
+                                   (.unknown(CocoaError(.fileReadUnknown)), false)] {
+            let rig = try Rig(.init(installed: false, loaded: loaded, marker: "awaiting_verification",
+                                    markerInterval: 60, runningStatus: true))
+            defer { rig.tearDown() }
+            var service: HubOnboardingCheck?
+            rig.controller.runOnboardingChecks(expectRunning: false) {
+                service = (try? $0.get())?.first { $0.title == "Service" }
+            }
+            spinUntil(5) { service != nil }
+            XCTAssertEqual(service?.passed, expected, "\(loaded)")
+        }
     }
 
     // MARK: R-E1F6-10

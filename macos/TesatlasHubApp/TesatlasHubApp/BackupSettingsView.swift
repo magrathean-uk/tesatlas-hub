@@ -135,7 +135,10 @@ final class BackupSettingsView: NSView {
 
     /// Asks `backup-status` until the service's run has ended, then shows how it ended:
     /// finished only with that run's own recorded success.
-    private func pollUntilFinished(_ watch: HubBackupRunWatch) {
+    /// Consecutive failed polls tolerated for a restarting service before the outcome is called unconfirmed.
+    static let pollFailureLimit = 3
+
+    private func pollUntilFinished(_ watch: HubBackupRunWatch, failures: Int = 0) {
         pollGeneration += 1
         let generation = pollGeneration
         schedule(pollInterval) { [weak self] in
@@ -152,8 +155,13 @@ final class BackupSettingsView: NSView {
                     self.show(status: status)
                     self.setRunState(watch.endState(of: status))
                 case .failure:
-                    // The service may be restarting; keep showing the run and ask again.
-                    self.pollUntilFinished(watch)
+                    // The service may be restarting: ask again, but a stopped Hub never answers, so
+                    // repeated failures end the watch with the outcome unconfirmed.
+                    guard failures + 1 < Self.pollFailureLimit else {
+                        self.setRunState(.unconfirmed)
+                        return
+                    }
+                    self.pollUntilFinished(watch, failures: failures + 1)
                 }
             }
         }

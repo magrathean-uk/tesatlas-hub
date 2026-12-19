@@ -45,6 +45,7 @@ final class HistoryRepairsView: NSView {
     private(set) var summary: HubRepairSummary?
     private(set) var shownRows: [HubServiceDetail] = []
     private(set) var busy = false
+    private var loadingSummary = false
     /// The batch the last check of this session made, offered when Undo asks for one.
     private(set) var lastBatchId: Int64?
     private var selectedVehicle: UUID?
@@ -86,14 +87,18 @@ final class HistoryRepairsView: NSView {
         carRow.isHidden = vehicles.count < 2
         guard let vehicle = selectedVehicle else {
             summary = nil
+            loadingSummary = false
             show(rows: [])
             showMessage(HubL10n.text("hub.repairs.noCars", fallback: "No cars to show."), isError: false)
             updateButtons()
             completion?()
             return
         }
+        loadingSummary = true
+        updateButtons()
         backend.repairSummary(vehicle: vehicle) { [weak self] result in
             guard let self, self.selectedVehicle == vehicle else { return }
+            self.loadingSummary = false
             switch result {
             case let .success(summary):
                 self.summary = summary
@@ -240,6 +245,10 @@ final class HistoryRepairsView: NSView {
         let index = carPopUp.indexOfSelectedItem
         guard vehicles.indices.contains(index), !busy else { return }
         selectedVehicle = vehicles[index].id
+        // The previous car's summary, rows and undo suggestion must not serve the new car.
+        summary = nil
+        lastBatchId = nil
+        show(rows: [])
         reload()
     }
 
@@ -248,7 +257,7 @@ final class HistoryRepairsView: NSView {
     @objc func automaticPressed(_ sender: Any?) {
         guard let summary else { return }
         guard !summary.automatic else { perform(.automatic(on: false, phoneWitness: false)); return }
-        guard mutationsEnabled, mutationAllowed(), !busy else { HubUIPresentation.playRefusalSound(); return }
+        guard mutationsEnabled, mutationAllowed(), !busy, !loadingSummary else { HubUIPresentation.playRefusalSound(); return }
         let alert = NSAlert()
         alert.messageText = HubL10n.text("hub.repairs.on.title", fallback: "Turn on automatic repairs?")
         alert.informativeText = HubL10n.text("hub.repairs.on.info", fallback: "Hub will check this car's history once a month and repair gaps. Turn this on after a phone has shown the repaired history correctly.")
@@ -310,7 +319,7 @@ final class HistoryRepairsView: NSView {
     }
 
     private func perform(_ action: HubRepairAction) {
-        guard mutationsEnabled, mutationAllowed(), !busy, let vehicle = selectedVehicle else {
+        guard mutationsEnabled, mutationAllowed(), !busy, !loadingSummary, let vehicle = selectedVehicle else {
             HubUIPresentation.playRefusalSound()
             return
         }
@@ -362,7 +371,7 @@ final class HistoryRepairsView: NSView {
     }
 
     private func updateButtons() {
-        let ready = mutationsEnabled && !busy && selectedVehicle != nil
+        let ready = mutationsEnabled && !busy && !loadingSummary && selectedVehicle != nil
         for button in [checkNowButton, attestButton, protectButton, undoButton, retryButton] { button.isEnabled = ready }
         automaticButton.isEnabled = ready && summary != nil
         automaticButton.title = (summary?.automatic == true)

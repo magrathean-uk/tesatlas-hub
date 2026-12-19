@@ -108,11 +108,28 @@ enum HubSessionEvent: Equatable {
 struct HubSessionActivityStore {
     let limit: Int
     let now: () -> Date
-    private(set) var activities: [HubActivity] = []
+    private var entries: [(event: HubSessionEvent, recordedAt: Date)] = []
+
+    /// Each entry's age is worked out when it is read, so it does not stay "just now".
+    var activities: [HubActivity] {
+        let current = now()
+        return entries.map {
+            HubActivity(message: $0.event.message, age: Self.age(from: $0.recordedAt, to: current), color: $0.event.color)
+        }
+    }
 
     mutating func record(_ event: HubSessionEvent) {
-        activities.insert(HubActivity(message: event.message, age: HubL10n.text("hub.HubController.3905.1332", fallback: "just now"), color: event.color), at: 0)
-        activities = Array(activities.prefix(limit))
+        entries.insert((event, now()), at: 0)
+        entries = Array(entries.prefix(limit))
+    }
+
+    static func age(from recorded: Date, to current: Date) -> String {
+        guard current.timeIntervalSince(recorded) >= 60 else {
+            return HubL10n.text("hub.HubController.3905.1332", fallback: "just now")
+        }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: recorded, relativeTo: current)
     }
 }
 

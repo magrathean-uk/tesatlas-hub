@@ -1584,6 +1584,23 @@ final class HubControllerTests: XCTestCase {
         wait(for: [finished], timeout: 2)
     }
 
+    func testReadOnlyCarSelectionStaysEnabledWithoutControls() {
+        var snapshot = HubSnapshot.firstRun
+        snapshot.provider = .legacy
+        snapshot.controlVehicles = [HubControlVehicle(id: UUID(), displayName: "Aurora", status: "ok"),
+                                    HubControlVehicle(id: UUID(), displayName: "Comet", status: "ok")]
+        let view = HubVehiclesView(actions: .noOp)
+        view.apply(snapshot: snapshot, enabled: false)
+        let selectors = descendantViews(in: view).compactMap { $0 as? NSPopUpButton }.filter { !$0.isHidden }
+        XCTAssertEqual(selectors.count, 1)
+        XCTAssertTrue(selectors.allSatisfy(\.isEnabled), "a car without controls can still be selected")
+
+        snapshot.provider = .fleet
+        view.apply(snapshot: snapshot, enabled: false)
+        XCTAssertFalse(descendantViews(in: view).compactMap { $0 as? NSPopUpButton }.filter { !$0.isHidden }
+            .contains(where: \.isEnabled), "a Fleet car stays locked while its controls are")
+    }
+
     func testCLIStatusTelemetryRendersTypedFieldsForTheSelectedVehicle() throws {
         let firstID = UUID(uuidString: "B4C070D1-4C7C-4E01-BD5D-AC56F42A77B5")!
         let secondID = UUID(uuidString: "FB25AA4A-A719-4575-8BB1-02D4524F2571")!

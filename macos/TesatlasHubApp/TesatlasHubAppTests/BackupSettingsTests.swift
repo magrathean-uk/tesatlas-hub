@@ -287,6 +287,25 @@ final class BackupSettingsTests: XCTestCase {
 
     /// REV2-CX-M06-T06 finding 1: the command times out, the service restarts during the
     /// run and reports only the earlier generation (or nothing). That is not a success.
+    func testAStoppedHubEndsTheBackupWatchAsUnconfirmed() throws {
+        let backend = FakeMaintenanceBackend()
+        var pending: [() -> Void] = []
+        let view = makeView(backend, scheduled: { _, work in pending.append(work) })
+        view.backUpNowButton.performClick(nil)
+        try XCTUnwrap(backend.backUpNowCompletion)(.stillRunning)
+        backend.statusAnswers = Array(repeating: .failure(HubActionError.commandTimedOut),
+                                      count: BackupSettingsView.pollFailureLimit + 2)
+        var polls = 0
+        while !pending.isEmpty, polls < BackupSettingsView.pollFailureLimit + 2 {
+            pending.removeFirst()()
+            polls += 1
+        }
+        XCTAssertEqual(polls, BackupSettingsView.pollFailureLimit, "the watch is bounded")
+        XCTAssertTrue(pending.isEmpty)
+        XCTAssertEqual(view.runState, .unconfirmed)
+        XCTAssertTrue(view.backUpNowButton.isEnabled)
+    }
+
     func testATimedOutRunLostToAServiceRestartIsUnconfirmedNotFinished() throws {
         let earlier = Date(timeIntervalSince1970: 1_700_000_000)
         var previous = HubBackupStatus()

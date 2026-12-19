@@ -639,11 +639,21 @@ final class HubLaunchAgentTests: XCTestCase {
         XCTAssertEqual(HubTestHost.lexicalPath("/a/./b/../c//d/"), "/a/c/d")
     }
 
+    func testALibraryLookupThatFailsForAnotherReasonIsUnknownNotAbsent() throws {
+        try FileManager.default.removeItem(at: home.appendingPathComponent("Library"))
+        guard case .absent = writer().installation else { return XCTFail("a missing Library is absent") }
+        // Without search permission on the home folder the lookup fails with EACCES, which is not absence.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: home.path)
+        guard case .unknown = writer().installation else { return XCTFail("an unreadable home is unknown") }
+    }
+
     // MARK: - Contract
 
     /// The value of Rust's `const LABEL: &str = "...";`, nil when the line is absent.
     static func rustLabel(in source: String) -> String? {
-        guard let line = source.split(separator: "\n").first(where: { $0.hasPrefix("const LABEL: &str = \"") }) else {
+        guard let line = source.split(separator: "\n").first(where: { text in
+            ["", "pub ", "pub(crate) ", "pub(super) "].contains { text.hasPrefix($0 + "const LABEL: &str = \"") }
+        }) else {
             return nil
         }
         let parts = line.split(separator: "\"", omittingEmptySubsequences: false)
@@ -652,8 +662,9 @@ final class HubLaunchAgentTests: XCTestCase {
 
     func testContractLabelMatchesRustLabel() throws {
         XCTAssertEqual(Self.rustLabel(in: "// c\nconst LABEL: &str = \"com.example.x\";\n"), "com.example.x")
+        XCTAssertEqual(Self.rustLabel(in: "pub(crate) const LABEL: &str = \"com.example.y\";"), "com.example.y")
         XCTAssertNil(Self.rustLabel(in: "const OTHER: &str = \"x\";"))
-        // `LABEL` in src/platform/macos_launch_agent.rs (line 18, re-read 2026-10-14). The
+        // `LABEL` in src/platform/macos_launch_agent.rs (a `pub(crate)` declaration). The
         // focused harness stages only the app folder, so the Rust file is reachable only
         // when the tests run from a checkout; there the label is compared to it as well.
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()

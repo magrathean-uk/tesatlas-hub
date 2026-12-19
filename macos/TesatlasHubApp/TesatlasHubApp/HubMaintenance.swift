@@ -893,7 +893,7 @@ extension HubControllerMaintenance: HubRepairsBackend {
                 .map { .success($0) } ?? .failure(HubMaintenanceError.unreadableReport))
         case "failed":
             completion(.failure(HubRepairError.jobFailed(receipt["code"] as? String ?? "repair_failed")))
-        case "running":
+        case "accepted", "running":
             guard let jobId = (receipt["jobId"] as? NSNumber)?.uint64Value else {
                 completion(.failure(HubMaintenanceError.unreadableReport))
                 return

@@ -397,7 +397,9 @@ final class HubVehiclesView: HubSurfaceView {
             selector.selectItem(at: index)
         }
         selector.isHidden = vehicles.count < 2
-        selector.isEnabled = enabled && vehicles.count > 1
+        // Choosing which car to read is read-only: cars without controls (Legacy, imported history)
+        // can still be selected here.
+        selector.isEnabled = (enabled || provider != .fleet) && vehicles.count > 1
         updateDetail()
     }
 

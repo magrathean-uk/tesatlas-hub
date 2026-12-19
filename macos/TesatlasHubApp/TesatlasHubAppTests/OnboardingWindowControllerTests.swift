@@ -767,9 +767,20 @@ final class OnboardingWindowControllerTests: XCTestCase {
 
         let fifo = directory.appendingPathComponent("report.fifo")
         XCTAssertEqual(Darwin.mkfifo(fifo.path, S_IRUSR | S_IWUSR), 0)
-        let started = Date()
-        XCTAssertThrowsError(try HubAppLog.writePrivateReport("private", to: fifo))
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1)
+        // Run off the test thread: a call that blocks on the FIFO fails here instead of hanging the run.
+        let finished = DispatchSemaphore(value: 0)
+        var refused = false
+        DispatchQueue.global().async {
+            refused = (try? HubAppLog.writePrivateReport("private", to: fifo)) == nil
+            finished.signal()
+        }
+        guard finished.wait(timeout: .now() + 5) == .success else {
+            // Unblock the stuck writer so the test process can finish.
+            let unblock = Darwin.open(fifo.path, O_RDONLY | O_NONBLOCK)
+            if unblock >= 0 { Darwin.close(unblock) }
+            return XCTFail("writing a report to a FIFO blocked")
+        }
+        XCTAssertTrue(refused)
     }
 
     func testHostedXCTestLogsStayOutOfTheUserLogDirectory() {
@@ -858,11 +869,23 @@ final class OnboardingWindowControllerTests: XCTestCase {
         XCTAssertEqual(Darwin.mkfifo(file.path, S_IRUSR | S_IWUSR), 0)
 
         let log = HubAppLog(fileURL: file)
-        let started = Date()
-        log.record("must.not.block", category: "test")
-        XCTAssertEqual(log.recentText(), HubAppLog.unavailableText)
-        XCTAssertNil(HubController.logTail(of: file, maximumBytes: 4096))
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1)
+        // Run off the test thread: a call that blocks on the FIFO fails here instead of hanging the run.
+        let finished = DispatchSemaphore(value: 0)
+        var recent: String?
+        var tail: String?
+        DispatchQueue.global().async {
+            log.record("must.not.block", category: "test")
+            recent = log.recentText()
+            tail = HubController.logTail(of: file, maximumBytes: 4096)
+            finished.signal()
+        }
+        guard finished.wait(timeout: .now() + 5) == .success else {
+            let unblock = Darwin.open(file.path, O_RDONLY | O_NONBLOCK)
+            if unblock >= 0 { Darwin.close(unblock) }
+            return XCTFail("reading or writing the diagnostics log blocked on a FIFO")
+        }
+        XCTAssertEqual(recent, HubAppLog.unavailableText)
+        XCTAssertNil(tail)
     }
 
     func testStateBranchesByPathAndProviderAndBackTracks() {
@@ -2088,6 +2111,26 @@ final class OnboardingWindowControllerTests: XCTestCase {
         XCTAssertTrue(row.acceptsFirstMouse(for: nil), "a click that activates the window also selects")
         XCTAssertTrue(row.hitTest(NSPoint(x: 199, y: 63)) === row, "the whole frame, corners included")
         XCTAssertNil(row.hitTest(NSPoint(x: 201, y: 10)))
+
+        // The release itself: one outside the row selects nothing, one inside does.
+        final class Recorder: NSObject {
+            var selections = 0
+            @objc func chosen(_ sender: Any?) { selections += 1 }
+        }
+        let recorder = Recorder()
+        row.target = recorder
+        row.action = #selector(Recorder.chosen(_:))
+        func event(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                                             windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1,
+                                             pressure: 1))
+        }
+        row.mouseDown(with: try event(.leftMouseDown, at: NSPoint(x: 10, y: 10)))
+        row.mouseUp(with: try event(.leftMouseUp, at: NSPoint(x: 400, y: 10)))
+        XCTAssertEqual(recorder.selections, 0, "a release outside the row is ignored")
+        row.mouseDown(with: try event(.leftMouseDown, at: NSPoint(x: 10, y: 10)))
+        row.mouseUp(with: try event(.leftMouseUp, at: NSPoint(x: 10, y: 10)))
+        XCTAssertEqual(recorder.selections, 1, "a release inside the row selects it")
     }
 
     func testChooseHowHubConnectsDrawsNoStrayFocusRingAndNamesNoVehicleCommands() throws {

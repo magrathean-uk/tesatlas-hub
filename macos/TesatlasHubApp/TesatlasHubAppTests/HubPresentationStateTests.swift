@@ -54,4 +54,13 @@ final class HubPresentationStateTests: XCTestCase {
             "Tesla account disconnected", "Hub service restarted", "Hub service stopped"
         ])
     }
+
+    func testActivityAgeAdvancesWithTheClock() {
+        var clock = Date(timeIntervalSince1970: 1_000)
+        var store = HubSessionActivityStore(limit: 3, now: { clock })
+        store.record(.hubStarted)
+        XCTAssertEqual(store.activities.first?.age, "just now")
+        clock = clock.addingTimeInterval(600)
+        XCTAssertNotEqual(store.activities.first?.age, "just now")
+    }
 }

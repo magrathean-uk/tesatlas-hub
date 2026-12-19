@@ -166,7 +166,14 @@ final class DeviceListTests: XCTestCase {
         XCTAssertEqual(devices[2].stateText(date: { "T\(Int($0.timeIntervalSince1970))" }), "Revoked T1650000000")
         XCTAssertNil(HubPairedDevice.list(from: "not json"))
         XCTAssertEqual(HubPairedDevice.list(from: "[]"), [])
-        XCTAssertFalse(listing().lowercased().contains("token"), "the listing the app reads holds no bearer")
+        // Observed, not assumed: a bearer the service should never send is not carried into what the app holds.
+        var objects = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(listing().utf8)) as? [[String: Any]])
+        for index in objects.indices { objects[index]["token"] = "synthetic-bearer-value" }
+        let tainted = String(decoding: try JSONSerialization.data(withJSONObject: objects), as: UTF8.self)
+        let held = try XCTUnwrap(HubPairedDevice.list(from: tainted))
+        XCTAssertEqual(held.count, 3)
+        XCTAssertFalse(String(reflecting: held).contains("synthetic-bearer-value"),
+                       "the app keeps no bearer from a listing")
     }
 
     func testDevicesAreShownWithTheirCarsAndOnlyActiveOnesOfferRevoke() throws {

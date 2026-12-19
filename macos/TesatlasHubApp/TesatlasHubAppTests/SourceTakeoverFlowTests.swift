@@ -62,6 +62,26 @@ final class SourceTakeoverFlowTests: XCTestCase {
         XCTAssertFalse(request.usePasswordlessSudo)
     }
 
+    func testClosingTheWizardRemovesItsTerminationObserver() throws {
+        let fixture = try Fixture()
+        defer { fixture.tearDown() }
+        XCTAssertTrue(fixture.window.hasQuitObservationForTests)
+        fixture.window.close()
+        XCTAssertFalse(fixture.window.hasQuitObservationForTests)
+    }
+
+    func testBackFromAPreparedMigrationClosesItsSession() throws {
+        let fixture = try Fixture()
+        defer { fixture.tearDown() }
+        fixture.window.connectToSourceForTests(server: "server.local")
+        try fixture.waitUntil { fixture.window.hasMigrationSessionForTests && !fixture.window.isBusyForTests }
+
+        try fixture.pressBack()
+
+        XCTAssertFalse(fixture.window.hasMigrationSessionForTests)
+        XCTAssertNotEqual(fixture.window.currentRoute, .migration)
+    }
+
     func testAStopCheckThatCannotAnswerNeverCountsAsStopped() throws {
         let fixture = try Fixture()
         defer { fixture.tearDown() }
@@ -1045,6 +1065,16 @@ private final class Fixture {
         button.performClick(nil)
     }
 
+    func pressBack() throws {
+        func views(_ root: NSView?) -> [NSView] {
+            guard let root else { return [] }
+            return [root] + root.subviews.flatMap { views($0) }
+        }
+        let back = try XCTUnwrap(views(window.window?.contentView).compactMap { $0 as? NSButton }
+            .first { $0.title == "Back" })
+        back.performClick(nil)
+    }
+
     func connectAndAcknowledge() throws {
         window.connectToSourceForTests(server: "server.local")
         try waitUntil { window.hasMigrationSessionForTests && !window.isBusyForTests }
@@ -1064,11 +1094,16 @@ private final class Fixture {
         guard let walker = FileManager.default.enumerator(at: home, includingPropertiesForKeys: [.isRegularFileKey]) else {
             return false
         }
+        var unscanned: [String] = []
         for case let url as URL in walker {
-            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-                  let data = try? Data(contentsOf: url), data.count < 4_000_000 else { continue }
+            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+            guard let data = try? Data(contentsOf: url), data.count < 4_000_000 else {
+                unscanned.append(url.lastPathComponent)    // unreadable or oversized: say so
+                continue
+            }
             if data.range(of: bytes) != nil { return true }
         }
+        XCTAssertTrue(unscanned.isEmpty, "the scan skipped files, so its negative result is weaker: \(unscanned)")
         return false
     }
 

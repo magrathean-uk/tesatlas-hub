@@ -263,7 +263,7 @@ final class LogsWindowController: NSWindowController {
         savePanelPresenter(panel, presentationWindow) { [weak self] destination in
             guard let destination else { return }
             do {
-                try HubAppLog.writePrivateReport(report, to: destination)
+                try DiagnosticsReportReplacement.write(report, to: destination)
                 self?.statusLabel.stringValue = HubL10n.text("hub.LogsWindowController.250.1759", fallback: "Redacted logs saved")
             } catch {
                 HubUIPresentation.presentError(error)

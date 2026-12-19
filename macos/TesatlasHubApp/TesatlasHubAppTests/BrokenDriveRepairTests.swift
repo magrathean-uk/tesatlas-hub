@@ -12,8 +12,13 @@ final class FakeRepairsBackend: HubRepairsBackend {
     var acts: [(HubRepairAction, UUID)] = []
     var actAnswers: [Result<HubRepairResult, Error>] = []
 
+    /// When set, summaries wait here until a test answers them.
+    var deferSummaries = false
+    var pendingSummaries: [(vehicle: UUID, completion: (Result<HubRepairSummary, Error>) -> Void)] = []
+
     func repairSummary(vehicle: UUID, completion: @escaping (Result<HubRepairSummary, Error>) -> Void) {
         summaryCalls += 1
+        if deferSummaries { pendingSummaries.append((vehicle, completion)); return }
         completion(summaryAnswer)
     }
 
@@ -72,6 +77,37 @@ final class BrokenDriveRepairTests: XCTestCase {
         XCTAssertFalse(unindexed.indexed)
         XCTAssertTrue(unindexed.running)
         XCTAssertFalse(unindexed.automatic)
+    }
+
+    func testSwitchingCarsClearsTheOldCarAndHoldsActionsForTheNewSummary() throws {
+        let (backend, summary) = try loaded()
+        let other = UUID(uuidString: "99999999-2222-4333-8444-555555555555")!
+        backend.vehicleNames = [car: "Model Y", other: "Model 3"]
+        let view = make(backend)
+        view.reload()
+        backend.actAnswers = [.success(.repaired(batchId: 7))]
+        view.checkNowButton.performClick(nil)
+        XCTAssertEqual(view.lastBatchId, 7)
+        let acts = backend.acts.count
+
+        backend.deferSummaries = true
+        let index = try XCTUnwrap(view.carPopUp.itemTitles.firstIndex(of: "Model 3"))
+        view.carPopUp.selectItem(at: index)
+        view.carChanged(nil)
+
+        XCTAssertNil(view.summary, "the old car's summary is gone")
+        XCTAssertNil(view.lastBatchId, "the old car's undo suggestion is gone")
+        XCTAssertTrue(view.shownRows.isEmpty)
+        XCTAssertFalse(view.checkNowButton.isEnabled)
+        XCTAssertFalse(view.automaticButton.isEnabled)
+        view.checkNowButton.performClick(nil)
+        view.automaticPressed(nil)
+        XCTAssertEqual(backend.acts.count, acts, "no action reaches the new car before its summary")
+
+        let pending = try XCTUnwrap(backend.pendingSummaries.last)
+        XCTAssertEqual(pending.vehicle, other)
+        pending.completion(.success(summary))
+        XCTAssertTrue(view.checkNowButton.isEnabled)
     }
 
     func testScheduleAndUndo() throws {
@@ -241,5 +277,33 @@ final class BrokenDriveRepairTests: XCTestCase {
         wait(for: [finished], timeout: 5)
         XCTAssertEqual(runner.arguments.map { Array($0.dropFirst(2)) },
                        [["repairs", "check-now", "--vehicle", id], ["repairs", "job", "--job-id", "9"]])
+    }
+
+    func testAnAcceptedReceiptIsPolledUntilTheJobEnds() throws {
+        let home = HubTestScratch.fixtureRoot("BrokenDriveRepair")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let runner = RecordingMaintenanceRunner()
+        let id = car.uuidString.lowercased()
+        let lock = NSLock()
+        var polls = 0
+        runner.answer = { arguments in
+            if arguments.contains("check-now") {
+                return .success(#"{"jobId":9,"kind":"check_now","vehicle":"\#(id)","state":"accepted"}"#)
+            }
+            lock.lock(); polls += 1; let poll = polls; lock.unlock()
+            return poll == 1
+                ? .success(#"{"jobId":9,"kind":"check_now","vehicle":"\#(id)","state":"running"}"#)
+                : .success(#"{"jobId":9,"kind":"check_now","vehicle":"\#(id)","state":"done","result":{"outcome":"repaired","batchId":3}}"#)
+        }
+        let controller = HubController(environment: [:], commandRunner: runner, launchAgent: nil,
+                                       dataRemover: nil, homeDirectory: home, serviceInstalledOverride: true)
+        let backend = HubControllerMaintenance(controller: controller)
+        let finished = expectation(description: "finished")
+        backend.repairAct(.checkNow, vehicle: car) { result in
+            XCTAssertEqual(try? result.get(), .repaired(batchId: 3))
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 10)
+        XCTAssertEqual(runner.arguments.count, 3)
     }
 }

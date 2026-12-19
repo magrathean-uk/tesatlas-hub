@@ -5362,6 +5362,14 @@ final class HubController {
                                         awaitingTakeover: Bool = false,
                                         progress: @escaping (HubMigrationProgress) -> Void,
                                         completion: @escaping (Result<Void, Error>) -> Void) {
+        // A takeover past its import is durable: a new import must not overwrite its marker.
+        if let phase = migrationHandoverState?.phase,
+           phase == .awaitingVerification || phase == .awaitingHandover {
+            completion(.failure(HubActionError.commandFailed(HubL10n.text(
+                "hub.sourceTakeover.importAfterTakeover",
+                fallback: "The import is already complete. Continue with verification or handover."))))
+            return
+        }
         let previousInterval = historyOnly ? 0 : (migrationHandoverState?.previousIntervalSeconds
             ?? configuredCollectorIntervalSeconds())
         let previousProvider = migrationHandoverState?.previousProvider
@@ -7101,11 +7109,16 @@ final class HubController {
         }
         let finish: (Result<String, Error>) -> Void = { [self] doctorResult in
             logs { [self] logText in
+              // A fresh takeover never installed the agent, so offline verification accepts a confirmed
+              // unloaded job as well as an installed, stopped one. Loaded and unknown states still fail.
+              serviceRunner.loadedState { [self] loaded in
                 // Read readiness last, so the wizard and dashboard use the same current state.
                 refresh { [self] snapshot in
+                    let confirmedUnloaded: Bool
+                    if case .unloaded = loaded { confirmedUnloaded = true } else { confirmedUnloaded = false }
                     let servicePassed = expectRunning
                         ? snapshot.health == .running
-                        : snapshot.health == .stopped
+                        : snapshot.health == .stopped || (snapshot.health == .needsInstall && confirmedUnloaded)
                     let serviceDetail = expectRunning
                         ? snapshot.service
                         : (servicePassed ? HubL10n.text("hub.HubController.2932.967", fallback: "Installed and safely stopped") : snapshot.service)
@@ -7169,6 +7182,7 @@ final class HubController {
                         completion(.failure(error))
                     }
                 }
+              }
             }
         }
         if expectRunning {
