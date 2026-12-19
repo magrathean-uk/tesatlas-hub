@@ -738,6 +738,13 @@ const LEDGER: &[Pin] = &[
             "A busy WAL checkpoint during import-state compaction is logged and retried on the next open instead of refusing startup. The compaction steps, imported rows and published history are unchanged.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "5afa8af5fca12c1c106ac98a3b29796dca2ead421742de27599067738d057a11",
+        decision: Decision::NoOutputChange(
+            "The stream close drain skips a refused frame instead of stopping, busy writes leave the async worker, the stable chunk cache holds more entries and unretained pack cleanup reports what it removed. The same source rows still project to the same fragments, packs and served bytes.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -827,6 +834,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "9664b04b654e43692cb1383d6a5a3a95882dacaf056a0b544360dcfab6fb9229",
     "26b3c35bf60acfe0e45e7ce2d74651b6be9c6e07591132dd60b1b197b8692a6d",
     "361c1ffe8be8b18c2530e0bccd321f2a817acb2d959110500ffe52cbf82f42e7",
+    "0127d1231fdde0f1c4bca56c616f1514d4863d0f2fcfd8b8b1acf7b9bab81d07",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

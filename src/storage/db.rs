@@ -1540,6 +1540,14 @@ pub(crate) enum PackCleanupOutcome {
     Removed,
 }
 
+/// A batch cleanup's result. `error` is set when it stopped early; `outcomes`
+/// still lists, in candidate order, every candidate handled before that.
+#[derive(Debug)]
+pub(crate) struct PackCleanupReport {
+    pub(crate) outcomes: Vec<PackCleanupOutcome>,
+    pub(crate) error: Option<StoreError>,
+}
+
 struct SharedSchema22NoOpDirectory {
     file: File,
     gid: u32,

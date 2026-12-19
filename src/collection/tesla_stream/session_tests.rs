@@ -332,7 +332,7 @@ async fn orderly_close_keeps_in_flight_updates_without_readmitting_the_stream() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn orderly_close_filters_the_quiet_wait_and_stops_at_a_refusal() {
+async fn orderly_close_filters_the_quiet_wait_and_skips_a_refusal() {
     let peer = Peer::spawn(|conn| async move {
         let mut ws = conn.ws().await;
         ws.subscribe().await;
@@ -359,10 +359,16 @@ async fn orderly_close_filters_the_quiet_wait_and_stops_at_a_refusal() {
     };
     assert_eq!(update.timestamp_ms, W + 5_001);
     assert!(update.shift_state.is_none());
+    // The refusal is skipped, not delivered, and the frame behind it drains.
+    let StreamEvent::Telemetry { update, .. } = run.events.try_recv().expect("after refusal")
+    else {
+        panic!("only telemetry may be delivered on close");
+    };
+    assert_eq!(update.timestamp_ms, W + 5_002);
     assert!(run.events.try_recv().is_err());
     let counts = run.summaries.lock().unwrap();
     assert_eq!(counts.len(), 1);
-    assert_eq!(counts[0].accepted, 2);
+    assert_eq!(counts[0].accepted, 3);
     assert_eq!(counts[0].fields_invalid, 1);
 }
 

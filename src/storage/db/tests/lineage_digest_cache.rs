@@ -567,8 +567,10 @@ fn the_verified_lineage_digest_set_never_exceeds_its_capacity() {
 
 #[test]
 fn the_process_wide_lineage_digest_set_is_sized_above_one_whole_lineage() {
-    assert_eq!(LINEAGE_DIGEST_CACHE_CAPACITY, 2_048);
+    assert_eq!(LINEAGE_DIGEST_CACHE_CAPACITY, 14_168);
     assert!(LINEAGE_DIGEST_CACHE_CAPACITY > ProtocolLimits::default().max_chunks);
+    // Two cars at the stable chunk limit must both stay cached.
+    const { assert!(LINEAGE_DIGEST_CACHE_CAPACITY >= 2 * MAX_STABLE_CHUNKS) };
     let shared = verified_lineage_digests().lock().expect("shared set");
     assert_eq!(shared.capacity(), LINEAGE_DIGEST_CACHE_CAPACITY);
     assert!(shared.len() <= LINEAGE_DIGEST_CACHE_CAPACITY);

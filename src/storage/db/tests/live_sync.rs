@@ -2383,3 +2383,41 @@ fn typed_delta_coordinate_verification_reads_all_four_pairs_without_writing() {
         check().expect("valid again after rollback");
     }
 }
+
+#[test]
+fn partial_unretained_pack_cleanup_reports_the_outcomes_before_the_error() {
+    let home = crate::private_tempdir().expect("private test store");
+    let store = HubStore::initialize(home.path()).unwrap();
+    let gate = store.try_acquire_publication_gate().unwrap();
+    let content = store.packs_dir().join("sha256");
+    fs::create_dir_all(&content).unwrap();
+    // One full batch of 32 is removed and committed before the next batch is
+    // refused for a path that is not its content-addressed name.
+    let mut objects = Vec::new();
+    for i in 0..32 {
+        let bytes = format!("partial cleanup {i}");
+        let digest: Sha256Digest = hex::encode(Sha256::digest(bytes.as_bytes()))
+            .parse()
+            .unwrap();
+        let path = content.join(format!("{digest}.sqlite.zst"));
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        objects.push((digest, path));
+    }
+    let stray = content.join("not-the-digest-name");
+    let stray_digest: Sha256Digest = hex::encode(Sha256::digest(b"stray")).parse().unwrap();
+    let candidates = objects
+        .iter()
+        .map(|(digest, path)| (*digest, path.as_path()))
+        .chain([(stray_digest, stray.as_path())]);
+    let report = store.remove_unretained_packs_reporting(&gate, candidates);
+    assert!(matches!(
+        report.error,
+        Some(StoreError::UnsafeUnpublishedPackPath(ref p)) if *p == stray
+    ));
+    assert_eq!(report.outcomes, [PackCleanupOutcome::Removed; 32]);
+    assert!(objects.iter().all(|(_, path)| !path.exists()));
+    // The plain API keeps its error-only contract.
+    let again = store.remove_unretained_packs(&gate, [(stray_digest, stray.as_path())]);
+    assert!(matches!(again, Err(StoreError::UnsafeUnpublishedPackPath(_))));
+}

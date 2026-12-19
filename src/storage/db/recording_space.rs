@@ -7,12 +7,29 @@
 struct RecordingSpace {
     file: Option<File>,
     next_attempt: Option<Instant>,
+    /// While the reserve is held: the earliest next free-space probe.
+    next_release_check: Option<Instant>,
 }
 
 impl RecordingSpace {
     const BYTES: u64 = 32 * 1024 * 1024;
     const RELEASE_BELOW: u64 = 8 * 1024 * 1024;
     const RECHECK: Duration = Duration::from_secs(60);
+    // Probing on every write costs a syscall per frame. One second still
+    // releases the reserve long before a full volume, unlike the 60 s recheck.
+    const RELEASE_CHECK: Duration = Duration::from_secs(1);
+
+    /// Whether a held reserve is due its free-space probe; arms the next one.
+    fn release_check_due(&mut self, now: Instant) -> bool {
+        if self.file.is_none() {
+            return true;
+        }
+        if self.next_release_check.is_some_and(|at| at > now) {
+            return false;
+        }
+        self.next_release_check = Some(now + Self::RELEASE_CHECK);
+        true
+    }
 
     fn allocate(database: &Path) -> std::io::Result<File> {
         let directory = open_directory_path_nofollow(
@@ -38,6 +55,9 @@ impl RecordingSpace {
 
     fn check(&mut self, database: &Path, now: Instant, may_allocate: bool) {
         if self.file.is_none() && (!may_allocate || self.next_attempt.is_some_and(|at| at > now)) {
+            return;
+        }
+        if !self.release_check_due(now) {
             return;
         }
         let Ok(volume) = rustix::fs::statvfs(database) else {
@@ -103,6 +123,18 @@ impl HubStore {
 #[cfg(test)]
 mod recording_space_tests {
     use super::*;
+
+    #[test]
+    fn a_held_reserve_is_probed_at_most_once_a_second() {
+        let dir = crate::private_tempdir().unwrap();
+        let mut space = RecordingSpace::default();
+        let now = Instant::now();
+        assert!(space.release_check_due(now), "no reserve: never throttled");
+        space.file = Some(RecordingSpace::allocate(&dir.path().join("db")).unwrap());
+        assert!(space.release_check_due(now));
+        assert!(!space.release_check_due(now + Duration::from_millis(999)));
+        assert!(space.release_check_due(now + RecordingSpace::RELEASE_CHECK));
+    }
 
     #[test]
     fn recording_space_is_anonymous_bounded_and_shared_only_inside_the_run() {

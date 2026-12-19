@@ -2434,7 +2434,10 @@ impl TeslaStreamSupervisor {
             return rejected(state, "invalid_envelope");
         };
         if head.msg_type != "data:update" {
-            return Ok(false);
+            // A non-telemetry frame (for example data:error) is skipped, never
+            // delivered. Data already in flight behind it is still validated
+            // and drained until the peer's Close.
+            return Ok(true);
         }
         let (update, _) = match self.validated_update(text, state) {
             Ok(value) => value,

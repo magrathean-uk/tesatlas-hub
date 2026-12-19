@@ -2817,13 +2817,26 @@ fn discard_unpublished_chunks(
     publication_gate: &PublicationGate,
     chunks: &[BuiltProjectionPack],
 ) -> Result<(), SourceDbImportError> {
-    store.remove_unretained_packs(
+    let report = store.remove_unretained_packs_reporting(
         publication_gate,
         chunks
             .iter()
             .filter(|chunk| chunk.may_remove_unpublished_file())
             .map(|chunk| (chunk.metadata.sha256, chunk.path.as_path())),
-    )?;
+    );
+    if let Some(error) = report.error {
+        let removed = report
+            .outcomes
+            .iter()
+            .filter(|outcome| **outcome == crate::db::PackCleanupOutcome::Removed)
+            .count();
+        tracing::warn!(
+            removed,
+            handled = report.outcomes.len(),
+            "unpublished pack cleanup stopped part-way"
+        );
+        return Err(error.into());
+    }
     Ok(())
 }
 

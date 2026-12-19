@@ -10,10 +10,14 @@
 // the filesystem reports is hashed again, and a pack that fails is never
 // remembered.
 
-/// Remembered verdicts, evicted least recently used first. A lineage holds at
-/// most 512 packs (the default `ProtocolLimits::max_chunks`), so the bound
-/// sits well above one lineage and a cyclic manifest scan keeps hitting.
-const LINEAGE_DIGEST_CACHE_CAPACITY: usize = 2048;
+/// Cars a Hub is expected to serve whole stable heads for at once.
+const LINEAGE_DIGEST_CACHE_CARS: usize = 8;
+
+/// Remembered verdicts, evicted least recently used first. One car's stable
+/// head holds up to `MAX_STABLE_CHUNKS` chunks, and a cyclic manifest scan only
+/// keeps hitting when every served car fits, so the bound is that limit times
+/// the expected number of cars (about 14,000 keys of under 100 bytes each).
+const LINEAGE_DIGEST_CACHE_CAPACITY: usize = MAX_STABLE_CHUNKS * LINEAGE_DIGEST_CACHE_CARS;
 
 /// One stored pack file as the filesystem reports it (device, inode, length,
 /// modification time and status-change time) together with the digest the

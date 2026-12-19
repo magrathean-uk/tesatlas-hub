@@ -1790,3 +1790,34 @@ async fn presence_refresh_does_not_join_drives_separated_on_the_car_clock() {
         })
         .await
 }
+
+#[test]
+fn busy_stream_write_does_not_hold_the_worker_from_other_tasks() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .expect("runtime");
+    let ran = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = ran.clone();
+    let seen = runtime.block_on(async move {
+        tokio::spawn(async move {
+            let other = flag.clone();
+            tokio::spawn(async move { other.store(true, Ordering::SeqCst) });
+            // Stands in for a write waiting out SQLite's busy timeout.
+            off_worker(|| {
+                for _ in 0..100 {
+                    if flag.load(Ordering::SeqCst) {
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                false
+            })
+        })
+        .await
+        .expect("task")
+    });
+    assert!(seen, "another task must run while the write blocks");
+    assert!(ran.load(Ordering::SeqCst));
+}

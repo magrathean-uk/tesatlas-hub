@@ -1859,14 +1859,19 @@ async fn retry_busy_stream_frame(
             .and_then(|h| h.refused.as_ref())
             .expect("retained busy frame");
         remaining = remaining.saturating_sub(1);
-        match store_accepted_frame(
-            store,
-            scheduler,
-            stream.vehicle_id,
-            update,
-            *queued_at,
-            projection_car_ids,
-        ) {
+        let vehicle_id = stream.vehicle_id;
+        // The write may wait out SQLite's busy timeout. Hand the worker's other
+        // tasks (heartbeat, request pump) to another thread meanwhile.
+        match off_worker(|| {
+            store_accepted_frame(
+                store,
+                scheduler,
+                vehicle_id,
+                update,
+                *queued_at,
+                projection_car_ids,
+            )
+        }) {
             Ok(_) => {
                 // Only this head has settled. Leave the queued tail in order.
                 let _ = stream.next_event();
@@ -1889,6 +1894,17 @@ async fn retry_busy_stream_frame(
                 return Err(next);
             }
         }
+    }
+}
+
+/// Run a blocking catalogue write without holding a multi-thread worker: tokio
+/// moves the worker's queued tasks elsewhere for the duration. The borrowed
+/// scheduler and stream cannot cross to `spawn_blocking`, and a current-thread
+/// runtime (tests) has no other worker, so it runs the call in place.
+fn off_worker<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current().map(|handle| handle.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(work),
+        _ => work(),
     }
 }
 

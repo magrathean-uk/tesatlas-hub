@@ -1411,14 +1411,39 @@ impl HubStore {
     /// descriptor-relative identity check to prevent inode reuse.
     pub(crate) fn remove_unretained_packs<'p>(
         &self,
-        _publication_gate: &PublicationGate,
+        publication_gate: &PublicationGate,
         candidates: impl IntoIterator<Item = (Sha256Digest, &'p Path)>,
     ) -> Result<Vec<PackCleanupOutcome>, StoreError> {
+        let report = self.remove_unretained_packs_reporting(publication_gate, candidates);
+        match report.error {
+            None => Ok(report.outcomes),
+            Some(error) => Err(error),
+        }
+    }
+
+    /// As [`Self::remove_unretained_packs`], but an error part-way keeps the
+    /// outcomes of the candidates already handled (some may be unlinked).
+    pub(crate) fn remove_unretained_packs_reporting<'p>(
+        &self,
+        _publication_gate: &PublicationGate,
+        candidates: impl IntoIterator<Item = (Sha256Digest, &'p Path)>,
+    ) -> PackCleanupReport {
+        let mut outcomes = Vec::new();
+        let error = self
+            .remove_unretained_packs_into(candidates, &mut outcomes)
+            .err();
+        PackCleanupReport { outcomes, error }
+    }
+
+    fn remove_unretained_packs_into<'p>(
+        &self,
+        candidates: impl IntoIterator<Item = (Sha256Digest, &'p Path)>,
+        outcomes: &mut Vec<PackCleanupOutcome>,
+    ) -> Result<(), StoreError> {
         const BATCH: usize = 32;
         let mut candidates = candidates.into_iter().peekable();
-        let mut outcomes = Vec::new();
         if candidates.peek().is_none() {
-            return Ok(outcomes);
+            return Ok(());
         }
         let directory = self.packs_dir.join("sha256");
         let mut connection = self.open()?;
@@ -1496,7 +1521,7 @@ impl HubStore {
             }
             transaction.commit().map_err(StoreError::LineageCatalog)?;
         }
-        Ok(outcomes)
+        Ok(())
     }
 
     pub fn record_snapshot_fingerprint(
