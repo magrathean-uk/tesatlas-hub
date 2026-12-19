@@ -449,9 +449,12 @@ pub fn preflight_hub_for_serve(
             "source-run Serve public URL is invalid",
         )
     })?;
-    let public_ip = public_url
-        .host_str()
-        .and_then(|host| host.parse::<IpAddr>().ok());
+    // The typed host drops the brackets of an IPv6 literal.
+    let public_ip = match public_url.host() {
+        Some(url::Host::Ipv4(address)) => Some(IpAddr::V4(address)),
+        Some(url::Host::Ipv6(address)) => Some(IpAddr::V6(address)),
+        _ => None,
+    };
     if public_url.scheme() != "https"
         || !public_ip.is_some_and(|address| address.is_loopback())
         || public_url.port_or_known_default() != Some(config.bind.port())

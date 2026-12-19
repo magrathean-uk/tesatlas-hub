@@ -724,6 +724,12 @@ const LEDGER: &[Pin] = &[
         decision: Decision::NoOutputChange(
             "Read the existing per-vehicle receiver state with its current snapshot to age individual measurements. This read-only summary path does not project or publish imported history.",
         ),
+    },    Pin {
+        revision: 7,
+        sources: "22f5ae883f7df67f6d0caf138eacd74c2445a486b179ed867cf315a9e5cc2f10",
+        decision: Decision::NoOutputChange(
+            "A month with no drives skips the positions scan it never used, a single row larger than the byte target is refused after a flush instead of written oversized, and the sealed-stage publisher takes an injected clock in tests. Rows that published before produce the same fragments, packs and served bytes.",
+        ),
     },
 ];
 
@@ -812,6 +818,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "cae9cbb38895b2ee68ac04fed3b69e94c986286ebd734e4053f1c32a3bee621a",
     "3d1d9fc2d93f1e3420573ed7495abde88b8fed86faf6b4b313ed2917233dbcc0",
     "9664b04b654e43692cb1383d6a5a3a95882dacaf056a0b544360dcfab6fb9229",
+    "26b3c35bf60acfe0e45e7ce2d74651b6be9c6e07591132dd60b1b197b8692a6d",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

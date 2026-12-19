@@ -1375,6 +1375,52 @@ fn complete_charging_processes_share_one_physical_chunk() {
 }
 
 #[test]
+fn a_row_above_a_lowered_byte_target_is_refused_after_a_flush() {
+    let temporary = tempdir().expect("temp dir");
+    let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
+    let mut stage = SourceDbStage::create_physical_v3(
+        temporary.path().join("imports"),
+        SourceDbStageLimits {
+            max_rows: 16,
+            max_stage_bytes: 1024 * 1024,
+            minimum_free_bytes: 0,
+        },
+    )
+    .expect("physical stage");
+    seed_roots(&mut stage);
+    seed_updates(&mut stage, &[1]);
+    let large = SourceDbUpdatePhysicalV2_2 {
+        id: 2,
+        car_id: 1,
+        start_date_pg_us: 2_000_000,
+        end_date_pg_us: None,
+        version: Some("x".repeat(2_000)),
+    };
+    stage
+        .insert(SourceDbStageTable::Updates, 2, &large)
+        .expect("large update");
+    stage.seal().expect("seal physical stage");
+
+    let result = write_staged_physical_updates_snapshot_v3_with_limits(
+        &stage,
+        &ProjectionPackWriter::new(store.packs_dir()),
+        binding(),
+        snapshot_id(),
+        sequence(),
+        &CursorKey::from_bytes([28; 32]),
+        SourceDbPhysicalFragmentLimits {
+            max_rows_per_chunk: 100,
+            max_projected_json_bytes: 1500,
+        },
+    );
+    assert!(
+        matches!(result, Err(SourceDbPhysicalFragmentError::SingleRowExceedsTarget)),
+        "{:?}",
+        result.map(|candidate| candidate.chunks.len())
+    );
+}
+
+#[test]
 fn charging_parent_repeats_only_when_a_shared_chunk_fills() {
     let temporary = tempdir().expect("temp dir");
     let store = HubStore::initialize(temporary.path().join("hub")).expect("store");

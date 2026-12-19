@@ -166,6 +166,10 @@ fn indexed_month_positions(
          ) WITHOUT ROWID;
          PRAGMA max_page_count = 65536;",
     )?;
+    // A month with no finished drives needs no positions; do not read history.
+    if ids.is_empty() {
+        return Ok(());
+    }
     let transaction = scratch.transaction()?;
     let mut insert =
         transaction.prepare("INSERT INTO selected_positions VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
@@ -1211,7 +1215,10 @@ mod journey6_invalidation;
 mod tests {
     use super::*;
     use crate::{
-        physical_publication::{PhysicalV3PublicationKind, publish_sealed_physical_v3_stage},
+        physical_publication::{
+            PhysicalV3PublicationKind, publish_sealed_physical_v3_stage,
+            publish_sealed_physical_v3_stage_at,
+        },
         source_db_stage::SourceDbStageLimits,
         sync::physical_fragments::tests::{
             registered_admission_binding, seed_roots, seed_updates, stage_limits,
@@ -1301,7 +1308,9 @@ mod tests {
     #[tokio::test]
     async fn public_preparation_regroups_source_pages_into_complete_drives() {
         let temporary = crate::private_tempdir().unwrap();
-        let now = OffsetDateTime::now_utc().unix_timestamp() * 1_000;
+        // One fixed mid-month instant shared with the publisher, so a UTC
+        // month rollover cannot split the test's month from the publisher's.
+        let now = 1_771_156_800_000_i64;
         let month = previous_complete_month(now).unwrap().unwrap();
         let stage = paged_whole_drive_stage(temporary.path(), &month, true);
         let first = stage
@@ -1405,7 +1414,7 @@ mod tests {
             let store = HubStore::initialize(&root).unwrap();
             let binding = registered_admission_binding(&store);
             let publication =
-                publish_sealed_physical_v3_stage(&store, &key, binding.clone(), stage)
+                publish_sealed_physical_v3_stage_at(&store, &key, binding.clone(), stage, now)
                     .await
                     .unwrap();
             let id = artifact_id(
@@ -2136,6 +2145,47 @@ mod tests {
             open_digest, first_digest,
             "an open drive and its positions cannot change canonical tile bytes",
         );
+    }
+
+    #[test]
+    fn a_month_without_drives_does_not_read_historical_positions() {
+        let temporary = crate::private_tempdir().unwrap();
+        let mut stage = SourceDbStage::create_physical_v3(
+            temporary.path().join("no-drive-stage"),
+            SourceDbStageLimits {
+                max_rows: 100,
+                max_stage_bytes: 16 * 1024 * 1024,
+                minimum_free_bytes: 0,
+            },
+        )
+        .unwrap();
+        seed_roots(&mut stage);
+        let position: SourceDbPositionPhysicalV2_2 = serde_json::from_value(json!({
+            "id": 1, "car_id": 1, "drive_id": 7,
+            "date_pg_us": source_us(1_000_000),
+            "latitude_e6": {"Finite": 51_000_000},
+            "longitude_e6": {"Finite": -100_000}, "speed": 0,
+        }))
+        .unwrap();
+        stage
+            .insert(SourceDbStageTable::Positions, 1, &position)
+            .unwrap();
+        stage.seal().unwrap();
+        Connection::open(stage.path())
+            .unwrap()
+            .execute(
+                "UPDATE stage_rows SET row_json = 'null' WHERE table_name = 'positions'",
+                [],
+            )
+            .unwrap();
+        assert!(
+            stage
+                .page::<SourceDbPositionPhysicalV2_2>(SourceDbStageTable::Positions, 0, 10)
+                .is_err()
+        );
+        let mut scratch = Connection::open_in_memory().unwrap();
+        indexed_month_positions(&stage, &mut scratch, &HashSet::new(), 1)
+            .expect("no selected drives means no position scan");
     }
 
     #[tokio::test]

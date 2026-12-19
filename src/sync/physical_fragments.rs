@@ -257,6 +257,8 @@ fn write_staged_physical_updates_snapshot_v3_inner(
             let projected_bytes = serialized_bytes(&projected)?;
             if accumulator.needs_flush(projected_bytes, limits)? {
                 flusher.flush(&mut accumulator)?;
+                // The empty chunk must still admit this row under the target.
+                accumulator.needs_flush(projected_bytes, limits)?;
             }
             accumulator.snapshot.positions.push(projected);
             accumulator.add_payload(projected_bytes)?;
@@ -299,6 +301,8 @@ fn write_staged_physical_updates_snapshot_v3_inner(
             let projected_bytes = serialized_bytes(&projected)?;
             if accumulator.needs_flush(projected_bytes, limits)? {
                 flusher.flush(&mut accumulator)?;
+                // The empty chunk must still admit this row under the target.
+                accumulator.needs_flush(projected_bytes, limits)?;
             }
             accumulator.snapshot.states.push(projected);
             accumulator.add_payload(projected_bytes)?;
@@ -319,6 +323,8 @@ fn write_staged_physical_updates_snapshot_v3_inner(
             let projected_bytes = serialized_bytes(&projected)?;
             if accumulator.needs_flush(projected_bytes, limits)? {
                 flusher.flush(&mut accumulator)?;
+                // The empty chunk must still admit this row under the target.
+                accumulator.needs_flush(projected_bytes, limits)?;
             }
             accumulator.snapshot.updates.push(projected);
             accumulator.add_payload(projected_bytes)?;
@@ -1139,6 +1145,8 @@ fn emit_drive(
         flusher.flush(accumulator)?;
         if !relations.is_empty() {
             accumulator.group_needs_flush(group_rows, group_bytes, limits)?;
+        } else {
+            accumulator.needs_flush(projected_bytes, limits)?;
         }
     }
     accumulator.snapshot.drives.push(projected);
@@ -1350,6 +1358,8 @@ fn emit_charging_process(
             flusher.flush(accumulator)?;
             if !owned.is_empty() {
                 accumulator.group_needs_flush(group_rows, group_bytes, limits)?;
+            } else {
+                accumulator.needs_flush(process_bytes, limits)?;
             }
         }
         accumulator

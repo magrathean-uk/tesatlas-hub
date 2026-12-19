@@ -403,7 +403,7 @@ pub async fn publish_sealed_physical_v3_stage(
     publish_sealed_physical_v3_stage_at(store, cursor_key, binding, stage, now_ms).await
 }
 
-async fn publish_sealed_physical_v3_stage_at(
+pub(crate) async fn publish_sealed_physical_v3_stage_at(
     store: &HubStore,
     cursor_key: &CursorKey,
     binding: ProjectionBinding,

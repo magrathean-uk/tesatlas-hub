@@ -1474,7 +1474,13 @@ fn private_directory(path: &Path, create: bool) -> Result<PrivateDirectory, Sour
         #[cfg(test)]
         if FAIL_PARENT_SYNC_FOR.with(|target| {
             let mut target = target.borrow_mut();
-            if target.as_deref() == Some(absolute.as_path()) {
+            // macOS reaches temporary directories through symlinks that the
+            // stage path normalises, so compare the normalised forms.
+            let matches = target
+                .as_deref()
+                .and_then(|path| absolute_stage_path(path).ok())
+                .is_some_and(|path| path == absolute);
+            if matches {
                 target.take();
                 true
             } else {
