@@ -537,13 +537,34 @@ extension OnboardingWindowControllerTests {
     func testEntryFileImportUsesLifecycleOwner() throws {
         try assertEntry(.init(name: "FileImport", family: .migration, options: .init(installed: false),
                               effect: { $0.runner.count("source-check") >= 1 }) { test, h, _ in
-            // File > Import History… is the application delegate's selector.
-            let menu = AppDelegate.makeMainMenu(actionTarget: nil)
+            // File > Import History… is sent through its own menu item to the application delegate,
+            // so a broken menu target or selector fails here rather than being bypassed.
+            let delegate = AppDelegate(keyWindow: { nil }, replyToTerminate: { _ in },
+                                       terminateApplication: { _ in }, applicationWindows: { _ in [] })
+            delegate.hubController = h.controller
+            let menu = AppDelegate.makeMainMenu(actionTarget: delegate)
             let item = try XCTUnwrap(menu.items.compactMap(\.submenu).flatMap(\.items)
                 .first { $0.action == #selector(AppDelegate.importData(_:)) }, "the File menu's import item")
             XCTAssertEqual(item.title, "Import History…")
-            h.window.showImport()
-            let onboarding = try XCTUnwrap(test.currentOnboarding(h), "Import opened onboarding")
+            XCTAssertTrue(item.target === delegate, "the menu item targets the application delegate")
+            let action = try XCTUnwrap(item.action)
+            func chooseImport() { _ = NSApp.sendAction(action, to: item.target, from: item) }
+            func delegateOnboarding() -> (MainWindowController, OnboardingWindowController)? {
+                guard let main = Mirror(reflecting: delegate).descendant("mainWindowController") as? MainWindowController,
+                      let onboarding = Mirror(reflecting: main).descendant("activeModalController") as? OnboardingWindowController
+                else { return nil }
+                return (main, onboarding)
+            }
+            chooseImport()
+            // A new window offers Import only once its first status read has finished.
+            if delegateOnboarding() == nil {
+                let main = try XCTUnwrap(Mirror(reflecting: delegate).descendant("mainWindowController") as? MainWindowController,
+                                         "the menu choice created the main window")
+                spinUntil(5) { (Mirror(reflecting: main).descendant("initialRefreshPending") as? Bool) == false }
+                chooseImport()
+            }
+            let (main, onboarding) = try XCTUnwrap(delegateOnboarding(), "File > Import History opened onboarding")
+            defer { main.close() }
             XCTAssertEqual(h.rig.acquisitions(.migration), 0)
             try test.submitLocalCompatibility(onboarding)
         })

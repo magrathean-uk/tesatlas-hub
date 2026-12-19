@@ -400,9 +400,52 @@ pub async fn publish_sealed_physical_v3_stage(
         .map_err(|_| SourceDbPhysicalPublicationError::Clock)?
         .as_millis();
     let now_ms = i64::try_from(now_ms).map_err(|_| SourceDbPhysicalPublicationError::Clock)?;
-    publish_sealed_physical_v3_stage_at(store, cursor_key, binding, stage, now_ms).await
+    let owned = crate::source_db_stage::OwnedSourceDbStage::new(stage);
+    let gate = store.acquire_publication_gate().await?;
+    publish_recorded_physical_v3_stage_reporting_month_with_clock(
+        store,
+        cursor_key,
+        binding,
+        owned.take(),
+        &gate,
+        now_ms,
+        PublicationClock::Live,
+        &|_| Ok(()),
+    )
+    .map(|(publication, _)| publication)
 }
 
+/// Where the predecessor's retention window starts.
+///
+/// `Injected` keeps the caller's `now_ms` for the whole publication, which is
+/// what the expiry tests and any deterministic caller rely on. `Live` is for
+/// callers whose `now_ms` is the wall clock sampled before the pack build:
+/// the window then starts at commit time, so a long build does not shorten the
+/// predecessor's 24 hours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PublicationClock {
+    #[cfg_attr(not(test), allow(dead_code))]
+    Injected,
+    Live,
+}
+
+impl PublicationClock {
+    /// The retention start for a commit made now. Never earlier than the
+    /// caller's own sample, so a backwards wall-clock step cannot shorten it.
+    pub(crate) fn retention_start_ms(self, now_ms: i64, wall_clock_ms: impl FnOnce() -> Option<i64>) -> i64 {
+        match self {
+            Self::Injected => now_ms,
+            Self::Live => wall_clock_ms().map_or(now_ms, |wall| wall.max(now_ms)),
+        }
+    }
+}
+
+fn wall_clock_ms() -> Option<i64> {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    i64::try_from(elapsed.as_millis()).ok()
+}
+
+#[cfg(test)]
 pub(crate) async fn publish_sealed_physical_v3_stage_at(
     store: &HubStore,
     cursor_key: &CursorKey,
@@ -424,6 +467,7 @@ pub(crate) async fn publish_sealed_physical_v3_stage_at(
 
 /// The normal importer already holds the publication gate from source capture
 /// through both catalogues. Never release it or acquire it recursively here.
+#[cfg(test)]
 pub(crate) fn publish_sealed_physical_v3_stage_with_gate_at(
     store: &HubStore,
     cursor_key: &CursorKey,
@@ -446,6 +490,7 @@ pub(crate) fn publish_sealed_physical_v3_stage_with_gate_at(
 /// As [`publish_sealed_physical_v3_stage_with_gate_at`], telling `record`
 /// the head's snapshot id before anything is published (M03-T21: the
 /// importer records a head it planned with the import seam).
+#[cfg(test)]
 pub(crate) fn publish_recorded_physical_v3_stage_with_gate_at(
     store: &HubStore,
     cursor_key: &CursorKey,
@@ -469,6 +514,7 @@ thread_local! {
 
 /// As [`publish_recorded_physical_v3_stage_with_gate_at`], also saying
 /// whether the optional prepared month was made (M08-T19).
+#[cfg(test)]
 pub(crate) fn publish_recorded_physical_v3_stage_reporting_month(
     store: &HubStore,
     cursor_key: &CursorKey,
@@ -476,6 +522,53 @@ pub(crate) fn publish_recorded_physical_v3_stage_reporting_month(
     stage: SourceDbStage,
     gate: &PublicationGate,
     now_ms: i64,
+    record: &dyn Fn(Uuid) -> Result<(), StoreError>,
+) -> Result<(PhysicalV3Publication, bool), SourceDbPhysicalPublicationError> {
+    publish_recorded_physical_v3_stage_reporting_month_with_clock(
+        store,
+        cursor_key,
+        binding,
+        stage,
+        gate,
+        now_ms,
+        PublicationClock::Injected,
+        record,
+    )
+}
+
+/// As [`publish_recorded_physical_v3_stage_reporting_month`] for a caller
+/// whose `now_ms` is the wall clock: the predecessor's retention starts when
+/// the successor commits, not when the build began.
+pub(crate) fn publish_recorded_physical_v3_stage_reporting_month_live(
+    store: &HubStore,
+    cursor_key: &CursorKey,
+    binding: ProjectionBinding,
+    stage: SourceDbStage,
+    gate: &PublicationGate,
+    now_ms: i64,
+    record: &dyn Fn(Uuid) -> Result<(), StoreError>,
+) -> Result<(PhysicalV3Publication, bool), SourceDbPhysicalPublicationError> {
+    publish_recorded_physical_v3_stage_reporting_month_with_clock(
+        store,
+        cursor_key,
+        binding,
+        stage,
+        gate,
+        now_ms,
+        PublicationClock::Live,
+        record,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn publish_recorded_physical_v3_stage_reporting_month_with_clock(
+    store: &HubStore,
+    cursor_key: &CursorKey,
+    binding: ProjectionBinding,
+    stage: SourceDbStage,
+    gate: &PublicationGate,
+    now_ms: i64,
+    clock: PublicationClock,
     record: &dyn Fn(Uuid) -> Result<(), StoreError>,
 ) -> Result<(PhysicalV3Publication, bool), SourceDbPhysicalPublicationError> {
     let mut prepared = false;
@@ -487,6 +580,7 @@ pub(crate) fn publish_recorded_physical_v3_stage_reporting_month(
         &stage,
         gate,
         now_ms,
+        clock,
         SourceDbPhysicalFragmentLimits::default(),
         record,
     );
@@ -541,6 +635,7 @@ fn publish_sealed_physical_v3_stage_inner(
     stage: &SourceDbStage,
     publication_gate: &PublicationGate,
     now_ms: i64,
+    clock: PublicationClock,
     fragment_limits: SourceDbPhysicalFragmentLimits,
     record: &dyn Fn(Uuid) -> Result<(), StoreError>,
 ) -> Result<PhysicalV3Publication, SourceDbPhysicalPublicationError> {
@@ -673,7 +768,8 @@ fn publish_sealed_physical_v3_stage_inner(
                 publication_gate,
                 candidate,
                 delta,
-                now_ms,
+                // The pack build is over: the predecessor's window starts now.
+                clock.retention_start_ms(now_ms, wall_clock_ms),
             )?;
             Ok(PhysicalV3Publication {
                 kind: PhysicalV3PublicationKind::Rotation,

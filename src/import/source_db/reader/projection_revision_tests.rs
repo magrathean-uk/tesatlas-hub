@@ -745,6 +745,13 @@ const LEDGER: &[Pin] = &[
             "The stream close drain skips a refused frame instead of stopping, busy writes leave the async worker, the stable chunk cache holds more entries and unretained pack cleanup reports what it removed. The same source rows still project to the same fragments, packs and served bytes.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "d1b4ab02f4bd2751c7d126e97f52b8cb920fe5d60d4775554e1515938de84c17",
+        decision: Decision::NoOutputChange(
+            "Live callers start the predecessor retention window at commit instead of at the sample time, and charge preflight reads each run of samples with a shared parent once. Retention timing and read cost change; the fragments, packs and served bytes for the same source rows do not.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -835,6 +842,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "26b3c35bf60acfe0e45e7ce2d74651b6be9c6e07591132dd60b1b197b8692a6d",
     "361c1ffe8be8b18c2530e0bccd321f2a817acb2d959110500ffe52cbf82f42e7",
     "0127d1231fdde0f1c4bca56c616f1514d4863d0f2fcfd8b8b1acf7b9bab81d07",
+    "4fd37dccbc863281fb8c4cdc194b19036219359f2b12cc129fba76d4eae2449b",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

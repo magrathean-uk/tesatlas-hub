@@ -3000,3 +3000,34 @@ def test_finalize_holds_attachment_until_exact_close_ack(tmp_path: Path) -> None
     assert "closed" not in events
     runtime.broker.close()
     assert events[-1] == "closed"
+
+
+def test_the_matrix_entry_point_states_it_admits_historical_http_1_0_0_only() -> None:
+    from tools import matrix_live
+
+    assert matrix_live.HISTORICAL_HTTP_PROFILE_ID == "hub-http-v1@1.0.0"
+    assert "historical Hub HTTP 1.0.0" in (matrix_live.__doc__ or "")
+    admit = matrix_live.MatrixRuntime._admit_running
+    assert "historical HTTP 1.0.0 only" in (admit.__doc__ or "")
+    runtime = object.__new__(matrix_live.MatrixRuntime)
+    descriptor = dict.fromkeys(
+        (
+            "status", "provenance", "endpoint", "hub_id", "hub_pid",
+            "hub_started_at", "service_generation", "binary_sha256",
+            "seed_binary_sha256", "profile_path", "profile_sha256",
+            "scenario_path", "scenario_sha256", "certificate_path",
+        ),
+        "x",
+    )
+    descriptor["profile_id"] = "hub-http-v1@1.4.0"
+    result = {
+        "descriptor": descriptor,
+        "proof": {},
+        "invitation": {},
+        "expired_invitation": {},
+        "events": [],
+    }
+    with pytest.raises(matrix_live.MatrixWireError, match=r"historical HTTP 1\.0\.0 only"):
+        runtime._admit_running(
+            result, operation="x", started_monotonic_ns=0, prior_sequence=None
+        )

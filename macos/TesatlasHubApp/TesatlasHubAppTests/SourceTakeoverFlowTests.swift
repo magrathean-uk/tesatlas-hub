@@ -572,6 +572,37 @@ final class SourceTakeoverFlowTests: XCTestCase {
         XCTAssertEqual(try StopCheckScriptHarness.run(running: "false", discovery: true, duplicateSource: true).status, 27)
     }
 
+    func testARejectedConnectionFormKeepsItsEditsAndFocusesTheFieldToCorrect() throws {
+        let fixture = try Fixture(migrationWindow: false)
+        defer { fixture.tearDown() }
+        try fixture.writeMarker(.awaitingTakeover)
+        try fixture.restartWindow()
+        try fixture.waitUntil { !fixture.window.isBusyForTests }
+        try fixture.fillConnectionForm(password: true)
+        let passwordField = try XCTUnwrap(fixture.view(identifier: "onboarding.source-password") as? NSSecureTextField)
+        let serverField = try XCTUnwrap(fixture.view(identifier: "onboarding.source-server") as? NSTextField)
+        let userField = try XCTUnwrap(fixture.view(identifier: "onboarding.source-user") as? NSTextField)
+        let attempts = fixture.connections
+
+        // A blank server is refused locally: the password and the user stay, focus moves to the server.
+        serverField.stringValue = ""
+        fixture.window.continueForTests()
+        XCTAssertEqual(fixture.connections, attempts, "a rejected form never reaches the connector")
+        XCTAssertEqual(passwordField.stringValue, Fixture.sshPassword, "a local validation error keeps the typed password")
+        XCTAssertEqual(userField.stringValue, "user")
+        XCTAssertTrue(fixture.labels().contains { $0.contains("Enter the source application server") })
+        XCTAssertTrue(fixture.window.focusedFieldForTests === serverField, "focus is on the field to correct")
+
+        // With the server back and the password gone, the password is the field to correct.
+        serverField.stringValue = "server.local"
+        passwordField.stringValue = ""
+        fixture.window.continueForTests()
+        XCTAssertEqual(fixture.connections, attempts)
+        XCTAssertTrue(fixture.labels().contains { $0.contains("Enter the SSH password again") })
+        XCTAssertEqual(serverField.stringValue, "server.local")
+        XCTAssertTrue(fixture.window.focusedFieldForTests === passwordField)
+    }
+
     func testPasswordReconnectUsesVisibleFormAndClearsOnFailureSuccessAndClose() throws {
         let fixture = try Fixture(migrationWindow: false)
         defer { fixture.tearDown() }

@@ -474,7 +474,7 @@ fn publish_planned_physical_route_with_stored_rows(
         )),
         _ => None,
     };
-    let (publication, prepared) = crate::physical_publication::publish_recorded_physical_v3_stage_reporting_month(
+    let (publication, prepared) = crate::physical_publication::publish_recorded_physical_v3_stage_reporting_month_live(
         store,
         cursor_key,
         binding,

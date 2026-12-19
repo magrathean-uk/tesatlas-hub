@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Installed Home Assistant matrix coordinator over isolated broker stdio."""
+"""Installed Home Assistant matrix coordinator over isolated broker stdio.
+
+Scope: this retained installed matrix admits the historical Hub HTTP 1.0.0
+profile (``hub-http-v1@1.0.0``) only. It is not a current-profile check, and a
+Hub that reports any other profile is refused, not skipped. Check the current
+profile with the supported Hub HTTP conformance path and the Home Assistant
+integration tests instead.
+"""
 
 from __future__ import annotations
 
@@ -21,6 +28,9 @@ from urllib.parse import urlsplit
 # imported. Exact installed-member admission therefore remains stable during the
 # whole process lifetime.
 sys.dont_write_bytecode = True
+
+# The one Hub HTTP profile this retained matrix can admit (see module docstring).
+HISTORICAL_HTTP_PROFILE_ID = "hub-http-v1@1.0.0"
 
 try:
     from .matrix_contract import (
@@ -522,6 +532,11 @@ class MatrixRuntime:
         prior_sequence: int | None,
         device_id: str | None = None,
     ) -> dict:
+        """Admit a running-Hub result; historical HTTP 1.0.0 only.
+
+        A descriptor naming any other profile is refused with an explicit
+        message. Use the current-profile conformance path for those.
+        """
         if not isinstance(result, dict) or set(result) != {
             "descriptor",
             "proof",
@@ -549,11 +564,16 @@ class MatrixRuntime:
             "certificate_path",
         }:
             raise MatrixWireError("running descriptor shape is invalid")
+        if descriptor["profile_id"] != HISTORICAL_HTTP_PROFILE_ID:
+            raise MatrixWireError(
+                "installed matrix admits historical HTTP 1.0.0 only; "
+                "use the current-profile conformance path"
+            )
         proof = result["proof"]
         if (
             descriptor["status"] != "ready"
             or descriptor["provenance"] != "installed-package-service"
-            or descriptor["profile_id"] != "hub-http-v1@1.0.0"
+            or descriptor["profile_id"] != HISTORICAL_HTTP_PROFILE_ID
             or descriptor["profile_sha256"] != self.header["profile_sha256"]
             or descriptor["scenario_sha256"]
             != self.session["inputs"]["scenario"]["local"]["sha256"]

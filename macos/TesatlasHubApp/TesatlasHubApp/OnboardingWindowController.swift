@@ -1278,6 +1278,11 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
     var continueEnabledForTests: Bool { continueButton.isEnabled }
     var backHiddenForTests: Bool { backButton.isHidden }
     func continueForTests() { continuePressed() }
+    /// The field that has focus, resolving the shared field editor to the field it edits.
+    var focusedFieldForTests: NSView? {
+        if let editor = window?.firstResponder as? NSTextView, let owner = editor.delegate as? NSView { return owner }
+        return window?.firstResponder as? NSView
+    }
     func checkSourceAgainForTests() { checkSourceStoppedPressed() }
     func declineTakeoverForTests() { declineTakeover() }
     func abandonSourceForTests() { closeMigrationSession() }
@@ -2518,16 +2523,19 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         let user = migrationUser.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let port = Int(migrationPort.stringValue), (1...65535).contains(port),
               !host.isEmpty, !user.isEmpty else {
-            migrationSSHPassword.stringValue = ""
+            // Nothing has left the window: the typed password stays, and focus goes to the
+            // first field that needs correcting.
             HubAppLog.shared.record("compatibility.rejected", category: "history_import",
                                     level: "WARN", fields: ["reason": "missing_server_input"])
-            showInlineError(HubL10n.text("hub.OnboardingWindowController.1631.2105", fallback: "Enter the source application server, SSH user, and port."))
+            showInlineError(HubL10n.text("hub.OnboardingWindowController.1631.2105", fallback: "Enter the source application server, SSH user, and port."),
+                            focus: firstInvalidMigrationConnectionField)
             return
         }
         let passwordAuthentication = migrationAuthentication.indexOfSelectedItem != 0
         guard !passwordAuthentication || !migrationSSHPassword.stringValue.isEmpty else {
             showInlineError(HubL10n.text("hub.sourceTakeover.sshPasswordRequired",
-                fallback: "Enter the SSH password again to connect to the source server."))
+                fallback: "Enter the SSH password again to connect to the source server."),
+                            focus: migrationSSHPassword)
             return
         }
         let authentication: SourceSSHAuthentication
@@ -3132,10 +3140,23 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
 
     private var closeBlocked: Bool { interactionBlocked || controller.hasPendingMigrationHandover }
 
-    private func showInlineError(_ message: String) {
+    /// The first connection field the form cannot accept, in reading order.
+    private var firstInvalidMigrationConnectionField: NSView? {
+        if migrationServer.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return migrationServer }
+        if migrationUser.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return migrationUser }
+        if Int(migrationPort.stringValue).map({ (1...65535).contains($0) }) != true { return migrationPort }
+        return nil
+    }
+
+    /// Shows a recoverable error. `focus` is the field to correct: the rebuilt page keeps the
+    /// control that was pressed in focus otherwise, which would leave the field out of reach.
+    private func showInlineError(_ message: String, focus: NSView? = nil) {
         setBusy(false)
         errorMessage = message
         render()
+        if let focus, let window, focus.window === window, !focus.isHiddenOrHasHiddenAncestor {
+            window.makeFirstResponder(focus)
+        }
         let announcementSource: Any = onboardingContainer.map { $0 as Any } ?? self
         HubAccessibility.announce("Setup failed: \(message)", from: announcementSource)
     }

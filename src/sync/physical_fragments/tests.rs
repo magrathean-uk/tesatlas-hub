@@ -2635,3 +2635,46 @@ fn unpublished_physical_candidate_uses_only_the_schema_2_2_profile_ceiling() {
     assert_eq!(physical.max_chunks, 1_771);
     assert_eq!(physical.max_compressed_pack_bytes, 16 * 1024 * 1024);
 }
+
+#[test]
+fn charge_preflight_reads_each_run_of_samples_sharing_a_parent_once() {
+    let temporary = tempdir().expect("temp dir");
+    let mut stage = SourceDbStage::create_physical_v3(
+        temporary.path().join("imports"),
+        SourceDbStageLimits {
+            max_rows: 16,
+            max_stage_bytes: 1024 * 1024,
+            minimum_free_bytes: 0,
+        },
+    )
+    .expect("physical stage");
+    seed_roots(&mut stage);
+    for process_id in [50, 51] {
+        stage
+            .insert(
+                SourceDbStageTable::ChargingProcesses,
+                i64::from(process_id),
+                &physical_charging_process(process_id, ProjectionFixedNumericV2_2::Finite(100)),
+            )
+            .expect("physical charging process");
+    }
+    for (charge_id, process_id) in [(60, 50), (61, 51), (62, 51), (63, 51)] {
+        stage
+            .insert(
+                SourceDbStageTable::Charges,
+                i64::from(charge_id),
+                &physical_charge(charge_id, process_id),
+            )
+            .expect("physical charge");
+    }
+    stage.seal().expect("seal physical stage");
+
+    let reads = preflight_charges_counting_parent_reads(&stage, binding().selected_car_id)
+        .expect("valid charges");
+    assert_eq!(reads, 2, "four samples, two parents");
+    // A parent of another car is still refused, now on its first sample.
+    assert!(matches!(
+        preflight_charges_counting_parent_reads(&stage, binding().selected_car_id + 1),
+        Err(SourceDbPhysicalFragmentError::SelectedCarMismatch)
+    ));
+}

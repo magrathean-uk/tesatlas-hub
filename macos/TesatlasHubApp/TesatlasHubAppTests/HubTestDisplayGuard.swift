@@ -68,13 +68,21 @@ enum HubTestDisplayGuard {
     private(set) static var placementCount = 0
     private static var isPlacing = false
 
+    /// A sheet is positioned by AppKit on its parent, so the guard never moves one. AppKit reports
+    /// `isSheet` only while the sheet is attached, and `sheetParent` once a parent holds it.
+    static func travelsWithParent(isSheet: Bool, hasSheetParent: Bool) -> Bool {
+        isSheet || hasSheetParent
+    }
+
     /// Moves `window` onto the built-in display when it touches another one. Sheets
     /// travel with their parent and are left alone.
     @discardableResult
     static func place(_ window: NSWindow, screens: [HubTestScreen]? = nil) -> Bool {
         inspectionObserver?(window)
         makeInvisible(window)
-        guard !window.isSheet, window.sheetParent == nil else { return false }
+        guard !travelsWithParent(isSheet: window.isSheet, hasSheetParent: window.sheetParent != nil) else {
+            return false
+        }
         guard let origin = relocatedOrigin(for: window.frame,
                                            screens: screens ?? screensProvider()) else {
             return false

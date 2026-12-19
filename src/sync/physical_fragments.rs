@@ -1158,9 +1158,26 @@ fn preflight_charges(
     stage: &SourceDbStage,
     selected_car_id: i64,
 ) -> Result<(), SourceDbPhysicalFragmentError> {
+    preflight_charges_counting_parent_reads(stage, selected_car_id).map(|_| ())
+}
+
+/// Check every charge sample's parent, reading each run of samples that share
+/// a parent once: the parent's identity and selected-car checks depend only on
+/// the parent row. Only the last verified parent is remembered, so memory does
+/// not grow with the number of sessions. Returns the parent reads made.
+fn preflight_charges_counting_parent_reads(
+    stage: &SourceDbStage,
+    selected_car_id: i64,
+) -> Result<u64, SourceDbPhysicalFragmentError> {
+    let mut verified_parent: Option<i64> = None;
+    let mut parent_reads = 0_u64;
     for_each_page::<SourceDbChargePhysicalV2_2, _>(stage, SourceDbStageTable::Charges, |row| {
         require_source_id(row.source_id, i64::from(row.value.id), "charges")?;
         let parent_source_id = i64::from(row.value.charging_process_id);
+        if verified_parent == Some(parent_source_id) {
+            return Ok(());
+        }
+        parent_reads += 1;
         let parent = stage
             .get::<SourceDbChargingProcessPhysicalV2_2>(
                 SourceDbStageTable::ChargingProcesses,
@@ -1174,8 +1191,10 @@ fn preflight_charges(
         if i64::from(parent.car_id) != selected_car_id {
             return Err(SourceDbPhysicalFragmentError::SelectedCarMismatch);
         }
+        verified_parent = Some(parent_source_id);
         Ok(())
-    })
+    })?;
+    Ok(parent_reads)
 }
 
 #[allow(clippy::too_many_arguments)]

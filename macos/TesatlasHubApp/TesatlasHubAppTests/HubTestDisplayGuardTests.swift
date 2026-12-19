@@ -115,6 +115,21 @@ final class HubTestDisplayGuardTests: XCTestCase {
         XCTAssertTrue(HubTestDisplayGuard.place(sheet, screens: [builtIn, external]), "frame \(sheet.frame) of \(NSScreen.screens.map(\.frame))")
     }
 
+    /// An attached sheet cannot be built without putting its parent on screen, so the exemption is
+    /// pinned on the decision `place` makes from what AppKit reports for an attached sheet.
+    func testAnAttachedSheetIsExemptFromPlacementAndAnyOtherWindowIsNot() {
+        XCTAssertTrue(HubTestDisplayGuard.travelsWithParent(isSheet: true, hasSheetParent: true))
+        XCTAssertTrue(HubTestDisplayGuard.travelsWithParent(isSheet: true, hasSheetParent: false))
+        XCTAssertTrue(HubTestDisplayGuard.travelsWithParent(isSheet: false, hasSheetParent: true))
+        XCTAssertFalse(HubTestDisplayGuard.travelsWithParent(isSheet: false, hasSheetParent: false))
+        // And place reads the window's own state: an unattached window reports neither.
+        let window = NSWindow(contentRect: NSRect(x: 2000, y: 200, width: 300, height: 100),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        XCTAssertFalse(HubTestDisplayGuard.travelsWithParent(isSheet: window.isSheet,
+                                                             hasSheetParent: window.sheetParent != nil))
+    }
+
     func testTheGuardIsInstalledByTheTestBundle() {
         XCTAssertTrue(HubTestDisplayGuard.isInstalled,
                       "the test bundle's principal class must install the display guard")
@@ -177,7 +192,8 @@ final class HubTestDisplayGuardTests: XCTestCase {
 
     func testTheOrderingEntryPointsAreImplementedByTheGuardNotByAppKit() throws {
         try XCTSkipUnless(HubTestDisplayGuard.isInstalled, "guard not installed")
-        let ours = Bundle(for: HubTestBundleMain.self).bundlePath
+        // Compare resolved paths: a temporary DerivedData under /var is reported as /private/var.
+        let ours = URL(fileURLWithPath: Bundle(for: HubTestBundleMain.self).bundlePath).resolvingSymlinksInPath().path
         let selectors: [Selector] = [#selector(NSWindow.makeKeyAndOrderFront(_:)), #selector(NSWindow.orderFront(_:)),
                                      #selector(NSWindow.orderFrontRegardless), #selector(NSWindow.order(_:relativeTo:)),
                                      #selector(NSWindow.constrainFrameRect(_:to:))]
@@ -185,7 +201,7 @@ final class HubTestDisplayGuardTests: XCTestCase {
             let implementation = unsafeBitCast(class_getMethodImplementation(NSWindow.self, selector), to: UnsafeRawPointer.self)
             var info = Dl_info()
             XCTAssertNotEqual(dladdr(implementation, &info), 0, "\(selector)")
-            let image = info.dli_fname.map { String(cString: $0) } ?? ""
+            let image = info.dli_fname.map { URL(fileURLWithPath: String(cString: $0)).resolvingSymlinksInPath().path } ?? ""
             XCTAssertTrue(image.hasPrefix(ours), "\(selector) is implemented by \(image), not by the display guard in \(ours)")
         }
     }

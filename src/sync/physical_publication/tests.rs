@@ -405,6 +405,7 @@ async fn unchanged_publication_reuses_exact_reconstruction_without_fragment_capa
         &stage,
         &gate,
         1_001,
+        PublicationClock::Injected,
         limits,
         &|_| Ok(()),
     )
@@ -1558,4 +1559,59 @@ async fn stable_witness_rejects_unwitnessed_or_mixed_pack_sets() {
             .unwrap()
     );
     TEST_STABLE_CHUNKS.with(|enabled| enabled.set(None));
+}
+
+#[test]
+fn live_clock_retention_starts_at_commit_not_at_the_early_sample() {
+    // Injected clocks are never moved; a live sample taken before the build
+    // is raised to the wall clock; a wall clock behind the sample is ignored.
+    assert_eq!(PublicationClock::Injected.retention_start_ms(1_000, || Some(9_000)), 1_000);
+    assert_eq!(PublicationClock::Live.retention_start_ms(1_000, || Some(9_000)), 9_000);
+    assert_eq!(PublicationClock::Live.retention_start_ms(9_000, || Some(1_000)), 9_000);
+    assert_eq!(PublicationClock::Live.retention_start_ms(1_000, || None), 1_000);
+}
+
+#[tokio::test]
+async fn live_rotation_gives_the_predecessor_a_full_window_from_commit() {
+    let temporary = crate::private_tempdir().expect("private store root");
+    let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
+    let binding = registered_admission_binding(&store);
+    let key = CursorKey::from_bytes([0x5a; 32]);
+    let wall = wall_clock_ms().expect("wall clock");
+    // The sample the caller took "before the build" is one hour stale.
+    let early = wall - 3_600_000;
+    let first = publish_sealed_physical_v3_stage_at(
+        &store,
+        &key,
+        binding.clone(),
+        physical_stage(temporary.path(), "first", &[10]),
+        early,
+    )
+    .await
+    .unwrap();
+    let gate = store.acquire_publication_gate().await.unwrap();
+    let (rotated, _) = publish_recorded_physical_v3_stage_reporting_month_live(
+        &store,
+        &key,
+        binding.clone(),
+        physical_stage(temporary.path(), "second", &[10, 11]),
+        &gate,
+        early,
+        &|_| Ok(()),
+    )
+    .unwrap();
+    drop(gate);
+    assert_eq!(rotated.kind, PhysicalV3PublicationKind::Rotation);
+    let (retained_at, expires_at): (i64, i64) = store
+        .open()
+        .unwrap()
+        .query_row(
+            "SELECT retained_at_ms, expires_at_ms FROM retained_physical_v3_admissions
+             WHERE receipt_id=?1",
+            [&first.admission.receipt_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(retained_at >= wall, "retention began at the stale sample: {retained_at} < {wall}");
+    assert_eq!(expires_at - retained_at, crate::db::RETIRED_LINEAGE_PACK_RETENTION_MS);
 }
