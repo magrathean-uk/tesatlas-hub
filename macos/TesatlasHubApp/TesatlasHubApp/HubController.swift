@@ -8023,7 +8023,9 @@ final class HubController {
             || original.components(separatedBy: "\n").contains(Self.legacyAddressLookupRestartPending)
         let liveChoiceNeedsRestart: Bool
         if case .loaded = loaded {
-            liveChoiceNeedsRestart = snapshot.effectiveAddressLookupEnabled != enabled
+            // A service that has not reported its live choice (nil) gives no evidence of a
+            // mismatch; the saved-config comparison below still catches real changes.
+            liveChoiceNeedsRestart = snapshot.effectiveAddressLookupEnabled.map { $0 != enabled } ?? false
         } else {
             liveChoiceNeedsRestart = false
         }

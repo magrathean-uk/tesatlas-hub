@@ -139,6 +139,8 @@ if [ -n "${TESATLAS_HUB_SNAPSHOT_RESULT_BUNDLE:-}" ]; then
     result_bundle_args="-resultBundlePath $TESATLAS_HUB_SNAPSHOT_RESULT_BUNDLE"
 fi
 
+# The tests assert the base English copy; without a pinned language the host app follows the
+# machine's (for example en-GB, whose strings differ).
 # Selectors are caller-provided XCTest identifiers, not shell fragments.
 # shellcheck disable=SC2086
 xcodebuild \
@@ -153,6 +155,8 @@ xcodebuild \
     ONLY_ACTIVE_ARCH=YES \
     -parallel-testing-enabled NO \
     CODE_SIGNING_ALLOWED=NO \
+    -testLanguage en \
+    -testRegion US \
     $only_testing \
     $result_bundle_args \
     test
