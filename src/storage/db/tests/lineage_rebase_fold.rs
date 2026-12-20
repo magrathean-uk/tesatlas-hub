@@ -1427,7 +1427,6 @@ fn fold_test_import_records(
         .expect("import records");
     let names: Vec<_> = statement
         .column_names()
-        .into_iter()
         .map(str::to_owned)
         .collect();
     statement
