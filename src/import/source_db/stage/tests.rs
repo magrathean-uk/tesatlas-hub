@@ -95,6 +95,78 @@ fn direct_capture_recovery_only_reclaims_gate_owned_images_and_journals() {
 }
 
 #[test]
+fn grouped_stage_accounting_keeps_the_digest_order_without_a_scratch_sort() {
+    use SourceDbStageTable::{Addresses, Cars, Positions, Updates};
+    for (physical, expected) in [
+        (
+            false,
+            "9c21b75afcbf6182eab88ed6f3ae6e30fb965c3bd75032bff2b2d96dcb420f26",
+        ),
+        (
+            true,
+            "540d09dd4f2687f9bc5f5fbe739521db3bd53c60205987afc1f6e52cd2e79e46",
+        ),
+    ] {
+        let root = tempdir().unwrap();
+        let mut stage = if physical {
+            SourceDbStage::create_physical_v3(private_imports(&root), limits())
+        } else {
+            SourceDbStage::create(private_imports(&root), limits())
+        }
+        .unwrap();
+        for (table, ordinal) in [
+            (Updates, 9),
+            (Positions, 8),
+            (Cars, 1),
+            (Addresses, 3),
+            (Positions, 3),
+        ] {
+            stage
+                .insert(
+                    table,
+                    i64::from(ordinal),
+                    &Row {
+                        label: "row".into(),
+                        ordinal,
+                    },
+                )
+                .unwrap();
+        }
+        let stats = stage.seal().unwrap();
+        assert_eq!(
+            stage.verified_table_counts(stats).unwrap(),
+            [0, 0, 1, 0, 2, 0, 0, 1, 0, 0, 1]
+        );
+        assert_eq!(stage.sealed_content_digest().unwrap().to_string(), expected);
+        let mut incorrect = stats;
+        incorrect.payload_bytes += 1;
+        assert!(matches!(
+            stage.verified_table_counts(incorrect),
+            Err(SourceDbStageError::PersistedAccountingMismatch { .. })
+        ));
+        incorrect = stats;
+        incorrect.limits.max_rows = 4;
+        assert!(matches!(
+            stage.verified_table_counts(incorrect),
+            Err(SourceDbStageError::PersistedBoundsExceeded)
+        ));
+        let plan = format!("EXPLAIN QUERY PLAN {STAGE_TABLE_ACCOUNTING_SQL}");
+        let steps = stage
+            .connection
+            .prepare(&plan)
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(
+            !steps.is_empty() && steps.iter().all(|step| !step.contains("TEMP B-TREE")),
+            "{steps:?}"
+        );
+    }
+}
+
+#[test]
 fn sealed_reopen_preserves_the_digest_and_rejects_persisted_accounting_mismatch() {
     let temporary = tempdir().expect("temp dir");
     let mut stage =

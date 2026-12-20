@@ -766,6 +766,13 @@ const LEDGER: &[Pin] = &[
             "Only the private kept archive encoder changes its zstd search window and level. The uncompressed SQLite image, logical digest, captured rows and published packs are unchanged. Existing archives retain their original decoder allowance.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "9ad7ad8aa0bbb655b39126556125e7b962951b94846142304511cb460f81dc15",
+        decision: Decision::NoOutputChange(
+            "Stage digesting now counts rows per table during the accounting scan and uses the same counts in the same protocol order. Both formats retain all empty tables, source IDs and canonical bytes. Payload limits and total checks still run before any digest is returned.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -859,6 +866,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "4fd37dccbc863281fb8c4cdc194b19036219359f2b12cc129fba76d4eae2449b",
     "16b782e994bb24f9178d16ab3e0f9f827a43c221348e10308f49b5b60712353e",
     "598bde761e879bf86d67040647a1d6864556d7c529130f179a01ae603613efc7",
+    "7521b881bb645583495e406b951d2f9e3133f7612f30ddcdc405f9aebc9af4cf",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

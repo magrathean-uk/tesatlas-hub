@@ -89,6 +89,8 @@ const STAGE_NEW_PAGES_PER_ROW_PER_TREE: u64 = 2;
 /// Page 1, the accounting rows, the freelist and the journal header.
 const STAGE_PAGE_WRITE_SLACK_BYTES: u64 = 1024 * 1024;
 const DEFAULT_MINIMUM_FREE_BYTES: u64 = 512 * 1024 * 1024;
+const STAGE_TABLE_ACCOUNTING_SQL: &str =
+    "SELECT table_name, COUNT(*), SUM(encoded_bytes) FROM stage_rows GROUP BY table_name";
 const CHARGE_SAMPLES_PAGE_SQL: &str = "SELECT source_id, row_json
      FROM stage_rows INDEXED BY stage_charge_samples_by_process
      WHERE table_name = 'charges'
@@ -667,7 +669,7 @@ impl SourceDbStage {
     }
 
     fn logical_digest(&self, stats: SourceDbStageStats) -> Result<Sha256Digest, SourceDbStageError> {
-        self.verify_accounting(stats)?;
+        let counts = self.verified_table_counts(stats)?;
 
         let mut digest = Sha256::new();
         digest.update(crate::runtime::legacy_names::STAGE_LOGICAL_CONTENT_V1.as_bytes());
@@ -676,7 +678,7 @@ impl SourceDbStage {
         digest.update(stats.payload_bytes.to_be_bytes());
         let mut progress = crate::source_db_progress::ProgressTicker::new("digest", stats.row_count);
         let mut digested = 0_u64;
-        for table in SourceDbStageTable::PHYSICAL_V3_ALL {
+        for (table, count) in SourceDbStageTable::PHYSICAL_V3_ALL.into_iter().zip(counts) {
             let table_name = table.as_str().as_bytes();
             digest.update(
                 u32::try_from(table_name.len())
@@ -684,16 +686,7 @@ impl SourceDbStage {
                     .to_be_bytes(),
             );
             digest.update(table_name);
-            let row_count: i64 = self.connection.query_row(
-                "SELECT COUNT(*) FROM stage_rows WHERE table_name = ?1",
-                [table.as_str()],
-                |row| row.get(0),
-            )?;
-            digest.update(
-                u64::try_from(row_count)
-                    .map_err(|_| SourceDbStageError::InvalidStoredAccounting)?
-                    .to_be_bytes(),
-            );
+            digest.update(count.to_be_bytes());
             let mut statement = self.connection.prepare(
                 "SELECT source_id, row_json FROM stage_rows
                   WHERE table_name = ?1 ORDER BY source_id ASC",
@@ -1000,6 +993,40 @@ impl SourceDbStage {
         Err(SourceDbStageError::IntegrityCheckFailed(values.join("; ")))
     }
 
+    /// Count the tables during the accounting scan. The primary key begins
+    /// with table_name, so SQLite can group in order without a scratch sort.
+    /// Digesting in protocol order still includes every empty table.
+    fn verified_table_counts(
+        &self,
+        expected: SourceDbStageStats,
+    ) -> Result<[u64; SourceDbStageTable::PHYSICAL_V3_ALL.len()], SourceDbStageError> {
+        let mut counts = [0_u64; SourceDbStageTable::PHYSICAL_V3_ALL.len()];
+        let mut actual_rows = 0_u64;
+        let mut actual_payload = 0_u64;
+        let mut statement = self.connection.prepare(STAGE_TABLE_ACCOUNTING_SQL)?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(0)?;
+            let index = SourceDbStageTable::PHYSICAL_V3_ALL
+                .iter()
+                .position(|table| table.as_str() == name)
+                .ok_or(SourceDbStageError::InvalidStoredAccounting)?;
+            let count = u64::try_from(row.get::<_, i64>(1)?)
+                .map_err(|_| SourceDbStageError::InvalidStoredAccounting)?;
+            let payload = u64::try_from(row.get::<_, i64>(2)?)
+                .map_err(|_| SourceDbStageError::InvalidStoredAccounting)?;
+            counts[index] = count;
+            actual_rows = actual_rows
+                .checked_add(count)
+                .ok_or(SourceDbStageError::InvalidStoredAccounting)?;
+            actual_payload = actual_payload
+                .checked_add(payload)
+                .ok_or(SourceDbStageError::InvalidStoredAccounting)?;
+        }
+        Self::check_accounting_totals(expected, actual_rows, actual_payload)?;
+        Ok(counts)
+    }
+
     fn verify_accounting(&self, expected: SourceDbStageStats) -> Result<(), SourceDbStageError> {
         let (row_count, payload_bytes): (i64, i64) = self.connection.query_row(
             "SELECT COUNT(*), COALESCE(SUM(encoded_bytes), 0) FROM stage_rows",
@@ -1010,6 +1037,14 @@ impl SourceDbStage {
             u64::try_from(row_count).map_err(|_| SourceDbStageError::InvalidStoredAccounting)?;
         let actual_payload = u64::try_from(payload_bytes)
             .map_err(|_| SourceDbStageError::InvalidStoredAccounting)?;
+        Self::check_accounting_totals(expected, actual_rows, actual_payload)
+    }
+
+    fn check_accounting_totals(
+        expected: SourceDbStageStats,
+        actual_rows: u64,
+        actual_payload: u64,
+    ) -> Result<(), SourceDbStageError> {
         if actual_rows != expected.row_count || actual_payload != expected.payload_bytes {
             return Err(SourceDbStageError::PersistedAccountingMismatch {
                 expected_rows: expected.row_count,
