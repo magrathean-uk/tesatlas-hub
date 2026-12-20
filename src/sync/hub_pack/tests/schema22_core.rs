@@ -1929,6 +1929,29 @@ fn projected_scope(
 }
 
 #[test]
+fn physical_compare_fits_the_index_to_free_space_below_its_upper_limit() {
+    let temporary = crate::private_tempdir().unwrap();
+    let old = snapshot_v2_2();
+    let mut changed = old.clone();
+    changed.positions[0].drive_id = None;
+    // Ask for an upper limit larger than the entire filesystem. The
+    // comparison needs only a few pages and one decoded pack.
+    let limits = ProtocolLimits::hub_sync_v1_1_3_schema_2_2();
+    let maximum = u64::MAX - limits.max_uncompressed_pack_bytes;
+    let comparison = try_compare_physical_fixtures(temporary.path(), &old, &changed, maximum)
+        .expect("use the space available for the scratch index");
+    let (_, pages, bytes) = comparison.scratch_plan_and_limit().unwrap();
+    assert!(bytes > 0);
+    let budget = u64::try_from(pages).unwrap() * 4096;
+    assert!(bytes <= budget && budget < maximum);
+    assert!(projected_scope(&comparison).contains(&("positions".to_owned(), 30, false)));
+    comparison.prepare_wire_scope().expect("bounded closure");
+    let scratch = comparison.scratch_path().to_path_buf();
+    drop(comparison);
+    assert!(!scratch.exists());
+}
+
+#[test]
 fn physical_compare_reads_all_eleven_exact_typed_tables_and_ignores_pack_metadata() {
     let temporary = crate::private_tempdir().unwrap();
     let original = snapshot_v2_2();

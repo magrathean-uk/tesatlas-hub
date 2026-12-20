@@ -836,6 +836,13 @@ const LEDGER: &[Pin] = &[
             "The live recorder may fill a measured hole for as long as its moving tail and eight second cap allow. Source database history, restore projection and pack encoding are unchanged.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "54712133dbafde08d526be3d26d3db0706300c38a241922cfa4d3c96d3dad529",
+        decision: Decision::NoOutputChange(
+            "Only the private SQLite comparison work area can shrink to the free space remaining above the input and reserve. A complete comparison produces identical history, roots, routes and receipt values.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -939,6 +946,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "a153586e35a9a1b233570d8c32585b82dd48628e8ba411faff533ccae0ebb1ba",
     "7909d83ee2cd4d66f2efa869daf487d76f7c60c9b320701d47d2a41dbd6e60c5",
     "f48ea4bcdfcacde5ddbd951cdb66368a25b7458214bd9e888ad56ff23eabba52",
+    "6b4bc48df816d6b93aab0346dab816d58e35081262935b8ed3276055c84ac5c8",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
