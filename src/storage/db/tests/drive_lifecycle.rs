@@ -770,26 +770,28 @@ fn reordered_stream_points_refuse_unproven_motion_or_an_old_window() {
         &store,
         &source,
         &vehicle,
-        &[sample(0, "D"), sample(1500, "D"), sample(2000, "D")],
+        &[sample(0, "D"), sample(8500, "D"), sample(9000, "D")],
     );
     let before = store
         .load_lifecycle_state(vehicle.vehicle_id)
         .unwrap()
         .unwrap();
     let input = |t, gear| drive_store_input(&source, &vehicle, &sample(t, gear));
-    let mut missing = input(1750, "D");
+    let mut missing = input(8750, "D");
     missing.payload["fields"]["drive_state"]["latitude"] = serde_json::Value::Null;
     missing.payload["fields"]["drive_state"]["est_lat"] = serde_json::Value::Null;
+    // A missing timestamp just outside the age bound is still inside
+    // the retained tail. Sparse delivery cannot extend the time limit.
     for (value, id) in [
         (input(999, "D"), 1),
-        (input(1750, "P"), 1),
-        (input(1750, "D"), 2),
-        (input(1500, "D"), 1),
+        (input(8750, "P"), 1),
+        (input(8750, "D"), 2),
+        (input(8500, "D"), 1),
         (missing, 1),
     ] {
         assert_eq!(
             store
-                .accept_stream_observation_and_lifecycle(&value, T0 + 2100, id)
+                .accept_stream_observation_and_lifecycle(&value, T0 + 9100, id)
                 .unwrap(),
             StreamObservationResult::IgnoredDuplicate
         );
@@ -805,10 +807,67 @@ fn reordered_stream_points_refuse_unproven_motion_or_an_old_window() {
     );
     assert!(matches!(
         store
-            .accept_stream_observation_and_lifecycle(&input(1000, "D"), T0 + 2100, 1)
+            .accept_stream_observation_and_lifecycle(&input(1000, "D"), T0 + 9100, 1)
             .unwrap(),
         StreamObservationResult::Committed { .. }
     ));
+}
+
+#[test]
+fn reordered_stream_points_use_the_remaining_moving_tail_after_reopen() {
+    use crate::lifecycle::drive_tests::{T0, frame};
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path()).unwrap();
+    let (source, vehicle) = test_registered_vehicle(&store);
+    let moving = |t: i64| {
+        frame(
+            t + 1,
+            T0 + t,
+            Some("D"),
+            Some(35),
+            10.0 + t as f64 / 1_000_000.0,
+            Some(100.0 + t as f64 / 100_000.0),
+        )
+    };
+    let samples: Vec<_> = (0..=40).map(|i| moving(i * 100)).collect();
+    feed_stream_samples(&store, &source, &vehicle, &samples);
+    let current = store
+        .current_observations_for_vehicle(vehicle.vehicle_id)
+        .unwrap();
+    drop(store);
+    let store = HubStore::open_existing(temp.path()).unwrap();
+    let submit = |t| {
+        store
+            .accept_stream_observation_and_lifecycle(
+                &drive_store_input(&source, &vehicle, &moving(t)),
+                T0 + 4200,
+                1,
+            )
+            .unwrap()
+    };
+    // The durable prefix already includes the first 800 ms. No retained
+    // interval proves a missing sample at 750 ms, even within the time cap.
+    assert_eq!(submit(750), StreamObservationResult::IgnoredDuplicate);
+    for t in [2750, 1250, 1150] {
+        assert!(
+            matches!(submit(t), StreamObservationResult::Committed { .. }),
+            "{t}"
+        );
+        assert_eq!(submit(t), StreamObservationResult::IgnoredDuplicate);
+    }
+    // Each repair advances the prefix when the tail is already full.
+    assert_eq!(submit(950), StreamObservationResult::IgnoredDuplicate);
+    assert_eq!(
+        store.stream_watermark(vehicle.vehicle_id).unwrap(),
+        Some(T0 + 4000)
+    );
+    assert_eq!(
+        store
+            .current_observations_for_vehicle(vehicle.vehicle_id)
+            .unwrap(),
+        current
+    );
+    assert_eq!(open_position_rows(&store, &vehicle), 44);
 }
 
 #[test]

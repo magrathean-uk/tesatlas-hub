@@ -487,7 +487,10 @@ impl OpenDrive {
 // Its time must lie inside the durable moving tail of this same open drive.
 // A gap in the tail, a stop, an imported boundary or an uncertain endpoint cannot be
 // repaired by inferring a session from a late frame.
-pub(crate) const STREAM_REORDER_WINDOW_MS: i64 = 1_000;
+// Allow one full tail at four moving samples per second. Both limits
+// apply independently. Dense streams evict old timestamps sooner and
+// sparse ones cannot make an arbitrarily old replay eligible.
+pub(crate) const STREAM_REORDER_WINDOW_MS: i64 = 8_000;
 
 impl OpenSessionState {
     pub(crate) fn has_stream_position_gap(&self, car_id: i64, at: i64, newest: i64) -> bool {

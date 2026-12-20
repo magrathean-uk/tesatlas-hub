@@ -829,6 +829,13 @@ const LEDGER: &[Pin] = &[
             "Only private recorder position JSON omits absent optional values. Both old and new rows decode to identical typed positions before query, delta and physical pack projection.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "4b2ee530499590f9dd2986ad5a8d37188df7e26e1f2d22cde186ca829f29cf3d",
+        decision: Decision::NoOutputChange(
+            "The live recorder may fill a measured hole for as long as its moving tail and eight second cap allow. Source database history, restore projection and pack encoding are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -931,6 +938,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "4c162435dd30d71ceb60b82333607c813d8e8756b369e173e0ef8cb7a7946835",
     "a153586e35a9a1b233570d8c32585b82dd48628e8ba411faff533ccae0ebb1ba",
     "7909d83ee2cd4d66f2efa869daf487d76f7c60c9b320701d47d2a41dbd6e60c5",
+    "f48ea4bcdfcacde5ddbd951cdb66368a25b7458214bd9e888ad56ff23eabba52",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
