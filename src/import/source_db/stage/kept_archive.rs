@@ -36,10 +36,11 @@ pub(crate) const KEPT_ARCHIVE_FORMAT: u32 = 1;
 const KEPT_ARCHIVE_MAGIC: [u8; 8] = *b"HUBKEPT\n";
 const HEADER_BYTES: usize = 8 + 4 + 16 + 32 + 32 + 8 * 4;
 const BLOCK_BYTES: usize = 1024 * 1024;
-const COMPRESSION_LEVEL: i32 = 9;
-/// zstd's window for the image: matches reach back 128 MiB, which the
-/// default decoder limit accepts.
-const WINDOW_LOG: u32 = 27;
+// SQLite rows repeat their field names locally. A one MiB window
+// bounds the encoder and the history needed by a streaming restore.
+// Leave the decoder's 128 MiB allowance intact for existing archives.
+const COMPRESSION_LEVEL: i32 = 11;
+const WINDOW_LOG: u32 = 20;
 
 #[cfg(test)]
 thread_local! {
@@ -435,7 +436,7 @@ impl SourceDbStage {
                 zstd::stream::write::Encoder::new(writer, COMPRESSION_LEVEL).map_err(io)?;
             encoder.include_checksum(true).map_err(io)?;
             encoder.window_log(WINDOW_LOG).map_err(io)?;
-            encoder.long_distance_matching(true).map_err(io)?;
+            encoder.long_distance_matching(false).map_err(io)?;
             encoder
                 .set_pledged_src_size(Some(header.decoded_bytes))
                 .map_err(io)?;
@@ -974,6 +975,56 @@ mod tests {
             .expect("rows")
             .collect::<Result<_, _>>()
             .expect("rows")
+    }
+
+    #[test]
+    fn kept_archive_bounds_new_windows_and_still_restores_the_previous_encoder() {
+        let root = crate::private_tempdir().expect("root");
+        let (stage, _) = synthetic_stage(root.path(), 3_000);
+        let directory = kept_dir(root.path());
+        let path = directory.join("base.kept");
+        let receipt = stage
+            .write_import_archive(&directory, "base.kept", IDENTITY)
+            .expect("archive");
+        assert!(receipt.decoded_bytes > 2 * 1024 * 1024);
+        let bytes = std::fs::read(&path).unwrap();
+        let small_decoder = |frame: &[u8]| {
+            let mut decoder = zstd::stream::read::Decoder::new(frame).unwrap();
+            decoder.window_log_max(20).unwrap();
+            let mut image = Vec::new();
+            decoder.read_to_end(&mut image).map(|_| image)
+        };
+        let image = small_decoder(&bytes[HEADER_BYTES..]).expect("one MiB decoder window");
+        assert_eq!(image.len() as u64, receipt.decoded_bytes);
+
+        // Rebuild the very same archive with the previous writer. Decoding
+        // existing archives must retain the old window allowance.
+        let mut previous = zstd::stream::write::Encoder::new(bytes[..HEADER_BYTES].to_vec(), 9)
+            .expect("previous encoder");
+        previous.include_checksum(true).unwrap();
+        previous.window_log(27).unwrap();
+        previous.long_distance_matching(true).unwrap();
+        previous
+            .set_pledged_src_size(Some(receipt.decoded_bytes))
+            .unwrap();
+        previous.write_all(&image).unwrap();
+        let legacy = previous.finish().unwrap();
+        assert!(small_decoder(&legacy[HEADER_BYTES..]).is_err());
+        std::fs::write(&path, &legacy).unwrap();
+        let previous = KeptArchiveReceipt {
+            digest: Sha256Digest::of_bytes(&legacy),
+            bytes: legacy.len() as u64,
+            ..receipt
+        };
+        let restored = SourceDbStage::decode_kept_archive(
+            &directory,
+            "base.kept",
+            record(&previous, &expected(&previous)),
+        )
+        .expect("read the previous encoder's wider window");
+        assert_eq!(restored.sealed_content_digest().unwrap(), previous.logical);
+        assert_eq!(dump(&restored), dump(&stage));
+        restored.discard().unwrap();
     }
 
     #[test]

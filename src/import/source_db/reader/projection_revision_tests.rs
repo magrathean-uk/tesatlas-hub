@@ -759,6 +759,13 @@ const LEDGER: &[Pin] = &[
             "Import moves the same lineage heads in one transaction and preserves every projection row. Only private staging, archive compression and cleanup change. Reuse requires an identical checkpoint and limits. Captured rows, session boundaries and the published packs for those rows stay the same.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "6758289feccf9be4daf3640492907276e6b932733e3d5178d04b4ad94d99d560",
+        decision: Decision::NoOutputChange(
+            "Only the private kept archive encoder changes its zstd search window and level. The uncompressed SQLite image, logical digest, captured rows and published packs are unchanged. Existing archives retain their original decoder allowance.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -851,6 +858,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "0127d1231fdde0f1c4bca56c616f1514d4863d0f2fcfd8b8b1acf7b9bab81d07",
     "4fd37dccbc863281fb8c4cdc194b19036219359f2b12cc129fba76d4eae2449b",
     "16b782e994bb24f9178d16ab3e0f9f827a43c221348e10308f49b5b60712353e",
+    "598bde761e879bf86d67040647a1d6864556d7c529130f179a01ae603613efc7",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
