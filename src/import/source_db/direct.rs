@@ -405,7 +405,7 @@ where
         // An archive staged under another projection revision or source schema
         // holds rows an earlier decoder produced: never reuse them, capture
         // every position from the source instead.
-        let (mut position_reuse, refusal) = match (&position_checkpoint, position_reuse) {
+        let (position_reuse, refusal) = match (&position_checkpoint, position_reuse) {
             (Some(current), Some(archive)) if current.reusable_change_count(&archive.checkpoint).is_some() => {
                 ((archive.open)(archive.checkpoint), HistoryRefreshLimit::NoStoredCheckpoint)
             }
@@ -422,7 +422,7 @@ where
         let mut physical_stage = match (
             physical_imports_dir,
             position_checkpoint.as_ref(),
-            position_reuse.as_mut(),
+            position_reuse,
         ) {
             (Some(imports_dir), Some(checkpoint), Some(prior)) => Some(
                 crate::source_db_reader::capture_physical_v3_from_lease(
@@ -433,7 +433,6 @@ where
             ),
             _ => None,
         };
-        drop(position_reuse);
         let mut capture = loop {
             let projection_state = match state_limits {
                 Some(limits) => capture_factory(limits)?,

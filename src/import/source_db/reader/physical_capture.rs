@@ -171,19 +171,23 @@ pub(crate) async fn capture_physical_v3_from_lease(
     limits: SourceDbReadLimits,
     imports_dir: &Path,
     checkpoint: Option<&SourceDbPositionCheckpoint>,
-    prior: Option<&mut HistoryPositionReuse>,
+    mut prior: Option<HistoryPositionReuse>,
 ) -> Result<crate::source_db_stage::OwnedSourceDbStage, SourceDbReaderError> {
-    let stage = SourceDbStage::create_physical_v3(
-        imports_dir,
-        SourceDbStageLimits {
-            max_rows: u64::try_from(limits.maximum_rows).expect("usize fits u64"),
-            max_stage_bytes: limits.maximum_stage_bytes,
-            minimum_free_bytes: limits.minimum_free_bytes,
-        },
-    )?;
+    let stage_limits = SourceDbStageLimits {
+        max_rows: u64::try_from(limits.maximum_rows).expect("usize fits u64"),
+        max_stage_bytes: limits.maximum_stage_bytes,
+        minimum_free_bytes: limits.minimum_free_bytes,
+    };
+    if let (Some(current), Some(previous)) = (checkpoint, prior.as_ref())
+        && previous.matches_capture(current, selected_car_id, stage_limits)?
+    {
+        tracing::info!("reusing the verified physical capture for an unchanged source");
+        return Ok(prior.expect("matched prior capture").stage);
+    }
+    let stage = SourceDbStage::create_physical_v3(imports_dir, stage_limits)?;
     let mut owned = crate::source_db_stage::OwnedSourceDbStage::new(stage);
     capture_physical_v3_from_exported_snapshot(
-        owner, source, password, selected_car_id, limits, owned.stage_mut(), checkpoint, prior,
+        owner, source, password, selected_car_id, limits, owned.stage_mut(), checkpoint, prior.as_mut(),
     ).await?;
     owned.stage_mut().seal()?;
     Ok(owned)

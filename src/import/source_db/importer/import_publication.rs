@@ -1388,8 +1388,6 @@ fn prepare_history_position_reuse(
     binding: &ProjectionBinding,
     maximum_archive_bytes: Option<u64>,
 ) -> Option<crate::source_db_reader::HistoryPositionArchive> {
-    use std::os::unix::fs::PermissionsExt;
-
     let load = || {
         let Some((checkpoint, kept)) = store.history_position_archive(binding)
             .map_err(|error| error.to_string())? else {
@@ -1401,23 +1399,25 @@ fn prepare_history_position_reuse(
             return Ok(None);
         };
         let kept_dir = physical_kept_dir(store);
-        let staging = store.imports_dir().join(".staging");
+        let imports_dir = store.imports_dir();
         let binding = binding.clone();
         let open = move |checkpoint| {
             let load = || {
-                crate::hub_pack::ensure_private_staging_directory(&staging).map_err(|error| error.to_string())?;
-                let scratch = tempfile::Builder::new()
-                    .prefix("history-position-reuse-")
-                    .permissions(std::fs::Permissions::from_mode(0o700))
-                    .tempdir_in(&staging)
-                    .map_err(|error| error.to_string())?;
-                let stage = open_archived_working_in_scratch(
-                    &kept_dir, &kept, &archive, &binding, scratch.path(),
+                let stage = SourceDbStage::decode_kept_archive_into(
+                    &kept_dir,
+                    &kept_archive_name(binding.vehicle_id, archive.generation),
+                    crate::source_db_stage::KeptArchiveExpected {
+                        identity: kept_archive_identity(&binding),
+                        logical: &kept.stage,
+                        digest: &archive.digest,
+                        bytes: archive.bytes,
+                        decoded_bytes: archive.decoded_bytes,
+                    },
+                    Some(&imports_dir),
                 )?;
-                Ok::<_, String>(crate::source_db_reader::HistoryPositionReuse {
+                Ok::<_, crate::source_db_stage::SourceDbStageError>(crate::source_db_reader::HistoryPositionReuse {
                     checkpoint,
-                    stage,
-                    _scratch: scratch,
+                    stage: crate::source_db_stage::OwnedSourceDbStage::new(stage),
                 })
             };
             load().map_err(|error| {

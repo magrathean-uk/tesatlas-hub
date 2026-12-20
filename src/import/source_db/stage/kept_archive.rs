@@ -523,6 +523,18 @@ impl SourceDbStage {
         file_name: &str,
         expected: KeptArchiveExpected<'_>,
     ) -> Result<Self, SourceDbStageError> {
+        Self::decode_kept_archive_into(kept_dir, file_name, expected, None)
+    }
+
+    /// Decode from the opened archive directly to a fresh private stage.
+    /// A separate working root lets history imports own their decoded
+    /// image without first copying the compressed file into scratch.
+    pub(crate) fn decode_kept_archive_into(
+        kept_dir: impl AsRef<Path>,
+        file_name: &str,
+        expected: KeptArchiveExpected<'_>,
+        working_root: Option<&Path>,
+    ) -> Result<Self, SourceDbStageError> {
         if file_name.contains('/') || file_name.starts_with('.') {
             return Err(SourceDbStageError::InvalidStagePath);
         }
@@ -563,7 +575,9 @@ impl SourceDbStage {
                 maximum: header.limits.max_stage_bytes,
             });
         }
-        let staging = ensure_private_child_directory(&kept, STAGING_DIRECTORY)?;
+        let working = working_root.map(ensure_private_directory).transpose()?;
+        let staging =
+            ensure_private_child_directory(working.as_ref().unwrap_or(&kept), STAGING_DIRECTORY)?;
         let required = header
             .decoded_bytes
             .checked_add(header.limits.minimum_free_bytes)
@@ -1033,6 +1047,40 @@ mod tests {
         ));
         assert!(!directory.join("bad.kept").exists());
         assert!(!directory.join("bad.kept.partial").exists());
+    }
+
+    #[test]
+    fn kept_archive_decodes_directly_into_the_import_staging_directory() {
+        let root = crate::private_tempdir().unwrap();
+        let (stage, _) = synthetic_stage(root.path(), 500);
+        let directory = kept_dir(root.path());
+        let imports = root.path().join("working");
+        let name = "source.kept";
+        let saved = stage
+            .write_import_archive(&directory, name, IDENTITY)
+            .unwrap();
+        let strings = expected(&saved);
+        let decode = |expected| {
+            SourceDbStage::decode_kept_archive_into(&directory, name, expected, Some(&imports))
+        };
+        let mut wrong = record(&saved, &strings);
+        wrong.digest = "different archive";
+        assert!(decode(wrong).is_err());
+        let staging = imports.join(STAGING_DIRECTORY);
+        assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+
+        let decoded = decode(record(&saved, &strings)).unwrap();
+        assert_eq!(decoded.path.parent(), Some(staging.as_path()));
+        assert_eq!(dump(&decoded), dump(&stage));
+        assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&imports).unwrap().count(), 1);
+        assert!(staging_files(root.path()).is_empty());
+        drop(crate::source_db_stage::OwnedSourceDbStage::new(decoded));
+        assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+        assert_eq!(
+            std::fs::metadata(directory.join(name)).unwrap().len(),
+            saved.bytes
+        );
     }
 
     #[test]
