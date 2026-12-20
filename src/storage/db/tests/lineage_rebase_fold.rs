@@ -305,12 +305,26 @@ fn fold_test_imported_base(
     schema_2_0: bool,
     fragments: impl FnOnce(i64) -> Vec<FoldTestFragment>,
 ) -> (ProjectionBinding, LineageManifestV2) {
+    fold_test_imported_base_for(store, "10", 70, b"fold-fixture-base", schema_2_0, fragments)
+}
+
+/// [`fold_test_imported_base`] for the vehicle `vehicle_key` of the fixture
+/// source, so a store can hold several vehicles, each with its own base.
+fn fold_test_imported_base_for(
+    store: &HubStore,
+    vehicle_key: &str,
+    tesla_id: i64,
+    fingerprint: &[u8],
+    schema_2_0: bool,
+    fragments: impl FnOnce(i64) -> Vec<FoldTestFragment>,
+) -> (ProjectionBinding, LineageManifestV2) {
     let source = store
         .register_source(&SourceDescriptor::new("source_db_import", "fold-fixture"), 1_000)
         .expect("fixture source");
     let vehicle = store
         .register_vehicle(
-            &VehicleDescriptor::new(source.source_id, "10").with_tesla_identity(Some(70), None),
+            &VehicleDescriptor::new(source.source_id, vehicle_key)
+                .with_tesla_identity(Some(tesla_id), None),
             1_001,
         )
         .expect("fixture vehicle");
@@ -355,7 +369,7 @@ fn fold_test_imported_base(
         store
             .finalize_import_snapshot_with_binding(
                 &manifest,
-                Sha256Digest::of_bytes(b"fold-fixture-base"),
+                Sha256Digest::of_bytes(fingerprint),
                 &[],
                 &binding,
             )
@@ -1311,4 +1325,267 @@ fn readiness_sees_one_pack_snapshot_during_a_real_collector_delta() {
         .join(format!("{digest}.sqlite.zst"));
     std::fs::rename(&pack, temporary.path().join("withheld")).unwrap();
     assert!(store.verify_active_published_content_metadata().is_err());
+}
+
+/// Seeds the vehicle's import projection state, legacy and digest-state, with
+/// the entity ids the other vehicle uses too, so an id shared across vehicles
+/// shows any mix-up. `salt` makes the digests differ per vehicle.
+fn fold_test_seed_import_state(
+    store: &HubStore,
+    lineage: &LineageManifestV2,
+    selected_car_id: i64,
+    salt: u8,
+) {
+    let source = store
+        .register_source(
+            &SourceDescriptor::new("source_db_import", "fold-fixture"),
+            1_000,
+        )
+        .expect("fixture source");
+    let vehicle = lineage.vehicle_id.to_string();
+    let base = lineage.base.snapshot_id.to_string();
+    let head = i64::try_from(lineage.head_sequence).expect("sequence");
+    let connection = store.open().expect("catalogue");
+    for table in [
+        crate::db::import_table_names::import_projection_heads_table!(),
+        crate::db::import_table_names::import_projection_state_heads_table!(),
+    ] {
+        connection
+            .execute(
+                &format!(
+                    "INSERT INTO \"{table}\"(
+                        vehicle_id, source_id, base_snapshot_id, selected_car_id, head_sequence)
+                     VALUES (?1, ?2, ?3, ?4, ?5)"
+                ),
+                params![
+                    vehicle,
+                    source.source_id.to_string(),
+                    base,
+                    selected_car_id,
+                    head
+                ],
+            )
+            .expect("head");
+    }
+    connection
+        .execute(
+            "INSERT INTO import_projection_state_bridges(
+                vehicle_id, base_snapshot_id, head_sequence, algorithm,
+                legacy_fingerprint_sha256, logical_fingerprint_sha256)
+             VALUES (?1, ?2, ?3, 'logical_projection_v1', ?4, ?5)",
+            params![vehicle, base, head, vec![salt; 32], vec![salt ^ 0xff; 32]],
+        )
+        .expect("bridge");
+    for (entity, id) in [
+        ("drive", 3),
+        ("drive", 7),
+        ("position", 7),
+        ("charge", 2),
+        ("update", 1),
+    ] {
+        connection
+            .execute(
+                "INSERT INTO import_projection_rows(vehicle_id, entity, entity_id) VALUES (?1, ?2, ?3)",
+                params![vehicle, entity, id],
+            )
+            .expect("legacy row");
+    }
+    for (ordinal, id) in [(0, 1), (1, 3), (1, 7), (2, 7), (3, 2), (5, 9), (6, 1)] {
+        connection
+            .execute(
+                "INSERT INTO import_projection_state_rows(
+                    vehicle_id, entity_ordinal, entity_id, car_id, projection_sha256)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    vehicle,
+                    ordinal,
+                    id,
+                    selected_car_id,
+                    vec![salt.wrapping_add(id as u8); 32]
+                ],
+            )
+            .expect("state row");
+    }
+}
+
+const FOLD_TEST_IMPORT_TABLES: [&str; 5] = [
+    "import_projection_heads",
+    "import_projection_state_heads",
+    "import_projection_state_bridges",
+    "import_projection_rows",
+    "import_projection_state_rows",
+];
+
+/// Capture real SQLite values, including BLOB digests. Compare all columns
+/// even on a database using the older projection representation.
+fn fold_test_import_records(
+    db: &Connection,
+    table: &str,
+) -> Vec<std::collections::BTreeMap<String, rusqlite::types::Value>> {
+    let mut statement = db
+        .prepare(&format!("SELECT * FROM main.\"{table}\" ORDER BY 1, 2, 3"))
+        .expect("import records");
+    let names: Vec<_> = statement
+        .column_names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    statement
+        .query_map([], |row| {
+            names
+                .iter()
+                .enumerate()
+                .map(|(index, key)| Ok((key.clone(), row.get(index)?)))
+                .collect()
+        })
+        .expect("query records")
+        .collect::<Result<_, _>>()
+        .expect("read records")
+}
+
+#[test]
+fn rebase_moves_only_import_heads_and_preserves_both_vehicles_rows() {
+    use rusqlite::types::Value;
+
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let (binding, first) =
+        fold_test_imported_base(&store, false, |id| fold_test_base_fragments(id, false));
+    let (other, second) =
+        fold_test_imported_base_for(&store, "11", 71, b"fold-fixture-base-b", false, |id| {
+            fold_test_base_fragments(id, false)
+        });
+    assert_ne!(binding.vehicle_id, other.vehicle_id);
+    fold_test_seed_import_state(&store, &first, binding.selected_car_id, 0x10);
+    fold_test_seed_import_state(&store, &second, other.selected_car_id, 0x40);
+    let records =
+        |db: &Connection| FOLD_TEST_IMPORT_TABLES.map(|table| fold_test_import_records(db, table));
+    let mut db = store.open().expect("catalogue");
+    let before = records(&db);
+    assert_eq!(before.each_ref().map(Vec::len), [2, 2, 2, 10, 14]);
+    let candidate =
+        fold_test_build(&store, binding.vehicle_id, fold_test_small_packs()).expect("fresh base");
+    let _gate = store
+        .try_acquire_publication_gate()
+        .expect("publication gate");
+    // Refuse cascades and rewrites, even ones producing the same final data.
+    for table in &FOLD_TEST_IMPORT_TABLES[3..] {
+        for action in ["DELETE", "UPDATE", "INSERT"] {
+            db.execute_batch(&format!(
+                "CREATE TEMP TRIGGER guard_{table}_{action} BEFORE {action} ON main.\"{table}\"
+                 BEGIN SELECT RAISE(ABORT, 'projection row rewritten'); END;"
+            ))
+            .expect("watch projection");
+        }
+    }
+    let swap = |db: &mut Connection, commit: bool| {
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .expect("swap transaction");
+        let sequence = swap_v2_lineage_rebase_in_transaction(&tx, &candidate).expect("swap");
+        assert_eq!(sequence, candidate.manifest.head_sequence);
+        assert_eq!(
+            tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+            0
+        );
+        if commit {
+            tx.commit().expect("committed");
+        } else {
+            tx.rollback().expect("rolled back");
+        }
+        assert!(
+            !db.query_row("PRAGMA defer_foreign_keys", [], |row| row.get::<_, bool>(0))
+                .unwrap()
+        );
+    };
+    swap(&mut db, false);
+    assert_eq!(records(&db), before);
+    swap(&mut db, true);
+    let mut expected = before;
+    let vehicle = Value::Text(binding.vehicle_id.to_string());
+    for heads in &mut expected[..3] {
+        let head = heads
+            .iter_mut()
+            .find(|row| row["vehicle_id"] == vehicle)
+            .expect("first vehicle");
+        head.insert(
+            "base_snapshot_id".into(),
+            Value::Text(candidate.manifest.snapshot_id.to_string()),
+        );
+        head.insert(
+            "head_sequence".into(),
+            Value::Integer(candidate.manifest.head_sequence.try_into().unwrap()),
+        );
+    }
+    assert_eq!(records(&store.open().expect("reopen")), expected);
+}
+
+#[test]
+fn rebase_refuses_mixed_import_heads_and_requires_the_replacement_at_commit() {
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let (binding, first) =
+        fold_test_imported_base(&store, false, |id| fold_test_base_fragments(id, false));
+    let (_, second) =
+        fold_test_imported_base_for(&store, "11", 71, b"fold-fixture-base-b", false, |id| {
+            fold_test_base_fragments(id, false)
+        });
+    fold_test_seed_import_state(&store, &first, binding.selected_car_id, 0x10);
+    let vehicle = binding.vehicle_id.to_string();
+    let old = first.base.snapshot_id;
+    let absent = Uuid::new_v4();
+    let mut db = store.open().unwrap();
+    let snapshot =
+        |db: &Connection| FOLD_TEST_IMPORT_TABLES.map(|table| fold_test_import_records(db, table));
+    let before = snapshot(&db);
+    let move_heads = |tx: &Transaction<'_>| {
+        move_rebased_import_heads_in_transaction(tx, &vehicle, old, absent, 99)
+    };
+    fn begin(db: &mut Connection) -> Transaction<'_> {
+        db.transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap()
+    }
+    db.pragma_update(None, "foreign_keys", false).unwrap();
+    let tx = begin(&mut db);
+    assert!(matches!(
+        move_heads(&tx),
+        Err(StoreError::LineageCatalogConflict)
+    ));
+    tx.rollback().unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+
+    // One bridge still points at a different valid snapshot. Earlier
+    // updates of the other heads must roll back with this refusal.
+    let tx = begin(&mut db);
+    assert_eq!(
+        tx.execute(
+            "UPDATE import_projection_state_bridges SET base_snapshot_id = ?1 WHERE vehicle_id = ?2",
+            params![second.base.snapshot_id.to_string(), vehicle],
+        )
+        .unwrap(),
+        1
+    );
+    assert!(matches!(
+        move_heads(&tx),
+        Err(StoreError::LineageCatalogConflict)
+    ));
+    tx.rollback().unwrap();
+    assert_eq!(snapshot(&db), before);
+
+    // A failed publication cannot leave the old heads pointing at a
+    // snapshot that was never created, even if a caller tries to commit.
+    let tx = begin(&mut db);
+    move_heads(&tx).unwrap();
+    assert_eq!(
+        tx.commit().unwrap_err().sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ConstraintViolation)
+    );
+    assert_eq!(snapshot(&db), before);
+    assert!(
+        !db.query_row("PRAGMA defer_foreign_keys", [], |row| row.get::<_, bool>(0))
+            .unwrap()
+    );
 }
