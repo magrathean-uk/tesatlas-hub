@@ -242,7 +242,7 @@ impl HubStore {
                 commit.car_id,
                 "position",
                 position.drive_id,
-                position,
+                &Self::recorder_position_value(position)?,
             )?;
         }
         for sample in &delta.open_charge_samples {
@@ -657,14 +657,31 @@ impl HubStore {
         Ok((positions_written, samples_written))
     }
 
+    /// Only for private recorder rows. A stream position often has no
+    /// climate, heater or tyre readings. Omit those nulls from the open
+    /// row, the materialised row and its journal copy.
+    /// Previous readers decode an omitted option as None. Keep the parent
+    /// link explicit even for a standalone position. Public rows and both
+    /// sync layouts still use the ordinary ProjectionPosition serialiser.
+    fn recorder_position_value(
+        position: &crate::hub_pack::ProjectionPosition,
+    ) -> Result<serde_json::Value, StoreError> {
+        let mut value =
+            serde_json::to_value(position).map_err(StoreError::SerializeLifecycleRow)?;
+        if let serde_json::Value::Object(fields) = &mut value {
+            fields.retain(|field, item| !item.is_null() || field == "drive_id");
+        }
+        Ok(value)
+    }
+
     /// Write one materialised position and its sync mutation (C1 R11, R48).
     fn write_materialised_position(
         transaction: &Transaction<'_>,
         commit: &LifecycleCommit<'_>,
         position: &crate::hub_pack::ProjectionPosition,
     ) -> Result<TerrainRewriteApplied, StoreError> {
-        let position_json =
-            serde_json::to_string(position).map_err(StoreError::SerializeLifecycleRow)?;
+        let position_json = serde_json::to_string(&Self::recorder_position_value(position)?)
+            .map_err(StoreError::SerializeLifecycleRow)?;
         // A long trip closes thousands of rows under the recorder's writer
         // lock. Reuse statements on this connection while retaining the
         // per-row terrain check, mutation order and single commit.

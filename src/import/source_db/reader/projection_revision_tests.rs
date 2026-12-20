@@ -822,6 +822,13 @@ const LEDGER: &[Pin] = &[
             "Closing a drive or charge drains its open rows one keyset page at a time in the same transaction. The ordered materialised rows, sync mutations and projected history packs are unchanged.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "f0bf0363bdc19439113cbb484b171486b5440314591d70f6d33b00029d6ba40c",
+        decision: Decision::NoOutputChange(
+            "Only private recorder position JSON omits absent optional values. Both old and new rows decode to identical typed positions before query, delta and physical pack projection.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -923,6 +930,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "a1483ee25bd41262aa80b9e7456b2fae54f2370ac73c756fc075a7dd1d9f8543",
     "4c162435dd30d71ceb60b82333607c813d8e8756b369e173e0ef8cb7a7946835",
     "a153586e35a9a1b233570d8c32585b82dd48628e8ba411faff533ccae0ebb1ba",
+    "7909d83ee2cd4d66f2efa869daf487d76f7c60c9b320701d47d2a41dbd6e60c5",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

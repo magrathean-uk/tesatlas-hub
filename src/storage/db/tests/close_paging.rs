@@ -694,3 +694,120 @@ fn closing_pages_reuse_space_and_roll_back_the_whole_route() {
         "closed route left {free} of {pages} pages on the freelist"
     );
 }
+
+#[test]
+fn sparse_recorder_positions_keep_the_public_row_and_delta_through_a_mixed_close() {
+    let (_temp, store) = try_test_store().unwrap();
+    let (_, vehicle) = test_registered_vehicle(&store);
+    let id = vehicle.vehicle_id;
+    let mut first = r88_position(1, Some(1), R88_T0);
+    first.speed = Some(0);
+    first.power = Some(0.0);
+    first.is_climate_on = Some(false);
+    first.battery_heater = Some(true);
+    first.tpms_pressure_fl = Some(2.5);
+    first.est_battery_range_km = Some(152.125);
+    let mut second = r88_position(2, Some(1), R88_T0 + 500);
+    second.outside_temp = Some(-3.5);
+    second.odometer = Some(1234.5);
+    let expected = vec![first, second];
+    let expanded = serde_json::to_string(&expected[0]).unwrap();
+    assert!(expanded.contains("\"fan_status\":null"));
+    store
+        .commit_lifecycle_delta(&LifecycleCommit {
+            vehicle_id: id,
+            car_id: 1,
+            open_session_json: &r88_open_drive_state(),
+            last_observation_id: 1,
+            quarantined: false,
+            updated_at_ms: 1000,
+            delta: &crate::lifecycle::LifecycleDelta {
+                open_drive_positions: expected.clone(),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    // Mix in a full row from a previous version while the session is open.
+    let open_bytes: i64 = {
+        let db = store.open().unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE lifecycle_open_rows SET row_json=?1
+                 WHERE vehicle_id=?2 AND domain='position' AND source_row_id=2",
+                params![serde_json::to_string(&expected[1]).unwrap(), id.to_string()]
+            )
+            .unwrap(),
+            1
+        );
+        db.query_row(
+            "SELECT length(row_json) FROM lifecycle_open_rows
+             WHERE vehicle_id=?1 AND domain='position' AND source_row_id=1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(store.open_drive_positions(id, 1).unwrap(), expected);
+    store
+        .commit_lifecycle_delta(&LifecycleCommit {
+            vehicle_id: id,
+            car_id: 1,
+            open_session_json: &crate::lifecycle::OpenSessionState::new().encode().unwrap(),
+            last_observation_id: 2,
+            quarantined: false,
+            updated_at_ms: 2_000,
+            delta: &crate::lifecycle::LifecycleDelta {
+                drives: vec![r88_drive_row(1, R88_T0, R88_T0 + 500)],
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let rows = store.drive_positions_page(id, 1, None, 10).unwrap();
+    assert_eq!(rows, expected);
+    assert_eq!(serde_json::to_string(&rows[0]).unwrap(), expanded);
+    let claim = store.claim_sync_mutations(id, 3_000, 100).unwrap().unwrap();
+    let delta = store
+        .projection_delta_for_mutations(
+            &claim,
+            ProjectionBinding {
+                installation_id: store.installation_id().unwrap(),
+                account_id: Uuid::from_u128(0x46),
+                vehicle_id: id,
+                generation: 1,
+                selected_car_id: 1,
+            },
+            SequenceRange {
+                from_exclusive: 1,
+                to_inclusive: 1 + claim.mutations.len() as u64,
+            },
+            Sha256Digest::of_bytes(b"mixed full and sparse positions"),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&delta.positions).unwrap(),
+        serde_json::to_vec(&expected).unwrap()
+    );
+    let (closed, mutation): (String, String) = store
+        .open()
+        .unwrap()
+        .query_row(
+            "SELECT p.position_json,m.payload_json FROM materialised_positions p
+         JOIN sync_mutations m ON m.vehicle_id=p.vehicle_id AND m.entity='position'
+         AND m.entity_id=p.position_id WHERE p.vehicle_id=?1 AND p.position_id=1",
+            [id.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(closed, mutation);
+    for n in [
+        usize::try_from(open_bytes).unwrap(),
+        closed.len(),
+        mutation.len(),
+    ] {
+        assert!(
+            n * 3 < expanded.len() * 2,
+            "stored {n}, expanded {}",
+            expanded.len()
+        );
+    }
+}
