@@ -773,6 +773,13 @@ const LEDGER: &[Pin] = &[
             "Stage digesting now counts rows per table during the accounting scan and uses the same counts in the same protocol order. Both formats retain all empty tables, source IDs and canonical bytes. Payload limits and total checks still run before any digest is returned.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "dc331cd1d9fb37c1337a11ae2a7fff7e9b358ff90a90b4ed70d8748d58706eff",
+        decision: Decision::NoOutputChange(
+            "Only the direct continuous collector on Linux reuses a read-only SQLite connection and a prepared statement. It queries current settings at every decision. Historical capture, projection and publication are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -867,6 +874,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "16b782e994bb24f9178d16ab3e0f9f827a43c221348e10308f49b5b60712353e",
     "598bde761e879bf86d67040647a1d6864556d7c529130f179a01ae603613efc7",
     "7521b881bb645583495e406b951d2f9e3133f7612f30ddcdc405f9aebc9af4cf",
+    "e7622ddf0227c51a44652be80fc3fd328db0ae52dd6de1fc4a903d5b8c1bde72",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

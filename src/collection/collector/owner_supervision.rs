@@ -309,6 +309,8 @@ where
         tokio::pin!(resident_control_loop);
         let collection_loop = async {
             startup_result?;
+            let mut vehicle_reader =
+                store.configured_vehicle_reader(scheduler.is_direct_recorder());
             'collection: loop {
                 supervised_loop_iteration();
                 // The test seam may hold the loop here, pending, so that another arm of
@@ -351,6 +353,7 @@ where
                     clock.mono_now(),
                 );
                 if credential_stopped && !logical_legacy_sign_out {
+                    vehicle_reader.release();
                     stop_all_streams_and_store(
                         store,
                         &mut scheduler,
@@ -382,7 +385,7 @@ where
                     sleep(wait).await;
                     continue;
                 }
-                let configured_vehicles = store.configured_tesla_vehicles()?;
+                let configured_vehicles = vehicle_reader.read()?;
                 apply_settings_and_stop_streams(
                     store,
                     &mut scheduler,
@@ -912,6 +915,7 @@ where
                 }
                 supervised_tick_completed(scheduler.account.state.code()).await;
                 if signed_out {
+                    vehicle_reader.release();
                     // The process remains alive, but the blown legacy fuse
                     // authoritatively fences every later Owner/stream action.
                     logical_legacy_sign_out = true;
