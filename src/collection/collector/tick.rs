@@ -491,11 +491,8 @@ fn read_reply_phase(
     snapshot: &VehicleData,
     received_at_ms: i64,
     req_not_unlocked: bool,
-) -> (PollPhase, bool) {
-    let reply = (
-        poll_phase(snapshot),
-        sleep_eligible_with_policy(snapshot, req_not_unlocked),
-    );
+) -> ReadReply {
+    let reply = ReadReply::from_snapshot(snapshot, req_not_unlocked);
     let Some(record) = scheduler.vehicles.get(&vehicle_id) else {
         return reply;
     };
@@ -504,7 +501,7 @@ fn read_reply_phase(
     };
     match store.current_observed_at_ms(hub_id, provider_vehicle_data_record_type(provider)) {
         Ok(Some(stored)) if stored > observation_timestamp(snapshot, received_at_ms) => {
-            (record.phase, true)
+            ReadReply::ordinary(record.phase, true)
         }
         _ => reply,
     }

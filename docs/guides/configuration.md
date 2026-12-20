@@ -528,7 +528,7 @@ request_timeout_seconds = 15
 interval_seconds = 300             # vehicle list when no state check is due; 0 turns collection off
 driving_poll_milliseconds = 10000  # driving, no healthy stream
 # driving_stream_poll_seconds = 60 # direct always-on Owner default is 15
-# charging_poll_seconds = 30       # direct always-on Owner default is 10
+# charging_poll_seconds = 30       # direct always-on Owner uses 10 or 5, see below
 updating_poll_seconds = 120        # software install
 # online_poll_seconds = 60         # direct always-on Owner default is 10
 suspended_poll_seconds = 30        # state check while the car is left to sleep
@@ -546,8 +546,8 @@ four scheduled full reads per minute per moving car. Set
 interval takes precedence. The default for windowed collection and custom
 Owner endpoints stays at 60 seconds. Fleet has its own settings.
 
-For direct Owner collection in `always_on` mode, the idle and charging
-intervals each default to 10 seconds when omitted. Explicit values take
+For direct Owner collection in `always_on` mode, idle and ordinary
+charging reads default to 10 seconds. Explicit values take
 precedence independently. To keep the older 60 and 30 seconds, uncomment
 both settings above. A parked stream can show zero power through an entire
 charge. In a two-car replay with two 14-second connections and a longer
@@ -555,7 +555,14 @@ charge per car, the older intervals missed three of six sessions. The
 shorter intervals captured all six, with 46 full reads in 222 seconds
 instead of 12. Budget up to six scheduled reads per minute per active
 car during these phases. A shorter connection or pause can still fall
-between reads. Sleep, service holds and backoff still take precedence.
+between reads.
+
+When a reading confirms a fast charger, active charging and positive
+power, the same recorder schedules the next read in five seconds. This
+allows up to twelve full reads per minute per fast-charging car. Each
+reading must confirm all three conditions again. Setting
+`charging_poll_seconds = 10` keeps a fixed ten-second interval for all
+chargers. Sleep, service holds, rate limits and backoff take precedence.
 
 An idle car normally enters a suspension (`suspend_min`) so it can fall
 asleep. If two successive stream connections fail, an always-on recorder

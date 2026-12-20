@@ -257,6 +257,7 @@ where
         VehicleScheduler::new_for_mode(cadence, collector_start.mode, Instant::now());
     scheduler.continuous_recording =
         config.collector.mode == crate::config::CollectionMode::AlwaysOn;
+    scheduler.fast_charge_default = config.collector.fast_charge_default;
     scheduler.guard_writes_with(write_guard.clone());
     // C3 R2: every read of time in the loop goes through the scheduler's clock.
     let clock = Arc::clone(&scheduler.clock);
@@ -772,7 +773,7 @@ where
                                                 vehicle.settings.req_not_unlocked
                                             });
                                         let received_at_ms = clock.wall_now_ms()?;
-                                        let (phase, eligible) = read_reply_phase(
+                                        let reply = read_reply_phase(
                                             run.commit.store,
                                             run.scheduler,
                                             run.commit.provider,
@@ -783,7 +784,7 @@ where
                                         );
                                         run.scheduler.probe_finished(
                                             vehicle_id,
-                                            ProbeOutcome::Read(phase, eligible),
+                                            ProbeOutcome::Read(reply),
                                             now,
                                         );
                                         revoke_requested_gates(run.scheduler, &gates);
@@ -813,7 +814,7 @@ where
                                                 vehicle.settings.req_not_unlocked
                                             });
                                         let received_at_ms = clock.wall_now_ms()?;
-                                        let (phase, eligible) = read_reply_phase(
+                                        let reply = read_reply_phase(
                                             run.commit.store,
                                             run.scheduler,
                                             run.commit.provider,
@@ -823,7 +824,7 @@ where
                                             req_not_unlocked,
                                         );
                                         run.scheduler
-                                            .vehicle_succeeded(vehicle_id, phase, eligible, now);
+                                            .vehicle_read_succeeded(vehicle_id, reply, now);
                                         // Entering Suspended revokes the car's gate (R36).
                                         revoke_requested_gates(run.scheduler, &gates);
                                         if let Some(vehicle) = vehicle {

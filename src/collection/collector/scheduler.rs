@@ -503,11 +503,56 @@ enum ProbeKind {
     Read,
 }
 
+/// A single accepted data read. A stale reply retains the current phase
+/// and carries no evidence for a faster read.
+#[derive(Clone, Copy, Debug)]
+struct ReadReply {
+    phase: PollPhase,
+    sleep_eligible: bool,
+    active_fast_charge: bool,
+}
+
+impl ReadReply {
+    fn ordinary(phase: PollPhase, sleep_eligible: bool) -> Self {
+        Self {
+            phase,
+            sleep_eligible,
+            active_fast_charge: false,
+        }
+    }
+
+    fn from_snapshot(snapshot: &VehicleData, req_not_unlocked: bool) -> Self {
+        let mut reply = Self::ordinary(
+            poll_phase(snapshot),
+            sleep_eligible_with_policy(snapshot, req_not_unlocked),
+        );
+        if reply.phase == PollPhase::Charging
+            && let Some(charge) = snapshot
+                .fields()
+                .get("charge_state")
+                .and_then(Value::as_object)
+        {
+            reply.active_fast_charge = charge.get("fast_charger_present").and_then(Value::as_bool)
+                == Some(true)
+                && charge
+                    .get("charger_power")
+                    .and_then(Value::as_f64)
+                    .is_some_and(|kw| kw > 0.0)
+                && charge
+                    .get("charging_state")
+                    .and_then(Value::as_str)
+                    .and_then(crate::lifecycle::normalise_enum_text)
+                    == Some("Charging");
+        }
+        reply
+    }
+}
+
 /// The result of a probe (C3 R3a).
 #[derive(Clone, Copy, Debug)]
 enum ProbeOutcome<'a> {
     InService(bool),
-    Read(PollPhase, bool),
+    Read(ReadReply),
     Failed(&'a CollectorError),
 }
 
@@ -1530,6 +1575,8 @@ struct VehicleScheduler {
     /// A continuous recorder must watch a parked online car even if
     /// repeated transport failures leave its stream unavailable.
     continuous_recording: bool,
+    /// Only a direct recorder with no explicit charging interval may shorten it.
+    fast_charge_default: bool,
     /// Earliest failed receipt or active poll withheld by a storage fault.
     /// This evidence survives each rollback, outside the tick baseline.
     failed_snapshots: BTreeMap<VehicleId, i64>,
@@ -1617,6 +1664,7 @@ impl VehicleScheduler {
             alert_gaps_unnotified: 0,
             stream_delivery: mode == crate::config::CollectorMode::Legacy,
             continuous_recording: false,
+            fast_charge_default: false,
             failed_snapshots: BTreeMap::new(),
             held_polls: Vec::new(),
             gate_revocations: BTreeSet::new(),
@@ -2170,6 +2218,17 @@ impl VehicleScheduler {
         }
     }
 
+    #[cfg(test)]
+    fn vehicle_succeeded(
+        &mut self,
+        id: VehicleId,
+        phase: PollPhase,
+        sleep_eligible: bool,
+        now: Instant,
+    ) -> Option<Vehicle> {
+        self.vehicle_read_succeeded(id, ReadReply::ordinary(phase, sleep_eligible), now)
+    }
+
     /// A read succeeded (C3 R22, R30, R31, R33, R35, table 7.1): the phase of its
     /// snapshot applies and the next read is due one interval of that phase later.
     /// Always `None`: the Hub writes no discovery for its own decisions (R14).
@@ -2185,16 +2244,22 @@ impl VehicleScheduler {
     ///   running, except after a wake read, where the car goes to sleep at once
     ///   when a stream is healthy (its frames reveal use without reads) and after
     ///   `K_WAKE_WATCH` otherwise.
-    fn vehicle_succeeded(
+    fn vehicle_read_succeeded(
         &mut self,
         id: VehicleId,
-        phase: PollPhase,
-        sleep_eligible: bool,
+        reply: ReadReply,
         now: Instant,
     ) -> Option<Vehicle> {
+        let phase = reply.phase;
+        let sleep_eligible = reply.sleep_eligible;
         let direct_recorder = self.is_direct_recorder();
         let wall_ms = self.wall_or_last();
-        let timing = self.timing;
+        // Shorten only this car's next read. A fresh fast-charge reading
+        // must confirm it again. Failure backoff keeps its usual interval.
+        let mut timing = self.timing;
+        if direct_recorder && self.fast_charge_default && reply.active_fast_charge {
+            timing.charging = timing.charging.min(Duration::from_secs(5));
+        }
         self.note_success(now);
         let vehicle = self.vehicles.get_mut(&id)?;
         let previous = vehicle.phase;

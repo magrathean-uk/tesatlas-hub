@@ -81,6 +81,7 @@ impl super::CollectorConfig {
         }
         if !table.contains_key("charging_poll_seconds") {
             self.charging_poll_seconds = 10;
+            self.fast_charge_default = true;
         }
     }
 }

@@ -772,7 +772,7 @@ async fn run_fleet_tick(
                             return Ok(ReadFlow::Continue);
                         };
                         let received_at_ms = clock.wall_now_ms()?;
-                        let (phase, eligible) = read_reply_phase(
+                        let reply = read_reply_phase(
                             run.commit.store,
                             run.scheduler,
                             run.commit.provider,
@@ -786,12 +786,12 @@ async fn run_fleet_tick(
                             // the hold; its snapshot is stored as any read's.
                             run.scheduler.probe_finished(
                                 vehicle_id,
-                                ProbeOutcome::Read(phase, eligible),
+                                ProbeOutcome::Read(reply),
                                 now,
                             );
                         } else {
                             run.scheduler
-                                .vehicle_succeeded(vehicle_id, phase, eligible, now);
+                                .vehicle_read_succeeded(vehicle_id, reply, now);
                         }
                         run.batch.snapshots.push(SnapshotItem {
                             vehicle,

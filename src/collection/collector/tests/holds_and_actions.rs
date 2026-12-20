@@ -173,7 +173,7 @@ fn ct36_a_persistent_failure_pauses_a_car_and_only_its_own_probe_clears_the_paus
     assert!(
         !core
             .scheduler
-            .probe_finished(id, ProbeOutcome::Read(PollPhase::Online, true), t)
+            .probe_finished(id, ProbeOutcome::Read(ReadReply::ordinary(PollPhase::Online, true)), t)
     );
     let record = ep_record(&core, 1);
     assert_eq!(record.hold, VehicleHold::None);
@@ -819,7 +819,7 @@ fn ct47_fleet_polling_a_405_in_service_holds_the_car_and_probes_only_while_liste
         vec![(id, ProbeKind::Read)]
     );
     core.scheduler
-        .probe_finished(id, ProbeOutcome::Read(PollPhase::Online, false), exit_at);
+        .probe_finished(id, ProbeOutcome::Read(ReadReply::ordinary(PollPhase::Online, false)), exit_at);
     let record = ep_record(&core, 1);
     assert_eq!(record.hold, VehicleHold::None);
     assert_eq!(record.phase, PollPhase::Online, "the snapshot's phase");

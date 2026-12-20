@@ -2304,29 +2304,44 @@ fn continuous_recorder_samples_short_charges_only_on_the_direct_owner_defaults()
         let (cfg, digest) = HubConfig::from_exact_bytes(text.as_bytes()).expect("recorder config");
         assert_eq!(digest, Sha256Digest::of_bytes(text.as_bytes()));
         let c = cfg.collector;
-        (c.online_poll_seconds, c.charging_poll_seconds)
+        (
+            c.online_poll_seconds,
+            c.charging_poll_seconds,
+            c.fast_charge_default,
+        )
     };
     let key = "mode = 'always_on'";
     assert_eq!(
         parse(key),
-        (10, 10),
+        (10, 10, true),
         "two 14 s charges can fit between reads"
     );
+    let unknown = format!(
+        "{}[collector]\n{key}\ninterval_seconds = 300\nfast_charge_default = true\n",
+        valid_config(Path::new("/var/lib/tesatlas"))
+    );
+    assert!(HubConfig::from_exact_bytes(unknown.as_bytes()).is_err());
     for n in [0, 5, 10, 30, 60, 120] {
-        assert_eq!(parse(&format!("{key}\nonline_poll_seconds={n}")), (n, 10));
-        assert_eq!(parse(&format!("{key}\ncharging_poll_seconds={n}")), (10, n));
+        assert_eq!(
+            parse(&format!("{key}\nonline_poll_seconds={n}")),
+            (n, 10, true)
+        );
+        assert_eq!(
+            parse(&format!("{key}\ncharging_poll_seconds={n}")),
+            (10, n, false)
+        );
     }
     assert_eq!(
         parse(&format!(
             "{key}\nonline_poll_seconds=60\ncharging_poll_seconds=30"
         )),
-        (60, 30)
+        (60, 30, false)
     );
-    assert_eq!(parse(""), (60, 30));
-    assert_eq!(parse(&format!("{key}\nprovider='fleet'")), (60, 30));
+    assert_eq!(parse(""), (60, 30, false));
+    assert_eq!(parse(&format!("{key}\nprovider='fleet'")), (60, 30, false));
     assert_eq!(
         parse(&format!("{key}\nowner_api_base_url = '{PROVIDER_BASE}'")),
-        (60, 30)
+        (60, 30, false)
     );
 }
 

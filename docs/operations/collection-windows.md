@@ -85,9 +85,11 @@ vehicle list every two seconds during sleep. To retain the previous
 30-second cadence, set `sleeping_poll_seconds = 30`. An entire short trip
 can fit between two checks. While online in the idle window and while
 charging, the same direct login defaults to a full read every ten seconds.
-Set `online_poll_seconds` and `charging_poll_seconds` independently to
-override these defaults. An interruption entirely between reads may be
-invisible even when the stream is healthy.
+During an active fast charge with positive power the next read is due in
+five seconds. Set `charging_poll_seconds = 10` to keep all chargers on
+the ten-second interval. `online_poll_seconds` controls idle reads
+independently. An interruption entirely between reads may be invisible
+even when the stream is healthy.
 
 During a drive with a healthy stream, the direct Owner recorder refreshes
 temperature and tyre pressure every 15 seconds by default. To keep the

@@ -498,6 +498,122 @@ fn ct10_owner_wire_intervals() {
 }
 
 #[test]
+fn direct_recorder_uses_the_shorter_interval_only_for_an_active_fast_charge() {
+    let mut core = Core::owner();
+    core.scheduler.continuous_recording = true;
+    core.scheduler.fast_charge_default = true;
+    core.scheduler.timing.charging = Duration::from_secs(10);
+    let id = core_id(1);
+    core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "online"), core_vehicle(2, "online")],
+        core.t0,
+    );
+    core.scheduler.due_vehicles(core.t0);
+
+    let charging = |present: Value, power: Value, state: &str| {
+        let snapshot = snapshot_with(&[
+            ("charge_state", "charging_state", json!(state)),
+            ("charge_state", "fast_charger_present", present),
+            ("charge_state", "charger_power", power),
+        ]);
+        ReadReply::from_snapshot(&snapshot, false)
+    };
+    let dc = charging(json!(true), json!(150), "Charging");
+    let ac = charging(json!(false), json!(11), "Charging");
+    core.scheduler.vehicle_read_succeeded(id, dc, core.t0);
+    core.scheduler
+        .vehicle_read_succeeded(core_id(2), ac, core.t0);
+    assert_eq!(core.scheduler.vehicles[&id].next_read_due, Some(core.at(5)));
+    assert_eq!(
+        core.scheduler.vehicles[&core_id(2)].next_read_due,
+        Some(core.at(10))
+    );
+    assert_eq!(core.scheduler.timing.charging, Duration::from_secs(10));
+    assert!(core.scheduler.due_vehicles(core.at(4)).is_empty());
+    assert_eq!(core.scheduler.due_vehicles(core.at(5)).len(), 1);
+    core.scheduler.vehicle_read_succeeded(id, ac, core.at(5));
+    assert_eq!(
+        core.scheduler.vehicles[&id].next_read_due,
+        Some(core.at(15))
+    );
+
+    for reply in [
+        charging(Value::Null, json!(150), "Charging"),
+        charging(json!("true"), json!(150), "Charging"),
+        charging(json!(true), Value::Null, "Charging"),
+        charging(json!(true), json!(-1), "Charging"),
+        charging(json!(true), json!(0), "Charging"),
+        charging(json!(true), json!(100), "Starting"),
+        charging(json!(true), json!(100), "Complete"),
+        charging(json!(true), json!(100), "NoPower"),
+    ] {
+        assert!(!reply.active_fast_charge);
+    }
+    for (group, key, value) in [
+        ("vehicle_state", "service_mode", json!(true)),
+        ("drive_state", "shift_state", json!("D")),
+        (
+            "vehicle_state",
+            "software_update",
+            json!({"status":"installing"}),
+        ),
+    ] {
+        let snapshot = snapshot_with(&[
+            ("charge_state", "charging_state", json!("Charging")),
+            ("charge_state", "fast_charger_present", json!(true)),
+            ("charge_state", "charger_power", json!(100)),
+            (group, key, value),
+        ]);
+        assert!(!ReadReply::from_snapshot(&snapshot, false).active_fast_charge);
+    }
+    core.scheduler.fast_charge_default = false;
+    core.scheduler.vehicle_read_succeeded(id, dc, core.at(15));
+    assert_eq!(
+        core.scheduler.vehicles[&id].next_read_due,
+        Some(core.at(25))
+    );
+    core.scheduler.fast_charge_default = true;
+    core.scheduler.continuous_recording = false;
+    core.scheduler.vehicle_read_succeeded(id, dc, core.at(25));
+    assert_eq!(
+        core.scheduler.vehicles[&id].next_read_due,
+        Some(core.at(35))
+    );
+    core.scheduler.continuous_recording = true;
+    core.scheduler
+        .probe_finished(id, ProbeOutcome::Read(dc), core.at(35));
+    assert_eq!(
+        core.scheduler.vehicles[&id].next_read_due,
+        Some(core.at(40))
+    );
+}
+
+#[test]
+fn a_fast_charge_never_brings_a_rate_limited_account_forward() {
+    let mut core = ep_online_core(2);
+    core.scheduler.continuous_recording = true;
+    core.scheduler.fast_charge_default = true;
+    let t = core.at(60);
+    assert_eq!(core.scheduler.due_vehicles(t), vec![core_id(1), core_id(2)]);
+    core.scheduler
+        .vehicle_failed_for_error(core_id(1), &ep_rate_limited(120), t);
+    let snapshot = snapshot_with(&[
+        ("charge_state", "charging_state", json!("Charging")),
+        ("charge_state", "fast_charger_present", json!(true)),
+        ("charge_state", "charger_power", json!(40)),
+    ]);
+    let reply = ReadReply::from_snapshot(&snapshot, false);
+    core.scheduler.vehicle_read_succeeded(core_id(2), reply, t);
+    assert_eq!(
+        core.scheduler.vehicles[&core_id(2)].next_read_due,
+        Some(core.at(65))
+    );
+    assert!(core.scheduler.due_vehicles(core.at(65)).is_empty());
+    assert!(core.scheduler.due_vehicles(core.at(179)).is_empty());
+    assert!(!core.scheduler.due_vehicles(core.at(180)).is_empty());
+}
+
+#[test]
 fn ct10_fleet_intervals_never_assume_a_stream() {
     for (phase, healthy, seconds) in [
         (PollPhase::Driving, false, 30),
@@ -1936,6 +2052,24 @@ async fn astra_p06_discarded_poll_does_not_change_durable_scheduler_phase() {
                 .phase
                 .clone();
             assert_eq!(phase(&bed), "online");
+            let old_charge = snapshot_with(&[
+                ("charge_state", "charging_state", json!("Charging")),
+                ("charge_state", "fast_charger_present", json!(true)),
+                ("charge_state", "charger_power", json!(120)),
+                ("charge_state", "timestamp", json!(parked_at - 10_000)),
+            ]);
+            assert!(ReadReply::from_snapshot(&old_charge, false).active_fast_charge);
+            let discarded = read_reply_phase(
+                &bed.store,
+                &bed.scheduler,
+                bed.provider,
+                core_id(1),
+                &old_charge,
+                parked_at,
+                false,
+            );
+            assert_eq!(discarded.phase, PollPhase::Online);
+            assert!(!discarded.active_fast_charge);
             // The next reply arrives later but carries an older drive.
             bed.advance(Duration::from_secs(30));
             let now = bed.now();
@@ -1947,7 +2081,7 @@ async fn astra_p06_discarded_poll_does_not_change_durable_scheduler_phase() {
             let snapshot = VehicleData::for_test(1, fields);
             assert!(poll_phase(&snapshot).is_session(), "the reply shows driving");
             let received_at_ms = bed.wall();
-            let (reply_phase, eligible) = read_reply_phase(
+            let reply = read_reply_phase(
                 &bed.store,
                 &bed.scheduler,
                 bed.provider,
@@ -1957,7 +2091,7 @@ async fn astra_p06_discarded_poll_does_not_change_durable_scheduler_phase() {
                 true,
             );
             bed.scheduler
-                .vehicle_succeeded(core_id(1), reply_phase, eligible, now);
+                .vehicle_read_succeeded(core_id(1), reply, now);
             let vehicle = bed.scheduler.vehicles[&core_id(1)].vehicle.clone();
             let mut batch = TickBatch::default();
             batch.snapshots.push(SnapshotItem {
