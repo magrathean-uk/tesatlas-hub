@@ -1665,6 +1665,21 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     if matches!(cli.command, Command::BackupConfigCheck) {
         return run_backup_config_check(std::io::stdin().lock());
     }
+    // The packager reads these directly from the binary. A machine's
+    // configuration must neither be required nor migrated to identify a build.
+    match &cli.command {
+        Command::Legal => {
+            println!("{}", tesatlas_hub::legal_notice());
+            return Ok(());
+        }
+        Command::Source => {
+            let source = tesatlas_hub::corresponding_source_url()
+                .ok_or(tesatlas_hub::UNBOUND_SOURCE_ERROR)?;
+            println!("{source}");
+            return Ok(());
+        }
+        _ => {}
+    }
     // The container probe is bound only to the explicit CA and server name.
     if let Command::Healthcheck {
         ca_file,
@@ -2004,16 +2019,6 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     match &cli.command {
-        Command::Legal => {
-            println!("{}", tesatlas_hub::legal_notice());
-            return Ok(());
-        }
-        Command::Source => {
-            let source = tesatlas_hub::corresponding_source_url()
-                .ok_or(tesatlas_hub::UNBOUND_SOURCE_ERROR)?;
-            println!("{source}");
-            return Ok(());
-        }
         Command::Doctor => {
             let config = HubConfig::load(&config_path)?;
             let (report, purge_hint) = run_immutable_diagnostic(&config.data_dir, |store| {

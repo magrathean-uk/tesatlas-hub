@@ -194,6 +194,24 @@ fn status_vehicle_fields_preserve_current_projection_presence_and_absence() {
     }
 }
 
+#[tokio::test]
+async fn build_information_does_not_read_or_migrate_the_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("tesatlas-hub");
+    fs::create_dir(&root).unwrap();
+    let path = root.join("config.toml");
+    // Invalid UTF-8 makes any attempt to prepare this file fail even as root.
+    fs::write(&path, [0xff]).unwrap();
+    run(Cli { config: Some(path.clone()), command: Command::Legal }).await.unwrap();
+    let source = run(Cli { config: Some(path.clone()), command: Command::Source }).await;
+    if tesatlas_hub::corresponding_source_url().is_some() {
+        source.unwrap();
+    } else {
+        assert_eq!(source.unwrap_err().to_string(), tesatlas_hub::UNBOUND_SOURCE_ERROR);
+    }
+    assert_eq!(fs::read(path).unwrap(), [0xff]);
+}
+
 #[test]
 fn legal_aliases_and_source_command_parse_without_configuration() {
     for name in ["legal", "licence", "license"] {
