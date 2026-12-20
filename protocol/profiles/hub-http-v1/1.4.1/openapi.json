@@ -1,0 +1,182 @@
+{
+  "info": {
+    "title": "Hub negotiated drive page",
+    "version": "1.4.1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/v1/vehicles/{vehicle_id}/drives": {
+      "get": {
+        "description": "The request that selects hub-http-v1@1.4.0. Without the header, or with any other value or more than one value, the response is the hub-http-v1@1.3.0 page.",
+        "operationId": "drives",
+        "parameters": [
+          {
+            "description": "A vehicle UUID, in its lowercase hyphenated form (the only form this profile specifies: a Hub's UUID parser may also accept upper case, no hyphens, braces or urn:uuid: and resolve them to the same vehicle, which a client must not rely on). Any value that does not parse as a UUID, including one that percent-decodes to invalid UTF-8, and the nil UUID, is answered as an unknown vehicle (404) after the bearer check, never 400.",
+            "in": "path",
+            "name": "vehicle_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive lower bound on the window key.",
+            "in": "query",
+            "name": "from_ms",
+            "schema": {
+              "default": 0,
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Exclusive upper bound on the window key. The default is the signed 64-bit maximum, 9223372036854775807: omit the parameter to get it, and never send that value from JavaScript, which cannot represent it exactly.",
+            "in": "query",
+            "name": "to_ms",
+            "schema": {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Opaque next_cursor from the previous page, unchanged.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "maxLength": 4096,
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "schema": {
+              "maxLength": 65536,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exactly one header whose value is exactly hub-http-v1@1.4.0.",
+            "in": "header",
+            "name": "x-teslatlas-http-profile",
+            "required": true,
+            "schema": {
+              "const": "hub-http-v1@1.4.0",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "drives-page.schema.json#/$defs/drives_page_1_4_0"
+                }
+              }
+            },
+            "description": "Successful response",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "required": true,
+                "schema": {
+                  "maxLength": 128,
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified; empty body",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "required": true,
+                "schema": {
+                  "maxLength": 128,
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../1.3.0/errors.schema.json"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Missing, invalid, expired or revoked bearer; empty body",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "const": "Bearer",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../1.3.0/errors.schema.json"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../1.3.0/errors.schema.json"
+                }
+              }
+            },
+            "description": "Empty response body (the handler time budget expired, or an authentication-store outage), or an application/json service_unavailable envelope (a query-originated outage). Nonempty bodies must match the JSON error schema.",
+            "x-empty-body-allowed": true
+          }
+        },
+        "security": [
+          {
+            "pairedBearer": []
+          }
+        ]
+      }
+    }
+  }
+}

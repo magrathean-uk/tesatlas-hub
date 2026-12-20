@@ -1,0 +1,49 @@
+{
+  "info": {
+    "title": "Hub readiness",
+    "version": "1.3.2"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/readyz": {
+      "get": {
+        "operationId": "ready",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "ready.schema.json#/$defs/ready_200"
+                }
+              }
+            },
+            "description": "Ready. The body is application/json with status ready and no reason.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "ready.schema.json#/$defs/not_ready_503"
+                }
+              }
+            },
+            "description": "Not ready. Either an application/json body with status not_ready and a reason (Cache-Control no-store), or, when the handler time budget expired, an empty body with no Content-Type. A 503 never carries status ready and a 200 never carries status not_ready.",
+            "x-empty-body-allowed": true,
+            "x-empty-body-has-content-type": false
+          }
+        },
+        "security": []
+      }
+    }
+  }
+}

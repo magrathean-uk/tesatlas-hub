@@ -1,0 +1,45 @@
+{
+  "cases": [
+    {
+      "accepted": true,
+      "id": "exact"
+    },
+    {
+      "accepted": false,
+      "id": "missing",
+      "remove": "base_manifest_id"
+    },
+    {
+      "accepted": false,
+      "id": "extra",
+      "set": {
+        "unbound": "value"
+      }
+    },
+    {
+      "accepted": false,
+      "id": "wrong-car",
+      "set": {
+        "selected_car_id": "2"
+      }
+    },
+    {
+      "accepted": false,
+      "id": "padded-sequence",
+      "set": {
+        "base_sequence": "042"
+      }
+    },
+    {
+      "accepted": false,
+      "id": "wrong-storage-class",
+      "set": {
+        "generation": 1
+      }
+    }
+  ],
+  "metadata": "examples/delta-metadata.json",
+  "pack": "../1.4.0/packs/physical-changed-set-v1.sqlite.zst",
+  "profile_id": "hub-sync-v1@1.4.1",
+  "receipt": "../1.4.0/examples/changes-since-physical-changed-set.json"
+}

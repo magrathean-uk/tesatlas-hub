@@ -1,0 +1,70 @@
+{
+  "base_profile_sha256": "860cd60b9d00129a734d0235e8f8697d4f39e0218c145d98b8c92f383a915a27",
+  "behaviour_change": "none",
+  "cases": "cases.json",
+  "corrects": [
+    "receiver-v1@1.0.0 profile.json limits",
+    "receiver-v1@1.0.0 receiver-envelope.schema.json properties.version"
+  ],
+  "examples": {
+    "stored-event-record": "examples/stored-event-record.json",
+    "version-decimal-token": "examples/version-decimal-token.json",
+    "version-integer-token": "examples/version-integer-token.json"
+  },
+  "kind": "correction supplement",
+  "limits": {
+    "request_body": {
+      "applies_to": "every envelope kind",
+      "inclusive": true,
+      "max_bytes": 262144,
+      "over_limit": "The route refuses an oversized body before invoking the handler (HTTP 413, informative). The parser also checks length.",
+      "unit": "bytes of the whole POST body"
+    },
+    "stored_event_record": {
+      "applies_to": "tx_type values that normalise to alerts or errors",
+      "example_maximum_compact_payload_bytes": {
+        "bytes": 261978,
+        "for": "the alert example: txid edge-alert-0003, tx_type alerts, 13-digit timestamps"
+      },
+      "fixed_bytes": 119,
+      "fixed_bytes_note": "Bytes of the record besides the quoted txid and tx_type contents, the digits of both timestamps and the compact payload, counting the payload's own braces in its length.",
+      "inclusive": true,
+      "independence": "The two limits are independent. Adding metadata and dropping version, vin and the raw tx_type spelling can put either representation over its own cap while the other still fits.",
+      "max_bytes": 262144,
+      "over_limit": "HTTP 400, decided before any clock read, store access or identity lookup.",
+      "record_members": {
+        "envelope_received_at_ms": "received_at_ms of the envelope",
+        "payload": "the payload object",
+        "record_type": "fleet_telemetry_event_v1",
+        "timestamp_ms": "timestamp_ms of the envelope",
+        "tx_type": "the normalised value (alerts or errors)",
+        "txid": "as sent"
+      },
+      "serialisation": "Compact JSON with no insignificant whitespace, UTF-8, strings escaped by the minimal JSON rules. The payload is re-serialised from its parsed value, so whitespace, escape sequences and number spelling may make its stored length differ from its request length in either direction.",
+      "size_formula": "stored_bytes = fixed_bytes + len(escaped txid) + len(normalised tx_type) + digits(received_at_ms) + digits(timestamp_ms) + len(compact payload)",
+      "unit": "bytes of the compact UTF-8 JSON record the Hub stores"
+    }
+  },
+  "profile_id": "receiver-v1@1.0.1",
+  "route": {
+    "method": "POST",
+    "path": "/v1/internal/fleet-telemetry",
+    "success_status": 204
+  },
+  "source_basis": "The route body limit, envelope parser, event record and observation store limit.",
+  "wire_number_tokens": {
+    "fields": [
+      "version",
+      "received_at_ms",
+      "timestamp_ms"
+    ],
+    "grammar": "-?(0|[1-9][0-9]*)",
+    "json_schema_note": "JSON Schema integer and const 1 compare values, so receiver-envelope.schema.json of 1.0.0 admits the token 1.0. Apply this token rule as well as the schema.",
+    "payload_numbers": "Numbers inside payload may carry fractions and exponents.",
+    "range": "version must be 1 and both timestamps must be within the 1.0.0 schema range.",
+    "rule": "The raw JSON number token of each field has no fraction and no exponent. A token such as 1.0, 1e0 or 10e-1 is rejected with HTTP 400 even though its value is integral.",
+    "sender_guidance": "Write these fields from integer types and check the serialised text. A serialiser that renders version as 1.0 produces a rejected body.",
+    "version_accepted_token": "1"
+  },
+  "wire_profile_id": "receiver-v1@1.0.0"
+}

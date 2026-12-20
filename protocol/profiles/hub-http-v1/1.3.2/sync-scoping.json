@@ -1,0 +1,30 @@
+{
+  "corrects": "hub-http-v1@1.3.0 sync-regression.json (manifest and schema_2_2.delivery)",
+  "current": {
+    "applies_to": [
+      "GET /v1/vehicles/{vehicle_id}/sync/manifest with a current selection"
+    ],
+    "delivery": "Follow the delivery rules of the selected hub-sync-v1 profile.",
+    "manifest_signature": "The manifest carries no x-teslatlas-manifest-signature header. It is a signed control document. Its signature member holds an Ed25519 signature over the JCS canonical payload, checked as the selected hub-sync-v1 profile defines."
+  },
+  "legacy_only": {
+    "applies_to": [
+      "GET /v1/vehicles/{vehicle_id}/sync/manifest without x-teslatlas-sync-profile"
+    ],
+    "manifest_signature": "x-teslatlas-manifest-signature is an Ed25519 signature over the exact downloaded body bytes, verified with discovery manifestPublicKey before the body is parsed.",
+    "schema_2_2_delivery": "Full snapshots only. An explicit x-teslatlas-supported-schemas header naming 2.2 is required, and delta-v2 is not requested for schema 2.2."
+  },
+  "not_profile_selected": {
+    "route": "GET /v1/vehicles/{vehicle_id}/sync/noop",
+    "rule": "The no-op route does not read x-teslatlas-sync-profile. Its signed answer keeps the x-teslatlas-manifest-signature header, and its unavailable answer stays the unsigned empty 406 with Cache-Control no-store, for every client."
+  },
+  "pack": "Pack verification and resumption in the 1.3.0 appendix are unchanged and not scoped by this file.",
+  "profile_id": "hub-http-v1@1.3.2",
+  "selector": {
+    "current": "The request carries exactly one x-teslatlas-sync-profile header whose value is a hub-sync-v1 profile id the Hub selects (for example hub-sync-v1@1.3.0 or hub-sync-v1@1.4.0) and exactly one x-teslatlas-supported-schemas header whose value is exactly 2.1,2.2.",
+    "header": "x-teslatlas-sync-profile",
+    "legacy": "The request carries no x-teslatlas-sync-profile header at all.",
+    "unsupported": "The header is present but not a current selection (an unknown value, a repeated header, or supported schemas other than exactly 2.1,2.2). The manifest answers an empty 406 with Cache-Control no-store. No manifest is returned."
+  },
+  "unchanged": "Every 1.3.0 sync status, route and byte rule not named above."
+}

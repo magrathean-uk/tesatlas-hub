@@ -1,0 +1,7 @@
+{
+  "base_profile_sha256": "5e7020d8ff38e8b1a5a6c50f079cddfdfae605d87f9f27f471edb0bf76901c02",
+  "pack_contract": "physical-delta-pack-v1-contract.json",
+  "profile_id": "hub-sync-v1@1.4.1",
+  "scope": "Apply the listed corrections to the base contract. Keep its request selector and capability negotiation.",
+  "wire_profile_id": "hub-sync-v1@1.4.0"
+}

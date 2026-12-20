@@ -1,0 +1,27 @@
+{
+  "base_profile_sha256": "f7e990ccf62f3b7462838d583777694819bfa63b5f71cf8a30e3ce4e39bf6013",
+  "checkpoint": "The request names the bootstrap receipt, schema and sequence. The retry names the signed replacement, including its new schema.",
+  "examples": {
+    "changes-since-changed-set": "examples/changes-since-changed-set.json",
+    "changes-since-no-change": "examples/changes-since-no-change.json",
+    "changes-since-rebase-after-compaction": "examples/changes-since-rebase-after-compaction.json",
+    "changes-since-request": "examples/changes-since-request.json",
+    "schema-2-1-single-pack-manifest": "examples/schema-2-1-single-pack-manifest.json",
+    "schema-2-2-multi-chunk-manifest": "examples/schema-2-2-multi-chunk-manifest.json",
+    "schema-2-2-single-small-chunk-manifest": "examples/schema-2-2-single-small-chunk-manifest.json"
+  },
+  "examples_scope": "These signed control examples replace the same named examples in 1.3.0. Pack digests and sizes are synthetic. No payload files are supplied.",
+  "inherits": {
+    "profile_id": "hub-sync-v1@1.3.1",
+    "sha256": "ca6dd36078a867f1fb67a8198e9afdf93969bb5f0e327ba3fbb86939a38ea6be"
+  },
+  "openapi": "openapi.json",
+  "pack_object_name": {
+    "pattern": "^[0-9a-f]{64}\\.sqlite\\.zst$",
+    "source": "pack.sha256",
+    "suffix": ".sqlite.zst"
+  },
+  "profile_id": "hub-sync-v1@1.3.2",
+  "scope": "Apply the listed corrections to the base contract. Keep its request selector and capability negotiation.",
+  "wire_profile_id": "hub-sync-v1@1.3.0"
+}

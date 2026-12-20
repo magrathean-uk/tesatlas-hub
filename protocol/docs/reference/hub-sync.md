@@ -414,6 +414,32 @@ repository publication size is `8 + sum(40 + segment bytes)` and is at most
 Prepared route identifiers and route payloads are not admitted by
 `teslatlas-prepared-v1`. They require a separate contract decision.
 
+## Corrections for sync clients
+
+Use these supplements with the matching wire versions. Keep the original
+selector on requests and apply each supplement to its named base.
+
+- [1.3.2](../../profiles/hub-sync-v1/1.3.2/profile.json) supplies linked,
+  signed examples. The schema 2.1 manifest and changes-since request both
+  name sequence 42. After compaction the retry uses the replacement receipt,
+  sequence 900 and schema 2.2. Each example pack name is its lowercase SHA-256
+  followed by `.sqlite.zst`. The [pack operation](../../profiles/hub-sync-v1/1.3.2/openapi.json)
+  specifies the byte-range exchange, including the strong ETag and the 416
+  response. The synthetic digests illustrate the control documents only.
+- [1.4.1](../../profiles/hub-sync-v1/1.4.1/physical-delta-pack-v1-contract.json)
+  binds every key in `delta_metadata` to the receipt. Store exactly one
+  row per named key and no other rows. All values use SQLite TEXT. Write the
+  four integer fields as unpadded base-10 digits. The
+  [worked example](../../profiles/hub-sync-v1/1.4.1/examples/delta-metadata.json)
+  comes from the original 1.4.0 pack.
+- [1.5.1](../../profiles/hub-sync-v1/1.5.1/profile.json) distinguishes
+  two reasons for a fold. Split a large publication into consecutive steps
+  with complete roots. If a single root exceeds the limits on its own, fold
+  into a new head and return `head_changed`. For retention, keep all steps
+  for the current head from sequence 1 or fold into a new head before
+  pruning. A retention rebase returns `live_retention` and names a different
+  head, even when every root fits.
+
 ## Standalone GET no-op state
 
 Use the [1.3.1 contract correction](../../profiles/hub-sync-v1/1.3.1/openapi.json)

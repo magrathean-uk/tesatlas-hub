@@ -3027,7 +3027,9 @@ def test_the_matrix_entry_point_states_it_admits_historical_http_1_0_0_only() ->
         "expired_invitation": {},
         "events": [],
     }
-    with pytest.raises(matrix_live.MatrixWireError, match=r"historical HTTP 1\.0\.0 only"):
+    with pytest.raises(
+        matrix_live.MatrixWireError, match=r"historical HTTP 1\.0\.0 only"
+    ):
         runtime._admit_running(
             result, operation="x", started_monotonic_ns=0, prior_sequence=None
         )

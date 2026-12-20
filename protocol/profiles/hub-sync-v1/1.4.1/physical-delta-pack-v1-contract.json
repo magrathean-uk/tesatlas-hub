@@ -1,0 +1,75 @@
+{
+  "delta_metadata": {
+    "bindings": {
+      "account_id": {
+        "form": "string",
+        "receipt_json_pointer": "/source/account_id"
+      },
+      "base_manifest_id": {
+        "form": "string",
+        "receipt_json_pointer": "/base/manifest_id"
+      },
+      "base_manifest_sha256": {
+        "form": "string",
+        "receipt_json_pointer": "/base/manifest_sha256"
+      },
+      "base_receipt_id": {
+        "form": "string",
+        "receipt_json_pointer": "/base/receipt_id"
+      },
+      "base_sequence": {
+        "form": "integer",
+        "receipt_json_pointer": "/base/sequence"
+      },
+      "generation": {
+        "form": "integer",
+        "receipt_json_pointer": "/source/generation"
+      },
+      "installation_id": {
+        "form": "string",
+        "receipt_json_pointer": "/source/installation_id"
+      },
+      "payload_format": {
+        "form": "string",
+        "receipt_json_pointer": "/payload_format"
+      },
+      "selected_car_id": {
+        "form": "integer",
+        "receipt_json_pointer": "/source/selected_car_id"
+      },
+      "target_manifest_id": {
+        "form": "string",
+        "receipt_json_pointer": "/target/manifest_id"
+      },
+      "target_manifest_sha256": {
+        "form": "string",
+        "receipt_json_pointer": "/target/manifest_sha256"
+      },
+      "target_raw_sha256": {
+        "form": "string",
+        "receipt_json_pointer": "/target_raw_sha256"
+      },
+      "target_receipt_id": {
+        "form": "string",
+        "receipt_json_pointer": "/target/receipt_id"
+      },
+      "target_sequence": {
+        "form": "integer",
+        "receipt_json_pointer": "/target/sequence"
+      },
+      "vehicle_id": {
+        "form": "string",
+        "receipt_json_pointer": "/source/vehicle_id"
+      }
+    },
+    "key_set": "exactly_once_no_other_keys",
+    "storage_class": "TEXT",
+    "table": "delta_metadata",
+    "value_forms": {
+      "integer": "The integer in base 10 using ASCII digits, no leading zeroes except 0, no sign, fraction, exponent or whitespace.",
+      "string": "The exact decoded string value from the admitted receipt, without JSON quoting, padding or normalisation."
+    }
+  },
+  "extends": "../1.4.0/physical-delta-pack-v1-contract.json",
+  "format": "teslatlas-physical-v3-delta-v1"
+}

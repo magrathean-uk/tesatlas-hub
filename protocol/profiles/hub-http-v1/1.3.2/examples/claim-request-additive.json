@@ -1,0 +1,9 @@
+{
+  "client_metadata": {
+    "app_build": "1",
+    "note": null
+  },
+  "device_name": "Synthetic phone",
+  "future_flag": true,
+  "secret": "synthetic-secret"
+}

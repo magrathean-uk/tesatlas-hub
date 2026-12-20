@@ -199,6 +199,30 @@ async fn assert_refused_everywhere(grants: &Grants, bearer: &str) {
 // ------------------------------------------------------------------- claim
 
 #[tokio::test]
+async fn claim_request_ignores_additive_metadata_within_the_existing_body_limit() {
+    let temp = crate::private_tempdir().expect("temp directory");
+    let store = HubStore::initialize(temp.path()).expect("store");
+    let app = credential_router(&store, None);
+    let invitation = credential_invitation(&store);
+    let mut body: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../protocol/profiles/hub-http-v1/1.3.2/examples/claim-request-additive.json"
+    ))
+    .unwrap();
+    body["secret"] = serde_json::Value::from(invitation.secret());
+    let uri = format!("/v1/pairings/{}/claim", invitation.pairing_id);
+    let mut oversized = body.clone();
+    oversized["client_metadata"]["note"] = serde_json::Value::from("x".repeat(4096));
+    let refused = send(&app, "POST", &uri, None, Some(oversized)).await;
+    assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let accepted = send(&app, "POST", &uri, None, Some(body)).await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    assert_eq!(
+        member_names(&response_json(accepted).await),
+        BTreeSet::from(["access_token", "device_id", "expires_at_ms"].map(String::from))
+    );
+}
+
+#[tokio::test]
 async fn a_claim_with_a_refused_device_name_is_a_422_and_consumes_nothing() {
     let temp = crate::private_tempdir().expect("temp directory");
     let store = HubStore::initialize(temp.path()).expect("store");

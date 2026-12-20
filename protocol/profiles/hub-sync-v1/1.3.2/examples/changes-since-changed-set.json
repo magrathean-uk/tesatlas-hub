@@ -1,0 +1,24 @@
+{
+  "fixture_id": "changes-since-changed-set-v1",
+  "receipt": {
+    "base_manifest_schema": "2.1",
+    "base_receipt_id": "receipt_demo_000042",
+    "changed_set_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+    "from_sequence": 42,
+    "manifest_schema": "2.1",
+    "pack": {
+      "compressed_bytes": 4096,
+      "object_name": "3333333333333333333333333333333333333333333333333333333333333333.sqlite.zst",
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    "receipt_id": "receipt_demo_000045",
+    "signature": {
+      "algorithm": "ed25519",
+      "key_id": "ed25519-sha256-21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9",
+      "signature": "HluUUpGtBSeo5TYJ5lEbJeM0wMlPZDHNCX1u2y+umN5kYmlLBz8cKdjRCVimxMdTAD6uKKtBmsxPK2N2fpyKBA==",
+      "signed_payload_sha256": "51e53ce4ab764fbbfabd65f843c960e755e16d5342acf306d8719563ae55192c"
+    },
+    "to_sequence": 45,
+    "vehicle_id": "11111111-1111-4111-8111-111111111111"
+  }
+}

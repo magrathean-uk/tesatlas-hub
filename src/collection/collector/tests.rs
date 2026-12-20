@@ -58,6 +58,8 @@ macro_rules! terrain_test_timing {
 }
 
 include!("tests/runtime_and_setup.rs");
+#[path = "tests/receiver_corrections.rs"]
+mod receiver_corrections;
 include!("tests/legacy_auth.rs");
 include!("tests/projection_and_outbox.rs");
 include!("tests/close_count.rs");

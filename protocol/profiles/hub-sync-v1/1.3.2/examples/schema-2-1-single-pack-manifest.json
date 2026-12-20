@@ -1,0 +1,22 @@
+{
+  "fixture_id": "schema-2-1-single-pack-manifest-v1",
+  "manifest": {
+    "kind": "snapshot",
+    "manifest_id": "manifest_demo_000042",
+    "pack": {
+      "compressed_bytes": 348160,
+      "object_name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.sqlite.zst",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "receipt_id": "receipt_demo_000042",
+    "schema_version": "2.1",
+    "sequence": 42,
+    "signature": {
+      "algorithm": "ed25519",
+      "key_id": "ed25519-sha256-21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9",
+      "signature": "dmW2LBtZXvHfoNpxfD+gWup54+q8xXiceJuytzi70k+JddsfsBH3Q67RQke/I7DsVYwQZxaVk9vX0hzcvqWPDA==",
+      "signed_payload_sha256": "fb5f05d2ac345e14ca7833b844455d5ecc509304fbca83376e796b299d57e2bb"
+    },
+    "vehicle_id": "11111111-1111-4111-8111-111111111111"
+  }
+}

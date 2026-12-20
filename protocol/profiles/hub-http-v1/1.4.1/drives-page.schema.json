@@ -1,0 +1,672 @@
+{
+  "$defs": {
+    "address_provenance": {
+      "properties": {
+        "endpoint_host": {
+          "anyOf": [
+            {
+              "maxLength": 65536,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "language": {
+          "anyOf": [
+            {
+              "maxLength": 65536,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "licence": {
+          "anyOf": [
+            {
+              "maxLength": 65536,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "looked_up_at_ms": {
+          "anyOf": [
+            {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "maxLength": 65536,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "enum": [
+            "import",
+            "geocoder",
+            "manual"
+          ]
+        }
+      },
+      "required": [
+        "source",
+        "provider",
+        "endpoint_host",
+        "language",
+        "licence",
+        "looked_up_at_ms"
+      ],
+      "type": "object"
+    },
+    "drive": {
+      "properties": {
+        "ascent": {
+          "anyOf": [
+            {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of ascent_m; carries the same value."
+        },
+        "ascent_m": {
+          "anyOf": [
+            {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "descent": {
+          "anyOf": [
+            {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of descent_m; carries the same value."
+        },
+        "descent_m": {
+          "anyOf": [
+            {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "distance_km": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "duration_min": {
+          "anyOf": [
+            {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "efficiency": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end_address": {
+          "anyOf": [
+            {
+              "maxLength": 65536,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end_address_provenance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/address_provenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end_battery_range_km": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end_date_ms": {
+          "deprecated": true,
+          "description": "Deprecated alias of ended_at_ms; carries the same value.",
+          "format": "int64",
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "end_geofence": {
+          "anyOf": [
+            {
+              "maxLength": 65536,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of end_geofence_name; carries the same value."
+        },
+        "end_geofence_name": {
+          "anyOf": [
+            {
+              "maxLength": 65536,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end_ideal_battery_range_km": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end_ideal_range_km": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of end_ideal_battery_range_km; carries the same value."
+        },
+        "end_latitude": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end_longitude": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end_rated_range_km": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of end_battery_range_km; carries the same value."
+        },
+        "end_soc": {
+          "anyOf": [
+            {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ended_at_ms": {
+          "format": "int64",
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "id": {
+          "format": "int64",
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "inside_temp_avg": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of inside_temp_avg_c; carries the same value."
+        },
+        "inside_temp_avg_c": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outside_temp_avg": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of outside_temp_avg_c; carries the same value."
+        },
+        "outside_temp_avg_c": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "power_max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of power_max_kw; carries the same value."
+        },
+        "power_max_kw": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "power_min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of power_min_kw; carries the same value."
+        },
+        "power_min_kw": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "speed_max": {
+          "anyOf": [
+            {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of speed_max_kmh; carries the same value."
+        },
+        "speed_max_kmh": {
+          "anyOf": [
+            {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "start_address": {
+          "anyOf": [
+            {
+              "maxLength": 65536,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "start_address_provenance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/address_provenance"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "start_battery_range_km": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "start_date_ms": {
+          "deprecated": true,
+          "description": "Deprecated alias of started_at_ms; carries the same value.",
+          "format": "int64",
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "start_geofence": {
+          "anyOf": [
+            {
+              "maxLength": 65536,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of start_geofence_name; carries the same value."
+        },
+        "start_geofence_name": {
+          "anyOf": [
+            {
+              "maxLength": 65536,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "start_ideal_battery_range_km": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "start_ideal_range_km": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of start_ideal_battery_range_km; carries the same value."
+        },
+        "start_latitude": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "start_longitude": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "start_rated_range_km": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "deprecated": true,
+          "description": "Deprecated alias of start_battery_range_km; carries the same value."
+        },
+        "start_soc": {
+          "anyOf": [
+            {
+              "format": "int64",
+              "maximum": 9223372036854775807,
+              "minimum": -9223372036854775808,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "started_at_ms": {
+          "format": "int64",
+          "maximum": 9223372036854775807,
+          "minimum": -9223372036854775808,
+          "type": "integer"
+        },
+        "vehicle_id": {
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "vehicle_id",
+        "start_date_ms",
+        "end_date_ms",
+        "duration_min",
+        "speed_max",
+        "start_soc",
+        "end_soc",
+        "ascent",
+        "descent",
+        "distance_km",
+        "efficiency",
+        "outside_temp_avg",
+        "inside_temp_avg",
+        "power_max",
+        "power_min",
+        "start_ideal_range_km",
+        "end_ideal_range_km",
+        "start_latitude",
+        "start_longitude",
+        "end_latitude",
+        "end_longitude",
+        "start_rated_range_km",
+        "end_rated_range_km",
+        "start_address",
+        "end_address",
+        "start_geofence",
+        "end_geofence",
+        "started_at_ms",
+        "ended_at_ms",
+        "start_ideal_battery_range_km",
+        "end_ideal_battery_range_km",
+        "start_battery_range_km",
+        "end_battery_range_km",
+        "start_geofence_name",
+        "end_geofence_name",
+        "speed_max_kmh",
+        "power_max_kw",
+        "power_min_kw",
+        "outside_temp_avg_c",
+        "inside_temp_avg_c",
+        "ascent_m",
+        "descent_m"
+      ],
+      "type": "object"
+    },
+    "drive_1_4_0": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/drive"
+        }
+      ],
+      "properties": {
+        "elevation_coverage": {
+          "$ref": "#/$defs/elevation_coverage"
+        }
+      },
+      "required": [
+        "elevation_coverage"
+      ]
+    },
+    "drives_page_1_4_0": {
+      "description": "Every item on a negotiated page must include elevation_coverage.",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/drive_1_4_0"
+          },
+          "maxItems": 500,
+          "type": "array"
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items",
+        "next_cursor"
+      ],
+      "type": "object"
+    },
+    "elevation_coverage": {
+      "enum": [
+        "complete",
+        "partial",
+        "unknown"
+      ]
+    }
+  },
+  "$id": "urn:tesatlas:hub-http-v1:1.4.1:drives-page",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

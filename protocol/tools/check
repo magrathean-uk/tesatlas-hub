@@ -17,6 +17,9 @@ protocol_python="$repo_dir/.venv/bin/python"
 "$protocol_python" tools/build_hub_sync_noop_contract.py --check
 "$protocol_python" tools/build_hub_sync_14_profile.py --check
 "$protocol_python" tools/build_hub_sync_15_profile.py --check
+"$protocol_python" tools/build_hub_http_corrections.py --check
+"$protocol_python" tools/build_hub_sync_corrections.py --check
+"$protocol_python" tools/build_receiver_profile_101.py --check
 "$protocol_python" -m unittest discover -s tests -v
 ./conformance/run
 ./conformance/run --profile hub-sync-v1@1.3.1

@@ -1,0 +1,170 @@
+{
+  "cases": [
+    {
+      "base": "examples/drives-page.json",
+      "id": "page-every-item-covered",
+      "valid": true
+    },
+    {
+      "base": "examples/drives-page.json",
+      "id": "page-empty",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/items",
+          "value": []
+        }
+      ],
+      "valid": true
+    },
+    {
+      "base": "examples/drives-page.json",
+      "id": "page-with-next-cursor",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/next_cursor",
+          "value": "tqp1.opaque"
+        }
+      ],
+      "valid": true
+    },
+    {
+      "base": "examples/drives-page.json",
+      "id": "page-unknown-member-tolerated",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/items/0/future_member",
+          "value": 1
+        }
+      ],
+      "valid": true
+    },
+    {
+      "base": "examples/drives-page.json",
+      "id": "negative-first-item-lacks-coverage",
+      "mutations": [
+        {
+          "op": "delete",
+          "path": "/items/0/elevation_coverage"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "base": "examples/drives-page.json",
+      "id": "negative-last-item-lacks-coverage",
+      "mutations": [
+        {
+          "op": "delete",
+          "path": "/items/2/elevation_coverage"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "base": "examples/drives-page.json",
+      "id": "negative-null-coverage",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/items/1/elevation_coverage",
+          "value": null
+        }
+      ],
+      "valid": false
+    },
+    {
+      "base": "examples/drives-page.json",
+      "id": "negative-unknown-coverage-value",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/items/1/elevation_coverage",
+          "value": "full"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "base": "examples/drives-page.json",
+      "id": "negative-1-3-0-page",
+      "mutations": [
+        {
+          "op": "delete",
+          "path": "/items/0/elevation_coverage"
+        },
+        {
+          "op": "delete",
+          "path": "/items/1/elevation_coverage"
+        },
+        {
+          "op": "delete",
+          "path": "/items/2/elevation_coverage"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "base": "examples/drives-page.json",
+      "id": "negative-missing-next-cursor",
+      "mutations": [
+        {
+          "op": "delete",
+          "path": "/next_cursor"
+        }
+      ],
+      "valid": false
+    },
+    {
+      "base": "examples/drives-page.json",
+      "id": "negative-items-not-array",
+      "mutations": [
+        {
+          "op": "set",
+          "path": "/items",
+          "value": {}
+        }
+      ],
+      "valid": false
+    }
+  ],
+  "max_items": 500,
+  "negotiation": [
+    {
+      "id": "page-selected",
+      "page": "1.4.1",
+      "request_headers": {
+        "x-teslatlas-http-profile": [
+          "hub-http-v1@1.4.0"
+        ]
+      }
+    },
+    {
+      "id": "page-no-header",
+      "page": "1.3.0",
+      "request_headers": {}
+    },
+    {
+      "id": "page-other-value",
+      "page": "1.3.0",
+      "request_headers": {
+        "x-teslatlas-http-profile": [
+          "hub-http-v1@1.3.0"
+        ]
+      }
+    },
+    {
+      "id": "page-repeated-header",
+      "page": "1.3.0",
+      "request_headers": {
+        "x-teslatlas-http-profile": [
+          "hub-http-v1@1.4.0",
+          "hub-http-v1@1.4.0"
+        ]
+      }
+    }
+  ],
+  "schema": "drives-page.schema.json#/$defs/drives_page_1_4_0"
+}

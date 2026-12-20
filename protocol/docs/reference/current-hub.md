@@ -21,6 +21,31 @@ request header, SSE stream, vehicle command route, or metadata CRUD. It serves
 vehicle, current-state, drive, charge, charge-sample and position pages (see
 below).
 
+## Corrections for HTTP clients
+
+Apply [HTTP 1.3.2](../../profiles/hub-http-v1/1.3.2/profile.json) to the
+1.3.0 contract, retaining the [readiness correction](#readiness-correction).
+Use the [response schemas](../../profiles/hub-http-v1/1.3.2/openapi.json)
+by status. A ready response is HTTP 200 with `status` set to `ready`. A
+JSON 503 response has `status` set to `not_ready` and carries a reason.
+A timeout can instead return an empty 503 with no content type.
+
+A pairing claim requires `secret` and `device_name`. The Hub ignores other
+JSON members. They count towards the 4,096-byte limit on the whole body.
+See the [claim schema](../../profiles/hub-http-v1/1.3.2/auth.schema.json).
+
+The [manifest selection rules](../../profiles/hub-http-v1/1.3.2/sync-scoping.json)
+scope the detached signature and the full-snapshot instructions for schema 2.2
+to legacy manifest requests. A negotiated manifest follows the selected sync
+profile. The signed GET no-op response retains its detached signature.
+
+For a drives request selecting `hub-http-v1@1.4.0`, apply the
+[HTTP 1.4.1 page schema](../../profiles/hub-http-v1/1.4.1/drives-page.schema.json)
+at `#/$defs/drives_page_1_4_0`. Every drive must have `elevation_coverage`,
+even when the value is `unknown`. Requests without this selection continue
+to use the 1.3.0 page. The [drives operation](../../profiles/hub-http-v1/1.4.1/openapi.json)
+also references the original 1.3.0 errors schema.
+
 ## Retained hub-http-v1@1.2.0 contract
 
 `hub-http-v1@1.2.0` is retired as an advertised revision. Its published profile

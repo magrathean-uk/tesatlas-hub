@@ -1,0 +1,99 @@
+{
+  "$defs": {
+    "case": {
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "selection": {
+                "const": "legacy"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "manifest_signature": {
+                "const": "header"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "selection": {
+                "const": "current"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "manifest_signature": {
+                "const": "embedded"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "selection": {
+                "const": "unsupported"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "manifest_signature": {
+                "const": "none"
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "manifest_signature": {
+          "enum": [
+            "header",
+            "embedded",
+            "none"
+          ]
+        },
+        "request_headers": {
+          "$ref": "#/$defs/request_headers"
+        },
+        "selection": {
+          "enum": [
+            "legacy",
+            "current",
+            "unsupported"
+          ]
+        },
+        "valid": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "request_headers",
+        "selection",
+        "manifest_signature",
+        "valid"
+      ],
+      "type": "object"
+    },
+    "request_headers": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Header values keyed by lower-case name. A header listed once has one value.",
+      "type": "object"
+    }
+  },
+  "$id": "urn:tesatlas:hub-http-v1:1.3.2:sync-scoping",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

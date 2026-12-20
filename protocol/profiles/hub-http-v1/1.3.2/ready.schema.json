@@ -1,0 +1,45 @@
+{
+  "$defs": {
+    "not_ready_503": {
+      "description": "The only 503 body that has content. It is application/json.",
+      "properties": {
+        "reason": {
+          "enum": [
+            "catalogue_unavailable",
+            "lifecycle_quarantined",
+            "published_content_unservable",
+            "collector_absent",
+            "collector_stale",
+            "collector_auth_terminal",
+            "credential_store_error"
+          ]
+        },
+        "status": {
+          "const": "not_ready",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ready_200": {
+      "description": "The only 200 body. A 200 never carries a reason.",
+      "properties": {
+        "reason": false,
+        "status": {
+          "const": "ready",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:tesatlas:hub-http-v1:1.3.2:ready",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

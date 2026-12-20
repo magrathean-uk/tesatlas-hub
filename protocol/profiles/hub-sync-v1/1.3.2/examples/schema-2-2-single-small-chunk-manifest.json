@@ -1,0 +1,27 @@
+{
+  "fixture_id": "schema-2-2-single-small-chunk-manifest-v1",
+  "manifest": {
+    "chunks": [
+      {
+        "chunk_index": 0,
+        "pack": {
+          "compressed_bytes": 4096,
+          "object_name": "8888888888888888888888888888888888888888888888888888888888888888.sqlite.zst",
+          "sha256": "8888888888888888888888888888888888888888888888888888888888888888"
+        }
+      }
+    ],
+    "kind": "snapshot",
+    "manifest_id": "manifest_demo_000001",
+    "receipt_id": "receipt_demo_000001",
+    "schema_version": "2.2",
+    "sequence": 1,
+    "signature": {
+      "algorithm": "ed25519",
+      "key_id": "ed25519-sha256-21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9",
+      "signature": "LwX76nGImFQjgMCzum9xn3xtHtLYK2acYxVGu6C14TxiWLp6fpydtQF6hVR3k2/5WbWn8UuowqRY+qTOxBG2Dw==",
+      "signed_payload_sha256": "120b8a29d5c262aab0b546baba23c17b99596f2bc4efb44f87ccbb4f45bc4e9d"
+    },
+    "vehicle_id": "11111111-1111-4111-8111-111111111111"
+  }
+}

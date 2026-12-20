@@ -1,0 +1,11 @@
+{
+  "envelope_received_at_ms": 1800000000300,
+  "payload": {
+    "createdAt": "2027-01-15T08:00:00.200Z",
+    "name": "userPresent"
+  },
+  "record_type": "fleet_telemetry_event_v1",
+  "timestamp_ms": 1800000000200,
+  "tx_type": "alerts",
+  "txid": "edge-alert-0003"
+}

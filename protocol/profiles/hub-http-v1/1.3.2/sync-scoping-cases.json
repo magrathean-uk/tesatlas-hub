@@ -1,0 +1,104 @@
+[
+  {
+    "id": "legacy-no-selector",
+    "manifest_signature": "header",
+    "request_headers": {},
+    "selection": "legacy",
+    "valid": true
+  },
+  {
+    "id": "legacy-schema-2-2-only",
+    "manifest_signature": "header",
+    "request_headers": {
+      "x-teslatlas-supported-schemas": "2.2"
+    },
+    "selection": "legacy",
+    "valid": true
+  },
+  {
+    "id": "current-hub-sync-1-3-0",
+    "manifest_signature": "embedded",
+    "request_headers": {
+      "x-teslatlas-supported-schemas": "2.1,2.2",
+      "x-teslatlas-sync-profile": "hub-sync-v1@1.3.0"
+    },
+    "selection": "current",
+    "valid": true
+  },
+  {
+    "id": "current-hub-sync-1-4-0",
+    "manifest_signature": "embedded",
+    "request_headers": {
+      "x-teslatlas-supported-schemas": "2.1,2.2",
+      "x-teslatlas-sync-profile": "hub-sync-v1@1.4.0"
+    },
+    "selection": "current",
+    "valid": true
+  },
+  {
+    "id": "unsupported-selector-value",
+    "manifest_signature": "none",
+    "request_headers": {
+      "x-teslatlas-supported-schemas": "2.1,2.2",
+      "x-teslatlas-sync-profile": "hub-sync-v1@0.0.0"
+    },
+    "selection": "unsupported",
+    "valid": true
+  },
+  {
+    "id": "unsupported-current-without-2-1",
+    "manifest_signature": "none",
+    "request_headers": {
+      "x-teslatlas-supported-schemas": "2.2",
+      "x-teslatlas-sync-profile": "hub-sync-v1@1.3.0"
+    },
+    "selection": "unsupported",
+    "valid": true
+  },
+  {
+    "id": "unsupported-current-without-schemas",
+    "manifest_signature": "none",
+    "request_headers": {
+      "x-teslatlas-sync-profile": "hub-sync-v1@1.3.0"
+    },
+    "selection": "unsupported",
+    "valid": true
+  },
+  {
+    "id": "negative-current-with-header-signature",
+    "manifest_signature": "header",
+    "request_headers": {
+      "x-teslatlas-supported-schemas": "2.1,2.2",
+      "x-teslatlas-sync-profile": "hub-sync-v1@1.3.0"
+    },
+    "selection": "current",
+    "valid": false
+  },
+  {
+    "id": "negative-legacy-with-embedded-signature",
+    "manifest_signature": "embedded",
+    "request_headers": {},
+    "selection": "legacy",
+    "valid": false
+  },
+  {
+    "id": "negative-legacy-selector-present",
+    "manifest_signature": "header",
+    "request_headers": {
+      "x-teslatlas-supported-schemas": "2.1,2.2",
+      "x-teslatlas-sync-profile": "hub-sync-v1@1.3.0"
+    },
+    "selection": "legacy",
+    "valid": false
+  },
+  {
+    "id": "negative-unsupported-signed",
+    "manifest_signature": "header",
+    "request_headers": {
+      "x-teslatlas-supported-schemas": "2.1,2.2",
+      "x-teslatlas-sync-profile": "hub-sync-v1@0.0.0"
+    },
+    "selection": "unsupported",
+    "valid": false
+  }
+]

@@ -23,6 +23,10 @@ installed-Hub, App or SDK acceptance.
 | Hub sync `hub-sync-v1@1.5.0` | Candidate. A Hub running the live overlay serves 1.5. Other Hubs return an empty `406` for that selector. The unit suites in `./tools/check` cover the retained profile files and their digests. No runtime acceptance is claimed. |
 | Receiver envelope `receiver-v1@1.0.0` | Served by the Hub receiver route. Evidence: the independent profile tests T1 (`tests/test_receiver_profile.py`) and the Hub route tests T2 (`receiver_answers_the_profile_vectors` in `src/api/server/tests/receiver.rs`) against the same vectors. Edge delivery (`edge-delivery-v2@2.0.0`) was retired; its dated evidence below is historical. |
 
+The [contract corrections](../../README.md#contract-corrections) preserve the
+advertised versions. The offline gate checks the corrected OpenAPI references,
+linked signatures, SQLite metadata and receiver boundary cases.
+
 ## Canonical bindings
 
 | Contract | Revision | Manifest SHA-256 |
@@ -30,6 +34,12 @@ installed-Hub, App or SDK acceptance.
 | Current-Hub HTTP | `hub-http-v1@1.3.0` | `28957c2dfcca9efeefc7d7fee230ef769ee3c73833e60e0b0769d93bcf8b7221` |
 | HTTP readiness correction | `hub-http-v1@1.3.1` | `d7a0d695a7286f9497e512d0e4dbea0894d094c64abae36e4a21c9e445d53766` |
 | Current-Hub HTTP | `hub-http-v1@1.2.0` | `7aa26deeaa9052bc77e0a6f58b89422fa21ef0ec2fd53cec1adab0361db5f7e1` |
+| HTTP correction | `hub-http-v1@1.3.2` | `cc3a848dd191fdc428ad09c6bcac6f6c6a0ea0e7eaed89daa1ca86bf8e71f5af` |
+| HTTP correction | `hub-http-v1@1.4.1` | `5e668853144a0fa285d23a15fbb48772a937e329d05d94b9a21ed736fe91ad8c` |
+| Sync correction | `hub-sync-v1@1.3.2` | `9e7973fb10b3c3100391292e511ce8c3738e1862b59f217e17fbf8ddeb6dac75` |
+| Sync correction | `hub-sync-v1@1.4.1` | `64f90aec25fc4494f8c789820cc890091eeb3bc96be3246b5d25eb71bbd34c70` |
+| Sync correction | `hub-sync-v1@1.5.1` | `50c770c8de84ef0dfb8fe4ad063882a070d97e6e9ab1c9c12a7657ad1b908f6f` |
+| Receiver correction | `receiver-v1@1.0.1` | `acb4881a9f819ced31bb1cfb2fca69b5194ef4fb6a72bd32d670c74babd36579` |
 
 ## Accepted bounded evidence
 

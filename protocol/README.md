@@ -52,6 +52,36 @@ These are protocol profiles, not claims about a deployed Hub or SDK release.
 This repository contains no Hub implementation, generated SDK, or proprietary
 Tesatlas source.
 
+## Contract corrections
+
+Use the following supplements alongside the cited base directories. Keep the
+directory names and relative paths when copying them. The signatures, request
+selectors, discovery identifiers and published base digests stay unchanged.
+The patch versions identify documents. Clients continue to send the existing
+wire versions.
+
+| Supplement | Wire version | What to check |
+| --- | --- | --- |
+| [HTTP 1.3.2](profiles/hub-http-v1/1.3.2/profile.json) | 1.3.0 | Additional claim metadata, status-specific readiness bodies and legacy manifest delivery |
+| [HTTP 1.4.1](profiles/hub-http-v1/1.4.1/profile.json) | 1.4.0 | Elevation coverage on every item on a negotiated drives page |
+| [Sync 1.3.2](profiles/hub-sync-v1/1.3.2/profile.json) | 1.3.0 | Signed checkpoint and replacement examples, digest filenames and HTTP byte ranges |
+| [Sync 1.4.1](profiles/hub-sync-v1/1.4.1/profile.json) | 1.4.0 | Exact metadata keys and text values in physical delta packs |
+| [Sync 1.5.1](profiles/hub-sync-v1/1.5.1/profile.json) | 1.5.0 | Separate publication and journal retention rules |
+| [Receiver 1.0.1](profiles/receiver-v1/1.0.1/profile.json) | 1.0.0 | Integer tokens and the separate request and stored record limits |
+
+For the receiver, write `version` as the literal number `1`. Send
+`received_at_ms` and `timestamp_ms` as decimal integers with no exponent or
+fraction. An integral floating-point value can pass JSON Schema and still be
+refused by the parser. The complete request must fit in 262,144 bytes. For an
+alert or error, also check the size of the compact event record with its
+metadata. This has its own inclusive limit of 262,144 bytes. The
+[boundary examples](profiles/receiver-v1/1.0.1/cases.json) exercise both
+limits independently.
+
+Run `./tools/check` to regenerate and compare all six bundles and verify their
+examples. [Verification](docs/reference/verification.md#canonical-bindings)
+lists the SHA-256 digest of each `SHA256SUMS` file.
+
 ## Contract discipline
 
 This repository is source-neutral. Public files must be sufficient for an

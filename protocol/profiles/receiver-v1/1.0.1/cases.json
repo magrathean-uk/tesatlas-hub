@@ -1,0 +1,238 @@
+{
+  "limit_bytes": 262144,
+  "profile_id": "receiver-v1@1.0.1",
+  "sized_case_envelope": "examples/alert-envelope.json of receiver-v1@1.0.0 with tx_type and payload replaced. The payload is {\"name\":\"n\",\"pad\":\"x\" repeated pad_length}. The body is compact JSON with keys in ascending order",
+  "sized_cases": [
+    {
+      "body_bytes": 262132,
+      "description": "Stored record is exactly 262144 bytes. The body is smaller.",
+      "id": "stored-record-at-limit",
+      "outcome": "accepted",
+      "pad_length": 261957,
+      "status": 204,
+      "stored_record_bytes": 262144,
+      "tx_type": "alerts"
+    },
+    {
+      "body_bytes": 262133,
+      "description": "One more payload byte makes the stored record 262145 bytes and the request is refused although the body is under its cap.",
+      "id": "stored-record-one-over",
+      "outcome": "rejected",
+      "pad_length": 261958,
+      "status": 400,
+      "stored_record_bytes": 262145,
+      "tx_type": "alerts"
+    },
+    {
+      "body_bytes": 262144,
+      "description": "A 64-byte raw tx_type normalises to alerts, so the body reaches exactly 262144 bytes with a smaller stored record.",
+      "id": "body-at-limit",
+      "outcome": "accepted",
+      "pad_length": 261911,
+      "status": 204,
+      "stored_record_bytes": 262098,
+      "tx_type": "alerts----------------------------------------------------------"
+    },
+    {
+      "body_bytes": 262145,
+      "description": "One more payload byte makes the body 262145 bytes. The route refuses it before the handler (informative status).",
+      "id": "body-one-over",
+      "outcome": "rejected",
+      "pad_length": 261912,
+      "status": 413,
+      "stored_record_bytes": 262099,
+      "tx_type": "alerts----------------------------------------------------------"
+    }
+  ],
+  "version_token_cases": [
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":1,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "The one accepted version token.",
+      "field": "version",
+      "id": "version-integer",
+      "outcome": "accepted",
+      "status": 204,
+      "token": "1"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":1.0,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "Integral value written as 1.0: valid JSON Schema integer, rejected by the Hub.",
+      "field": "version",
+      "id": "version-decimal-point",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "1.0"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":1.00,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "Integral value written as 1.00: valid JSON Schema integer, rejected by the Hub.",
+      "field": "version",
+      "id": "version-two-decimals",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "1.00"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":1e0,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "Integral value written as 1e0: valid JSON Schema integer, rejected by the Hub.",
+      "field": "version",
+      "id": "version-exponent",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "1e0"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":1E0,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "Integral value written as 1E0: valid JSON Schema integer, rejected by the Hub.",
+      "field": "version",
+      "id": "version-upper-exponent",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "1E0"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":1.0e0,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "Integral value written as 1.0e0: valid JSON Schema integer, rejected by the Hub.",
+      "field": "version",
+      "id": "version-decimal-exponent",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "1.0e0"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":10e-1,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "Integral value written as 10e-1: valid JSON Schema integer, rejected by the Hub.",
+      "field": "version",
+      "id": "version-negative-exponent",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "10e-1"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":0.1e1,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "Integral value written as 0.1e1: valid JSON Schema integer, rejected by the Hub.",
+      "field": "version",
+      "id": "version-shifted",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "0.1e1"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":1e+0,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "Integral value written as 1e+0: valid JSON Schema integer, rejected by the Hub.",
+      "field": "version",
+      "id": "version-signed-exponent",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "1e+0"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":\"1\",\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "version token \"1\".",
+      "field": "version",
+      "id": "version-string",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "\"1\""
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":true,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "version token true.",
+      "field": "version",
+      "id": "version-boolean",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "true"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":null,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "version token null.",
+      "field": "version",
+      "id": "version-null",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "null"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":[1],\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "version token [1].",
+      "field": "version",
+      "id": "version-array",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "[1]"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":2,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "version token 2.",
+      "field": "version",
+      "id": "version-other",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "2"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":0,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "version token 0.",
+      "field": "version",
+      "id": "version-zero",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "0"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":-1,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "version token -1.",
+      "field": "version",
+      "id": "version-negative",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "-1"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":4294967297,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "version token 4294967297.",
+      "field": "version",
+      "id": "version-overflow",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "4294967297"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":01,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "01 makes the request malformed.",
+      "field": "version",
+      "id": "version-leading-zero",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "01"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":+1,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "+1 makes the request malformed.",
+      "field": "version",
+      "id": "version-plus-sign",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "+1"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300.0,\"timestamp_ms\":1800000000200,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":1,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "An integral received_at_ms written with a fraction is rejected.",
+      "field": "received_at_ms",
+      "id": "received-at-decimal-point",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "1800000000300.0"
+    },
+    {
+      "body": "{\"payload\":{\"createdAt\":\"2027-01-15T08:00:00.200Z\",\"name\":\"userPresent\"},\"received_at_ms\":1800000000300,\"timestamp_ms\":1.8000000002e12,\"tx_type\":\"alerts\",\"txid\":\"edge-alert-0003\",\"version\":1,\"vin\":\"5YJ3E1EA7KF000001\"}",
+      "description": "An integral timestamp_ms written with an exponent is rejected.",
+      "field": "timestamp_ms",
+      "id": "timestamp-exponent",
+      "outcome": "rejected",
+      "status": 400,
+      "token": "1.8000000002e12"
+    }
+  ]
+}

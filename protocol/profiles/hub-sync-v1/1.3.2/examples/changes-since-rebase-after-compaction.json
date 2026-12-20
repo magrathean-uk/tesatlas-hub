@@ -1,0 +1,50 @@
+{
+  "fixture_id": "changes-since-rebase-after-compaction-v1",
+  "response": {
+    "kind": "rebase_required",
+    "reason": "compacted",
+    "replacement": {
+      "chunks": [
+        {
+          "chunk_index": 0,
+          "pack": {
+            "compressed_bytes": 8388608,
+            "object_name": "4444444444444444444444444444444444444444444444444444444444444444.sqlite.zst",
+            "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+          }
+        },
+        {
+          "chunk_index": 1,
+          "pack": {
+            "compressed_bytes": 4096,
+            "object_name": "5555555555555555555555555555555555555555555555555555555555555555.sqlite.zst",
+            "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+          }
+        }
+      ],
+      "manifest_id": "manifest_demo_000900",
+      "manifest_schema": "2.2",
+      "receipt_id": "receipt_retained_000900",
+      "sequence": 900
+    },
+    "requested_base_manifest_schema": "2.1",
+    "requested_base_receipt_id": "receipt_demo_000042",
+    "requested_from_sequence": 42,
+    "retry_request": {
+      "base_manifest_schema": "2.2",
+      "base_receipt_id": "receipt_retained_000900",
+      "from_sequence": 900,
+      "schema_version_range": {
+        "maximum": "2.2",
+        "minimum": "2.1"
+      }
+    },
+    "signature": {
+      "algorithm": "ed25519",
+      "key_id": "ed25519-sha256-21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9",
+      "signature": "qZvEwCdiwiMa6a3opx4X2FTVG+tSsgbziAP5C+gAcQvmGQ2a6Zwj+FCNCTAbMh813cKfzdX2VE2oRYOckl2hDQ==",
+      "signed_payload_sha256": "366992de99cfa18ed61d12ac48edee9e3f23fb93f9ef8548fe2d9957a37b127c"
+    },
+    "vehicle_id": "11111111-1111-4111-8111-111111111111"
+  }
+}

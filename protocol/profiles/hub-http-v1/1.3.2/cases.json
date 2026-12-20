@@ -1,0 +1,165 @@
+[
+  {
+    "content_type": "application/json",
+    "id": "ready-200",
+    "json": {
+      "status": "ready"
+    },
+    "status": 200,
+    "valid": true
+  },
+  {
+    "empty": true,
+    "id": "timeout-503-empty",
+    "status": 503,
+    "valid": true
+  },
+  {
+    "content_type": "application/json",
+    "id": "ready-200-with-reason",
+    "json": {
+      "reason": "collector_stale",
+      "status": "ready"
+    },
+    "status": 200,
+    "valid": false
+  },
+  {
+    "content_type": "application/json",
+    "id": "not-ready-on-200",
+    "json": {
+      "reason": "collector_stale",
+      "status": "not_ready"
+    },
+    "status": 200,
+    "valid": false
+  },
+  {
+    "empty": true,
+    "id": "empty-200",
+    "status": 200,
+    "valid": false
+  },
+  {
+    "content_type": "application/json",
+    "id": "ready-on-503",
+    "json": {
+      "status": "ready"
+    },
+    "status": 503,
+    "valid": false
+  },
+  {
+    "content_type": "application/json",
+    "id": "not-ready-missing-reason",
+    "json": {
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": false
+  },
+  {
+    "content_type": "application/json",
+    "id": "not-ready-unknown-reason",
+    "json": {
+      "reason": "unknown",
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": false
+  },
+  {
+    "content_type": "application/json",
+    "empty": true,
+    "id": "empty-503-with-content-type",
+    "status": 503,
+    "valid": false
+  },
+  {
+    "content_type": "application/json",
+    "id": "empty-object-503",
+    "json": {},
+    "status": 503,
+    "valid": false
+  },
+  {
+    "content_type": "application/json",
+    "id": "other-status",
+    "json": {
+      "reason": "collector_stale",
+      "status": "not_ready"
+    },
+    "status": 500,
+    "valid": false
+  },
+  {
+    "content_type": "application/json",
+    "id": "not-ready-catalogue-unavailable",
+    "json": {
+      "reason": "catalogue_unavailable",
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": true
+  },
+  {
+    "content_type": "application/json",
+    "id": "not-ready-lifecycle-quarantined",
+    "json": {
+      "reason": "lifecycle_quarantined",
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": true
+  },
+  {
+    "content_type": "application/json",
+    "id": "not-ready-published-content-unservable",
+    "json": {
+      "reason": "published_content_unservable",
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": true
+  },
+  {
+    "content_type": "application/json",
+    "id": "not-ready-collector-absent",
+    "json": {
+      "reason": "collector_absent",
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": true
+  },
+  {
+    "content_type": "application/json",
+    "id": "not-ready-collector-stale",
+    "json": {
+      "reason": "collector_stale",
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": true
+  },
+  {
+    "content_type": "application/json",
+    "id": "not-ready-collector-auth-terminal",
+    "json": {
+      "reason": "collector_auth_terminal",
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": true
+  },
+  {
+    "content_type": "application/json",
+    "id": "not-ready-credential-store-error",
+    "json": {
+      "reason": "credential_store_error",
+      "status": "not_ready"
+    },
+    "status": 503,
+    "valid": true
+  }
+]

@@ -1,0 +1,28 @@
+{
+  "base_profile_sha256": "38b34650d19e560565f4ac1ee4999d89a21d5ed62daff0f0ef91a9c414a4f3c2",
+  "live_rules": {
+    "prose": [
+      "The single-root size exception applies only to publishing a live change. Split a splittable publication into consecutive closed steps.",
+      "Independently, the Hub MUST retain all live steps for the current head from sequence 1 or fold them into a new head before pruning. A retention rebase MUST name a different head.",
+      "Import, restore, high-water mark and regression handling remain governed by the base profile."
+    ],
+    "publication": {
+      "fits": "publish_one_step",
+      "fold_rebase_reason": "head_changed",
+      "single_root_closure_exceeds_limits": "fold_before_serving_new_head",
+      "splittable": "split_into_consecutive_root_closed_steps"
+    },
+    "retention": {
+      "before_pruning_current_head": "fold_into_new_head",
+      "fold_rebase_reason": "live_retention",
+      "requires_oversized_root": false,
+      "without_fold": "retain_all_steps_of_current_head_from_1"
+    }
+  },
+  "profile_id": "hub-sync-v1@1.5.1",
+  "replaces": [
+    "/live_rules/live_fold_only_for"
+  ],
+  "scope": "Apply the listed corrections to the base contract. Keep its request selector and capability negotiation.",
+  "wire_profile_id": "hub-sync-v1@1.5.0"
+}
