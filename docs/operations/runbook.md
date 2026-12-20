@@ -94,8 +94,11 @@ on the catalogue filesystem in an anonymous file. It needs at least
 128 MiB available and will skip an allocation that would take a working
 publisher below its two-pack minimum. The filesystem must support anonymous
 files and real preallocation. The OS releases the allocation on process
-exit. Below 8 MiB available, a collector write or heartbeat can release it
-early. The heartbeat checks whether it can reallocate at most once a minute.
+exit. Below 8 MiB available, a collector write or heartbeat releases
+16 MiB. Hub checks every recorder write while it holds the other half.
+A second reading below 8 MiB releases the rest. If the first reading is
+zero, or the file cannot be shortened, Hub releases all 32 MiB at once.
+Only the heartbeat can refill an active reserve, at most once a minute.
 
 Treat a release as urgent. Other writes can use the same space. Expand the
 volume or free space outside the Hub data, then verify durable writes,

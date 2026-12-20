@@ -6,6 +6,8 @@
 #[derive(Debug, Default)]
 struct RecordingSpace {
     file: Option<File>,
+    // Hold half for a second burst if the first release left room to write.
+    half_released: bool,
     next_attempt: Option<Instant>,
     /// While the reserve is held: the earliest next free-space probe.
     next_release_check: Option<Instant>,
@@ -13,6 +15,7 @@ struct RecordingSpace {
 
 impl RecordingSpace {
     const BYTES: u64 = 32 * 1024 * 1024;
+    const HALF: u64 = Self::BYTES / 2;
     const RELEASE_BELOW: u64 = 8 * 1024 * 1024;
     const RECHECK: Duration = Duration::from_secs(60);
     // Probing on every write costs a syscall per frame. One second still
@@ -21,7 +24,9 @@ impl RecordingSpace {
 
     /// Whether a held reserve is due its free-space probe; arms the next one.
     fn release_check_due(&mut self, now: Instant) -> bool {
-        if self.file.is_none() {
+        // While under pressure, check each write. A second burst can use
+        // the newly freed space within the normal one-second probe interval.
+        if self.file.is_none() || self.half_released {
             return true;
         }
         if self.next_release_check.is_some_and(|at| at > now) {
@@ -45,16 +50,22 @@ impl RecordingSpace {
             OFlags::TMPFILE | OFlags::EXCL | OFlags::RDWR | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR,
         )?);
-        rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, Self::BYTES)?;
-        let stat = fstat(&file)?;
-        if stat.st_nlink != 0 || file.metadata()?.blocks().saturating_mul(512) < Self::BYTES {
-            return Err(std::io::Error::other("recorder space was not allocated"));
-        }
+        Self::preallocate(&file)?;
         Ok(file)
     }
 
+    fn preallocate(file: &File) -> std::io::Result<()> {
+        rustix::fs::fallocate(file, rustix::fs::FallocateFlags::empty(), 0, Self::BYTES)?;
+        let stat = fstat(file)?;
+        if stat.st_nlink != 0 || file.metadata()?.blocks().saturating_mul(512) < Self::BYTES {
+            return Err(std::io::Error::other("recorder space was not allocated"));
+        }
+        Ok(())
+    }
+
     fn check(&mut self, database: &Path, now: Instant, may_allocate: bool) {
-        if self.file.is_none() && (!may_allocate || self.next_attempt.is_some_and(|at| at > now)) {
+        let may_allocate = may_allocate && self.next_attempt.is_none_or(|at| at <= now);
+        if self.file.is_none() && !may_allocate {
             return;
         }
         if !self.release_check_due(now) {
@@ -64,18 +75,38 @@ impl RecordingSpace {
             return;
         };
         let available = volume.f_bavail.saturating_mul(volume.f_frsize);
+        // Releasing is always allowed. Only the maintenance path may
+        // replenish a partial reserve after the cooldown.
+        if self.half_released && !may_allocate && available >= Self::RELEASE_BELOW {
+            return;
+        }
         self.update(database, now, available);
     }
 
     fn update(&mut self, database: &Path, now: Instant, available: u64) {
-        if self.file.is_some() {
+        if let Some(file) = &self.file {
             if available < Self::RELEASE_BELOW {
-                self.file = None;
+                // With no free blocks or a failed truncate, give back the
+                // whole allocation immediately. Never create a named file.
+                let keep_half =
+                    !self.half_released && available > 0 && file.set_len(Self::HALF).is_ok();
+                let released = if self.half_released || keep_half {
+                    Self::HALF
+                } else {
+                    Self::BYTES
+                };
+                if !keep_half {
+                    self.file = None;
+                }
+                self.half_released = keep_half;
                 self.next_attempt = Some(now + Self::RECHECK);
                 tracing::warn!(target:"recorder.capacity", available_bytes=available,
-                    released_bytes=Self::BYTES, "released recorder reserve under storage pressure");
+                    released_bytes=released, "released recorder reserve under storage pressure");
+                return;
             }
-            return;
+            if !self.half_released {
+                return;
+            }
         }
         self.next_attempt = Some(now + Self::RECHECK);
         // Leave room for the recorder itself. Never take a working pack
@@ -88,15 +119,30 @@ impl RecordingSpace {
         {
             return;
         }
-        match Self::allocate(database) {
-            Ok(file) => {
-                self.file = Some(file);
+        let result = if let Some(file) = &self.file {
+            // Extend the same anonymous file. Never hold two reserves at once.
+            Self::preallocate(file)
+        } else {
+            Self::allocate(database).map(|file| self.file = Some(file))
+        };
+        match result {
+            Ok(()) => {
+                self.half_released = false;
                 self.next_attempt = None;
+                self.next_release_check = None;
                 tracing::info!(target:"recorder.capacity", reserved_bytes=Self::BYTES,
                     "prepared recorder reserve");
             }
-            Err(error) => tracing::warn!(target:"recorder.capacity", kind=?error.kind(),
-                "recorder reserve unavailable"),
+            Err(error) => {
+                if let Some(file) = &self.file
+                    && file.set_len(Self::HALF).is_err()
+                {
+                    self.file = None;
+                    self.half_released = false;
+                }
+                tracing::warn!(target:"recorder.capacity", kind=?error.kind(),
+                    "recorder reserve unavailable");
+            }
         }
     }
 }
@@ -190,6 +236,43 @@ mod recording_space_tests {
     }
 
     #[test]
+    fn recording_space_survives_a_second_burst_and_rearms_only_on_maintenance() {
+        let dir = crate::private_tempdir().unwrap();
+        let db = dir.path().join("db");
+        File::create(&db).unwrap();
+        let mut space = RecordingSpace::default();
+        let now = Instant::now();
+        let held = |s: &RecordingSpace| {
+            s.file
+                .as_ref()
+                .map(|f| f.metadata().unwrap().len())
+                .unwrap_or(0)
+        };
+        space.update(&db, now, 256 * 1024 * 1024);
+        assert_eq!(held(&space), RecordingSpace::BYTES);
+        space.update(&db, now, 5 * 1024 * 1024);
+        assert_eq!(held(&space), RecordingSpace::BYTES / 2);
+        assert!(space.release_check_due(now));
+        assert!(space.release_check_due(now + Duration::from_millis(1)));
+        space.check(&db, now + Duration::from_secs(1), true);
+        assert_eq!(held(&space), RecordingSpace::BYTES / 2);
+        let later = now + RecordingSpace::RECHECK;
+        space.check(&db, later, false);
+        assert_eq!(held(&space), RecordingSpace::BYTES / 2);
+        space.check(&db, later, true);
+        assert_eq!(held(&space), RecordingSpace::BYTES);
+        let metadata = space.file.as_ref().unwrap().metadata().unwrap();
+        assert_eq!(metadata.nlink(), 0);
+        assert!(metadata.blocks() * 512 >= RecordingSpace::BYTES);
+        space.update(&db, later, 5 * 1024 * 1024);
+        space.update(&db, later, 0);
+        assert_eq!(held(&space), 0);
+        assert!(space.file.is_none());
+        space.check(&db, later, true);
+        assert!(space.file.is_none());
+    }
+
+    #[test]
     fn recording_space_leaves_constrained_volumes_and_publication_margin_alone() {
         let dir = crate::private_tempdir().unwrap();
         let store = HubStore::initialize(dir.path()).unwrap();
@@ -221,6 +304,17 @@ mod recording_space_tests {
             Instant::now(),
             RecordingSpace::RELEASE_BELOW - 1,
         );
+        assert!(space.half_released);
+        assert_eq!(
+            space.file.as_ref().unwrap().metadata().unwrap().len(),
+            RecordingSpace::HALF
+        );
+        space.update(
+            store.database_path(),
+            Instant::now(),
+            RecordingSpace::RELEASE_BELOW - 1,
+        );
         assert!(space.file.is_none());
+        assert!(!space.half_released);
     }
 }

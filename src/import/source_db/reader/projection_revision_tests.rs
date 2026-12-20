@@ -857,6 +857,13 @@ const LEDGER: &[Pin] = &[
             "Keep complete position JSON for explicit lifecycle writes, detached children and terrain repairs. Compact only private recorded children and drive closure. Imported projections and public rows stay identical.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "c3ff66f8c8e7ecbcdff9d737cdff80b9a6709e55b3b8d5c7c80a882343fca401",
+        decision: Decision::NoOutputChange(
+            "The Linux recorder releases its anonymous space reserve in stages and can restore it on maintenance. No imported rows, projection values or publication formats change.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -963,6 +970,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "6b4bc48df816d6b93aab0346dab816d58e35081262935b8ed3276055c84ac5c8",
     "eeb66abd09bd6d948424aead117ee558b31238c36e0ad522864238da4a2cc4c6",
     "41fca297945d9c5ad8501dce1e5ce0939228930386f4b61da73aeaebb87755db",
+    "ba9735e9c37e4cc16cbc1c3c1e1c9be36aa303ac374a420f19c5273dc6263885",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
