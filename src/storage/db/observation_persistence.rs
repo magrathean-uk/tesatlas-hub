@@ -105,6 +105,28 @@ fn append_observation_in_transaction(
     input: &ObservationInput,
     received_at_ms: i64,
 ) -> Result<AppendObservation, StoreError> {
+    append_observation_for(
+        transaction,
+        input,
+        received_at_ms,
+        ObservationPurpose::Current,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObservationPurpose {
+    Current,
+    // Keep the raw insert and its lifecycle change atomic. A point filling
+    // an earlier interval must never become the current sample.
+    StreamPositionGap,
+}
+
+fn append_observation_for(
+    transaction: &Transaction<'_>,
+    input: &ObservationInput,
+    received_at_ms: i64,
+    purpose: ObservationPurpose,
+) -> Result<AppendObservation, StoreError> {
     input.validate()?;
     validate_timestamp("observation received_at_ms", received_at_ms)?;
     let payload_json =
@@ -133,7 +155,8 @@ fn append_observation_in_transaction(
                     | crate::collection::source_db_current::SOURCE_DB_POSITION_RECORD_TYPE
             )
         });
-    if let Some(record_type) = record_type
+    if purpose == ObservationPurpose::Current
+        && let Some(record_type) = record_type
         && let Some(current) =
             current_observation_for_type(transaction, input.vehicle_id, record_type)?
         && (current.observed_at_ms > input.observed_at_ms
@@ -178,7 +201,9 @@ fn append_observation_in_transaction(
         payload_sha256,
     )?
     .ok_or(StoreError::ObservationMissingAfterInsert)?;
-    if let Some(record_type) = record_type {
+    if purpose == ObservationPurpose::Current
+        && let Some(record_type) = record_type
+    {
         transaction
             .execute(
                 "INSERT INTO current_observations(
@@ -308,20 +333,18 @@ fn prune_processed_observations(
     Ok(())
 }
 
-fn stream_timestamp_is_newer(
+fn stream_timestamp_in_transaction(
     transaction: &Transaction<'_>,
     vehicle_id: Uuid,
-    timestamp_ms: i64,
-) -> Result<bool, StoreError> {
-    let previous: Option<i64> = transaction
+) -> Result<Option<i64>, StoreError> {
+    transaction
         .query_row(
             "SELECT last_timestamp_ms FROM stream_watermarks WHERE vehicle_id = ?1",
             params![vehicle_id.to_string()],
             |row| row.get(0),
         )
         .optional()
-        .map_err(StoreError::Query)?;
-    Ok(previous.is_none_or(|value| timestamp_ms > value))
+        .map_err(StoreError::Query)
 }
 
 fn accept_stream_timestamp_in_transaction(

@@ -308,6 +308,24 @@ impl RecentPositions {
         self.frames.push_back((at, elevation));
     }
 
+    // Keep earlier holes available when several frames arrived out of order.
+    // Fold the oldest point into the prefix only when the bounded tail fills.
+    fn insert_missing(&mut self, at: i64, elevation: Option<i64>) -> ElevationWalk {
+        let index = self.frames.partition_point(|&(t, _)| t < at);
+        self.frames.insert(index, (at, elevation));
+        if self.frames.len() > RECENT_MOVING_POSITIONS
+            && let Some((t, height)) = self.frames.pop_front()
+        {
+            self.after_ms = t;
+            self.before.step(height);
+        }
+        let mut walk = self.before;
+        for &(_, height) in &self.frames {
+            walk.step(height);
+        }
+        walk
+    }
+
     fn insert_late(&mut self, t: i64, elevation: Option<i64>) -> ElevationWalk {
         while let Some(&(at, height)) = self.frames.front() {
             if at >= t {
@@ -426,6 +444,13 @@ impl OpenDrive {
             })
     }
 
+    fn observe_late_position(&mut self, position: &ProjectionPosition, walk: ElevationWalk) {
+        self.store_elevation_walk(walk);
+        self.position_count = self.position_count.saturating_add(1);
+        self.observe_extrema(position.speed, position.power);
+        self.observe_displacement(position.latitude, position.longitude);
+    }
+
     fn store_elevation_walk(&mut self, walk: ElevationWalk) {
         self.last_elevation = walk.reference_m;
         self.elevation_count = walk.count;
@@ -455,6 +480,76 @@ impl OpenDrive {
                 .max_displacement_m
                 .max(crate::location::great_circle_distance_m(from, to));
         }
+    }
+}
+
+// A stream can deliver a missing measurement after newer moving frames.
+// Its time must lie inside the durable moving tail of this same open drive.
+// A gap in the tail, a stop, an imported boundary or an uncertain endpoint cannot be
+// repaired by inferring a session from a late frame.
+pub(crate) const STREAM_REORDER_WINDOW_MS: i64 = 1_000;
+
+impl OpenSessionState {
+    pub(crate) fn has_stream_position_gap(&self, car_id: i64, at: i64, newest: i64) -> bool {
+        at < newest
+            && newest.saturating_sub(at) <= STREAM_REORDER_WINDOW_MS
+            && later_than(at, self.imported_drive_watermark_ms)
+            && self.last_drive_timestamp_ms == Some(newest)
+            && self.last_position_fact_ms == Some(newest)
+            && self.open_drive.as_ref().is_some_and(|open| {
+                open.car_id == car_id
+                    && open.last_motion_at_ms == Some(newest)
+                    && open.last_folded_at_ms == Some(newest)
+                    && open.last_position_date_ms == Some(newest)
+                    && open.still_checkpoint.is_none()
+                    && open.lead_checkpoints.is_empty()
+                    && open
+                        .stream_gap
+                        .as_ref()
+                        .is_some_and(|tail| tail.accepts(at, newest))
+            })
+    }
+
+    /// Add one measured position. No carry-forward, transition, endpoint,
+    /// freshness, reachability or odometer update belongs to a past point.
+    pub(crate) fn fill_stream_position_gap(
+        &mut self,
+        car_id: i64,
+        newest: i64,
+        sample: &LifecycleSample,
+    ) -> Result<Option<ProjectionPosition>, LifecycleError> {
+        let at = sample.observed_at_ms;
+        if sample.observation_id <= self.last_observation_id
+            || !self.has_stream_position_gap(car_id, at, newest)
+        {
+            return Ok(None);
+        }
+        let Ok(parsed) = parse_sample(sample) else {
+            return Ok(None);
+        };
+        if parsed.kind != SourceKind::Stream
+            || parsed.drive_timestamp_ms != at
+            || !parsed.carried.position
+            || valid_coordinates(parsed.latitude, parsed.longitude).is_none()
+            || classify_drive(&parsed, parsed.carried.motion) != DriveEvidence::Motion
+        {
+            return Ok(None);
+        }
+        let open = self.open_drive.as_mut().expect("checked open drive");
+        let Some(position) = position_from_sample(
+            allocate_hub_id(&mut self.next_position_id)?,
+            Some(open.id),
+            car_id,
+            &parsed,
+        )?
+        else {
+            return Ok(None);
+        };
+        let tail = open.stream_gap.as_mut().expect("checked moving interval");
+        let walk = tail.insert_missing(at, position.elevation);
+        open.observe_late_position(&position, walk);
+        self.last_observation_id = sample.observation_id;
+        Ok(Some(position))
     }
 }
 
@@ -517,10 +612,7 @@ fn retain_overtaken_position(
     } else {
         return Ok(());
     };
-    open.store_elevation_walk(walk);
-    open.position_count = open.position_count.saturating_add(1);
-    open.observe_extrema(position.speed, position.power);
-    open.observe_displacement(position.latitude, position.longitude);
+    open.observe_late_position(&position, walk);
     delta.open_drive_positions.push(position);
     Ok(())
 }

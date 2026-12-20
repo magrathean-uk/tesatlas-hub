@@ -637,6 +637,225 @@ fn st98_b_an_overflowed_end_keeps_the_children_with_the_row() {
 }
 
 #[test]
+fn reordered_stream_points_fill_only_holes_without_rewinding_the_car() {
+    use crate::lifecycle::drive_tests::{T0, frame, parked};
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path()).unwrap();
+    let (source, vehicle) = test_registered_vehicle(&store);
+    let moving = |offset: i64, height: i64| {
+        let mut sample = frame(
+            offset + 1,
+            T0 + offset,
+            Some("D"),
+            Some(30),
+            10.0 + offset as f64 / 1_000_000.0,
+            Some(100.0 + offset as f64 / 100_000.0),
+        );
+        sample.payload["fields"]["drive_state"]["elevation"] = serde_json::json!(height);
+        sample
+    };
+    feed_stream_samples(
+        &store,
+        &source,
+        &vehicle,
+        &[moving(0, 100), moving(750, 110), moving(1000, 100)],
+    );
+    let current = || {
+        store
+            .current_observations_for_vehicle(vehicle.vehicle_id)
+            .unwrap()
+    };
+    let before = current();
+    let state = || {
+        crate::lifecycle::OpenSessionState::decode(
+            &store
+                .load_lifecycle_state(vehicle.vehicle_id)
+                .unwrap()
+                .unwrap()
+                .open_session_json,
+        )
+        .unwrap()
+    };
+    let baseline = state();
+    let submit = |sample| {
+        store
+            .accept_stream_observation_and_lifecycle(
+                &drive_store_input(&source, &vehicle, &sample),
+                T0 + 1100,
+                1,
+            )
+            .unwrap()
+    };
+    // Two unique frames arriving in reverse order 500 and 750 ms behind.
+    for (t, h) in [(500, 90), (250, 120)] {
+        assert!(
+            matches!(
+                submit(moving(t, h)),
+                StreamObservationResult::Committed { .. }
+            ),
+            "{t}"
+        );
+        assert_eq!(
+            submit(moving(t, h + 10)),
+            StreamObservationResult::IgnoredDuplicate
+        );
+    }
+    assert_eq!(current(), before);
+    assert_eq!(
+        store.stream_watermark(vehicle.vehicle_id).unwrap(),
+        Some(T0 + 1000)
+    );
+    let after = state();
+    assert_eq!(
+        after.last_drive_timestamp_ms,
+        baseline.last_drive_timestamp_ms
+    );
+    assert_eq!(after.last_battery_fact_ms, baseline.last_battery_fact_ms);
+    assert_eq!(after.last_observed_at_ms, baseline.last_observed_at_ms);
+    let open = after.open_drive.unwrap();
+    assert_eq!(open.last_position_date_ms, Some(T0 + 1000));
+    assert_eq!(
+        open.last_odometer,
+        baseline.open_drive.unwrap().last_odometer
+    );
+    assert_eq!(open.position_count, 5);
+    assert_eq!((open.elevation_ascent, open.elevation_descent), (40, 40));
+    assert_eq!(open_position_rows(&store, &vehicle), 5);
+    drop(store);
+    let store = HubStore::open_existing(temp.path()).unwrap();
+    for t in [0, 250, 500, 750, 1000] {
+        let input = drive_store_input(&source, &vehicle, &moving(t, 130));
+        assert_eq!(
+            store
+                .accept_stream_observation_and_lifecycle(&input, T0 + 2000, 1)
+                .unwrap(),
+            StreamObservationResult::IgnoredDuplicate
+        );
+    }
+    feed_owner_samples(
+        &store,
+        &source,
+        &vehicle,
+        &[parked(9, T0 + 60_000, 10.006, Some(100.5))],
+    );
+    let history = store.materialised_history(vehicle.vehicle_id).unwrap();
+    assert_eq!(history.drives.len(), 1);
+    let mut stamps = history
+        .positions
+        .iter()
+        .map(|p| {
+            assert_eq!(p.drive_id, Some(history.drives[0].id));
+            p.date_ms - T0
+        })
+        .collect::<Vec<_>>();
+    stamps.sort_unstable();
+    assert_eq!(stamps, [0, 250, 500, 750, 1000, 60_000]);
+    let gap = drive_store_input(&source, &vehicle, &moving(375, 100));
+    assert_eq!(
+        store
+            .accept_stream_observation_and_lifecycle(&gap, T0 + 61_000, 1)
+            .unwrap(),
+        StreamObservationResult::IgnoredDuplicate
+    );
+}
+
+#[test]
+fn reordered_stream_points_refuse_unproven_motion_or_an_old_window() {
+    use crate::lifecycle::drive_tests::{T0, frame};
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path()).unwrap();
+    let (source, vehicle) = test_registered_vehicle(&store);
+    let sample = |t: i64, gear| frame(t + 1, T0 + t, Some(gear), Some(35), 10.002, Some(100.1));
+    feed_stream_samples(
+        &store,
+        &source,
+        &vehicle,
+        &[sample(0, "D"), sample(1500, "D"), sample(2000, "D")],
+    );
+    let before = store
+        .load_lifecycle_state(vehicle.vehicle_id)
+        .unwrap()
+        .unwrap();
+    let input = |t, gear| drive_store_input(&source, &vehicle, &sample(t, gear));
+    let mut missing = input(1750, "D");
+    missing.payload["fields"]["drive_state"]["latitude"] = serde_json::Value::Null;
+    missing.payload["fields"]["drive_state"]["est_lat"] = serde_json::Value::Null;
+    for (value, id) in [
+        (input(999, "D"), 1),
+        (input(1750, "P"), 1),
+        (input(1750, "D"), 2),
+        (input(1500, "D"), 1),
+        (missing, 1),
+    ] {
+        assert_eq!(
+            store
+                .accept_stream_observation_and_lifecycle(&value, T0 + 2100, id)
+                .unwrap(),
+            StreamObservationResult::IgnoredDuplicate
+        );
+    }
+    assert_eq!(open_position_rows(&store, &vehicle), 3);
+    assert_eq!(
+        store
+            .load_lifecycle_state(vehicle.vehicle_id)
+            .unwrap()
+            .unwrap()
+            .open_session_json,
+        before.open_session_json
+    );
+    assert!(matches!(
+        store
+            .accept_stream_observation_and_lifecycle(&input(1000, "D"), T0 + 2100, 1)
+            .unwrap(),
+        StreamObservationResult::Committed { .. }
+    ));
+}
+
+#[test]
+fn reordered_stream_points_rollback_before_a_single_retry() {
+    use crate::lifecycle::drive_tests::{T0, frame};
+    for point in [
+        StreamFaultPoint::RawInsert,
+        StreamFaultPoint::LifecycleWrite,
+        StreamFaultPoint::WatermarkUpdate,
+        StreamFaultPoint::Commit,
+    ] {
+        let temp = crate::private_tempdir().unwrap();
+        let store = HubStore::initialize(temp.path()).unwrap();
+        let (source, vehicle) = test_registered_vehicle(&store);
+        let sample = |t| frame(t + 1, T0 + t, Some("D"), Some(35), 10.002, Some(100.1));
+        feed_stream_samples(&store, &source, &vehicle, &[sample(0), sample(750)]);
+        let late = drive_store_input(&source, &vehicle, &sample(250));
+        store.inject_stream_fault(point);
+        assert!(
+            store
+                .accept_stream_observation_and_lifecycle(&late, T0 + 900, 1)
+                .is_err()
+        );
+        drop(store);
+        let store = HubStore::open_existing(temp.path()).unwrap();
+        assert_eq!(open_position_rows(&store, &vehicle), 2);
+        assert_eq!(
+            store.stream_watermark(vehicle.vehicle_id).unwrap(),
+            Some(T0 + 750)
+        );
+        assert!(matches!(
+            store
+                .accept_stream_observation_and_lifecycle(&late, T0 + 1000, 1)
+                .unwrap(),
+            StreamObservationResult::Committed { .. }
+        ));
+        assert_eq!(open_position_rows(&store, &vehicle), 3);
+        assert_eq!(
+            store
+                .accept_stream_observation_and_lifecycle(&late, T0 + 1001, 1)
+                .unwrap(),
+            StreamObservationResult::IgnoredDuplicate
+        );
+    }
+}
+
+#[test]
 fn a_stream_position_overtaken_by_a_newer_poll_survives_restart_and_close() {
     use crate::lifecycle::drive_tests::{T0, driving, frame, parked};
     let temp = crate::private_tempdir().expect("tempdir");

@@ -635,20 +635,39 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        if !stream_timestamp_is_newer(&transaction, input.vehicle_id, input.observed_at_ms)? {
+        let delayed = stream_timestamp_in_transaction(&transaction, input.vehicle_id)?
+            .filter(|&last| input.observed_at_ms <= last);
+        // Equal timestamps and old replays take the read-only fast path.
+        if let Some(last) = delayed
+            && (last == input.observed_at_ms
+                || last.saturating_sub(input.observed_at_ms)
+                    > crate::lifecycle::STREAM_REORDER_WINDOW_MS)
+        {
             transaction.commit().map_err(StoreError::LifecycleWrite)?;
             return Ok(StreamObservationResult::IgnoredDuplicate);
         }
-        self.maybe_stream_fault(StreamFaultPoint::RawInsert)?;
-        let appended = append_observation_in_transaction(&transaction, input, received_at_ms)?;
-
-        self.maybe_stream_fault(StreamFaultPoint::LifecycleWrite)?;
         let existing = load_lifecycle_state_in_transaction(&transaction, input.vehicle_id)?;
         let mut state = match existing.as_ref() {
             Some(record) => crate::lifecycle::OpenSessionState::decode(&record.open_session_json)
                 .map_err(|_| StoreError::InvalidLifecycleSession)?,
             None => crate::lifecycle::OpenSessionState::new(),
         };
+        let purpose = if let Some(last) = delayed {
+            if !state.has_stream_position_gap(car_id, input.observed_at_ms, last)
+                || existing
+                    .as_ref()
+                    .is_none_or(|record| record.quarantined || record.car_id != car_id)
+            {
+                transaction.commit().map_err(StoreError::LifecycleWrite)?;
+                return Ok(StreamObservationResult::IgnoredDuplicate);
+            }
+            ObservationPurpose::StreamPositionGap
+        } else {
+            ObservationPurpose::Current
+        };
+        self.maybe_stream_fault(StreamFaultPoint::RawInsert)?;
+        let appended = append_observation_for(&transaction, input, received_at_ms, purpose)?;
+        self.maybe_stream_fault(StreamFaultPoint::LifecycleWrite)?;
         // Do not rehydrate full open child collections on every observation.
         // Aggregates in open_session_json plus lifecycle_open_rows are enough
         // for incremental extend; commit reloads children only when a session
@@ -661,6 +680,14 @@ impl HubStore {
         )?;
         let mut delta = crate::lifecycle::LifecycleDelta::default();
         let mut quarantined = existing.as_ref().is_some_and(|record| record.quarantined);
+        if delayed.is_some()
+            && (!appended.inserted
+                || observations.len() != 1
+                || observations[0].observation_id != appended.observation.observation_id)
+        {
+            // Roll back the tentative insert. Never skip a pending observation.
+            return Ok(StreamObservationResult::IgnoredDuplicate);
+        }
         for observation in observations {
             let sample = crate::lifecycle::LifecycleSample {
                 observation_id: observation.observation_id,
@@ -668,6 +695,17 @@ impl HubStore {
                 vehicle_state: observation_vehicle_state(&observation.payload),
                 payload: observation.payload,
             };
+            if let Some(last) = delayed {
+                let Some(point) = state
+                    .fill_stream_position_gap(car_id, last, &sample)
+                    .map_err(StoreError::LifecycleProjection)?
+                else {
+                    // No valid measurement. Drop the transaction with its raw row.
+                    return Ok(StreamObservationResult::IgnoredDuplicate);
+                };
+                delta.open_drive_positions.push(point);
+                continue;
+            }
             let step = crate::lifecycle::apply_sample(state, car_id, &sample)
                 .map_err(StoreError::LifecycleProjection)?;
             #[cfg(target_os = "linux")]

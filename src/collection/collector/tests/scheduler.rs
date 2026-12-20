@@ -93,6 +93,11 @@ fn stream_watermark_rejects_duplicate_and_old_frames_after_restart() {
     assert!(context.queue_lagging);
     context.report_ingestion_health(first_timestamp + 13_000, Duration::from_millis(500));
     assert!(!context.queue_lagging);
+    context.report_ingestion_health(first_timestamp + 12_500, Duration::from_millis(400));
+    assert_eq!(
+        context.last_stream_timestamp_ms,
+        Some(first_timestamp + 13_000)
+    );
 }
 
 #[test]

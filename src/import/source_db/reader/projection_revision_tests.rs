@@ -808,6 +808,13 @@ const LEDGER: &[Pin] = &[
             "A first history import short of the whole-stage estimate can admit each immutable pack with the existing transient and free-space reserves. Both enabled layouts use the same stage, verification, manifest and atomic admission.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "95df23eab205892cbb1a2532bca4acebfc7cdcdf40374b2cd47f916e66edd680",
+        decision: Decision::NoOutputChange(
+            "Only a live stream writer can fill a missing recent point between committed moving positions. History capture, source interpretation, import projections and immutable pack contents for the same source rows are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -907,6 +914,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "67e542475e105fd87fd71d6ae843ae73cabdd4b966916baed4e5fda045e02b20",
     "198776e24e714ecf702a58b92479e2bacfa6abb1b500b5adec0ee9a3622938d6",
     "a1483ee25bd41262aa80b9e7456b2fae54f2370ac73c756fc075a7dd1d9f8543",
+    "4c162435dd30d71ceb60b82333607c813d8e8756b369e173e0ef8cb7a7946835",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
