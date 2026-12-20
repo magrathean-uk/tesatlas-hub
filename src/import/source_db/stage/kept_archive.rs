@@ -2,8 +2,8 @@
 
 //! The compact kept replay base of a vehicle's import (DEC-250): one
 //! versioned, immutable, zstd-compressed image of the sealed physical stage,
-//! made from a private `VACUUM INTO` candidate whose integrity and logical
-//! digest are checked before it is compressed. A handback that has to plan
+//! made from a freshly sealed image or a private `VACUUM INTO` candidate.
+//! Both receive integrity and logical checks. A handback that has to plan
 //! decodes it, bounded, straight into one owned writable sealed working
 //! stage and authenticates the decoded rows before any edit.
 //!
@@ -88,7 +88,7 @@ pub(crate) struct KeptArchiveReceipt {
     pub(crate) logical: Sha256Digest,
     /// The sealed stage file's length the archive was made from.
     pub(crate) raw_bytes: u64,
-    /// The most scratch the build held at once: candidate plus archive.
+    /// Peak extra space for the archive and any separate vacuumed image.
     pub(crate) peak_scratch_bytes: u64,
 }
 
@@ -227,7 +227,96 @@ fn io(error: std::io::Error) -> SourceDbStageError {
     SourceDbStageError::Durability(error)
 }
 
+/// A new capture only appends source rows. This marker belongs to the
+/// creating handle, never to a reopened, edited or restored stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CaptureImage {
+    length: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
 impl SourceDbStage {
+    pub(super) fn capture_image(&self) -> Result<CaptureImage, SourceDbStageError> {
+        use std::os::unix::fs::MetadataExt;
+        self.verify_path_identity()?;
+        let file = std::fs::File::from(
+            self.file_descriptor
+                .as_fd()
+                .try_clone_to_owned()
+                .map_err(io)?,
+        );
+        let metadata = file.metadata().map_err(io)?;
+        Ok(CaptureImage {
+            length: metadata.len(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+
+    /// Before the first publication, a sealed insert-only capture with no
+    /// free pages can supply the image itself. Reopen it independently and
+    /// check exactly the same accounting, integrity and rows as a vacuumed
+    /// candidate. The original stage remains owned by the caller.
+    pub(crate) fn write_import_archive(
+        &self,
+        kept_dir: impl AsRef<Path>,
+        file_name: &str,
+        identity: KeptArchiveIdentity,
+    ) -> Result<KeptArchiveReceipt, SourceDbStageError> {
+        let Some(image) = self.fresh_seal else {
+            return self.write_kept_archive(kept_dir, file_name, identity);
+        };
+        if self.capture_image()? != image {
+            return Err(SourceDbStageError::KeptArchiveInvalid(
+                "the sealed capture changed",
+            ));
+        }
+        let stats = self.stats()?;
+        let (pages, size, free): (u32, u32, u32) = self.connection.query_row(
+            "SELECT page_count, page_size, freelist_count
+               FROM pragma_page_count, pragma_page_size, pragma_freelist_count",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        if free != 0 || u64::from(pages) * u64::from(size) != image.length {
+            return self.write_kept_archive(kept_dir, file_name, identity);
+        }
+        let kept = ensure_private_directory(kept_dir.as_ref())?;
+        let required = compressed_bound(image.length)
+            .and_then(|bound| bound.checked_add(stats.limits.minimum_free_bytes))
+            .ok_or(SourceDbStageError::StageCapacityOverflow)?;
+        super::ensure_stage_room(&kept.path, required)?;
+        let logical = self.sealed_logical_digest()?;
+        let candidate = Self::open_sealed(&self.path)?;
+        if candidate.file_identity != self.file_identity
+            || candidate.stats()? != stats
+            || candidate.sealed_logical_digest()? != logical
+            || self.capture_image()? != image
+        {
+            return Err(SourceDbStageError::KeptArchiveInvalid(
+                "the independently opened capture differs from the sealed stage",
+            ));
+        }
+        crash_point("candidate");
+        let receipt = self.compress_into(
+            &kept,
+            file_name,
+            KeptArchiveHeader {
+                format: KEPT_ARCHIVE_FORMAT,
+                identity,
+                logical: *logical.as_bytes(),
+                decoded_bytes: image.length,
+                limits: stats.limits,
+            },
+        )?;
+        Ok(KeptArchiveReceipt {
+            raw_bytes: image.length,
+            peak_scratch_bytes: receipt.bytes,
+            ..receipt
+        })
+    }
+
     /// Writes this sealed physical stage's kept archive as `file_name` in
     /// the private directory `kept_dir`, durably (file and directory synced)
     /// and complete or not at all: it is written under a partial name and
@@ -370,6 +459,13 @@ impl SourceDbStage {
                 }
                 encoder.write_all(&buffer[..read]).map_err(io)?;
                 offset += read as u64;
+            }
+            if let Some(image) = self.fresh_seal
+                && self.capture_image()? != image
+            {
+                return Err(SourceDbStageError::KeptArchiveInvalid(
+                    "the sealed capture changed during compression",
+                ));
             }
             if offset != header.decoded_bytes {
                 return Err(SourceDbStageError::KeptArchiveInvalid(
@@ -861,6 +957,85 @@ mod tests {
     }
 
     #[test]
+    fn kept_archive_fresh_capture_needs_only_the_compression_bound_and_reserve() {
+        let root = crate::private_tempdir().expect("root");
+        let reserve = 2 * 1024 * 1024;
+        let (stage, _) = synthetic_stage_with_reserve(root.path(), 3_000, reserve);
+        let required = compressed_bound(stage.file_bytes().unwrap()).unwrap() + reserve;
+        let directory = kept_dir(root.path());
+        let write = || stage.write_import_archive(&directory, "fresh.kept", IDENTITY);
+        super::super::STAGE_AVAILABLE.with(|space| space.set(Some(required - 1)));
+        let refused = write();
+        super::super::STAGE_AVAILABLE.with(|space| space.set(None));
+        assert!(matches!(
+            refused,
+            Err(SourceDbStageError::InsufficientFreeSpace { required: bytes, available })
+                if bytes == required && available == required - 1
+        ));
+        assert!(!directory.join("fresh.kept").exists());
+        super::super::STAGE_AVAILABLE.with(|space| space.set(Some(required)));
+        let saved = write();
+        super::super::STAGE_AVAILABLE.with(|space| space.set(None));
+        let saved = saved.expect("fresh archive");
+        assert_eq!(saved.peak_scratch_bytes, saved.bytes);
+        assert_eq!(saved.decoded_bytes, stage.file_bytes().unwrap());
+        assert_eq!(saved.logical, stage.sealed_content_digest().unwrap());
+        assert!(staging_files(root.path()).is_empty());
+        let decoded = SourceDbStage::decode_kept_archive(
+            &directory,
+            "fresh.kept",
+            record(&saved, &expected(&saved)),
+        )
+        .expect("decode new archive using the existing format");
+        assert_eq!(decoded.sealed_content_digest().unwrap(), saved.logical);
+        assert_eq!(dump(&decoded), dump(&stage));
+        assert_eq!(decoded.stats().unwrap(), stage.stats().unwrap());
+        let copied = decoded
+            .write_import_archive(&directory, "copy.kept", IDENTITY)
+            .unwrap();
+        assert_eq!(
+            copied.peak_scratch_bytes,
+            copied.bytes + copied.decoded_bytes
+        );
+    }
+
+    #[test]
+    fn kept_archive_edited_capture_still_uses_a_private_compacted_candidate() {
+        let root = crate::private_tempdir().expect("root");
+        let (mut stage, _) = synthetic_stage(root.path(), 3_000);
+        stage
+            .edit_sealed::<SourceDbStageError>(|edit| edit.delete(SourceDbStageTable::Charges, 1))
+            .expect("remove a source row");
+        let saved = stage
+            .write_import_archive(kept_dir(root.path()), "edited.kept", IDENTITY)
+            .unwrap();
+        assert_eq!(saved.peak_scratch_bytes, saved.bytes + saved.decoded_bytes);
+        assert_eq!(saved.logical, stage.sealed_content_digest().unwrap());
+    }
+
+    #[test]
+    fn kept_archive_rejects_an_image_changed_during_compression() {
+        let root = crate::private_tempdir().expect("root");
+        let (stage, _) = synthetic_stage(root.path(), 3_000);
+        let directory = kept_dir(root.path());
+        let path = stage.path().to_path_buf();
+        ON_KEPT_ARCHIVE_ENCODE.with(|hook| {
+            hook.replace(Some(Box::new(move || {
+                let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+                // Same length, different contents. A length check alone misses this.
+                file.write_all_at(b"damage", 0).unwrap();
+            })));
+        });
+        let result = stage.write_import_archive(&directory, "bad.kept", IDENTITY);
+        assert!(matches!(
+            result,
+            Err(SourceDbStageError::KeptArchiveInvalid(_))
+        ));
+        assert!(!directory.join("bad.kept").exists());
+        assert!(!directory.join("bad.kept.partial").exists());
+    }
+
+    #[test]
     fn kept_archive_round_trip_preserves_rows_digest_and_binding() {
         let root = crate::private_tempdir().expect("root");
         let (stage, _) = synthetic_stage(root.path(), 3_000);
@@ -1095,17 +1270,31 @@ mod tests {
 
     #[test]
     fn kept_archive_build_crash_points_never_name_a_partial_archive() {
-        for point in ["candidate", "partial"] {
+        for (point, direct) in [
+            ("candidate", false),
+            ("partial", false),
+            ("candidate", true),
+            ("partial", true),
+        ] {
             let root = crate::private_tempdir().expect("root");
             let (stage, _) = synthetic_stage(root.path(), 500);
+            let write = || {
+                if direct {
+                    stage.write_import_archive(kept_dir(root.path()), "base.kept", IDENTITY)
+                } else {
+                    stage.write_kept_archive(kept_dir(root.path()), "base.kept", IDENTITY)
+                }
+            };
             KEPT_ARCHIVE_CRASH_AT.with(|at| at.set(Some(point)));
-            let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = stage.write_kept_archive(kept_dir(root.path()), "base.kept", IDENTITY);
-            }));
+            let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(write));
             KEPT_ARCHIVE_CRASH_AT.with(|at| at.set(None));
             assert!(crashed.is_err());
             assert!(!kept_dir(root.path()).join("base.kept").exists(), "{point}");
-            assert_eq!(staging_files(root.path()).len(), 1, "{point}: the candidate");
+            assert_eq!(
+                staging_files(root.path()).len(),
+                usize::from(!direct),
+                "{point}"
+            );
             assert_eq!(
                 kept_dir(root.path()).join("base.kept.partial").exists(),
                 point == "partial",
@@ -1113,9 +1302,7 @@ mod tests {
             );
             // The next build over the leftovers succeeds.
             std::fs::remove_file(kept_dir(root.path()).join("base.kept.partial")).ok();
-            stage
-                .write_kept_archive(kept_dir(root.path()), "base.kept", IDENTITY)
-                .expect("rebuilt");
+            write().expect("rebuilt");
         }
     }
 

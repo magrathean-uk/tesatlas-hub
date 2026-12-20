@@ -268,6 +268,7 @@ pub struct SourceDbStage {
     path: PathBuf,
     connection: Connection,
     writable: bool,
+    fresh_seal: Option<kept_archive::CaptureImage>,
     format: SourceDbStageFormat,
     file_identity: StageFileIdentity,
     directory: PrivateDirectory,
@@ -389,6 +390,7 @@ impl SourceDbStage {
             path,
             connection,
             writable: true,
+            fresh_seal: None,
             format,
             file_identity,
             directory: staging_dir,
@@ -433,6 +435,7 @@ impl SourceDbStage {
             path,
             connection,
             writable: false,
+            fresh_seal: None,
             format,
             file_identity,
             directory: stage_path.directory,
@@ -492,6 +495,7 @@ impl SourceDbStage {
             path,
             connection,
             writable: _,
+            fresh_seal: _,
             format: _,
             file_identity,
             directory,
@@ -918,6 +922,9 @@ impl SourceDbStage {
         .map_err(SourceDbStageError::Durability)?;
         transaction.commit()?;
         self.verify_integrity()?;
+        if self.format == SourceDbStageFormat::PhysicalV3 {
+            self.fresh_seal = Some(self.capture_image()?);
+        }
         self.stats()
     }
 

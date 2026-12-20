@@ -364,7 +364,7 @@ fn capture_import_publication(
         let updates_bytes =
             serde_json::to_vec(&CapturedUpdatesV2_2::of(updates)).map_err(|error| error.to_string())?;
         let receipt = stage
-            .write_kept_archive(
+            .write_import_archive(
                 &directory,
                 &kept_archive_name(vehicle_id, generation),
                 kept_archive_identity(binding),

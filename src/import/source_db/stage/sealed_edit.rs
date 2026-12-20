@@ -107,6 +107,7 @@ impl SourceDbStage {
             return Err(SourceDbStageError::StageNotSealed.into());
         }
         self.reserve_sealed_edit(stats.limits)?;
+        self.fresh_seal = None;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
