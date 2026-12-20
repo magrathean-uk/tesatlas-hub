@@ -700,9 +700,10 @@ fn explicit_position_writes_preserve_null_fields_in_the_catalogue_and_journal() 
     let (_temp, store) = try_test_store().unwrap();
     let (_, vehicle) = test_registered_vehicle(&store);
     let id = vehicle.vehicle_id;
-    let points = vec![
+    let points = [
         r88_position(1, None, R88_T0),
         r88_position(2, Some(1), R88_T0 + 500),
+        r88_position(3, Some(1), R88_T0 + 750),
     ];
     store
         .commit_lifecycle_delta(&LifecycleCommit {
@@ -714,7 +715,8 @@ fn explicit_position_writes_preserve_null_fields_in_the_catalogue_and_journal() 
             updated_at_ms: 2_000,
             delta: &crate::lifecycle::LifecycleDelta {
                 drives: vec![r88_drive_row(1, R88_T0, R88_T0 + 1_000)],
-                positions: points.clone(),
+                positions: points[..2].to_vec(),
+                open_drive_positions: points[2..].to_vec(),
                 ..Default::default()
             },
         })

@@ -461,7 +461,17 @@ impl HubStore {
             );
             positions_written += 1;
         }
+        // When a close also moves or rewrites a position, the terrain
+        // consumer compares the complete group of journal rows, including
+        // children from later pages. Keep that whole drive in full form.
+        let rewritten_drives = delta
+            .positions
+            .iter()
+            .filter_map(|position| position.drive_id)
+            .chain(delta.recompute_drive_ids.iter().copied())
+            .collect::<std::collections::HashSet<_>>();
         for drive in &delta.drives {
+            let compact = !rewritten_drives.contains(&drive.id);
             drain_open_child_pages(
                 transaction,
                 &vehicle_key,
@@ -478,7 +488,7 @@ impl HubStore {
                     if position.date_ms > drive.end_date_ms {
                         position.drive_id = None;
                     }
-                    let applied = if position.drive_id == Some(drive.id) {
+                    let applied = if compact && position.drive_id == Some(drive.id) {
                         let json =
                             serde_json::to_string(&Self::recorder_position_value(&position)?)
                                 .map_err(StoreError::SerializeLifecycleRow)?;
@@ -669,7 +679,7 @@ impl HubStore {
 
     /// Only for private recorder rows. A stream position often has no
     /// climate, heater or tyre readings. Omit those nulls from the open
-    /// row and the paired materialised and journal rows at drive close.
+    /// row and its copies on a plain drive close.
     /// Previous readers decode an omitted option as None. Keep the parent
     /// link explicit even for a standalone position. Public rows and both
     /// sync layouts still use the ordinary ProjectionPosition serialiser.

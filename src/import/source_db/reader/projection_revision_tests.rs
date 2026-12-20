@@ -864,6 +864,13 @@ const LEDGER: &[Pin] = &[
             "The Linux recorder releases its anonymous space reserve in stages and can restore it on maintenance. No imported rows, projection values or publication formats change.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "b6f28420f6e049f573e97843688d0e1b873e792e0fa4230e893d211dc3d9b4a3",
+        decision: Decision::NoOutputChange(
+            "Terrain rewrites retain full private JSON on every close page for that drive. Typed positions and imported projections stay identical.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -971,6 +978,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "eeb66abd09bd6d948424aead117ee558b31238c36e0ad522864238da4a2cc4c6",
     "41fca297945d9c5ad8501dce1e5ce0939228930386f4b61da73aeaebb87755db",
     "ba9735e9c37e4cc16cbc1c3c1e1c9be36aa303ac374a420f19c5273dc6263885",
+    "a74ad4eb19b07f0e026dad1253d1d777d60ac89f1f41b8ef9fdcb539934cc933",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
