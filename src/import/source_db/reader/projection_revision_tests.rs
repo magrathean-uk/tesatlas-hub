@@ -752,6 +752,13 @@ const LEDGER: &[Pin] = &[
             "Live callers start the predecessor retention window at commit instead of at the sample time, and charge preflight reads each run of samples with a shared parent once. Retention timing and read cost change; the fragments, packs and served bytes for the same source rows do not.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "8ab88d82d3dbc4e1bb5584cfb2077cd8d0100859c96e1c25952b795b87f8f8d0",
+        decision: Decision::NoOutputChange(
+            "Import moves the same lineage heads in one transaction and preserves every projection row. Only private staging, archive compression and cleanup change. Reuse requires an identical checkpoint and limits. Captured rows, session boundaries and the published packs for those rows stay the same.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -843,6 +850,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "361c1ffe8be8b18c2530e0bccd321f2a817acb2d959110500ffe52cbf82f42e7",
     "0127d1231fdde0f1c4bca56c616f1514d4863d0f2fcfd8b8b1acf7b9bab81d07",
     "4fd37dccbc863281fb8c4cdc194b19036219359f2b12cc129fba76d4eae2449b",
+    "16b782e994bb24f9178d16ab3e0f9f827a43c221348e10308f49b5b60712353e",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
