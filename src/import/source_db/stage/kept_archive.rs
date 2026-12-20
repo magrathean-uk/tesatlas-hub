@@ -36,6 +36,7 @@ pub(crate) const KEPT_ARCHIVE_FORMAT: u32 = 1;
 const KEPT_ARCHIVE_MAGIC: [u8; 8] = *b"HUBKEPT\n";
 const HEADER_BYTES: usize = 8 + 4 + 16 + 32 + 32 + 8 * 4;
 const BLOCK_BYTES: usize = 1024 * 1024;
+const ARCHIVE_MARGIN: u64 = 1024 * 1024;
 // SQLite rows repeat their field names locally. A one MiB window
 // bounds the encoder and the history needed by a streaming restore.
 // Leave the decoder's 128 MiB allowance intact for existing archives.
@@ -171,15 +172,28 @@ impl KeptArchiveHeader {
     }
 }
 
-/// Counts and hashes every byte written through it.
+#[derive(PartialEq, Eq)]
+struct ArchiveFrame {
+    digest: Sha256Digest,
+    bytes: u64,
+}
+
+/// Counts and hashes every byte. A measured frame cannot grow on the way
+/// to disk, even if a later check would have caught a different image.
 struct HashingWriter<W> {
     inner: W,
+    limit: u64,
     hash: Sha256,
     bytes: u64,
 }
 
 impl<W: Write> Write for HashingWriter<W> {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        if buffer.len() as u64 > self.limit - self.bytes {
+            return Err(std::io::Error::other(
+                "kept archive exceeds the measured length",
+            ));
+        }
         let written = self.inner.write(buffer)?;
         self.hash.update(&buffer[..written]);
         self.bytes += written as u64;
@@ -212,7 +226,7 @@ impl<R: Read> Read for HashingReader<R> {
 fn compressed_bound(bytes: u64) -> Option<u64> {
     bytes
         .checked_add(bytes / 128)?
-        .checked_add(1024 * 1024)?
+        .checked_add(ARCHIVE_MARGIN)?
         .checked_add(HEADER_BYTES as u64)
 }
 
@@ -284,10 +298,13 @@ impl SourceDbStage {
             return self.write_kept_archive(kept_dir, file_name, identity);
         }
         let kept = ensure_private_directory(kept_dir.as_ref())?;
+        let reserve = stats.limits.minimum_free_bytes;
         let required = compressed_bound(image.length)
-            .and_then(|bound| bound.checked_add(stats.limits.minimum_free_bytes))
+            .and_then(|bound| bound.checked_add(reserve))
             .ok_or(SourceDbStageError::StageCapacityOverflow)?;
-        super::ensure_stage_room(&kept.path, required)?;
+        // Even the smallest frame must leave room for the header, the
+        // allocation margin and the stage's full free-space floor.
+        super::ensure_stage_room(&kept.path, reserve + ARCHIVE_MARGIN + HEADER_BYTES as u64)?;
         let logical = self.sealed_logical_digest()?;
         let candidate = Self::open_sealed(&self.path)?;
         if candidate.file_identity != self.file_identity
@@ -300,17 +317,30 @@ impl SourceDbStage {
             ));
         }
         crash_point("candidate");
-        let receipt = self.compress_into(
-            &kept,
-            file_name,
-            KeptArchiveHeader {
-                format: KEPT_ARCHIVE_FORMAT,
-                identity,
-                logical: *logical.as_bytes(),
-                decoded_bytes: image.length,
-                limits: stats.limits,
-            },
-        )?;
+        let header = KeptArchiveHeader {
+            format: KEPT_ARCHIVE_FORMAT,
+            identity,
+            logical: *logical.as_bytes(),
+            decoded_bytes: image.length,
+            limits: stats.limits,
+        };
+        // Plenty of space: keep the single pass. Otherwise measure this
+        // sealed image with the real encoder, without creating a file or
+        // retaining its output. Admit the exact frame plus the same margin,
+        // then enforce that length and digest before publication.
+        let measured = if super::stage_available_bytes(&kept.path)? < required {
+            let (_, frame) = self.encode_archive(&header, std::io::sink(), u64::MAX)?;
+            let exact = frame
+                .bytes
+                .checked_add(ARCHIVE_MARGIN)
+                .and_then(|bytes| bytes.checked_add(reserve))
+                .ok_or(SourceDbStageError::StageCapacityOverflow)?;
+            super::ensure_stage_room(&kept.path, exact)?;
+            Some(frame)
+        } else {
+            None
+        };
+        let receipt = self.compress_into(&kept, file_name, header, measured)?;
         Ok(KeptArchiveReceipt {
             raw_bytes: image.length,
             peak_scratch_bytes: receipt.bytes,
@@ -398,6 +428,7 @@ impl SourceDbStage {
                     decoded_bytes,
                     limits: stats.limits,
                 },
+                None,
             )?;
             candidate.discard()?;
             Ok(KeptArchiveReceipt {
@@ -412,11 +443,73 @@ impl SourceDbStage {
         built
     }
 
+    fn encode_archive<W: Write>(
+        &self,
+        header: &KeptArchiveHeader,
+        inner: W,
+        limit: u64,
+    ) -> Result<(W, ArchiveFrame), SourceDbStageError> {
+        let mut writer = HashingWriter {
+            inner,
+            limit,
+            hash: Sha256::new(),
+            bytes: 0,
+        };
+        writer.write_all(&header.encode()).map_err(io)?;
+        let mut encoder =
+            zstd::stream::write::Encoder::new(writer, COMPRESSION_LEVEL).map_err(io)?;
+        encoder.include_checksum(true).map_err(io)?;
+        encoder.window_log(WINDOW_LOG).map_err(io)?;
+        encoder.long_distance_matching(false).map_err(io)?;
+        encoder
+            .set_pledged_src_size(Some(header.decoded_bytes))
+            .map_err(io)?;
+        #[cfg(test)]
+        if let Some(probe) = ON_KEPT_ARCHIVE_ENCODE.with(|hook| hook.borrow_mut().take()) {
+            probe();
+        }
+        let source = std::fs::File::from(
+            self.file_descriptor
+                .as_fd()
+                .try_clone_to_owned()
+                .map_err(io)?,
+        );
+        let mut buffer = vec![0_u8; BLOCK_BYTES];
+        let mut offset = 0_u64;
+        loop {
+            crate::runtime::operator::authority::HandbackBuildStop::check().map_err(io)?;
+            let read = source.read_at(&mut buffer, offset).map_err(io)?;
+            if read == 0 {
+                break;
+            }
+            encoder.write_all(&buffer[..read]).map_err(io)?;
+            offset += read as u64;
+        }
+        if let Some(image) = self.fresh_seal
+            && self.capture_image()? != image
+        {
+            return Err(SourceDbStageError::KeptArchiveInvalid(
+                "the sealed capture changed during compression",
+            ));
+        }
+        if offset != header.decoded_bytes {
+            return Err(SourceDbStageError::KeptArchiveInvalid(
+                "the compacted candidate changed while it was compressed",
+            ));
+        }
+        let mut writer = encoder.finish().map_err(io)?;
+        writer.flush().map_err(io)?;
+        let digest = Sha256Digest::from_bytes(writer.hash.finalize().into());
+        let bytes = writer.bytes;
+        Ok((writer.inner, ArchiveFrame { digest, bytes }))
+    }
+
     fn compress_into(
         &self,
         kept: &super::PrivateDirectory,
         file_name: &str,
         header: KeptArchiveHeader,
+        measured: Option<ArchiveFrame>,
     ) -> Result<KeptArchiveReceipt, SourceDbStageError> {
         if file_name.contains('/') || file_name.starts_with('.') {
             return Err(SourceDbStageError::InvalidStagePath);
@@ -426,60 +519,22 @@ impl SourceDbStage {
         let (descriptor, _) = create_private_stage_file(kept, &partial_name, &partial_path)?;
         let written = (|| -> Result<(Sha256Digest, u64), SourceDbStageError> {
             let file = std::fs::File::from(descriptor);
-            let mut writer = HashingWriter {
-                inner: std::io::BufWriter::with_capacity(BLOCK_BYTES, file),
-                hash: Sha256::new(),
-                bytes: 0,
-            };
-            writer.write_all(&header.encode()).map_err(io)?;
-            let mut encoder =
-                zstd::stream::write::Encoder::new(writer, COMPRESSION_LEVEL).map_err(io)?;
-            encoder.include_checksum(true).map_err(io)?;
-            encoder.window_log(WINDOW_LOG).map_err(io)?;
-            encoder.long_distance_matching(false).map_err(io)?;
-            encoder
-                .set_pledged_src_size(Some(header.decoded_bytes))
-                .map_err(io)?;
-            #[cfg(test)]
-            if let Some(probe) = ON_KEPT_ARCHIVE_ENCODE.with(|hook| hook.borrow_mut().take()) {
-                probe();
-            }
-            let source = std::fs::File::from(
-                self.file_descriptor
-                    .as_fd()
-                    .try_clone_to_owned()
-                    .map_err(io)?,
-            );
-            let mut buffer = vec![0_u8; BLOCK_BYTES];
-            let mut offset = 0_u64;
-            loop {
-                crate::runtime::operator::authority::HandbackBuildStop::check().map_err(io)?;
-                let read = source.read_at(&mut buffer, offset).map_err(io)?;
-                if read == 0 {
-                    break;
+            let output = std::io::BufWriter::with_capacity(BLOCK_BYTES, file);
+            let limit = measured.as_ref().map_or(u64::MAX, |frame| frame.bytes);
+            let (writer, frame) = self.encode_archive(&header, output, limit)?;
+            if let Some(expected) = measured {
+                if expected != frame {
+                    return Err(SourceDbStageError::KeptArchiveInvalid(
+                        "the encoded archive differs from its measurement",
+                    ));
                 }
-                encoder.write_all(&buffer[..read]).map_err(io)?;
-                offset += read as u64;
+                super::ensure_stage_room(&kept.path, header.limits.minimum_free_bytes)?;
             }
-            if let Some(image) = self.fresh_seal
-                && self.capture_image()? != image
-            {
-                return Err(SourceDbStageError::KeptArchiveInvalid(
-                    "the sealed capture changed during compression",
-                ));
-            }
-            if offset != header.decoded_bytes {
-                return Err(SourceDbStageError::KeptArchiveInvalid(
-                    "the compacted candidate changed while it was compressed",
-                ));
-            }
-            let mut writer = encoder.finish().map_err(io)?;
-            writer.flush().map_err(io)?;
-            let digest = Sha256Digest::from_bytes(writer.hash.finalize().into());
-            let bytes = writer.bytes;
-            let file = writer.inner.into_inner().map_err(|error| io(error.into_error()))?;
+            let file = writer
+                .into_inner()
+                .map_err(|error| io(error.into_error()))?;
             file.sync_all().map_err(io)?;
-            Ok((digest, bytes))
+            Ok((frame.digest, frame.bytes))
         })();
         let (digest, bytes) = match written {
             Ok(written) => written,
@@ -1028,12 +1083,18 @@ mod tests {
     }
 
     #[test]
-    fn kept_archive_fresh_capture_needs_only_the_compression_bound_and_reserve() {
+    fn kept_archive_fresh_capture_fits_a_measured_frame_and_reserve() {
         let root = crate::private_tempdir().expect("root");
         let reserve = 2 * 1024 * 1024;
         let (stage, _) = synthetic_stage_with_reserve(root.path(), 3_000, reserve);
-        let required = compressed_bound(stage.file_bytes().unwrap()).unwrap() + reserve;
+        let bound = compressed_bound(stage.file_bytes().unwrap()).unwrap() + reserve;
         let directory = kept_dir(root.path());
+        let full = stage
+            .write_import_archive(&directory, "full.kept", IDENTITY)
+            .expect("unconstrained archive");
+        // Count the actual frame with the same one MiB allocation margin.
+        let required = full.bytes + 1024 * 1024 + reserve;
+        assert!(required < bound);
         let write = || stage.write_import_archive(&directory, "fresh.kept", IDENTITY);
         super::super::STAGE_AVAILABLE.with(|space| space.set(Some(required - 1)));
         let refused = write();
@@ -1044,10 +1105,13 @@ mod tests {
                 if bytes == required && available == required - 1
         ));
         assert!(!directory.join("fresh.kept").exists());
+        assert!(!directory.join("fresh.kept.partial").exists());
         super::super::STAGE_AVAILABLE.with(|space| space.set(Some(required)));
         let saved = write();
         super::super::STAGE_AVAILABLE.with(|space| space.set(None));
         let saved = saved.expect("fresh archive");
+        assert_eq!(saved.digest, full.digest);
+        assert_eq!(saved.bytes, full.bytes);
         assert_eq!(saved.peak_scratch_bytes, saved.bytes);
         assert_eq!(saved.decoded_bytes, stage.file_bytes().unwrap());
         assert_eq!(saved.logical, stage.sealed_content_digest().unwrap());
@@ -1082,6 +1146,76 @@ mod tests {
             .unwrap();
         assert_eq!(saved.peak_scratch_bytes, saved.bytes + saved.decoded_bytes);
         assert_eq!(saved.logical, stage.sealed_content_digest().unwrap());
+    }
+
+    #[test]
+    fn kept_archive_measures_against_the_free_space_left_after_the_probe() {
+        let root = crate::private_tempdir().unwrap();
+        let reserve = 2 * 1024 * 1024;
+        let (stage, _) = synthetic_stage_with_reserve(root.path(), 3_000, reserve);
+        let directory = kept_dir(root.path());
+        let bound = compressed_bound(stage.file_bytes().unwrap()).unwrap() + reserve;
+        super::super::STAGE_AVAILABLE.with(|space| space.set(Some(bound - 1)));
+        ON_KEPT_ARCHIVE_ENCODE.with(|hook| {
+            hook.replace(Some(Box::new(move || {
+                super::super::STAGE_AVAILABLE.with(|space| space.set(Some(reserve)));
+            })));
+        });
+        let result = stage.write_import_archive(&directory, "full.kept", IDENTITY);
+        super::super::STAGE_AVAILABLE.with(|space| space.set(None));
+        assert!(matches!(
+            result,
+            Err(SourceDbStageError::InsufficientFreeSpace { required, available })
+                if available == reserve && required > reserve && required < bound
+        ));
+        assert!(!directory.join("full.kept").exists());
+        assert!(!directory.join("full.kept.partial").exists());
+        stage
+            .write_import_archive(&directory, "full.kept", IDENTITY)
+            .unwrap();
+    }
+
+    #[test]
+    fn kept_archive_rejects_a_different_length_or_digest_before_rename() {
+        let root = crate::private_tempdir().unwrap();
+        let (stage, _) = synthetic_stage(root.path(), 3_000);
+        let directory = ensure_private_directory(&kept_dir(root.path())).unwrap();
+        let make_header = || KeptArchiveHeader {
+            format: KEPT_ARCHIVE_FORMAT,
+            identity: IDENTITY,
+            logical: *stage.sealed_logical_digest().unwrap().as_bytes(),
+            decoded_bytes: stage.file_bytes().unwrap(),
+            limits: stage.stats().unwrap().limits,
+        };
+        let (_, frame) = stage
+            .encode_archive(&make_header(), std::io::sink(), u64::MAX)
+            .unwrap();
+        for (index, bytes) in [frame.bytes - 1, frame.bytes, frame.bytes + 1]
+            .into_iter()
+            .enumerate()
+        {
+            let measured = ArchiveFrame {
+                bytes,
+                digest: if bytes == frame.bytes {
+                    Sha256Digest::from_bytes([0; 32])
+                } else {
+                    frame.digest
+                },
+            };
+            let name = format!("mismatch-{index}.kept");
+            let result = stage.compress_into(&directory, &name, make_header(), Some(measured));
+            if bytes < frame.bytes {
+                assert!(matches!(result, Err(SourceDbStageError::Durability(error))
+                    if error.to_string().contains("exceeds the measured length")));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(SourceDbStageError::KeptArchiveInvalid(_))
+                ));
+            }
+            assert!(!directory.path.join(&name).exists());
+            assert!(!directory.path.join(format!("{name}.partial")).exists());
+        }
     }
 
     #[test]

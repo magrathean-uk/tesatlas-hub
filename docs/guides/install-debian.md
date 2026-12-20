@@ -214,20 +214,24 @@ hub migrate --source "$SOURCE_URL" --car-id "$CAR_ID" \
   --online-snapshot --history-only --accept-schema-evidence
 ```
 
-The import reserves free space on the data volume before it publishes: a two-car
-fixture of a few rows needed 30,786,191,360 bytes (about 29 GiB) free, however small the
-history. Check `df -h /var/lib/tesatlas-hub` first; with less free space the import
-stops with `projection full snapshot needs ... free bytes` and publishes nothing.
+Check `df -h /var/lib/tesatlas-hub` before starting. The history-only
+import checks space in stages. The default 512 MiB free-space floor sits
+**on top of** the space needed for the current operation. Allow room for
+the uncompressed staging database, the new packs and archive, and any
+history you already have. Include PostgreSQL and backups if they share
+this volume. The final Hub directory can be much smaller than the peak.
 
-The time depends on the number of position rows and, above all, on the disk.
-As a guide, a history of about 12 million positions from a PostgreSQL on the
-same machine took about 25 minutes on 32 vCPUs with fast local storage, using
-four copy lanes; the data folder peaked at about 21 GB during the import and
-was about 2 GB afterwards. A
-small machine whose disk is slow at random reads can need more than an hour for
-the same history, and the command prints nothing for most of that time. Run it
-where a dropped terminal cannot stop it, such as `tmux`, or as a transient unit
-that logs to the journal:
+For a fresh sealed capture, if the worst-case compressed archive would
+exceed the space available above the floor, Hub first measures the
+compressed size without writing a file. This can add a compression pass.
+A later step can still refuse the import. If Hub reports insufficient
+space, compare the required and available bytes, make room on the data
+volume and retry. Keep the Hub's staging and recovery files intact.
+
+Import time depends on the position count and the speed of random reads.
+Large histories can take hours with little terminal output. Use `tmux` or a
+transient unit so a dropped connection leaves the import running. This
+example sends output to the journal.
 
 ```sh
 systemd-run --unit=tesatlas-first-import --uid=tesatlas --property=Nice=10 \

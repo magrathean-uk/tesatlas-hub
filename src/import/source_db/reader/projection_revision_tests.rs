@@ -794,6 +794,13 @@ const LEDGER: &[Pin] = &[
             "An unchanged online history import keeps the served compatibility lineage in place. It publishes no replacement. Existing bases and all captured rows remain valid. A change at the pack threshold still folds before publishing the new snapshot. No projection, encoding or pack builder changes.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "b159e5cd60afa9e1216d4e8087ae2ce7adeb80bc73acd719d3b816fbd1d7aef2",
+        decision: Decision::NoOutputChange(
+            "When the worst-case archive would exceed free space, the writer counts the frame with the same encoder before writing and checks the size and digest. Only admission changes. The sealed image, archive format, captured rows, projection and published packs stay identical.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -891,6 +898,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "e7622ddf0227c51a44652be80fc3fd328db0ae52dd6de1fc4a903d5b8c1bde72",
     "3ccbc8b1b1ac3cb3803364c5cab725776a69f15a23e69a4ea3310e59930d3349",
     "67e542475e105fd87fd71d6ae843ae73cabdd4b966916baed4e5fda045e02b20",
+    "198776e24e714ecf702a58b92479e2bacfa6abb1b500b5adec0ee9a3622938d6",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
