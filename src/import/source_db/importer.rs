@@ -2875,7 +2875,7 @@ pub enum SourceDbImportError {
     #[error("bounded history refresh reached its time limit; the published history is unchanged")]
     HistoryRefreshTimedOut,
     #[error(
-        "physical V3 publication failed after legacy import; retry the selected-car import: {0}"
+        "physical V3 publication failed; retry the selected-car import: {0}"
     )]
     PhysicalPublication(#[from] crate::physical_publication::SourceDbPhysicalPublicationError),
     #[error(

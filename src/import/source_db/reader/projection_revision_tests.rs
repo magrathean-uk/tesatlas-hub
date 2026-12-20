@@ -801,6 +801,13 @@ const LEDGER: &[Pin] = &[
             "When the worst-case archive would exceed free space, the writer counts the frame with the same encoder before writing and checks the size and digest. Only admission changes. The sealed image, archive format, captured rows, projection and published packs stay identical.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "9d1f5db6289fb10c9197767bbf39d7f384437ecfd2c2e15d1b309cac5b4b9e82",
+        decision: Decision::NoOutputChange(
+            "A first history import short of the whole-stage estimate can admit each immutable pack with the existing transient and free-space reserves. Both enabled layouts use the same stage, verification, manifest and atomic admission.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -899,6 +906,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "3ccbc8b1b1ac3cb3803364c5cab725776a69f15a23e69a4ea3310e59930d3349",
     "67e542475e105fd87fd71d6ae843ae73cabdd4b966916baed4e5fda045e02b20",
     "198776e24e714ecf702a58b92479e2bacfa6abb1b500b5adec0ee9a3622938d6",
+    "a1483ee25bd41262aa80b9e7456b2fae54f2370ac73c756fc075a7dd1d9f8543",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

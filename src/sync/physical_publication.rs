@@ -95,8 +95,8 @@ pub(crate) fn stable_chunks_enabled() -> bool {
 }
 
 /// Build the stable chunks of a head from the stage its head-bound packs were
-/// cut from. Optional: a failure is logged and the head is served head-bound
-/// only, so a client that selects 1.8.0 receives the profile refusal.
+/// cut from. An ordinary publication can fall back to head-bound service.
+/// A first import admitted one fragment at a time must finish both builds.
 #[allow(clippy::too_many_arguments)]
 fn build_stable_sidecar(
     stage: &SourceDbStage,
@@ -106,9 +106,10 @@ fn build_stable_sidecar(
     sequence: SequenceRange,
     cursor_key: &CursorKey,
     fragment_limits: SourceDbPhysicalFragmentLimits,
-) -> Option<PhysicalCandidate> {
+    require_enabled_layouts: bool,
+) -> Result<Option<PhysicalCandidate>, SourceDbPhysicalFragmentError> {
     if !stable_chunks_enabled() {
-        return None;
+        return Ok(None);
     }
     let _phase = HandbackPhase::start(binding.vehicle_id, "stable_packs");
     match write_staged_physical_stable_snapshot_v3_with_limits(
@@ -120,13 +121,38 @@ fn build_stable_sidecar(
         cursor_key,
         fragment_limits,
     ) {
-        Ok(stable) => Some(stable),
+        Ok(stable) => Ok(Some(stable)),
+        Err(error) if require_enabled_layouts => Err(error),
         Err(error) => {
             tracing::warn!(%error, vehicle_id = %binding.vehicle_id,
                 "stable chunks are unavailable for this head; it is served head-bound only");
-            None
+            Ok(None)
         }
     }
+}
+
+fn catalogue_stable_sidecar(
+    store: &HubStore,
+    gate: &PublicationGate,
+    stable: &PhysicalCandidate,
+    bound: &PhysicalCandidate,
+) -> Result<(), StoreError> {
+    let chunks = stable
+        .chunks
+        .iter()
+        .map(|chunk| crate::db::StableChunk {
+            ordinal: chunk.metadata.ordinal,
+            sha256: chunk.metadata.sha256,
+            compressed_bytes: chunk.metadata.compressed_bytes,
+        })
+        .collect::<Vec<_>>();
+    store.record_physical_v3_stable_chunks(
+        gate,
+        stable.binding.vehicle_id,
+        stable.manifest.snapshot_id,
+        &chunks,
+        &bound.manifest.chunks,
+    )
 }
 
 /// Catalogue a stable build whose objects are in the shared pack tree. On a
@@ -141,22 +167,7 @@ fn record_stable_sidecar(
     let Some(mut stable) = stable else {
         return;
     };
-    let chunks = stable
-        .chunks
-        .iter()
-        .map(|chunk| crate::db::StableChunk {
-            ordinal: chunk.metadata.ordinal,
-            sha256: chunk.metadata.sha256,
-            compressed_bytes: chunk.metadata.compressed_bytes,
-        })
-        .collect::<Vec<_>>();
-    let recorded = store.record_physical_v3_stable_chunks(
-        gate,
-        stable.binding.vehicle_id,
-        stable.manifest.snapshot_id,
-        &chunks,
-        &bound.manifest.chunks,
-    );
+    let recorded = catalogue_stable_sidecar(store, gate, &stable, bound);
     if let Err(error) = recorded {
         tracing::warn!(%error, vehicle_id = %stable.binding.vehicle_id,
             "stable chunks could not be catalogued; the head is served head-bound only");
@@ -1209,6 +1220,29 @@ fn build_full_candidate(
         stage.snapshot_capture_bytes()?,
         stage_limits.minimum_free_bytes,
     )?;
+    emit_full_candidate(
+        stage,
+        &writer,
+        binding,
+        snapshot_id,
+        head_sequence,
+        cursor_key,
+        fragment_limits,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_full_candidate(
+    stage: &SourceDbStage,
+    writer: &ProjectionPackWriter,
+    binding: ProjectionBinding,
+    snapshot_id: Uuid,
+    head_sequence: u64,
+    cursor_key: &CursorKey,
+    fragment_limits: SourceDbPhysicalFragmentLimits,
+    require_enabled_layouts: bool,
+) -> Result<(PhysicalCandidate, Option<PhysicalCandidate>), SourceDbPhysicalPublicationError> {
     #[cfg(test)]
     crate::hub_pack::record_verification("stage-emit", stage.path().display(), true);
     let sequence = SequenceRange {
@@ -1227,7 +1261,7 @@ fn build_full_candidate(
     let candidate = match physical_pack_layout() {
         PhysicalPackLayout::HeadBound => write_staged_physical_updates_snapshot_v3_with_limits(
             stage,
-            &writer,
+            writer,
             binding.clone(),
             snapshot_id,
             sequence,
@@ -1236,7 +1270,7 @@ fn build_full_candidate(
         )?,
         PhysicalPackLayout::Stable => write_staged_physical_stable_snapshot_v3_with_limits(
             stage,
-            &writer,
+            writer,
             binding.clone(),
             snapshot_id,
             sequence,
@@ -1245,8 +1279,15 @@ fn build_full_candidate(
         )?,
     };
     let stable = build_stable_sidecar(
-        stage, &writer, &binding, snapshot_id, sequence, cursor_key, fragment_limits,
-    );
+        stage,
+        writer,
+        &binding,
+        snapshot_id,
+        sequence,
+        cursor_key,
+        fragment_limits,
+        require_enabled_layouts,
+    )?;
     Ok((candidate, stable))
 }
 
@@ -1263,18 +1304,71 @@ pub(crate) fn prepare_first_history_physical_head(
         return Err(SourceDbPhysicalPublicationError::WrongStageFormat);
     }
     let snapshot_id = physical_v3_snapshot_id(stage.sealed_content_digest()?, &binding);
-    let (candidate, stable) = build_full_candidate(
+    let fragment_limits = SourceDbPhysicalFragmentLimits::default();
+    match build_full_candidate(
         stage,
         store.packs_dir(),
-        binding,
+        binding.clone(),
         snapshot_id,
         1,
         cursor_key,
-        SourceDbPhysicalFragmentLimits::default(),
-    )?;
-    // The objects are in the shared tree already; the rows wait for the head.
-    record_stable_sidecar(store, publication_gate, stable, &candidate);
-    Ok(candidate)
+        fragment_limits,
+    ) {
+        Ok((candidate, stable)) => {
+            record_stable_sidecar(store, publication_gate, stable, &candidate);
+            return Ok(candidate);
+        }
+        // Only the whole-stage estimate can fail here as a top-level Pack
+        // error. A failure during emission is a Fragment and must propagate.
+        Err(SourceDbPhysicalPublicationError::Pack(
+            ProjectionPackError::InsufficientFreeSpace { .. },
+        )) => {}
+        Err(error) => return Err(error),
+    }
+
+    // This is the first head of a direct history capture. There is no
+    // predecessor or delta to build. Keep the same reserve as the capture
+    // through every SQLite/compression pair, including the stable chunks.
+    // A rebuild or a rotation still requires whole-snapshot admission.
+    let floor = stage.stats()?.limits.minimum_free_bytes;
+    let mut writer = ProjectionPackWriter::with_limits(
+        store.packs_dir(),
+        ProtocolLimits::hub_sync_v1_1_3_schema_2_2(),
+    )
+    .with_minimum_free_bytes(floor);
+    writer.ensure_incremental_capture_capacity(floor)?;
+    writer.track_physical_creations();
+    let result = (|| {
+        let (candidate, stable) = emit_full_candidate(
+            stage,
+            &writer,
+            binding,
+            snapshot_id,
+            1,
+            cursor_key,
+            fragment_limits,
+            true,
+        )?;
+        if let Some(mut stable) = stable {
+            catalogue_stable_sidecar(store, publication_gate, &stable, &candidate)?;
+            stable.retain_catalogued_objects();
+        }
+        Ok(candidate)
+    })();
+    if result.is_err() {
+        // The normal drop path cannot re-acquire our publication gate.
+        // Recheck catalogue and candidate ownership under this same gate.
+        let created = writer.take_physical_creations();
+        if let Err(error) = store.remove_unretained_packs(
+            publication_gate,
+            created
+                .iter()
+                .map(|(digest, path)| (*digest, path.as_path())),
+        ) {
+            tracing::warn!(%error, "unfinished first history packs retained for gated reclaim");
+        }
+    }
+    result
 }
 
 pub(crate) fn physical_v3_snapshot_id(stage_digest: Sha256Digest, binding: &ProjectionBinding) -> Uuid {

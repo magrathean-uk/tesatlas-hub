@@ -1,11 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+#[cfg(test)]
+type TestPackSpace = fn(&Path) -> u64;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_PACK_SPACE: std::cell::Cell<Option<TestPackSpace>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[derive(Debug, Clone, Default)]
+struct PhysicalCreations(std::sync::Arc<std::sync::Mutex<Vec<Sha256Digest>>>);
+
 #[derive(Debug, Clone)]
 pub struct ProjectionPackWriter {
     packs_dir: PathBuf,
     limits: ProtocolLimits,
     minimum_free_bytes: u64,
     source_set: &'static ReviewedSourceSet,
+    physical_creations: Option<PhysicalCreations>,
 }
 
 impl ProjectionPackWriter {
@@ -13,6 +26,7 @@ impl ProjectionPackWriter {
         Self {
             packs_dir: packs_dir.into(),
             limits: ProtocolLimits::default(),
+            physical_creations: None,
             minimum_free_bytes: 0,
             source_set: &CURRENT_REVIEWED_SOURCE_SET,
         }
@@ -34,9 +48,30 @@ impl ProjectionPackWriter {
         Self {
             packs_dir: packs_dir.into(),
             limits,
+            physical_creations: None,
             minimum_free_bytes: 0,
             source_set: &CURRENT_REVIEWED_SOURCE_SET,
         }
+    }
+
+    /// A first import already holds the publication gate. Record exactly its
+    /// new immutable names so the caller can reclaim them under that gate if
+    /// a later fragment runs out of space. Never claim a reused object.
+    pub(crate) fn track_physical_creations(&mut self) {
+        self.physical_creations = Some(PhysicalCreations::default());
+    }
+
+    pub(crate) fn take_physical_creations(&self) -> Vec<(Sha256Digest, PathBuf)> {
+        let Some(created) = &self.physical_creations else {
+            return Vec::new();
+        };
+        created
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+            .map(|digest| (digest, self.content_path(digest)))
+            .collect()
     }
 
     pub fn content_path(&self, digest: Sha256Digest) -> PathBuf {
@@ -387,7 +422,21 @@ impl ProjectionPackWriter {
                 .ok_or(ProjectionPackError::TooManyRows)?,
         )?;
         let publication =
-            publish_immutable(&mut compressed_temp, &final_path, &metadata, self.limits)?;
+            publish_immutable(&mut compressed_temp, &final_path, &metadata, self.limits);
+        if let Some(created) = &self.physical_creations {
+            let installed = match &publication {
+                Ok(value) => value.ownership == ProjectionPackOwnership::Created,
+                Err(error) => error.installed_object().is_some(),
+            };
+            if installed {
+                created
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(sha256);
+            }
+        }
+        let publication = publication?;
         Ok(BuiltProjectionPack {
             metadata,
             path: final_path,
@@ -495,6 +544,10 @@ impl ProjectionPackWriter {
         let staging_dir = self.packs_dir.join(".staging");
         ensure_private_staging_directory(&staging_dir)?;
         let available = available_bytes(&staging_dir)?;
+        #[cfg(test)]
+        let available = TEST_PACK_SPACE
+            .get()
+            .map_or(available, |space| space(&self.packs_dir));
         if available < required {
             return Err(ProjectionPackError::InsufficientFreeSpace {
                 required,
