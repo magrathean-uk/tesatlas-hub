@@ -610,6 +610,14 @@ fn configure(connection: &Connection) -> Result<(), StoreError> {
             ",
         )
         .map_err(StoreError::Configure)?;
+    // A burst can leave a large WAL allocated for the lifetime of serve.
+    // Keep about one ordinary 1,000-page checkpoint of reusable capacity.
+    // SQLite applies this on a safe reset, never to live frames or by
+    // forcing a checkpoint past a reader. A write can still exceed it.
+    #[cfg(target_os = "linux")]
+    connection
+        .execute_batch("PRAGMA main.journal_size_limit = 4194304;")
+        .map_err(StoreError::Configure)?;
     #[cfg(target_os = "macos")]
     connection
         .execute_batch("PRAGMA checkpoint_fullfsync = ON;")

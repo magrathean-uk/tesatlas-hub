@@ -2004,3 +2004,77 @@ fn import_state_compaction_charges_the_catalogue_and_sqlite_scratch_devices() {
     assert_eq!(one.is_ok(), !shared, "{one:?}");
     budget(2u64).unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_wal_reuse_preserves_a_pinned_reader_then_releases_the_burst() {
+    let root = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(root.path()).unwrap();
+    let _hold = store.hold_catalogue().unwrap();
+    let wal = root.path().join("hub.sqlite-wal");
+    let bytes = || fs::metadata(&wal).unwrap().len();
+    let writer = store.open().unwrap();
+    writer
+        .execute_batch(
+            "CREATE TABLE wal_reuse_probe(id INTEGER PRIMARY KEY, payload BLOB NOT NULL);
+             INSERT INTO wal_reuse_probe VALUES(1, X'01');",
+        )
+        .unwrap();
+    let reader = store.open_read_only_connection().unwrap();
+    let totals = |db: &Connection| -> (i64, i64) {
+        db.query_row(
+            "SELECT COUNT(*), SUM(length(payload)) FROM wal_reuse_probe",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    reader.execute_batch("BEGIN").unwrap();
+    assert_eq!(totals(&reader), (1, 1));
+    // A single burst well above the usual automatic checkpoint. While
+    // the reader pins the old snapshot, the new pages must stay available.
+    writer
+        .execute(
+            "INSERT INTO wal_reuse_probe VALUES(2, zeroblob(12582912))",
+            [],
+        )
+        .unwrap();
+    let burst = bytes();
+    assert!(burst > 12 * 1024 * 1024);
+    writer
+        .execute("INSERT INTO wal_reuse_probe VALUES(3, X'02')", [])
+        .unwrap();
+    assert!(bytes() >= burst);
+    assert_eq!(totals(&reader), (1, 1));
+    assert_eq!(totals(&writer), (3, 12_582_914));
+    reader.execute_batch("COMMIT").unwrap();
+    assert_eq!(totals(&reader), totals(&writer));
+
+    // Complete the checkpoint and let an ordinary, newly opened writer
+    // reuse the log. No forced truncate and no last-connection close.
+    let (busy, log, copied): (i64, i64, i64) = writer
+        .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(busy, 0);
+    assert_eq!(log, copied);
+    let next = store.open().unwrap();
+    next.execute("INSERT INTO wal_reuse_probe VALUES(4, X'03')", [])
+        .unwrap();
+    let reused = bytes();
+    assert!(
+        reused > 0 && reused <= 4 * 1024 * 1024,
+        "reused WAL has {reused} bytes"
+    );
+    assert_eq!(totals(&reader), (4, 12_582_915));
+    for db in [&writer, &next] {
+        let pragma =
+            |name: &str| -> i64 { db.pragma_query_value(None, name, |r| r.get(0)).unwrap() };
+        assert_eq!(pragma("journal_size_limit"), 4 * 1024 * 1024);
+        assert_eq!(pragma("synchronous"), 2);
+        assert_eq!(pragma("wal_autocheckpoint"), 1_000);
+        assert_eq!(pragma("foreign_keys"), 1);
+    }
+    store.quick_check().unwrap();
+}

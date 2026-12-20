@@ -780,6 +780,13 @@ const LEDGER: &[Pin] = &[
             "Only the direct continuous collector on Linux reuses a read-only SQLite connection and a prepared statement. It queries current settings at every decision. Historical capture, projection and publication are unchanged.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "200bf028d366b211a830af03e2f09aabc03795d706ee86e6d7a3ca20b168edf9",
+        decision: Decision::NoOutputChange(
+            "Writable Linux catalogues limit reusable WAL capacity after SQLite can safely reset the log. No transaction boundary, synchronous setting, checkpoint schedule, projected value or publication format changes.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -875,6 +882,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "598bde761e879bf86d67040647a1d6864556d7c529130f179a01ae603613efc7",
     "7521b881bb645583495e406b951d2f9e3133f7612f30ddcdc405f9aebc9af4cf",
     "e7622ddf0227c51a44652be80fc3fd328db0ae52dd6de1fc4a903d5b8c1bde72",
+    "3ccbc8b1b1ac3cb3803364c5cab725776a69f15a23e69a4ea3310e59930d3349",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
