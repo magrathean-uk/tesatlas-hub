@@ -948,9 +948,8 @@ async fn import_pass(
     );
     let selected_car_id = selected_car_id(request)?;
     store.refuse_import_while_recording()?; // third always-on review: a recorder is never imported into
-    // Issue #60: an earlier import's interrupted publication is finished (or
-    // dropped, or refused) before this one may record its own.
-    resume_import_publications(store, cursor_key, &publication_gate)?;
+    crate::source_db_stage::reclaim_direct_captures(store, &publication_gate)?;
+    resume_import_publications(store, cursor_key, &publication_gate)?; // #60, resolve prior intents first
     let car = read_selected_car(source, password, selected_car_id, limits).await?;
     let source_vehicle_key = stable_vehicle_key_for_car(&car)?;
     let source_descriptor = SourceDescriptor::new(IMPORT_SOURCE_KIND, request.source_key.clone());

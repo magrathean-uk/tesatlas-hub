@@ -36,6 +36,65 @@ fn private_imports(temporary: &tempfile::TempDir) -> PathBuf {
 }
 
 #[test]
+fn direct_capture_recovery_only_reclaims_gate_owned_images_and_journals() {
+    use std::os::unix::fs::{OpenOptionsExt, symlink};
+
+    let root = crate::private_tempdir().unwrap();
+    let store = crate::db::HubStore::initialize(root.path()).unwrap();
+    let gate = store.try_acquire_publication_gate().unwrap();
+    reclaim_direct_captures(&store, &gate).unwrap();
+    let imports = store.imports_dir();
+    let standalone = SourceDbStage::create_physical_v3(&imports, limits()).unwrap();
+    let stage = SourceDbStage::create_direct_capture(&imports, limits()).unwrap();
+    let staging = imports.join(STAGING_DIRECTORY);
+    let file = stage.path.clone();
+    let journal = file.with_extension("sqlite-journal");
+    let write = |path: &Path| {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+    };
+    write(&journal);
+    let new_path = || staging.join(StageFileKind::DirectCapture.name());
+    let linked = new_path();
+    let alias = new_path();
+    let broad = new_path();
+    let directory = new_path();
+    let bad_suffix = file.with_extension("sqlite.save");
+    let bad_id = staging.join("direct-capture-v1-manual.sqlite");
+    write(&broad);
+    fs::set_permissions(&broad, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::create_dir(&directory).unwrap();
+    write(&bad_suffix);
+    write(&bad_id);
+    symlink(&bad_suffix, &alias).unwrap();
+    fs::hard_link(&bad_suffix, &linked).unwrap();
+    // Another direct pass cannot obtain the guard until this one exits.
+    assert!(store.try_acquire_publication_gate().is_err());
+    drop(stage);
+    drop(gate);
+    let next = store.try_acquire_publication_gate().unwrap();
+    reclaim_direct_captures(&store, &next).unwrap();
+    reclaim_direct_captures(&store, &next).unwrap();
+    assert!(!file.exists() && !journal.exists());
+    for other in [
+        &standalone.path,
+        &linked,
+        &alias,
+        &broad,
+        &directory,
+        &bad_suffix,
+        &bad_id,
+    ] {
+        assert!(other.exists(), "unexpected removal of {other:?}");
+    }
+    standalone.verify_path_identity().unwrap();
+}
+
+#[test]
 fn sealed_reopen_preserves_the_digest_and_rejects_persisted_accounting_mismatch() {
     let temporary = tempdir().expect("temp dir");
     let mut stage =

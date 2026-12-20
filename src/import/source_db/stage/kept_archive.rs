@@ -527,8 +527,9 @@ impl SourceDbStage {
     }
 
     /// Decode from the opened archive directly to a fresh private stage.
-    /// A separate working root lets history imports own their decoded
-    /// image without first copying the compressed file into scratch.
+    /// A separate working root is only for a gate-held direct import.
+    /// It lets the next import reclaim a crash-interrupted decode of the
+    /// image without touching the original archive or standalone stages.
     pub(crate) fn decode_kept_archive_into(
         kept_dir: impl AsRef<Path>,
         file_name: &str,
@@ -591,7 +592,12 @@ impl SourceDbStage {
                 available,
             });
         }
-        let working_name = OsString::from(format!("{}.{}", Uuid::new_v4(), STAGE_FILE_EXTENSION));
+        let working_name = if working_root.is_some() {
+            super::StageFileKind::DirectCapture
+        } else {
+            super::StageFileKind::Standalone
+        }
+        .name();
         let working_path = staging.path.join(&working_name);
         let (working_descriptor, working_identity) =
             create_private_stage_file(&staging, &working_name, &working_path)?;
@@ -1071,6 +1077,9 @@ mod tests {
 
         let decoded = decode(record(&saved, &strings)).unwrap();
         assert_eq!(decoded.path.parent(), Some(staging.as_path()));
+        assert!(super::super::direct_capture_file(
+            decoded.path.file_name().unwrap().to_str().unwrap()
+        ));
         assert_eq!(dump(&decoded), dump(&stage));
         assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 1);
         assert_eq!(std::fs::read_dir(&imports).unwrap().count(), 1);

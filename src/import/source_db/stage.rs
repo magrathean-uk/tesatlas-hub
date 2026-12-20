@@ -33,6 +33,36 @@ use crate::protocol::Sha256Digest;
 
 const STAGING_DIRECTORY: &str = ".staging";
 const STAGE_FILE_EXTENSION: &str = "sqlite";
+const DIRECT_CAPTURE_PREFIX: &str = "direct-capture-v1-";
+
+/// Only a gate-owned working file can be reclaimed by the next direct
+/// import. Public stages can be reopened later, including after a restart.
+enum StageFileKind {
+    Standalone,
+    DirectCapture,
+}
+
+impl StageFileKind {
+    fn name(self) -> OsString {
+        let prefix = match self {
+            Self::Standalone => "",
+            Self::DirectCapture => DIRECT_CAPTURE_PREFIX,
+        };
+        OsString::from(format!("{prefix}{}.{STAGE_FILE_EXTENSION}", Uuid::new_v4()))
+    }
+}
+
+fn direct_capture_file(name: &str) -> bool {
+    let name = name.strip_suffix("-journal").unwrap_or(name);
+    let Some(id) = name
+        .strip_prefix(DIRECT_CAPTURE_PREFIX)
+        .and_then(|name| name.strip_suffix(".sqlite"))
+    else {
+        return false;
+    };
+    Uuid::parse_str(id).is_ok_and(|uuid| uuid.get_version_num() == 4 && uuid.to_string() == id)
+}
+
 const META_STATE: &str = "state";
 const META_ROW_COUNT: &str = "row_count";
 const META_PAYLOAD_BYTES: &str = "payload_bytes";
@@ -345,7 +375,12 @@ impl SourceDbStage {
         imports_dir: impl AsRef<Path>,
         limits: SourceDbStageLimits,
     ) -> Result<Self, SourceDbStageError> {
-        Self::create_with_format(imports_dir, limits, SourceDbStageFormat::CompatibilityV2)
+        Self::create_with_format(
+            imports_dir,
+            limits,
+            SourceDbStageFormat::CompatibilityV2,
+            StageFileKind::Standalone,
+        )
     }
 
     /// Start a source-physical stage for schema-2.2 pack production. This is
@@ -355,13 +390,31 @@ impl SourceDbStage {
         imports_dir: impl AsRef<Path>,
         limits: SourceDbStageLimits,
     ) -> Result<Self, SourceDbStageError> {
-        Self::create_with_format(imports_dir, limits, SourceDbStageFormat::PhysicalV3)
+        Self::create_with_format(
+            imports_dir,
+            limits,
+            SourceDbStageFormat::PhysicalV3,
+            StageFileKind::Standalone,
+        )
+    }
+
+    pub(crate) fn create_direct_capture(
+        imports_dir: &Path,
+        limits: SourceDbStageLimits,
+    ) -> Result<Self, SourceDbStageError> {
+        Self::create_with_format(
+            imports_dir,
+            limits,
+            SourceDbStageFormat::PhysicalV3,
+            StageFileKind::DirectCapture,
+        )
     }
 
     fn create_with_format(
         imports_dir: impl AsRef<Path>,
         limits: SourceDbStageLimits,
         format: SourceDbStageFormat,
+        kind: StageFileKind,
     ) -> Result<Self, SourceDbStageError> {
         limits.validate()?;
         let imports_dir = imports_dir.as_ref();
@@ -374,7 +427,7 @@ impl SourceDbStage {
             .ok_or(SourceDbStageError::StageCapacityOverflow)?;
         ensure_stage_room(&staging_dir.path, required_free_bytes)?;
 
-        let file_name = OsString::from(format!("{}.{}", Uuid::new_v4(), STAGE_FILE_EXTENSION));
+        let file_name = kind.name();
         let path = staging_dir.path.join(&file_name);
         let (file_descriptor, file_identity) =
             create_private_stage_file(&staging_dir, &file_name, &path)?;
@@ -1387,6 +1440,70 @@ fn map_write_error(error: rusqlite::Error, maximum: u64) -> SourceDbStageError {
     } else {
         SourceDbStageError::Sqlite(error)
     }
+}
+
+/// An abrupt process exit bypasses the working stage's Drop. Every direct
+/// import holds this store's exclusive gate from before capture through
+/// publication. Its recovery intent names the durable archive, never these
+/// temporary images. Keep unmarked stages, handback areas and unknown files.
+pub(crate) fn reclaim_direct_captures(
+    store: &crate::db::HubStore,
+    _gate: &crate::db::PublicationGate,
+) -> Result<(), SourceDbStageError> {
+    let root = store.imports_dir();
+    if !root
+        .join(STAGING_DIRECTORY)
+        .try_exists()
+        .map_err(|source| SourceDbStageError::InspectPath {
+            path: root.join(STAGING_DIRECTORY),
+            source,
+        })?
+    {
+        return Ok(());
+    }
+    let imports = open_private_directory(&root)?;
+    let staging = open_private_child_directory(&imports, STAGING_DIRECTORY)?;
+    let inspect = |source| SourceDbStageError::SecureInspect {
+        path: staging.path.clone(),
+        source,
+    };
+    let mut removed = 0;
+    for entry in rustix::fs::Dir::read_from(&staging.descriptor).map_err(inspect)? {
+        let entry = entry.map_err(inspect)?;
+        let Ok(name) = std::str::from_utf8(entry.file_name().to_bytes()) else {
+            continue;
+        };
+        if !direct_capture_file(name) {
+            continue;
+        }
+        let path = staging.path.join(name);
+        let (guard, identity) =
+            match open_private_stage_file_at(&staging, name.as_ref(), &path, false) {
+                Ok(file) => file,
+                Err(
+                    SourceDbStageError::SymlinkPath(_)
+                    | SourceDbStageError::ExpectedFile(_)
+                    | SourceDbStageError::UnexpectedLinkCount { .. }
+                    | SourceDbStageError::UnexpectedOwner { .. }
+                    | SourceDbStageError::InsecurePermissions { .. },
+                ) => continue,
+                Err(error) => return Err(error),
+            };
+        verify_stage_path_identity(&staging, name.as_ref(), &path, identity)?;
+        unlinkat(&staging.descriptor, name, AtFlags::empty()).map_err(|source| {
+            SourceDbStageError::RemoveStage {
+                path,
+                source: source.into(),
+            }
+        })?;
+        drop(guard);
+        removed += 1;
+    }
+    if removed > 0 {
+        fsync(&staging.descriptor).map_err(|error| SourceDbStageError::Durability(error.into()))?;
+        tracing::info!(removed, "reclaimed interrupted direct import files");
+    }
+    Ok(())
 }
 
 fn ensure_private_stage_path(path: &Path) -> Result<PrivateStagePath, SourceDbStageError> {

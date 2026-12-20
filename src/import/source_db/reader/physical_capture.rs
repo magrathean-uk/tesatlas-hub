@@ -138,7 +138,7 @@ pub(crate) async fn capture_charge_samples_from_lease(
     limits: SourceDbReadLimits,
     imports_dir: &Path,
 ) -> Result<crate::source_db_stage::OwnedSourceDbStage, SourceDbReaderError> {
-    let stage = SourceDbStage::create_physical_v3(
+    let stage = SourceDbStage::create_direct_capture(
         imports_dir,
         SourceDbStageLimits {
             max_rows: u64::try_from(limits.maximum_rows).expect("usize fits u64"),
@@ -184,7 +184,7 @@ pub(crate) async fn capture_physical_v3_from_lease(
         tracing::info!("reusing the verified physical capture for an unchanged source");
         return Ok(prior.expect("matched prior capture").stage);
     }
-    let stage = SourceDbStage::create_physical_v3(imports_dir, stage_limits)?;
+    let stage = SourceDbStage::create_direct_capture(imports_dir, stage_limits)?;
     let mut owned = crate::source_db_stage::OwnedSourceDbStage::new(stage);
     capture_physical_v3_from_exported_snapshot(
         owner, source, password, selected_car_id, limits, owned.stage_mut(), checkpoint, prior.as_mut(),
