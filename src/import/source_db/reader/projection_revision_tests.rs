@@ -787,6 +787,13 @@ const LEDGER: &[Pin] = &[
             "Writable Linux catalogues limit reusable WAL capacity after SQLite can safely reset the log. No transaction boundary, synchronous setting, checkpoint schedule, projected value or publication format changes.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "59db24bb1b59ece57188284f69395e257a6a4516b4eedd8d895d7758754eafc1",
+        decision: Decision::NoOutputChange(
+            "An unchanged online history import keeps the served compatibility lineage in place. It publishes no replacement. Existing bases and all captured rows remain valid. A change at the pack threshold still folds before publishing the new snapshot. No projection, encoding or pack builder changes.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -883,6 +890,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "7521b881bb645583495e406b951d2f9e3133f7612f30ddcdc405f9aebc9af4cf",
     "e7622ddf0227c51a44652be80fc3fd328db0ae52dd6de1fc4a903d5b8c1bde72",
     "3ccbc8b1b1ac3cb3803364c5cab725776a69f15a23e69a4ea3310e59930d3349",
+    "67e542475e105fd87fd71d6ae843ae73cabdd4b966916baed4e5fda045e02b20",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

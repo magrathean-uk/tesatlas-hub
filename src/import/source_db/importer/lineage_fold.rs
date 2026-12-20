@@ -13,6 +13,91 @@
 // follow it through the signed rebase path. The import then decides on the
 // fresh base as before.
 
+/// What one import published.
+enum ImportPass {
+    Captured(Box<CapturedSourceDbImport>),
+    /// A changed full history snapshot needs room at the existing trigger.
+    /// Nothing has been published. Retry with the ordinary pre-capture fold.
+    ChangeAtFoldTrigger,
+    /// A full import's successor did not fit the foldable lineage of
+    /// `used` of `limit` packs; nothing was published.
+    CapacityRefused {
+        vehicle_id: Uuid,
+        used: usize,
+        limit: usize,
+    },
+}
+
+impl From<CapturedSourceDbImport> for ImportPass {
+    fn from(captured: CapturedSourceDbImport) -> Self {
+        Self::Captured(Box::new(captured))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn import_with_fold_ceiling(
+    store: &HubStore,
+    source: &ReadOnlySource,
+    password: &SourceDbPassword,
+    cursor_key: &CursorKey,
+    request: &SourceDbImportRequest,
+    limits: SourceDbReadLimits,
+    prepare_schema_22: bool,
+    progress: SourceDbMigrationProgressReporter,
+    cutover_policy: CaptureCutoverPolicy<'_>,
+    fold_ceiling: usize,
+) -> Result<CapturedSourceDbImport, SourceDbImportError> {
+    // A full online history repeat with an identical fingerprint needs
+    // no new slots. Delay this fold until a complete capture proves a
+    // change. A changed, near-full history pays for one extra capture.
+    // A real capacity refusal keeps its own single retry, even below the
+    // trigger. Neither retry can defer the fold again.
+    let mut defer_fold = matches!(cutover_policy, CaptureCutoverPolicy::HistorySnapshot);
+    let mut folded = false;
+    loop {
+        let publication_gate = store.acquire_publication_gate().await?;
+        // Boxed: the pass is a large future, and the fold loop around it
+        // overflowed a 2 MiB test thread's stack in a debug build.
+        let pass = Box::pin(import_pass(
+            store,
+            source,
+            password,
+            cursor_key,
+            request,
+            limits,
+            prepare_schema_22,
+            progress.clone(),
+            cutover_policy,
+            publication_gate,
+            fold_ceiling,
+            defer_fold,
+        ));
+        let (vehicle_id, used, limit) = match pass.await? {
+            ImportPass::Captured(captured) => return Ok(*captured),
+            ImportPass::ChangeAtFoldTrigger => {
+                defer_fold = false;
+                continue;
+            }
+            ImportPass::CapacityRefused {
+                vehicle_id,
+                used,
+                limit,
+            } => (vehicle_id, used, limit),
+        };
+        let publication_gate = store.acquire_publication_gate().await?;
+        defer_fold = false;
+        fold_once_after_capacity_refusal(
+            store,
+            &publication_gate,
+            cursor_key,
+            vehicle_id,
+            used,
+            limit,
+            &mut folded,
+        )?;
+    }
+}
+
 /// What the fold step before an import did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LineageFoldBeforeImport {
@@ -37,13 +122,14 @@ fn fold_full_lineage_for_import(
     publication_gate: &PublicationGate,
     cursor_key: &CursorKey,
     vehicle_id: Uuid,
+    fold_ceiling: usize,
 ) -> Result<LineageFoldBeforeImport, SourceDbImportError> {
     fold_full_lineage_before_import(
         store,
         publication_gate,
         cursor_key,
         vehicle_id,
-        ProtocolLimits::default().max_chunks,
+        fold_ceiling,
         crate::db::V2LineageRebaseLimits::default(),
     )
 }
@@ -132,9 +218,13 @@ fn fold_once_after_capacity_refusal(
     }
 }
 
-/// True when the served lineage is an import successor's of at least two
-/// packs whose head is not recorded as unfoldable: a fold may give it room.
-fn lineage_can_fold(store: &HubStore, vehicle_id: Uuid) -> Result<bool, SourceDbImportError> {
+/// Check the threshold on an import successor without rebuilding any packs.
+/// A single pack cannot shrink. Skip previously refused heads as well.
+fn lineage_can_fold(
+    store: &HubStore,
+    vehicle_id: Uuid,
+    minimum: usize,
+) -> Result<bool, SourceDbImportError> {
     let Some((_, _, head)) = store.v2_head(vehicle_id)? else {
         return Ok(false);
     };
@@ -144,7 +234,8 @@ fn lineage_can_fold(store: &HubStore, vehicle_id: Uuid) -> Result<bool, SourceDb
     let Ok(used) = store.v2_lineage_pack_count(vehicle_id) else {
         return Ok(false);
     };
-    Ok(used >= LINEAGE_FOLD_MINIMUM_PACKS && !store.v2_lineage_rebase_refused(vehicle_id, head)?)
+    Ok(used >= minimum.max(LINEAGE_FOLD_MINIMUM_PACKS)
+        && !store.v2_lineage_rebase_refused(vehicle_id, head)?)
 }
 
 /// Where a capacity refusal of a direct successor (`used` of `limit` packs)
@@ -160,7 +251,7 @@ fn route_capacity_refusal(
     bounded_refresh: bool,
 ) -> Result<ImportPass, SourceDbImportError> {
     let refused = SourceDbImportError::ImportBaseReplacementRefused { used, limit };
-    if !lineage_can_fold(store, vehicle_id)? {
+    if !lineage_can_fold(store, vehicle_id, LINEAGE_FOLD_MINIMUM_PACKS)? {
         return Err(refused);
     }
     if bounded_refresh {

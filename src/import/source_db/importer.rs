@@ -850,24 +850,19 @@ async fn import_from_postgres_with_updates_capture_policy(
     progress: SourceDbMigrationProgressReporter,
     cutover_policy: CaptureCutoverPolicy<'_>,
 ) -> Result<CapturedSourceDbImport, SourceDbImportError> {
-    // A full import's capacity refusal folds the lineage once and runs the
-    // pass again on the fresh base (lineage_fold.rs).
-    let mut folded = false;
-    loop {
-        let publication_gate = store.acquire_publication_gate().await?;
-        // Boxed: the pass is a large future, and the fold loop around it
-        // overflowed a 2 MiB test thread's stack in a debug build.
-        let pass = Box::pin(import_pass(
-            store, source, password, cursor_key, request, limits, prepare_schema_22, progress.clone(), cutover_policy,
-            publication_gate,
-        ));
-        let (vehicle_id, used, limit) = match pass.await? {
-            ImportPass::Captured(captured) => return Ok(*captured),
-            ImportPass::CapacityRefused { vehicle_id, used, limit } => (vehicle_id, used, limit),
-        };
-        let publication_gate = store.acquire_publication_gate().await?;
-        fold_once_after_capacity_refusal(store, &publication_gate, cursor_key, vehicle_id, used, limit, &mut folded)?;
-    }
+    import_with_fold_ceiling(
+        store,
+        source,
+        password,
+        cursor_key,
+        request,
+        limits,
+        prepare_schema_22,
+        progress,
+        cutover_policy,
+        ProtocolLimits::default().max_chunks,
+    )
+    .await
 }
 
 /// How a direct import goes on from the vehicle's V2 head.
@@ -912,20 +907,6 @@ fn direct_import_route(
     Err(SourceDbImportError::LegacyDirectImportRebaseRequired)
 }
 
-/// What one import published.
-enum ImportPass {
-    Captured(Box<CapturedSourceDbImport>),
-    /// A full import's successor did not fit the foldable lineage of
-    /// `used` of `limit` packs; nothing was published.
-    CapacityRefused { vehicle_id: Uuid, used: usize, limit: usize },
-}
-
-impl From<CapturedSourceDbImport> for ImportPass {
-    fn from(captured: CapturedSourceDbImport) -> Self {
-        Self::Captured(Box::new(captured))
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn import_pass(
     store: &HubStore,
@@ -938,6 +919,8 @@ async fn import_pass(
     progress: SourceDbMigrationProgressReporter,
     cutover_policy: CaptureCutoverPolicy<'_>,
     publication_gate: PublicationGate,
+    fold_ceiling: usize,
+    defer_fold: bool,
 ) -> Result<ImportPass, SourceDbImportError> {
     tracing::info!(
         host = source.host(),
@@ -990,11 +973,16 @@ async fn import_pass(
         generation: registered_source.generation,
         selected_car_id,
     };
-    // A full import folds a full sync history into a fresh base first (and
-    // again after a capacity refusal); a bounded refresh never does, its
-    // capacity refusal leads to a full rebuild (lineage_fold.rs).
-    if refresh_budget.is_none() {
-        fold_full_lineage_for_import(store, &publication_gate, cursor_key, vehicle.vehicle_id)?;
+    // A handover folds before capture. An online history snapshot checks
+    // the source first, and a bounded refresh never folds.
+    if refresh_budget.is_none() && !defer_fold {
+        fold_full_lineage_for_import(
+            store,
+            &publication_gate,
+            cursor_key,
+            vehicle.vehicle_id,
+            fold_ceiling,
+        )?;
     }
     // Direct full-snapshot packs are a bounded capture transport even after
     // an immutable V2 base exists. Their identity must remain fresh so an
@@ -1182,6 +1170,18 @@ async fn import_pass(
     let unchanged_history = !legacy_bridge
         && !window_rebind
         && store.source_fingerprint_matches(vehicle.vehicle_id, direct.fingerprint)?;
+    let fold_trigger = lineage_fold_trigger(fold_ceiling);
+    if defer_fold
+        && successor
+        && !unchanged_history
+        && lineage_can_fold(store, vehicle.vehicle_id, fold_trigger)?
+    {
+        // No publication intent exists yet. Drop this generation and its
+        // scratch files before folding, then take a coherent new snapshot.
+        store.abort_import_generation(run_id)?;
+        run_guard.disarm();
+        return Ok(ImportPass::ChangeAtFoldTrigger);
+    }
     let reuse_physical_head = if unchanged_history
         && successor
         && source.verifies_history_role()
