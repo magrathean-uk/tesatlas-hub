@@ -462,7 +462,7 @@ impl HubStore {
             positions_written += 1;
         }
         for drive in &delta.drives {
-            for_each_open_child_page(
+            drain_open_child_pages(
                 transaction,
                 &vehicle_key,
                 OpenChildKind::Position,
@@ -488,7 +488,7 @@ impl HubStore {
             )?;
         }
         for drive_id in &delta.discarded_drive_ids {
-            for_each_open_child_page(
+            drain_open_child_pages(
                 transaction,
                 &vehicle_key,
                 OpenChildKind::Position,
@@ -529,7 +529,7 @@ impl HubStore {
             samples_written += 1;
         }
         for charge in &delta.charges {
-            for_each_open_child_page(
+            drain_open_child_pages(
                 transaction,
                 &vehicle_key,
                 OpenChildKind::ChargeSample,
@@ -558,14 +558,6 @@ impl HubStore {
             transaction
                 .execute(
                     "DELETE FROM lifecycle_open_rows
-                     WHERE vehicle_id = ?1 AND domain = 'position'
-                       AND parent_source_row_id = ?2",
-                    params![vehicle_key, drive.id],
-                )
-                .map_err(StoreError::LifecycleWrite)?;
-            transaction
-                .execute(
-                    "DELETE FROM lifecycle_open_rows
                      WHERE vehicle_id = ?1 AND domain = 'drive' AND source_row_id = ?2",
                     params![vehicle_key, drive.id],
                 )
@@ -575,28 +567,12 @@ impl HubStore {
             transaction
                 .execute(
                     "DELETE FROM lifecycle_open_rows
-                     WHERE vehicle_id = ?1 AND domain = 'position'
-                       AND parent_source_row_id = ?2",
-                    params![vehicle_key, drive_id],
-                )
-                .map_err(StoreError::LifecycleWrite)?;
-            transaction
-                .execute(
-                    "DELETE FROM lifecycle_open_rows
                      WHERE vehicle_id = ?1 AND domain = 'drive' AND source_row_id = ?2",
                     params![vehicle_key, drive_id],
                 )
                 .map_err(StoreError::LifecycleWrite)?;
         }
         for charge in &delta.charges {
-            transaction
-                .execute(
-                    "DELETE FROM lifecycle_open_rows
-                     WHERE vehicle_id = ?1 AND domain = 'charge_sample'
-                       AND parent_source_row_id = ?2",
-                    params![vehicle_key, charge.id],
-                )
-                .map_err(StoreError::LifecycleWrite)?;
             transaction
                 .execute(
                     "DELETE FROM lifecycle_open_rows

@@ -585,3 +585,112 @@ fn closing_sessions_reuses_child_and_sync_statements() {
         assert_eq!(observed, [1, 1, 1], "{entity}");
     }
 }
+
+/// Closing used to keep the whole open route until its last materialised
+/// row and mutation were written. The free pages then survived shutdown.
+#[test]
+fn closing_pages_reuse_space_and_roll_back_the_whole_route() {
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path()).unwrap();
+    let (_, vehicle) = test_registered_vehicle(&store);
+    let count = 3_001;
+    let end = R88_T0 + count * 1_000;
+    let children = (1..=count)
+        .map(|id| r88_position(id, Some(1), R88_T0 + id * 1_000))
+        .collect::<Vec<_>>();
+    let open = r88_open_drive_state();
+    store
+        .commit_lifecycle_delta(&LifecycleCommit {
+            vehicle_id: vehicle.vehicle_id,
+            car_id: 1,
+            open_session_json: &open,
+            last_observation_id: 1,
+            quarantined: false,
+            updated_at_ms: 1_000,
+            delta: &crate::lifecycle::LifecycleDelta {
+                open_drive_positions: children,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let closed = crate::lifecycle::OpenSessionState::new().encode().unwrap();
+    let commit = LifecycleCommit {
+        vehicle_id: vehicle.vehicle_id,
+        car_id: 1,
+        open_session_json: &closed,
+        last_observation_id: 2,
+        quarantined: false,
+        updated_at_ms: 2_000,
+        delta: &crate::lifecycle::LifecycleDelta {
+            drives: vec![r88_drive_row(1, R88_T0, end)],
+            ..Default::default()
+        },
+    };
+    let before = read_close_tables(&store, &vehicle);
+    let snapshot = || {
+        store
+            .open()
+            .unwrap()
+            .prepare(
+                "SELECT source_row_id,row_json FROM lifecycle_open_rows
+             WHERE vehicle_id=?1 AND domain='position' ORDER BY source_row_id",
+            )
+            .unwrap()
+            .query_map(params![vehicle.vehicle_id.to_string()], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    let original = snapshot();
+    assert_eq!(original.len(), count as usize);
+    // Fail midway through the second page, then retry without the trigger.
+    {
+        let mut db = store.open().unwrap();
+        db.execute_batch(
+            "CREATE TEMP TRIGGER reject_second_page BEFORE INSERT ON materialised_positions
+             WHEN NEW.position_id=1500 BEGIN SELECT RAISE(ABORT,'close interrupted'); END;",
+        )
+        .unwrap();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let failed = HubStore::commit_lifecycle_delta_in_transaction(&tx, &commit).unwrap_err();
+        assert!(
+            failed.to_string().contains("close interrupted"),
+            "{failed:?}"
+        );
+        tx.rollback().unwrap();
+    }
+    assert_eq!(snapshot(), original);
+    assert_eq!(read_close_tables(&store, &vehicle), before);
+    let (positions, samples, pages) = store
+        .commit_lifecycle_delta_with_page_rows(&commit, crate::lifecycle::K_CLOSE_PAGE_ROWS)
+        .unwrap();
+    assert_eq!((positions, samples, pages.pages), (count as usize, 0, 4));
+    assert_eq!(r88_open_rows_left(&store, &vehicle), 0);
+    let after = read_close_tables(&store, &vehicle);
+    assert_eq!(after.positions.len(), count as usize);
+    assert_eq!(
+        after
+            .mutations
+            .iter()
+            .filter(|(kind, _, _, _)| kind == "position")
+            .count(),
+        count as usize
+    );
+    let db = store.open().unwrap();
+    let (pages, free): (i64, i64) = db
+        .query_row(
+            "SELECT page_count,freelist_count FROM pragma_page_count,pragma_freelist_count",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    // Leave plenty of slack for B-tree rebalancing and schema evolution.
+    assert!(
+        free * 8 < pages,
+        "closed route left {free} of {pages} pages on the freelist"
+    );
+}
