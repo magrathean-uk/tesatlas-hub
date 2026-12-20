@@ -843,6 +843,13 @@ const LEDGER: &[Pin] = &[
             "Only the private SQLite comparison work area can shrink to the free space remaining above the input and reserve. A complete comparison produces identical history, roots, routes and receipt values.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "5329df90f7f9a08a247e4aa0ceb1c2d4a3fce5d99b715dc887b6e217a73b2e9b",
+        decision: Decision::NoOutputChange(
+            "The optional physical changed set budgets each SQLite chunk, its input and compression file while retaining the protocol totals and the free-space floor. History rows, pack contents and projection are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -947,6 +954,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "7909d83ee2cd4d66f2efa869daf487d76f7c60c9b320701d47d2a41dbd6e60c5",
     "f48ea4bcdfcacde5ddbd951cdb66368a25b7458214bd9e888ad56ff23eabba52",
     "6b4bc48df816d6b93aab0346dab816d58e35081262935b8ed3276055c84ac5c8",
+    "eeb66abd09bd6d948424aead117ee558b31238c36e0ad522864238da4a2cc4c6",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
