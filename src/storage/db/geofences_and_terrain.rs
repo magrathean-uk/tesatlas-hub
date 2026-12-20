@@ -478,10 +478,20 @@ impl HubStore {
                     if position.date_ms > drive.end_date_ms {
                         position.drive_id = None;
                     }
-                    terrain_requests.extend(
+                    let applied = if position.drive_id == Some(drive.id) {
+                        let json =
+                            serde_json::to_string(&Self::recorder_position_value(&position)?)
+                                .map_err(StoreError::SerializeLifecycleRow)?;
+                        Self::write_materialised_position_json(
+                            transaction,
+                            commit,
+                            &position,
+                            json,
+                        )?
+                    } else {
                         Self::write_materialised_position(transaction, commit, &position)?
-                            .recompute_drive_ids,
-                    );
+                    };
+                    terrain_requests.extend(applied.recompute_drive_ids);
                     positions_written += 1;
                     Ok(())
                 },
@@ -659,7 +669,7 @@ impl HubStore {
 
     /// Only for private recorder rows. A stream position often has no
     /// climate, heater or tyre readings. Omit those nulls from the open
-    /// row, the materialised row and its journal copy.
+    /// row and the paired materialised and journal rows at drive close.
     /// Previous readers decode an omitted option as None. Keep the parent
     /// link explicit even for a standalone position. Public rows and both
     /// sync layouts still use the ordinary ProjectionPosition serialiser.
@@ -680,8 +690,19 @@ impl HubStore {
         commit: &LifecycleCommit<'_>,
         position: &crate::hub_pack::ProjectionPosition,
     ) -> Result<TerrainRewriteApplied, StoreError> {
-        let position_json = serde_json::to_string(&Self::recorder_position_value(position)?)
-            .map_err(StoreError::SerializeLifecycleRow)?;
+        // Standalone positions, detached children and explicit rewrites
+        // retain the complete row, including null fields, in both copies.
+        let position_json =
+            serde_json::to_string(position).map_err(StoreError::SerializeLifecycleRow)?;
+        Self::write_materialised_position_json(transaction, commit, position, position_json)
+    }
+
+    fn write_materialised_position_json(
+        transaction: &Transaction<'_>,
+        commit: &LifecycleCommit<'_>,
+        position: &crate::hub_pack::ProjectionPosition,
+        position_json: String,
+    ) -> Result<TerrainRewriteApplied, StoreError> {
         // A long trip closes thousands of rows under the recorder's writer
         // lock. Reuse statements on this connection while retaining the
         // per-row terrain check, mutation order and single commit.

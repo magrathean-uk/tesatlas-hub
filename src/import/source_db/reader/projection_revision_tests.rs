@@ -850,6 +850,13 @@ const LEDGER: &[Pin] = &[
             "The optional physical changed set budgets each SQLite chunk, its input and compression file while retaining the protocol totals and the free-space floor. History rows, pack contents and projection are unchanged.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "46f5128ad5e43b358c92e5029400d297c79ab0830384ef99f1510a117401f46c",
+        decision: Decision::NoOutputChange(
+            "Keep complete position JSON for explicit lifecycle writes, detached children and terrain repairs. Compact only private recorded children and drive closure. Imported projections and public rows stay identical.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -955,6 +962,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "f48ea4bcdfcacde5ddbd951cdb66368a25b7458214bd9e888ad56ff23eabba52",
     "6b4bc48df816d6b93aab0346dab816d58e35081262935b8ed3276055c84ac5c8",
     "eeb66abd09bd6d948424aead117ee558b31238c36e0ad522864238da4a2cc4c6",
+    "41fca297945d9c5ad8501dce1e5ce0939228930386f4b61da73aeaebb87755db",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

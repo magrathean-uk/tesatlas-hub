@@ -696,6 +696,46 @@ fn closing_pages_reuse_space_and_roll_back_the_whole_route() {
 }
 
 #[test]
+fn explicit_position_writes_preserve_null_fields_in_the_catalogue_and_journal() {
+    let (_temp, store) = try_test_store().unwrap();
+    let (_, vehicle) = test_registered_vehicle(&store);
+    let id = vehicle.vehicle_id;
+    let points = vec![
+        r88_position(1, None, R88_T0),
+        r88_position(2, Some(1), R88_T0 + 500),
+    ];
+    store
+        .commit_lifecycle_delta(&LifecycleCommit {
+            vehicle_id: id,
+            car_id: 1,
+            open_session_json: &crate::lifecycle::OpenSessionState::new().encode().unwrap(),
+            last_observation_id: 1,
+            quarantined: false,
+            updated_at_ms: 2_000,
+            delta: &crate::lifecycle::LifecycleDelta {
+                drives: vec![r88_drive_row(1, R88_T0, R88_T0 + 1_000)],
+                positions: points.clone(),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let db = store.open().unwrap();
+    for point in points {
+        let (stored, journal): (String, String) = db
+            .query_row(
+                "SELECT p.position_json, m.payload_json FROM materialised_positions p
+             JOIN sync_mutations m ON m.vehicle_id=p.vehicle_id AND m.entity='position'
+             AND m.entity_id=p.position_id WHERE p.vehicle_id=?1 AND p.position_id=?2",
+                params![id.to_string(), point.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, serde_json::to_string(&point).unwrap());
+        assert_eq!(journal, stored);
+    }
+}
+
+#[test]
 fn sparse_recorder_positions_keep_the_public_row_and_delta_through_a_mixed_close() {
     let (_temp, store) = try_test_store().unwrap();
     let (_, vehicle) = test_registered_vehicle(&store);
