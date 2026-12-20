@@ -527,7 +527,7 @@ owner_api_base_url = "https://owner-api.teslamotors.com/"
 request_timeout_seconds = 15
 interval_seconds = 300             # vehicle list when no state check is due; 0 turns collection off
 driving_poll_milliseconds = 10000  # driving, no healthy stream
-driving_stream_poll_seconds = 60   # driving, stream healthy
+# driving_stream_poll_seconds = 60 # direct always-on Owner default is 15
 # charging_poll_seconds = 30       # direct always-on Owner default is 10
 updating_poll_seconds = 120        # software install
 # online_poll_seconds = 60         # direct always-on Owner default is 10
@@ -537,6 +537,14 @@ offline_drive_timeout_seconds = 600
 max_backoff_seconds = 300
 stream_health_timeout_seconds = 60
 ```
+
+With a direct Owner login in `always_on` mode, Hub requests a full reading
+every 15 seconds while driving with a healthy stream. This refreshes fields
+such as temperature and tyre pressure that the stream omits. Allow up to
+four scheduled full reads per minute per moving car. Set
+`driving_stream_poll_seconds = 60` to keep one per minute. An explicit
+interval takes precedence. The default for windowed collection and custom
+Owner endpoints stays at 60 seconds. Fleet has its own settings.
 
 For direct Owner collection in `always_on` mode, the idle and charging
 intervals each default to 10 seconds when omitted. Explicit values take

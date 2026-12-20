@@ -2371,3 +2371,41 @@ fn continuous_recorder_checks_for_short_wakes_without_overriding_operator_or_fle
             .is_err()
     );
 }
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn continuous_recorder_refreshes_driving_details_only_on_the_direct_owner_default() {
+    let parse = |keys: &str| {
+        let text = format!(
+            "{}[collector]\ninterval_seconds = 300\n{keys}\n",
+            valid_config(Path::new("/var/lib/tesatlas"))
+        );
+        let (config, digest) = HubConfig::from_exact_bytes(text.as_bytes()).unwrap();
+        assert_eq!(digest, Sha256Digest::of_bytes(text.as_bytes()));
+        config.collector
+    };
+    let key = "mode = 'always_on'";
+    let owner = parse(key);
+    let timing = owner.cadence().unwrap();
+    assert_eq!(timing.driving_stream, secs(15));
+    assert_eq!(timing.driving, secs(10));
+    assert_eq!(timing.sleeping, secs(2));
+    assert_eq!(timing.charging, secs(10));
+    assert_eq!(timing.online, secs(10));
+    for other in [
+        String::new(),
+        format!("{key}\nprovider = 'fleet'"),
+        format!("{key}\nowner_api_base_url = '{PROVIDER_BASE}'"),
+    ] {
+        assert_eq!(parse(&other).driving_stream_poll_seconds, 60);
+    }
+    for seconds in [1, 10, 15, 30, 60, 120] {
+        let config = parse(&format!("{key}\ndriving_stream_poll_seconds = {seconds}"));
+        assert_eq!(config.cadence().unwrap().driving_stream, secs(seconds));
+    }
+    assert!(
+        parse(&format!("{key}\ndriving_stream_poll_seconds = 0"))
+            .cadence()
+            .is_err()
+    );
+}

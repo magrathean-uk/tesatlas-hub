@@ -89,6 +89,12 @@ Set `online_poll_seconds` and `charging_poll_seconds` independently to
 override these defaults. An interruption entirely between reads may be
 invisible even when the stream is healthy.
 
+During a drive with a healthy stream, the direct Owner recorder refreshes
+temperature and tyre pressure every 15 seconds by default. To keep the
+previous one-minute interval after an upgrade, set
+`driving_stream_poll_seconds = 60`. The stream still supplies positions.
+The ten-second fallback interval for a lost stream stays the same.
+
 After the vehicle list reports a car awake, a full read can catch a charge
 even when the parked stream shows zero power. For a direct Owner login in
 always-on mode a confirmed drive or charge clears the previous idle wake

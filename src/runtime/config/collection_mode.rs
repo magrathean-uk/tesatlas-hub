@@ -64,6 +64,12 @@ impl super::CollectorConfig {
             return;
         }
         let Some(table) = table else { return };
+        // The stream carries positions but lacks temperature and tyre
+        // pressure. A minute between full reads misses short changes even
+        // when every stream frame arrives.
+        if !table.contains_key("driving_stream_poll_seconds") {
+            self.driving_stream_poll_seconds = 15;
+        }
         if !table.contains_key("sleeping_poll_seconds") {
             self.sleeping_poll_seconds = 2;
         }
