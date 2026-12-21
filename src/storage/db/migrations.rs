@@ -46,10 +46,68 @@ fn migrate(connection: &Connection) -> Result<(), StoreError> {
         drive_route_positions_table(connection)?;
         device_pack_offers_table(connection)?;
         physical_v3_stable_chunks_table(connection)?;
-        physical_v3_head_commitments_table(connection)
+        physical_v3_head_commitments_table(connection)?;
+        narrow_empty_mutation_queue(connection)
     } else {
         Err(StoreError::UnsupportedSchema(version))
     }
+}
+
+// The queue is read in revision order with published = 0. Published rows
+// still belong to the journal and its compaction index. Leaving them out of
+// the queue index needs no row changes and works with previous readers.
+//
+// Never rebuild a populated journal on open. On a large store the replacement
+// could require a full scan and a second index's worth of free space in WAL.
+// Only replace the known floor index on an empty journal, under the writer lock.
+// Both index definitions are valid on v85. Keep the pinned floor unchanged.
+const FULL_QUEUE_INDEX: &str = "CREATE INDEX sync_mutations_pending ON sync_mutations(vehicle_id, published, revision, claimed_until_ms)";
+const EMPTY_QUEUE_INDEX: &str = "CREATE INDEX main.sync_mutations_pending
+                ON sync_mutations(vehicle_id, published, revision, claimed_until_ms)
+                WHERE published = 0;";
+
+fn narrow_empty_mutation_queue(connection: &Connection) -> Result<(), StoreError> {
+    fn eligible(connection: &Connection) -> Result<bool, StoreError> {
+        let sql: Option<String> = connection
+            .query_row(
+                "SELECT sql FROM main.sqlite_schema
+                 WHERE type = 'index' AND name = 'sync_mutations_pending'
+                   AND tbl_name = 'sync_mutations'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::Migrate)?;
+        let Some(sql) = sql else {
+            return Ok(false);
+        };
+        if !sql
+            .split_whitespace()
+            .eq(FULL_QUEUE_INDEX.split_whitespace())
+        {
+            return Ok(false);
+        }
+        connection
+            .query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM main.sync_mutations)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Migrate)
+    }
+
+    if !eligible(connection)? {
+        return Ok(());
+    }
+    let tx = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)
+        .map_err(StoreError::Migrate)?;
+    admit_writable_catalogue(&tx)?;
+    if schema_version(&tx)? == SCHEMA_VERSION && eligible(&tx)? {
+        tx.execute_batch("DROP INDEX main.sync_mutations_pending;")
+            .and_then(|()| tx.execute_batch(EMPTY_QUEUE_INDEX))
+            .map_err(StoreError::Migrate)?;
+    }
+    tx.commit().map_err(StoreError::Migrate)
 }
 
 const IMPORT_CHARGE_BACKFILL_KEY: &str = "import_charge_history_backfill_v1";

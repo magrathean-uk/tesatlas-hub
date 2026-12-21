@@ -2078,3 +2078,214 @@ fn linux_wal_reuse_preserves_a_pinned_reader_then_releases_the_burst() {
     }
     store.quick_check().unwrap();
 }
+
+fn mutation_queue_is_partial(db: &Connection) -> bool {
+    db.query_row(
+        "SELECT partial FROM pragma_index_list('sync_mutations')
+         WHERE name = 'sync_mutations_pending'",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+fn restore_floor_queue_index(db: &Connection) {
+    db.execute_batch("DROP INDEX sync_mutations_pending;")
+        .unwrap();
+    db.execute_batch(FULL_QUEUE_INDEX).unwrap();
+}
+
+fn pending_queue_definition(db: &Connection) -> String {
+    db.query_row(
+        "SELECT sql FROM sqlite_schema WHERE name = 'sync_mutations_pending'",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn pending_index_fresh_and_empty_upgrades_converge_without_repeated_ddl() {
+    let (_dir, store) = try_test_store().unwrap();
+    let db = store.open().unwrap();
+    assert!(mutation_queue_is_partial(&db));
+    let fresh = pending_queue_definition(&db);
+    restore_floor_queue_index(&db);
+    assert!(!mutation_queue_is_partial(&db));
+    migrate(&db).unwrap();
+    assert!(mutation_queue_is_partial(&db));
+    assert_eq!(pending_queue_definition(&db), fresh);
+    let cookie = || {
+        db.pragma_query_value(None, "schema_version", |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let after = cookie();
+    migrate(&db).unwrap();
+    assert_eq!(cookie(), after);
+    assert_eq!(schema_version(&db).unwrap(), SCHEMA_VERSION);
+}
+
+#[test]
+fn pending_index_preserves_claims_and_populated_legacy_stores() {
+    let mut bytes = Vec::new();
+    for legacy in [false, true] {
+        let (_dir, store) = try_test_store().unwrap();
+        let (vehicle, binding, _) = v2_base_manifest(&store);
+        let id = vehicle.vehicle_id;
+        let db = store.open().unwrap();
+        if legacy {
+            restore_floor_queue_index(&db);
+        }
+        db.execute(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n < 4096)
+             INSERT INTO sync_mutations
+                (vehicle_id, revision, entity, entity_id, car_id, operation, payload_json, published)
+             SELECT ?1, n, 'drive', n, ?2, 'tombstone', '{}', n <= 4094 FROM ids",
+            params![id.to_string(), binding.selected_car_id],
+        )
+        .unwrap();
+        let claim = store.claim_sync_mutations(id, 1000, 1).unwrap().unwrap();
+        assert_eq!((claim.from_revision, claim.to_revision), (4095, 4095));
+        migrate(&db).unwrap();
+        assert_eq!(mutation_queue_is_partial(&db), !legacy);
+        assert!(store.claim_sync_mutations(id, 1001, 2).unwrap().is_none());
+        store.release_sync_mutations(&claim).unwrap();
+        let retry = store.claim_sync_mutations(id, 1002, 2).unwrap().unwrap();
+        assert_eq!((retry.from_revision, retry.to_revision), (4095, 4096));
+        store.release_sync_mutations(&retry).unwrap();
+        let publish = || {
+            db.execute(
+                "UPDATE sync_mutations SET published = 1 WHERE vehicle_id = ?1 AND published = 0",
+                [id.to_string()],
+            )
+            .unwrap()
+        };
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert_eq!(publish(), 2);
+        db.execute_batch("ROLLBACK").unwrap();
+        assert!(store.has_unpublished_sync_mutations(id).unwrap());
+        assert_eq!(publish(), 2);
+        assert!(!store.has_unpublished_sync_mutations(id).unwrap());
+        assert!(store.claim_sync_mutations(id, 1003, 2).unwrap().is_none());
+        let rows: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM sync_mutations WHERE vehicle_id = ?1 AND published = 1",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 4096);
+        let queue: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM sync_mutations INDEXED BY sync_mutations_pending
+                 WHERE vehicle_id = ?1 AND published = 0",
+                [id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(queue, 0);
+        let used: i64 = db
+            .query_row(
+                "SELECT (page_count - freelist_count) * page_size
+                 FROM pragma_page_count(), pragma_freelist_count(), pragma_page_size()",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        bytes.push(used);
+    }
+    assert!(
+        bytes[0] < bytes[1],
+        "occupied bytes, partial then full {bytes:?}"
+    );
+}
+
+#[test]
+fn pending_index_keeps_an_unrecognised_definition() {
+    let (_dir, store) = try_test_store().unwrap();
+    let db = store.open().unwrap();
+    db.execute_batch(
+        "DROP INDEX sync_mutations_pending;
+         CREATE INDEX sync_mutations_pending ON sync_mutations(vehicle_id, revision);",
+    )
+    .unwrap();
+    migrate(&db).unwrap();
+    assert_eq!(
+        pending_queue_definition(&db),
+        "CREATE INDEX sync_mutations_pending ON sync_mutations(vehicle_id, revision)"
+    );
+}
+
+#[test]
+fn pending_index_failed_replacement_rolls_back_and_retries() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let (_dir, store) = try_test_store().unwrap();
+    let mut db = store.open().unwrap();
+    restore_floor_queue_index(&db);
+    let original = pending_queue_definition(&db);
+    db.authorizer(Some(|context: AuthContext<'_>| {
+        if matches!(
+            context.action,
+            AuthAction::CreateIndex {
+                index_name: "sync_mutations_pending",
+                ..
+            }
+        ) {
+            Authorization::Deny
+        } else {
+            Authorization::Allow
+        }
+    }))
+    .unwrap();
+    assert!(matches!(migrate(&db), Err(StoreError::Migrate(_))));
+    assert!(db.is_autocommit());
+    drop(db);
+    let reopened = store.open().unwrap();
+    assert_eq!(pending_queue_definition(&reopened), original);
+    migrate(&reopened).unwrap();
+    assert!(mutation_queue_is_partial(&reopened));
+}
+
+#[test]
+fn pending_index_real_delta_commit_and_catalogue_backup() {
+    let (_dir, store) = try_test_store().unwrap();
+    let (vehicle, binding, _) = imported_v2_base(&store);
+    let (claim, delta) = claimed_collector_delta(&store, vehicle.vehicle_id, &binding);
+    assert!(
+        store
+            .has_unpublished_sync_mutations(vehicle.vehicle_id)
+            .unwrap()
+    );
+    store
+        .commit_v2_delta_claim(
+            &claim,
+            &delta,
+            &import_delta_test_cursor_key(),
+            &import_delta_test_cursor(&binding, delta.to_sequence),
+        )
+        .unwrap();
+    assert!(
+        !store
+            .has_unpublished_sync_mutations(vehicle.vehicle_id)
+            .unwrap()
+    );
+    let copy = crate::private_tempdir().unwrap();
+    let path = copy.path().join("hub.sqlite");
+    store.backup_catalogue_to(&path).unwrap();
+    let db = Connection::open(path).unwrap();
+    assert!(mutation_queue_is_partial(&db));
+    let published: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sync_mutations
+             WHERE vehicle_id = ?1 AND published = 1 AND claimed_until_ms = 0
+               AND revision BETWEEN ?2 AND ?3",
+            params![
+                vehicle.vehicle_id.to_string(),
+                claim.from_revision,
+                claim.to_revision
+            ],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(published, i64::try_from(claim.mutations.len()).unwrap());
+}
