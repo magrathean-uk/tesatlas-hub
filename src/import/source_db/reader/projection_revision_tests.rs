@@ -892,6 +892,13 @@ const LEDGER: &[Pin] = &[
             "Keep a bounded trail of measured motion for the direct recorder to accept delayed stream positions within one driving poll. This affects which observations reach the store. An identical set of saved facts still yields the same history and map packs.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "da72a953613ca0ff13a5704850fbeb50c085bcc5987a6518642c3882978ed03c",
+        decision: Decision::NoOutputChange(
+            "Only after a successful session close, ask the supervisor to check the existing coverage conditions sooner. The publisher reads the same stored rows and emits unchanged history, cursor and map formats.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1003,6 +1010,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "35b55623e81d92c311911d6d20dd75b8b965b298b490c56d85b390cb306c82b7",
     "4bdd7d31084d17b8a2f9ff105f79677c66140f5cecfecba6478f3997facd51fe",
     "f612a10ca1aba4268c83ef7187f28835175a3d90df7eb7e69552663a4e3d0df7",
+    "e36230641bbc15f40b9019b31349a72905645d8e8747265baf56ec3a1e052c3d",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

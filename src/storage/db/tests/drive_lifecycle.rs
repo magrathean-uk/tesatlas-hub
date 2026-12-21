@@ -1053,6 +1053,56 @@ fn reordered_stream_points_cross_only_confirmed_moving_polls() {
 }
 
 #[test]
+fn stream_writer_reports_only_a_durable_session_close() {
+    use crate::lifecycle::drive_tests::{T0, frame};
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path()).unwrap();
+    let (source, vehicle) = test_registered_vehicle(&store);
+    let mut writer = store.stream_observation_writer().unwrap();
+    let input = |n, t, gear, speed, lat, odo| {
+        drive_store_input(
+            &source,
+            &vehicle,
+            &frame(n, T0 + t, Some(gear), Some(speed), lat, Some(odo)),
+        )
+    };
+    for reading in [
+        input(1, 0, "D", 35, 10.0, 100.0),
+        input(2, 8000, "D", 35, 10.001, 100.08),
+        input(3, 16000, "D", 35, 10.002, 100.16),
+    ] {
+        writer.accept(&reading, T0 + 17000, 1).unwrap();
+        assert!(!writer.last_commit_closed_session());
+    }
+    let end = input(4, 18000, "P", 0, 10.002, 100.16);
+    store.inject_stream_fault(StreamFaultPoint::Commit);
+    assert!(writer.accept(&end, T0 + 18001, 1).is_err());
+    assert!(!writer.last_commit_closed_session());
+    assert!(
+        store
+            .materialised_history(vehicle.vehicle_id)
+            .unwrap()
+            .drives
+            .is_empty()
+    );
+    writer.accept(&end, T0 + 18002, 1).unwrap();
+    assert!(writer.last_commit_closed_session());
+    assert_eq!(
+        store
+            .materialised_history(vehicle.vehicle_id)
+            .unwrap()
+            .drives
+            .len(),
+        1
+    );
+    assert_eq!(
+        writer.accept(&end, T0 + 18003, 1).unwrap(),
+        StreamObservationResult::IgnoredDuplicate
+    );
+    assert!(!writer.last_commit_closed_session());
+}
+
+#[test]
 fn reordered_stream_points_rollback_before_a_single_retry() {
     use crate::lifecycle::drive_tests::{T0, frame};
     for point in [

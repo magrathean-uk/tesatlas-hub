@@ -39,6 +39,11 @@ pub trait CollectorSlot {
     fn stalls(&self) -> StallReport {
         StallReport::default()
     }
+    /// Take a hint that the last run committed a closed drive or charge.
+    /// Only the store determines whether coverage can actually advance.
+    fn take_session_closed(&self) -> bool {
+        false
+    }
     /// Signals the collector to stop; idempotent.
     fn stop(&mut self);
     /// Signals the collector to stop by `deadline`, the end of the time the
@@ -146,7 +151,8 @@ impl<S: CollectorSlot> Supervisor<S> {
         let clock = self.controller.clock().clone();
         let wall = clock.wall();
         let mono = clock.mono();
-        let tick = self.controller.tick();
+        let session_closed = self.controller.is_always_on() && self.slot.take_session_closed();
+        let tick = self.controller.tick_after_collection(session_closed);
         let after = clock.wall();
         let status = self.controller.status();
         // In a window armed with a drive grace a gap ends, and a closing

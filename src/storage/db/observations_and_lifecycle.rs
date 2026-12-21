@@ -588,6 +588,7 @@ impl HubStore {
             received_at_ms,
             car_id,
         )
+        .map(|(result, _)| result)
     }
 
     pub(crate) fn stream_observation_writer(&self) -> Result<StreamObservationWriter, StoreError> {
@@ -625,7 +626,7 @@ impl HubStore {
         input: &ObservationInput,
         received_at_ms: i64,
         car_id: i64,
-    ) -> Result<StreamObservationResult, StoreError> {
+    ) -> Result<(StreamObservationResult, bool), StoreError> {
         input.validate()?;
         validate_timestamp("observation received_at_ms", received_at_ms)?;
         if car_id <= 0 {
@@ -644,7 +645,7 @@ impl HubStore {
                     > crate::lifecycle::STREAM_REORDER_WINDOW_MS)
         {
             transaction.commit().map_err(StoreError::LifecycleWrite)?;
-            return Ok(StreamObservationResult::IgnoredDuplicate);
+            return Ok((StreamObservationResult::IgnoredDuplicate, false));
         }
         let existing = load_lifecycle_state_in_transaction(&transaction, input.vehicle_id)?;
         let mut state = match existing.as_ref() {
@@ -659,7 +660,7 @@ impl HubStore {
                     .is_none_or(|record| record.quarantined || record.car_id != car_id)
             {
                 transaction.commit().map_err(StoreError::LifecycleWrite)?;
-                return Ok(StreamObservationResult::IgnoredDuplicate);
+                return Ok((StreamObservationResult::IgnoredDuplicate, false));
             }
             ObservationPurpose::StreamPositionGap
         } else {
@@ -686,7 +687,7 @@ impl HubStore {
                 || observations[0].observation_id != appended.observation.observation_id)
         {
             // Roll back the tentative insert. Never skip a pending observation.
-            return Ok(StreamObservationResult::IgnoredDuplicate);
+            return Ok((StreamObservationResult::IgnoredDuplicate, false));
         }
         for observation in observations {
             let sample = crate::lifecycle::LifecycleSample {
@@ -701,7 +702,7 @@ impl HubStore {
                     .map_err(StoreError::LifecycleProjection)?
                 else {
                     // No valid measurement. Drop the transaction with its raw row.
-                    return Ok(StreamObservationResult::IgnoredDuplicate);
+                    return Ok((StreamObservationResult::IgnoredDuplicate, false));
                 };
                 delta.open_drive_positions.push(point);
                 continue;
@@ -743,9 +744,12 @@ impl HubStore {
         )?;
         self.maybe_stream_fault(StreamFaultPoint::Commit)?;
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
-        Ok(StreamObservationResult::Committed {
-            observation_id: appended.observation.observation_id,
-        })
+        Ok((
+            StreamObservationResult::Committed {
+                observation_id: appended.observation.observation_id,
+            },
+            !delta.drives.is_empty() || !delta.charges.is_empty(),
+        ))
     }
 
     pub fn accept_owner_observation_and_lifecycle(

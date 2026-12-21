@@ -161,15 +161,17 @@ window alone cannot establish that the car is being recorded.
   pause the collector for their own run instead of waiting for a closed
   window. History repairs need the collector stopped, so they wait while
   always-on collection runs.
-- No window writes a handback. Instead, within about a minute of a drive or
-  charge closing (including one that was open when the login was taken over,
-  which keeps its source id), the service records that car's time collected since its
-  last record as closed coverage, and plans a new head for app profile 1.4
-  phones, so they receive the new sessions without an import. Each car is
-  recorded on its own: one car charging overnight does not hold back another
-  car's drives. A record ends after the newest stored row of the car's closed
-  sessions and before any of its sessions still open, which the collector
-  carries on (also across a restart).
+- After a drive or charge closes, the collector signals the supervisor
+  once the write commits. On its next pass, normally within five seconds,
+  the supervisor checks the store for completed sessions. It also checks
+  about once a minute if a signal never arrives. These checks make no
+  vehicle requests. Building and delivering the update takes additional time.
+- The service records closed coverage separately for each car and plans
+  the next update for phones using profile 1.4. A car charging overnight
+  can keep its session open while another car publishes a drive. Coverage
+  ends after the newest stored row of the closed sessions and before any
+  session still open. A session inherited at takeover keeps its source ID.
+  The recorder can resume an open session after restarting.
 - For a car recorded from scratch, a change of state such as going to
   sleep can arrive after the last session closes. The service checks
   which state the signed history contains and schedules a refresh if it

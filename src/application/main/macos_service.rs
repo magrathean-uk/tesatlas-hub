@@ -883,6 +883,10 @@ impl tesatlas_hub::collection::window::CollectorSlot for ServiceCollectorSlot {
         self.lock().running()
     }
 
+    fn take_session_closed(&self) -> bool {
+        self.lock().progress.take_session_closed()
+    }
+
     fn stalls(&self) -> tesatlas_hub::collection::window::supervisor::StallReport {
         self.lock().progress.stalls()
     }

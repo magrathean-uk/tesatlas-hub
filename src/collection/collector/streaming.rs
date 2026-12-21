@@ -2645,6 +2645,11 @@ fn persist_stream_update_with_projection(
         if matches!(result, StreamObservationResult::Committed { .. }) {
             if let Some(guard) = intake.guard {
                 guard.record_intake(committed_at.saturating_duration_since(intake.accepted_at));
+                if context.writer.last_commit_closed_session()
+                    && let Some(progress) = &guard.progress
+                {
+                    progress.session_closed.store(true, Ordering::Release);
+                }
             }
             context.report_ingestion_health(update.timestamp_ms, *queue_lag);
         }

@@ -174,6 +174,47 @@ fn always_on_gate_renews_before_its_horizon_and_reopens_after_a_clock_jump() {
 
 #[cfg(not(target_os = "macos"))]
 #[test]
+fn always_on_closure_hint_checks_the_store_once_before_the_minute() {
+    use super::import_seam_coverage::{data_dir, raw, store_with_vehicles};
+    use super::seam_repair_handback::collect_open_session;
+    let rig = Rig::new();
+    let (store, a, b) = store_with_vehicles(&rig);
+    let db = || raw(&data_dir(&rig));
+    let start = super::support::T0 * 1000;
+    let controller = always_on(&rig);
+    let slot = FakeSlot::default();
+    let mut supervisor =
+        Supervisor::new(controller.clone(), slot.clone()).with_custody(CredentialCustody::new());
+    assert!(supervisor.step().collector_running);
+    collect_open_session(&store, &a, false, start + 1000);
+    hub_drive(&db(), &b, 1, start + 1500, start + 8000);
+    rig.clock.advance(10);
+    assert!(supervisor.step().collector_running);
+    assert!(!controller.take_coverage_sealed());
+
+    // The signal is a hint. A's open charge must stay open while B gets
+    // a new head on the next supervisor pass.
+    slot.log.lock().unwrap().session_closed = true;
+    rig.clock.advance(5);
+    assert!(supervisor.step().collector_running);
+    assert!(controller.take_coverage_sealed());
+    assert_eq!(seals(&db()), vec![(b.clone(), start, start + 15000)]);
+    assert!(!slot.log.lock().unwrap().session_closed);
+
+    // No signal for the next close. Idle ticks stay cheap, then the
+    // ordinary periodic check picks it up even if the hint was lost.
+    hub_drive(&db(), &b, 2, start + 16000, start + 27000);
+    rig.clock.advance(15);
+    supervisor.step();
+    assert!(!controller.take_coverage_sealed());
+    rig.clock.advance(60);
+    supervisor.step();
+    assert!(controller.take_coverage_sealed());
+    assert_eq!(seals(&db()).len(), 2);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
 fn always_on_supervisor_starts_the_collector_at_once_and_restarts_it_with_backoff() {
     let rig = Rig::new();
     let controller = always_on(&rig);

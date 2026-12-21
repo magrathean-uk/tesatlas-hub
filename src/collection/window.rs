@@ -112,8 +112,9 @@ pub const ALWAYS_ON_HORIZON_SECONDS: i64 = 365 * 24 * 60 * 60;
 /// permit's deadline and the supervisor starts the next one.
 pub const ALWAYS_ON_RENEW_SECONDS: i64 = 30 * 24 * 60 * 60;
 
-/// Always-on collection checks the store for drives and charges to seal for
-/// the 1.4 heads at most this often (monotonic seconds).
+/// Fallback interval for checking the store for closed drives and charges
+/// to seal for the 1.4 heads, in monotonic seconds. A committed close may
+/// prompt an earlier seal check. The login claim keeps its own timer.
 pub const ALWAYS_ON_SEAL_CHECK_SECONDS: u64 = 60;
 
 /// Boot times read this close are the same boot (NTP may nudge the value).
