@@ -871,6 +871,126 @@ fn reordered_stream_points_use_the_remaining_moving_tail_after_reopen() {
 }
 
 #[test]
+fn reordered_stream_points_cross_only_confirmed_moving_polls() {
+    use crate::lifecycle::drive_tests::{T0, driving, frame, parked};
+    for variant in ["on time", "overtaken", "poll ahead", "parked"] {
+        let temp = crate::private_tempdir().unwrap();
+        let store = HubStore::initialize(temp.path()).unwrap();
+        let (source, vehicle) = test_registered_vehicle(&store);
+        let moving = |t: i64| {
+            let mut sample = frame(
+                t + 1,
+                T0 + t,
+                Some("D"),
+                Some(30),
+                10.0 + t as f64 / 1_000_000.0,
+                Some(100.0 + t as f64 / 100_000.0),
+            );
+            let height = match t {
+                250 | 1250 => 120,
+                500 => 90,
+                750 => 130,
+                _ => 100,
+            };
+            sample.payload["fields"]["drive_state"]["elevation"] = serde_json::json!(height);
+            sample
+        };
+        let push = |ts: &[i64]| {
+            let samples = ts.iter().map(|&t| moving(t)).collect::<Vec<_>>();
+            feed_stream_samples(&store, &source, &vehicle, &samples);
+        };
+        push(&[0, 250, 750]);
+        let mut poll = if variant == "parked" {
+            parked(4, T0 + 900, 10.001, Some(100.01))
+        } else {
+            driving(4, T0 + 900, 10.001, Some(100.01))
+        };
+        poll.payload["provider_raw_json"]["response"]["drive_state"]["elevation"] =
+            serde_json::json!(110);
+        if variant == "overtaken" {
+            push(&[1000]);
+        }
+        feed_owner_samples(&store, &source, &vehicle, &[poll]);
+        let ahead = variant == "poll ahead";
+        if !ahead {
+            if variant != "overtaken" {
+                push(&[1000]);
+            }
+            push(&[1250]);
+        }
+        let newest = if ahead { 750 } else { 1250 };
+        let points = if ahead { 4 } else { 6 };
+        drop(store);
+        let store = HubStore::open_existing(temp.path()).unwrap();
+        let submit = |t| {
+            store
+                .accept_stream_observation_and_lifecycle(
+                    &drive_store_input(&source, &vehicle, &moving(t)),
+                    T0 + 1400,
+                    1,
+                )
+                .unwrap()
+        };
+        let current = store
+            .current_observations_for_vehicle(vehicle.vehicle_id)
+            .unwrap();
+        if variant == "parked" {
+            assert_eq!(submit(500), StreamObservationResult::IgnoredDuplicate);
+            continue;
+        }
+        assert_eq!(open_position_rows(&store, &vehicle), points, "{variant}");
+        for t in [750, 900, 1000].into_iter().filter(|t| *t <= newest) {
+            assert_eq!(
+                submit(t),
+                StreamObservationResult::IgnoredDuplicate,
+                "{variant} {t}"
+            );
+        }
+        assert!(
+            matches!(submit(500), StreamObservationResult::Committed { .. }),
+            "{variant}"
+        );
+        assert_eq!(submit(500), StreamObservationResult::IgnoredDuplicate);
+        assert_eq!(
+            store.stream_watermark(vehicle.vehicle_id).unwrap(),
+            Some(T0 + newest)
+        );
+        assert_eq!(
+            store
+                .current_observations_for_vehicle(vehicle.vehicle_id)
+                .unwrap(),
+            current
+        );
+        assert_eq!(open_position_rows(&store, &vehicle), points + 1);
+        let record = store
+            .load_lifecycle_state(vehicle.vehicle_id)
+            .unwrap()
+            .unwrap();
+        let open = crate::lifecycle::OpenSessionState::decode(&record.open_session_json)
+            .unwrap()
+            .open_drive
+            .unwrap();
+        assert_eq!(
+            (open.elevation_ascent, open.elevation_descent),
+            if ahead { (60, 50) } else { (80, 60) },
+            "{variant}"
+        );
+        // An older poll must still be refused, even with an empty stream slot.
+        feed_owner_samples(
+            &store,
+            &source,
+            &vehicle,
+            &[driving(8, T0 + 400, 10.001, Some(100.0))],
+        );
+        assert_eq!(
+            open_position_rows(&store, &vehicle),
+            points + 1,
+            "{variant}"
+        );
+    }
+}
+
+#[test]
 fn reordered_stream_points_rollback_before_a_single_retry() {
     use crate::lifecycle::drive_tests::{T0, frame};
     for point in [

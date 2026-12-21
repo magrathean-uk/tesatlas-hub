@@ -1849,8 +1849,10 @@ fn fold_into_open_drive(
             .last_drive_timestamp_ms
             .is_none_or(|watermark| t > watermark);
     if let Some(open) = state.open_drive.as_mut() {
-        open.poll_gap = open.poll_position_gap(observation, position.as_ref());
+        // Each source can continue the other one's moving interval.
+        let poll_gap = open.poll_position_gap(observation, position.as_ref());
         open.record_stream_gap(observation, position.as_ref());
+        open.poll_gap = poll_gap;
         // (a) A fresh motion family at t removes every cut at or before t.
         if observation.fresh.motion {
             open.lead_checkpoints.retain(|checkpoint| checkpoint.cut_ms > t);

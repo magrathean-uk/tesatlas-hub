@@ -871,6 +871,13 @@ const LEDGER: &[Pin] = &[
             "Terrain rewrites retain full private JSON on every close page for that drive. Typed positions and imported projections stay identical.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "627f33f6e8591737582f22aa69a4624d659ae410990b3ffebc929bb9893251d9",
+        decision: Decision::NoOutputChange(
+            "A bounded live position tail survives confirmed moving polls. This changes admission of new observations only. Import, replay from an existing generation and pack mapping are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -979,6 +986,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "41fca297945d9c5ad8501dce1e5ce0939228930386f4b61da73aeaebb87755db",
     "ba9735e9c37e4cc16cbc1c3c1e1c9be36aa303ac374a420f19c5273dc6263885",
     "a74ad4eb19b07f0e026dad1253d1d777d60ac89f1f41b8ef9fdcb539934cc933",
+    "35b55623e81d92c311911d6d20dd75b8b965b298b490c56d85b390cb306c82b7",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
