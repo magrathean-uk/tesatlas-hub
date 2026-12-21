@@ -993,6 +993,38 @@ fn unrecognised_error_type(text: &str, tag: &str, echo: &EchoGuard) -> Option<St
     Some(echo.loggable(Some(token)).to_owned())
 }
 
+#[test]
+fn only_abrupt_read_ends_count_as_a_moving_reset_over_tls() {
+    use std::io::{Error, ErrorKind};
+
+    for (kind, expected) in [
+        (ErrorKind::UnexpectedEof, "connection_reset"),
+        (ErrorKind::ConnectionReset, "connection_reset"),
+        (ErrorKind::ConnectionRefused, "unrecognised_error"),
+        (ErrorKind::TimedOut, "unrecognised_error"),
+        (ErrorKind::PermissionDenied, "unrecognised_error"),
+        (ErrorKind::InvalidData, "unrecognised_error"),
+        (ErrorKind::Other, "unrecognised_error"),
+    ] {
+        let error = WebSocketError::Io(Error::new(kind, "do not log this payload"));
+        assert_eq!(socket_end_reason(&Some(Err(error))), expected, "{kind:?}");
+    }
+}
+
+// A truncated TLS connection can surface as an I/O error before the
+// WebSocket decoder sees EOF. Classify only the two abrupt read ends.
+// Never inspect or report the provider's text.
+fn abrupt_read_end(error: &WebSocketError) -> bool {
+    match error {
+        WebSocketError::Protocol(ProtocolError::ResetWithoutClosingHandshake) => true,
+        WebSocketError::Io(source) => matches!(
+            source.kind(),
+            std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset
+        ),
+        _ => false,
+    }
+}
+
 fn socket_end_reason(message: &Option<Result<Message, WebSocketError>>) -> &'static str {
     match message {
         None | Some(Err(WebSocketError::ConnectionClosed | WebSocketError::AlreadyClosed)) => {
@@ -1000,9 +1032,7 @@ fn socket_end_reason(message: &Option<Result<Message, WebSocketError>>) -> &'sta
         }
         Some(Err(WebSocketError::Capacity(_))) => "message_too_large",
         Some(Err(WebSocketError::Utf8(_))) => "invalid_utf8",
-        Some(Err(WebSocketError::Protocol(ProtocolError::ResetWithoutClosingHandshake))) => {
-            "connection_reset"
-        }
+        Some(Err(error)) if abrupt_read_end(error) => "connection_reset",
         Some(Err(WebSocketError::Protocol(
             ProtocolError::SendAfterClosing | ProtocolError::ReceivedAfterClosing,
         ))) => "connection_closing",
@@ -2083,9 +2113,7 @@ impl TeslaStreamSupervisor {
                         Some(Err(WebSocketError::Capacity(_))) => {
                             return SessionEnd::protocol(true);
                         }
-                        Some(Err(WebSocketError::Protocol(
-                            ProtocolError::ResetWithoutClosingHandshake,
-                        ))) => {
+                        Some(Err(error)) if abrupt_read_end(&error) => {
                             run.subscribed_reset = true;
                             return SessionEnd::socket_gone(FailureClass::Transport);
                         }
