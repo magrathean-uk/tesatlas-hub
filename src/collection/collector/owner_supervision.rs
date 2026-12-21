@@ -697,16 +697,20 @@ where
                             })));
                         }
                         apply_gate_revocations(run.scheduler, &streams);
+                        // Only the sole read can give the stream priority.
+                        // Never hold another car's probe or poll behind it.
+                        let solo = due.len() == 1 && requests.is_empty();
                         for vehicle_id in due {
-                            // Do not wait for vehicle_data to finish before
-                            // connecting. Use the same guarded supervisor and
-                            // the same pump that stores frames during reads.
-                            if let Some(at) = accepted_list
+                            let mut wake_ready = None;
+                            if solo
+                                && let Some(at) = accepted_list
                                 && let Some(stream_id) =
                                     run.scheduler.stream_for_fresh_wake(vehicle_id, at)
                                 && !disconnect_after.contains(&vehicle_id)
                                 && !streams.iter().any(|s| s.vehicle_id == vehicle_id)
-                                && ensure_vehicle_stream(
+                            {
+                                let ready = Arc::new(tokio::sync::Notify::new());
+                                if ensure_vehicle_stream(
                                     store,
                                     &mut streams,
                                     vehicle_id,
@@ -717,10 +721,11 @@ where
                                     Some(&stream_endpoint),
                                     run.scheduler.write_guard(),
                                     Arc::clone(&drain_budget.telemetry_queued),
-                                    true,
-                                )
-                            {
-                                run.scheduler.note_wake_stream_start(vehicle_id);
+                                    StreamStart::BeforeWakeRead(Arc::clone(&ready)),
+                                ) {
+                                    run.scheduler.note_wake_stream_start(vehicle_id);
+                                    wake_ready = Some(ready);
+                                }
                             }
                             // C3 R36: a read made due by stream evidence while the
                             // car is Suspended rests on the live stream: the car's
@@ -736,7 +741,7 @@ where
                             } else {
                                 None
                             };
-                            requests.push(owner_read_future(
+                            let read = owner_read_future(
                                 run.scheduler,
                                 vehicle_id,
                                 gated,
@@ -744,7 +749,15 @@ where
                                 client_ref,
                                 auth_ref,
                                 ledger_ref,
-                            ));
+                            );
+                            if let Some(ready) = wake_ready {
+                                requests.push(Box::pin(async move {
+                                    wait_for_wake_stream(&ready).await;
+                                    read.await
+                                }));
+                            } else {
+                                requests.push(read);
+                            }
                         }
                         // The result handler revokes gates through these handles, so
                         // the queues can be lent to the pump while requests are
@@ -1427,6 +1440,13 @@ async fn list_with_stream_drain(
         list_vehicles_with_refusal_check(client, auth, owner_wire, ledger),
     )
     .await
+}
+
+/// A full read holds the shared manager until its reply. Give the newly
+/// admitted stream at most one 4 Hz sample period to finish admission first.
+/// No stream availability, success or telemetry is required to make the read.
+async fn wait_for_wake_stream(ready: &tokio::sync::Notify) {
+    let _ = tokio::time::timeout(Duration::from_millis(250), ready.notified()).await;
 }
 
 /// One scheduled `vehicle_data` read of the Owner loop (C3 R25, R36). `gated` is

@@ -1925,3 +1925,21 @@ fn overlap_wake_withdraws_a_connection_after_a_backoff_or_sleep_report() {
         assert!(core.scheduler.streams_to_stop().is_empty(), "{report}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn overlap_wake_priority_has_a_deadline_and_accepts_an_early_notice() {
+    let ready = tokio::sync::Notify::new();
+    ready.notify_one();
+    let start = tokio::time::Instant::now();
+    wait_for_wake_stream(&ready).await;
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    wait_for_wake_stream(&ready).await;
+    assert_eq!(start.elapsed(), Duration::from_millis(250));
+
+    let start = tokio::time::Instant::now();
+    tokio::join!(wait_for_wake_stream(&ready), async {
+        tokio::time::sleep(Duration::from_millis(31)).await;
+        ready.notify_one();
+    });
+    assert_eq!(start.elapsed(), Duration::from_millis(31));
+}

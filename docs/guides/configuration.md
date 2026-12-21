@@ -605,8 +605,9 @@ What each interval is for:
   full read per confirmed wake, plus the usual watch without a healthy
   stream. Asleep reports alone never request vehicle data.
   When a fresh list shows a sleeping car online, the direct Owner recorder
-  can start the first stream connection alongside its first full read.
-  A car that began that read without a healthy stream keeps its usual
+  can give one stream up to 250 ms to connect before the first full read
+  if no other vehicle request is due. A slow connection cannot cancel the
+  read. A car that began that read without a healthy stream keeps its usual
   parked watch. The recorder can also start a stream early when the idle
   limit blocks a read or a wake read shows motion. Only one car per check
   gets this shorter delay of up to 100 ms.

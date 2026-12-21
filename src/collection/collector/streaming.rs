@@ -386,6 +386,12 @@ fn new_stream_event_channel() -> (mpsc::Sender<StreamEvent>, mpsc::Receiver<Stre
     mpsc::channel(STREAM_EVENT_CHANNEL_CAPACITY)
 }
 
+enum StreamStart {
+    Normal,
+    ShortJitter,
+    BeforeWakeRead(Arc<tokio::sync::Notify>),
+}
+
 fn ensure_vehicle_stream(
     store: &HubStore,
     streams: &mut Vec<VehicleStreamRuntime>,
@@ -397,7 +403,7 @@ fn ensure_vehicle_stream(
     stream_endpoint: Option<&str>,
     write_guard: Option<&RunWriteGuard>,
     telemetry_queued: Arc<tokio::sync::Notify>,
-    short_wake_jitter: bool,
+    start: StreamStart,
 ) -> bool {
     let CollectionAuth::Legacy {
         manager,
@@ -485,6 +491,10 @@ fn ensure_vehicle_stream(
     // the run's write guard allows.
     if let Some(guard) = write_guard {
         supervisor = supervisor.with_write_guard(guard.observer("stream-audit"));
+    }
+    let short_wake_jitter = !matches!(start, StreamStart::Normal);
+    if let StreamStart::BeforeWakeRead(ready) = start {
+        supervisor = supervisor.with_wake_read(ready);
     }
     let sensitive_access_failure = Arc::new(AtomicBool::new(false));
     let worker_sensitive_access_failure = Arc::clone(&sensitive_access_failure);
@@ -2308,7 +2318,11 @@ async fn reconcile_streams(
                 Some(stream_endpoint),
                 scheduler.write_guard(),
                 Arc::clone(&budget.telemetry_queued),
-                short_wake_jitter,
+                if short_wake_jitter {
+                    StreamStart::ShortJitter
+                } else {
+                    StreamStart::Normal
+                },
             );
         }
     }

@@ -2200,7 +2200,7 @@ fn p3bf2_stream_run(fenced: bool) -> (i64, Option<Result<(), crate::tesla_stream
             Some("ws://127.0.0.1:9/"),
             Some(&bed.guard),
             Arc::default(),
-            false,
+            StreamStart::Normal,
         ));
         let mut task = streams[0].task.take().expect("the run's task");
         if fenced {

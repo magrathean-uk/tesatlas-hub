@@ -1412,6 +1412,11 @@ impl TeslaStreamSupervisor {
             Err(error) => return Admit::Failed(credential_failure(&error)),
         };
         drop(guard);
+        // The first wake read can now use the same manager. It always
+        // performs its own admission and never waits for a server reply.
+        if let Some(ready) = &self.wake_read {
+            ready.notify_one();
+        }
         self.seams.notify(AdmissionEvent::TokenRead);
         Admit::Token(token)
     }

@@ -809,7 +809,7 @@ async fn ct71_no_second_run_starts_while_the_previous_run_has_not_ended() {
             Some("wss://127.0.0.1:9/"),
             None,
             Arc::default(),
-            false,
+            StreamStart::Normal,
         ));
         assert_eq!(streams.len(), 1, "one run at a time per car");
         let task = streams[0]
