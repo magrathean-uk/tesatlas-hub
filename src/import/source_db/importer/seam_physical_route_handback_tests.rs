@@ -2094,20 +2094,66 @@ fn pg5_handback_prunes_expired_prepared_months() {
     };
     assert!(prepared(&fixture.store, first), "the first month is still retained");
     assert!(prepared(&fixture.store, second), "the second month is current");
-    let expired = fixture.store.open().expect("catalogue")
-        .execute(
-            "UPDATE retained_physical_v3_admissions SET retained_at_ms = 0, expires_at_ms = 1
-             WHERE snapshot_id = ?1",
-            [first.to_string()],
+    let artifact = |f: &Fixture, snapshot: Uuid| -> (String, String) {
+        f.store.open().expect("catalogue")
+            .query_row(
+                "SELECT artifact_id, pack_sha256 FROM prepared_map_months
+                 WHERE input_manifest_id = ?1 ORDER BY month LIMIT 1",
+                [snapshot.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("prepared artifact")
+    };
+    let serves = |f: &Fixture, id: &str| -> bool {
+        crate::sync::prepared_map::current_receipt(
+            &f.store, &f.cursor_key, f.binding.vehicle_id, id,
         )
-        .expect("expire the first head");
-    assert_eq!(expired, 1);
+        .expect("resolve receipt")
+        .is_some()
+    };
+    let (first_id, first_digest) = artifact(&fixture, first);
+    let first_path = fixture.store.packs_dir().join("sha256")
+        .join(format!("{first_digest}.sqlite.zst"));
+    let (second_id, _) = artifact(&fixture, second);
+    assert!(serves(&fixture, &second_id));
+    assert!(!serves(&fixture, &first_id));
+
+    // Move both ends of each retention interval together. A one-millisecond
+    // receipt cannot witness expiry and the deletion grace on a real rotation.
+    let age = |f: &Fixture, snapshot: Uuid, elapsed: i64| {
+        let count = f.store.open().expect("catalogue")
+            .execute(
+                "UPDATE retained_physical_v3_admissions
+                    SET retained_at_ms = retained_at_ms - ?1, expires_at_ms = expires_at_ms - ?1
+                  WHERE snapshot_id = ?2 AND expires_at_ms - retained_at_ms = ?3",
+                params![elapsed, snapshot.to_string(), crate::db::RETIRED_LINEAGE_PACK_RETENTION_MS],
+            )
+            .expect("age retention");
+        assert_eq!(count, 1);
+    };
+    age(&fixture, first, crate::db::RETIRED_LINEAGE_PACK_RETENTION_MS + 2 * HOUR);
     close_window(&fixture, 3, T + 4 * HOUR, true);
     let (fixture, outcome) = split_handback(fixture, || {});
     assert_eq!(outcome, published(PhysicalV3PublicationKind::Rotation));
+    let third = current_snapshot(&fixture);
+    assert!(prepared(&fixture.store, first), "the first observation preserves ownership");
+    assert!(first_path.is_file());
+    assert!(!serves(&fixture, &first_id));
+    assert!(!serves(&fixture, &second_id));
+    assert!(serves(&fixture, &artifact(&fixture, third).0));
+
+    // The second retirement witnessed the first expiry more than one hour
+    // ago. Reclaim that month alongside its receipt on a later handback.
+    age(&fixture, second, 90 * MINUTE);
+    close_window(&fixture, 4, T + 6 * HOUR, true);
+    let (fixture, outcome) = split_handback(fixture, || {});
+    assert_eq!(outcome, published(PhysicalV3PublicationKind::Rotation));
     assert!(!prepared(&fixture.store, first), "the expired head's month is pruned");
+    assert!(!first_path.exists(), "the private object is reclaimed with its owner");
     assert!(prepared(&fixture.store, second), "the retained head's month stays");
+    assert!(prepared(&fixture.store, third));
     assert!(prepared(&fixture.store, current_snapshot(&fixture)), "the new head's month is prepared");
+    assert!(serves(&fixture, &artifact(&fixture, current_snapshot(&fixture)).0));
 }
 
 /// M08-T19: a window with a drive changes the Hub rows the plan writes, so
