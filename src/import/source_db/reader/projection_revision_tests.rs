@@ -920,6 +920,13 @@ const LEDGER: &[Pin] = &[
             "Only objects displaced from stable delivery or delta rows can be reclaimed, after commit and under the full ownership check. No history row, manifest, chunk encoding or reader deadline changes.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "85e0a26ef9604f8b66f8eccab41257f74c73ce5381f83697efd3e6c7374f984b",
+        decision: Decision::NoOutputChange(
+            "A completed rotation may reclaim a small expired physical receipt after confirmed retention and deletion grace. This only reclaims unowned files and their expired metadata after commit. Published rows and encodings are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1035,6 +1042,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "432fb5a2c22d15dac0ab80de37943a4a0a885f2b6e2e95e998b1af3e9f70ffd9",
     "bd5b2f5d8400a7d5a43e9766bfaae9613a28ac320709f2ea3c89aaf2c04800b0",
     "c20a2895916a988f88705d5bbccf7b75ed8bb67b304f8043db008b525c5ccec8",
+    "499da1814f41ce10c42aa2cab1cce929e8ea1637d8ee07191abaa1f7e1aa38af",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

@@ -1425,22 +1425,23 @@ impl HubStore {
     /// outcomes of the candidates already handled (some may be unlinked).
     pub(crate) fn remove_unretained_packs_reporting<'p>(
         &self,
-        _publication_gate: &PublicationGate,
+        publication_gate: &PublicationGate,
         candidates: impl IntoIterator<Item = (Sha256Digest, &'p Path)>,
     ) -> PackCleanupReport {
         let mut outcomes = Vec::new();
         let error = self
-            .remove_unretained_packs_into(candidates, &mut outcomes)
+            .remove_unretained_packs_into(publication_gate, candidates, &mut outcomes, None)
             .err();
         PackCleanupReport { outcomes, error }
     }
 
     fn remove_unretained_packs_into<'p>(
         &self,
+        _gate: &PublicationGate,
         candidates: impl IntoIterator<Item = (Sha256Digest, &'p Path)>,
         outcomes: &mut Vec<PackCleanupOutcome>,
+        expiry: Option<(&ExpiredPhysicalDelivery, &PendingPhysicalV3Admission, i64)>,
     ) -> Result<(), StoreError> {
-        const BATCH: usize = 32;
         let mut candidates = candidates.into_iter().peekable();
         if candidates.peek().is_none() {
             return Ok(());
@@ -1448,14 +1449,14 @@ impl HubStore {
         let directory = self.packs_dir.join("sha256");
         let mut connection = self.open()?;
         while candidates.peek().is_some() {
-            let mut prepared = Vec::with_capacity(BATCH);
+            let mut prepared = Vec::with_capacity(DELIVERY_CLEANUP_BATCH);
             let content = open_directory_path_nofollow(&directory).map_err(|source| {
                 StoreError::CleanupUnpublishedPack {
                     path: directory.clone(),
                     source,
                 }
             })?;
-            for (sha256, path) in candidates.by_ref().take(BATCH) {
+            for (sha256, path) in candidates.by_ref().take(DELIVERY_CLEANUP_BATCH) {
                 let digest = sha256.to_string();
                 let name = format!("{digest}.sqlite.zst");
                 if path != directory.join(&name) {
@@ -1471,7 +1472,17 @@ impl HubStore {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(StoreError::Begin)?;
-            let now = retired_lineage_clock_ms()?;
+            let wall = retired_lineage_clock_ms()?;
+            let now = expiry.map_or(wall, |(_, _, at)| wall.min(at));
+            if let Some((group, head, _)) = expiry {
+                // A whole expired head must fit one batch. Recheck the
+                // public head, deadline and exact members under the lock.
+                if candidates.peek().is_some()
+                    || !ExpiredPhysicalDelivery::due(&transaction, head, now)?.contains(group)
+                {
+                    return Ok(());
+                }
+            }
             let cutoff = now.saturating_sub(RETIRED_LINEAGE_PACK_DELETE_GRACE_MS);
             let mut retained: HashSet<_> = referenced_pack_rows_at(&transaction, cutoff)?
                 .into_iter()
@@ -1482,13 +1493,24 @@ impl HubStore {
                 now,
             )?);
             let reserved = handback_candidate_files_in(&transaction)?;
-            let mut removed = HashSet::new();
-            for (digest, name, path, check) in prepared {
-                if retained.contains(&digest)
+            let protected = |digest: &str, name: &str| {
+                retained.contains(digest)
                     || reserved
                         .as_ref()
-                        .is_none_or(|paths| paths.contains(&Path::new("sha256").join(&name)))
-                {
+                        .is_none_or(|paths| paths.contains(&Path::new("sha256").join(name)))
+            };
+            // Preserve the complete expired receipt while any of its
+            // objects has an owner, including a backup or slow reader.
+            if expiry.is_some()
+                && prepared
+                    .iter()
+                    .any(|(digest, name, _, _)| protected(digest, name))
+            {
+                return Ok(());
+            }
+            let mut removed = HashSet::new();
+            for (digest, name, path, check) in prepared {
+                if protected(&digest, &name) {
                     outcomes.push(PackCleanupOutcome::Retained);
                     continue;
                 }
@@ -1518,6 +1540,9 @@ impl HubStore {
                     })?;
                 removed.insert(digest);
                 outcomes.push(PackCleanupOutcome::Removed);
+            }
+            if let Some((group, head, _)) = expiry {
+                group.forget(&transaction, head.vehicle_id, cutoff)?;
             }
             transaction.commit().map_err(StoreError::LineageCatalog)?;
         }

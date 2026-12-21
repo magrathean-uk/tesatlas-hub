@@ -427,6 +427,13 @@ impl HubStore {
             serve_state,
         )?;
         self.reclaim_displaced_delivery_packs(gate, displaced);
+        if serve_state == "public_first"
+            && let Err(error) = self.reclaim_expired_physical_deliveries(
+                gate, &connection, &rotation.next, retained_at_ms,
+            )
+        {
+            tracing::warn!(%error, "expired physical delivery cleanup deferred");
+        }
         Ok(rotation.next)
     }
 

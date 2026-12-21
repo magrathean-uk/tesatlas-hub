@@ -1315,3 +1315,202 @@ fn blocked_rotation_activation_is_refused_from_the_predecessor_expiry_and_its_fi
         Some(blocked)
     );
 }
+
+impl ReaderFixture {
+    fn advance(&self, sequence: u64, at: i64) {
+        let name = format!("advance-{sequence}");
+        let (_, next) = head_candidate(
+            self._temporary.path(),
+            &self.store,
+            &name,
+            sequence as u32 + 1,
+            sequence,
+        );
+        let gate = self.store.try_acquire_publication_gate().unwrap();
+        let head = self
+            .store
+            .rotate_and_activate_physical_v3_admission_with_delta_at(&gate, next, None, at)
+            .expect("expiry maintenance cannot undo a committed rotation");
+        assert_eq!(head.head_sequence, sequence);
+    }
+}
+
+#[test]
+fn rotation_reclaims_only_a_confirmed_expiry_after_the_full_grace() {
+    let f = reader_fixture();
+    let expiry = ReaderFixture::a_expiry();
+    let boundary = expiry + GRACE;
+    let files = f.files(&f.a);
+    let b = f.files(&f.b);
+    let mut slow = std::fs::File::open(&files[0].0).unwrap();
+    f.advance(4, expiry);
+    f.advance(5, boundary - 1);
+    assert!(files.iter().all(|(p, _)| p.is_file()));
+    let unrelated = write_unreferenced_pack(&f.store, 77, 9);
+    f.advance(6, boundary);
+    assert!(!retained_receipts(&f.store).contains(&f.a.receipt_id));
+    assert!(files.iter().all(|(p, _)| !p.exists()));
+    assert!(f.retained(&f.b, boundary));
+    assert!(b.iter().all(|(p, _)| p.is_file()));
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut slow, &mut bytes).unwrap();
+    assert_eq!(
+        Sha256Digest::of_bytes(&bytes),
+        f.a.manifest.chunks[0].sha256
+    );
+    assert!(
+        f.store
+            .packs_dir()
+            .join("sha256")
+            .join(format!("{unrelated}.sqlite.zst"))
+            .is_file()
+    );
+}
+
+#[test]
+fn rotation_reclaims_a_pinned_expiry_only_after_release_and_retries_a_refusal() {
+    let f = reader_fixture();
+    let expiry = ReaderFixture::a_expiry();
+    let boundary = expiry + GRACE;
+    let files = f.files(&f.a);
+    let id = Uuid::new_v4().to_string();
+    let db = f.store.open().unwrap();
+    db.execute(
+        "INSERT INTO backup_pack_pins(pin_id, sha256, expires_at_ms) VALUES (?1,?2,?3)",
+        params![
+            id,
+            f.a.manifest.chunks[0].sha256.to_string(),
+            boundary + GRACE
+        ],
+    )
+    .unwrap();
+    f.advance(4, expiry);
+    f.advance(5, boundary);
+    assert!(files.iter().all(|(p, _)| p.is_file()));
+    assert!(retained_receipts(&f.store).contains(&f.a.receipt_id));
+    db.execute("DELETE FROM backup_pack_pins WHERE pin_id=?1", [id])
+        .unwrap();
+    // Simulate a failed final catalogue write. Only expired files can
+    // have been unlinked. The entire receipt remains available for retry.
+    db.execute_batch(
+        "CREATE TRIGGER refuse_retirement BEFORE DELETE ON retained_physical_v3_admissions
+         BEGIN SELECT RAISE(ABORT, 'refuse expired catalogue write'); END;",
+    )
+    .unwrap();
+    f.advance(6, boundary + 1);
+    assert!(retained_receipts(&f.store).contains(&f.a.receipt_id));
+    assert!(files.iter().all(|(p, _)| !p.exists()));
+    db.execute_batch("DROP TRIGGER refuse_retirement").unwrap();
+    f.advance(7, boundary + 2);
+    assert!(!retained_receipts(&f.store).contains(&f.a.receipt_id));
+    assert!(f.retained(&f.b, boundary + 2));
+}
+
+#[test]
+fn rotation_reclaims_nothing_on_a_single_forward_clock_step() {
+    let f = reader_fixture();
+    let before = pack_object_hashes(&f.store);
+    f.advance(4, READER_T1 + 7 * RETENTION);
+    let after = pack_object_hashes(&f.store);
+    assert!(
+        before
+            .iter()
+            .all(|(name, hash)| after.get(name) == Some(hash))
+    );
+    assert_eq!(retained_receipts(&f.store).len(), 3);
+}
+
+#[test]
+fn rotation_reclaims_an_expired_map_only_after_its_offer_and_handback_reservation() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = reader_fixture();
+    let expiry = ReaderFixture::a_expiry();
+    let boundary = expiry + GRACE;
+    let bytes = [33; 100];
+    let digest = Sha256Digest::of_bytes(&bytes);
+    let relative = PathBuf::from(format!("sha256/{digest}.sqlite.zst"));
+    let path = f.store.packs_dir().join(&relative);
+    std::fs::write(&path, bytes).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let db = f.store.open().unwrap();
+    db.execute(
+        "INSERT INTO prepared_map_months
+         (artifact_id, vehicle_id, month, input_manifest_id, input_receipt_id,
+          input_sequence, source_digest, pack_sha256, compressed_bytes, receipt_json)
+         VALUES (?1, ?2, '2026-05', ?3, ?4, 1, ?5, ?6, 100, X'7B7D')",
+        params![
+            format!("map-month-v1.{digest}"),
+            f.a.vehicle_id.to_string(),
+            f.a.snapshot_id.to_string(),
+            f.a.receipt_id,
+            "b".repeat(64),
+            digest.to_string()
+        ],
+    )
+    .unwrap();
+    // Model an older writer's outstanding lease that outlives its source.
+    let deadline = boundary + 10;
+    db.execute(
+        "INSERT INTO device_pack_offers
+         (device_id, vehicle_id, sha256, kind, generation, compressed_bytes, offered_at_ms, expires_at_ms)
+         SELECT device_id, vehicle_id, ?1, 'prepared', generation, 100, ?2, ?3
+           FROM device_pack_offers LIMIT 1",
+        params![digest.to_string(), deadline - RETENTION, deadline],
+    ).unwrap();
+    f.advance(4, expiry);
+    f.advance(5, boundary);
+    assert!(
+        f.store
+            .offered_pack_for_digest_at(f.returning, digest, boundary)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        f.store
+            .offered_pack_for_digest_at(f.offline, digest, boundary)
+            .unwrap()
+            .is_none()
+    );
+    let marker_key = format!("expired_pack_offer:{digest}");
+    db.execute(
+        "INSERT INTO hub_metadata(key,value) VALUES (?1,'1')",
+        [&marker_key],
+    )
+    .unwrap();
+    let outstanding = || {
+        db.query_row(
+            "SELECT (SELECT count(*) FROM device_pack_offers WHERE sha256 = ?1)
+                  + (SELECT count(*) FROM hub_metadata WHERE key = ?2)",
+            params![digest.to_string(), marker_key],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    f.advance(6, deadline + GRACE - 1);
+    assert_eq!(outstanding(), 2);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let key = format!("{HANDBACK_CANDIDATE_PREFIX}{}", f.a.vehicle_id);
+    let marker = HandbackCandidate {
+        run_id: Uuid::new_v4(),
+        started_at_ms: deadline,
+        files: vec![relative],
+    };
+    db.execute(
+        "INSERT INTO hub_metadata(key,value) VALUES (?1,?2)",
+        params![key, serde_json::to_string(&marker).unwrap()],
+    )
+    .unwrap();
+    f.advance(7, deadline + GRACE);
+    assert_eq!(outstanding(), 2);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    db.execute("DELETE FROM hub_metadata WHERE key=?1", [key])
+        .unwrap();
+    f.advance(8, deadline + GRACE + 1);
+    assert_eq!(outstanding(), 0);
+    assert!(!path.exists());
+    assert!(!retained_receipts(&f.store).contains(&f.a.receipt_id));
+    assert_eq!(
+        read_only_count(&db, "SELECT count(*) FROM prepared_map_months").unwrap(),
+        0
+    );
+}

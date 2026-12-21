@@ -172,6 +172,9 @@ fn stable_chunks_in(
     Ok((!chunks.is_empty()).then_some(chunks))
 }
 
+const DELIVERY_CLEANUP_BATCH: usize = 32;
+const DELIVERY_CLEANUP_BYTES: i64 = 16 * 1024 * 1024;
+
 /// A publishing writer only considers objects whose catalogue rows it
 /// replaces. Keep inline work to one cleanup batch and one pack's byte
 /// budget. The ordinary gated sweep can handle anything larger or pinned.
@@ -179,11 +182,11 @@ fn displaced_delivery_packs(
     mut rows: rusqlite::Rows<'_>,
     installing: &HashSet<Sha256Digest>,
 ) -> Result<Vec<Sha256Digest>, StoreError> {
-    let mut remaining = 16 * 1024 * 1024;
+    let mut remaining = DELIVERY_CLEANUP_BYTES;
     let mut displaced = Vec::new();
     while let Some(row) = rows.next().map_err(StoreError::Query)? {
         // Drain DELETE RETURNING even when the budget is exhausted.
-        if displaced.len() == 32 || remaining == 0 {
+        if displaced.len() == DELIVERY_CLEANUP_BATCH || remaining == 0 {
             continue;
         }
         let raw: String = row.get(0).map_err(StoreError::Query)?;
