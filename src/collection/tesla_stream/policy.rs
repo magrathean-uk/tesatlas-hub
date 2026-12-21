@@ -226,9 +226,12 @@ pub(crate) fn next_delay(class: &FailureClass, state: &RetryState, u: f64) -> Du
         | FailureClass::Protocol
             if state.outage_elapsed < FAST_PHASE =>
         {
-            // Wake at the phase boundary rather than carrying a fast wait into
-            // the slow phase. A failure there selects the slow schedule.
-            delay.min(FAST_PHASE - state.outage_elapsed)
+            // Wake at the phase boundary while preserving the one-second
+            // minimum spacing (R38), even if less than a second remains.
+            // A failure there selects the slow schedule.
+            delay
+                .min(FAST_PHASE - state.outage_elapsed)
+                .max(Duration::from_secs(1))
         }
         _ => delay,
     }

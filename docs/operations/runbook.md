@@ -107,6 +107,15 @@ WAL, packs and recovery copies intact. `availableBytes` reports space
 currently available, excluding any held reserve. Publishing may need more
 free space than capture.
 
+When a working stream drops without a closing handshake during a drive,
+Hub may need more connection attempts for up to a minute. This applies
+only after a stable session delivered new moving data in the last three
+seconds. Repeated abrupt resets after subscription then have at most
+2.5 seconds of scheduled wait. Connection setup can take longer. A
+server close, refusal, back-pressure response or failed connection ends
+the shorter schedule. Check both the stream and fallback readings when
+assessing a gap. Reconnecting cannot recreate missed readings.
+
 If a continuous polling tick fails to store a snapshot, the running
 collector remembers its earliest failed receipt for that car. On a full
 volume, the direct always-on recorder also holds up to eight failed poll
