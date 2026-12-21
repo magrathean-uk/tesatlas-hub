@@ -516,6 +516,7 @@ where
                 let mut requests_sent = false;
                 let mut signed_out = false;
                 let tick_wrote: bool;
+                let mut wake_subscription = None;
                 let mut disconnect_after: Vec<VehicleId> = Vec::new();
                 {
                     let mut run = TickRun {
@@ -535,6 +536,7 @@ where
                     // is closed by a Hub event in this tick's transaction, whatever
                     // the car's phase, hold, account state or wait.
                     plan_no_data_events(store, run.scheduler, &mut run.batch)?;
+                    let mut accepted_list = None;
                     if run.scheduler.discovery_due(tick_now) {
                         requests_sent = true;
                         // C3 R48 (c): a plain 403 on the list asks for one refresh and
@@ -579,6 +581,7 @@ where
                                 let received_at_ms = clock.wall_now_ms()?;
                                 let candidates =
                                     run.scheduler.accept_discovery(vehicles, list_time);
+                                accepted_list = Some(list_time);
                                 // Name the cars the list introduced, so their rows
                                 // can be written in this tick.
                                 disconnect_after.extend(
@@ -695,7 +698,41 @@ where
                             })));
                         }
                         apply_gate_revocations(run.scheduler, &streams);
+                        // Only the sole read can give the stream priority.
+                        // Never hold another car's probe or poll behind it.
+                        let solo = due.len() == 1 && requests.is_empty();
                         for vehicle_id in due {
+                            let mut wake_ready = None;
+                            if solo
+                                && let Some(at) = accepted_list
+                                && let Some(stream_id) =
+                                    run.scheduler.stream_for_fresh_wake(vehicle_id, at)
+                                && !disconnect_after.contains(&vehicle_id)
+                                && !streams.iter().any(|s| s.vehicle_id == vehicle_id)
+                            {
+                                let ready = Arc::new(tokio::sync::Notify::new());
+                                let (allow, subscribe) = tokio::sync::watch::channel(false);
+                                if ensure_vehicle_stream(
+                                    store,
+                                    &mut streams,
+                                    vehicle_id,
+                                    stream_id,
+                                    &auth,
+                                    &client,
+                                    cadence.stream_health_timeout,
+                                    Some(&stream_endpoint),
+                                    run.scheduler.write_guard(),
+                                    Arc::clone(&drain_budget.telemetry_queued),
+                                    StreamStart::BeforeWakeRead(crate::tesla_stream::WakeRead {
+                                        checked: Arc::clone(&ready),
+                                        subscribe,
+                                    }),
+                                ) {
+                                    run.scheduler.note_wake_stream_start(vehicle_id);
+                                    wake_ready = Some(ready);
+                                    wake_subscription = Some((vehicle_id, allow));
+                                }
+                            }
                             // C3 R36: a read made due by stream evidence while the
                             // car is Suspended rests on the live stream: the car's
                             // gate goes to the read, which checks `is_confirmed()` at
@@ -710,7 +747,7 @@ where
                             } else {
                                 None
                             };
-                            requests.push(owner_read_future(
+                            let read = owner_read_future(
                                 run.scheduler,
                                 vehicle_id,
                                 gated,
@@ -718,7 +755,15 @@ where
                                 client_ref,
                                 auth_ref,
                                 ledger_ref,
-                            ));
+                            );
+                            if let Some(ready) = wake_ready {
+                                requests.push(Box::pin(async move {
+                                    wait_for_wake_stream(&ready).await;
+                                    read.await
+                                }));
+                            } else {
+                                requests.push(read);
+                            }
                         }
                         // The result handler revokes gates through these handles, so
                         // the queues can be lent to the pump while requests are
@@ -969,6 +1014,14 @@ where
                     &mut drain_budget,
                 )
                 .await?;
+                // The sole poll has finished and any unwanted stream has
+                // been stopped. A faster stream must not overtake that poll
+                // or close the drive while the first reply is in flight.
+                if let Some((id, allow)) = wake_subscription
+                    && scheduler.should_start_stream(id)
+                {
+                    let _ = allow.send(true);
+                }
                 if tick_wrote || requests_sent {
                     publish_collector_status(scheduler.status(clock.mono_now()));
                 }
@@ -1401,6 +1454,13 @@ async fn list_with_stream_drain(
         list_vehicles_with_refusal_check(client, auth, owner_wire, ledger),
     )
     .await
+}
+
+/// A full read holds the shared manager until its reply. Give the newly
+/// admitted stream at most one 4 Hz sample period to check credentials.
+/// No stream availability, success or telemetry is required to make the read.
+async fn wait_for_wake_stream(ready: &tokio::sync::Notify) {
+    let _ = tokio::time::timeout(Duration::from_millis(250), ready.notified()).await;
 }
 
 /// One scheduled `vehicle_data` read of the Owner loop (C3 R25, R36). `gated` is

@@ -1083,6 +1083,14 @@ impl Rig {
     }
 
     pub(super) fn start_after_wake(self, short_jitter: bool) -> Running {
+        self.start_with_wake_read(short_jitter, None)
+    }
+
+    pub(super) fn start_with_wake_read(
+        self,
+        short_jitter: bool,
+        wake: Option<super::WakeRead>,
+    ) -> Running {
         let (events_tx, events) = mpsc::channel(self.capacity);
         let (shutdown, shutdown_rx) = oneshot::channel();
         let (quiet, quiet_rx) = oneshot::channel();
@@ -1100,6 +1108,9 @@ impl Rig {
             events_tx,
         )
         .expect("supervisor");
+        if let Some(wake) = wake {
+            supervisor = supervisor.with_wake_read(wake);
+        }
         if let Some(store) = self.store.clone() {
             supervisor = supervisor.with_audit_store(store);
         }

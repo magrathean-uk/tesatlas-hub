@@ -139,6 +139,14 @@ pub enum StreamSupervisorError {
 /// write is refused, for good.
 pub(crate) type WriteRefusal = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// A direct recorder can overlap one fresh wake read with the unauthenticated
+/// socket upgrade. The collector releases subscription only after its tick
+/// finishes and reconciliation still wants the stream.
+pub(crate) struct WakeRead {
+    pub(crate) checked: Arc<tokio::sync::Notify>,
+    pub(crate) subscribe: tokio::sync::watch::Receiver<bool>,
+}
+
 /// Crate-local stream authority. It is constructed only from the collector's
 /// admitted credential capability, never directly by library consumers.
 pub(crate) struct TeslaStreamSupervisor {
@@ -155,6 +163,7 @@ pub(crate) struct TeslaStreamSupervisor {
     events: mpsc::Sender<StreamEvent>,
     power_gate: Option<Arc<StreamPowerGate>>,
     telemetry_queued: Option<Arc<tokio::sync::Notify>>,
+    wake_read: Option<WakeRead>,
     audit_store: Option<HubStore>,
     /// The run's write guard (B2 fix round, P3b fix 2, R-P3bF2-1): `true` once the
     /// audit rows may no longer be written. The audit's session and request receipts
@@ -288,6 +297,7 @@ impl TeslaStreamSupervisor {
             events,
             power_gate: None,
             telemetry_queued: None,
+            wake_read: None,
             audit_store,
             write_guard: None,
             health_timeout: DEFAULT_HEALTH_TIMEOUT,
@@ -313,6 +323,11 @@ impl TeslaStreamSupervisor {
 
     pub(crate) fn with_telemetry_wake(mut self, wake: Arc<tokio::sync::Notify>) -> Self {
         self.telemetry_queued = Some(wake);
+        self
+    }
+
+    pub(crate) fn with_wake_read(mut self, ready: WakeRead) -> Self {
+        self.wake_read = Some(ready);
         self
     }
 

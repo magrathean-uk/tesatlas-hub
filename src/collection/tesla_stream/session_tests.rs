@@ -2450,3 +2450,69 @@ mod collection_window_egress {
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn wake_upgrade_waits_for_the_read_before_subscribing_without_holding_the_manager() {
+    let peer = streaming_peer(Vec::new()).await;
+    let credentials = Creds::offline("tok-1");
+    let manager = Arc::clone(&credentials.manager);
+    let checked = Arc::new(Notify::new());
+    let (allow, subscribe) = tokio::sync::watch::channel(false);
+    let wake = super::WakeRead {
+        checked: Arc::clone(&checked),
+        subscribe,
+    };
+    let mut run = Rig::for_peer(&peer, credentials).start_with_wake_read(true, Some(wake));
+    timeout(Duration::from_secs(2), checked.notified())
+        .await
+        .expect("credential check finished");
+    peer.log.wait_for("upgrade:", 1).await;
+    sleep(Duration::from_millis(1600)).await;
+    assert!(manager.try_lock().is_ok());
+    assert_eq!(peer.log.count("upgrade-authorization"), 0);
+    assert!(!run.hook_events().contains(&AdmissionEvent::TokenRead));
+    assert_eq!(peer.log.count("subscribe-received"), 0);
+
+    allow.send(true).unwrap();
+    drop(allow);
+    peer.log.wait_for("subscribe-received", 1).await;
+    assert_eq!(peer.log.count("hook:TokenRead"), 1);
+    assert_eq!(peer.log.count("subscribe-received"), 1);
+    run.shut_down().await.expect("shutdown");
+}
+
+#[tokio::test(start_paused = true)]
+async fn wake_upgrade_never_subscribes_after_a_dropped_read_or_a_stop() {
+    for cancel_read in [false, true] {
+        let peer = Peer::spawn(|conn| async move {
+            let mut ws = conn.ws().await;
+            ws.drain().await;
+        })
+        .await;
+        let (rig, _dir) = Rig::for_peer(&peer, Creds::offline("tok-1")).with_store();
+        let store = rig.store.clone().expect("store");
+        let (allow, subscribe) = tokio::sync::watch::channel(false);
+        let wake = super::WakeRead {
+            checked: Arc::new(Notify::new()),
+            subscribe,
+        };
+        let mut run = rig.start_with_wake_read(true, Some(wake));
+        peer.log.wait_for("upgrade:", 1).await;
+        sleep(Duration::from_secs(1)).await;
+        if cancel_read {
+            drop(allow);
+            run.finished(Duration::from_secs(5)).await.expect("cancelled");
+        } else {
+            run.shut_down().await.expect("shutdown");
+        }
+        assert!(!run.hook_events().contains(&AdmissionEvent::TokenRead));
+        assert_eq!(peer.log.count("subscribe-received"), 0);
+        assert_eq!(
+            request_outcomes(&store),
+            vec![("stream_connect".to_owned(), "success".to_owned())]
+        );
+        let sessions = session_rows(&store);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].outcome, "cancelled_before_subscription");
+    }
+}

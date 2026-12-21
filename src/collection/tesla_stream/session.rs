@@ -398,6 +398,7 @@ enum Check {
 }
 
 enum Admit {
+    WakeCancelled,
     Token(Zeroizing<String>),
     Failed(CredentialFailure),
 }
@@ -1398,6 +1399,14 @@ impl TeslaStreamSupervisor {
     /// network (R7). The caller keeps the socket alive meanwhile
     /// ([`Self::live_wait`]) and handles the shutdown signal.
     async fn admit(&self) -> Admit {
+        // Wait inside live_wait, before taking the credential lock. Pings,
+        // liveness and cancellation all keep running while the read finishes.
+        if let Some(wake) = &self.wake_read {
+            let mut permit = wake.subscribe.clone();
+            if permit.wait_for(|allowed| *allowed).await.is_err() {
+                return Admit::WakeCancelled;
+            }
+        }
         let guard = match self.lock_within_limit().await {
             LockResult::Locked(guard) => guard,
             LockResult::Shutdown | LockResult::TimedOut => {
@@ -1599,6 +1608,10 @@ impl TeslaStreamSupervisor {
 
         // Step 3: the session row, then the connect receipt, both before the
         // request they describe.
+        if let Some(wake) = &self.wake_read {
+            // No credential lock is held over the socket upgrade.
+            wake.checked.notify_one();
+        }
         let session = match audit.begin_session() {
             Ok(session) => session,
             Err(error) => return Outcome::Stop(Err(error)),
@@ -1673,7 +1686,7 @@ impl TeslaStreamSupervisor {
             .await;
         let token = match admitted {
             Live::Done(Admit::Token(token)) => token,
-            Live::Shutdown => {
+            Live::Done(Admit::WakeCancelled) | Live::Shutdown => {
                 return self.end_unsubscribed(
                     audit,
                     session,

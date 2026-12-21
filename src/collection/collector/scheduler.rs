@@ -1572,6 +1572,9 @@ struct VehicleScheduler {
     /// The mode delivers a push stream: Legacy always, Provider only with a stream
     /// URL, never Fleet polling (C3 R28, R64). The Owner loop sets it.
     stream_delivery: bool,
+    /// Only for this list tick. A new connection must not suppress the
+    /// parked watch of a wake read that began without a healthy stream.
+    stream_started_during_wake: Option<VehicleId>,
     /// A continuous recorder must watch a parked online car even if
     /// repeated transport failures leave its stream unavailable.
     continuous_recording: bool,
@@ -1663,6 +1666,7 @@ impl VehicleScheduler {
             baseline: None,
             alert_gaps_unnotified: 0,
             stream_delivery: mode == crate::config::CollectorMode::Legacy,
+            stream_started_during_wake: None,
             continuous_recording: false,
             fast_charge_default: false,
             failed_snapshots: BTreeMap::new(),
@@ -2321,7 +2325,9 @@ impl VehicleScheduler {
             };
             enter_phase(&timing, vehicle, phase, now, wall_ms, reason);
             if wake_read {
-                vehicle.suspend_at = Some(if vehicle.stream.connected {
+                let already_watching =
+                    vehicle.stream.connected && self.stream_started_during_wake != Some(id);
+                vehicle.suspend_at = Some(if already_watching {
                     now
                 } else {
                     deadline_after(now, K_WAKE_WATCH)
