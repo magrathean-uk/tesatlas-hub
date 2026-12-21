@@ -899,6 +899,13 @@ const LEDGER: &[Pin] = &[
             "Only after a successful session close, ask the supervisor to check the existing coverage conditions sooner. The publisher reads the same stored rows and emits unchanged history, cursor and map formats.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "1feb027d297ea3c55ac9ff2584543267604ac9a6c8760b9665417ec72a17245e",
+        decision: Decision::NoOutputChange(
+            "Only the lookup index on an empty mutation journal narrows to unpublished rows. This changes neither stored facts nor how readers order, project or encode the same history.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1011,6 +1018,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "4bdd7d31084d17b8a2f9ff105f79677c66140f5cecfecba6478f3997facd51fe",
     "f612a10ca1aba4268c83ef7187f28835175a3d90df7eb7e69552663a4e3d0df7",
     "e36230641bbc15f40b9019b31349a72905645d8e8747265baf56ec3a1e052c3d",
+    "432fb5a2c22d15dac0ab80de37943a4a0a885f2b6e2e95e998b1af3e9f70ffd9",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

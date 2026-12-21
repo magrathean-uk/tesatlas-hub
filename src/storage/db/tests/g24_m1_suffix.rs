@@ -271,6 +271,23 @@ fn suffix_steps_run_once() {
     }
     emptied.pragma_update(None, "secure_delete", false).unwrap();
     super::tests::g2_4_m1::catalogue_floor_witnesses(&emptied);
+    // Clearing credentials leaves one journal row in this real predecessor.
+    // Retain its exact index until the journal empties.
+    let journal = rows(&emptied).remove("sync_mutations").unwrap();
+    assert_eq!(journal.len(), 1);
+    let mut expected = schema(&fresh);
+    let pending = |schema: Schema| {
+        schema
+            .into_iter()
+            .find(|entry| entry.1 == "sync_mutations_pending")
+            .unwrap()
+    };
+    let old_index = pending(schema(&emptied));
+    assert_ne!(old_index, pending(schema(&fresh)));
+    *expected
+        .iter_mut()
+        .find(|entry| entry.1 == "sync_mutations_pending")
+        .unwrap() = old_index;
     migrate(&emptied).unwrap();
     let drop_state: (
         String,
@@ -338,10 +355,11 @@ fn suffix_steps_run_once() {
             "S-OR-03 empty legacy table {table} is actually dropped"
         );
     }
+    assert_eq!(rows(&emptied)["sync_mutations"], journal);
     assert_eq!(
         schema(&emptied),
-        schema(&fresh),
-        "S-OR-03 real empty predecessor converges with fresh schema"
+        expected,
+        "S-OR-03 only the populated journal retains its original index"
     );
     let violations: i64 = emptied
         .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
@@ -368,5 +386,12 @@ fn suffix_steps_run_once() {
     assert_eq!(
         secure_delete, 0,
         "S-OR-18 rung restores opening connection secure_delete"
+    );
+    assert_eq!(emptied.execute("DELETE FROM sync_mutations", []).unwrap(), 1);
+    migrate(&emptied).unwrap();
+    assert_eq!(
+        schema(&emptied),
+        schema(&fresh),
+        "S-OR-03 real empty predecessor converges with fresh schema"
     );
 }
