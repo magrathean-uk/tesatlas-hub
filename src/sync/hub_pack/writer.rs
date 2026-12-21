@@ -188,7 +188,8 @@ impl ProjectionPackWriter {
             .len();
 
         let mut compressed_temp = StagedFile::create(&staging_dir, "projection.zst")?;
-        let (sha256, compressed_bytes) = compress_file(sqlite_temp.path(), compressed_temp.path())?;
+        let (sha256, compressed_bytes) =
+            compress_file(sqlite_temp.path(), compressed_temp.path(), uncompressed_bytes)?;
         let metadata = TransportPack {
             pack_id: request.pack_id,
             snapshot_id: request.snapshot_id,
@@ -277,7 +278,8 @@ impl ProjectionPackWriter {
             })?
             .len();
         let mut compressed_temp = StagedFile::create(&staging_dir, "projection.zst")?;
-        let (sha256, compressed_bytes) = compress_file(sqlite_temp.path(), compressed_temp.path())?;
+        let (sha256, compressed_bytes) =
+            compress_file(sqlite_temp.path(), compressed_temp.path(), uncompressed_bytes)?;
         let metadata = TransportPack {
             pack_id: request.pack_id,
             snapshot_id: request.snapshot_id,
@@ -397,7 +399,8 @@ impl ProjectionPackWriter {
             .len();
 
         let mut compressed_temp = StagedFile::create(&staging_dir, "projection-2-2.zst")?;
-        let (sha256, compressed_bytes) = compress_file(sqlite_temp.path(), compressed_temp.path())?;
+        let (sha256, compressed_bytes) =
+            compress_file(sqlite_temp.path(), compressed_temp.path(), uncompressed_bytes)?;
         let metadata = TransportPack {
             pack_id: request.pack_id,
             snapshot_id: request.snapshot_id,
@@ -503,7 +506,8 @@ impl ProjectionPackWriter {
             })?
             .len();
         let mut compressed_temp = StagedFile::create(&staging_dir, "projection-delta.zst")?;
-        let (sha256, compressed_bytes) = compress_file(sqlite_temp.path(), compressed_temp.path())?;
+        let (sha256, compressed_bytes) =
+            compress_file(sqlite_temp.path(), compressed_temp.path(), uncompressed_bytes)?;
         let metadata = TransportPack {
             pack_id: request.pack_id,
             snapshot_id: request.snapshot_id,

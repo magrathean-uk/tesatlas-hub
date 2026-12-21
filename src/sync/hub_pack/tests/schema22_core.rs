@@ -523,6 +523,39 @@ fn writes_a_checked_typed_projection_pack() {
 }
 
 #[test]
+fn compression_preserves_pack_bytes_across_the_first_block_boundary() {
+    let temporary = crate::private_tempdir().unwrap();
+    let source = temporary.path().join("page-image");
+    let first = temporary.path().join("first.zst");
+    let previous = temporary.path().join("previous.zst");
+    File::create(&first).unwrap();
+    File::create(&previous).unwrap();
+    let mut bits = 0xcafef00du32;
+    let varied: Vec<u8> = (0..=131_072)
+        .map(|_| {
+            bits ^= bits << 13;
+            bits ^= bits >> 17;
+            bits ^= bits << 5;
+            bits as u8
+        })
+        .collect();
+    let repeat: Vec<u8> = (0..=131_072).map(|i| (i as u8).wrapping_mul(31)).collect();
+    for bytes in [&varied, &repeat] {
+        for length in [4096, 65_536, 126_976, 131_071, 131_072, 131_073] {
+            let data = &bytes[..length];
+            fs::write(&source, data).unwrap();
+            let size = fs::metadata(&source).unwrap().len();
+            assert_eq!(compression_workers(size), if length < 131_072 { 0 } else { 4 });
+            let expected = compress_file_with_workers(&source, &previous, 4).unwrap();
+            assert_eq!(compress_file(&source, &first, size).unwrap(), expected);
+            let encoded = fs::read(&first).unwrap();
+            assert_eq!(encoded, fs::read(&previous).unwrap());
+            assert_eq!(zstd::decode_all(encoded.as_slice()).unwrap(), data);
+        }
+    }
+}
+
+#[test]
 fn compression_uses_pinned_parallel_workers_and_is_deterministic() {
     // The worker count is a constant, never the host's core count.
     assert_eq!(COMPRESSION_WORKERS, 4);
@@ -539,8 +572,9 @@ fn compression_uses_pinned_parallel_workers_and_is_deterministic() {
     File::create(&first).unwrap();
     File::create(&second).unwrap();
 
-    let first_digest = compress_file(&source, &first).unwrap();
-    let second_digest = compress_file(&source, &second).unwrap();
+    let bytes = fs::metadata(&source).unwrap().len();
+    let first_digest = compress_file(&source, &first, bytes).unwrap();
+    let second_digest = compress_file(&source, &second, bytes).unwrap();
     assert_eq!(first_digest, second_digest);
     assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
     // Same bytes under any worker count of the multithreaded frame writer.

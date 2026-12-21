@@ -143,15 +143,24 @@ fn verify_physical_publication_file_2_2(
 fn compress_file(
     source_path: &Path,
     destination_path: &Path,
+    source_bytes: u64,
 ) -> Result<(Sha256Digest, u64), ProjectionPackError> {
-    compress_file_with_workers(source_path, destination_path, COMPRESSION_WORKERS)
+    compress_file_with_workers(source_path, destination_path, compression_workers(source_bytes))
 }
 
-/// The zstd worker count of every pack, fixed rather than taken from the
-/// host's core count: a stable chunk is reused across heads and hosts only
-/// while the same rows give the same bytes, so the frame writer's settings
-/// must not depend on the machine that runs it.
+// Pin the frame settings independently of the host. A sub-block pack has
+// no parallel work. At exactly one complete block the threaded writer can
+// already end the frame differently, so keep it there and above.
 const COMPRESSION_WORKERS: u32 = 4;
+const ZSTD_BLOCK_BYTES: u64 = 128 * 1024;
+
+fn compression_workers(source_bytes: u64) -> u32 {
+    if source_bytes < ZSTD_BLOCK_BYTES {
+        0
+    } else {
+        COMPRESSION_WORKERS
+    }
+}
 
 pub(crate) fn compress_file_with_workers(
     source_path: &Path,
