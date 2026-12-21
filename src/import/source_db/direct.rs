@@ -358,15 +358,6 @@ where
         let state_limits = capture_projection_state
             .then(|| direct_projection_state_limits(source_counts, read_limits, capture_mode))
             .transpose()?;
-        let admission_reserve_bytes = state_limits
-            .map(|limits| {
-                read_limits
-                    .minimum_free_bytes
-                    .checked_add(limits.max_state_bytes)
-                    .ok_or(SourceDbDirectError::TargetCapacityOverflow)
-            })
-            .transpose()?
-            .unwrap_or(read_limits.minimum_free_bytes);
         let capture_writer = writer
             .clone()
             .with_minimum_free_bytes(read_limits.minimum_free_bytes);
@@ -375,9 +366,12 @@ where
             DirectCaptureMode::SuccessorDiff { .. } => direct_projected_output_estimate(source_counts)?,
             DirectCaptureMode::LegacyBridgeCapture => 0,
         };
-        capture_writer.ensure_incremental_capture_capacity_with_final_estimate(
+        let state_limits = admit_direct_spool(
+            &capture_writer,
+            state_limits,
+            capture_mode,
             estimated_final_bytes,
-            admission_reserve_bytes,
+            read_limits.minimum_free_bytes,
         )?;
         // The old physical fingerprint deliberately depended on the emitted
         // fragment layout. A compatibility bridge must therefore replay the
@@ -800,6 +794,48 @@ fn ensure_direct_capture_capacity(
 ) -> Result<(), SourceDbDirectError> {
     writer.ensure_incremental_capture_capacity(minimum_free_bytes)?;
     Ok(())
+}
+
+/// The optional changed-row payload can dominate a tiny update. If the
+/// full allowance is unavailable, bind both enforced spool limits to what
+/// fits after the fixed rows, output estimate, pack scratch and free floor.
+/// An update that outgrows this budget still fails before publication.
+fn admit_direct_spool(
+    writer: &ProjectionPackWriter,
+    state: Option<SourceDbProjectionStateLimits>,
+    mode: DirectCaptureMode,
+    output: u64,
+    floor: u64,
+) -> Result<Option<SourceDbProjectionStateLimits>, SourceDbDirectError> {
+    let check = |bytes| {
+        let reserve = floor
+            .checked_add(bytes)
+            .ok_or(SourceDbDirectError::TargetCapacityOverflow)?;
+        writer
+            .ensure_incremental_capture_capacity_with_final_estimate(output, reserve)
+            .map_err(SourceDbDirectError::from)
+    };
+    let Err(error) = check(state.map_or(0, |limits| limits.max_state_bytes)) else {
+        return Ok(state);
+    };
+    if let Some(mut limits) = state
+        && matches!(mode, DirectCaptureMode::SuccessorDiff { .. })
+        && let SourceDbDirectError::Pack(
+            crate::hub_pack::ProjectionPackError::InsufficientFreeSpace {
+                required,
+                available,
+            },
+        ) = &error
+        && let Some(shortfall) = required.checked_sub(*available)
+        && shortfall < limits.max_changed_payload_bytes
+        && shortfall < limits.max_state_bytes
+    {
+        limits.max_state_bytes -= shortfall;
+        limits.max_changed_payload_bytes -= shortfall;
+        check(limits.max_state_bytes)?;
+        return Ok(Some(limits));
+    }
+    Err(error)
 }
 
 /// Turn exact exported-snapshot row counts into the tight durable spool limit

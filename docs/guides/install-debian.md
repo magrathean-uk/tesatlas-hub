@@ -228,6 +228,13 @@ A later step can still refuse the import. If Hub reports insufficient
 space, compare the required and available bytes, make room on the data
 volume and retry. Keep the Hub's staging and recovery files intact.
 
+On a direct refresh, Hub can use less temporary space for changed rows
+when the full allowance would exceed the available space. The pack
+writer, row index and free-space floor keep their reservations. If the
+changes exceed the smaller allowance, the refresh stops. The previous
+history stays visible. Make room and retry, then check that the expected
+new drives and charges appear on the reader.
+
 Import time depends on the position count and the speed of random reads.
 Large histories can take hours with little terminal output. Use `tmux` or a
 transient unit so a dropped connection leaves the import running. This

@@ -878,6 +878,13 @@ const LEDGER: &[Pin] = &[
             "A bounded live position tail survives confirmed moving polls. This changes admission of new observations only. Import, replay from an existing generation and pack mapping are unchanged.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "50b7ea65c3c32bea57ff046fa49da9041ec33a25c02679bf0bfc60bb84309d42",
+        decision: Decision::NoOutputChange(
+            "Bound changed-row scratch on a tight direct refresh after reserving all fixed rows, output and floor. Publication still requires every change. Imported values, ordering and bytes are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -987,6 +994,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "ba9735e9c37e4cc16cbc1c3c1e1c9be36aa303ac374a420f19c5273dc6263885",
     "a74ad4eb19b07f0e026dad1253d1d777d60ac89f1f41b8ef9fdcb539934cc933",
     "35b55623e81d92c311911d6d20dd75b8b965b298b490c56d85b390cb306c82b7",
+    "4bdd7d31084d17b8a2f9ff105f79677c66140f5cecfecba6478f3997facd51fe",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
