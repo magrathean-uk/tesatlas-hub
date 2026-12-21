@@ -948,6 +948,13 @@ const LEDGER: &[Pin] = &[
             "A verified private capture may replace existing rows of equal width from the same snapshot. The same range checks and encoders apply. PostgreSQL tests compare both correction and fallback against a fresh capture, including every encoded row and the sealed content digest.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "4ecaf6c0dfe25e60bc9788cbe973f2207658f984a674853973d0c8b8b8e916d5",
+        decision: Decision::NoOutputChange(
+            "A pack staged below one 128 KiB zstd block is encoded without worker threads. For that size the frame equals the four-worker frame byte for byte, and the pack tests compare both encoders from 4 KiB to one byte past the boundary. Larger packs keep the parallel encoder. Digests, manifests and published rows are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1067,6 +1074,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "f0264ea794a2138af6b38eb83e6517ec5a0a9480f442c0adbabd303e3860d361",
     "054fcc8b6a353d093c514f1d66031ac4940155c5bf605f2fdee261ee85d2d08d",
     "ed87295b39bbd955763e372c95155b2cd5e5cac11f4b037a1e0ca5ce6f5a5991",
+    "b7b56ae4b924e26bb70d5e05ba483da05c6b508c45fe3d77f3b831e95ce4031d",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
