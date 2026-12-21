@@ -910,3 +910,130 @@ async fn a_refused_1_8_request_hashes_no_stable_chunk() {
     assert_eq!(hub.selected(STABLE).await.status(), StatusCode::OK);
     assert!(!hub.store.lineage_pack_hash_log().is_empty());
 }
+
+
+#[tokio::test]
+async fn rotation_discards_only_unowned_delivery_objects() {
+    let _stable = StableChunksOn::new();
+    for offered in [false, true] {
+        let hub = hub();
+        let chunks = |id| {
+            hub.store
+                .physical_v3_stable_chunks(hub.vehicle_id, id)
+                .unwrap()
+                .unwrap()
+                .into_iter()
+                .map(|chunk| chunk.sha256)
+                .collect::<Vec<_>>()
+        };
+        let object = |digest: Sha256Digest| {
+            hub.store
+                .packs_dir()
+                .join("sha256")
+                .join(format!("{digest}.sqlite.zst"))
+        };
+        let a = hub.publish("a", SMALL).await;
+        let stable_a = chunks(a.snapshot_id);
+        if offered {
+            assert_eq!(hub.selected(STABLE).await.status(), StatusCode::OK);
+        }
+
+        let revised = History {
+            extra_day: true,
+            ..SMALL
+        };
+        let b = hub.publish("b", revised).await;
+        let stable_b = chunks(b.snapshot_id);
+        let old = stable_a
+            .iter()
+            .filter(|digest| !stable_b.contains(digest))
+            .copied()
+            .collect::<Vec<_>>();
+        assert!(old.len() >= 2);
+        let pinned = old[0];
+        let db = hub.store.open().unwrap();
+        db.execute(
+            "INSERT INTO backup_pack_pins (pin_id,sha256,expires_at_ms) VALUES (?1,?2,?3)",
+            rusqlite::params![Uuid::new_v4().to_string(), pinned.to_string(), i64::MAX],
+        )
+        .unwrap();
+        let delta = db
+            .prepare("SELECT sha256 FROM physical_v3_delta_packs WHERE target_receipt_id=?1")
+            .unwrap()
+            .query_map([&b.receipt_id], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|row| row.unwrap().parse::<Sha256Digest>().unwrap())
+            .collect::<Vec<_>>();
+        assert!(!delta.is_empty());
+        assert!(delta.iter().all(|digest| object(*digest).is_file()));
+        drop(db);
+
+        if offered {
+            let offers = delta
+                .iter()
+                .map(|&digest| crate::db::PackOffer {
+                    digest,
+                    kind: crate::db::PackOfferKind::Delta,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                hub.store
+                    .record_pack_offers_at(
+                        hub.phone.device_id,
+                        hub.vehicle_id,
+                        &b.receipt_id,
+                        &offers,
+                        current_epoch_ms().unwrap(),
+                    )
+                    .unwrap(),
+                crate::db::PackOfferRecord::Recorded
+            );
+        }
+        let c = hub
+            .publish(
+                "c",
+                History {
+                    revised_month: Some(0),
+                    ..revised
+                },
+            )
+            .await;
+        let stable_c = chunks(c.snapshot_id);
+        assert!(stable_c.iter().any(|digest| stable_a.contains(digest)));
+        assert!(stable_c.iter().all(|digest| object(*digest).is_file()));
+        for head in [&a, &b, &c] {
+            assert!(
+                head.manifest
+                    .chunks
+                    .iter()
+                    .all(|chunk| object(chunk.sha256).is_file())
+            );
+        }
+        assert!(object(pinned).is_file());
+        for digest in &old[1..] {
+            assert_eq!(
+                object(*digest).exists(),
+                offered,
+                "superseded stable object"
+            );
+            if offered {
+                assert_eq!(hub.get(&pack_path(*digest)).await.status(), StatusCode::OK);
+            }
+        }
+        for digest in delta {
+            assert_eq!(object(digest).exists(), offered, "superseded delta");
+            if offered {
+                assert_eq!(hub.get(&pack_path(digest)).await.status(), StatusCode::OK);
+            }
+        }
+        assert_eq!(hub.selected(STABLE).await.status(), StatusCode::OK);
+        assert_eq!(
+            hub.store
+                .storage_census()
+                .unwrap()
+                .orphans
+                .reclaimable_files,
+            0
+        );
+    }
+}

@@ -913,6 +913,13 @@ const LEDGER: &[Pin] = &[
             "An abandoned change probe removes only unowned packs it created before retrying. It never publishes a head. Source rows, published history and the projection on the actual pass stay the same.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "6cbb6c8161b001527ad65c59389046401e924433a54da505a14cc58ad13d307e",
+        decision: Decision::NoOutputChange(
+            "Only objects displaced from stable delivery or delta rows can be reclaimed, after commit and under the full ownership check. No history row, manifest, chunk encoding or reader deadline changes.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1027,6 +1034,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "e36230641bbc15f40b9019b31349a72905645d8e8747265baf56ec3a1e052c3d",
     "432fb5a2c22d15dac0ab80de37943a4a0a885f2b6e2e95e998b1af3e9f70ffd9",
     "bd5b2f5d8400a7d5a43e9766bfaae9613a28ac320709f2ea3c89aaf2c04800b0",
+    "c20a2895916a988f88705d5bbccf7b75ed8bb67b304f8043db008b525c5ccec8",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

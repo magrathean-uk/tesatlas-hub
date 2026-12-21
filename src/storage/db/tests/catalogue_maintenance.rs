@@ -893,3 +893,425 @@ fn storage_reclaim_recognises_a_readable_legacy_replay_pair() {
     assert_eq!(opened.sealed_logical_digest().unwrap(), stage_digest);
     assert_eq!(std::fs::read(legacy_source).unwrap(), source_bytes);
 }
+
+// The second rotation follows the first head and its offer by two hours.
+const READER_T0: i64 = 1_000_000_000;
+const READER_OFFER_AT: i64 = READER_T0 + 10;
+const READER_T1: i64 = READER_T0 + 2 * GRACE;
+
+fn pair_reader(store: &HubStore, name: &str, now_ms: i64) -> Uuid {
+    let invitation = store
+        .create_pairing(name, now_ms - 1, i64::MAX)
+        .expect("invitation");
+    store
+        .claim_pairing(invitation.pairing_id, invitation.secret(), name, now_ms)
+        .expect("paired device")
+        .device_id
+}
+
+/// Head A (retired at T0), head B (offered to the returning reader at
+/// T0+10, retired at T1) and current head C. The offline reader is paired but
+/// is never offered anything.
+struct ReaderFixture {
+    _temporary: tempfile::TempDir,
+    store: HubStore,
+    returning: Uuid,
+    offline: Uuid,
+    a: PendingPhysicalV3Admission,
+    b: PendingPhysicalV3Admission,
+    c: PendingPhysicalV3Admission,
+}
+
+impl ReaderFixture {
+    fn a_expiry() -> i64 {
+        READER_T0 + RETENTION
+    }
+    fn b_expiry() -> i64 {
+        READER_T1 + RETENTION
+    }
+    fn lease_expiry() -> i64 {
+        READER_OFFER_AT + RETENTION
+    }
+    fn files(&self, head: &PendingPhysicalV3Admission) -> Vec<(std::path::PathBuf, u64)> {
+        chunk_files(&self.store, head)
+    }
+    fn names(&self, head: &PendingPhysicalV3Admission) -> Vec<String> {
+        self.files(head)
+            .iter()
+            .map(|(path, _)| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+    fn lease_rows(&self) -> i64 {
+        self.store
+            .open()
+            .expect("catalogue")
+            .query_row("SELECT count(*) FROM device_pack_offers", [], |row| {
+                row.get(0)
+            })
+            .expect("lease rows")
+    }
+    fn expired_markers(&self) -> i64 {
+        self.store
+            .open()
+            .expect("catalogue")
+            .query_row(
+                "SELECT count(*) FROM hub_metadata WHERE key GLOB 'expired_pack_offer:*'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("markers")
+    }
+    fn leased(&self, device: Uuid, head: &PendingPhysicalV3Admission, at: i64) -> bool {
+        head.manifest.chunks.iter().all(|chunk| {
+            self.store
+                .offered_pack_for_digest_at(device, chunk.sha256, at)
+                .expect("lease lookup")
+                .is_some()
+        })
+    }
+    fn retained(&self, head: &PendingPhysicalV3Admission, at: i64) -> bool {
+        self.store
+            .retained_physical_v3_admission_for_receipt_at(
+                head.vehicle_id,
+                &head.receipt_id,
+                at,
+                true,
+            )
+            .expect("retained lookup")
+            .is_some()
+    }
+}
+
+fn reader_fixture() -> ReaderFixture {
+    let (temporary, store) = try_test_store().expect("store");
+    let (_, first) = head_candidate(temporary.path(), &store, "first", 2, 1);
+    let gate = store.try_acquire_publication_gate().expect("gate");
+    let a = store
+        .stage_pending_physical_v3_admission(&gate, first)
+        .expect("head A");
+    let (_, second) = head_candidate(temporary.path(), &store, "second", 3, 2);
+    let b = store
+        .rotate_and_activate_physical_v3_admission_with_delta_at(&gate, second, None, READER_T0)
+        .expect("head B");
+    let returning = pair_reader(&store, "returning reader", READER_T0);
+    let offline = pair_reader(&store, "offline reader", READER_T0);
+    let offers = b
+        .manifest
+        .chunks
+        .iter()
+        .map(|chunk| PackOffer {
+            digest: chunk.sha256,
+            kind: PackOfferKind::Physical,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        store
+            .record_pack_offers_at(
+                returning,
+                b.vehicle_id,
+                &b.receipt_id,
+                &offers,
+                READER_OFFER_AT
+            )
+            .expect("offer"),
+        PackOfferRecord::Recorded
+    );
+    let (_, third) = head_candidate(temporary.path(), &store, "third", 4, 3);
+    let c = store
+        .rotate_and_activate_physical_v3_admission_with_delta_at(&gate, third, None, READER_T1)
+        .expect("head C");
+    drop(gate);
+    ReaderFixture {
+        _temporary: temporary,
+        store,
+        returning,
+        offline,
+        a,
+        b,
+        c,
+    }
+}
+
+fn without(mut hashes: BTreeMap<String, String>, names: &[String]) -> BTreeMap<String, String> {
+    for name in names {
+        hashes.remove(name);
+    }
+    hashes
+}
+
+#[test]
+fn reclaim_frees_each_retired_head_exactly_at_expiry_plus_grace_and_never_touches_the_current_head()
+{
+    let f = reader_fixture();
+    let store = &f.store;
+    let all = pack_object_hashes(store);
+    // The lease can never outlive the retention of the head it was issued on.
+    assert!(ReaderFixture::lease_expiry() < ReaderFixture::b_expiry());
+
+    assert!(f.retained(&f.a, ReaderFixture::a_expiry() - 1));
+    assert!(!f.retained(&f.a, ReaderFixture::a_expiry()));
+    // Only the reader with an offer can still fetch B's chunks.
+    assert!(f.leased(f.returning, &f.b, ReaderFixture::lease_expiry() - 1));
+    assert!(!f.leased(f.offline, &f.b, READER_OFFER_AT + 1));
+    assert_eq!(f.lease_rows(), 3);
+
+    // One millisecond inside A's delete grace: nothing may go.
+    let inside = ReaderFixture::a_expiry() + GRACE - 1;
+    assert_eq!(
+        store
+            .storage_census_at(inside)
+            .unwrap()
+            .total
+            .reclaimable_files,
+        0
+    );
+    let report = store
+        .reclaim_storage_at(inside)
+        .expect("reclaim inside grace");
+    assert_eq!((report.reclaimed_files, report.reclaimed_bytes), (0, 0));
+    assert_eq!(pack_object_hashes(store), all);
+
+    // At expiry + grace exactly: A, and only A, is reclaimable.
+    let boundary = ReaderFixture::a_expiry() + GRACE;
+    let a_files = f.files(&f.a);
+    let census = store.storage_census_at(boundary).unwrap();
+    assert_eq!(
+        census.retained_prior_heads.reclaimable_files,
+        a_files.len() as u64
+    );
+    assert_eq!(census.total.reclaimable_bytes, bytes_of(&a_files));
+    assert_eq!(census.current_heads.reclaimable_files, 0);
+    let report = store.reclaim_storage_at(boundary).expect("reclaim A");
+    assert_eq!(report.reclaimed_files, a_files.len() as u64);
+    assert_eq!(report.reclaimed_bytes, bytes_of(&a_files));
+    let after_a = without(all, &f.names(&f.a));
+    assert_eq!(pack_object_hashes(store), after_a);
+    assert_eq!(retained_receipts(store), vec![f.b.receipt_id.clone()]);
+
+    // The offer has expired. B's receipt can still be resumed.
+    assert!(!f.leased(f.returning, &f.b, boundary));
+    assert!(!f.leased(f.offline, &f.b, boundary));
+    assert!(f.retained(&f.b, boundary));
+    assert!(!f.retained(&f.a, boundary));
+    assert_eq!(
+        f.lease_rows(),
+        3,
+        "lease rows are deleted only once their expiry is older than the delete grace"
+    );
+
+    // B's files outlive its receipt by the deletion grace.
+    assert!(f.retained(&f.b, ReaderFixture::b_expiry() - 1));
+    assert!(!f.retained(&f.b, ReaderFixture::b_expiry()));
+    let report = store
+        .reclaim_storage_at(ReaderFixture::b_expiry() + GRACE - 1)
+        .expect("reclaim inside B's grace");
+    assert_eq!(report.reclaimed_files, 0);
+    assert_eq!(pack_object_hashes(store), after_a);
+    let b_files = f.files(&f.b);
+    let report = store
+        .reclaim_storage_at(ReaderFixture::b_expiry() + GRACE)
+        .expect("reclaim B");
+    assert_eq!(report.reclaimed_files, b_files.len() as u64);
+    assert_eq!(report.reclaimed_bytes, bytes_of(&b_files));
+    let current_only = without(after_a, &f.names(&f.b));
+    assert_eq!(pack_object_hashes(store), current_only);
+    assert_eq!(current_only.keys().cloned().collect::<Vec<_>>(), {
+        let mut names = f.names(&f.c);
+        names.sort();
+        names
+    });
+    // Rows, leases and expiry markers are gone with the files.
+    assert!(retained_receipts(store).is_empty());
+    assert_eq!(f.lease_rows(), 0);
+    assert_eq!(f.expired_markers(), 0);
+    assert_eq!(
+        store
+            .pending_physical_v3_admission_for_vehicle(f.c.vehicle_id)
+            .unwrap(),
+        Some(f.c.clone())
+    );
+    let again = store
+        .reclaim_storage_at(ReaderFixture::b_expiry() + GRACE)
+        .unwrap();
+    assert_eq!((again.reclaimed_files, again.reclaimed_bytes), (0, 0));
+}
+
+#[test]
+fn backup_pin_holds_an_expired_head_file_until_its_deadline_or_release() {
+    for release_early in [false, true] {
+        let f = reader_fixture();
+        let store = &f.store;
+        let a_files = f.files(&f.a);
+        let pinned = f.a.manifest.chunks[0].sha256.to_string();
+        let boundary = ReaderFixture::a_expiry() + GRACE;
+        let pin_deadline = boundary + 5_000;
+        store
+            .open()
+            .unwrap()
+            .execute(
+                "INSERT INTO backup_pack_pins (pin_id, sha256, expires_at_ms) VALUES (?1, ?2, ?3)",
+                params![Uuid::from_u128(0x77).to_string(), pinned, pin_deadline],
+            )
+            .unwrap();
+
+        // A is past its grace: the unpinned chunk goes, the pinned one stays
+        // and is counted as an unreclaimable orphan once its row is gone.
+        let census = store.storage_census_at(boundary).unwrap();
+        assert_eq!(
+            census.retained_prior_heads.reclaimable_files,
+            a_files.len() as u64 - 1
+        );
+        let report = store.reclaim_storage_at(boundary).unwrap();
+        assert_eq!(report.reclaimed_files, a_files.len() as u64 - 1);
+        assert_eq!(report.reclaimed_bytes, bytes_of(&a_files) - a_files[0].1);
+        assert!(a_files[0].0.is_file());
+        assert!(a_files[1..].iter().all(|(path, _)| !path.exists()));
+        assert_eq!(
+            report.after.orphans,
+            StorageCensusClass {
+                files: 1,
+                bytes: a_files[0].1,
+                reclaimable_files: 0,
+                reclaimable_bytes: 0
+            }
+        );
+        // Neighbouring heads are untouched.
+        for head in [&f.b, &f.c] {
+            assert!(f.files(head).iter().all(|(path, _)| path.is_file()));
+        }
+
+        if release_early {
+            // A finished backup deletes its pin rows; the very next reclaim
+            // frees the file without waiting for the lease deadline.
+            store
+                .open()
+                .unwrap()
+                .execute(
+                    "DELETE FROM backup_pack_pins WHERE pin_id = ?1",
+                    [Uuid::from_u128(0x77).to_string()],
+                )
+                .unwrap();
+            let report = store.reclaim_storage_at(boundary + 1).unwrap();
+            assert_eq!(report.reclaimed_bytes, a_files[0].1);
+            assert!(!a_files[0].0.exists());
+        } else {
+            let held = store.reclaim_storage_at(pin_deadline - 1).unwrap();
+            assert_eq!((held.reclaimed_files, held.reclaimed_bytes), (0, 0));
+            assert!(a_files[0].0.is_file());
+            // A pin protects only while `expires_at_ms > now`.
+            let freed = store.reclaim_storage_at(pin_deadline).unwrap();
+            assert_eq!(
+                (freed.reclaimed_files, freed.reclaimed_bytes),
+                (1, a_files[0].1)
+            );
+            assert!(!a_files[0].0.exists());
+        }
+        assert!(f.files(&f.b).iter().all(|(path, _)| path.is_file()));
+    }
+}
+
+fn blocked_rotation() -> (
+    tempfile::TempDir,
+    HubStore,
+    PendingPhysicalV3Admission,
+    PendingPhysicalV3Admission,
+) {
+    let (temporary, store) = try_test_store().expect("store");
+    let (_, first) = head_candidate(temporary.path(), &store, "first", 2, 1);
+    let gate = store.try_acquire_publication_gate().expect("gate");
+    let predecessor = store
+        .stage_pending_physical_v3_admission(&gate, first)
+        .expect("head A");
+    let (_, second) = head_candidate(temporary.path(), &store, "second", 3, 2);
+    let blocked = store
+        .rotate_pending_physical_v3_admission_at(&gate, second, 1_000)
+        .expect("blocked rotation");
+    drop(gate);
+    (temporary, store, predecessor, blocked)
+}
+
+#[test]
+fn blocked_rotation_can_still_be_activated_after_a_reclaim_in_its_last_retention_millisecond() {
+    let (_temporary, store, predecessor, blocked) = blocked_rotation();
+    let last_ms = 1_000 + RETENTION - 1;
+    let before = pack_object_hashes(&store);
+    let report = store.reclaim_storage_at(last_ms).expect("reclaim");
+    assert_eq!((report.reclaimed_files, report.reclaimed_bytes), (0, 0));
+    assert_eq!(pack_object_hashes(&store), before);
+
+    // Recovery after the reclaim: the predecessor is still verifiable and the
+    // already committed rotation can be finished.
+    let gate = store.try_acquire_publication_gate().expect("gate");
+    let activated = store
+        .activate_pending_physical_v3_rotation_at(
+            &gate,
+            blocked.vehicle_id,
+            &predecessor.receipt_id,
+            last_ms,
+        )
+        .expect("activation after reclaim");
+    drop(gate);
+    assert_eq!(activated, blocked);
+    assert!(matches!(
+        store.physical_v3_publication_state_for_vehicle_at(blocked.vehicle_id, last_ms),
+        Ok(PhysicalV3PublicationState::Public(_))
+    ));
+    // After activation the normal deletion grace protects the predecessor.
+    let report = store
+        .reclaim_storage_at(1_000 + RETENTION + GRACE - 1)
+        .unwrap();
+    assert_eq!(report.reclaimed_files, 0);
+    let predecessor_files = chunk_files(&store, &predecessor);
+    let report = store.reclaim_storage_at(1_000 + RETENTION + GRACE).unwrap();
+    assert_eq!(report.reclaimed_bytes, bytes_of(&predecessor_files));
+    assert!(
+        chunk_files(&store, &blocked)
+            .iter()
+            .all(|(path, _)| path.is_file())
+    );
+}
+
+/// Expiry must still refuse a blocked rotation. Reclaim must preserve its pending files.
+#[test]
+fn blocked_rotation_activation_is_refused_from_the_predecessor_expiry_and_its_files_wait_for_grace()
+{
+    let (_temporary, store, predecessor, blocked) = blocked_rotation();
+    let expiry = 1_000 + RETENTION;
+    let predecessor_files = chunk_files(&store, &predecessor);
+    let blocked_files = chunk_files(&store, &blocked);
+
+    let gate = store.try_acquire_publication_gate().expect("gate");
+    let refused = store.activate_pending_physical_v3_rotation_at(
+        &gate,
+        blocked.vehicle_id,
+        &predecessor.receipt_id,
+        expiry,
+    );
+    drop(gate);
+    assert!(matches!(
+        refused,
+        Err(StoreError::PhysicalV3AdmissionConflict)
+    ));
+    assert!(
+        store
+            .physical_v3_publication_state_for_vehicle_at(blocked.vehicle_id, expiry)
+            .is_err()
+    );
+
+    // Inside the grace the predecessor's bytes are still on disk.
+    let report = store.reclaim_storage_at(expiry + GRACE - 1).unwrap();
+    assert_eq!(report.reclaimed_files, 0);
+    assert!(predecessor_files.iter().all(|(path, _)| path.is_file()));
+
+    let report = store.reclaim_storage_at(expiry + GRACE).unwrap();
+    assert_eq!(report.reclaimed_bytes, bytes_of(&predecessor_files));
+    assert!(predecessor_files.iter().all(|(path, _)| !path.exists()));
+    // The blocked head itself is never reclaimed.
+    assert!(blocked_files.iter().all(|(path, _)| path.is_file()));
+    assert_eq!(
+        store
+            .pending_physical_v3_admission_for_vehicle(blocked.vehicle_id)
+            .unwrap(),
+        Some(blocked)
+    );
+}
