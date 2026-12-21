@@ -1779,3 +1779,149 @@ fn recorder_parked_transient_shares_state_cadence_and_respects_list_floor() {
         Some(core.at(120))
     );
 }
+
+#[test]
+fn overlap_wake_requires_a_fresh_list_and_an_admitted_direct_read() {
+    for case in [
+        "fresh",
+        "stale",
+        "offline",
+        "sleep",
+        "service",
+        "removed",
+        "disabled",
+        "delivery",
+        "unconfigured",
+        "refused",
+        "startup",
+        "duplicate",
+        "connected",
+        "retry",
+        "backoff",
+        "failed",
+        "provider",
+        "windowed",
+    ] {
+        let mut core = Core::owner();
+        core.scheduler.continuous_recording = true;
+        let id = core_id(1);
+        let now = core.at(600);
+        match case {
+            "startup" | "offline" => {
+                if case == "offline" {
+                    core.scheduler
+                        .accept_discovery(vec![core_vehicle(1, "offline")], core.t0);
+                }
+                clock_to(&core, now);
+                core.scheduler
+                    .accept_discovery(vec![core_vehicle(1, "online")], now);
+            }
+            _ => asleep_then_online(&mut core, now),
+        }
+        assert_eq!(
+            core.scheduler.stream_for_fresh_wake(id, now),
+            None,
+            "{case}"
+        );
+        assert_eq!(core.scheduler.due_vehicles(now), vec![id], "{case}");
+        let car = core.scheduler.vehicles.get_mut(&id).unwrap();
+        match case {
+            "sleep" => car.reported_state = Some("asleep".into()),
+            "service" => car.hold = VehicleHold::Service,
+            "removed" => car.hold = VehicleHold::Removed,
+            "disabled" => car.settings.use_streaming_api = false,
+            "delivery" => core.scheduler.stream_delivery = false,
+            "unconfigured" => car.placeholder = true,
+            "refused" => core.scheduler.account.state = AccountState::OwnerApiRefused,
+            "duplicate" => car.stream_wanted = true,
+            "connected" => car.stream.connected = true,
+            "retry" => car.stream.task_failures = 1,
+            "backoff" => car.stream.restart_not_before = Some(now + Duration::from_secs(10)),
+            "failed" => car.consecutive_failures = 1,
+            "provider" => core.scheduler.mode = crate::config::CollectorMode::Provider,
+            "windowed" => core.scheduler.continuous_recording = false,
+            _ => {}
+        }
+        let at = if case == "stale" { core.t0 } else { now };
+        assert_eq!(
+            core.scheduler.stream_for_fresh_wake(id, at).is_some(),
+            case == "fresh",
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn overlap_wake_keeps_the_parked_watch_and_one_start_for_two_cars() {
+    let mut core = Core::owner();
+    core.scheduler.continuous_recording = true;
+    let first = core_id(1);
+    let other = core_id(2);
+    let now = core.at(600);
+    core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "asleep"), core_vehicle(2, "asleep")],
+        core.t0,
+    );
+    clock_to(&core, now);
+    core.scheduler.accept_discovery(
+        vec![core_vehicle(1, "online"), core_vehicle(2, "online")],
+        now,
+    );
+    assert_eq!(core.scheduler.due_vehicles(now), vec![first, other]);
+    for id in [first, other] {
+        assert!(core.scheduler.stream_for_fresh_wake(id, now).is_some());
+    }
+    core.scheduler.note_wake_stream_start(first);
+    for id in [first, other] {
+        assert!(core.scheduler.stream_for_fresh_wake(id, now).is_none());
+    }
+    core.scheduler.stream_healthy(first, now);
+    core.scheduler
+        .vehicle_succeeded(first, PollPhase::Online, true, now);
+    core.scheduler
+        .vehicle_succeeded(other, PollPhase::Driving, false, now);
+    let idle = &core.scheduler.vehicles[&first];
+    assert_eq!(idle.phase, PollPhase::Online);
+    assert_eq!(idle.suspend_at, Some(now + K_WAKE_WATCH));
+    let poll = idle.next_read_due.expect("parked wake still scheduled");
+    assert_eq!(poll, now + core.scheduler.timing.online);
+    assert!(poll < now + K_WAKE_WATCH);
+    assert!(core.scheduler.streams_to_stop().is_empty());
+    assert_eq!(
+        core.scheduler.stream_started_during_wake.take(),
+        Some(first)
+    );
+    // A zero-power parked stream cannot tell us when charging starts.
+    clock_to(&core, poll);
+    assert!(core.scheduler.due_vehicles(poll).contains(&first));
+    core.scheduler
+        .vehicle_succeeded(first, PollPhase::Charging, false, poll);
+    assert_eq!(core.scheduler.vehicles[&first].phase, PollPhase::Charging);
+}
+
+#[test]
+fn overlap_wake_withdraws_a_connection_after_a_backoff_or_sleep_report() {
+    for report in ["failed", "asleep", "offline", "refused"] {
+        let mut core = Core::owner();
+        core.scheduler.continuous_recording = true;
+        let id = core_id(1);
+        let now = core.at(600);
+        asleep_then_online(&mut core, now);
+        assert_eq!(core.scheduler.due_vehicles(now), vec![id]);
+        assert!(core.scheduler.stream_for_fresh_wake(id, now).is_some());
+        core.scheduler.note_wake_stream_start(id);
+        match report {
+            "failed" => {
+                core.scheduler
+                    .vehicle_class_failure(id, ErrorClass::Transient, Some(500), now);
+            }
+            "refused" => core.scheduler.account.state = AccountState::OwnerApiRefused,
+            state => {
+                core.scheduler
+                    .accept_vehicle_state(id, state.to_owned(), now);
+            }
+        }
+        assert_eq!(core.scheduler.streams_to_stop(), vec![id], "{report}");
+        assert!(core.scheduler.streams_to_stop().is_empty(), "{report}");
+    }
+}

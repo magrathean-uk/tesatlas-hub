@@ -766,6 +766,45 @@ impl VehicleScheduler {
         }
     }
 
+    /// Start at most one connection alongside a direct wake read. Only the
+    /// list accepted in this tick can authorise it. A previous online result,
+    /// a first sighting or an offline retry is insufficient.
+    fn stream_for_fresh_wake(
+        &self,
+        id: VehicleId,
+        listed_at: Instant,
+    ) -> Option<StreamVehicleId> {
+        let car = self.vehicles.get(&id)?;
+        (self.is_direct_recorder()
+            && self.stream_delivery
+            && self.stream_started_during_wake.is_none()
+            && self.account.state == AccountState::Collecting
+            && self.account.last_discovery == Some(listed_at)
+            && !car.placeholder
+            && car.hold == VehicleHold::None
+            && car.phase == PollPhase::Asleep
+            && car.reported_state.as_deref() == Some("online")
+            && car.wake_read_pending
+            && car.last_wake_read == Some(listed_at)
+            && car.in_flight
+            && car.consecutive_failures == 0
+            && car.settings.use_streaming_api
+            && !car.stream_wanted
+            && !car.stream.connected
+            && car.stream.task_failures == 0
+            && car.stream.restart_not_before.is_none())
+        .then_some(car.vehicle.stream_id)
+    }
+
+    fn note_wake_stream_start(&mut self, id: VehicleId) {
+        if let Some(car) = self.vehicles.get_mut(&id) {
+            // Normal reconciliation must also stop this run if the read
+            // fails, signs out or withdraws the evidence of an awake car.
+            car.stream_wanted = true;
+            self.stream_started_during_wake = Some(id);
+        }
+    }
+
     /// Only a confirmed sleep-to-online transition qualifies. Consume the
     /// signal even if a hold, an outage or a disabled stream prevents the
     /// start. A later run must retain its normal spacing.

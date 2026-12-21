@@ -2288,7 +2288,7 @@ async fn reconcile_streams(
     .await?;
     // Limit the shorter delay to one start per reconciliation. Keep
     // the normal spread when the service starts a fleet together.
-    let mut used_short_jitter = false;
+    let mut used_short_jitter = scheduler.stream_started_during_wake.take().is_some();
     for vehicle in scheduler.vehicles() {
         let short_wake_jitter = scheduler.take_wake_stream_start(vehicle.id) && !used_short_jitter;
         if scheduler.should_start_stream(vehicle.id) {

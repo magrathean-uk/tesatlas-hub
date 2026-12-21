@@ -535,6 +535,7 @@ where
                     // is closed by a Hub event in this tick's transaction, whatever
                     // the car's phase, hold, account state or wait.
                     plan_no_data_events(store, run.scheduler, &mut run.batch)?;
+                    let mut accepted_list = None;
                     if run.scheduler.discovery_due(tick_now) {
                         requests_sent = true;
                         // C3 R48 (c): a plain 403 on the list asks for one refresh and
@@ -579,6 +580,7 @@ where
                                 let received_at_ms = clock.wall_now_ms()?;
                                 let candidates =
                                     run.scheduler.accept_discovery(vehicles, list_time);
+                                accepted_list = Some(list_time);
                                 // Name the cars the list introduced, so their rows
                                 // can be written in this tick.
                                 disconnect_after.extend(
@@ -696,6 +698,30 @@ where
                         }
                         apply_gate_revocations(run.scheduler, &streams);
                         for vehicle_id in due {
+                            // Do not wait for vehicle_data to finish before
+                            // connecting. Use the same guarded supervisor and
+                            // the same pump that stores frames during reads.
+                            if let Some(at) = accepted_list
+                                && let Some(stream_id) =
+                                    run.scheduler.stream_for_fresh_wake(vehicle_id, at)
+                                && !disconnect_after.contains(&vehicle_id)
+                                && !streams.iter().any(|s| s.vehicle_id == vehicle_id)
+                                && ensure_vehicle_stream(
+                                    store,
+                                    &mut streams,
+                                    vehicle_id,
+                                    stream_id,
+                                    &auth,
+                                    &client,
+                                    cadence.stream_health_timeout,
+                                    Some(&stream_endpoint),
+                                    run.scheduler.write_guard(),
+                                    Arc::clone(&drain_budget.telemetry_queued),
+                                    true,
+                                )
+                            {
+                                run.scheduler.note_wake_stream_start(vehicle_id);
+                            }
                             // C3 R36: a read made due by stream evidence while the
                             // car is Suspended rests on the live stream: the car's
                             // gate goes to the read, which checks `is_confirmed()` at
