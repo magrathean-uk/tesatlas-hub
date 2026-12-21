@@ -698,6 +698,43 @@ async fn full_history_repeat_at_the_fold_trigger_keeps_the_base_until_a_real_edi
             .unwrap(),
         1
     );
+    // Stop at the retry boundary. The fingerprint probe wrote a full set
+    // of transport packs, but none of those new objects has a publisher.
+    let objects = || {
+        std::fs::read_dir(store.packs_dir().join("sha256"))
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name(), std::fs::read(entry.path()).unwrap())
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let original = objects();
+    assert!(!original.is_empty());
+    let probe = Box::pin(import_pass(
+        &store,
+        &source,
+        &password,
+        &cursor_key,
+        &request,
+        limits,
+        true,
+        Default::default(),
+        CaptureCutoverPolicy::HistorySnapshot,
+        store.acquire_publication_gate().await.unwrap(),
+        ceiling,
+        true,
+    ))
+    .await
+    .unwrap();
+    assert!(matches!(probe, ImportPass::ChangeAtFoldTrigger));
+    let remaining = objects();
+    assert_eq!(remaining.len(), original.len(), "the aborted probe left packs");
+    assert!(remaining == original, "a published pack changed before the fold");
+    assert_eq!(retired(), 0);
+    assert_eq!(lineage(), before);
+    assert_eq!(physical(), physical_before);
+
     let changed = finish(capture(ceiling).await.unwrap());
     assert!(!changed.import.skipped);
     assert_eq!(retired(), 1);

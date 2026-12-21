@@ -1176,10 +1176,11 @@ async fn import_pass(
         && !unchanged_history
         && lineage_can_fold(store, vehicle.vehicle_id, fold_trigger)?
     {
-        // No publication intent exists yet. Drop this generation and its
-        // scratch files before folding, then take a coherent new snapshot.
+        // No publication intent exists. Discard only this probe's new, unowned packs under the gate.
         store.abort_import_generation(run_id)?;
         run_guard.disarm();
+        direct.keep_chunks();
+        discard_unpublished_chunks(store, &publication_gate, &direct.chunks)?;
         return Ok(ImportPass::ChangeAtFoldTrigger);
     }
     let reuse_physical_head = if unchanged_history

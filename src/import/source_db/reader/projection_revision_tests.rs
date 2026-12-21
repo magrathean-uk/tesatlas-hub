@@ -906,6 +906,13 @@ const LEDGER: &[Pin] = &[
             "Only the lookup index on an empty mutation journal narrows to unpublished rows. This changes neither stored facts nor how readers order, project or encode the same history.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "dac4bfb23f68d2d925bd3a0661c190553bf54bde0843df115371bab64987a67f",
+        decision: Decision::NoOutputChange(
+            "An abandoned change probe removes only unowned packs it created before retrying. It never publishes a head. Source rows, published history and the projection on the actual pass stay the same.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1019,6 +1026,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "f612a10ca1aba4268c83ef7187f28835175a3d90df7eb7e69552663a4e3d0df7",
     "e36230641bbc15f40b9019b31349a72905645d8e8747265baf56ec3a1e052c3d",
     "432fb5a2c22d15dac0ab80de37943a4a0a885f2b6e2e95e998b1af3e9f70ffd9",
+    "bd5b2f5d8400a7d5a43e9766bfaae9613a28ac320709f2ea3c89aaf2c04800b0",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
