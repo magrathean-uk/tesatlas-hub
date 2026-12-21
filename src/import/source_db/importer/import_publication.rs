@@ -1016,7 +1016,6 @@ fn resume_import_publication_in_handback(
                 cursor_key,
                 clock,
                 &admission,
-                now,
                 month.map_err(|error| error.to_string()),
             ) {
                 tracing::warn!(%vehicle, %reason, "optional prepared month is unavailable after import recovery");
