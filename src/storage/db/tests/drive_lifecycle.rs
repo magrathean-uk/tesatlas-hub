@@ -829,7 +829,7 @@ fn reordered_stream_points_use_the_remaining_moving_tail_after_reopen() {
             Some(100.0 + t as f64 / 100_000.0),
         )
     };
-    let samples: Vec<_> = (0..=40).map(|i| moving(i * 100)).collect();
+    let samples: Vec<_> = (0..=72).map(|i| moving(i * 100)).collect();
     feed_stream_samples(&store, &source, &vehicle, &samples);
     let current = store
         .current_observations_for_vehicle(vehicle.vehicle_id)
@@ -840,7 +840,7 @@ fn reordered_stream_points_use_the_remaining_moving_tail_after_reopen() {
         store
             .accept_stream_observation_and_lifecycle(
                 &drive_store_input(&source, &vehicle, &moving(t)),
-                T0 + 4200,
+                T0 + 7400,
                 1,
             )
             .unwrap()
@@ -859,7 +859,7 @@ fn reordered_stream_points_use_the_remaining_moving_tail_after_reopen() {
     assert_eq!(submit(950), StreamObservationResult::IgnoredDuplicate);
     assert_eq!(
         store.stream_watermark(vehicle.vehicle_id).unwrap(),
-        Some(T0 + 4000)
+        Some(T0 + 7200)
     );
     assert_eq!(
         store
@@ -867,7 +867,69 @@ fn reordered_stream_points_use_the_remaining_moving_tail_after_reopen() {
             .unwrap(),
         current
     );
-    assert_eq!(open_position_rows(&store, &vehicle), 44);
+    assert_eq!(open_position_rows(&store, &vehicle), 76);
+}
+
+#[test]
+fn moving_stream_can_fill_one_poll_interval_but_no_more_after_reopen() {
+    use crate::lifecycle::drive_tests::{T0, driving, frame};
+    let temp = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temp.path()).unwrap();
+    let (source, vehicle) = test_registered_vehicle(&store);
+    let moving = |t: i64| {
+        frame(
+            t + 1,
+            T0 + t,
+            Some("D"),
+            Some(30),
+            10.0 + t as f64 / 1_000_000.,
+            Some(100. + t as f64 / 100_000.),
+        )
+    };
+    let holes = [750, 1000, 7750, 8000];
+    for n in 0..=64 {
+        let at = n * 250;
+        if at == 4000 {
+            feed_owner_samples(
+                &store,
+                &source,
+                &vehicle,
+                &[driving(70, T0 + 3835, 10.004, Some(100.04))],
+            );
+        }
+        if !holes.contains(&at) {
+            feed_stream_samples(&store, &source, &vehicle, &[moving(at)]);
+        }
+    }
+    let id = vehicle.vehicle_id;
+    let before = store.current_observations_for_vehicle(id).unwrap();
+    assert_eq!(open_position_rows(&store, &vehicle), 62);
+    drop(store);
+    let store = HubStore::open_existing(temp.path()).unwrap();
+    let submit = |t| {
+        store
+            .accept_stream_observation_and_lifecycle(
+                &drive_store_input(&source, &vehicle, &moving(t)),
+                T0 + 17000,
+                1,
+            )
+            .unwrap()
+    };
+    // The poll itself and a point more than fifteen seconds old cannot
+    // be added. Holes at 8, 8.25 and exactly 15 seconds can still be filled.
+    for t in [3835, 750] {
+        assert_eq!(submit(t), StreamObservationResult::IgnoredDuplicate, "{t}");
+    }
+    for t in [8000, 7750, 1000] {
+        assert!(
+            matches!(submit(t), StreamObservationResult::Committed { .. }),
+            "{t}"
+        );
+        assert_eq!(submit(t), StreamObservationResult::IgnoredDuplicate, "{t}");
+    }
+    assert_eq!(open_position_rows(&store, &vehicle), 65);
+    assert_eq!(store.stream_watermark(id).unwrap(), Some(T0 + 16000));
+    assert_eq!(store.current_observations_for_vehicle(id).unwrap(), before);
 }
 
 #[test]

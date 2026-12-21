@@ -885,6 +885,13 @@ const LEDGER: &[Pin] = &[
             "Bound changed-row scratch on a tight direct refresh after reserving all fixed rows, output and floor. Publication still requires every change. Imported values, ordering and bytes are unchanged.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "ad406b4f498919e64643a7a0f351c3967aaacf0fc0b59725d7bcac97acf9ab6d",
+        decision: Decision::NoOutputChange(
+            "Keep a bounded trail of measured motion for the direct recorder to accept delayed stream positions within one driving poll. This affects which observations reach the store. An identical set of saved facts still yields the same history and map packs.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -995,6 +1002,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "a74ad4eb19b07f0e026dad1253d1d777d60ac89f1f41b8ef9fdcb539934cc933",
     "35b55623e81d92c311911d6d20dd75b8b965b298b490c56d85b390cb306c82b7",
     "4bdd7d31084d17b8a2f9ff105f79677c66140f5cecfecba6478f3997facd51fe",
+    "f612a10ca1aba4268c83ef7187f28835175a3d90df7eb7e69552663a4e3d0df7",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

@@ -279,10 +279,12 @@ fn carry_forward(state: &mut OpenSessionState, parsed: &mut ParsedSample, fresh:
     );
 }
 
-// Remember only the times and heights needed to insert late positions
-// from the other source. Bound both tails by count. At four frames per
-// second the stream tail covers eight seconds.
+// Retain 32 positions for ordinary cross-source arrivals. A dense stream
+// can also retain up to one moving poll interval for delayed frames. The
+// extra slots accommodate the poll itself among four frames per second.
 const RECENT_MOVING_POSITIONS: usize = 32;
+const DENSE_MOVING_POSITIONS: usize = 64;
+const SHORT_REORDER_MS: i64 = 8_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct RecentPositions {
@@ -296,19 +298,59 @@ struct RecentPositions {
 
 impl RecentPositions {
     fn accepts(&self, t: i64, end: i64) -> bool {
+        self.frames
+            .iter()
+            .rev()
+            .nth(RECENT_MOVING_POSITIONS)
+            .is_none_or(|&(floor, _)| t > floor)
+            && self.unseen(t, end)
+    }
+
+    fn unseen(&self, t: i64, end: i64) -> bool {
         self.after_ms < t
             && self.frames.back().is_some_and(|&(last, _)| last == end)
             && !self.frames.iter().any(|&(at, _)| at == t)
     }
 
-    fn push(&mut self, at: i64, elevation: Option<i64>) {
-        if self.frames.len() >= RECENT_MOVING_POSITIONS
-            && let Some((at, height)) = self.frames.pop_front()
-        {
+    fn accepts_delayed(&self, t: i64, tail_end: i64, end: i64) -> bool {
+        if !self.unseen(t, tail_end) {
+            return false;
+        }
+        if end.saturating_sub(t) <= SHORT_REORDER_MS {
+            return true;
+        }
+        // Beyond the original window, require a chain of measured motion.
+        // A single old endpoint across a silent period is insufficient.
+        let mut later = end;
+        for &(at, _) in self.frames.iter().rev() {
+            if later.saturating_sub(at) > SHORT_REORDER_MS {
+                return false;
+            }
+            if at < t {
+                return true;
+            }
+            later = at;
+        }
+        later.saturating_sub(self.after_ms) <= SHORT_REORDER_MS
+    }
+
+    fn trim(&mut self, newest: i64) {
+        while self.frames.len() > RECENT_MOVING_POSITIONS {
+            let (at, height) = self.frames[0];
+            if self.frames.len() <= DENSE_MOVING_POSITIONS
+                && newest.saturating_sub(at) < STREAM_REORDER_WINDOW_MS
+            {
+                break;
+            }
+            self.frames.pop_front();
             self.after_ms = at;
             self.before.step(height);
         }
+    }
+
+    fn push(&mut self, at: i64, elevation: Option<i64>) {
         self.frames.push_back((at, elevation));
+        self.trim(at);
     }
 
     // Keep earlier holes available when several frames arrived out of order.
@@ -316,12 +358,7 @@ impl RecentPositions {
     fn insert_missing(&mut self, at: i64, elevation: Option<i64>) -> ElevationWalk {
         let index = self.frames.partition_point(|&(t, _)| t < at);
         self.frames.insert(index, (at, elevation));
-        if self.frames.len() > RECENT_MOVING_POSITIONS
-            && let Some((t, height)) = self.frames.pop_front()
-        {
-            self.after_ms = t;
-            self.before.step(height);
-        }
+        self.trim(self.frames.back().expect("inserted frame").0);
         let mut walk = self.before;
         for &(_, height) in &self.frames {
             walk.step(height);
@@ -503,10 +540,9 @@ impl OpenDrive {
 // Its time must lie inside the durable moving tail of this same open drive.
 // A gap in the tail, a stop, an imported boundary or an uncertain endpoint cannot be
 // repaired by inferring a session from a late frame.
-// Allow one full tail at four moving samples per second. Both limits
-// apply independently. Dense streams evict old timestamps sooner and
-// sparse ones cannot make an arbitrarily old replay eligible.
-pub(crate) const STREAM_REORDER_WINDOW_MS: i64 = 8_000;
+// At most one default driving poll interval. Count and time limits apply
+// independently, including when a newer poll is the endpoint.
+pub(crate) const STREAM_REORDER_WINDOW_MS: i64 = 15_000;
 
 impl OpenSessionState {
     pub(crate) fn has_stream_position_gap(&self, car_id: i64, at: i64, newest: i64) -> bool {
@@ -530,7 +566,7 @@ impl OpenSessionState {
         if end == newest {
             open.stream_gap
                 .as_ref()
-                .is_some_and(|tail| tail.accepts(at, end))
+                .is_some_and(|tail| tail.accepts_delayed(at, end, end))
         } else {
             // A newer poll can be the endpoint while the stream watermark
             // stays behind it. Require direct evidence of both clocks.
@@ -539,7 +575,7 @@ impl OpenSessionState {
                     && gap
                         .earlier
                         .as_ref()
-                        .is_some_and(|tail| tail.accepts(at, gap.after_ms))
+                        .is_some_and(|tail| tail.accepts_delayed(at, gap.after_ms, end))
             })
         }
     }

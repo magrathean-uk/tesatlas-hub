@@ -116,6 +116,13 @@ server close, refusal, back-pressure response or failed connection ends
 the shorter schedule. Check both the stream and fallback readings when
 assessing a gap. Reconnecting cannot recreate missed readings.
 
+If the stream later supplies a missing moving position, Hub can still
+add it to the same open drive within 15 seconds of its latest position.
+This depends on the last 64 measured positions. Gaps longer than eight
+seconds in the supporting motion history prevent the extended repair.
+Hub leaves the latest reading and stream timestamp alone. A stop or an
+uncertain transition can make even a recent position ineligible.
+
 If a continuous polling tick fails to store a snapshot, the running
 collector remembers its earliest failed receipt for that car. On a full
 volume, the direct always-on recorder also holds up to eight failed poll

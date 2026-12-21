@@ -2290,7 +2290,11 @@ fn late_moving_poll_window_is_bounded_and_never_crosses_a_stop() {
     }
     let open = state.open_drive.as_ref().unwrap();
     let gap = open.stream_gap.as_ref().unwrap();
-    assert_eq!(gap.frames.len(), RECENT_MOVING_POSITIONS);
+    // Fifteen seconds at four frames per second. Older full polls
+    // remain subject to the original 32-position boundary.
+    assert_eq!(gap.frames.len(), 60);
+    assert!(!gap.accepts(T0 + 30_125, T0 + 40_000));
+    assert!(gap.accepts_delayed(T0 + 30_125, T0 + 40_000, T0 + 40_000));
     let old = driving(161, T0 + 1300, 10.003, Some(100.1));
     assert!(
         step_one(state.clone(), &old)
