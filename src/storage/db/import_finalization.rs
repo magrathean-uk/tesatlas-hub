@@ -108,6 +108,7 @@ fn verify_unpublished_pack(
     name: &str,
     path: &Path,
     digest: &str,
+    expired: Option<&ExpiredDeliveryObject>,
 ) -> Result<Option<(File, rustix::fs::Stat)>, StoreError> {
     let failure = |source: Errno| StoreError::CleanupUnpublishedPack {
         path: path.to_path_buf(),
@@ -120,7 +121,11 @@ fn verify_unpublished_pack(
     };
     if !FileType::from_raw_mode(before.st_mode).is_file()
         || before.st_uid != rustix::process::geteuid().as_raw()
-        || stat_mode(before.st_mode) != 0o640
+        // Prepared months are persisted from private NamedTempFiles. Allow
+        // their original permissions only for a bound map in this receipt.
+        || !(stat_mode(before.st_mode) == 0o640
+            || (stat_mode(before.st_mode) == 0o600 && expired.is_some_and(|item| item.prepared_map)))
+        || expired.is_some_and(|item| item.bytes != before.st_size || item.digest.to_string() != digest)
         || !(1..=2).contains(&before.st_nlink)
     {
         return Err(StoreError::UnsafeUnpublishedPackPath(path.to_path_buf()));
@@ -1465,7 +1470,8 @@ impl HubStore {
                 // A retained object is never ours to remove, even if opening
                 // or validating its body failed. Defer that result until the
                 // authoritative ownership check below.
-                let check = verify_unpublished_pack(&content, &name, path, &digest);
+                let expired = expiry.and_then(|(group, _, _)| group.objects.get(prepared.len()));
+                let check = verify_unpublished_pack(&content, &name, path, &digest, expired);
                 prepared.push((digest, name, path, check));
             }
 
@@ -1501,12 +1507,19 @@ impl HubStore {
             };
             // Preserve the complete expired receipt while any of its
             // objects has an owner, including a backup or slow reader.
-            if expiry.is_some()
-                && prepared
+            if expiry.is_some() {
+                if prepared
                     .iter()
                     .any(|(digest, name, _, _)| protected(digest, name))
-            {
-                return Ok(());
+                {
+                    return Ok(());
+                }
+                // Report any known error before unlinking even the first
+                // member. A later filesystem failure still leaves the
+                // receipt in place for retry.
+                if let Some(index) = prepared.iter().position(|(_, _, _, check)| check.is_err()) {
+                    return prepared.swap_remove(index).3.map(|_| ());
+                }
             }
             let mut removed = HashSet::new();
             for (digest, name, path, check) in prepared {

@@ -127,8 +127,15 @@ fn referenced_pack_rows_with(
 #[derive(PartialEq, Eq)]
 struct ExpiredPhysicalDelivery {
     receipt: String,
-    objects: Vec<Sha256Digest>,
+    objects: Vec<ExpiredDeliveryObject>,
     bytes: i64,
+}
+
+#[derive(PartialEq, Eq)]
+struct ExpiredDeliveryObject {
+    digest: Sha256Digest,
+    bytes: i64,
+    prepared_map: bool,
 }
 
 impl ExpiredPhysicalDelivery {
@@ -144,7 +151,14 @@ impl ExpiredPhysicalDelivery {
         let cutoff = now.saturating_sub(RETIRED_LINEAGE_PACK_DELETE_GRACE_MS);
         let mut query = connection
             .prepare(
-                "SELECT receipt_id FROM retained_physical_v3_admissions AS old
+                // Skip pinned groups before the two-receipt limit. A long
+                // backup or offer must not block the rest of the queue.
+                // The full owner check still runs under the write lock.
+                "WITH pinned AS (
+                     SELECT sha256 FROM backup_pack_pins WHERE expires_at_ms > ?7
+                     UNION SELECT sha256 FROM device_pack_offers WHERE expires_at_ms > ?3
+                 )
+                 SELECT receipt_id FROM retained_physical_v3_admissions AS old
                   WHERE vehicle_id = ?1 AND chunk_count <= ?5
                     AND expires_at_ms - retained_at_ms = ?2
                     AND expires_at_ms <= (
@@ -156,7 +170,14 @@ impl ExpiredPhysicalDelivery {
                     AND NOT EXISTS (SELECT 1 FROM physical_v3_delta_transitions
                                      WHERE base_receipt_id = old.receipt_id)
                     AND (SELECT sum(compressed_bytes) FROM retained_physical_v3_packs
-                          WHERE receipt_id = old.receipt_id) <= ?6
+                          WHERE receipt_id = old.receipt_id)
+                        + (SELECT coalesce(sum(compressed_bytes), 0) FROM prepared_map_months
+                            WHERE vehicle_id = ?1 AND input_receipt_id = old.receipt_id) <= ?6
+                    AND NOT EXISTS (SELECT 1 FROM retained_physical_v3_packs
+                                     WHERE receipt_id = old.receipt_id AND sha256 IN pinned)
+                    AND NOT EXISTS (SELECT 1 FROM prepared_map_months
+                                     WHERE vehicle_id = ?1 AND input_receipt_id = old.receipt_id
+                                       AND pack_sha256 IN pinned)
                     AND (SELECT count(*) FROM prepared_map_months
                           WHERE vehicle_id = ?1 AND input_receipt_id = old.receipt_id)
                         <= ?5 - chunk_count
@@ -170,7 +191,8 @@ impl ExpiredPhysicalDelivery {
                 cutoff,
                 head.receipt_id,
                 DELIVERY_CLEANUP_BATCH as i64,
-                DELIVERY_CLEANUP_BYTES
+                DELIVERY_CLEANUP_BYTES,
+                now
             ])
             .map_err(StoreError::Query)?;
         let mut due = Vec::new();
@@ -179,7 +201,7 @@ impl ExpiredPhysicalDelivery {
             let mut members: Vec<_> =
                 retained_physical_v3_rows_for(connection, -1, Some(&receipt))?
                     .into_iter()
-                    .map(|(digest, _, bytes)| (digest, bytes))
+                    .map(|(digest, _, bytes)| (digest, bytes, false))
                     .collect();
             if members.is_empty() {
                 return Err(StoreError::PhysicalV3AdmissionConflict);
@@ -197,6 +219,7 @@ impl ExpiredPhysicalDelivery {
                 members.push((
                     row.get(0).map_err(StoreError::Query)?,
                     row.get(1).map_err(StoreError::Query)?,
+                    true,
                 ));
             }
             if members.len() > DELIVERY_CLEANUP_BATCH {
@@ -207,16 +230,18 @@ impl ExpiredPhysicalDelivery {
                 objects: Vec::new(),
                 bytes: 0,
             };
-            for (digest, bytes) in members {
+            for (digest, bytes, prepared_map) in members {
                 if !(1..=DELIVERY_CLEANUP_BYTES).contains(&bytes) {
                     return Err(StoreError::LineageCatalogConflict);
                 }
                 group.bytes += bytes;
-                group.objects.push(
-                    digest
+                group.objects.push(ExpiredDeliveryObject {
+                    digest: digest
                         .parse()
                         .map_err(|_| StoreError::LineageCatalogConflict)?,
-                );
+                    bytes,
+                    prepared_map,
+                });
             }
             due.push(group);
         }
@@ -257,8 +282,8 @@ impl ExpiredPhysicalDelivery {
             let mut markers = transaction
                 .prepare("DELETE FROM hub_metadata WHERE key = 'expired_pack_offer:' || ?1")
                 .map_err(StoreError::LineageCatalog)?;
-            for digest in &self.objects {
-                let name = digest.to_string();
+            for object in &self.objects {
+                let name = object.digest.to_string();
                 leases
                     .execute(params![name, vehicle, cutoff])
                     .map_err(StoreError::LineageCatalog)?;
@@ -291,14 +316,14 @@ impl HubStore {
             let paths = group
                 .objects
                 .iter()
-                .map(|digest| content.join(format!("{digest}.sqlite.zst")))
+                .map(|object| content.join(format!("{}.sqlite.zst", object.digest)))
                 .collect::<Vec<_>>();
             self.remove_unretained_packs_into(
                 gate,
                 group
                     .objects
                     .iter()
-                    .copied()
+                    .map(|object| object.digest)
                     .zip(paths.iter().map(PathBuf::as_path)),
                 &mut Vec::new(),
                 Some((&group, head, now)),

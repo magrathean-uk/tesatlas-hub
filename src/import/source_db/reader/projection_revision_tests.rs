@@ -934,6 +934,13 @@ const LEDGER: &[Pin] = &[
             "Keep a prepared month digest with its retained source receipt until reclamation. Only the lifetime of an old catalogue row changes. Current map geometry, receipts, source interpretation and the published history for equal inputs are unchanged.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "77be4bc6d04d9d0d0eb8c58d4aed33a2bd87682070b6caf771977e7ef34c6776",
+        decision: Decision::NoOutputChange(
+            "A confirmed expiry checks the exact size and origin of each delivery object and skips pinned receipts before applying its work limit. Only expired files and rows are affected. Publication and source projections do not change.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1051,6 +1058,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "c20a2895916a988f88705d5bbccf7b75ed8bb67b304f8043db008b525c5ccec8",
     "499da1814f41ce10c42aa2cab1cce929e8ea1637d8ee07191abaa1f7e1aa38af",
     "f0264ea794a2138af6b38eb83e6517ec5a0a9480f442c0adbabd303e3860d361",
+    "054fcc8b6a353d093c514f1d66031ac4940155c5bf605f2fdee261ee85d2d08d",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

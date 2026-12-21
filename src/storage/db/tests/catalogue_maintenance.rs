@@ -1514,3 +1514,91 @@ fn rotation_reclaims_an_expired_map_only_after_its_offer_and_handback_reservatio
         0
     );
 }
+
+#[test]
+fn rotation_uses_private_map_mode_only_for_prepared_months_and_preflights_the_group() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = reader_fixture();
+    let expiry = ReaderFixture::a_expiry();
+    let boundary = expiry + GRACE;
+    let bytes = [71; 100];
+    let digest = Sha256Digest::of_bytes(&bytes);
+    let path = f.store.packs_dir().join(format!("sha256/{digest}.sqlite.zst"));
+    std::fs::write(&path, bytes).unwrap();
+    let db = f.store.open().unwrap();
+    db.execute(
+        "INSERT INTO prepared_map_months
+         (artifact_id, vehicle_id, month, input_manifest_id, input_receipt_id,
+          input_sequence, source_digest, pack_sha256, compressed_bytes, receipt_json)
+         VALUES (?1, ?2, '2026-05', ?3, ?4, 1, ?5, ?6, 100, X'7B7D')",
+        params![
+            format!("map-month-v1.{digest}"),
+            f.a.vehicle_id.to_string(),
+            f.a.snapshot_id.to_string(),
+            f.a.receipt_id,
+            "b".repeat(64),
+            digest.to_string()
+        ],
+    )
+    .unwrap();
+    let files = f.files(&f.a);
+    let chmod = |file: &std::path::Path, mode| {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let intact = || {
+        assert!(retained_receipts(&f.store).contains(&f.a.receipt_id));
+        assert!(files.iter().all(|(p, _)| p.is_file()));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    };
+    f.advance(4, expiry);
+    // Refuse a known bad companion before unlinking the first physical chunk.
+    chmod(&path, 0o644);
+    f.advance(5, boundary);
+    intact();
+    // The map writer persists its private temporary file. This permission
+    // is valid only for the map, never a physical history chunk.
+    chmod(&path, 0o600);
+    chmod(&files[0].0, 0o600);
+    f.advance(6, boundary + 1);
+    intact();
+    chmod(&files[0].0, 0o640);
+    f.advance(7, boundary + 2);
+    assert!(!path.exists());
+    assert!(files.iter().all(|(p, _)| !p.exists()));
+    assert!(!retained_receipts(&f.store).contains(&f.a.receipt_id));
+}
+
+#[test]
+fn rotation_skips_two_pinned_oldest_receipts_and_retries_them_after_release() {
+    let f = reader_fixture();
+    let db = f.store.open().unwrap();
+    let retired_c = READER_T1 + 1;
+    let witness = retired_c + RETENTION;
+    let boundary = witness + GRACE;
+    f.advance(4, retired_c);
+    for head in [&f.a, &f.b] {
+        db.execute(
+            "INSERT INTO backup_pack_pins(pin_id, sha256, expires_at_ms) VALUES (?1, ?2, ?3)",
+            params![
+                Uuid::new_v4().to_string(),
+                head.manifest.chunks[0].sha256.to_string(),
+                boundary + GRACE
+            ],
+        )
+        .unwrap();
+    }
+    f.advance(5, witness);
+    f.advance(6, boundary);
+    let retained = retained_receipts(&f.store);
+    for head in [&f.a, &f.b] {
+        assert!(retained.contains(&head.receipt_id));
+        assert!(f.files(head).iter().all(|(p, _)| p.is_file()));
+    }
+    assert!(!retained.contains(&f.c.receipt_id));
+    db.execute("DELETE FROM backup_pack_pins", []).unwrap();
+    f.advance(7, boundary + 1);
+    let after = retained_receipts(&f.store);
+    for head in [&f.a, &f.b] {
+        assert!(!after.contains(&head.receipt_id));
+    }
+}
