@@ -1602,3 +1602,71 @@ fn rotation_skips_two_pinned_oldest_receipts_and_retries_them_after_release() {
         assert!(!after.contains(&head.receipt_id));
     }
 }
+
+/// A, B and C are all due at `boundary`, oldest first. Returns that time.
+fn three_due_receipts(f: &ReaderFixture) -> i64 {
+    let retired_c = READER_T1 + 1;
+    let witness = retired_c + RETENTION;
+    f.advance(4, retired_c);
+    f.advance(5, witness);
+    witness + GRACE
+}
+
+#[test]
+fn rotation_passes_a_refused_oldest_receipt_and_reclaims_the_two_behind_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = reader_fixture();
+    let oldest = f.files(&f.a);
+    let later = [f.files(&f.b), f.files(&f.c)].concat();
+    let boundary = three_due_receipts(&f);
+    // A history chunk is never private. Only receipt A is refused.
+    let chmod = |mode| {
+        std::fs::set_permissions(&oldest[0].0, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    chmod(0o600);
+    f.advance(6, boundary);
+    let retained = retained_receipts(&f.store);
+    assert!(retained.contains(&f.a.receipt_id));
+    assert!(oldest.iter().all(|(p, _)| p.is_file()));
+    assert!(!retained.contains(&f.b.receipt_id) && !retained.contains(&f.c.receipt_id));
+    assert!(later.iter().all(|(p, _)| !p.exists()));
+    chmod(0o640);
+    f.advance(7, boundary + 1);
+    assert!(!retained_receipts(&f.store).contains(&f.a.receipt_id));
+    assert!(oldest.iter().all(|(p, _)| !p.exists()));
+}
+
+#[test]
+fn rotation_passes_an_owned_oldest_receipt_and_reclaims_the_two_behind_it() {
+    let f = reader_fixture();
+    let oldest = f.files(&f.a);
+    let later = [f.files(&f.b), f.files(&f.c)].concat();
+    let boundary = three_due_receipts(&f);
+    // A hand-back reservation is an owner the candidate query cannot see.
+    let key = format!("{HANDBACK_CANDIDATE_PREFIX}{}", f.a.vehicle_id);
+    let marker = HandbackCandidate {
+        run_id: Uuid::new_v4(),
+        started_at_ms: boundary,
+        files: vec![PathBuf::from(format!(
+            "sha256/{}.sqlite.zst",
+            f.a.manifest.chunks[0].sha256
+        ))],
+    };
+    let db = f.store.open().unwrap();
+    db.execute(
+        "INSERT INTO hub_metadata(key,value) VALUES (?1,?2)",
+        params![key, serde_json::to_string(&marker).unwrap()],
+    )
+    .unwrap();
+    f.advance(6, boundary);
+    let retained = retained_receipts(&f.store);
+    assert!(retained.contains(&f.a.receipt_id));
+    assert!(oldest.iter().all(|(p, _)| p.is_file()));
+    assert!(!retained.contains(&f.b.receipt_id) && !retained.contains(&f.c.receipt_id));
+    assert!(later.iter().all(|(p, _)| !p.exists()));
+    db.execute("DELETE FROM hub_metadata WHERE key=?1", [key])
+        .unwrap();
+    f.advance(7, boundary + 1);
+    assert!(!retained_receipts(&f.store).contains(&f.a.receipt_id));
+    assert!(oldest.iter().all(|(p, _)| !p.exists()));
+}

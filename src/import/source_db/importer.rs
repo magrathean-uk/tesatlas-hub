@@ -1180,7 +1180,11 @@ async fn import_pass(
         store.abort_import_generation(run_id)?;
         run_guard.disarm();
         direct.keep_chunks();
-        discard_unpublished_chunks(store, &publication_gate, &direct.chunks)?;
+        // Nothing here is published. A refused removal leaves the probe's
+        // files to startup repair and gated reclaim and must not stop the fold.
+        if let Err(error) = discard_unpublished_chunks(store, &publication_gate, &direct.chunks) {
+            tracing::warn!(%error, "discarded fold probe cleanup deferred");
+        }
         return Ok(ImportPass::ChangeAtFoldTrigger);
     }
     let reuse_physical_head = if unchanged_history

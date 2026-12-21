@@ -955,6 +955,13 @@ const LEDGER: &[Pin] = &[
             "A pack staged below one 128 KiB zstd block is encoded without worker threads. For that size the frame equals the four-worker frame byte for byte, and the pack tests compare both encoders from 4 KiB to one byte past the boundary. Larger packs keep the parallel encoder. Digests, manifests and published rows are unchanged.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "130284c282d78d5f019c982ab2b17f6ea0b07ccd3079246eddfbf8b6333b62e9",
+        decision: Decision::NoOutputChange(
+            "Expiry cleanup now looks at the four oldest due receipts and retires at most two, so a refused or still owned receipt no longer holds back the ones behind it. A refused removal of a discarded fold probe is logged and left to repair. Each receipt keeps the same ownership checks and deadlines within the same allowance per rotation. No published row, manifest or encoding changes.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1075,6 +1082,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "054fcc8b6a353d093c514f1d66031ac4940155c5bf605f2fdee261ee85d2d08d",
     "ed87295b39bbd955763e372c95155b2cd5e5cac11f4b037a1e0ca5ce6f5a5991",
     "b7b56ae4b924e26bb70d5e05ba483da05c6b508c45fe3d77f3b831e95ce4031d",
+    "0d5c53ea8475f16e95c24b8a527bdabb82824446d1fe7f11983dd006d6a02e7c",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

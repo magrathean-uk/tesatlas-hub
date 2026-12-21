@@ -122,6 +122,12 @@ fn referenced_pack_rows_with(
     Ok(deduplicated)
 }
 
+/// One rotation looks at this many of the oldest due receipts and retires at
+/// most [`DELIVERY_CLEANUP_GROUPS`] of them. A receipt that is refused or is
+/// still owned keeps its place without holding back the receipts behind it.
+const DELIVERY_CLEANUP_CANDIDATES: usize = 4;
+const DELIVERY_CLEANUP_GROUPS: usize = 2;
+
 /// Limit automatic cleanup to whole, small receipts of this vehicle.
 /// Large migrations and unrelated objects stay on the explicit reclaim path.
 #[derive(PartialEq, Eq)]
@@ -151,7 +157,7 @@ impl ExpiredPhysicalDelivery {
         let cutoff = now.saturating_sub(RETIRED_LINEAGE_PACK_DELETE_GRACE_MS);
         let mut query = connection
             .prepare(
-                // Skip pinned groups before the two-receipt limit. A long
+                // Skip pinned groups before the candidate limit. A long
                 // backup or offer must not block the rest of the queue.
                 // The full owner check still runs under the write lock.
                 "WITH pinned AS (
@@ -181,7 +187,7 @@ impl ExpiredPhysicalDelivery {
                     AND (SELECT count(*) FROM prepared_map_months
                           WHERE vehicle_id = ?1 AND input_receipt_id = old.receipt_id)
                         <= ?5 - chunk_count
-                  ORDER BY expires_at_ms, head_sequence LIMIT 2",
+                  ORDER BY expires_at_ms, head_sequence LIMIT ?8",
             )
             .map_err(StoreError::Query)?;
         let mut receipts = query
@@ -192,7 +198,8 @@ impl ExpiredPhysicalDelivery {
                 head.receipt_id,
                 DELIVERY_CLEANUP_BATCH as i64,
                 DELIVERY_CLEANUP_BYTES,
-                now
+                now,
+                DELIVERY_CLEANUP_CANDIDATES as i64
             ])
             .map_err(StoreError::Query)?;
         let mut due = Vec::new();
@@ -306,10 +313,16 @@ impl HubStore {
     ) -> Result<(), StoreError> {
         let now = now.min(retired_lineage_clock_ms()?);
         let mut remaining = (DELIVERY_CLEANUP_BATCH, DELIVERY_CLEANUP_BYTES);
+        let mut retired = 0;
+        let mut refused = None;
         for group in ExpiredPhysicalDelivery::due(connection, head, now)? {
+            if retired == DELIVERY_CLEANUP_GROUPS {
+                break;
+            }
             if group.objects.len() > remaining.0 || group.bytes > remaining.1 {
                 continue;
             }
+            // Every attempt reads its files, so each one is charged.
             remaining.0 -= group.objects.len();
             remaining.1 -= group.bytes;
             let content = self.packs_dir.join("sha256");
@@ -318,18 +331,36 @@ impl HubStore {
                 .iter()
                 .map(|object| content.join(format!("{}.sqlite.zst", object.digest)))
                 .collect::<Vec<_>>();
-            self.remove_unretained_packs_into(
+            let mut outcomes = Vec::new();
+            let result = self.remove_unretained_packs_into(
                 gate,
                 group
                     .objects
                     .iter()
                     .map(|object| object.digest)
                     .zip(paths.iter().map(PathBuf::as_path)),
-                &mut Vec::new(),
+                &mut outcomes,
                 Some((&group, head, now)),
-            )?;
+            );
+            match result {
+                // A receipt that still has an owner, or is no longer due
+                // under the lock, reports nothing and keeps every row and file.
+                Ok(()) if outcomes.is_empty() => {}
+                Ok(()) => retired += 1,
+                // A refusal keeps that receipt for a later attempt. Go on to
+                // the receipts behind it and report the first error. A busy
+                // catalogue ends the pass, so the gate is not held for a
+                // second wait.
+                Err(error) => {
+                    let busy = matches!(error, StoreError::Begin(_));
+                    refused.get_or_insert(error);
+                    if busy {
+                        break;
+                    }
+                }
+            }
         }
-        Ok(())
+        refused.map_or(Ok(()), Err)
     }
 }
 
