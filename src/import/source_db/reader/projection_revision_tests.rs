@@ -927,6 +927,13 @@ const LEDGER: &[Pin] = &[
             "A completed rotation may reclaim a small expired physical receipt after confirmed retention and deletion grace. This only reclaims unowned files and their expired metadata after commit. Published rows and encodings are unchanged.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "b26d3134f29678c06c84ecc33c93078adb0b84455fe760ec8ccfcbdc67712f82",
+        decision: Decision::NoOutputChange(
+            "Keep a prepared month digest with its retained source receipt until reclamation. Only the lifetime of an old catalogue row changes. Current map geometry, receipts, source interpretation and the published history for equal inputs are unchanged.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1043,6 +1050,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "bd5b2f5d8400a7d5a43e9766bfaae9613a28ac320709f2ea3c89aaf2c04800b0",
     "c20a2895916a988f88705d5bbccf7b75ed8bb67b304f8043db008b525c5ccec8",
     "499da1814f41ce10c42aa2cab1cce929e8ea1637d8ee07191abaa1f7e1aa38af",
+    "22c9b0e820e3330efc79010fa4a88ddae00d47c86bd00a893c04994b0ac5a492",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
