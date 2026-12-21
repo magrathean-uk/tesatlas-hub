@@ -565,35 +565,94 @@ impl SourceDbPositionCheckpoint {
     }
 }
 
+/// On an edit with the same range sizes, retain unchanged rows in the
+/// authenticated working copy until all changed rows can be compared.
+/// The row counts are a hint. The stage still checks each key and width.
+struct CheckpointCapture<'a> {
+    current: &'a SourceDbPositionCheckpoint,
+    prior: &'a mut HistoryPositionReuse,
+    deferred: u64,
+}
+
+impl SourceDbPositionCheckpoint {
+    fn deferred_positions(&self, prior: &Self) -> u64 {
+        if self.reusable_change_count(prior).is_none()
+            || self.ranges.len() != prior.ranges.len()
+            || self.ranges.iter().zip(&prior.ranges).any(|(a, b)| {
+                a.first_id != b.first_id || a.count != b.count
+            })
+        {
+            return 0;
+        }
+        self.ranges.iter().filter(|range| prior.has_range(range))
+            .map(|range| u64::from(range.count)).sum()
+    }
+}
+
+impl HistoryPositionReuse {
+    fn archived_positions(
+        &self,
+        range: &SourceDbPositionRange,
+    ) -> Result<Vec<(i64, SourceDbPositionPhysicalV2_2)>, SourceDbReaderError> {
+        Ok(self.stage.stage()
+            .page::<SourceDbPositionPhysicalV2_2>(
+                SourceDbStageTable::Positions,
+                (i64::from(range.first_id) - 1).max(0),
+                u32::from(range.count),
+            )?
+            .rows.into_iter().map(|row| (row.source_id, row.value)).collect())
+    }
+
+    /// Finish an ordinary capture when the correction is ineligible. Only
+    /// read the deferred ranges locally. The fresh rows and the row budget
+    /// both belong to the original source snapshot.
+    fn copy_deferred_positions(
+        &self,
+        current: &SourceDbPositionCheckpoint,
+        selected_car_id: i16,
+        page_size: usize,
+        stage: &mut SourceDbStage,
+    ) -> Result<(), SourceDbReaderError> {
+        let mut pending = Vec::with_capacity(page_size);
+        for range in current.ranges.iter().filter(|range| self.checkpoint.has_range(range)) {
+            let rows = self.archived_positions(range)?;
+            if rows.len() != usize::from(range.count)
+                || rows.iter().any(|(id, row)| !range.contains_position(*id, row, selected_car_id))
+            {
+                return Err(SourceDbReaderError::NonProgressingPage { table: "positions" });
+            }
+            for row in rows {
+                pending.push(row);
+                if pending.len() == page_size {
+                    stage.insert_page_parallel(SourceDbStageTable::Positions, pending.drain(..))?;
+                }
+            }
+        }
+        stage.insert_page_parallel(SourceDbStageTable::Positions, pending)?;
+        Ok(())
+    }
+}
+
 async fn capture_checkpoint_positions(
     client: &Client,
     selected_car_id: i16,
     limits: SourceDbReadLimits,
     retained_rows: &mut usize,
     stage: &mut SourceDbStage,
-    current: &SourceDbPositionCheckpoint,
-    prior: &mut HistoryPositionReuse,
+    history: CheckpointCapture<'_>,
 ) -> Result<(), SourceDbReaderError> {
+    let CheckpointCapture { current, prior, deferred } = history;
     let Some(changed_ranges) = current.reusable_change_count(&prior.checkpoint) else {
         return capture_physical_position_pages(client, selected_car_id, limits, retained_rows, stage).await;
     };
-    let prior_stage = prior.stage.stage_mut();
     let page_size = usize::try_from(limits.page_size).expect("validated source page size");
     let mut pending = Vec::with_capacity(page_size);
     let mut raw_rows = 0;
     for range in &current.ranges {
         let last_id = range.first_id + (POSITION_CHECKPOINT_WIDTH - 1);
-        let positions = if prior.checkpoint.has_range(range) {
-            prior_stage
-                .page::<SourceDbPositionPhysicalV2_2>(
-                    SourceDbStageTable::Positions,
-                    (i64::from(range.first_id) - 1).max(0),
-                    u32::from(range.count),
-                )?
-                .rows
-                .into_iter()
-                .map(|row| (row.source_id, row.value))
-                .collect::<Vec<_>>()
+        let unchanged = prior.checkpoint.has_range(range);
+        let positions = if unchanged {
+            prior.archived_positions(range)?
         } else {
             let limit = i64::from(range.count) + 1;
             let rows = query_bounded(
@@ -622,6 +681,9 @@ async fn capture_checkpoint_positions(
         }
         for position in positions {
             retain_row(retained_rows, limits.maximum_rows)?;
+            if unchanged && deferred != 0 {
+                continue;
+            }
             pending.push(position);
             if pending.len() == page_size {
                 stage.insert_page_parallel(SourceDbStageTable::Positions, pending.drain(..))?;
@@ -1892,6 +1954,26 @@ fn refresh_changes_name_the_sessions_each_change_affects() {
 /// layout or source schema is never reused, even when every raw range digest
 /// matches: its decoded rows are what an earlier decoder produced, so a
 /// deliberate revision would publish them again under the new revision.
+#[cfg(test)]
+#[test]
+fn deferred_positions_require_the_same_shape_and_projection() {
+    let prior = refresh_basis_checkpoint(3, 2);
+    let mut current = prior.clone();
+    current.ranges[1].digest = crate::protocol::Sha256Digest::of_bytes(b"corrected");
+    let expected = u64::from(prior.ranges[0].count) + u64::from(prior.ranges[2].count);
+    assert!(expected > 0);
+    assert_eq!(current.deferred_positions(&prior), expected);
+    current.ranges[1].count += 1;
+    assert_eq!(current.deferred_positions(&prior), 0);
+    current.ranges[1].count -= 1;
+    current.basis.as_mut().unwrap().projector = "changed".to_owned();
+    assert_eq!(current.deferred_positions(&prior), 0);
+    current = prior.clone();
+    current.ranges.pop();
+    assert_eq!(current.deferred_positions(&prior), 0);
+    assert_eq!(prior.deferred_positions(&current), 0);
+}
+
 #[cfg(test)]
 #[test]
 fn an_archive_of_another_projection_revision_is_never_reused() {

@@ -941,6 +941,13 @@ const LEDGER: &[Pin] = &[
             "A confirmed expiry checks the exact size and origin of each delivery object and skips pinned receipts before applying its work limit. Only expired files and rows are affected. Publication and source projections do not change.",
         ),
     },
+    Pin {
+        revision: 7,
+        sources: "2dd0556d1bfb4fc20231782684cfce24b9f033b9fcfba8ed2683063597e5173e",
+        decision: Decision::NoOutputChange(
+            "A verified private capture may replace existing rows of equal width from the same snapshot. The same range checks and encoders apply. PostgreSQL tests compare both correction and fallback against a fresh capture, including every encoded row and the sealed content digest.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -1059,6 +1066,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "499da1814f41ce10c42aa2cab1cce929e8ea1637d8ee07191abaa1f7e1aa38af",
     "f0264ea794a2138af6b38eb83e6517ec5a0a9480f442c0adbabd303e3860d361",
     "054fcc8b6a353d093c514f1d66031ac4940155c5bf605f2fdee261ee85d2d08d",
+    "ed87295b39bbd955763e372c95155b2cd5e5cac11f4b037a1e0ca5ce6f5a5991",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;

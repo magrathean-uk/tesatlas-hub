@@ -242,8 +242,9 @@ fn io(error: std::io::Error) -> SourceDbStageError {
     SourceDbStageError::Durability(error)
 }
 
-/// A new capture only appends source rows. This marker belongs to the
-/// creating handle, never to a reopened, edited or restored stage.
+/// Belongs only to a verified capture handle. An authenticated private
+/// predecessor can earn a new marker after checked equal-width corrections.
+/// Opening, restoring or applying a general seam edit never carries it over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CaptureImage {
     length: u64,
@@ -269,7 +270,7 @@ impl SourceDbStage {
         })
     }
 
-    /// Before the first publication, a sealed insert-only capture with no
+    /// Before the first publication, a verified capture with no
     /// free pages can supply the image itself. Reopen it independently and
     /// check exactly the same accounting, integrity and rows as a vacuumed
     /// candidate. The original stage remains owned by the caller.
@@ -1238,6 +1239,205 @@ mod tests {
         ));
         assert!(!directory.join("bad.kept").exists());
         assert!(!directory.join("bad.kept.partial").exists());
+    }
+
+    // The incoming capture holds all non-position tables and one fresh
+    // range. Keep the rest as a full-capture oracle with the same source IDs.
+    fn correction_rows(
+        stage: &SourceDbStage,
+        imports: &Path,
+        replace: impl Fn(i64, &mut SourceDbPositionPhysicalV2_2) -> i64,
+    ) -> (SourceDbStage, SourceDbStage, u64) {
+        let create = || SourceDbStage::create_direct_capture(imports, stage.stats().unwrap().limits).unwrap();
+        let (mut partial, mut full) = (create(), create());
+        let mut reused = 0;
+        for (name, mut id, mut json) in dump(stage) {
+            let table = SourceDbStageTable::PHYSICAL_V3_ALL.into_iter()
+                .find(|table| name == table.as_str()).unwrap();
+            if table == SourceDbStageTable::Positions && id >= 256 {
+                reused += 1;
+            } else {
+                if table == SourceDbStageTable::Positions {
+                    let mut value = serde_json::from_str(&json).unwrap();
+                    id = replace(id, &mut value);
+                    json = serde_json::to_string(&value).unwrap();
+                }
+                partial.insert_encoded_json_page(table, [(id, json.clone())]).unwrap();
+            }
+            full.insert_encoded_json_page(table, [(id, json)]).unwrap();
+        }
+        full.seal().unwrap();
+        (partial, full, reused)
+    }
+
+    #[test]
+    fn kept_archive_correction_matches_a_fresh_capture_and_preserves_the_original() {
+        use crate::durability_fault::{DurabilityFaultPoint, inject};
+        let root = crate::private_tempdir().unwrap();
+        let (stage, _) = synthetic_stage(root.path(), 280);
+        let directory = kept_dir(root.path());
+        let imports = root.path().join("working");
+        let saved = stage.write_import_archive(&directory, "old.kept", IDENTITY).unwrap();
+        let decode = || SourceDbStage::decode_kept_archive_into(
+            &directory, "old.kept", record(&saved, &expected(&saved)), Some(&imports),
+        ).unwrap();
+        let mut working = decode();
+        let (partial, full, reused) = correction_rows(&stage, &imports, |id, row| {
+            if id == 2 {
+                row.latitude_e6 = Fixed::Finite(47_000_001);
+            }
+            id
+        });
+        assert_ne!(dump(&stage), dump(&full));
+        let image = working.file_bytes().unwrap();
+        assert!(!working.try_correct_capture(&partial, reused - 1).unwrap());
+        super::super::STAGE_AVAILABLE.with(|space| space.set(Some(0)));
+        let refused = working.try_correct_capture(&partial, reused);
+        super::super::STAGE_AVAILABLE.with(|space| space.set(None));
+        assert!(matches!(refused, Err(SourceDbStageError::InsufficientFreeSpace { .. })));
+        {
+            let _fault = inject(DurabilityFaultPoint::StagePageCommit);
+            assert!(matches!(working.try_correct_capture(&partial, reused),
+                Err(SourceDbStageError::Durability(_))));
+        }
+        assert_eq!(dump(&working), dump(&stage));
+        assert!(working.fresh_seal.is_none());
+        assert!(working.try_correct_capture(&partial, reused).unwrap());
+        assert_eq!(working.file_bytes().unwrap(), image);
+        assert_eq!(dump(&working), dump(&full));
+        assert_eq!(working.sealed_content_digest().unwrap(), full.sealed_content_digest().unwrap());
+        let revised = working.write_import_archive(&directory, "new.kept", IDENTITY).unwrap();
+        assert_eq!(revised.peak_scratch_bytes, revised.bytes);
+        let restored = SourceDbStage::decode_kept_archive(
+            &directory, "new.kept", record(&revised, &expected(&revised)),
+        ).unwrap();
+        assert_eq!(dump(&restored), dump(&full));
+        assert_eq!(dump(&decode()), dump(&stage));
+    }
+
+    #[test]
+    fn kept_archive_correction_declines_changed_keys_and_widths_without_writing() {
+        let root = crate::private_tempdir().unwrap();
+        let (stage, _) = synthetic_stage(root.path(), 260);
+        let directory = kept_dir(root.path());
+        let imports = root.path().join("working");
+        let saved = stage.write_import_archive(&directory, "old.kept", IDENTITY).unwrap();
+        let mut working = SourceDbStage::decode_kept_archive_into(
+            &directory, "old.kept", record(&saved, &expected(&saved)), Some(&imports),
+        ).unwrap();
+        for change_key in [false, true] {
+            let (partial, _, reused) = correction_rows(&stage, &imports, |id, row| {
+                if id == 1 {
+                    row.latitude_e6 = Fixed::Finite(47_000_000);
+                }
+                if id == 255 {
+                    if change_key {
+                        row.id = 900;
+                        return 900;
+                    }
+                    row.latitude_e6 = Fixed::Finite(0);
+                }
+                id
+            });
+            let before = working.capture_image().unwrap();
+            assert!(!working.try_correct_capture(&partial, reused).unwrap());
+            assert_eq!(before, working.capture_image().unwrap());
+            assert_eq!(dump(&working), dump(&stage));
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the disposable two-car PostgreSQL fixture"]
+    async fn kept_archive_correction_and_fallback_both_match_the_full_source_snapshot() {
+        use crate::credentials::SourceDbPassword;
+        use crate::source_db_connection::ReadOnlySource;
+        use crate::source_db_reader::{
+            HistoryPositionReuse, SourceDbReadLimits, capture_physical_v3_from_lease,
+            open_exported_snapshot_lease, read_source_db_position_checkpoint,
+        };
+        use crate::source_db_stage::OwnedSourceDbStage;
+
+        let source = ReadOnlySource::parse(
+            &std::env::var("TESATLAS_HUB_W07_TEST_SOURCE").expect("synthetic source URL"),
+        ).unwrap().require_history_role();
+        assert_eq!(source.user(), Some("fixture_reader"));
+        assert_eq!(source.database_name(), "source_fixture");
+        let password = SourceDbPassword::from_bytes(b"fixture-password").unwrap();
+        let (owner, connection) = tokio_postgres::Config::new()
+            .host_path(std::env::var("TESATLAS_HUB_W07_TEST_SOCKET").unwrap())
+            .port(source.port())
+            .dbname("source_fixture")
+            .user("fixture_owner")
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        let connected = tokio::spawn(connection);
+        // Keep one unchanged range on each side of the edited range and
+        // an interior point whose ID is not referenced by a drive.
+        owner.batch_execute(
+            "INSERT INTO public.positions (id, car_id, drive_id, date, latitude, longitude, odometer)
+             VALUES (1001, 101, 1101, '2026-12-01 10:11:00', -38.013, -15.003, 103.0),
+                    (1304, 101, 1101, '2026-12-01 10:16:00', -38.014, -15.003, 107.0),
+                    (1701, 101, 1101, '2026-12-01 10:19:00', -38.014, -15.003, 110.0);",
+        ).await.unwrap();
+        let limits = SourceDbReadLimits {
+            maximum_rows: 64,
+            maximum_stage_bytes: 16 * 1024 * 1024,
+            minimum_free_bytes: 0,
+            ..SourceDbReadLimits::default()
+        };
+        let root = crate::private_tempdir().unwrap();
+        let directory = kept_dir(root.path());
+        let imports = root.path().join("imports");
+        let open = || open_exported_snapshot_lease(&source, &password, 101, limits);
+        let (lease, car, _) = open().await.unwrap();
+        let checkpoint = read_source_db_position_checkpoint(
+            &lease, &source, &password, car, limits, "fixture",
+        ).await.unwrap();
+        let initial = capture_physical_v3_from_lease(
+            &lease, &source, &password, car, limits, &imports, None, None,
+        ).await.unwrap();
+        lease.finish().await.unwrap();
+        let saved = initial.stage().write_import_archive(&directory, "old.kept", IDENTITY).unwrap();
+        let decode = || SourceDbStage::decode_kept_archive_into(
+            &directory, "old.kept", record(&saved, &expected(&saved)), Some(&imports),
+        ).unwrap();
+        for (change, in_place) in [
+            ("UPDATE public.positions SET latitude = latitude + 0.000001 WHERE id = 1301;
+              UPDATE public.charges SET battery_level = 43 WHERE id = 1401", true),
+            ("UPDATE public.positions SET latitude = 0 WHERE id = 1301", false),
+            ("UPDATE public.positions SET latitude = -38.011999 WHERE id = 1301;
+              UPDATE public.positions SET id = 1305 WHERE id = 1304", false),
+        ] {
+            owner.batch_execute(change).await.unwrap();
+            let (lease, _, _) = open().await.unwrap();
+            let current = read_source_db_position_checkpoint(
+                &lease, &source, &password, car, limits, "fixture",
+            ).await.unwrap();
+            assert_eq!(current.reusable_change_count(&checkpoint), Some(1));
+            let working = decode();
+            let path = working.path().to_owned();
+            let prior = HistoryPositionReuse {
+                checkpoint: checkpoint.clone(),
+                stage: OwnedSourceDbStage::new(working),
+            };
+            let revised = capture_physical_v3_from_lease(
+                &lease, &source, &password, car, limits, &imports, Some(&current), Some(prior),
+            ).await.unwrap();
+            assert_eq!(revised.stage().path() == path, in_place, "{change}");
+            let full = capture_physical_v3_from_lease(
+                &lease, &source, &password, car, limits, &imports, None, None,
+            ).await.unwrap();
+            lease.finish().await.unwrap();
+            assert_eq!(dump(revised.stage()), dump(full.stage()));
+            assert_eq!(
+                revised.stage().sealed_content_digest().unwrap(),
+                full.stage().sealed_content_digest().unwrap(),
+            );
+            assert_eq!(dump(&decode()), dump(initial.stage()));
+        }
+        drop(owner);
+        connected.await.unwrap().unwrap();
     }
 
     #[test]

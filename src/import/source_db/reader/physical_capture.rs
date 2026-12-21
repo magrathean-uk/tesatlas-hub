@@ -111,7 +111,6 @@ async fn finish_physical_v3_capture(
         limits,
         stage.stage_mut(),
         None,
-        None,
     )
     .await;
     let owner_result = owner.finish().await;
@@ -186,9 +185,27 @@ pub(crate) async fn capture_physical_v3_from_lease(
     }
     let stage = SourceDbStage::create_direct_capture(imports_dir, stage_limits)?;
     let mut owned = crate::source_db_stage::OwnedSourceDbStage::new(stage);
+    let deferred = checkpoint.zip(prior.as_ref()).map_or(0, |(current, prior)| {
+        current.deferred_positions(&prior.checkpoint)
+    });
+    let history = checkpoint.zip(prior.as_mut()).map(|(current, prior)| {
+        CheckpointCapture { current, prior, deferred }
+    });
     capture_physical_v3_from_exported_snapshot(
-        owner, source, password, selected_car_id, limits, owned.stage_mut(), checkpoint, prior.as_mut(),
+        owner, source, password, selected_car_id, limits, owned.stage_mut(), history,
     ).await?;
+    if let Some(current) = checkpoint
+        && deferred != 0
+    {
+        let mut previous = prior.take().expect("deferred positions have an archive");
+        if previous.stage.stage_mut().try_correct_capture(owned.stage(), deferred)? {
+            tracing::info!(deferred, "corrected the verified working capture");
+            return Ok(previous.stage);
+        }
+        previous.copy_deferred_positions(
+            current, selected_car_id, limits.page_size as usize, owned.stage_mut(),
+        )?;
+    }
     owned.stage_mut().seal()?;
     Ok(owned)
 }
@@ -200,8 +217,7 @@ async fn capture_physical_v3_from_exported_snapshot(
     selected_car_id: i16,
     limits: SourceDbReadLimits,
     stage: &mut SourceDbStage,
-    checkpoint: Option<&SourceDbPositionCheckpoint>,
-    prior: Option<&mut HistoryPositionReuse>,
+    history: Option<CheckpointCapture<'_>>,
 ) -> Result<(), SourceDbReaderError> {
     let mut retained_rows = 0_usize;
     let global_settings =
@@ -249,10 +265,10 @@ async fn capture_physical_v3_from_exported_snapshot(
         stage,
     )
     .await;
-    let positions = match (drives, checkpoint.zip(prior)) {
-        (Ok(()), Some((checkpoint, prior))) => {
+    let positions = match (drives, history) {
+        (Ok(()), Some(history)) => {
             capture_checkpoint_positions(
-                lane.client(), selected_car_id, limits, &mut retained_rows, stage, checkpoint, prior,
+                lane.client(), selected_car_id, limits, &mut retained_rows, stage, history,
             )
             .await
         }

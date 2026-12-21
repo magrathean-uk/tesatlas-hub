@@ -46,6 +46,127 @@ pub(crate) struct SealedStageEdit<'a> {
 }
 
 impl SourceDbStage {
+    /// Complete a direct capture on the private image decoded from the verified
+    /// predecessor. The caller has visited every reused position in disjoint
+    /// unchanged ranges. The open capture contains every other row, including
+    /// the complete contents of each changed range. Each key must already be
+    /// present, so equal total counts also exclude an unnoticed deletion.
+    ///
+    /// Only overwrite equal-length cells. A different key, width, or a large
+    /// edit takes the ordinary fresh-capture path with no edits committed.
+    pub(crate) fn try_correct_capture(
+        &mut self,
+        incoming: &SourceDbStage,
+        reused_positions: u64,
+    ) -> Result<bool, SourceDbStageError> {
+        const MAX_CHANGES: usize = 256;
+        const MAX_BYTES: u64 = 512 * 1024;
+        let original = self.stats()?;
+        let partial = incoming.stats()?;
+        if !self.writable
+            || self.fresh_seal.is_some()
+            || !self.file_name.to_str().is_some_and(super::direct_capture_file)
+            || self.format != SourceDbStageFormat::PhysicalV3
+            || incoming.format != self.format
+            || original.state != SourceDbStageState::Sealed
+            || partial.state != SourceDbStageState::Open
+            || partial.limits != original.limits
+            || reused_positions == 0
+            || partial.row_count.checked_add(reused_positions) != Some(original.row_count)
+        {
+            return Ok(false);
+        }
+        let image = self.capture_image()?;
+        incoming.verify_path_identity()?;
+        incoming.verify_accounting(partial)?;
+        incoming.verify_integrity()?;
+        let mut corrections = Vec::new();
+        let mut bytes = 0_u64;
+        {
+            let mut select = incoming.connection.prepare(
+                "SELECT table_name, source_id, row_json, encoded_bytes FROM stage_rows
+                 ORDER BY table_name, source_id",
+            )?;
+            let mut previous = self.connection.prepare(
+                "SELECT encoded_bytes = ?3 AND length(CAST(row_json AS BLOB)) = ?3,
+                        row_json = ?4 FROM stage_rows WHERE table_name = ?1 AND source_id = ?2",
+            )?;
+            let mut rows = select.query([])?;
+            while let Some(row) = rows.next()? {
+                let table: String = row.get(0)?;
+                let id: i64 = row.get(1)?;
+                let json: String = row.get(2)?;
+                let length: i64 = row.get(3)?;
+                if usize::try_from(length).ok() != Some(json.len()) {
+                    return Err(SourceDbStageError::InvalidStoredAccounting);
+                }
+                let found: Option<(bool, bool)> = previous
+                    .query_row(params![table, id, length, json], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                match found {
+                    Some((true, true)) => continue,
+                    Some((true, false)) => {}
+                    _ => return Ok(false),
+                }
+                bytes = bytes.saturating_add(json.len() as u64);
+                if corrections.len() == MAX_CHANGES || bytes > MAX_BYTES {
+                    return Ok(false);
+                }
+                corrections.push((table, id, json));
+            }
+        }
+        if corrections.is_empty() {
+            return Ok(false);
+        }
+        // Use the two-tree bound even for a change outside the charge index.
+        let bound = super::stage_page_write_bound(
+            SourceDbStageTable::Charges,
+            corrections.len() as u64,
+            bytes,
+            self.file_bytes()?,
+        );
+        super::ensure_stage_room(
+            &self.directory.path,
+            bound.saturating_add(original.limits.minimum_free_bytes),
+        )?;
+        self.verify_integrity()?;
+        if self.capture_image()? != image {
+            return Err(SourceDbStageError::KeptArchiveInvalid("the correction base changed"));
+        }
+        let secure: i64 = self.connection.pragma_update_and_check(
+            None, "secure_delete", true, |row| row.get(0),
+        )?;
+        if secure != 1 || self.connection.query_row(
+            "PRAGMA freelist_count", [], |row| row.get::<_, i64>(0),
+        )? != 0 {
+            return Ok(false);
+        }
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let pages: i64 = transaction.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+        for (table, id, json) in &corrections {
+            if transaction.execute(
+                "UPDATE stage_rows SET row_json = ?3 WHERE table_name = ?1 AND source_id = ?2
+                 AND encoded_bytes = length(CAST(?3 AS BLOB))",
+                params![table, id, json],
+            )? != 1 {
+                return Err(SourceDbStageError::InvalidStoredAccounting);
+            }
+        }
+        if transaction.query_row("PRAGMA page_count", [], |row| row.get::<_, i64>(0))? != pages
+            || transaction.query_row("PRAGMA freelist_count", [], |row| row.get::<_, i64>(0))? != 0
+        {
+            transaction.rollback()?;
+            return Ok(false);
+        }
+        crate::durability_fault::check(crate::durability_fault::DurabilityFaultPoint::StagePageCommit)
+            .map_err(SourceDbStageError::Durability)?;
+        transaction.commit().map_err(|error| map_write_error(error, original.limits.max_stage_bytes))?;
+        self.verify_accounting(original)?;
+        self.verify_integrity()?;
+        self.fresh_seal = Some(self.capture_image()?);
+        Ok(true)
+    }
+
     // The overlap is edited in a single DELETE-journal transaction. Even
     // removing rows can journal the entire original stage. SQLite journals
     // each old page once. Allow a fresh sector-aligned header on every
