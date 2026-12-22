@@ -695,8 +695,9 @@ fn backup_path_substitution_damaged_generations_neither_count_nor_go() {
 #[test]
 fn backup_path_substitution_generations_under_another_password_are_reported() {
     let hub = hub();
+    let earlier_password = Uuid::new_v4().to_string();
     let mut request = hub.request_to(&hub.destination);
-    request.password = "an earlier recovery password";
+    request.password = &earlier_password;
     let earlier = create_encrypted_backup(&hub.store, &request).expect("earlier password");
     tick();
     let latest = hub.backup_keeping(1);
@@ -706,7 +707,7 @@ fn backup_path_substitution_generations_under_another_password_are_reported() {
         note.contains(&name_of(&earlier.path)) && note.contains("recovery password"),
         "{note}"
     );
-    verify_encrypted_backup(&earlier.path, "an earlier recovery password").expect("kept");
+    verify_encrypted_backup(&earlier.path, &earlier_password).expect("kept");
 }
 
 /// Leaves the complete partial of a run killed before its publication, and
