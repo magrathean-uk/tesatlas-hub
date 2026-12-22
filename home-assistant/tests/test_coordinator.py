@@ -8,9 +8,11 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
+from aiohttp import web
 from homeassistant.config_entries import ConfigEntryAuthFailed, ConfigEntryState
 from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -28,7 +30,8 @@ from custom_components.tesatlas_hub.const import (
     DOMAIN,
 )
 from custom_components.tesatlas_hub.coordinator import TesatlasDataCoordinator
-from custom_components.tesatlas_hub.models import VehicleState
+from custom_components.tesatlas_hub.current_hub_client import CurrentHubClient
+from custom_components.tesatlas_hub.models import HubEndpoint, VehicleState
 from tests.helpers import (
     FIXTURE_ACCESS_TOKEN,
     FIXTURE_DEVICE_ID,
@@ -485,6 +488,76 @@ async def test_all_failed_current_reads_back_off_and_recover(
     client.snapshot = unavailable
     await coordinator._async_update_data()
     assert coordinator.update_interval == timedelta(seconds=30)
+    await coordinator.async_shutdown()
+
+
+async def test_bad_name_in_the_vehicle_list_keeps_every_vehicle_updating(
+    hass: HomeAssistant,
+    aiohttp_server,
+    socket_enabled,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One unusable list name must not make all vehicles unavailable."""
+    del socket_enabled
+    hub_id = "11111111-1111-4111-8111-111111111111"
+    healthy_id = "22222222-2222-4222-8222-222222222222"
+    bad_name_id = "33333333-3333-4333-8333-333333333333"
+
+    async def discovery(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "hub_id": hub_id,
+                "protocol": "teslatlas-sync",
+                "protocol_major": 1,
+                "api_versions": ["1.0"],
+                "capabilities": ["query.vehicles", "query.current"],
+            }
+        )
+
+    async def vehicles(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "vehicles": [
+                    {"vehicle_id": healthy_id, "display_name": "Atlas"},
+                    {"vehicle_id": bad_name_id, "display_name": 7},
+                ]
+            }
+        )
+
+    async def current(request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "vehicle_id": request.match_info["vehicle_id"],
+                "observed_at_ms": None,
+                "battery_level": 50,
+            }
+        )
+
+    app = web.Application()
+    app.router.add_get("/.well-known/teslatlas-hub", discovery)
+    app.router.add_get("/v1/vehicles", vehicles)
+    app.router.add_get("/v1/vehicles/{vehicle_id}/current", current)
+    server = await aiohttp_server(app)
+    entry = _entry(hass)
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_HUB_ID: hub_id}
+    )
+    client = CurrentHubClient(
+        async_get_clientsession(hass),
+        HubEndpoint(host=server.host, port=server.port, use_tls=False),
+        bearer_token=FIXTURE_ACCESS_TOKEN,
+        expected_hub_id=hub_id,
+    )
+    coordinator = TesatlasDataCoordinator(hass, entry, client)
+
+    for _ in range(2):
+        snapshot = await coordinator._async_update_data()
+        assert snapshot.vehicles[healthy_id].name == "Atlas"
+        assert snapshot.vehicles[bad_name_id].name == "Tesla vehicle"
+        for vehicle in snapshot.vehicles.values():
+            assert vehicle.state_of_charge == 50
+            assert vehicle.current_read_failed is False
+    assert caplog.text.count("invalid display_name") == 1
     await coordinator.async_shutdown()
 
 

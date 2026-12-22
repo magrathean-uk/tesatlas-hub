@@ -170,8 +170,9 @@ def _vehicle_summary(summary: Any) -> tuple[str, str]:
         raise HubContractError("vehicle summary must be an object")
     vehicle_id = _uuid(summary.get("vehicle_id"), "vehicle_id")
     display_name = summary.get("display_name")
-    if display_name is not None and not isinstance(display_name, str):
-        raise HubContractError("display_name must be text or null")
+    if not isinstance(display_name, str):
+        # Only the name is unusable, so it must not fail the whole vehicle list.
+        display_name = None
     return vehicle_id, display_name or "Tesla vehicle"
 
 
@@ -410,6 +411,11 @@ class CurrentHubClient:
                     if vehicle_id in seen_vehicle_ids:
                         raise HubContractError("vehicles contains duplicate vehicle_id")
                     seen_vehicle_ids.add(vehicle_id)
+                    if not isinstance(summary.get("display_name"), (str, type(None))):
+                        self._warn_once(
+                            "Tesatlas Hub sent an invalid display_name in its "
+                            "vehicle list"
+                        )
                 observations: list[VehicleState] = []
                 for offset in range(0, len(vehicles), MAX_CURRENT_READS):
                     reads = [
