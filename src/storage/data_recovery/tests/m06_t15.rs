@@ -1307,6 +1307,130 @@ fn data_recovery_m06_t15_a_volume_filling_partway_fails_encrypted_runs_safely() 
     );
 }
 
+/// Where nothing may be removed, a run that fills the volume gives its space
+/// back through its own descriptor, and later reports name the file that stays.
+#[test]
+fn data_recovery_m06_t15_a_failed_partial_is_emptied_and_named_where_nothing_is_removed() {
+    let hub = hub(VolumeTrust::EncryptionOnly);
+    reference_large_pack(&hub.store, 1024 * 1024);
+    let good = hub.backup(None).expect("the good generation");
+    assert_eq!(good.rotation_error, None);
+    tick();
+    space_seam::fill_after(Some(good.archive_bytes / 2));
+    let failed = hub.backup(None);
+    let filled = space_seam::filled();
+    space_seam::clear();
+    assert!(matches!(failed, Err(DataRecoveryError::DestinationFull { .. })), "{failed:?}");
+    assert!(filled, "the volume filled part-way through the archive");
+    let partials: Vec<String> = entries(&hub.destination)
+        .into_iter()
+        .filter(|name| name.ends_with(".partial"))
+        .collect();
+    assert_eq!(partials.len(), 1, "{partials:?}");
+    assert_eq!(fs::metadata(hub.destination.join(&partials[0])).unwrap().len(), 0);
+    let note = request(&hub.destination, None)
+        .unfinished_note(&hub.store)
+        .expect("the file is listed");
+    assert!(note.contains(&partials[0]), "{note}");
+    verify_encrypted_backup(&good.path, PASSWORD).expect("the good generation verifies");
+    tick();
+
+    // A complete archive that was never published is not emptied.
+    set_hook(|stage, _| {
+        if stage == "before_publish" {
+            HookAction::Fail(std::io::ErrorKind::BrokenPipe)
+        } else {
+            HookAction::Continue
+        }
+    });
+    assert!(hub.backup(None).is_err());
+    clear_hook();
+    let complete = names_with_prefix(&hub.destination, ".teslatlas-hub-backup-")
+        .into_iter()
+        .find(|name| *name != partials[0])
+        .expect("the complete partial stays");
+    assert!(fs::metadata(hub.destination.join(&complete)).unwrap().len() > 0);
+    tick();
+
+    let next = hub.backup(None).expect("the next run succeeds");
+    let note = next.rotation_error.expect("both files are reported");
+    assert!(note.contains(&partials[0]) && note.contains(&complete), "{note}");
+}
+
+/// Archives are read in full only when one of them is about to go.
+#[test]
+fn data_recovery_m06_t15_rotation_reads_no_older_archive_within_the_keep_count() {
+    let hub = hub(VolumeTrust::Posix);
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0_u32));
+    let counted = reads.clone();
+    set_hook(move |stage, _| {
+        if stage == "rotation_member" {
+            counted.set(counted.get() + 1);
+        }
+        HookAction::Continue
+    });
+    for _ in 0..3 {
+        let report = hub.backup(Some(3)).expect("within the keep count");
+        assert_eq!((report.rotated_generations, report.rotation_error), (0, None));
+        tick();
+    }
+    assert_eq!(reads.get(), 0, "no kept archive was read");
+    let report = hub.backup(Some(3)).expect("one beyond the keep count");
+    clear_hook();
+    assert_eq!((report.rotated_generations, report.rotation_error), (1, None));
+    assert!(reads.get() > 0, "a removal still reads what it keeps and what goes");
+}
+
+/// A generation this Hub made while its clock was ahead, complete and
+/// authentic, dated `created_at_ms`.
+fn generation_dated(hub: &Hub, created_at_ms: i64) -> PathBuf {
+    let catalogue: &[u8] = b"synthetic catalogue";
+    let manifest = BackupManifest {
+        kind: STREAMED_BACKUP_KIND.to_owned(),
+        generation: Uuid::new_v4(),
+        created_at_ms,
+        build: BUILD_VERSION.to_owned(),
+        hub_schema: SCHEMA_VERSION,
+        protocol: expected_protocol(),
+        installation_id: hub.store.installation_id().expect("installation"),
+        scope: BACKUP_SCOPE.to_owned(),
+        excluded_host_state: excluded_host_state_strings(),
+        members: Vec::new(),
+        member_count: Some(1),
+        payload_bytes: Some(catalogue.len() as u64),
+    };
+    write_test_archive(
+        &hub.destination,
+        PASSWORD,
+        TEST_KDF,
+        &canonical_json(&manifest).expect("manifest"),
+        &[(CATALOGUE_MEMBER, catalogue)],
+        true,
+    )
+    .expect("dated generation")
+}
+
+/// The clock ran ahead and was then corrected: the archive dated in the
+/// future stays and is reported, and takes no place from a real recent one.
+#[test]
+fn data_recovery_m06_t15_a_generation_dated_ahead_does_not_push_out_a_recent_one() {
+    const YEAR_MS: i64 = 365 * 24 * 60 * 60 * 1000;
+    let hub = hub(VolumeTrust::Posix);
+    let ahead = generation_dated(&hub, current_epoch_ms().expect("clock") + YEAR_MS);
+    let oldest = hub.backup(None).expect("oldest");
+    tick();
+    let previous = hub.backup(None).expect("previous");
+    tick();
+    let latest = hub.backup(Some(2)).expect("rotating backup");
+    assert_eq!(latest.rotated_generations, 1);
+    assert!(!oldest.path.exists(), "the oldest real generation goes");
+    verify_encrypted_backup(&previous.path, PASSWORD).expect("the recent one is kept");
+    assert!(ahead.exists(), "the one dated ahead is kept");
+    let note = latest.rotation_error.expect("it is reported");
+    let name = ahead.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(note.contains(&name), "{note}");
+}
+
 /// Finding 2, plaintext streamed directory: the volume fills part-way through
 /// a backup's envelope (after its payload is staged, the manifest written,
 /// the completion marker cut short) and part-way through a restore's pack

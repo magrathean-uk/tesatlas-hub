@@ -251,6 +251,43 @@ fn data_recovery_m06_t11_backup_schedule_records_no_last_good_for_an_invalid_pub
     schedule.stop();
 }
 
+/// The keep count belongs to the configured folder: a manual run to another
+/// folder removes none of the copies kept there.
+#[test]
+fn data_recovery_m06_t11_backup_schedule_a_manual_run_elsewhere_removes_no_older_generation() {
+    let hub = hub(VolumeTrust::Posix);
+    let first = hub.backup(None).expect("first generation");
+    tick();
+    let second = hub.backup(None).expect("second generation");
+    tick();
+    let schedule = BackupScheduler::start(
+        BackupSettings {
+            enabled: false,
+            destination: Some(hub.temporary.path().join("configured")),
+            password: Some(crate::runtime::backup_schedule::PasswordSource::File(hub.temporary.path().join("unused-password"))),
+            interval_ms: 3_600_000,
+            keep: NonZeroUsize::new(1),
+            retry_ms: 60_000,
+            startup_delay_ms: 0,
+            scratch: Default::default(),
+        },
+        Arc::new(TestRunner {
+            store: hub.store.clone(),
+        }),
+        hub.temporary.path().join("schedule-state.json"),
+        Box::new(|| false),
+    )
+    .expect("schedule");
+    let report = schedule
+        .run_now(Some(&hub.destination), None)
+        .expect("manual run to another folder");
+    assert_eq!(report["rotatedGenerations"], 0);
+    for kept in [&first.path, &second.path] {
+        verify_encrypted_backup(kept, PASSWORD).expect("a long-term copy stays");
+    }
+    schedule.stop();
+}
+
 // Finding 1 ------------------------------------------------------------------
 
 /// Swap an ancestor of `object` for a decoy with an ACL-free object at the

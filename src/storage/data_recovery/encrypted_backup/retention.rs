@@ -18,14 +18,21 @@
 //!   Before every removal it and every other kept generation must still be
 //!   unchanged and still under its own name; otherwise nothing more is
 //!   removed, and the run fails when the new generation itself changed.
-//! - An older generation counts, or is removed, only after full
-//!   authentication. A damaged one is neither counted nor removed.
+//! - An older generation counts against a removal, or is removed, only after
+//!   full authentication. A damaged one is neither counted nor removed. When
+//!   there is nothing beyond the keep count, no older one is read in full.
+//! - An older generation dated after the newest one was made under a wrong
+//!   clock. It is kept and reported, and takes no place in the keep count.
+//! - An archive under the Hub's name that cannot be opened is kept and
+//!   reported.
 //! - A removal first claims the candidate by an atomic no-replace rename into
 //!   a protected directory inside the destination (the Hub's own, mode
 //!   `0700`, no ACL), then authenticates what it claimed in full, through the
 //!   descriptor, as the generation that was ranked; only then is that name
 //!   unlinked. Anything else is renamed back. On a volume whose ownership is
 //!   not enforced no directory can be protected, so nothing is deleted there.
+//!   A failed run only empties its own incomplete partial there, through the
+//!   descriptor that created it, and what stays is reported by name.
 //! - A partial file is removed only when the live catalogue records it as an
 //!   abandoned run of this Hub into this destination, by generation, device
 //!   and inode (trusted state no destination writer can forge). A complete
@@ -128,6 +135,7 @@ pub(super) struct Held {
     file: File,
     name: String,
     stamp: Stamp,
+    created_at_ms: i64,
 }
 
 impl Held {
@@ -243,6 +251,7 @@ fn hold_authenticated(
             file,
             name: name.to_owned(),
             stamp: Stamp::of(&after),
+            created_at_ms: manifest.created_at_ms,
         },
         manifest,
         manifest_bytes,
@@ -621,16 +630,61 @@ fn partial_name(generation: Uuid) -> String {
     format!("{PARTIAL_PREFIX}{generation}{PARTIAL_SUFFIX}")
 }
 
+/// Up to three names, then how many more there are.
+fn named(names: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let shown = names.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    match names.len().saturating_sub(SHOWN) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}
+
+/// Both notes as one, for a report that has room for one.
+pub(super) fn join_notes(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(format!("{first}; {second}")),
+        (first, second) => first.or(second),
+    }
+}
+
+/// The recorded partials that still lie in a destination where the Hub removes
+/// nothing. Elsewhere the next run clears them itself.
+pub(super) fn unfinished_note(store: &HubStore, destination: &AdmittedDirectory) -> Option<String> {
+    if destination.trust == VolumeTrust::Posix {
+        return None;
+    }
+    let names: Vec<String> = recorded_runs(store, destination)
+        .ok()?
+        .into_iter()
+        .map(|(generation, _)| partial_name(generation))
+        .filter(|name| open_entry(&destination.fd, name).is_ok())
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "files of unfinished backups stay in this destination because it does not enforce \
+             ownership; delete them by hand while no backup runs: {}",
+            named(&names)
+        )
+    })
+}
+
 /// Discard the partial of a run that failed now: only the object this run
 /// created, claimed into the protected directory first. Where no directory
-/// can be protected, the partial and its row stay.
+/// can be protected, the partial and its row stay; `incomplete`, the
+/// descriptor this run created the file with, then gives its space back
+/// without a name that could lead to another file.
 pub(super) fn discard_failed_partial(
     store: &HubStore,
     destination: &AdmittedDirectory,
     generation: Uuid,
     written: FileIdentity,
+    incomplete: Option<File>,
 ) {
     if destination.trust != VolumeTrust::Posix {
+        if let Some(file) = incomplete {
+            let _ = file.set_len(0);
+        }
         return;
     }
     let Ok(claims) = Claims::open(destination) else {
@@ -669,20 +723,44 @@ fn remove_own_partial(
 /// names (a renamed generation, another Hub's or a stranger's file) stays. A
 /// recorded partial that turns out to be a complete generation of this Hub is
 /// published under its own name instead of being removed; one that cannot be
-/// read with this password stays.
+/// read with this password stays. `cancel` stops the reading, and the partial
+/// being read goes back under its name with its row.
 pub(super) fn clear_abandoned_runs(
     store: &HubStore,
     destination: &AdmittedDirectory,
     password: &str,
     installation_id: Uuid,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), DataRecoveryError> {
     let runs = recorded_runs(store, destination)?;
     if runs.is_empty() {
         return Ok(());
     }
     let mut claims: Option<Claims> = None;
+    // A run that ended while it checked a partial left it claimed. It goes
+    // back first, so that its absence below means that it is gone.
+    let mut stuck = Vec::new();
+    if destination.trust == VolumeTrust::Posix {
+        match Claims::existing(destination) {
+            Ok(Some(existing)) => {
+                stuck = existing.return_leftovers(destination);
+                claims = Some(existing);
+            }
+            Ok(None) => {}
+            Err(_) => return Ok(()),
+        }
+    }
+    if stuck.iter().any(|name| name == CLAIMS_DIRECTORY) {
+        return Ok(());
+    }
     for (generation, recorded) in runs {
+        if cancelled(cancel).is_err() {
+            break;
+        }
         let name = partial_name(generation);
+        if stuck.contains(&name) {
+            continue;
+        }
         let current = match open_entry(&destination.fd, &name) {
             Ok(file) => file.metadata(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -691,6 +769,11 @@ pub(super) fn clear_abandoned_runs(
             }
             Err(error) => Err(error),
         };
+        // Nothing is removed there, and its file numbers can change when it is
+        // mounted again: the row stays while the name does, for the report.
+        if destination.trust != VolumeTrust::Posix {
+            continue;
+        }
         match current {
             Ok(metadata)
                 if metadata.file_type().is_file() && FileIdentity::of(&metadata) == recorded => {}
@@ -700,9 +783,6 @@ pub(super) fn clear_abandoned_runs(
                 continue;
             }
             Err(_) => continue,
-        }
-        if destination.trust != VolumeTrust::Posix {
-            continue;
         }
         if claims.is_none() {
             match Claims::open(destination) {
@@ -729,6 +809,7 @@ pub(super) fn clear_abandoned_runs(
             recorded,
             password,
             installation_id,
+            cancel,
         );
     }
     retire_claims(destination, claims);
@@ -745,6 +826,7 @@ fn settle_claimed_partial(
     recorded: FileIdentity,
     password: &str,
     installation_id: Uuid,
+    cancel: Option<&AtomicBool>,
 ) {
     let path = claims.path.join(name);
     let Ok(file) = open_entry(&claims.fd, name) else {
@@ -759,7 +841,7 @@ fn settle_claimed_partial(
         forget_run(store, generation);
         return;
     }
-    match authenticate_whole(file, &path, password, None, "partial_member") {
+    match authenticate_whole(file, &path, password, cancel, "partial_member") {
         Ok((manifest, _)) => {
             // Complete: preserved, and published when it is this run's.
             let published = manifest.installation_id == installation_id
@@ -780,7 +862,7 @@ fn settle_claimed_partial(
             }
         }
         Err(_) => {
-            // Another password, or unreadable now: keep it.
+            // Another password, unreadable now, or the run was stopped: keep it.
             claims.put_back(destination, name, name);
         }
     }
@@ -848,7 +930,11 @@ fn rotate(
         }
     };
 
-    let mut candidates = match ranked_candidates(destination, &newest.name, password, installation_id)
+    let Ranked {
+        found,
+        other_password,
+        unreadable,
+    } = match ranked_candidates(destination, &newest.name, password, installation_id)
     {
         Ok(found) => found,
         Err(error) => {
@@ -856,9 +942,46 @@ fn rotate(
             return (0, Some(format!("could not list the destination: {error}")));
         }
     };
+    // An older generation dated after the newest one would hold a place in
+    // the keep count until the calendar catches up, and push out a real one.
+    let (mut candidates, ahead): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .partition(|candidate| candidate.created_at_ms <= newest.created_at_ms);
     candidates.sort_by(|left, right| {
         (right.created_at_ms, right.generation).cmp(&(left.created_at_ms, left.generation))
     });
+    // What was set aside is reported beside any doubt found below.
+    let ahead: Vec<String> = ahead.into_iter().map(|candidate| candidate.name).collect();
+    let mut aside: Option<String> = None;
+    for (names, reason) in [
+        (
+            ahead,
+            "are dated after the newest backup, so the clock was wrong when one of them was made",
+        ),
+        (
+            other_password,
+            "do not open with this recovery password (they were made with another one, or the \
+             file header is damaged)",
+        ),
+        (
+            unreadable,
+            "could not be opened as a backup (damaged, not accessible, or not readable by this \
+             build)",
+        ),
+    ] {
+        if !names.is_empty() {
+            let note = format!(
+                "kept outside the keep count: files that {reason}: {}",
+                named(&names)
+            );
+            aside = join_notes(aside, Some(note));
+        }
+    }
+    // Nothing is beyond the keep count: no older generation needs a full read.
+    if candidates.len() < keep {
+        retire_claims(destination, claims);
+        return (0, join_notes(doubt, aside));
+    }
 
     let mut kept: Vec<Held> = Vec::new();
     let mut removed = 0;
@@ -955,19 +1078,30 @@ fn rotate(
     }
     let _ = fsync(&destination.fd);
     retire_claims(destination, claims);
-    (removed, failure.or(doubt))
+    (removed, join_notes(failure.or(doubt), aside))
+}
+
+/// What a destination holds under the Hub's archive names, the newest left out.
+#[derive(Default)]
+struct Ranked {
+    /// This Hub's generations.
+    found: Vec<Candidate>,
+    /// Names of archives this password does not open.
+    other_password: Vec<String>,
+    /// Names of files that could not be opened as an archive.
+    unreadable: Vec<String>,
 }
 
 /// This Hub's generations other than the newest, by authenticated manifest:
 /// admitted, the manifest naming this installation, the name exactly the one
-/// the manifest implies.
+/// the manifest implies. Names that do not open are listed apart.
 fn ranked_candidates(
     destination: &AdmittedDirectory,
     newest: &str,
     password: &str,
     installation_id: Uuid,
-) -> io::Result<Vec<Candidate>> {
-    let mut found = Vec::new();
+) -> io::Result<Ranked> {
+    let mut ranked = Ranked::default();
     for entry in Dir::read_from(&destination.fd)? {
         let entry = entry?;
         let Ok(name) = entry.file_name().to_str() else {
@@ -977,30 +1111,44 @@ fn ranked_candidates(
             continue;
         }
         let path = destination.path.join(name);
-        let Ok(file) = open_entry(&destination.fd, name) else {
-            continue;
+        let file = match open_entry(&destination.fd, name) {
+            Ok(file) => file,
+            // Gone since the listing.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                ranked.unreadable.push(name.to_owned());
+                continue;
+            }
         };
         let Ok(metadata) = backup_admission::admit_archive_file(&file, &path, destination.trust)
         else {
+            ranked.unreadable.push(name.to_owned());
             continue;
         };
-        let Ok(opened) = open_archive_file(file, &path, password) else {
-            continue;
+        let manifest = match open_archive_file(file, &path, password) {
+            Ok(opened) => opened.manifest,
+            Err(DataRecoveryError::WrongPassword) => {
+                ranked.other_password.push(name.to_owned());
+                continue;
+            }
+            Err(_) => {
+                ranked.unreadable.push(name.to_owned());
+                continue;
+            }
         };
-        let manifest = opened.manifest;
         if manifest.installation_id != installation_id
             || canonical_archive_name(&manifest).ok().as_deref() != Some(name)
         {
             continue;
         }
-        found.push(Candidate {
+        ranked.found.push(Candidate {
             created_at_ms: manifest.created_at_ms,
             generation: manifest.generation,
             name: name.to_owned(),
             identity: FileIdentity::of(&metadata),
         });
     }
-    Ok(found)
+    Ok(ranked)
 }
 
 /// The generations a removal must leave good: the confirmed newest and the

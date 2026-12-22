@@ -462,7 +462,12 @@ fn backup_path_substitution_rotation_removes_only_own_authenticated_generations(
     tick();
 
     let latest = hub.backup_keeping(1);
-    assert!(latest.rotation_error.is_none());
+    // What cannot be opened under a Hub name is kept and reported by name.
+    let note = latest.rotation_error.expect("the unreadable files are reported");
+    for unreadable in [&old_garbage, &future_garbage, &link] {
+        assert!(note.contains(&name_of(unreadable)), "{note}");
+    }
+    assert!(!note.contains(&name_of(&foreign_copy)), "{note}");
     assert_eq!(latest.rotated_generations, 2, "only this Hub's two older generations go");
     assert!(!first.path.exists() && !second.path.exists());
     for kept in [&foreign_copy, &old_garbage, &future_garbage, &renamed, &kept_elsewhere.path] {
@@ -683,6 +688,102 @@ fn backup_path_substitution_damaged_generations_neither_count_nor_go() {
     verify_encrypted_backup(&first.path, PASSWORD).expect("the genuine older generation stays");
     assert!(second.path.exists(), "a damaged generation is never removed");
     verify_encrypted_backup(&third.path, PASSWORD).expect("newest");
+}
+
+/// After a password change the older set stays outside the keep count, and
+/// the report says so.
+#[test]
+fn backup_path_substitution_generations_under_another_password_are_reported() {
+    let hub = hub();
+    let mut request = hub.request_to(&hub.destination);
+    request.password = "an earlier recovery password";
+    let earlier = create_encrypted_backup(&hub.store, &request).expect("earlier password");
+    tick();
+    let latest = hub.backup_keeping(1);
+    assert_eq!(latest.rotated_generations, 0);
+    let note = latest.rotation_error.expect("the older set is reported");
+    assert!(
+        note.contains(&name_of(&earlier.path)) && note.contains("recovery password"),
+        "{note}"
+    );
+    verify_encrypted_backup(&earlier.path, "an earlier recovery password").expect("kept");
+}
+
+/// Leaves the complete partial of a run killed before its publication, and
+/// returns its generation.
+fn abandon_complete_partial(hub: &Hub) -> Uuid {
+    set_hook(|stage, _| {
+        if stage == "before_publish" {
+            HookAction::Crash
+        } else {
+            HookAction::Continue
+        }
+    });
+    assert!(create_encrypted_backup(&hub.store, &hub.request_to(&hub.destination)).is_err());
+    clear_hook();
+    let name = hub
+        .entries()
+        .into_iter()
+        .find(|name| name.ends_with(".partial"))
+        .expect("the killed run's partial");
+    name.trim_start_matches(".teslatlas-hub-backup-")
+        .trim_end_matches(".partial")
+        .parse()
+        .expect("generation")
+}
+
+fn published(hub: &Hub, generation: Uuid) -> Option<PathBuf> {
+    hub.entries()
+        .into_iter()
+        .find(|name| name.ends_with(&format!("-{generation}.tlbk")))
+        .map(|name| hub.destination.join(name))
+}
+
+/// A second stop, while the next run had the partial claimed for its check,
+/// must not make the Hub forget the file.
+#[test]
+fn backup_path_substitution_a_partial_left_claimed_by_a_second_stop_is_found_again() {
+    let hub = hub();
+    let generation = abandon_complete_partial(&hub);
+    let name = partial_name_of(generation);
+    let claimed = hub.destination.join(PROTECTED);
+    fs::create_dir(&claimed).unwrap();
+    fs::set_permissions(&claimed, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::rename(hub.destination.join(&name), claimed.join(&name)).unwrap();
+    tick();
+
+    hub.backup();
+    let published = published(&hub, generation).expect("the complete run is published");
+    verify_encrypted_backup(&published, PASSWORD).expect("published");
+    assert!(!claimed.exists(), "nothing is left claimed");
+}
+
+/// Stopping the service stops the check of a partial, which stays on record.
+#[test]
+fn backup_path_substitution_the_check_of_a_partial_can_be_cancelled() {
+    let hub = hub();
+    let generation = abandon_complete_partial(&hub);
+    let name = partial_name_of(generation);
+    tick();
+
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let raised = flag.clone();
+    set_hook(move |stage, _| {
+        if stage == "partial_member" {
+            raised.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        HookAction::Continue
+    });
+    let mut request = hub.request_to(&hub.destination);
+    request.cancel = Some(flag);
+    let stopped = create_encrypted_backup(&hub.store, &request);
+    clear_hook();
+    assert!(matches!(stopped, Err(DataRecoveryError::Cancelled)), "{stopped:?}");
+    assert!(hub.destination.join(&name).exists(), "the partial is back under its name");
+    tick();
+
+    hub.backup();
+    assert!(published(&hub, generation).is_some(), "the next run finishes the check");
 }
 
 /// Finding 3: a complete generation under a partial name is kept; only a
