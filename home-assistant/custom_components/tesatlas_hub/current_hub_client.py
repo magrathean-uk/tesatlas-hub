@@ -28,6 +28,7 @@ from .client import (
     HubAuthenticationError,
     HubConnectionError,
     HubContractError,
+    HubEndpointError,
     HubIdentityError,
     HubPairingError,
 )
@@ -298,7 +299,7 @@ class CurrentHubClient:
         allow_not_found: bool,
     ) -> dict[str, Any] | None:
         if 300 <= response.status < 400:
-            raise HubContractError("Redirect responses are not accepted")
+            raise HubEndpointError("Redirect responses are not accepted")
         if pairing and response.status in {400, 401, 404, 413, 415, 422}:
             raise HubPairingError("Tesatlas Hub rejected the pairing invitation")
         if response.status == 401:
@@ -323,7 +324,7 @@ class CurrentHubClient:
         raw = bytes(body)
         content_type = response.headers.get("Content-Type", "").split(";", 1)[0]
         if content_type.lower() != "application/json":
-            raise HubContractError("Tesatlas Hub response is not JSON")
+            raise HubEndpointError("Tesatlas Hub response is not JSON")
         try:
             payload = json.loads(
                 raw, parse_constant=_reject_json_constant, parse_float=Decimal
@@ -429,6 +430,10 @@ class CurrentHubClient:
                         results,
                         strict=True,
                     ):
+                        if isinstance(result, HubEndpointError):
+                            # Something else answers in place of the Hub, so this
+                            # says nothing about one vehicle.
+                            raise result
                         if isinstance(result, (HubConnectionError, HubContractError)):
                             if isinstance(result, HubContractError):
                                 self._warn_once(

@@ -36,6 +36,10 @@ class HubContractError(HubClientError):
     """The Hub response violates the selected public contract."""
 
 
+class HubEndpointError(HubContractError):
+    """The answer did not come from the Hub, for example a proxy's login page."""
+
+
 class ProtocolContractUnavailable(HubContractError):
     """A requested operation is absent from the selected public profile."""
 

@@ -1002,6 +1002,39 @@ async def test_one_vehicle_current_failure_keeps_other_observations(
     assert snapshot.vehicles[healthy_vehicle_id].current_read_failed is False
 
 
+@pytest.mark.parametrize("answer", ["redirect", "login_page"])
+async def test_a_proxy_answer_to_a_current_read_fails_the_whole_snapshot(
+    hass: HomeAssistant,
+    aiohttp_server,
+    answer: str,
+) -> None:
+    """An answer that is not the Hub's is no failure of one vehicle."""
+
+    async def handler(request: web.Request) -> web.Response:
+        if request.path == "/.well-known/teslatlas-hub":
+            return web.json_response(_discovery())
+        if request.path == "/v1/vehicles":
+            return web.json_response(
+                {"vehicles": [{"vehicle_id": VEHICLE_ID, "display_name": "Atlas"}]}
+            )
+        if answer == "redirect":
+            return web.Response(status=302, headers={"Location": "/login"})
+        return web.Response(text="<html></html>", content_type="text/html")
+
+    app = web.Application()
+    app.router.add_get("/{path:.*}", handler)
+    server = await aiohttp_server(app)
+    client = CurrentHubClient(
+        async_get_clientsession(hass),
+        _endpoint(server),
+        bearer_token=TOKEN,
+        expected_hub_id=HUB_ID,
+    )
+
+    with pytest.raises(HubContractError, match=r"Redirect|not JSON"):
+        await client.async_snapshot()
+
+
 async def test_fragmented_discovery_body_is_read_through_eof(
     hass: HomeAssistant,
     aiohttp_server,
