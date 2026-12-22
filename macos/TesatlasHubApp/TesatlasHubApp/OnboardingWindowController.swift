@@ -2051,12 +2051,13 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
             spinner.controlSize = .small
             spinner.startAnimation(nil)
             let status = busyMessage ?? HubL10n.text("hub.OnboardingWindowController.1250.2034", fallback: "Hub setup is working")
-            footerStatus.stringValue = status
             footerStatus.toolTip = status
             footerSpinner.toolTip = status
             // While connecting, the button itself carries the text.
             footerStatus.isHidden = focused || pageShowsProgress || busyOperation == .connecting
-            if focused || pageShowsProgress {
+            footerStatus.stringValue = footerStatus.isHidden ? "" : status
+            footerSpinner.isHidden = focused || pageShowsProgress
+            if footerSpinner.isHidden {
                 footerSpinner.stopAnimation(nil)
             } else {
                 footerSpinner.startAnimation(nil)

@@ -2281,7 +2281,7 @@ final class OnboardingWindowControllerTests: XCTestCase {
         XCTAssertFalse(text.contains("Connect with a Legacy Token"))
         XCTAssertFalse(text.contains("Access token"))
         XCTAssertFalse(text.contains { $0.hasPrefix("Step ") })
-        XCTAssertEqual(progressIndicators(in: view).filter { $0.style == .spinning }.count, 1)
+        XCTAssertEqual(progressIndicators(in: view).filter { $0.style == .spinning && !$0.isHidden }.count, 1)
         XCTAssertGreaterThanOrEqual(buttons(in: view).count, 2,
                                       "Focused setup retains the shared footer controls")
     }
