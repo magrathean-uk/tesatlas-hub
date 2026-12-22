@@ -128,6 +128,7 @@ enum PollError {
     PasswordFile,
     Connection,
     Certificate,
+    TrustStore,
     Login,
     RolePrivileges,
     Query,
@@ -145,6 +146,7 @@ impl PollError {
             Self::PasswordFile => "password_file_unusable",
             Self::Connection => "connection_failed",
             Self::Certificate => "certificate_rejected",
+            Self::TrustStore => "trust_store_unavailable",
             Self::Login => "login_refused",
             Self::RolePrivileges => "role_privileges_refused",
             Self::Query => "query_failed",
@@ -164,11 +166,14 @@ impl PollError {
             SourceDbReaderError::ConnectTimedOut
             | SourceDbReaderError::SourceAddressesUnavailable
             | SourceDbReaderError::SourceIo(_) => Self::Connection,
+            SourceDbReaderError::NativeTrustStoreUnavailable => Self::TrustStore,
             SourceDbReaderError::PrivateSchemaUsageGranted
             | SourceDbReaderError::SourceRoleWritable => Self::RolePrivileges,
             SourceDbReaderError::Postgres(error) => match error.code() {
                 // SQLSTATE class 28: invalid authorisation.
                 Some(state) if state.code().starts_with("28") => Self::Login,
+                // SQLSTATE class 08: connection exception.
+                Some(state) if state.code().starts_with("08") => Self::Connection,
                 Some(_) => Self::Query,
                 None => Self::Connection,
             },

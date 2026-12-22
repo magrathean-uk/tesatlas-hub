@@ -121,6 +121,7 @@ fn a_reader_failure_is_named_by_what_the_owner_can_check() {
             SourceDbReaderError::SourceIo(std::io::Error::other("source.example")),
             "connection_failed",
         ),
+        (SourceDbReaderError::NativeTrustStoreUnavailable, "trust_store_unavailable"),
         (SourceDbReaderError::SourceRoleWritable, "role_privileges_refused"),
         (SourceDbReaderError::SourceReplyTimedOut, "query_failed"),
     ] {
