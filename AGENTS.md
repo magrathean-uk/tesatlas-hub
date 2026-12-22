@@ -25,7 +25,7 @@ Run them from the repository root unless a row says otherwise. `docs/guides/buil
 | Purpose | Command |
 | --- | --- |
 | Compile | `cargo check --locked` |
-| Format, lint | `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings` |
+| Lint | `cargo clippy --locked --all-targets -- -D warnings` |
 | Focused Rust test | `cargo test --locked --lib TEST_FILTER` |
 | Command-line tests | `cargo test --locked --bin tesatlas-hub TEST_FILTER` |
 | Journeys | `cargo test --locked --test NAME`, with a file name from `tests/` |
@@ -37,6 +37,7 @@ Run them from the repository root unless a row says otherwise. `docs/guides/buil
 | Debian scripts | `scripts/test-linux-packaging.sh` |
 | Repository rules | `python3 scripts/verify-repository-layout.py`, `python3 scripts/verify-provenance.py`, `python3 scripts/verify-name-policy.py --strict`, `python3 scripts/verify-own-code.py` |
 
+- The Rust source is not formatted with rustfmt, and `cargo fmt --check` fails on more than 250 files. Match the code around your change and never reformat a whole file.
 - Read how many tests ran: a filter that matches nothing still passes.
 - Many PostgreSQL tests are marked `#[ignore]`. Say so when a change to `import` rests on them.
 - `scripts/gate.sh --dry-run quick` prints the maintainer's list of checks. The gate itself needs the maintainer's workspace, so run the checks one by one elsewhere.
