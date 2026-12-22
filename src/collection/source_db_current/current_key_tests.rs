@@ -77,3 +77,53 @@ async fn mt4_5_unknown_current_key_stops_the_worker_and_keeps_serving() {
         "the actual health router still serves after worker refusal"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_failing_current_source_is_logged_once_with_a_fixed_code() {
+    let temporary = crate::private_tempdir().unwrap();
+    let store = HubStore::initialize(temporary.path()).unwrap();
+    store
+        .register_import_source("home-source", 1000, false)
+        .unwrap();
+    let config = ImportSourceCurrentConfig {
+        source_url: "postgresql://fixture-reader@source.example/sourcedb".into(),
+        source_key: "home-source".into(),
+        vehicle_id: Uuid::new_v4(),
+        car_id: 42,
+        password_file: temporary.path().join("intentionally-absent-password"),
+    };
+    let admission = crate::hub_user_process::AdmittedUserHub::for_test(temporary.path()).unwrap();
+    let captured = CapturedCurrentLog(Arc::new(Mutex::new(Vec::new())));
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_writer(captured.clone())
+        .finish();
+    // Long enough for several retries at the longest delay.
+    tokio::time::timeout(
+        Duration::from_secs(3600),
+        run(store, config, admission, std::future::pending::<()>()).with_subscriber(subscriber),
+    )
+    .await
+    .expect_err("the worker keeps retrying");
+    let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(log.matches("password_file_unusable").count(), 1, "one line per cause: {log}");
+    for private in ["fixture-reader", "source.example", "intentionally-absent-password"] {
+        assert!(!log.contains(private), "{log}");
+    }
+}
+
+#[test]
+fn a_reader_failure_is_named_by_what_the_owner_can_check() {
+    for (error, code) in [
+        (SourceDbReaderError::ConnectTimedOut, "connection_failed"),
+        (
+            SourceDbReaderError::SourceIo(std::io::Error::other("source.example")),
+            "connection_failed",
+        ),
+        (SourceDbReaderError::SourceRoleWritable, "role_privileges_refused"),
+        (SourceDbReaderError::SourceReplyTimedOut, "query_failed"),
+    ] {
+        assert_eq!(PollError::from_reader(&error).code(), code);
+    }
+}

@@ -187,6 +187,18 @@ fn read_only_snapshot_refuses_role_filtered_history() {
 }
 
 #[test]
+fn read_only_snapshot_outlives_the_source_idle_in_transaction_limit() {
+    let transaction_settings = READ_ONLY_SESSION_SQL[2]
+        .split(';')
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    assert!(
+        transaction_settings.contains(&"SET LOCAL idle_in_transaction_session_timeout = 0"),
+        "the snapshot owner idles in its transaction while the capture lanes read"
+    );
+}
+
+#[test]
 fn all_queries_are_fixed_qualified_and_keyset_paginated() {
     assert!(MIGRATION_VERSION_SQL.contains("\"public\".\"schema_migrations\""));
     assert!(MIGRATION_VERSIONS_SQL.contains("\"public\".\"schema_migrations\""));

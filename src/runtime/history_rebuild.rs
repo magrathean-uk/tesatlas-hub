@@ -476,20 +476,28 @@ impl HistoryRebuilder {
 
     /// The history is current again: no rebuild is waiting.
     pub fn note_current(&self) {
+        // Nothing needs the interrupted rebuild any more: a later crash is a
+        // first one, not the second in a row.
+        self.clear_schedule(true);
+    }
+
+    fn clear_schedule(&self, forget_unclean_ends: bool) {
         if self
             .store
             .history_rebuild_state()
             .is_ok_and(|state| {
-                state.next_attempt_ms.is_some() || state.waiting.is_some() || state.unclean_ends != 0
+                state.next_attempt_ms.is_some()
+                    || state.waiting.is_some()
+                    || (forget_unclean_ends && state.unclean_ends != 0)
             })
             && self
                 .store
                 .update_history_rebuild_state(|state| {
                     state.next_attempt_ms = None;
                     state.waiting = None;
-                    // Nothing needs the interrupted rebuild any more: a
-                    // later crash is a first one, not the second in a row.
-                    state.unclean_ends = 0;
+                    if forget_unclean_ends {
+                        state.unclean_ends = 0;
+                    }
                 })
                 .is_err()
         {
@@ -517,7 +525,11 @@ impl HistoryRebuilder {
     {
         match pack_catch_up(overlay, head_readers) {
             PackCatchUp::LiveOverlay => {
-                self.note_current();
+                // The packs are still behind: a device that reads only the
+                // head may ask for the rebuild again, and it is known only
+                // from its first request after a restart. Keep the crash
+                // count until a rebuild ends by its own account.
+                self.clear_schedule(false);
                 PackCatchUpOutcome::Overlay
             }
             PackCatchUp::PublishHead | PackCatchUp::FoldIntoNewHead(_) | PackCatchUp::FullRebuild => PackCatchUpOutcome::Rebuild(
@@ -1934,6 +1946,48 @@ mod tests {
         let state = store.history_rebuild_state().unwrap();
         assert_eq!(state.unclean_ends, 1);
         assert_eq!(state.last.as_ref().map(|last| last.result), Some(RebuildResult::Interrupted), "a first end again");
+    }
+
+    /// After a restart the overlay serves before a device that reads only the
+    /// head has asked again. That turn must not make the next crash of the
+    /// rebuild a first one.
+    #[tokio::test(start_paused = true)]
+    async fn an_overlay_turn_between_two_crashes_keeps_the_crash_count() {
+        let (rebuilder, clock, store, _data) = rebuilder(true);
+        let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+        mark_running(&store);
+        rebuilder.recover_after_restart();
+        let overlay = rebuilder
+            .catch_up_sync_packs(OverlayState::Serving, false, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(overlay, PackCatchUpOutcome::Overlay), "{overlay:?}");
+
+        // The device asks, the rebuild resumes and ends its process again.
+        clock.store(START + 60_000, Ordering::SeqCst);
+        mark_running(&store);
+        rebuilder.recover_after_restart();
+        let last = store.history_rebuild_state().unwrap().last.expect("a recorded result");
+        assert_eq!(
+            (last.result, last.reason),
+            (RebuildResult::Failed, Some(HistoryRefreshReason::RebuildCrashed))
+        );
+        // The overlay serves once more, then the device asks: the rebuild waits.
+        let overlay = rebuilder
+            .catch_up_sync_packs(OverlayState::Serving, false, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(matches!(overlay, PackCatchUpOutcome::Overlay), "{overlay:?}");
+        let held = rebuilder
+            .catch_up_sync_packs(OverlayState::Serving, true, &stop, counted(&runs, || RebuildRun::Succeeded))
+            .await;
+        assert!(
+            matches!(
+                held,
+                PackCatchUpOutcome::Rebuild(RebuildOutcome::Deferred { next_attempt_ms })
+                    if next_attempt_ms == START + 60_000 + INTERVAL_MS
+            ),
+            "{held:?}"
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 0, "a crash loop does not restart the job at once");
     }
 
     #[tokio::test(start_paused = true)]

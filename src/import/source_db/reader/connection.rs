@@ -207,6 +207,8 @@ pub(crate) async fn connect_source_for(
                     .await
             }
             SourceTransport::VerifiedTls => {
+                let addresses =
+                    answering_source_addresses(&addresses, connection_limits.connect_timeout).await;
                 connect_source_with_tls(source, user, password, connection_limits, &addresses).await
             }
             SourceTransport::PrivateNetworkMayUsePlaintext => {
@@ -268,6 +270,30 @@ async fn connect_private_source(
     ))
 }
 
+/// The addresses worth a verified-TLS attempt, in resolver order. The driver
+/// tries addresses one after another, so one that never answers would use the
+/// whole connect budget before the next is tried. A server that declines TLS
+/// is still refused by the driver, and with no answer at all every address is
+/// kept, so that the attempt ends with the driver's own error.
+async fn answering_source_addresses(
+    addresses: &[std::net::SocketAddr],
+    connect_budget: Duration,
+) -> Vec<std::net::SocketAddr> {
+    if addresses.len() <= 1 {
+        return addresses.to_vec();
+    }
+    let probe_timeout = private_source_probe_timeout(connect_budget, addresses.len());
+    let (tls_addresses, plaintext_addresses, _) =
+        probe_private_source_addresses(addresses, probe_timeout).await;
+    if !tls_addresses.is_empty() {
+        tls_addresses
+    } else if !plaintext_addresses.is_empty() {
+        plaintext_addresses
+    } else {
+        addresses.to_vec()
+    }
+}
+
 /// Keep one destination's SSL offer open for the full configured budget. With
 /// multiple destinations, use three quarters of the remaining budget for
 /// concurrent probes and reserve the final quarter for an answered endpoint's
@@ -283,7 +309,7 @@ fn private_source_probe_timeout(connect_budget: Duration, address_count: usize) 
     probe_budget / batch_count
 }
 
-/// Probe every resolved private destination concurrently, with bounded fanout
+/// Probe every resolved destination concurrently, with bounded fanout
 /// and a short per-address deadline. This keeps TLS preference for a mixed set
 /// without letting one later blackholed address consume the full connect
 /// timeout after an earlier address has already answered.

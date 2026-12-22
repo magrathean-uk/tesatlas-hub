@@ -551,11 +551,16 @@ const WINDOW_CAR: i64 = 1_492_931_520_123_456;
 /// position; Hub drive H2 with a position followed as live sync. The
 /// fixture's binding is the import's, for the same vehicle.
 fn window_only_fixture() -> (Fixture, crate::protocol::LineageManifestV2) {
+    window_only_fixture_of("owner_api_compat")
+}
+
+/// As [`window_only_fixture`], collected through the source `source_kind`.
+fn window_only_fixture_of(source_kind: &str) -> (Fixture, crate::protocol::LineageManifestV2) {
     let temporary = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temporary.path()).expect("store");
     let owner = store
-        .register_source(&SourceDescriptor::new("owner_api_compat", "local_installation_v1"), T)
-        .expect("owner source");
+        .register_source(&SourceDescriptor::new(source_kind, "local_installation_v1"), T)
+        .expect("collector source");
     let vin = Some("5YJ3WINDOWONLY0001".to_owned());
     let vehicle = store
         .register_vehicle(
@@ -895,7 +900,17 @@ fn first_import_after_windows(
 /// a fresh 1.4 client, and the seam stands (source drive 11 loses to H1).
 #[test]
 fn seam_physical_route_import_after_windows_keeps_the_window_rows() {
-    let (fixture, window_lineage) = window_only_fixture();
+    import_after_windows_keeps_the_window_rows("owner_api_compat");
+}
+
+/// The same for a Hub that collected through the Fleet API first.
+#[test]
+fn seam_physical_route_import_after_fleet_windows_keeps_the_window_rows() {
+    import_after_windows_keeps_the_window_rows("fleet_api_compat");
+}
+
+fn import_after_windows_keeps_the_window_rows(source_kind: &str) {
+    let (fixture, window_lineage) = window_only_fixture_of(source_kind);
     let (h1, h2) = (HUB_ID_BASE + 1, HUB_ID_BASE + 2);
     let root = crate::private_tempdir().expect("stage root");
     first_import_after_windows(&fixture, root.path(), &successor_history(), T + 3 * HOUR, true, false)
