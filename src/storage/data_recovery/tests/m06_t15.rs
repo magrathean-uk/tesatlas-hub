@@ -1357,6 +1357,127 @@ fn data_recovery_m06_t15_a_failed_partial_is_emptied_and_named_where_nothing_is_
     assert!(note.contains(&partials[0]) && note.contains(&complete), "{note}");
 }
 
+/// The start of every partial file's name.
+const PARTIAL_NAME_PREFIX: &str = ".teslatlas-hub-backup-";
+
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+/// Where removals happen but the protected directory cannot be used (on a
+/// full volume it cannot even be made), a failed run still gives its space
+/// back, and the file that stays is reported.
+#[test]
+fn data_recovery_m06_t15_a_failed_partial_is_emptied_when_its_removal_is_not_possible() {
+    let hub = hub(VolumeTrust::Posix);
+    reference_large_pack(&hub.store, 1024 * 1024);
+    let good = hub.backup(None).expect("the good generation");
+    tick();
+    let protected = hub.destination.join(".teslatlas-hub-removals");
+    fs::create_dir(&protected).unwrap();
+    fs::set_permissions(&protected, fs::Permissions::from_mode(0o777)).unwrap();
+
+    space_seam::fill_after(Some(good.archive_bytes / 2));
+    let failed = hub.backup(None);
+    let filled = space_seam::filled();
+    space_seam::clear();
+    assert!(matches!(failed, Err(DataRecoveryError::DestinationFull { .. })), "{failed:?}");
+    assert!(filled, "the volume filled part-way through the archive");
+    let partial = only_child_with_prefix(&hub.destination, PARTIAL_NAME_PREFIX);
+    assert_eq!(fs::metadata(&partial).unwrap().len(), 0, "its space is given back");
+    tick();
+
+    let next = hub.backup(None).expect("the next run succeeds");
+    let note = next.rotation_error.expect("the file that stays is reported");
+    assert!(note.contains(&file_name(&partial)), "{note}");
+    verify_encrypted_backup(&good.path, PASSWORD).expect("the good generation verifies");
+}
+
+/// A recorded partial made with another recovery password can be neither
+/// removed nor published by this run: it stays and is reported. A run with
+/// its own password settles it.
+#[test]
+fn data_recovery_m06_t15_a_partial_under_another_password_is_reported() {
+    let hub = hub(VolumeTrust::Posix);
+    let earlier_password = Uuid::new_v4().to_string();
+    let mut earlier = request(&hub.destination, None);
+    earlier.password = &earlier_password;
+    set_hook(|stage, _| {
+        if stage == "before_publish" {
+            HookAction::Crash
+        } else {
+            HookAction::Continue
+        }
+    });
+    assert!(create_encrypted_backup(&hub.store, &earlier).is_err());
+    clear_hook();
+    let partial = only_child_with_prefix(&hub.destination, PARTIAL_NAME_PREFIX);
+    tick();
+
+    let next = hub.backup(None).expect("the next run succeeds");
+    assert!(partial.exists(), "what this password does not open is kept");
+    let note = next.rotation_error.expect("the kept partial is reported");
+    assert!(note.contains(&file_name(&partial)), "{note}");
+    tick();
+
+    let settled = create_encrypted_backup(&hub.store, &earlier).expect("the earlier password");
+    assert!(!partial.exists(), "the complete run has its own name now");
+    assert_eq!(settled.rotation_error, None);
+    assert_eq!(generations(&hub.destination).len(), 3);
+}
+
+/// An external drive can come back under another device number, or be away
+/// while its folder is still there. Neither makes the Hub forget a partial on
+/// it: the file is kept and reported, and goes once it is provably the run's.
+#[test]
+fn data_recovery_m06_t15_a_partial_on_a_volume_mounted_again_stays_on_record() {
+    let hub = hub(VolumeTrust::Posix);
+    let mut writes = 0_u32;
+    set_hook(move |stage, _| {
+        if stage == "write" {
+            writes += 1;
+            if writes == 6 {
+                return HookAction::Crash;
+            }
+        }
+        HookAction::Continue
+    });
+    assert!(hub.backup(None).is_err());
+    clear_hook();
+    let partial = only_child_with_prefix(&hub.destination, PARTIAL_NAME_PREFIX);
+    let device = fs::metadata(&partial).unwrap().dev();
+    let record_device = |device: u64| {
+        let rows = hub
+            .store
+            .open()
+            .unwrap()
+            .execute("UPDATE backup_runs SET file_device = ?1", [device.to_string()])
+            .unwrap();
+        assert_eq!(rows, 1, "the partial is on record");
+    };
+    record_device(device.wrapping_add(1));
+    tick();
+
+    let next = hub.backup(None).expect("a run after the volume was mounted again");
+    assert!(partial.exists(), "not provably the recorded object: kept");
+    let note = next.rotation_error.expect("the kept partial is reported");
+    assert!(note.contains(&file_name(&partial)), "{note}");
+    tick();
+
+    // The volume is away: its folder shows no such file.
+    let away = hub.temporary.path().join("away");
+    fs::rename(&partial, &away).unwrap();
+    let without = hub.backup(None).expect("a run while the volume is away");
+    assert_eq!(without.rotation_error, None);
+    fs::rename(&away, &partial).unwrap();
+    record_device(device);
+    tick();
+
+    let last = hub.backup(None).expect("a run with the volume as recorded");
+    assert!(!partial.exists(), "the run's own partial goes");
+    assert_eq!(last.rotation_error, None);
+}
+
 /// Archives are read in full only when one of them is about to go.
 #[test]
 fn data_recovery_m06_t15_rotation_reads_no_older_archive_within_the_keep_count() {

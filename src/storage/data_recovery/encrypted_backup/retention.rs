@@ -37,7 +37,9 @@
 //!   abandoned run of this Hub into this destination, by generation, device
 //!   and inode (trusted state no destination writer can forge). A complete
 //!   generation found under a partial name is kept, and published under its
-//!   own name when it was this Hub's abandoned run.
+//!   own name when it was this Hub's abandoned run. A recorded partial that a
+//!   run cannot judge (another password, or a volume with another device
+//!   number) stays on record and is reported by name.
 
 use std::{
     fs::{self, File},
@@ -648,32 +650,32 @@ pub(super) fn join_notes(first: Option<String>, second: Option<String>) -> Optio
     }
 }
 
-/// The recorded partials that still lie in a destination where the Hub removes
-/// nothing. Elsewhere the next run clears them itself.
+/// The recorded partials that still lie in the destination: every one where
+/// the Hub removes nothing, elsewhere those a run could not clear.
 pub(super) fn unfinished_note(store: &HubStore, destination: &AdmittedDirectory) -> Option<String> {
-    if destination.trust == VolumeTrust::Posix {
-        return None;
-    }
     let names: Vec<String> = recorded_runs(store, destination)
         .ok()?
         .into_iter()
         .map(|(generation, _)| partial_name(generation))
         .filter(|name| open_entry(&destination.fd, name).is_ok())
         .collect();
-    (!names.is_empty()).then(|| {
-        format!(
-            "files of unfinished backups stay in this destination because it does not enforce \
-             ownership; delete them by hand while no backup runs: {}",
-            named(&names)
-        )
-    })
+    let reason = if destination.trust == VolumeTrust::Posix {
+        "files of unfinished backups are still in this destination; a later backup clears only \
+         those it can check, not one made with another recovery password or before the volume \
+         was mounted again"
+    } else {
+        "files of unfinished backups stay in this destination because it does not enforce \
+         ownership; delete them by hand while no backup runs"
+    };
+    (!names.is_empty()).then(|| format!("{reason}: {}", named(&names)))
 }
 
 /// Discard the partial of a run that failed now: only the object this run
 /// created, claimed into the protected directory first. Where no directory
-/// can be protected, the partial and its row stay; `incomplete`, the
-/// descriptor this run created the file with, then gives its space back
-/// without a name that could lead to another file.
+/// can be protected, the partial and its row stay. `incomplete`, the
+/// descriptor this run created the file with, gives its space back first,
+/// without a name that could lead to another file: a full volume has no room
+/// for the protected directory until then.
 pub(super) fn discard_failed_partial(
     store: &HubStore,
     destination: &AdmittedDirectory,
@@ -681,10 +683,10 @@ pub(super) fn discard_failed_partial(
     written: FileIdentity,
     incomplete: Option<File>,
 ) {
+    if let Some(file) = incomplete {
+        let _ = file.set_len(0);
+    }
     if destination.trust != VolumeTrust::Posix {
-        if let Some(file) = incomplete {
-            let _ = file.set_len(0);
-        }
         return;
     }
     let Ok(claims) = Claims::open(destination) else {
@@ -753,6 +755,15 @@ pub(super) fn clear_abandoned_runs(
     if stuck.iter().any(|name| name == CLAIMS_DIRECTORY) {
         return Ok(());
     }
+    // Only the volume a partial was made on can say that it is gone. Under
+    // another device number that volume is not mounted here now, or it was
+    // mounted again: the row stays.
+    let volume = destination
+        .fd
+        .try_clone()
+        .and_then(|fd| File::from(fd).metadata())
+        .map(|metadata| metadata.dev())
+        .ok();
     for (generation, recorded) in runs {
         if cancelled(cancel).is_err() {
             break;
@@ -764,7 +775,9 @@ pub(super) fn clear_abandoned_runs(
         let current = match open_entry(&destination.fd, &name) {
             Ok(file) => file.metadata(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                forget_run(store, generation);
+                if volume == Some(recorded.device) {
+                    forget_run(store, generation);
+                }
                 continue;
             }
             Err(error) => Err(error),
@@ -777,6 +790,8 @@ pub(super) fn clear_abandoned_runs(
         match current {
             Ok(metadata)
                 if metadata.file_type().is_file() && FileIdentity::of(&metadata) == recorded => {}
+            // Not provably the run's object, so never removed, but reported.
+            Ok(metadata) if metadata.dev() != recorded.device => continue,
             Ok(_) => {
                 // The run's object is gone; what has its name is not ours.
                 forget_run(store, generation);
