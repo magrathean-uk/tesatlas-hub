@@ -597,6 +597,54 @@ fn the_manager_is_built_in_a_configuration_error_for_a_conflicting_or_missing_re
     assert_eq!(manager.region(), crate::tesla_stream::StreamRegion::China);
 }
 
+/// A login Tesla issued is never sent to a provider's host: with the Owner API
+/// address changed to another host the manager is stopped before any request, the
+/// login stays stored, and the address changed back makes it ready again.
+#[test]
+fn the_manager_sends_nothing_with_a_tesla_login_in_provider_mode() {
+    use crate::legacy_auth::state::AuthState;
+
+    let data = crate::private_tempdir().expect("data directory");
+    let store = crate::db::HubStore::initialize(data.path()).expect("Hub store");
+    seed_pair(&store, data.path(), "opaque-access-0001", "refresh-0", None);
+    let provider = AuthEndpointConfig {
+        mode: AuthMode::Provider,
+        region: Some(crate::tesla_stream::StreamRegion::Global),
+        token_url: Some("https://auth.provider.example.test/token".to_owned()),
+        allow_loopback_http: false,
+    };
+    let manager =
+        LegacyAuthManager::from_hub_source_db_store(store.clone(), data.path(), &provider)
+            .expect("a stopped manager is still a manager");
+    assert_eq!(manager.status_now().state, AuthState::ConfigurationError);
+    assert!(matches!(
+        manager.access_token_for_sensitive_use(),
+        Err(LegacyAuthManagerError::Auth(
+            LegacyAuthError::TeslaLoginInProviderMode
+        ))
+    ));
+    assert!(matches!(
+        manager.wait_view(manager.clock()),
+        AuthWait::Stopped
+    ));
+    let row = store
+        .load_collector_auth_row()
+        .unwrap()
+        .expect("a status row");
+    assert_eq!(
+        (row.state.as_str(), row.reason.as_deref()),
+        ("configuration_error", Some("tesla_login_in_provider_mode"))
+    );
+    drop(manager);
+    let manager = LegacyAuthManager::from_hub_source_db_store(
+        store,
+        data.path(),
+        &tesla_endpoint(Some(crate::tesla_stream::StreamRegion::Global)),
+    )
+    .expect("the stored login is still there");
+    assert_eq!(manager.status_now().state, AuthState::Ready);
+}
+
 /// R-P3bF4-4 at the constructor: an interrupted key replacement is settled only while
 /// the run's guard admits it. A guard that has observed the loss refuses the settlement,
 /// and the refusal is the bare loss of the sensitive access, the error every other path

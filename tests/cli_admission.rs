@@ -1415,7 +1415,7 @@ mod fleet_refusal_lines {
     pub const SOURCE_CREDENTIAL_TEXT: &str = "Source credentials are disabled: apart from the one-time takeover of \
         the migration source's login, the Hub does not import, store, use or refresh another application's sign-in, \
         its tokens or its key, and no option or setting changes that. Sign in with the Hub's own login (in the app, \
-        or with setup --sign-in).";
+        or with the setup command, which reads the sign-in from standard input).";
     pub const SIGN_IN_SETTINGS_TEXT: &str = "The Fleet sign-in settings were missing, incomplete, too large or \
         written with an escape the Hub does not read. Nothing was changed. Check them and start again.";
     pub const PARTNER_SETTINGS_INVALID: &str = "fleet_partner_settings_invalid: setup-fleet register reads one JSON \

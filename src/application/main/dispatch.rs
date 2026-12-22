@@ -980,8 +980,9 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
         all_vehicles: bool,
     ) -> Result<serde_json::Value, OperatorRefusal> {
         use tesatlas_hub::auth::credential_sign_in as sign_in;
-        // The car choice is checked first: a bad one refuses with nothing
-        // sent and the code unspent.
+        // Both checks come before the exchange, so the code stays unspent.
+        sign_in::owner_sign_in_precondition(tesatlas_hub::config::collector_mode(&self.config.collector))
+            .map_err(|error| OperatorRefusal::new(error.key, sign_in::SignInPreconditionError::TEXT))?;
         let selection = sign_in::owner_car_selection(vehicle_id, all_vehicles).map_err(setup_refusal)?;
         // DEC-088: the service exchanges the owner's code itself, with the
         // standard public owner client, at the owner token endpoint. The
@@ -989,9 +990,8 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
         // immediately before its one send. Only that exchange's answer is
         // stored, with origin hub_login; any refusal leaves the store as it
         // was and names a fixed code, never the material. M02-T13: the same
-        // material again, while that pair is still stored, resumes the
-        // sign-in with no request to Tesla. Car discovery then runs inside
-        // the same custody and window, with the vault's own pair.
+        // material, while its pair is stored, resumes with no request. Car
+        // discovery runs in the same custody and window, with the vault's pair.
         let report = owner_setup(
             &self.custody,
             &*self.kick,

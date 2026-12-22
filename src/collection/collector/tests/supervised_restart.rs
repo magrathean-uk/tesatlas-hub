@@ -1230,6 +1230,40 @@ async fn p3_null_generation_restarts(observer: bool) {
     server.abort();
 }
 
+/// A running Hub whose Owner API address is a provider's, with the Hub's own Tesla
+/// login stored and due for refresh: neither the token nor the refresh token goes
+/// anywhere, the run says why, and the login stays stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_provider_configuration_sends_nothing_with_a_stored_tesla_login() {
+    let _serial = WAIT_SERIAL.lock().await;
+    crate::crypto::install_default_provider();
+    let (temporary, store) = cadence_wait_hub();
+    let dir = temporary.path().to_path_buf();
+    p3_store_null_generation_pair(&store, &dir, true);
+    let stored = store.owner_wire_credential_identity().expect("identity");
+    let (wire, address, server) = p3_wire().await;
+    let mut config = p3_provider_config(&dir, &address);
+    config.collector.legacy_auth.token_url = Some("https://auth.provider.example.test/token".to_owned());
+    let base = url::Url::parse(&format!("http://{address}/")).expect("base");
+
+    let seam = Arc::new(SupervisedCollectorTestSeam::default());
+    let mut run = P3Entry::start_owner_wire(&store, &config, &base, seam).await;
+    run.settled().await;
+    let row = store.load_collector_auth_row().expect("auth row").expect("a row");
+    assert_eq!(
+        (row.state.as_str(), row.reason.as_deref()),
+        ("configuration_error", Some("tesla_login_in_provider_mode"))
+    );
+    run.stop().await.expect("an orderly stop");
+    assert!(wire.seen().is_empty(), "no request reached the provider: {:?}", wire.seen());
+    assert!(
+        store.latest_legacy_refresh_started_at_ms().expect("receipts").is_none(),
+        "no token request was made"
+    );
+    assert_eq!(store.owner_wire_credential_identity().expect("identity"), stored, "the login is kept");
+    server.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cs_p3_failure_after_commit_keeps_durable_lift() {
     // A fault after the start's transaction committed and before it reads anything

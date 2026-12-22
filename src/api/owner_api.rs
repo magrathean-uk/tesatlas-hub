@@ -1151,6 +1151,8 @@ struct ProductWire {
     state: Option<String>,
     #[serde(default)]
     display_name: Option<String>,
+    #[serde(default)]
+    energy_site_id: Option<Value>,
 }
 
 impl ProductWire {
@@ -1164,6 +1166,7 @@ impl ProductWire {
             vin,
             state,
             display_name,
+            energy_site_id,
         } = self;
 
         let stream_id = match vehicle_id.as_ref() {
@@ -1171,10 +1174,11 @@ impl ProductWire {
                 Ok(id) => id,
                 Err(error) => return Some(Err(error)),
             },
-            // Energy products have no vehicle-shaped identity fields and stay
-            // outside collection. A vehicle-like record without its stream
-            // identity is malformed rather than silently subscribing by EID.
-            None if id.is_some() || vin.is_some() || state.is_some() => {
+            // Energy products stay outside collection. They carry an `id` of
+            // their own, so an `id` alone does not make a record a vehicle. A
+            // vehicle-like record without its stream identity is malformed
+            // rather than silently subscribing by EID.
+            None if energy_site_id.is_none() && (vin.is_some() || state.is_some()) => {
                 return Some(Err(OwnerApiError::InvalidVehicleRecord));
             }
             None => return None,

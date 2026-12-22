@@ -222,9 +222,15 @@ pub(crate) struct VaultOptions {
     #[cfg(test)] pub(crate) now_ms: Option<i64>,
     #[cfg(test)] pub(crate) probe_failure: bool,
 }
+/// The least time between two checks of a backup exclusion that failed. The
+/// check may wait on tmutil while it holds the vault's lock, so a refresh that
+/// is retried often does not repeat it each time.
+const EXCLUSION_RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 struct VaultState {
     connection: CredentialConnection, commits_issued: u64, commits_proven: u64,
     read_only: bool, exclusion_verified: bool, secrets: Option<PrivateDirectory>,
+    /// When the backup exclusion was last checked; see [`EXCLUSION_RECHECK_INTERVAL`].
+    exclusion_checked: Option<std::time::Instant>,
     resume_error: Option<CredentialStoreError>,
     #[cfg(test)] block_completion_barriers: bool,
 }
@@ -313,6 +319,19 @@ impl VaultState {
     fn writable(&self, exclusion: bool) -> Result<(), CredentialStoreError> {
         if self.read_only { return Err(CredentialStoreError::DurabilityUnavailable); }
         if exclusion && !self.exclusion_verified { return Err(CredentialStoreError::BackupExclusionFailed); }
+        Ok(())
+    }
+    /// Takes the answer of one exclusion check: recorded first, unless the
+    /// vault writes nothing, and only then relied on.
+    fn note_exclusion(&mut self, exclusion: Result<ExclusionState, CredentialKeyError>) -> Result<(), CredentialStoreError> {
+        self.exclusion_checked = Some(std::time::Instant::now());
+        let (status, verified) = match exclusion {
+            Ok(ExclusionState::Verified) => (CredentialSecretsExclusion::Verified, true),
+            Ok(ExclusionState::NotApplicable) => (CredentialSecretsExclusion::NotApplicable, !cfg!(target_os = "macos")),
+            Err(_) => (CredentialSecretsExclusion::Failed, false),
+        };
+        if !self.read_only { self.connection.record_credential_secrets_exclusion(status)?; }
+        self.exclusion_verified = verified;
         Ok(())
     }
 }
@@ -410,7 +429,7 @@ impl CredentialVault {
             #[cfg(test)] lock_seam: Mutex::new(None),
             #[cfg(test)] read_pause: Mutex::new(None),
             keys: RwLock::new(None), lock: Mutex::new(VaultState { connection, commits_issued: 0,
-                commits_proven: 0, read_only: false, exclusion_verified: false, secrets: None, resume_error: None,
+                commits_proven: 0, read_only: false, exclusion_verified: false, exclusion_checked: None, secrets: None, resume_error: None,
                 #[cfg(test)] block_completion_barriers: false }) });
         let opened = (|| -> Result<(), CredentialStoreError> {
             let mut state = vault.lock()?;
@@ -450,17 +469,7 @@ impl CredentialVault {
             // The exclusion may wait (tmutil, up to its run limit): the window is
             // asked again before its result is recorded.
             fenced()?;
-            state.exclusion_verified = match exclusion {
-                Ok(ExclusionState::Verified) => true,
-                Ok(ExclusionState::NotApplicable) => !cfg!(target_os = "macos"),
-                Err(_) => false,
-            };
-            if !state.read_only {
-                let status = match exclusion { Ok(ExclusionState::Verified) => CredentialSecretsExclusion::Verified,
-                    Ok(ExclusionState::NotApplicable) => CredentialSecretsExclusion::NotApplicable,
-                    Err(_) => CredentialSecretsExclusion::Failed };
-                state.connection.record_credential_secrets_exclusion(status)?;
-            }
+            state.note_exclusion(exclusion)?;
             fenced()?;
             let mut keys = vault.keys.write().map_err(|_| CredentialStoreError::LockPoisoned)?;
             *keys = match &state.secrets {
@@ -519,6 +528,33 @@ impl CredentialVault {
         #[cfg(any(test, debug_assertions))]
         if let Some(exclusion) = &self.options.exclusion { return exclusion.as_ref(); }
         &SystemBackupExclusion
+    }
+    /// `writable(true)`, after another check of a backup exclusion that has not
+    /// been verified: one failed check (tmutil slow or busy at start) must not
+    /// stop refreshes and sign-ins until the Hub is restarted. The answer is
+    /// recorded only while `authority` and the admission still hold after the wait.
+    fn exclusion_writable(&self, state: &mut VaultState, authority: WriteAuthority<'_>) -> Result<(), CredentialStoreError> {
+        if !state.read_only && !state.exclusion_verified
+            && state.exclusion_checked.is_none_or(|checked| checked.elapsed() >= EXCLUSION_RECHECK_INTERVAL)
+            && let Some(secrets) = &state.secrets
+        {
+            let exclusion = self.exclusion().ensure_excluded(secrets.path());
+            self.admission.assert_sensitive_access().map_err(|_| CredentialStoreError::SensitiveAccessUnavailable)?;
+            authority.write(|| state.note_exclusion(exclusion))?;
+        }
+        state.writable(true)
+    }
+    /// Whether a sign-in could be stored now, asked before its single-use code
+    /// is spent.
+    pub(in crate::auth) fn check_sign_in_writable(&self, authority: WriteAuthority<'_>) -> Result<(), CredentialStoreError> {
+        let mut state = self.lock()?;
+        self.exclusion_writable(&mut state, authority)
+    }
+    /// Test only: lets the next write check a failed backup exclusion again
+    /// without waiting out the interval.
+    #[cfg(test)]
+    pub(crate) fn test_exclusion_check_due(&self) {
+        self.lock().expect("fixture state").exclusion_checked = None;
     }
     fn now_ms(&self) -> Result<i64, CredentialStoreError> {
         #[cfg(test)] if let Some(now) = self.options.now_ms { return Ok(now); }
@@ -657,7 +693,7 @@ impl CredentialVault {
         Ok(())
     }
     pub(crate) fn begin_refresh(&self, slot: CredentialSlot, input: Uuid) -> Result<OutboundRequestReceiptId, CredentialStoreError> {
-        let mut state = self.lock()?; state.writable(true)?; state.guard_read()?;
+        let mut state = self.lock()?; self.exclusion_writable(&mut state, WriteAuthority::UNBOUNDED)?; state.guard_read()?;
         // A blocked pre-un-park Fleet pair is never refreshed, so it never has
         // a successor that the barrier would not know (M09-T08).
         if slot == CredentialSlot::FleetApi && state.connection.credential_fleet_pair_blocked(input)? {
@@ -733,7 +769,7 @@ impl CredentialVault {
     }
     /// TRANSITIONAL: V2's rotation command calls this locked entry point.
     pub(crate) fn rotate(&self) -> Result<(), CredentialStoreError> {
-        let mut state = self.lock()?; state.writable(true)?;
+        let mut state = self.lock()?; self.exclusion_writable(&mut state, WriteAuthority::UNBOUNDED)?;
         let mut keys = self.keys.write().map_err(|_| CredentialStoreError::LockPoisoned)?;
         self.rotate_locked(&mut state, &mut keys)
     }
@@ -897,7 +933,7 @@ impl CredentialVault {
     /// a lost report or a crash past the commit reconciles instead of reading `slot_occupied`.
     pub(crate) fn store_source_takeover(&self, tokens: &crate::credentials::OwnerTokens) -> Result<SourceTakeoverOutcome, CredentialStoreError> {
         let entry = CredentialEntry::source_takeover(tokens, self.now_ms()?.div_euclid(1000))?;
-        let mut state = self.lock()?; state.writable(true)?; Self::slot_writable(&mut state, entry.slot)?;
+        let mut state = self.lock()?; self.exclusion_writable(&mut state, WriteAuthority::UNBOUNDED)?; Self::slot_writable(&mut state, entry.slot)?;
         state.guard_read()?;
         let fingerprint = refresh_fingerprint(entry.refresh.as_bytes());
         if state.connection.source_takeover_already_stored(&fingerprint)? { return Ok(SourceTakeoverOutcome::AlreadyStored); }
@@ -940,7 +976,7 @@ impl CredentialVault {
     /// whose barrier fails is removed only while it still holds.
     pub(in crate::auth) fn begin_sign_in_under(&self, slot: CredentialSlot, authority: WriteAuthority<'_>) -> Result<SignInSession, CredentialStoreError> {
         use sha2::{Digest, Sha256};
-        let mut state = self.lock()?; state.writable(true)?;
+        let mut state = self.lock()?; self.exclusion_writable(&mut state, authority)?;
         let mut grant_secret = Zeroizing::new([0u8; 32]); let mut nonce = Zeroizing::new([0u8; 32]);
         getrandom::fill(grant_secret.as_mut()).map_err(|_| CredentialStoreError::Key(CredentialKeyError::EntropyUnavailable))?;
         getrandom::fill(nonce.as_mut()).map_err(|_| CredentialStoreError::Key(CredentialKeyError::EntropyUnavailable))?;

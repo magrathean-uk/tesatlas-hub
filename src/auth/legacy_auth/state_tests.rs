@@ -214,6 +214,7 @@ fn every_state_and_reason_code_round_trips_and_follows_the_table_of_r52() {
                 "issuer_not_allowed",
                 "token_url_invalid",
                 "token_url_not_allowed",
+                "tesla_login_in_provider_mode",
             ],
         ),
         (
@@ -973,6 +974,7 @@ fn t72_a_configuration_error_is_not_a_stored_stop() {
         ConfigurationReason::IssuerNotAllowed,
         ConfigurationReason::TokenUrlInvalid,
         ConfigurationReason::TokenUrlNotAllowed,
+        ConfigurationReason::TeslaLoginInProviderMode,
     ] {
         let mut input = inputs(T0, g0);
         input.configuration = Err(reason);

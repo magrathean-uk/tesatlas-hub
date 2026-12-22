@@ -36,6 +36,15 @@ use crate::legacy_owner_credentials::load_existing_cursor_key_bytes;
 const MIN_FLEET_TOKEN_LIFETIME_SECONDS: u64 = 60;
 const MAX_FLEET_TOKEN_LIFETIME_SECONDS: u64 = 365 * 24 * 60 * 60;
 const MAX_REFRESH_LEAD_SECONDS: u64 = 30 * 60;
+/// The waits between two attempts to store a refreshed pair: doubled from the
+/// first to the last.
+const FIRST_STORE_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
+const LAST_STORE_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long one caller waits for an exchange: the bound of the token request and
+/// some attempts to store its answer. The exchange itself goes on after that.
+const EXCHANGE_CALL_WAIT: std::time::Duration = std::time::Duration::from_secs(
+    crate::fleet_api::FLEET_TOKEN_REQUEST_MAX_TIMEOUT.as_secs() + 10,
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -689,9 +698,22 @@ impl FleetExchangeJob {
         #[cfg(test)]
         if let Some(entries) = &self.encryption_entries { entries.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
         let output_generation = Uuid::new_v4();
-        if let Err(error) = self.vault.persist_refreshed(CredentialSlot::FleetApi, self.receipt_id, self.generation, output_generation,
+        // The input is spent and Tesla sent its successor once: a store that is
+        // busy or full must not lose it, or the owner has to sign in again. This
+        // task holds the pair until it is stored, whether or not a caller waits;
+        // storing the same generation twice is one write.
+        let mut retry = FIRST_STORE_RETRY;
+        while let Err(error) = self.vault.persist_refreshed(CredentialSlot::FleetApi, self.receipt_id, self.generation, output_generation,
             refreshed.access_token.expose(), refreshed.refresh_token.expose(), schedule.expires_at, schedule.next_refresh_at) {
-            return failed(FleetCredentialError::from(error), true);
+            if !successor_can_be_stored_later(&error) {
+                return failed(FleetCredentialError::from(error), true);
+            }
+            tracing::warn!(code = error.code(), retry_seconds = retry.as_secs(), "a refreshed Fleet login could not be stored; trying again");
+            tokio::time::sleep(retry).await;
+            retry = (retry * 2).min(LAST_STORE_RETRY);
+            if let Err(error) = self.assert_sensitive_access() {
+                return failed(error, true);
+            }
         }
         FleetExchange::Refreshed {
             access_token: refreshed.access_token,
@@ -905,7 +927,11 @@ impl FleetAuthManager {
             // this call is dropped before it returns.
             self.in_flight = Some(tokio::spawn(job.run()));
         }
-        self.finish_exchange().await
+        // An exchange that is still storing its answer stays in flight: this call
+        // reports the store, and the next one waits for the same exchange.
+        tokio::time::timeout(EXCHANGE_CALL_WAIT, self.finish_exchange())
+            .await
+            .unwrap_or(Err(FleetCredentialError::Store(StoreError::WriteRefused("credential_vault_unavailable"))))
     }
 
     /// Reserve the single-use input and build the job that sends and stores.
@@ -920,7 +946,9 @@ impl FleetAuthManager {
         self.assert_sensitive_access()?;
         let receipt_id = self.vault.begin_refresh(CredentialSlot::FleetApi, self.credential_generation)
             .map_err(|error| {
-                if !matches!(error, CredentialStoreError::DurabilityUnavailable | CredentialStoreError::BackupExclusionFailed) { self.refresh_terminal = true; }
+                // Nothing was sent. Only a pair whose input is spent, in use or
+                // refused is fenced; a busy or failing store is asked again.
+                if matches!(error, CredentialStoreError::Store(StoreError::RefreshOutcomeUnknown { .. }) | CredentialStoreError::SourceCredentialDisabled(_)) { self.refresh_terminal = true; }
                 FleetCredentialError::from(error)
             })?;
         // A denial that arrives between the reservation and the job leaves the receipt
@@ -1042,6 +1070,24 @@ impl FleetAuthManager {
             }
         }
     }
+}
+
+/// Whether a refreshed pair the vault did not store may still be stored. It may
+/// not once the owner signed out or replaced the login it came from, or when the
+/// pair itself is one the vault never accepts.
+fn successor_can_be_stored_later(error: &CredentialStoreError) -> bool {
+    !matches!(
+        error,
+        CredentialStoreError::Store(StoreError::RefreshOutcomeUnknown { .. } | StoreError::CredentialPairInvalid | StoreError::RefreshTokenSpent)
+            | CredentialStoreError::Envelope { .. }
+            | CredentialStoreError::SuccessorNotCanonical
+            | CredentialStoreError::EmptyAccessToken
+            | CredentialStoreError::EmptyRefreshToken
+            | CredentialStoreError::TokenTooLarge
+            | CredentialStoreError::Key(crate::auth::credential_keys::CredentialKeyError::KeyringMissing)
+            | CredentialStoreError::SensitiveAccessUnavailable
+            | CredentialStoreError::LockPoisoned
+    )
 }
 
 fn retryable_refresh_completion(error: &FleetApiError) -> Option<OutboundRequestCompletion> {

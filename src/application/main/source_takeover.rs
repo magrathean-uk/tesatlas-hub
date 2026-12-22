@@ -7,7 +7,10 @@
 //! connection it does not need:
 //! 1. routed as an import: no window open on this host and the Hub's window
 //!    Closed with its handback recorded (`window_active`, `handback_pending`);
-//! 2. the source URL is checked (password-free, one host, one database);
+//! 2. the Owner API address must be Tesla's
+//!    (`provider_mode_sign_in_unavailable`), since a taken-over login is never
+//!    sent to another host; then the source URL is checked (password-free, one
+//!    host, one database);
 //! 3. the data-directory lifetime lock is taken: refused `service_running`
 //!    while the Hub service runs, so no refresh can run beside the write;
 //! 4. standard input is read, bounded, and must be exactly one JSON object
@@ -43,7 +46,10 @@ use std::{
 
 use serde::Deserialize;
 use tesatlas_hub::{
-    auth::source_token_row::{SourceTokenRowError, read_source_token_row_with_transport},
+    auth::{
+        credential_sign_in::{SignInPreconditionError, owner_sign_in_precondition},
+        source_token_row::{SourceTokenRowError, read_source_token_row_with_transport},
+    },
     config::HubConfig,
     credentials::{OwnerTokens, SourceDbPassword},
     db::HubStore,
@@ -217,6 +223,8 @@ pub(crate) async fn run_take_over(
     allow_plaintext_source: bool,
 ) -> Result<TakeoverReport, Box<dyn std::error::Error>> {
     let config = HubConfig::load(config_path)?;
+    owner_sign_in_precondition(tesatlas_hub::config::collector_mode(&config.collector))
+        .map_err(|error| OperatorRefusal::new(error.key, SignInPreconditionError::TEXT))?;
     let source = ReadOnlySource::parse(source)
         .map_err(|error| OperatorRefusal::new(SOURCE_URL_INVALID, error.to_string()))?;
     with_takeover_admission(&config.data_dir, |admission| {
@@ -432,6 +440,35 @@ mod tests {
         assert!(result.is_err());
         assert!(lock_held.load(std::sync::atomic::Ordering::SeqCst));
         assert!(AdmittedUserHub::admit(data_dir).is_ok());
+    }
+
+    /// A login of Tesla's is not taken over while its requests would go to
+    /// another host: refused before the source, the store or standard input is
+    /// touched.
+    #[tokio::test]
+    async fn takeover_is_refused_in_provider_mode_before_anything_is_read() {
+        let root = tempfile::tempdir().expect("temporary folder");
+        let data_dir = root.path().join("data");
+        let config_path = root.path().join("hub.toml");
+        std::fs::write(
+            &config_path,
+            format!(
+                "data_dir = {data_dir:?}\nbind = \"127.0.0.1:18443\"\n[collector]\nowner_api_base_url = \"https://api.provider.example.test/\"\n\
+                 [collector.legacy_auth]\ntoken_url = \"https://auth.provider.example.test/token\"\n"
+            ),
+        )
+        .expect("configuration");
+        std::fs::set_permissions(
+            &config_path,
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        )
+        .expect("private configuration");
+        let refused = run_take_over(&config_path, "postgresql://reader@127.0.0.1:9/sourcedb", false)
+            .await
+            .expect_err("refused in provider mode");
+        let refusal = refused.downcast_ref::<OperatorRefusal>().expect("a coded refusal");
+        assert_eq!(refusal.code, "provider_mode_sign_in_unavailable");
+        assert!(!data_dir.exists(), "no store was opened");
     }
 
     #[test]
