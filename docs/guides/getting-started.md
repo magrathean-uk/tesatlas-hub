@@ -5,9 +5,13 @@ history copy for one selected car on your Mac. On a Debian 13 machine, follow
 [Install on Debian](install-debian.md) instead: it covers the same recorder
 reader, import and refresh as a service.
 
-There is no Mac download yet. Until the signed release is published, a Mac user
-builds the app from source; [Build from source](build-from-source.md#macos-app)
-lists what each build needs and its limits.
+There is no Mac download yet. Until the signed release is published, build the
+app from a clone with `./scripts/build-macos-app.sh --history-candidate`. It
+needs an Apple-silicon Mac, Rust 1.98.1, Xcode and XcodeGen, and its result is
+unsigned; see
+[History-only release preparation](build-from-source.md#history-only-release-preparation).
+The other Mac build in that guide needs the maintainer's workspace and does not
+work from a clone.
 
 ## Before you download
 
