@@ -705,7 +705,8 @@ impl FleetExchangeJob {
         let mut retry = FIRST_STORE_RETRY;
         while let Err(error) = self.vault.persist_refreshed(CredentialSlot::FleetApi, self.receipt_id, self.generation, output_generation,
             refreshed.access_token.expose(), refreshed.refresh_token.expose(), schedule.expires_at, schedule.next_refresh_at) {
-            if !successor_can_be_stored_later(&error) {
+            // A vault that turned read-only stays so until the Hub starts again.
+            if !successor_can_be_stored_later(&error) || self.vault.is_read_only() {
                 return failed(FleetCredentialError::from(error), true);
             }
             tracing::warn!(code = error.code(), retry_seconds = retry.as_secs(), "a refreshed Fleet login could not be stored; trying again");

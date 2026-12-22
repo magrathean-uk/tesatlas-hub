@@ -538,6 +538,8 @@ impl CredentialVault {
             && state.exclusion_checked.is_none_or(|checked| checked.elapsed() >= EXCLUSION_RECHECK_INTERVAL)
             && let Some(secrets) = &state.secrets
         {
+            // The check itself can change the folder, so a closed window stops it too.
+            authority.write(|| Ok(()))?;
             let exclusion = self.exclusion().ensure_excluded(secrets.path());
             self.admission.assert_sensitive_access().map_err(|_| CredentialStoreError::SensitiveAccessUnavailable)?;
             authority.write(|| state.note_exclusion(exclusion))?;
@@ -549,6 +551,15 @@ impl CredentialVault {
     pub(in crate::auth) fn check_sign_in_writable(&self, authority: WriteAuthority<'_>) -> Result<(), CredentialStoreError> {
         let mut state = self.lock()?;
         self.exclusion_writable(&mut state, authority)
+    }
+    /// Whether this process writes no credential any more.
+    pub(in crate::auth) fn is_read_only(&self) -> bool {
+        self.lock().is_ok_and(|state| state.read_only)
+    }
+    /// Test only: what a failed keyring write leaves behind.
+    #[cfg(test)]
+    pub(crate) fn test_turn_read_only(&self) {
+        self.lock().expect("fixture state").read_only = true;
     }
     /// Test only: lets the next write check a failed backup exclusion again
     /// without waiting out the interval.

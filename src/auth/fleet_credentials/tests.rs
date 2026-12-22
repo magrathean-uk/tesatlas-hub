@@ -1344,6 +1344,30 @@ async fn a_refreshed_pair_the_store_refused_is_stored_later_without_a_second_req
     auth.stop().await;
 }
 
+/// A vault that turned read-only cannot store the pair before the next start, so
+/// the exchange ends instead of trying for ever, and later calls answer at once.
+#[tokio::test]
+async fn a_refreshed_pair_for_a_read_only_vault_ends_the_exchange() {
+    let (temporary, store) = due_fleet_store();
+    let mut manager =
+        FleetAuthManager::from_store(store.clone(), temporary.path()).expect("Fleet manager");
+    let auth = GatedAuth::start(std::time::Duration::from_secs(5)).await;
+
+    start_and_drop_the_caller(&mut manager, &auth).await;
+    manager.vault.test_turn_read_only();
+    auth.release.notify_one();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), manager.finish_exchange())
+        .await
+        .expect("the exchange ends");
+    assert!(ended.is_err(), "{ended:?}");
+    assert!(matches!(
+        manager.refresh_now(&auth.api, SystemTime::now()).await,
+        Err(FleetCredentialError::RotationOutcomeUnknown)
+    ));
+    assert_eq!(auth.posts(), 1);
+    auth.stop().await;
+}
+
 /// A store that cannot reserve the refresh sent nothing, so the next attempt may
 /// refresh: only a spent or refused input ends the refreshes of a login.
 #[tokio::test]

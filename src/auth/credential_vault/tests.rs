@@ -719,6 +719,9 @@ fn a_failed_backup_exclusion_is_checked_again_and_then_admits_writes() {
     vault.test_exclusion_check_due();
     assert!(matches!(vault.begin_refresh(OWNER, generation), Err(CredentialStoreError::BackupExclusionFailed)), "a check that fails again still refuses");
     vault.test_exclusion_check_due();
+    let closed = || false;
+    assert!(vault.check_sign_in_writable(WriteAuthority::of(&closed)).is_err(), "a closed window refuses");
+    assert!(vault.lock().expect("state").exclusion_checked.is_none(), "and nothing was checked");
     vault.begin_refresh(OWNER, generation).expect("a verified exclusion admits the refresh");
     assert!(vault.lock().expect("state").exclusion_verified);
 }
