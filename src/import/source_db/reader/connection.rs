@@ -274,7 +274,9 @@ async fn connect_private_source(
 /// tries addresses one after another, so one that never answers would use the
 /// whole connect budget before the next is tried. A server that declines TLS
 /// is still refused by the driver, and with no answer at all every address is
-/// kept, so that the attempt ends with the driver's own error.
+/// kept, so that the attempt ends with the driver's own error. Once one address
+/// offers TLS the others get [`SOURCE_TLS_ANSWER_GRACE`] only: a silent one must
+/// not hold up every connection to a source that answers.
 async fn answering_source_addresses(
     addresses: &[std::net::SocketAddr],
     connect_budget: Duration,
@@ -284,7 +286,7 @@ async fn answering_source_addresses(
     }
     let probe_timeout = private_source_probe_timeout(connect_budget, addresses.len());
     let (tls_addresses, plaintext_addresses, _) =
-        probe_private_source_addresses(addresses, probe_timeout).await;
+        probe_source_addresses(addresses, probe_timeout, Some(SOURCE_TLS_ANSWER_GRACE)).await;
     if !tls_addresses.is_empty() {
         tls_addresses
     } else if !plaintext_addresses.is_empty() {
@@ -321,7 +323,21 @@ async fn probe_private_source_addresses(
     Vec<std::net::SocketAddr>,
     Option<io::Error>,
 ) {
-    let mut outcomes = stream::iter(addresses.iter().copied().enumerate().map(
+    probe_source_addresses(addresses, attempt_timeout, None).await
+}
+
+/// The probe itself. With `tls_answer_grace`, the probes still open that long
+/// after the first TLS offer are dropped and their addresses left out.
+async fn probe_source_addresses(
+    addresses: &[std::net::SocketAddr],
+    attempt_timeout: Duration,
+    tls_answer_grace: Option<Duration>,
+) -> (
+    Vec<std::net::SocketAddr>,
+    Vec<std::net::SocketAddr>,
+    Option<io::Error>,
+) {
+    let probes = stream::iter(addresses.iter().copied().enumerate().map(
         |(index, address)| async move {
             let probe = async {
                 let mut stream = tokio::net::TcpStream::connect(address).await?;
@@ -337,9 +353,24 @@ async fn probe_private_source_addresses(
             (index, address, outcome)
         },
     ))
-    .buffer_unordered(SOURCE_SSL_PROBE_CONCURRENCY)
-    .collect::<Vec<_>>()
-    .await;
+    .buffer_unordered(SOURCE_SSL_PROBE_CONCURRENCY);
+    tokio::pin!(probes);
+    let mut outcomes = Vec::with_capacity(addresses.len());
+    let mut answer_deadline = None;
+    loop {
+        let next = match answer_deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, probes.next())
+                .await
+                .ok()
+                .flatten(),
+            None => probes.next().await,
+        };
+        let Some(outcome) = next else { break };
+        if answer_deadline.is_none() && matches!(outcome, (_, _, Ok(true))) {
+            answer_deadline = tls_answer_grace.map(|grace| tokio::time::Instant::now() + grace);
+        }
+        outcomes.push(outcome);
+    }
 
     // Keep resolver preference for later PostgreSQL connection attempts even
     // though probe completion itself is concurrent.
@@ -487,6 +518,9 @@ fn is_private_source_address(address: std::net::IpAddr) -> bool {
 
 const POSTGRES_SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
 const SOURCE_SSL_PROBE_CONCURRENCY: usize = 16;
+/// How long the other addresses of a verified-TLS source may still answer once
+/// one has offered TLS.
+const SOURCE_TLS_ANSWER_GRACE: Duration = Duration::from_millis(500);
 
 /// Send PostgreSQL's eight-byte SSLRequest and report only its defined S/N
 /// replies. No user or database credentials are sent during this probe.
@@ -840,6 +874,43 @@ mod source_wire_tests {
             matches!(read, Err(SourceDbReaderError::SourceReplyTimedOut)),
             "{read:?}"
         );
+    }
+
+    /// A silent address beside answering ones does not use up the probe's
+    /// share of the connect budget, and every answering address stays
+    /// available to the driver, in resolver order.
+    #[tokio::test]
+    async fn a_silent_address_does_not_hold_up_the_verified_tls_addresses_that_answer() {
+        let mut addresses = Vec::new();
+        let mut listeners = Vec::new();
+        for _ in 0..3 {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("listener");
+            addresses.push(listener.local_addr().expect("listener address"));
+            listeners.push(listener);
+        }
+        // The backlog accepts the connection; nothing ever answers on it.
+        let _silent = listeners.remove(1);
+        for listener in listeners {
+            tokio::spawn(async move {
+                let (mut server, _) = listener.accept().await.expect("probe accept");
+                let mut request = [0; 8];
+                server.read_exact(&mut request).await.expect("SSLRequest");
+                assert_eq!(request, POSTGRES_SSL_REQUEST);
+                server.write_all(b"S").await.expect("TLS response");
+            });
+        }
+
+        // The silent address alone would hold the probe for 15 of these 20
+        // seconds, as long as a whole live current-position read may take.
+        let usable = timeout(
+            Duration::from_secs(5),
+            answering_source_addresses(&addresses, Duration::from_secs(20)),
+        )
+        .await
+        .expect("the answering addresses are used without waiting for the silent one");
+        assert_eq!(usable, [addresses[0], addresses[2]]);
     }
 
     #[test]
