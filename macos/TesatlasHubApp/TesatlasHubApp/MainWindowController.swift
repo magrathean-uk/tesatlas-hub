@@ -994,7 +994,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             !accountWorkflowActive && !serviceDetailsMutationPending
         )
         applySnapshotPresentation(snapshot)
-        if transition == .restarting || transition == .starting { reloadAddressLookupPreference() }
+        if transition == .restarting || transition == .starting {
+            reloadAddressLookupPreference()
+            if snapshot.health == .running { detailsWindow?.serviceDidStart() }
+        }
         if announceCompletion {
             HubAccessibility.announce(transition.completionAnnouncement,
                                       from: embeddedDetailView ?? pageContainer)
@@ -1341,17 +1344,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Internal so the tests can reach the menu's actual items without popping it up.
     func teslaAccountMenu() -> NSMenu {
         let menu = NSMenu(title: HubL10n.text("hub.HubController.1162.479", fallback: "Tesla account"))
+        let importAvailable = HubImportRoute.route(for: lastPresentedSnapshot).isAvailable
         if lastPresentedSnapshot.accountState == .connected {
             if HubFleetOnboarding.isOffered {
                 menu.addItem(menuItem(HubL10n.text("hub.MainWindowController.1152.1840", fallback: "Use Fleet API"), action: #selector(useFleetPressed)))
             }
             menu.addItem(menuItem(HubL10n.text("hub.MainWindowController.1153.1841", fallback: "Use owner sign-in"), action: #selector(useLegacyPressed)))
-            menu.addItem(menuItem(HubL10n.text("hub.MainWindowController.1154.1842", fallback: "Import History…"), action: #selector(importHistoryPressed)))
+            if importAvailable {
+                menu.addItem(menuItem(HubL10n.text("hub.MainWindowController.1154.1842", fallback: "Import History…"), action: #selector(importPressed)))
+            }
             menu.addItem(.separator())
             menu.addItem(menuItem(HubL10n.text("hub.MainWindowController.1156.1843", fallback: "Disconnect Tesla…"), action: #selector(disconnectTeslaPressed)))
         } else {
             menu.addItem(menuItem(HubL10n.text("hub.MainWindowController.1158.1844", fallback: "Connect Tesla Account…"), action: #selector(connectTeslaPressed)))
-            menu.addItem(menuItem(HubL10n.text("hub.MainWindowController.1154.1842", fallback: "Import History…"), action: #selector(importHistoryPressed)))
+            if importAvailable {
+                menu.addItem(menuItem(HubL10n.text("hub.MainWindowController.1154.1842", fallback: "Import History…"), action: #selector(importPressed)))
+            }
         }
         return menu
     }
@@ -1368,8 +1376,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func useLegacyPressed() { showOnboarding(route: .legacy) }
-
-    @objc private func importHistoryPressed() { showOnboarding(route: .migration) }
 
     @objc private func disconnectTeslaPressed() {
         guard actionsAvailable, !vehicleControlPending else { HubUIPresentation.playRefusalSound(); return }
@@ -1736,7 +1742,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             text = HubL10n.text("hub.service.delete.final_detail_partial", fallback: "The background service was removed and the Hub is stopped, but not everything the Hub keeps on this Mac was deleted. To finish, move Tesatlas Hub to the Trash. The app is shown in Finder when you quit.")
         }
         if !items.isEmpty {
-            let list = items.map { "\($0.path) (\($0.reason))" }.joined(separator: ", ")
+            let list = items.map { $0.reason.isEmpty ? $0.path : "\($0.path) (\($0.reason))" }.joined(separator: ", ")
             text += "\n\n" + HubL10n.format("hub.service.delete.final_kept", fallback: "These items could not be deleted and are still on this Mac: %1$@. Delete them in Finder.", arguments: [list])
         }
         if report.kept.contains(where: { $0.settings }) {

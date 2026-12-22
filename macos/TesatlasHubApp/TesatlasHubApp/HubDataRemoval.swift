@@ -145,6 +145,8 @@ struct HubDataRemovalTargets: Equatable {
             Root(id: "D1", parent: "Application Support", name: "Tesatlas Hub", kind: .folder),
             Root(id: "D2", parent: "Logs", name: "Tesatlas Hub", kind: .folder),
             Root(id: "D3", parent: "Caches", name: identifier, kind: .folder),
+            // The service's own cache folder: the terrain tiles.
+            Root(id: "D3", parent: "Caches", name: "TesatlasHub", kind: .folder),
             Root(id: "D4", parent: "HTTPStorages", name: identifier, kind: .folder),
             Root(id: "D4", parent: "HTTPStorages", name: identifier + ".binarycookies", kind: .file),
             Root(id: "D5", parent: "WebKit", name: identifier, kind: .folder),
@@ -191,10 +193,14 @@ struct HubDataRemovalPlan {
     let preferencesPresent: Bool
     /// The earlier bundle identifier's preferences file is present (after the rename).
     var earlierPreferencesPresent = false
+    /// Terrain cache folders the configuration places outside the Hub's own folders. They are
+    /// named in the final message and never deleted: such a folder may hold other files.
+    var outsideCaches: [String] = []
 }
 
 struct HubDataRemovalKept: Equatable {
     let path: String
+    /// Empty for an item that was never going to be deleted: only its path is shown.
     let reason: String
     /// The app's saved settings (the preferences file). Never an item the user is asked
     /// to delete by hand: the file belongs to the preferences service.
@@ -411,6 +417,7 @@ final class HubDataRemover: HubDataRemoving {
         defer { close(library.descriptor) }
 
         var entries: [HubDataRemovalPlan.Entry] = []
+        var outsideCaches: [String] = []
         var parents: [String: Int32] = [:]
         defer { parents.values.forEach { close($0) } }
 
@@ -438,7 +445,10 @@ final class HubDataRemover: HubDataRemoving {
             afterOpeningComponent?(targets.library.appendingPathComponent(root.parent).appendingPathComponent(root.name).path)
             if root.id == "D1" {
                 let folder = targets.library.appendingPathComponent(root.parent).appendingPathComponent(root.name)
-                try checkConfiguration(hubFolder: descriptor, folder: folder)
+                if let cache = try checkConfiguration(hubFolder: descriptor, folder: folder),
+                   isOutsideCache(cache, targets: targets), !outsideCaches.contains(cache) {
+                    outsideCaches.append(cache)
+                }
             }
             if let refusal = scan(descriptor, rootDevice: entry.st_dev,
                                   path: display(targets, root), depth: 0) {
@@ -449,7 +459,18 @@ final class HubDataRemover: HubDataRemoving {
                                   preferencesPresent: preferencesFileExists(library: library.descriptor),
                                   earlierPreferencesPresent: targets.earlierPreferencesDomain.map {
                                       preferencesFileExists(library: library.descriptor, domain: $0)
-                                  } ?? false)
+                                  } ?? false,
+                                  outsideCaches: outsideCaches)
+    }
+
+    /// An existing folder that none of the targets covers.
+    private func isOutsideCache(_ path: String, targets: HubDataRemovalTargets) -> Bool {
+        var entry = stat()
+        guard lstat(path, &entry) == 0 else { return false }
+        return !targets.roots.contains { root in
+            let folder = targets.library.appendingPathComponent(root.parent).appendingPathComponent(root.name)
+            return Self.isInside(path, folder: HubTestHost.lexicalPath(folder.path))
+        }
     }
 
     /// Read-only presence of the preferences file; never opens its contents.
@@ -490,10 +511,11 @@ final class HubDataRemover: HubDataRemoving {
 
     /// `folder` is the Hub folder being checked (the current one, or the earlier one kept
     /// beside it): its configuration's `data_dir` must lie inside that same folder.
-    private func checkConfiguration(hubFolder: Int32, folder hubFolderURL: URL) throws {
+    /// Returns the absolute terrain cache folder the configuration names, if any.
+    private func checkConfiguration(hubFolder: Int32, folder hubFolderURL: URL) throws -> String? {
         let descriptor = openat(hubFolder, "config.toml", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
         guard descriptor >= 0 else {
-            if errno == ENOENT { return }
+            if errno == ENOENT { return nil }
             throw HubDataRemovalRefusal.dataDirUnreadable()
         }
         defer { close(descriptor) }
@@ -520,6 +542,22 @@ final class HubDataRemover: HubDataRemoving {
         guard Self.isInside(normalised, folder: folder) else {
             throw HubDataRemovalRefusal.dataDirOutside(normalised)
         }
+        guard let cache = Self.terrainCacheDir(in: content), cache.hasPrefix("/") else { return nil }
+        return HubTestHost.lexicalPath(cache)
+    }
+
+    /// The `[terrain] cache_dir` value, or nil when it is missing or not a plain string.
+    static func terrainCacheDir(in content: String) -> String? {
+        var table: [String] = []
+        for line in content.components(separatedBy: .newlines) {
+            if let header = try? HubController.tomlHeader(line) {
+                table = header.path
+            } else if let assignment = try? HubController.tomlAssignmentKey(line),
+                      table + assignment.key == ["terrain", "cache_dir"] {
+                return decodeString(Substring(assignment.value.trimmingCharacters(in: .whitespaces)))
+            }
+        }
+        return nil
     }
 
     /// By path components, never by string prefix: `.../Tesatlas Hub Backup/data` is outside.
@@ -539,17 +577,21 @@ final class HubDataRemover: HubDataRemoving {
             guard line.hasPrefix("data_dir") else { continue }
             let rest = line.dropFirst("data_dir".count).drop(while: { $0 == " " || $0 == "\t" })
             guard rest.hasPrefix("=") else { continue }
-            let value = rest.dropFirst().drop(while: { $0 == " " || $0 == "\t" })
-            if value.hasPrefix("\"\"\"") || value.hasPrefix("'''") { return nil }
-            if value.hasPrefix("'") {
-                guard let closing = value.dropFirst().firstIndex(of: "'") else { return nil }
-                let literal = String(value[value.index(after: value.startIndex)..<closing])
-                return trailerIsValid(value[value.index(after: closing)...]) ? literal : nil
-            }
-            guard value.hasPrefix("\"") else { return nil }
-            return decodeBasicString(value)
+            return decodeString(rest.dropFirst().drop(while: { $0 == " " || $0 == "\t" }))
         }
         return nil
+    }
+
+    /// A TOML basic or literal string, optionally followed by a comment; nil for anything else.
+    static func decodeString(_ value: Substring) -> String? {
+        if value.hasPrefix("\"\"\"") || value.hasPrefix("'''") { return nil }
+        if value.hasPrefix("'") {
+            guard let closing = value.dropFirst().firstIndex(of: "'") else { return nil }
+            let literal = String(value[value.index(after: value.startIndex)..<closing])
+            return trailerIsValid(value[value.index(after: closing)...]) ? literal : nil
+        }
+        guard value.hasPrefix("\"") else { return nil }
+        return decodeBasicString(value)
     }
 
     private static func trailerIsValid(_ trailer: Substring) -> Bool {
@@ -693,6 +735,7 @@ final class HubDataRemover: HubDataRemoving {
                                          reason: HubDataRemovalReason.notCleared.text, settings: true))
             }
         }
+        keepOutsideCaches(plan, report: &report)
         return report
     }
 
@@ -725,7 +768,12 @@ final class HubDataRemover: HubDataRemoving {
             report.kept.append(.init(path: display(home: home, path), reason: HubDataRemovalReason.notDeleted.text,
                                      settings: true))
         }
+        keepOutsideCaches(plan, report: &report)
         return report
+    }
+
+    private func keepOutsideCaches(_ plan: HubDataRemovalPlan, report: inout HubDataRemovalReport) {
+        report.kept += plan.outsideCaches.map { HubDataRemovalKept(path: display(home: home, $0), reason: "") }
     }
 
     private func removeRoot(_ planned: HubDataRemovalPlan.Entry,

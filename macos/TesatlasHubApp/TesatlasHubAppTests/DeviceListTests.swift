@@ -359,6 +359,29 @@ final class DeviceListTests: XCTestCase {
         XCTAssertNil(plain.deviceList)
         XCTAssertFalse(labels(try XCTUnwrap(plain.window?.contentView)).contains("Paired devices"))
     }
+
+    func testAStartedServiceReadsBackupsAndDevicesAgainAndEndsThePendingRestart() throws {
+        let backend = FakeMaintenanceBackend()
+        backend.schedule = HubBackupSchedule(intervalHours: 24, keep: 7)
+        let details = ServiceDetailsWindowController(snapshot: .previewRunning,
+                                                     controller: HubController(environment: ["TESATLAS_HUB_UI_PREVIEW": "1"]),
+                                                     lifecycleActions: .init(start: {}, stop: {}, restart: {}),
+                                                     maintenance: backend)
+        defer { details.window?.close() }
+        details.reloadMaintenance()
+        let backups = try XCTUnwrap(details.backupSettings)
+        backups.keepStepper.integerValue = 9
+        backups.controlsChanged()
+        backups.saveButton.performClick(nil)
+        XCTAssertEqual(backups.scheduleState, .awaitingRestart)
+        let statusCalls = backend.statusCalls
+        let deviceListCalls = backend.deviceListCalls
+
+        details.serviceDidStart()
+        XCTAssertEqual(backups.scheduleState, .savedEffectUnknown, "the restart has happened")
+        XCTAssertEqual(backend.statusCalls, statusCalls + 1)
+        XCTAssertEqual(backend.deviceListCalls, deviceListCalls + 1)
+    }
 }
 
 private final class PairingSnapshotBackend: HubMaintenanceBackend {

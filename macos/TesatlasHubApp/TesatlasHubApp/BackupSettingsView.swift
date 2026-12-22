@@ -101,6 +101,11 @@ final class BackupSettingsView: NSView {
 
     // MARK: Loading
 
+    /// Hub started again, so a saved schedule no longer waits for a restart.
+    func serviceDidStart() {
+        scheduleState = .savedEffectUnknown
+    }
+
     /// Reads the configuration and asks the service for its backup state.
     func reload() {
         let request = beginSettingsWork()

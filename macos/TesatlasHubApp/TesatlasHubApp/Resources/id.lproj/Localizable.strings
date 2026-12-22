@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Bantuan Tesatlas Hub";
 "hub.AppDelegate.227.53" = "Konfigurasi pengembangan lokal ditolak";
 "hub.AppDelegate.229.54" = "Keluar";
-"hub.AppDelegate.332.71" = "Ringkasan menampilkan kondisi Hub sekilas. Bagian Kendaraan memuat status dan perintah kendaraan. Aktivitas mengumpulkan peristiwa terbaru, sedangkan Pengaturan memuat koneksi, diagnostik, impor, dan detail layanan.";
+"hub.AppDelegate.332.71" = "Ringkasan menampilkan kondisi Hub sekilas. Aktivitas mengumpulkan peristiwa terbaru, sedangkan Pengaturan memuat koneksi, diagnostik, impor, dan detail layanan.";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "Lihat Lisensi";
 "hub.AppDelegate.349.76" = "Sumber Kode yang Bersesuaian";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub siap";
 "hub.OnboardingWindowController.602.1926" = "Pengumpul telemetri Tesla Anda sendiri, berjalan secara privat di Mac ini.";
 "hub.OnboardingWindowController.604.1927" = "Siapkan Hub baru atau pindahkan riwayat Anda dari aplikasi sumber.";
-"hub.OnboardingWindowController.606.1928" = "Untuk memulai, masuk dengan akun pemilik Tesla. Fleet Telemetry tersedia jika lebih disukai.";
+"hub.OnboardingWindowController.606.1928" = "Untuk memulai, masuk dengan akun pemilik Tesla.";
 "hub.OnboardingWindowController.608.1929" = "Buat aplikasi Tesla Fleet, lalu tempelkan kredensialnya di bawah ini.";
 "hub.OnboardingWindowController.612.1931" = "Hubungkan ke server aplikasi sumber untuk mengimpor riwayat kendaraannya.";
 "hub.OnboardingWindowController.614.1932" = "Memastikan semuanya tersambung dengan benar.";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hub tidak dimulai, dan penghapusan proses mulai yang belum selesai gagal: %1$@ Tekan “Hubungkan Tesla” untuk menyelesaikan penghapusan.";
 
 "hub.signIn.idle.title" = "Hub sudah disiapkan dan berjalan di Mac ini";
-"hub.signIn.idle.detail" = "Masuk ke Tesla hanya dibuka selama jendela pengumpulan, dan Anda akan diberi tahu saat jendela dibuka. Menutup jendela ini membuat Hub tetap berjalan.";
+"hub.signIn.idle.detail" = "Masuk ke Tesla hanya dibuka selama jendela pengumpulan. Menutup jendela ini membuat Hub tetap berjalan.";
 "hub.signIn.pageSubtitle" = "Masuk dengan Tesla selagi jendela pengumpulan terbuka.";
 "hub.signIn.privacy" = "Kata sandi Tesla Anda hanya dikirim ke Tesla. Hub menyimpan login sendiri, dienkripsi di Mac ini.";
 "hub.signIn.fleetDetail" = "API streaming resmi Tesla, dengan aplikasi Fleet API milik Anda sendiri.";

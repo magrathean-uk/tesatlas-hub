@@ -333,6 +333,111 @@ final class OnboardingWindowControllerTests: XCTestCase {
         XCTAssertTrue(written.contains("[collector.legacy_auth]\nenabled = false"))
         let mode = try FileManager.default.attributesOfItem(atPath: config.path)[.posixPermissions] as? NSNumber
         XCTAssertEqual(mode?.intValue, 0o600)
+
+        // A later check that succeeds clears the error of the earlier one.
+        runner.results["source-check"] = .success(OwnerRunner.historyCompatible)
+        onboarding.checkLocalHistoryForTests()
+        spinUntil(3) { onboarding.continueTitleForTests == "Import History" }
+        XCTAssertEqual(onboarding.continueTitleForTests, "Import History")
+        XCTAssertNil(view(in: content, identifier: "onboarding.notice.error"))
+    }
+
+    private func firstRunFromWelcome(_ runner: OwnerRunner, home: URL) throws
+        -> (dashboard: MainWindowController, onboarding: OnboardingWindowController, content: NSView) {
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let controller = HubController(environment: [:], commandRunner: runner,
+                                       serviceRunner: DeleteScriptedService(),
+                                       homeDirectory: home, serviceInstalledOverride: false)
+        let dashboard = MainWindowController(controller: controller)
+        let onboarding = try XCTUnwrap(dashboard.showFirstRunOnboarding())
+        let content = try XCTUnwrap(onboarding.window?.contentView)
+        XCTAssertEqual(onboarding.currentRoute, .welcome)
+        spinUntil(3) { controller.lifecycleCapabilities.isIdle }
+        onboarding.continueForTests()
+        try XCTUnwrap(buttons(in: content).first { $0.title == "Import History…" }).performClick(nil)
+        onboarding.continueForTests()
+        XCTAssertEqual(onboarding.currentRoute, .migration)
+        return (dashboard, onboarding, content)
+    }
+
+    func testFirstRunReachesTheServerFormAndGoesBackFromTheHistoryPage() throws {
+        let home = HubTestScratch.directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let (dashboard, onboarding, content) = try firstRunFromWelcome(OwnerRunner(), home: home)
+        defer { onboarding.close(); dashboard.close() }
+
+        let localHistory = try XCTUnwrap(view(in: content, identifier: "onboarding.local-history") as? NSButton)
+        XCTAssertEqual(localHistory.state, .on)
+        localHistory.performClick(nil)
+        XCTAssertNotNil(view(in: content, identifier: "onboarding.source-server"), "the server form is reachable")
+        XCTAssertFalse(onboarding.backHiddenForTests)
+        onboarding.backForTests()
+        XCTAssertEqual(onboarding.currentRoute, .choose)
+    }
+
+    func testLeavingTheHistoryPageRemovesOnlyTheUntouchedHistoryProfile() throws {
+        let home = HubTestScratch.directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let runner = OwnerRunner()
+        runner.results["source-check"] = .failure(HubActionError.commandFailed("PostgreSQL could not be reached."))
+        let (dashboard, onboarding, content) = try firstRunFromWelcome(runner, home: home)
+        defer { onboarding.close(); dashboard.close() }
+        let config = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml")
+        func checkOnce() {
+            onboarding.configureLocalHistoryForTests(source: "postgresql://fixture_reader@127.0.0.1/history",
+                                                     carID: "101", passwordFile: "/synthetic/password")
+            onboarding.checkLocalHistoryForTests()
+            spinUntil(3) { !onboarding.isBusyForTests }
+            XCTAssertTrue(FileManager.default.fileExists(atPath: config.path), "the check saves the profile")
+        }
+
+        // The server form must not run on the history-only profile.
+        checkOnce()
+        try XCTUnwrap(view(in: content, identifier: "onboarding.local-history") as? NSButton).performClick(nil)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: config.path))
+
+        // Neither must a new installation.
+        checkOnce()
+        onboarding.backForTests()
+        try XCTUnwrap(buttons(in: content).first { $0.title == "New installation" }).performClick(nil)
+        onboarding.continueForTests()
+        XCTAssertEqual(onboarding.currentRoute, .provider)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: config.path))
+
+        // A profile the owner has changed stays.
+        onboarding.navigate(to: .migration)
+        checkOnce()
+        let edited = try String(contentsOf: config, encoding: .utf8) + "# kept by hand\n"
+        try Data(edited.utf8).write(to: config)
+        try XCTUnwrap(view(in: content, identifier: "onboarding.local-history") as? NSButton).performClick(nil)
+        XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), edited)
+    }
+
+    func testTheFooterNamesTheRunningOperation() throws {
+        let controller = HubController(environment: ["TESATLAS_HUB_UI_PREVIEW": "1"])
+        let onboarding = OnboardingWindowController(controller: controller, onComplete: { _ in })
+        defer { onboarding.close() }
+        let content = try XCTUnwrap(onboarding.window?.contentView)
+        func visibleTexts() -> [String] {
+            content.layoutSubtreeIfNeeded()
+            return labels(in: content).filter { !$0.isHidden }.map(\.stringValue)
+        }
+        XCTAssertFalse(visibleTexts().contains("Starting Hub…"))
+        onboarding.setBusy(true, operation: .starting)
+        XCTAssertTrue(visibleTexts().contains("Starting Hub…"))
+        onboarding.setBusy(false)
+        XCTAssertFalse(visibleTexts().contains("Starting Hub…"))
+    }
+
+    func testTheLoginPasswordHelperIsRemovedAndTheDatabasePasswordKept() throws {
+        let folder = HubTestScratch.directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for name in ["ssh-password", "ssh-askpass", "postgres-password"] {
+            try Data("synthetic".utf8).write(to: folder.appendingPathComponent(name))
+        }
+        SourceServerImporter.removePasswordHelper(in: folder)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["postgres-password"])
     }
 
     func testFirstRunKeepsDashboardAndPresentsNonDismissibleOnboarding() throws {
@@ -1721,7 +1826,7 @@ final class OnboardingWindowControllerTests: XCTestCase {
         XCTAssertEqual(onboarding.currentRoute, .legacy)
         let shown = labels(in: root).map(\.stringValue)
         XCTAssertTrue(shown.contains(heading))
-        XCTAssertTrue(shown.contains("Tesla sign-in opens only during a collection window, and you will be told when one opens. Closing this window leaves Hub running."))
+        XCTAssertTrue(shown.contains("Tesla sign-in opens only during a collection window. Closing this window leaves Hub running."))
         XCTAssertFalse(shown.contains("Sign-in needs an open collection window. Open a window, then sign in again."),
                        "no error line")
         XCTAssertNil(view(in: try XCTUnwrap(root), identifier: "onboarding.notice.error"))

@@ -113,6 +113,12 @@ final class ServiceDetailsWindowController: NSWindowController, NSWindowDelegate
         loadMaintenanceIfReady()
     }
 
+    /// What the page read before Hub started, or failed to read while it was stopped, is out of date.
+    func serviceDidStart() {
+        backupSettings?.serviceDidStart()
+        reloadMaintenance()
+    }
+
     private func loadMaintenanceIfReady() {
         guard maintenanceRequested, maintenanceReady, !maintenanceLoaded,
               backupSettings != nil || deviceList != nil || historyRepairs != nil else { return }

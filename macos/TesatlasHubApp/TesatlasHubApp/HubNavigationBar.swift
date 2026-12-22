@@ -5,6 +5,8 @@ import AppKit
 struct HubAddressLookupPreference: Equatable {
     let enabled: Bool
     let appliesAfterRestart: Bool
+    /// Who receives the positions: the provider Hub offers, or the host of the owner's own endpoint.
+    var provider = HubController.addressLookupProviderName
 }
 
 struct HubNavigationActions {
@@ -500,9 +502,7 @@ final class HubSettingsView: HubCompactPageView {
         importRow.identifier = NSUserInterfaceItemIdentifier("hub.settings.import-history")
         addressLookupRow = HubPageRowView(symbol: "mappin.and.ellipse",
                                           title: HubL10n.text("hub.settings.addressLookup.title", fallback: "Address lookup"),
-                                          detail: HubL10n.format("hub.settings.addressLookup.detail",
-                                                                 fallback: "When on, positions are sent to %1$@.",
-                                                                 arguments: [HubController.addressLookupProviderName]),
+                                          detail: Self.addressLookupDetail(provider: HubController.addressLookupProviderName),
                                           target: self, action: #selector(addressLookupPressed(_:)))
         addressLookupRow.identifier = NSUserInterfaceItemIdentifier("hub.settings.address-lookup")
         addSection(title: HubL10n.text("hub.HubNavigationBar.467.1505", fallback: "Connections & data"),
@@ -545,10 +545,11 @@ final class HubSettingsView: HubCompactPageView {
             let choice = lookup.enabled
                 ? HubL10n.text("hub.settings.addressLookup.on", fallback: "On")
                 : HubL10n.text("hub.settings.addressLookup.off", fallback: "Off")
+            addressLookupRow.detail = Self.addressLookupDetail(provider: lookup.provider)
             addressLookupRow.value = addressLookupValue(choice, pending: lookup.appliesAfterRestart)
         }
         serviceRow.value = snapshot.checkingStatus ? "Checking Hub" : snapshot.statusTitle
-        serviceRow.tone = snapshot.betweenWindows != nil ? .neutral
+        serviceRow.tone = snapshot.checkingStatus || snapshot.betweenWindows != nil ? .neutral
             : snapshot.needsCollectionAttention ? .danger
             : snapshot.health == .running ? .success
             : (snapshot.health == .degraded ? .danger : .warning)
@@ -567,11 +568,11 @@ final class HubSettingsView: HubCompactPageView {
         let lookup = actions.addressLookupPreference()
         let menu = NSMenu(title: HubL10n.text("hub.settings.addressLookup.title", fallback: "Address lookup"))
         let off = NSMenuItem(title: HubL10n.text("hub.settings.addressLookup.turnOff",
-                                                 fallback: "Off: no positions leave this Mac"),
+                                                 fallback: "Off: address lookup sends no positions"),
                              action: #selector(addressLookupOffChosen), keyEquivalent: "")
         let on = NSMenuItem(title: HubL10n.format("hub.settings.addressLookup.turnOn",
                                                   fallback: "On: send positions to %1$@",
-                                                  arguments: [HubController.addressLookupProviderName]),
+                                                  arguments: [lookup?.provider ?? HubController.addressLookupProviderName]),
                             action: #selector(addressLookupOnChosen), keyEquivalent: "")
         if let lookup {
             let selected = lookup.enabled ? on : off
@@ -583,6 +584,11 @@ final class HubSettingsView: HubCompactPageView {
             menu.addItem(item)
         }
         return menu
+    }
+
+    private static func addressLookupDetail(provider: String) -> String {
+        HubL10n.format("hub.settings.addressLookup.detail",
+                       fallback: "When on, positions are sent to %1$@.", arguments: [provider])
     }
 
     private func addressLookupValue(_ choice: String, pending: Bool) -> String {

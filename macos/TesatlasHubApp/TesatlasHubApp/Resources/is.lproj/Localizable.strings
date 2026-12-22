@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Hjálp fyrir Tesatlas Hub";
 "hub.AppDelegate.227.53" = "Staðbundinn þróunarhamur var ekki virkjaður.";
 "hub.AppDelegate.229.54" = "Hætta";
-"hub.AppDelegate.332.71" = "Yfirlit sýnir stöðu Hub í hnotskurn. Í Ökutæki eru staða og skipanir. Virkni safnar nýlegum atvikum á einn stað og Stillingar hafa tengingar, greiningar, innflutning og þjónustuupplýsingar.";
+"hub.AppDelegate.332.71" = "Yfirlit sýnir stöðu Hub í hnotskurn. Virkni safnar nýlegum atvikum á einn stað og Stillingar hafa tengingar, greiningar, innflutning og þjónustuupplýsingar.";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "Skoða notkunarleyfi";
 "hub.AppDelegate.349.76" = "Corresponding Source";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub er tilbúinn";
 "hub.OnboardingWindowController.602.1926" = "Þinn eigin Tesla-gagnasafnari fyrir fjarmælingar, sem keyrir staðbundið á þessum Mac.";
 "hub.OnboardingWindowController.604.1927" = "Settu upp nýjan Hub eða færðu ferilinn þinn úr upprunaforritinu.";
-"hub.OnboardingWindowController.606.1928" = "Skráðu þig inn með Tesla-eigandareikningnum þínum til að byrja. Fleet Telemetry er í boði ef þú kýst það frekar.";
+"hub.OnboardingWindowController.606.1928" = "Skráðu þig inn með Tesla-eigandareikningnum þínum til að byrja.";
 "hub.OnboardingWindowController.608.1929" = "Búðu til Tesla Fleet-forrit og límdu síðan aðgangsupplýsingar þess hér að neðan.";
 "hub.OnboardingWindowController.612.1931" = "Tengstu upprunaþjóninum þínum til að flytja inn feril ökutækisins.";
 "hub.OnboardingWindowController.614.1932" = "Athuga hvort allt sé rétt tengt.";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hub ræstist ekki og ekki tókst að fjarlægja ókláraða ræsingu: %1$@ Smelltu á „Tengja Tesla“ til að ljúka við að fjarlægja hana.";
 
 "hub.signIn.idle.title" = "Hub er uppsett og í gangi á þessum Mac";
-"hub.signIn.idle.detail" = "Innskráning hjá Tesla opnast aðeins meðan söfnunargluggi er opinn og þú færð tilkynningu þegar hann opnast. Ef þú lokar þessum glugga heldur Hub áfram að keyra.";
+"hub.signIn.idle.detail" = "Innskráning hjá Tesla opnast aðeins meðan söfnunargluggi er opinn. Ef þú lokar þessum glugga heldur Hub áfram að keyra.";
 "hub.signIn.pageSubtitle" = "Skráðu þig inn hjá Tesla á meðan söfnunargluggi er opinn.";
 "hub.signIn.privacy" = "Tesla-lykilorðið þitt fer aðeins til Tesla. Hub heldur eigin innskráningu, dulkóðaðri á þessum Mac.";
 "hub.signIn.fleetDetail" = "Opinbert streymisviðmót Tesla með þínu eigin Fleet API-forriti.";

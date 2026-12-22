@@ -98,6 +98,50 @@ final class HubDataRemovalTests: XCTestCase {
         try assertRefused(guarded, containing: "looks like a Hub backup. Move it out of the Hub folder first")
     }
 
+    func testTheServiceCacheFolderIsDeletedUnderBothNames() throws {
+        let fixture = try makeFixture()
+        try fixture.populate()
+        let names = ["TesatlasHub", try XCTUnwrap(HubRenameMigration.earlier("TesatlasHub"))]
+        let folders = names.map { fixture.library.appendingPathComponent("Caches/\($0)", isDirectory: true) }
+        for folder in folders {
+            let tiles = folder.appendingPathComponent("terrain", isDirectory: true)
+            try FileManager.default.createDirectory(at: tiles, withIntermediateDirectories: true)
+            try Data("tile".utf8).write(to: tiles.appendingPathComponent("0.bin"))
+        }
+        let remover = Seams(fixture: fixture).remover()
+        let report = remover.delete(try remover.check())
+        for folder in folders {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), folder.lastPathComponent)
+        }
+        XCTAssertTrue(report.kept.isEmpty, "\(report.kept)")
+    }
+
+    func testAConfiguredCacheOutsideTheHubFoldersIsNamedAndNeverDeleted() throws {
+        let fixture = try makeFixture()
+        try fixture.populate()
+        let tiles = fixture.root.appendingPathComponent("elsewhere/tiles", isDirectory: true)
+        try FileManager.default.createDirectory(at: tiles, withIntermediateDirectories: true)
+        let file = tiles.appendingPathComponent("0.bin")
+        try Data("tile".utf8).write(to: file)
+        try fixture.writeConfig("""
+        data_dir = \(HubController.tomlBasicString(fixture.d1.path + "/data"))
+
+        [terrain]
+        cache_dir = \(HubController.tomlBasicString(tiles.path))
+
+        """)
+        let remover = Seams(fixture: fixture).remover()
+        let report = remover.delete(try remover.check())
+
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "tile")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.d1.path), "the Hub's own folder is deleted")
+        XCTAssertEqual(report.kept.count, 1, "\(report.kept)")
+        XCTAssertTrue(try XCTUnwrap(report.kept.first).path.hasSuffix("elsewhere/tiles"))
+        let alert = MainWindowController.deleteFinalMessage(report: report, olderInstallerPresent: false)
+        XCTAssertTrue(alert.informativeText.contains("elsewhere/tiles."), alert.informativeText)
+        XCTAssertFalse(alert.informativeText.contains("()"), alert.informativeText)
+    }
+
     func testNeighboursStayByteIdentical() throws {
         let fixture = try makeFixture()
         try fixture.populate()

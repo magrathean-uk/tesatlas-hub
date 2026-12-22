@@ -21,7 +21,7 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
     private var utilityToolbar: HubUtilityToolbar?
     private let rawScroll = NSScrollView()
     private let rawDisclosure = HubActionButton(title: HubL10n.text("hub.DiagnosticsWindowController.20.203", fallback: "Show raw redacted report"), target: nil, action: nil)
-    private let runButton = HubActionButton(title: HubL10n.text("hub.DiagnosticsWindowController.21.204", fallback: "Run Again"), target: nil, action: nil)
+    private let runButton = HubActionButton(title: HubL10n.text("hub.HubDashboardView.99.1355", fallback: "Run Diagnostics"), target: nil, action: nil)
     private let copyButton = HubActionButton(title: HubL10n.text("hub.DiagnosticsWindowController.22.205", fallback: "Copy Report"), target: nil, action: nil)
     private let saveButton = HubActionButton(title: HubL10n.text("hub.DiagnosticsWindowController.23.206", fallback: "Save Report…"), target: nil, action: nil)
     private var latestReport: String?
@@ -57,6 +57,7 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
             window?.toolbar = utilityToolbar?.toolbar
             window?.toolbarStyle = .expanded
         }
+        runButton.identifier = NSUserInterfaceItemIdentifier("hub.diagnostics.run")
         showInitialSummary()
         // Whether Run is offered follows the lifecycle owner (R-E1F6-15).
         lifecycleObservation = controller.observeLifecycle { [weak self] _ in
@@ -208,6 +209,7 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
                                                        count: rows.count, one: "%1$d of %2$d check passed.",
                                                        other: "%1$d of %2$d checks passed.")
             render(rows: rows)
+            showRunAgainTitle()
             copyButton.isEnabled = true
             saveButton.isEnabled = true
         } else {
@@ -249,6 +251,7 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
                 let safeReport = Self.shareableReport(report)
                 self.latestReport = safeReport
                 self.rawTextView.string = safeReport
+                self.showRunAgainTitle()
                 let rows = HubDiagnosticsPresentation.rows(from: safeReport)
                 self.render(rows: rows)
                 let lead = HubDiagnosticsPresentation.leadSummary(rows: rows, ranAt: Date(), now: Date())
@@ -270,6 +273,10 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private func showRunAgainTitle() {
+        runButton.title = HubL10n.text("hub.DiagnosticsWindowController.21.204", fallback: "Run Again")
+    }
+
     static func shareableReport(_ report: String) -> String {
         HubShareRedactor.redact(report)
     }
@@ -280,7 +287,21 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
             rowsStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
         }
-        if rows.isEmpty {
+        if rows.isEmpty && operationInProgress {
+            let spinner = NSProgressIndicator()
+            spinner.style = .spinning
+            spinner.controlSize = .small
+            spinner.startAnimation(nil)
+            let checking = NSTextField(labelWithString: HubL10n.text("hub.OnboardingWindowController.927.2001", fallback: "Checking…"))
+            checking.textColor = HubPalette.mutedForeground
+            checking.font = .systemFont(ofSize: 12)
+            let holder = NSStackView(views: [spinner, checking])
+            holder.spacing = 8
+            holder.alignment = .centerY
+            holder.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+            rowsStack.addArrangedSubview(holder)
+            holder.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
+        } else if rows.isEmpty {
             let empty = NSTextField(wrappingLabelWithString: HubL10n.text("hub.DiagnosticsWindowController.246.232", fallback: "Run diagnostics to view completed checks."))
             empty.textColor = HubPalette.mutedForeground
             empty.font = .systemFont(ofSize: 12)

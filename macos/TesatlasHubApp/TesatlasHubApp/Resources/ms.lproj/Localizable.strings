@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Bantuan Tesatlas Hub";
 "hub.AppDelegate.227.53" = "Konfigurasi pembangunan Hub setempat ditolak";
 "hub.AppDelegate.229.54" = "Keluar";
-"hub.AppDelegate.332.71" = "Gambaran Keseluruhan menunjukkan kesihatan Hub sekilas pandang. Kenderaan mengandungi status dan arahan. Aktiviti mengumpulkan peristiwa terkini, manakala Tetapan mengandungi sambungan, diagnostik, import dan butiran perkhidmatan.";
+"hub.AppDelegate.332.71" = "Gambaran Keseluruhan menunjukkan kesihatan Hub sekilas pandang. Aktiviti mengumpulkan peristiwa terkini, manakala Tetapan mengandungi sambungan, diagnostik, import dan butiran perkhidmatan.";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "Lihat Lesen";
 "hub.AppDelegate.349.76" = "Corresponding Source";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub sedia";
 "hub.OnboardingWindowController.602.1926" = "Pengumpul telemetri Tesla milik anda sendiri, berjalan secara peribadi pada Mac ini.";
 "hub.OnboardingWindowController.604.1927" = "Sediakan Hub baharu atau pindahkan sejarah anda daripada aplikasi sumber.";
-"hub.OnboardingWindowController.606.1928" = "Untuk bermula, log masuk dengan akaun pemilik Tesla anda. Fleet Telemetry tersedia jika anda lebih suka.";
+"hub.OnboardingWindowController.606.1928" = "Untuk bermula, log masuk dengan akaun pemilik Tesla anda.";
 "hub.OnboardingWindowController.608.1929" = "Cipta aplikasi Tesla Fleet, kemudian tampal kredensialnya di bawah.";
 "hub.OnboardingWindowController.612.1931" = "Sambung ke pelayan aplikasi sumber untuk mengimport sejarah kenderaannya.";
 "hub.OnboardingWindowController.614.1932" = "Memastikan semuanya dikonfigurasikan dengan betul.";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hub tidak bermula, dan pengalihan permulaan yang belum selesai gagal: %1$@ Tekan “Sambungkan Tesla” untuk menyelesaikan pengalihan.";
 
 "hub.signIn.idle.title" = "Hub telah disediakan dan sedang berjalan pada Mac ini";
-"hub.signIn.idle.detail" = "Log masuk Tesla hanya dibuka semasa tetingkap pengumpulan, dan anda akan dimaklumkan apabila tetingkap dibuka. Menutup tetingkap ini membiarkan Hub terus berjalan.";
+"hub.signIn.idle.detail" = "Log masuk Tesla hanya dibuka semasa tetingkap pengumpulan. Menutup tetingkap ini membiarkan Hub terus berjalan.";
 "hub.signIn.pageSubtitle" = "Log masuk ke Tesla semasa tetingkap pengumpulan dibuka.";
 "hub.signIn.privacy" = "Kata laluan Tesla anda hanya dihantar kepada Tesla. Hub menyimpan log masuknya sendiri, disulitkan pada Mac ini.";
 "hub.signIn.fleetDetail" = "API penstriman rasmi Tesla, dengan aplikasi Fleet API anda sendiri.";

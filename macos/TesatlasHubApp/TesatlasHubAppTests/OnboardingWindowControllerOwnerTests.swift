@@ -383,7 +383,7 @@ extension OnboardingWindowControllerTests {
         let diagnostics = DiagnosticsWindowController(controller: harness.controller)
         let logs = LogsWindowController(controller: harness.controller)
         let details = try XCTUnwrap(harness.window.showServiceDetails())
-        let runButton = try XCTUnwrap(harness.buttons(in: diagnostics.window?.contentView).first { $0.title == "Run Again" })
+        let runButton = try XCTUnwrap(harness.buttons(in: diagnostics.window?.contentView).first { $0.identifier?.rawValue == "hub.diagnostics.run" })
         let item = try XCTUnwrap(logs.secondaryActionsMenu.items.first { $0.title == "Run Diagnostics" })
         spinUntil(3) { item.isEnabled }
         let statusBefore = harness.runner.count("status")
@@ -416,7 +416,7 @@ extension OnboardingWindowControllerTests {
             .compactMap { harness.detailsButton($0, in: details.window?.contentView) }
             .allSatisfy { !$0.isEnabled }, "a new Details window starts disabled")
         let diagnostics = DiagnosticsWindowController(controller: harness.controller)
-        let run = harness.buttons(in: diagnostics.window?.contentView).first { $0.title == "Run Again" }
+        let run = harness.buttons(in: diagnostics.window?.contentView).first { $0.identifier?.rawValue == "hub.diagnostics.run" }
         XCTAssertEqual(run?.isEnabled, false, "a new Diagnostics window starts disabled")
         let logs = LogsWindowController(controller: harness.controller)
         let item = try XCTUnwrap(logs.secondaryActionsMenu.items.first { $0.title == "Run Diagnostics" })
@@ -488,7 +488,7 @@ extension OnboardingWindowControllerTests {
         defer { diagnosticsHarness.tearDown() }
         diagnosticsHarness.service.hold("pause")
         let diagnostics = DiagnosticsWindowController(controller: diagnosticsHarness.controller)
-        let run = try XCTUnwrap(diagnosticsHarness.buttons(in: diagnostics.window?.contentView).first { $0.title == "Run Again" })
+        let run = try XCTUnwrap(diagnosticsHarness.buttons(in: diagnostics.window?.contentView).first { $0.identifier?.rawValue == "hub.diagnostics.run" })
         spinUntil(2) { run.isEnabled }
         run.performClick(nil)
         let diagnosticsWindow = try XCTUnwrap(diagnostics.window)

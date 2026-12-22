@@ -968,7 +968,7 @@ final class HubControllerTests: XCTestCase {
         wait(for: [initialStatus], timeout: 1)
         dashboard.showEmbeddedDiagnostics()
         let root = try XCTUnwrap(dashboard.window?.contentView)
-        let run = try XCTUnwrap(buttons(in: root).first { $0.title == "Run Again" })
+        let run = try XCTUnwrap(buttons(in: root).first { $0.identifier?.rawValue == "hub.diagnostics.run" })
         let back = try XCTUnwrap(buttons(in: root).first { $0.title == "Back" })
         let overview = try XCTUnwrap(buttons(in: root).first { $0.title == "Overview" })
 
@@ -1085,7 +1085,7 @@ final class HubControllerTests: XCTestCase {
         let diagnostics = DiagnosticsWindowController(controller: controller)
         let root = try XCTUnwrap(diagnostics.window?.contentView)
 
-        try XCTUnwrap(buttons(in: root).first { $0.title == "Run Again" }).performClick(nil)
+        try XCTUnwrap(buttons(in: root).first { $0.identifier?.rawValue == "hub.diagnostics.run" }).performClick(nil)
         wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             self.descendantViews(in: root).contains { $0.identifier?.rawValue == "hub.diagnostics.row" }
         }, object: nil)], timeout: 3)
@@ -1112,6 +1112,53 @@ final class HubControllerTests: XCTestCase {
         wait(for: [rendered], timeout: 1)
     }
 
+    func testDiagnosticsOffersAFirstRunShowsProgressAndThenARepeat() throws {
+        let runner = CommandMapRunner(responses: [
+            "doctor": .success("{\"status\":\"ok\"}"),
+            "preflight": .success("{\"status\":\"ready\"}"),
+            "status": .success("{\"status\":\"ok\"}")
+        ])
+        let controller = HubController(commandRunner: runner,
+                                       serviceRunner: ScriptedService(events: EventRecorder()),
+                                       homeDirectory: HubTestScratch.fixtureRoot("testDiagnosticsOffersAFirstRunShowsProgressAndThenARepeat"),
+                                       serviceInstalledOverride: false)
+        let diagnostics = DiagnosticsWindowController(controller: controller)
+        let root = try XCTUnwrap(diagnostics.window?.contentView)
+        let run = try XCTUnwrap(buttons(in: root).first { $0.identifier?.rawValue == "hub.diagnostics.run" })
+        XCTAssertEqual(run.title, "Run Diagnostics")
+
+        run.performClick(nil)
+        let during = labels(in: root).map(\.stringValue)
+        XCTAssertTrue(during.contains("Checking…"), "\(during)")
+        XCTAssertFalse(during.contains("Run diagnostics to view completed checks."), "\(during)")
+
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in run.title == "Run Again" }, object: nil)],
+             timeout: 3)
+        XCTAssertFalse(labels(in: root).contains { $0.stringValue == "Checking…" })
+    }
+
+    func testTheFirstStatusCheckOffersNoRepairAndIsNotShownAsAFailure() {
+        func shown(_ snapshot: HubSnapshot) -> Set<String> {
+            let dashboard = HubDashboardView(actions: .noOp)
+            dashboard.apply(snapshot: snapshot, transition: nil, activity: [])
+            return Set(buttons(in: dashboard).filter { !$0.isHidden }.map(\.title))
+        }
+        func serviceTone(_ snapshot: HubSnapshot, value: String) -> HubStatusTone? {
+            let settings = HubSettingsView(actions: .noOp)
+            settings.apply(snapshot: snapshot)
+            return descendantViews(in: settings).compactMap { $0 as? HubStatusRowView }
+                .first { $0.value == value }?.statusTone
+        }
+        let repairs: Set = ["Stop Hub…", "Restart Hub", "Run Diagnostics"]
+        var snapshot = HubSnapshot.previewRunning
+        snapshot.health = .degraded
+        XCTAssertTrue(shown(snapshot).isSuperset(of: repairs), "a known fault offers the repairs")
+
+        snapshot.checkingStatus = true
+        XCTAssertTrue(shown(snapshot).isDisjoint(with: repairs))
+        XCTAssertEqual(serviceTone(snapshot, value: "Checking Hub"), .neutral)
+    }
+
     func testDiagnosticsRerunClearsPreviouslyRenderedRawAndStructuredReport() throws {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
@@ -1126,7 +1173,7 @@ final class HubControllerTests: XCTestCase {
                                        serviceInstalledOverride: false)
         let diagnostics = DiagnosticsWindowController(controller: controller)
         let root = try XCTUnwrap(diagnostics.window?.contentView)
-        let run = try XCTUnwrap(buttons(in: root).first { $0.title == "Run Again" })
+        let run = try XCTUnwrap(buttons(in: root).first { $0.identifier?.rawValue == "hub.diagnostics.run" })
 
         run.performClick(nil)
         // NSStackView detaches hidden arranged views; disclose the report before
@@ -1273,7 +1320,7 @@ final class HubControllerTests: XCTestCase {
             pasteboard: pasteboard
         )
         let root = try XCTUnwrap(diagnostics.window?.contentView)
-        try XCTUnwrap(buttons(in: root).first { $0.title == "Run Again" }).performClick(nil)
+        try XCTUnwrap(buttons(in: root).first { $0.identifier?.rawValue == "hub.diagnostics.run" }).performClick(nil)
         wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             self.descendantViews(in: root).compactMap { $0 as? NSTextView }.contains {
                 $0.identifier?.rawValue == "hub.diagnostics.raw-report"

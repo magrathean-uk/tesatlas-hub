@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Tesatlas Hub žinynas";
 "hub.AppDelegate.227.53" = "Vietinio Hub kūrimo konfigūracija atmesta";
 "hub.AppDelegate.229.54" = "Baigti";
-"hub.AppDelegate.332.71" = "Apžvalgoje iš karto matoma Hub būsena. Skiltyje „Transporto priemonės“ pateikiama būsena ir komandos. Skiltyje „Veikla“ rodomi naujausi įvykiai, o skiltyje „Nuostatos“ – ryšiai, diagnostika, importavimas ir paslaugos informacija.";
+"hub.AppDelegate.332.71" = "Apžvalgoje iš karto matoma Hub būsena. Skiltyje „Veikla“ rodomi naujausi įvykiai, o skiltyje „Nuostatos“ – ryšiai, diagnostika, importavimas ir paslaugos informacija.";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "Peržiūrėti licenciją";
 "hub.AppDelegate.349.76" = "Atitinkamas šaltinis";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub paruoštas";
 "hub.OnboardingWindowController.602.1926" = "Jūsų privatus „Tesla“ telemetrijos rinktuvas, veikiantis šiame Mac kompiuteryje.";
 "hub.OnboardingWindowController.604.1927" = "Nustatykite naują Hub arba perkelkite istoriją iš šaltinio programos.";
-"hub.OnboardingWindowController.606.1928" = "Norėdami pradėti, prisijunkite su savo „Tesla“ savininko paskyra. Jei norite, galima naudoti ir Fleet Telemetry.";
+"hub.OnboardingWindowController.606.1928" = "Norėdami pradėti, prisijunkite su savo „Tesla“ savininko paskyra.";
 "hub.OnboardingWindowController.608.1929" = "Sukurkite Tesla Fleet programą ir įklijuokite jos prisijungimo duomenis žemiau.";
 "hub.OnboardingWindowController.612.1931" = "Prisijunkite prie šaltinio programos serverio, kad importuotumėte transporto priemonių istoriją.";
 "hub.OnboardingWindowController.614.1932" = "Tikrinama, ar viskas tinkamai paruošta.";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hub nepasileido, o nebaigto paleidimo pašalinti nepavyko: %1$@ Norėdami užbaigti šalinimą, paspauskite mygtuką Prijungti „Tesla“.";
 
 "hub.signIn.idle.title" = "Hub nustatytas ir veikia šiame Mac kompiuteryje";
-"hub.signIn.idle.detail" = "Prisijungimas prie „Tesla“ atsidaro tik veikiant rinkimo langui, o kai jis atsidarys, būsite informuoti. Uždarius šį langą, Hub toliau veikia.";
+"hub.signIn.idle.detail" = "Prisijungimas prie „Tesla“ atsidaro tik veikiant rinkimo langui. Uždarius šį langą, Hub toliau veikia.";
 "hub.signIn.pageSubtitle" = "Prisijunkite prie „Tesla“, kol atidarytas rinkimo langas.";
 "hub.signIn.privacy" = "Jūsų „Tesla“ slaptažodis siunčiamas tik „Tesla“. Hub saugo savo prisijungimą, užšifruotą šiame Mac kompiuteryje.";
 "hub.signIn.fleetDetail" = "Oficiali „Tesla“ srautinių duomenų API su jūsų pačių „Fleet API“ programa.";
