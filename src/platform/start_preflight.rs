@@ -699,5 +699,11 @@ mod tests {
         std::fs::create_dir(&unreadable).expect("folder");
         std::fs::write(unreadable.join("hub.sqlite"), [b'x'; 4096]).expect("not a database");
         assert_eq!(stored_schema_version(&unreadable), None);
+        // Never a number the package could take for unchanged data.
+        let refusal = start_preflight(&never_configured(&unreadable)).expect_err("not a database").to_string();
+        assert!(
+            refusal.ends_with(&format!(" (schema stored=unknown supported={supported})")),
+            "{refusal}"
+        );
     }
 }
