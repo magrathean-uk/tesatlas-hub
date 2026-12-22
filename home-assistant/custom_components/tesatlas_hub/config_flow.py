@@ -30,6 +30,7 @@ from .client import (
     ProtocolContractUnavailable,
     TesatlasHubClient,
     create_client,
+    endpoint_requires_tls,
 )
 from .const import (
     CONF_ACCESS_TOKEN,
@@ -170,10 +171,13 @@ class TesatlasHubConfigFlow(ConfigFlow, domain=DOMAIN):
         bearer_token: str | None = None,
     ) -> tuple[TesatlasHubClient | None, HubInfo | None, str | None]:
         """Probe one endpoint and translate client failures for the flow."""
+        if endpoint_requires_tls(endpoint):
+            return None, None, "tls_required"
         try:
             client = create_client(endpoint, bearer_token=bearer_token, hass=self.hass)
         except HubContractError:
-            return None, None, "invalid_contract"
+            # Only an unusable fingerprint is left to refuse before a request.
+            return None, None, "pin_required"
         keep_client = False
         try:
             info = await client.async_probe()
@@ -435,7 +439,33 @@ class TesatlasHubConfigFlow(ConfigFlow, domain=DOMAIN):
         entry_data: Mapping[str, Any],
     ) -> ConfigFlowResult:
         """Start device-bearer replacement for an existing Hub."""
+        if self._reauth_requires_tls():
+            return await self.async_step_reauth_tls()
         return await self.async_step_reauth_confirm()
+
+    def _reauth_requires_tls(self) -> bool:
+        entry = self._get_reauth_entry()
+        return endpoint_requires_tls(
+            HubEndpoint(
+                host=entry.data[CONF_HOST],
+                port=entry.data[CONF_PORT],
+                use_tls=entry.data[CONF_USE_TLS],
+            )
+        )
+
+    async def async_step_reauth_tls(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for TLS before a new invitation is sent for a plain HTTP entry."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if not self._reauth_requires_tls():
+                # Reconfiguring the entry with TLS also paired it again.
+                return self.async_abort(reason="reconfigure_successful")
+            errors["base"] = "tls_required"
+        return self.async_show_form(
+            step_id="reauth_tls", data_schema=VALIDATE_SCHEMA, errors=errors
+        )
 
     async def async_step_reauth_confirm(
         self,
@@ -600,7 +630,7 @@ class TesatlasHubConfigFlow(ConfigFlow, domain=DOMAIN):
                         or endpoint.tls_pin is None
                         or re.fullmatch(r"[0-9a-f]{64}", endpoint.tls_pin) is None
                     ):
-                        errors["base"] = "invalid_contract"
+                        errors["base"] = "pin_required"
                     else:
                         self._replacement_endpoint = endpoint
                         self._replacement_hub_id = entry.data[CONF_HUB_ID]

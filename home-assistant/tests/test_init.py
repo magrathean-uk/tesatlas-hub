@@ -78,6 +78,7 @@ async def test_setup_loads_polling_coordinator_and_unloads_cleanly(
             expected_hub_id="hub-fixture",
             bearer_expires_at_ms=None,
             hass=hass,
+            allow_plain_http=True,
         )
         forward.assert_awaited_once_with(entry, (Platform.SENSOR,))
 
@@ -86,6 +87,33 @@ async def test_setup_loads_polling_coordinator_and_unloads_cleanly(
     unload.assert_awaited_once_with(entry, (Platform.SENSOR,))
     assert client.closed is True
     assert entry.state is ConfigEntryState.NOT_LOADED
+
+
+async def test_existing_plain_http_entry_loads_with_one_warning(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Keep an entry from before TLS was required working without a new pairing."""
+    entry = _entry(hass)
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_USE_TLS: False}
+    )
+    client = FixtureHubClient()
+
+    with patch.object(
+        CurrentHubClient, "async_snapshot", return_value=client.snapshot
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id) is True
+        await hass.async_block_till_done()
+
+        assert entry.state is ConfigEntryState.LOADED
+        warnings = [
+            record.getMessage()
+            for record in caplog.records
+            if "uses plain HTTP" in record.getMessage()
+        ]
+        assert len(warnings) == 1
+        assert "hub-fixture.local" not in warnings[0]
+        assert await hass.config_entries.async_unload(entry.entry_id) is True
 
 
 async def test_reload_replaces_client_and_closes_previous_runtime(

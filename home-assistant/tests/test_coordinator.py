@@ -14,7 +14,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.tesatlas_hub.client import HubConnectionError
+from custom_components.tesatlas_hub.client import (
+    HubAuthenticationError,
+    HubConnectionError,
+)
 from custom_components.tesatlas_hub.const import (
     CONF_ACCESS_TOKEN,
     CONF_DEVICE_ID,
@@ -155,8 +158,38 @@ async def test_max_lifetime_rotation_prompts_once_and_stops_retrying(
     await coordinator.async_shutdown()
 
 
-async def test_max_lifetime_rotation_with_a_new_credential_is_rejected(
+async def test_max_lifetime_rotation_saves_the_later_expiry_of_the_hub(
     hass: HomeAssistant,
+) -> None:
+    """The Hub extends a bearer on use, so its expiry can be past the saved one."""
+    now = datetime(2026, 9, 26, tzinfo=UTC)
+    entry = _entry(hass)
+    _set_expiry(hass, entry, now + timedelta(days=7))
+    hub_expiry_ms = int((now + timedelta(days=19)).timestamp() * 1000)
+    client = FixtureHubClient()
+    client.rotation_reason = "max_lifetime"
+    client.rotated_access_token = FIXTURE_ACCESS_TOKEN
+    client.rotation_expires_at_ms = hub_expiry_ms
+    clock = [now]
+    coordinator = TesatlasDataCoordinator(hass, entry, client, now=lambda: clock[0])
+
+    with patch.object(entry, "async_start_reauth") as start_reauth:
+        assert await coordinator._async_update_data() is client.snapshot
+        # Inside the rotation window of the new expiry the answer stays terminal.
+        clock[0] = now + timedelta(days=13)
+        assert await coordinator._async_update_data() is client.snapshot
+
+    start_reauth.assert_called_once_with(hass)
+    assert client.rotation_calls == 1
+    assert client.snapshot_calls == 2
+    assert entry.data[CONF_ACCESS_TOKEN] == FIXTURE_ACCESS_TOKEN
+    assert entry.data[CONF_TOKEN_EXPIRES_AT_MS] == hub_expiry_ms
+    assert client.bearer_updates == [(FIXTURE_ACCESS_TOKEN, hub_expiry_ms)]
+    await coordinator.async_shutdown()
+
+
+async def test_max_lifetime_rotation_with_a_new_credential_is_rejected(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The terminal reason cannot carry a different bearer into storage."""
     now = datetime(2026, 9, 26, tzinfo=UTC)
@@ -166,33 +199,60 @@ async def test_max_lifetime_rotation_with_a_new_credential_is_rejected(
     client.rotation_reason = "max_lifetime"
     coordinator = TesatlasDataCoordinator(hass, entry, client, now=lambda: now)
 
-    with (
-        patch.object(entry, "async_start_reauth") as start_reauth,
-        pytest.raises(UpdateFailed, match="current credential"),
-    ):
+    with patch.object(entry, "async_start_reauth") as start_reauth:
         await coordinator._async_update_data()
 
+    assert "current credential" in caplog.text
     start_reauth.assert_not_called()
     assert entry.data[CONF_ACCESS_TOKEN] == FIXTURE_ACCESS_TOKEN
     assert client.bearer_updates == []
     await coordinator.async_shutdown()
 
 
-async def test_rotation_failure_keeps_existing_credential(
-    hass: HomeAssistant,
+@pytest.mark.parametrize("expires_in", [timedelta(days=6), timedelta(days=-1)])
+async def test_rotation_failure_keeps_reading_and_retries_after_a_delay(
+    hass: HomeAssistant, expires_in: timedelta
 ) -> None:
+    """A failed rotation must not hide the data that the current bearer can read."""
     now = datetime(2026, 9, 26, tzinfo=UTC)
+    clock = [now]
     entry = _entry(hass)
-    _set_expiry(hass, entry, now + timedelta(days=6))
+    _set_expiry(hass, entry, now + expires_in)
     client = FixtureHubClient()
     client.rotation_error = HubConnectionError("lost response")
-    coordinator = TesatlasDataCoordinator(hass, entry, client, now=lambda: now)
+    coordinator = TesatlasDataCoordinator(hass, entry, client, now=lambda: clock[0])
 
-    with pytest.raises(UpdateFailed, match="lost response"):
-        await coordinator._async_update_data()
-
+    assert await coordinator._async_update_data() is client.snapshot
     assert entry.data[CONF_ACCESS_TOKEN] == FIXTURE_ACCESS_TOKEN
     assert client.bearer_updates == []
+
+    client.rotation_error = None
+    clock[0] = now + timedelta(seconds=30)
+    await coordinator._async_update_data()
+    assert client.rotation_calls == 1
+    clock[0] = now + timedelta(minutes=5)
+    await coordinator._async_update_data()
+    assert client.rotation_calls == 2
+    assert client.snapshot_calls == 3
+    assert entry.data[CONF_ACCESS_TOKEN] == FIXTURE_ROTATED_ACCESS_TOKEN
+    await coordinator.async_shutdown()
+
+
+async def test_refused_rotation_starts_reauthentication(
+    hass: HomeAssistant,
+) -> None:
+    """A 401 to the rotation is final and must not fall through to a read."""
+    now = datetime(2026, 9, 26, tzinfo=UTC)
+    entry = _entry(hass)
+    _set_expiry(hass, entry, now - timedelta(days=1))
+    client = FixtureHubClient()
+    client.rotation_error = HubAuthenticationError("rejected")
+    coordinator = TesatlasDataCoordinator(hass, entry, client, now=lambda: now)
+
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coordinator._async_update_data()
+
+    assert client.snapshot_calls == 0
     await coordinator.async_shutdown()
 
 
@@ -215,7 +275,7 @@ async def test_rotation_rejects_another_paired_device(
 
 
 async def test_rotation_rejects_out_of_range_expiry_before_persisting(
-    hass: HomeAssistant,
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
 ) -> None:
     now = datetime(2026, 9, 26, tzinfo=UTC)
     entry = _entry(hass)
@@ -224,8 +284,9 @@ async def test_rotation_rejects_out_of_range_expiry_before_persisting(
     client.rotation_expires_at_ms = 10**100
     coordinator = TesatlasDataCoordinator(hass, entry, client, now=lambda: now)
 
-    with pytest.raises(UpdateFailed, match="signed64"):
-        await coordinator._async_update_data()
+    await coordinator._async_update_data()
+    assert "signed64" in caplog.text
+    assert client.snapshot_calls == 1
 
     assert entry.data[CONF_ACCESS_TOKEN] == FIXTURE_ACCESS_TOKEN
     assert client.bearer_updates == []
@@ -234,7 +295,7 @@ async def test_rotation_rejects_out_of_range_expiry_before_persisting(
 
 @pytest.mark.parametrize("expiry", [0, 1_790_380_800_000])
 async def test_rotation_rejects_expired_issued_credential_before_persistence(
-    hass: HomeAssistant, expiry: int
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture, expiry: int
 ) -> None:
     now = datetime(2026, 9, 26, tzinfo=UTC)
     entry = _entry(hass)
@@ -243,15 +304,16 @@ async def test_rotation_rejects_expired_issued_credential_before_persistence(
     client.rotation_expires_at_ms = expiry
     coordinator = TesatlasDataCoordinator(hass, entry, client, now=lambda: now)
 
-    with pytest.raises(UpdateFailed, match="future"):
-        await coordinator._async_update_data()
+    await coordinator._async_update_data()
+    assert "future" in caplog.text
+    assert client.snapshot_calls == 1
     assert entry.data[CONF_ACCESS_TOKEN] == FIXTURE_ACCESS_TOKEN
     assert client.bearer_updates == []
     await coordinator.async_shutdown()
 
 
 async def test_rotation_rejects_control_character_token_before_persistence(
-    hass: HomeAssistant,
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
 ) -> None:
     now = datetime(2026, 9, 26, tzinfo=UTC)
     entry = _entry(hass)
@@ -260,8 +322,9 @@ async def test_rotation_rejects_control_character_token_before_persistence(
     client.rotated_access_token = "a" * 62 + "\r\n"
     coordinator = TesatlasDataCoordinator(hass, entry, client, now=lambda: now)
 
-    with pytest.raises(UpdateFailed, match="access_token"):
-        await coordinator._async_update_data()
+    await coordinator._async_update_data()
+    assert "access_token" in caplog.text
+    assert client.snapshot_calls == 1
     assert entry.data[CONF_ACCESS_TOKEN] == FIXTURE_ACCESS_TOKEN
     assert client.bearer_updates == []
     await coordinator.async_shutdown()

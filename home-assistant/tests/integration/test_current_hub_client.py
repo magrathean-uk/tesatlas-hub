@@ -203,6 +203,8 @@ async def test_probe_accepts_served_and_additive_profile_revisions(
 
     assert info.hub_id == HUB_ID
     assert info.protocol_version == "hub-http-v1@1.3.0"
+    assert info.advertised_profile == profile
+    assert info.hub_version == "2026.36.2"
 
 
 @pytest.mark.parametrize(
@@ -814,11 +816,12 @@ async def test_unauthorized_vehicle_list_is_typed_authentication_failure(
         await client.async_snapshot()
 
 
-async def test_future_observation_outside_clock_skew_is_rejected(
+async def test_future_observation_outside_clock_skew_has_an_unknown_age(
     hass: HomeAssistant,
     aiohttp_server,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Catch future telemetry being presented as freshly observed."""
+    """Keep the other values and never present future telemetry as fresh."""
     future_ms = int(datetime.now(UTC).timestamp() * 1000) + 301_000
 
     async def handler(request: web.Request) -> web.Response:
@@ -840,28 +843,46 @@ async def test_future_observation_outside_clock_skew_is_rejected(
         expected_hub_id=HUB_ID,
     )
 
-    with pytest.raises(HubContractError, match="future"):
-        await client.async_snapshot()
+    for _ in range(2):
+        vehicle = (await client.async_snapshot()).vehicles[VEHICLE_ID]
+        assert vehicle.telemetry_age_seconds is None
+        assert vehicle.state_of_charge == 0
+        assert vehicle.current_read_failed is False
+    assert caplog.text.count("vehicle time in the future") == 1
 
 
-async def test_expired_device_credential_fails_before_authenticated_request(
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_hub_decides_whether_a_bearer_past_its_saved_expiry_is_valid(
     hass: HomeAssistant,
     aiohttp_server,
+    accepted: bool,
 ) -> None:
-    """Catch known-expired credentials being dispatched to the Hub."""
-    authenticated_requests = 0
+    """The Hub extends a bearer on use, so the saved expiry can be out of date."""
 
     async def discovery(_request: web.Request) -> web.Response:
         return web.json_response(_discovery())
 
     async def vehicles(_request: web.Request) -> web.Response:
-        nonlocal authenticated_requests
-        authenticated_requests += 1
+        if not accepted:
+            return web.Response(status=401)
         return web.json_response({"vehicles": []})
+
+    async def rotate(request: web.Request) -> web.Response:
+        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+        if not accepted:
+            return web.Response(status=401)
+        return web.json_response(
+            {
+                "access_token": "b" * 64,
+                "device_id": "55555555-5555-4555-8555-555555555555",
+                "expires_at_ms": 2**63 - 1,
+            }
+        )
 
     app = web.Application()
     app.router.add_get("/.well-known/teslatlas-hub", discovery)
     app.router.add_get("/v1/vehicles", vehicles)
+    app.router.add_post("/v1/device/rotate", rotate)
     server = await aiohttp_server(app)
     client = CurrentHubClient(
         async_get_clientsession(hass),
@@ -871,9 +892,14 @@ async def test_expired_device_credential_fails_before_authenticated_request(
         expected_hub_id=HUB_ID,
     )
 
-    with pytest.raises(HubAuthenticationError, match="expired"):
-        await client.async_snapshot()
-    assert authenticated_requests == 0
+    if accepted:
+        assert (await client.async_snapshot()).info.hub_id == HUB_ID
+        assert (await client.async_rotate()).access_token == "b" * 64
+    else:
+        with pytest.raises(HubAuthenticationError):
+            await client.async_snapshot()
+        with pytest.raises(HubAuthenticationError):
+            await client.async_rotate()
 
 
 async def test_missing_current_observation_keeps_vehicle_with_unknown_values(
@@ -907,7 +933,7 @@ async def test_missing_current_observation_keeps_vehicle_with_unknown_values(
     assert snapshot.vehicles[VEHICLE_ID].current_read_failed is False
 
 
-@pytest.mark.parametrize("failure", ["503", "timeout"])
+@pytest.mark.parametrize("failure", ["503", "timeout", "invalid_field"])
 async def test_one_vehicle_current_failure_keeps_other_observations(
     hass: HomeAssistant,
     aiohttp_server,
@@ -941,6 +967,12 @@ async def test_one_vehicle_current_failure_keeps_other_observations(
         if request.match_info.get("vehicle_id") == unavailable_vehicle_id:
             if failure == "timeout":
                 await release_failed_request.wait()
+            if failure == "invalid_field":
+                invalid = _current(observed_at_ms=None) | {
+                    "vehicle_id": unavailable_vehicle_id,
+                    "locked": "yes",
+                }
+                return web.json_response(invalid)
             return web.Response(status=503)
         payload = _current(observed_at_ms=None, battery_level=42)
         payload["vehicle_id"] = healthy_vehicle_id
@@ -1132,11 +1164,9 @@ async def test_pin_is_checked_on_actual_normally_trusted_http_connection(
     assert requests_seen == 1
 
 
-@pytest.mark.parametrize("first_status", [401, 418])
 async def test_failed_snapshot_cancels_queued_and_in_flight_current_reads(
     hass: HomeAssistant,
     aiohttp_server,
-    first_status: int,
 ) -> None:
     """Catch detached sibling reads continuing after one current read fails."""
     vehicle_ids = [f"00000000-0000-4000-8000-{index:012d}" for index in range(8)]
@@ -1164,7 +1194,7 @@ async def test_failed_snapshot_cancels_queued_and_in_flight_current_reads(
             four_started.set()
         if request.match_info["vehicle_id"] == vehicle_ids[0]:
             await four_started.wait()
-            return web.Response(status=first_status)
+            return web.Response(status=401)
         await blocker.wait()
         return web.json_response(_current(observed_at_ms=None))
 
@@ -1180,8 +1210,7 @@ async def test_failed_snapshot_cancels_queued_and_in_flight_current_reads(
         expected_hub_id=HUB_ID,
     )
 
-    error = HubAuthenticationError if first_status == 401 else HubContractError
-    with pytest.raises(error):
+    with pytest.raises(HubAuthenticationError):
         await client.async_snapshot()
     observed_after_failure = started
     await client.async_close()
@@ -1276,7 +1305,10 @@ async def test_json_decoder_recursion_error_is_a_typed_contract_failure(
     "observed_at_ms", [10**400, -(10**400), 2**63, -(2**63) - 1, True, 1.5]
 )
 async def test_observation_timestamp_rejects_invalid_integer_domain(
-    hass: HomeAssistant, aiohttp_server, observed_at_ms: object
+    hass: HomeAssistant,
+    aiohttp_server,
+    caplog: pytest.LogCaptureFixture,
+    observed_at_ms: object,
 ) -> None:
     async def handler(request: web.Request) -> web.Response:
         if request.path == "/.well-known/teslatlas-hub":
@@ -1296,8 +1328,9 @@ async def test_observation_timestamp_rejects_invalid_integer_domain(
         bearer_token=TOKEN,
         expected_hub_id=HUB_ID,
     )
-    with pytest.raises(HubContractError, match="observed_at_ms"):
-        await client.async_snapshot()
+    snapshot = await client.async_snapshot()
+    assert snapshot.vehicles[VEHICLE_ID].current_read_failed is True
+    assert "observed_at_ms" in caplog.text
 
 
 @pytest.mark.parametrize("operation", ["claim", "rotate"])
@@ -1398,11 +1431,12 @@ async def test_issued_credential_accepts_signed64_maximum_expiry(
     assert result.expires_at_ms == 2**63 - 1
 
 
+@pytest.mark.parametrize("saved_expires_at_ms", [2_000_000_000_000, 1_999_000_000_000])
 @pytest.mark.parametrize("returned_token", [TOKEN, "b" * 64])
-async def test_rotation_reports_max_lifetime_only_for_the_unchanged_credential(
-    hass: HomeAssistant, aiohttp_server, returned_token: str
+async def test_rotation_reports_max_lifetime_only_for_the_unchanged_bearer(
+    hass: HomeAssistant, aiohttp_server, returned_token: str, saved_expires_at_ms: int
 ) -> None:
-    """The terminal reason is kept, and only when nothing new was issued."""
+    """The terminal reason needs the same bearer, but its expiry can be later."""
 
     async def discovery(_request: web.Request) -> web.Response:
         return web.json_response(_discovery())
@@ -1426,12 +1460,13 @@ async def test_rotation_reports_max_lifetime_only_for_the_unchanged_credential(
         _endpoint(server),
         bearer_token=TOKEN,
         expected_hub_id=HUB_ID,
-        bearer_expires_at_ms=2_000_000_000_000,
+        bearer_expires_at_ms=saved_expires_at_ms,
     )
     if returned_token == TOKEN:
         result = await client.async_rotate()
         assert result.reason == "max_lifetime"
         assert result.access_token == TOKEN
+        assert result.expires_at_ms == 2_000_000_000_000
     else:
         with pytest.raises(HubContractError, match="current credential"):
             await client.async_rotate()
@@ -1481,11 +1516,16 @@ async def _numeric_snapshot(
     ],
 )
 async def test_consumed_integer_telemetry_rejects_invalid_mathematical_domain(
-    hass: HomeAssistant, aiohttp_server, field: str, token: str
+    hass: HomeAssistant,
+    aiohttp_server,
+    caplog: pytest.LogCaptureFixture,
+    field: str,
+    token: str,
 ) -> None:
     """Reject fractions and overflow before binary64 rounding can hide them."""
-    with pytest.raises(HubContractError, match=field):
-        await _numeric_snapshot(hass, aiohttp_server, field, token)
+    snapshot = await _numeric_snapshot(hass, aiohttp_server, field, token)
+    assert snapshot.vehicles[VEHICLE_ID].current_read_failed is True
+    assert field in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -1565,11 +1605,15 @@ async def test_generic_telemetry_preserves_representable_numbers(
 
 @pytest.mark.parametrize("token", ["NaN", "Infinity", "1.e2", "1e9999999999999999999"])
 async def test_exact_numeric_decoder_retains_typed_invalid_json(
-    hass: HomeAssistant, aiohttp_server, token: str
+    hass: HomeAssistant,
+    aiohttp_server,
+    caplog: pytest.LogCaptureFixture,
+    token: str,
 ) -> None:
     """Exact decimal parsing must preserve controlled malformed-JSON failures."""
-    with pytest.raises(HubContractError, match="invalid JSON"):
-        await _numeric_snapshot(hass, aiohttp_server, "odometer", token)
+    snapshot = await _numeric_snapshot(hass, aiohttp_server, "odometer", token)
+    assert snapshot.vehicles[VEHICLE_ID].current_read_failed is True
+    assert "invalid JSON" in caplog.text
 
 
 @pytest.mark.parametrize("vehicle_count", [10_000, 10_001])

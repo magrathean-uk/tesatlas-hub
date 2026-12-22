@@ -108,6 +108,8 @@ async def test_diagnostics_before_first_refresh_returns_safe_empty_runtime(
         "available": False,
         "transport": "local_poll",
         "protocol_version": None,
+        "advertised_profile": None,
+        "hub_version": None,
         "capabilities": [],
         "vehicle_count": 0,
         "current_read_failure_count": 0,
@@ -140,6 +142,8 @@ async def test_diagnostics_without_runtime_data_returns_safe_empty_runtime(
         "available": False,
         "transport": "local_poll",
         "protocol_version": None,
+        "advertised_profile": None,
+        "hub_version": None,
         "capabilities": [],
         "vehicle_count": 0,
         "current_read_failure_count": 0,
@@ -198,4 +202,30 @@ async def test_diagnostics_count_failed_current_reads_without_vehicle_identity(
     serialized = json.dumps(diagnostics)
     assert "vehicle-alpha" not in serialized
     assert "Fixture Alpha" not in serialized
+    await coordinator.async_shutdown()
+
+
+async def test_diagnostics_report_the_served_profile_and_hub_version(
+    hass: HomeAssistant,
+) -> None:
+    """Catch the bound profile being reported as the one that the Hub serves."""
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    client = FixtureHubClient()
+    coordinator = TesatlasDataCoordinator(hass, entry, client)
+    coordinator.data = replace(
+        client.snapshot,
+        info=replace(
+            client.info,
+            advertised_profile="hub-http-v1@1.4.0",
+            hub_version="2026.40.1",
+        ),
+    )
+    entry.runtime_data = coordinator
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+
+    assert diagnostics["runtime"]["protocol_version"] == "0.0-fixture"
+    assert diagnostics["runtime"]["advertised_profile"] == "hub-http-v1@1.4.0"
+    assert diagnostics["runtime"]["hub_version"] == "2026.40.1"
     await coordinator.async_shutdown()

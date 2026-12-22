@@ -39,6 +39,20 @@ def test_create_client_returns_current_profile_adapter() -> None:
     assert "fixture-device-bearer" not in repr(client)
 
 
+@pytest.mark.parametrize("host", ["192.0.2.10", "hub.invalid", "localhost"])
+def test_create_client_refuses_plain_http_off_loopback(host: str) -> None:
+    """Catch a pairing secret or bearer leaving this machine in clear text."""
+    endpoint = HubEndpoint(host=host, port=8080, use_tls=False)
+    with pytest.raises(HubContractError, match="loopback"):
+        create_client(endpoint, session=MagicMock())
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
+def test_create_client_accepts_plain_http_on_loopback(host: str) -> None:
+    endpoint = HubEndpoint(host=host, port=8080, use_tls=False)
+    assert isinstance(create_client(endpoint, session=MagicMock()), CurrentHubClient)
+
+
 async def test_pinned_client_uses_and_detaches_ha_managed_request_wrapper(
     hass: HomeAssistant,
 ) -> None:
@@ -112,8 +126,7 @@ def test_epoch_and_telemetry_math_preserve_zero_null_and_skew_boundary() -> None
     assert _telemetry_age(0, epoch) == 0
     assert _telemetry_age(-(2**63), epoch) == (2**63) // 1000
     assert _telemetry_age(300_000, epoch) == 0
-    with pytest.raises(HubContractError, match="future"):
-        _telemetry_age(300_001, epoch)
+    assert _telemetry_age(300_001, epoch) is None
 
 
 async def test_pair_rejects_dual_secret_keywords_before_dispatch() -> None:

@@ -23,7 +23,7 @@ The example uses host networking. The Home Assistant UI normally listens on port
 
 ## TLS trust and pairing
 
-Use a reachable HTTPS Hub endpoint with a certificate trusted by Home Assistant and a hostname that matches that certificate. A leaf-certificate pin supplements this trust check. Do not disable certificate validation or use plain HTTP for invitation or bearer traffic.
+Use a reachable HTTPS Hub endpoint with a certificate trusted by Home Assistant and a hostname that matches that certificate. A leaf-certificate pin supplements this trust check. Do not disable certificate validation. Setup refuses plain HTTP to any host that is not a loopback IP address.
 
 For a private CA, prepare a combined PEM bundle with the normal public roots and the intended Hub CA inside the owner-controlled `ha-config` directory. Add both variables under the existing service's `environment` mapping, using the same container path:
 

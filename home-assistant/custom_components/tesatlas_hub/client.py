@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ipaddress import ip_address
 from typing import TYPE_CHECKING, Protocol
 
 from .models import HubEndpoint, HubInfo, HubSnapshot, PairingResult
@@ -68,6 +69,17 @@ class TesatlasHubClient(Protocol):
         """Release owned network resources."""
 
 
+def endpoint_requires_tls(endpoint: HubEndpoint) -> bool:
+    """Tell whether an endpoint would send credentials in clear text off this host."""
+    if endpoint.use_tls:
+        return False
+    try:
+        return not ip_address(endpoint.host).is_loopback
+    except ValueError:
+        # A name, even localhost, can resolve to another machine.
+        return True
+
+
 def create_client(
     endpoint: HubEndpoint,
     bearer_token: str | None = None,
@@ -76,8 +88,11 @@ def create_client(
     bearer_expires_at_ms: int | None = None,
     hass: HomeAssistant | None = None,
     session: ClientSession | None = None,
+    allow_plain_http: bool = False,
 ) -> TesatlasHubClient:
     """Create the bounded production client through HA's session helpers."""
+    if endpoint_requires_tls(endpoint) and not allow_plain_http:
+        raise HubContractError("plain HTTP is accepted only for a loopback address")
     from .current_hub_client import (
         CurrentHubClient,
         pinned_request_class,
