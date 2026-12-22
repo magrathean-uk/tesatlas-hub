@@ -242,6 +242,28 @@ fn backup_schedule_a_manual_run_to_another_folder_leaves_a_failing_schedule_as_i
 }
 
 #[test]
+fn backup_schedule_a_manual_run_that_names_the_configured_folder_in_another_way_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("disk/backups")).unwrap();
+    std::fs::create_dir(dir.path().join("disk/other")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("disk"), dir.path().join("link")).unwrap();
+    let script = Arc::new(Script::default());
+    let mut s = settings(true);
+    s.destination = Some(dir.path().join("disk/backups"));
+    let schedule = scheduler(s.clone(), script.clone(), dir.path(), 0);
+    schedule
+        .run_now(Some(&dir.path().join("link/backups")), None)
+        .expect("the configured folder under another name");
+    assert_eq!(schedule.last().last_generation.as_deref(), Some("generation-0"));
+    schedule
+        .run_now(Some(&dir.path().join("link/other")), None)
+        .expect("another folder");
+    assert_eq!(schedule.last().last_generation.as_deref(), Some("generation-0"));
+    let kept: Vec<_> = script.jobs.lock().unwrap().iter().map(|job| job.keep).collect();
+    assert_eq!(kept, [s.keep, None]);
+}
+
+#[test]
 fn backup_schedule_failure_run_counts_retries_and_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let script = Arc::new(Script::default());

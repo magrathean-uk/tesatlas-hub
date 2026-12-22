@@ -363,6 +363,17 @@ impl Drop for RunSlot<'_> {
     }
 }
 
+/// Whether two names lead to the same existing folder.
+fn same_folder(one: &Path, other: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(one), std::fs::metadata(other)) {
+        (Ok(one), Ok(other)) => {
+            one.is_dir() && one.dev() == other.dev() && one.ino() == other.ino()
+        }
+        _ => false,
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -482,8 +493,13 @@ impl Shared {
         result
     }
 
+    /// The configured folder can be named in another way: in other letter case
+    /// on a Mac volume, or through a linked parent folder.
     fn is_configured_destination(&self, destination: &Path) -> bool {
-        self.settings.destination.as_deref() == Some(destination)
+        self.settings
+            .destination
+            .as_deref()
+            .is_some_and(|configured| configured == destination || same_folder(configured, destination))
     }
 
     fn scheduled_job(&self) -> Option<BackupJob> {
