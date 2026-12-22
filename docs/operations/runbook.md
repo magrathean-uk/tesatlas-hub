@@ -160,8 +160,8 @@ use the app-embedded binary as the signed-in user; see
 [CLI reference](../guides/cli.md#platform-invocation).
 
 An intentional stop is a stable stopped state. It stops new collection, closes
-Tesla streaming, terminates supervised command-proxy and receiver connections,
-stops the HTTP listener, and waits only for the bounded shutdown grace period.
+Tesla streaming, stops the HTTP listener, and waits only for the bounded
+shutdown grace period.
 It does not delete history.
 
 On Debian, the package ships only the Hub unit, so the Hub service command is the
@@ -207,13 +207,6 @@ runuser -u tesatlas -- /usr/bin/tesatlas-hub \
 Repair validates the catalogue and packs, reports quarantined sessions,
 removes orphaned packs and clears the sealed successors of ended bearer-rotation
 grace windows. Back up before repair and preserve diagnostic output.
-
-## Vehicle controls
-
-Commands require explicit confirmation and are never health probes. Confirm the
-selected vehicle before wake, climate, charging, lock, light, or horn actions.
-Fleet actions require the local signed-command proxy; legacy UI command controls
-remain unavailable.
 
 ## Incident response
 

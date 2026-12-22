@@ -63,10 +63,11 @@ and compares the whole copy with the source every 6 hours (both are set under
 `[history]`, below). If the source cannot be reached the previous history
 stays served, `status` reports the outcome under `historyFreshness`, and the Hub
 tries again after one minute and then at every probe. Restarting the service
-refreshes at once. A source
-larger than 250,000 rows for the selected car, or an older backfill, can end a
-refresh as `needs_attention`; run `migrate` again by hand
-(see [Install on Debian](install-debian.md#how-it-stays-current)).
+refreshes at once. A change
+that a refresh cannot take in, for example above 250,000 source rows, starts a
+[background full rebuild](#background-full-rebuild) while the previous history
+stays served. Run `migrate` by hand only with `full_rebuild = false` or when that
+rebuild keeps failing.
 
 `[history]` sets how a history-only Hub watches its recorder. Both keys are
 optional, and a change applies when the service restarts:
