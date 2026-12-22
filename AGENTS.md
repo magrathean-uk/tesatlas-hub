@@ -1,6 +1,6 @@
 # Tesatlas Hub
 
-The Hub is a Rust service with a native macOS control app. It reads an existing recorder's PostgreSQL database through a read-only role, keeps a household's car history in SQLite, makes encrypted backups, and serves paired clients on the home network. It is distributed as source, for macOS, Debian and Docker, and it sends no vehicle commands. This repository is public.
+The Hub is a Rust service with a native macOS control app. It reads an existing recorder's PostgreSQL database through a read-only role, can also read the car itself during a collection window, keeps a household's car history in SQLite, makes encrypted backups, and serves paired clients on the home network. It is distributed as source, for macOS, Debian and Docker, and it sends no vehicle commands. This repository is public. "The App" in this file means the separate, private client app, not the macOS control app.
 
 ## Layout
 
@@ -16,7 +16,7 @@ The Hub is a Rust service with a native macOS control app. It reads an existing 
 | `packaging/`, `scripts/` | Debian, Docker and Mac packaging, and the repository checks |
 | `docs/` | Guides, operations, architecture and release notes. `docs/development/archive` is a record: never edit it or run anything from it |
 
-`docs/architecture/source-layout.md` maps the crates and modules. A package with its own `AGENTS.md` adds to this file.
+`docs/architecture/source-layout.md` maps the crates and modules. `compute`, `edge`, `home-assistant`, `protocol`, `sdk-swift`, `sdk-typescript` and `viewer` have their own `AGENTS.md`, which adds to this file.
 
 ## Commands
 
@@ -30,9 +30,10 @@ Run them from the repository root unless a row says otherwise. `docs/guides/buil
 | Command-line tests | `cargo test --locked --bin tesatlas-hub TEST_FILTER` |
 | Journeys | `cargo test --locked --test NAME`, with a file name from `tests/` |
 | Compute | `cargo test --locked -p tesatlas-compute` |
-| Mac app | `scripts/test-macos-appkit-focused.sh TestClass[/testMethod]` |
+| Mac app | `scripts/test-macos-appkit-focused.sh TestClass[/testMethod]`, which builds the app and runs the named tests |
 | Protocol | `tools/check` in `protocol/` |
 | TypeScript | `npm run typecheck`, `npm run protocol:check` and `npm test` in `sdk-typescript/` |
+| Home Assistant | `uv run --locked pytest` and `uv run --locked ruff check .` in `home-assistant/` |
 | Debian scripts | `scripts/test-linux-packaging.sh` |
 | Repository rules | `python3 scripts/verify-repository-layout.py`, `python3 scripts/verify-provenance.py`, `python3 scripts/verify-name-policy.py --strict`, `python3 scripts/verify-own-code.py` |
 
@@ -49,8 +50,8 @@ Run them from the repository root unless a row says otherwise. `docs/guides/buil
 - **The wire format changes in `protocol/` first.** Published profiles stay as they are. Name the clients that a change affects: the App, `sdk-typescript` and `home-assistant`.
 - **No vehicle command is sent.** The public documentation promises it.
 - **Tests, examples and logs use synthetic data.** No real car, place, person, address, credential or private path goes into this repository, and logs carry no vehicle identifier, position or token.
-- **A Rust source file stays under 3,000 lines.** The layout check fails above that. Its one exception is `src/api/server/tests.rs`, with a limit of 3,200. Split by responsibility instead of raising a limit or adding an exception.
-- **Every Rust source file starts with its SPDX line**, and `verify-provenance.py` fails on a tracked file without a class. After you add, move or remove a file, update `provenance-manifest.json`, stage the paths and run the check.
+- **A Rust source file has at most 3,000 lines.** The layout check fails above that. Its one exception is `src/api/server/tests.rs`, with a limit of 3,200. Split by responsibility instead of raising a limit or adding an exception.
+- **Every Rust source file starts with its SPDX line**, and `verify-provenance.py` fails on a tracked file without a class. `docs/legal/provenance.md` explains the classes. After you add, move or remove a file, update `provenance-manifest.json`, stage the paths and run the check.
 
 ## What needs the owner's approval
 
