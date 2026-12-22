@@ -209,6 +209,38 @@ fn backup_schedule_a_run_that_fails_after_the_retry_wait_is_still_followed_by_a_
 }
 
 #[test]
+fn backup_schedule_a_clock_set_back_during_a_failed_run_keeps_the_retry_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = settings(true);
+    let (started, finished) = (27 * HOUR, 3 * HOUR);
+    let recorded = ScheduleState {
+        last_attempt_ms: Some(20 * HOUR),
+        last_success_ms: Some(20 * HOUR),
+        ..ScheduleState::default()
+    };
+    state::store(&dir.path().join(state::STATE_FILE), &recorded).unwrap();
+    let clock = Arc::new(std::sync::atomic::AtomicI64::new(started));
+    let runner = Arc::new(SlowFailure {
+        clock: Arc::clone(&clock),
+        takes_ms: finished - started,
+    });
+    let schedule = scheduler(s.clone(), runner, dir.path(), started);
+    let outcome = schedule.shared.tick(started, &|| clock.load(Ordering::SeqCst));
+    assert!(matches!(outcome, Tick::Ran(Err(_))), "{outcome:?}");
+    let due = finished + s.retry_ms;
+    assert_eq!(schedule.status_at(finished)["nextRunMs"], due);
+    assert!(matches!(schedule.tick(due - 1), Tick::NotDue { wait_ms: 1 }));
+    drop(schedule);
+
+    // A restart keeps the same wait.
+    let script = Arc::new(Script::default());
+    let restarted = scheduler(s, script.clone(), dir.path(), finished);
+    assert!(matches!(restarted.tick(due - 1), Tick::NotDue { wait_ms: 1 }));
+    assert_eq!(script.count(), 0);
+    assert!(matches!(restarted.tick(due), Tick::Ran(Ok(()))));
+}
+
+#[test]
 fn backup_schedule_a_manual_run_to_another_folder_leaves_a_failing_schedule_as_it_is() {
     let dir = tempfile::tempdir().unwrap();
     let script = Arc::new(Script::default());

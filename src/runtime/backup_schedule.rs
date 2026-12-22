@@ -305,7 +305,14 @@ impl Deadline {
         // A state written before the end of a failure was recorded has only its start.
         let failed_ms = state.last_failure_finished_ms.or(state.last_attempt_ms);
         if let (Some(_), Some(failed_ms)) = (&state.last_failure_code, failed_ms) {
-            due.defer_retry(failed_ms, settings.retry_ms);
+            // As in `execute_held`: a run that was due when it started.
+            let was_due = state.last_success_ms.is_some()
+                && state.last_attempt_ms.is_some_and(|attempt| due.at_ms <= attempt);
+            if was_due {
+                due = Self::after(failed_ms, settings.retry_ms);
+            } else {
+                due.defer_retry(failed_ms, settings.retry_ms);
+            }
         }
         due.observe(now_ms);
         due
@@ -451,6 +458,11 @@ impl Shared {
         let mut progress = lock(&self.state);
         if result.is_ok() {
             progress.due = Deadline::after(now_ms, self.settings.interval_ms);
+        } else if progress.due.at_ms <= now_ms {
+            // Compared with the start of the run: when the clock is set back
+            // while it runs, the passed deadline lies ahead again and would
+            // hold the retry back for up to a whole interval.
+            progress.due = Deadline::after(finished_ms, self.settings.retry_ms);
         } else {
             progress.due.observe(finished_ms);
             progress.due.defer_retry(finished_ms, self.settings.retry_ms);
