@@ -1,9 +1,69 @@
 # Tesatlas Hub
 
-The Hub is a public Rust workspace with a Mac control app. Read `docs/architecture/source-layout.md` for the relevant crate. Start a change to the wire format in the shared Protocol package. Identify which App and SDK consumers need compatibility checks. Keep private App files and lab records out of this repository.
+The Hub is a Rust service with a native macOS control app. It reads an existing recorder's PostgreSQL database through a read-only role, keeps a household's car history in SQLite, makes encrypted backups, and serves paired clients on the home network. It is distributed as source, for macOS, Debian and Docker, and it sends no vehicle commands. This repository is public.
 
-For source work, read `docs/guides/build-from-source.md`. From the Hub root use `cargo check --locked` and `cargo test --locked --lib TEST_FILTER`, replacing the filter with a matching test. Check the number of tests that actually ran. For AppKit use `scripts/test-macos-appkit-focused.sh` with the affected XCTest selector.
+## Layout
 
-Use synthetic telemetry. Check interrupted transfer, duplicate delivery and recovery before accepting changes to synchronisation. Keep the parked integration compatible. Do not start a live service, install a LaunchAgent or touch a running Hub to validate the source tree.
+| Path | What it holds |
+| --- | --- |
+| `src/` | The service. `storage` (catalogue, backup, restore), `collection` (vehicle reads and windows), `import` (recorder history), `sync` (packs for the App), `api`, `auth`, `runtime`, `platform`, `application` (command line) |
+| `macos/TesatlasHubApp` | The AppKit control app and its tests |
+| `protocol/` | The public wire contract: schemas, profiles, fixtures, conformance cases |
+| `compute/` | The map kernel shared with the App |
+| `sdk-typescript/` | The Node client for the Hub's read API |
+| `home-assistant/` | A read-only integration, parked, which must keep working |
+| `edge/`, `sdk-swift/`, `viewer/` | Retired. Outside the Hub's build checks |
+| `packaging/`, `scripts/` | Debian, Docker and Mac packaging, and the repository checks |
+| `docs/` | Guides, operations, architecture and release notes. `docs/development/archive` is a record: never edit it or run anything from it |
 
-After staging path changes, check each new file against `provenance-manifest.json` and run `python3 scripts/verify-provenance.py`. Preserve owner-controlled legal and governance files. Keep hosted workflows off. Distribution and service changes need separate approval.
+`docs/architecture/source-layout.md` maps the crates and modules. A package with its own `AGENTS.md` adds to this file.
+
+## Commands
+
+Run them from the repository root unless a row says otherwise. `docs/guides/build-from-source.md` lists the prerequisites.
+
+| Purpose | Command |
+| --- | --- |
+| Compile | `cargo check --locked` |
+| Format, lint | `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings` |
+| Focused Rust test | `cargo test --locked --lib TEST_FILTER` |
+| Command-line tests | `cargo test --locked --bin tesatlas-hub TEST_FILTER` |
+| Journeys | `cargo test --locked --test NAME`, with a file name from `tests/` |
+| Compute | `cargo test --locked -p tesatlas-compute` |
+| Mac app | `scripts/test-macos-appkit-focused.sh TestClass[/testMethod]` |
+| Protocol | `tools/check` in `protocol/` |
+| TypeScript | `npm run typecheck`, `npm run protocol:check` and `npm test` in `sdk-typescript/` |
+| Debian scripts | `scripts/test-linux-packaging.sh` |
+| Repository rules | `python3 scripts/verify-repository-layout.py`, `python3 scripts/verify-provenance.py`, `python3 scripts/verify-name-policy.py --strict`, `python3 scripts/verify-own-code.py` |
+
+- Read how many tests ran: a filter that matches nothing still passes.
+- Many PostgreSQL tests are marked `#[ignore]`. Say so when a change to `import` rests on them.
+- `scripts/gate.sh --dry-run quick` prints the maintainer's list of checks. The gate itself needs the maintainer's workspace, so run the checks one by one elsewhere.
+
+## What must stay true
+
+- **The recorder's database is only read.** It belongs to another program, and a write could damage history that exists nowhere else.
+- **A row is acknowledged after it is committed, and a repeated delivery changes nothing.** Before you accept a change to `sync`, `import` or `collection`, check an interrupted transfer, a duplicate delivery and recovery after a restart.
+- **A schema change only goes forward.** Older programs refuse newer data, so state in the change how a failed upgrade ends, and prove it with a test.
+- **A one-time code or refresh token that may have been sent is spent.** Sending it again can end the owner's sign-in.
+- **The wire format changes in `protocol/` first.** Published profiles stay as they are. Name the clients that a change affects: the App, `sdk-typescript` and `home-assistant`.
+- **No vehicle command is sent.** The public documentation promises it.
+- **Tests, examples and logs use synthetic data.** No real car, place, person, address, credential or private path goes into this repository, and logs carry no vehicle identifier, position or token.
+- **A Rust source file stays under 3,000 lines.** The layout check fails above that; split by responsibility instead of raising the limit.
+- **Every Rust source file starts with its SPDX line**, and `verify-provenance.py` fails on a tracked file without a class. After you add, move or remove a file, update `provenance-manifest.json`, stage the paths and run the check.
+
+## What needs the owner's approval
+
+- Starting a live service, installing a LaunchAgent, or touching a running Hub or its data. A Hub may be recording on the machine you work on, and a second one would share its login. Validate the source with tests instead.
+- Commits, pushes, tags, releases, signing, publication and any change to an installed service.
+- Hosted workflows. They stay off, and checks run locally.
+- Legal and governance files: `LICENSE`, `NOTICE`, `docs/legal/`, `docs/governance/`, contributor terms, and copyright and attribution lines. `docs/legal/owner-controlled-files.sha256` locks them by checksum.
+- Removing a retired package or anything under `docs/development`. Some of it exists only here.
+
+## Decisions and state
+
+`docs/releases/changelog.md` records what changed, `docs/releases/upgrade.md` what an upgrade needs, and `docs/architecture/` why the parts are as they are. Update the page that a change makes wrong in the same change.
+
+## Done
+
+The checks for every area you touched have passed, with a test for each corrected failure where one is possible. Report the exact commands, the commit, how many tests ran, and what was not run, such as an installed service, a Mac-only path or a real recorder database.
