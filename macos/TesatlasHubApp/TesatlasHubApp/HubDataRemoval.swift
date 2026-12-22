@@ -1167,8 +1167,9 @@ final class HubDataRemover: HubDataRemoving {
         displayed.hasPrefix("~") ? home.path + displayed.dropFirst() : displayed
     }
 
+    /// Only the home itself or a path below it: a cache folder elsewhere may share its prefix.
     private func display(home: URL, _ path: String) -> String {
-        path.hasPrefix(home.path) ? "~" + path.dropFirst(home.path.count) : path
+        path == home.path || path.hasPrefix(home.path + "/") ? "~" + path.dropFirst(home.path.count) : path
     }
 
     private static func errnoText(_ code: Int32 = errno) -> String {

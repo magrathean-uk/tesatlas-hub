@@ -266,6 +266,13 @@ private final class HubPageRowView: HubStatusRowView {
         get { statusTone }
         set { statusTone = newValue }
     }
+    private var actionButton: HubActionButton?
+
+    /// Changes the visible detail together with what VoiceOver reads for the row's button.
+    func setDetail(_ text: String) {
+        detail = text
+        actionButton?.setAccessibilityHelp(text)
+    }
 
     init(symbol: String, title: String, detail: String = "", showsChevron: Bool = true,
          target: AnyObject? = nil, action: Selector? = nil) {
@@ -276,6 +283,7 @@ private final class HubPageRowView: HubStatusRowView {
             button.setAccessibilityLabel(title)
             button.setAccessibilityHelp(detail)
             button.translatesAutoresizingMaskIntoConstraints = false
+            actionButton = button
             addSubview(button)
             NSLayoutConstraint.activate([
                 button.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -529,7 +537,7 @@ final class HubSettingsView: HubCompactPageView {
         databaseRow.value = snapshot.database
         let importRoute = HubImportRoute.route(for: snapshot)
         let hideImport = !importRoute.isAvailable
-        importRow.detail = importRoute.settingsDetail
+        importRow.setDetail(importRoute.settingsDetail)
         importRow.isHidden = hideImport
         if let stack = importRow.superview as? NSStackView,
            let index = stack.arrangedSubviews.firstIndex(of: importRow), index > 0 {
@@ -545,7 +553,7 @@ final class HubSettingsView: HubCompactPageView {
             let choice = lookup.enabled
                 ? HubL10n.text("hub.settings.addressLookup.on", fallback: "On")
                 : HubL10n.text("hub.settings.addressLookup.off", fallback: "Off")
-            addressLookupRow.detail = Self.addressLookupDetail(provider: lookup.provider)
+            addressLookupRow.setDetail(Self.addressLookupDetail(provider: lookup.provider))
             addressLookupRow.value = addressLookupValue(choice, pending: lookup.appliesAfterRestart)
         }
         serviceRow.value = snapshot.checkingStatus ? "Checking Hub" : snapshot.statusTitle

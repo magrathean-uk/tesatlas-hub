@@ -529,8 +529,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 return
             }
             self.applySnapshotPresentation(snapshot)
-            // A restart outside the app can complete between two status reads.
-            if self.selectedSection == .settings, self.embeddedDetailView == nil {
+            // A restart outside the app can complete between two status reads. Settings and the
+            // Overview footer both show the address lookup answer.
+            if self.selectedSection == .settings || self.selectedSection == .dashboard,
+               self.embeddedDetailView == nil {
                 self.reloadAddressLookupPreference()
             }
             let callback = self.onInitialRefresh
