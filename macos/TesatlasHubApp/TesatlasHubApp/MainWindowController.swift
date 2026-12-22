@@ -1742,12 +1742,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             text = HubL10n.text("hub.service.delete.final_detail_partial", fallback: "The background service was removed and the Hub is stopped, but not everything the Hub keeps on this Mac was deleted. To finish, move Tesatlas Hub to the Trash. The app is shown in Finder when you quit.")
         }
         if !items.isEmpty {
-            let list = items.map { $0.reason.isEmpty ? $0.path : "\($0.path) (\($0.reason))" }.joined(separator: ", ")
+            let list = items.map { "\($0.path) (\($0.reason))" }.joined(separator: ", ")
             text += "\n\n" + HubL10n.format("hub.service.delete.final_kept", fallback: "These items could not be deleted and are still on this Mac: %1$@. Delete them in Finder.", arguments: [list])
         }
         if report.kept.contains(where: { $0.settings }) {
             // The preferences file belongs to the preferences service: never an item to delete by hand.
             text += "\n\n" + HubL10n.text("hub.service.delete.final_settings", fallback: "The app's saved settings could not be cleared and are still on this Mac.")
+        }
+        if !report.leftAlone.isEmpty {
+            text += "\n\n" + HubL10n.format("hub.service.delete.final_left_alone", fallback: "The terrain cache folder is outside the Hub's own folders and may hold other files, so it was not deleted: %1$@", arguments: [report.leftAlone.joined(separator: ", ")])
         }
         if !details.isEmpty {
             let joined = details.map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 }.joined(separator: "; ")

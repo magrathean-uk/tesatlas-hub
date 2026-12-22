@@ -135,11 +135,13 @@ final class HubDataRemovalTests: XCTestCase {
 
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "tile")
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.d1.path), "the Hub's own folder is deleted")
-        XCTAssertEqual(report.kept.count, 1, "\(report.kept)")
-        XCTAssertTrue(try XCTUnwrap(report.kept.first).path.hasSuffix("elsewhere/tiles"))
+        XCTAssertTrue(report.kept.isEmpty, "a folder left alone on purpose is not a failed deletion: \(report.kept)")
+        XCTAssertEqual(report.leftAlone.count, 1, "\(report.leftAlone)")
+        XCTAssertTrue(try XCTUnwrap(report.leftAlone.first).hasSuffix("elsewhere/tiles"))
         let alert = MainWindowController.deleteFinalMessage(report: report, olderInstallerPresent: false)
-        XCTAssertTrue(alert.informativeText.contains("elsewhere/tiles."), alert.informativeText)
-        XCTAssertFalse(alert.informativeText.contains("()"), alert.informativeText)
+        XCTAssertEqual(alert.messageText, "Tesatlas Hub has been deleted")
+        XCTAssertTrue(alert.informativeText.contains("elsewhere/tiles"), alert.informativeText)
+        XCTAssertFalse(alert.informativeText.contains("Delete them in Finder"), alert.informativeText)
     }
 
     func testNeighboursStayByteIdentical() throws {

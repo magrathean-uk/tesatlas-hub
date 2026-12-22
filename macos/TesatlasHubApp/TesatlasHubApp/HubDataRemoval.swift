@@ -200,7 +200,6 @@ struct HubDataRemovalPlan {
 
 struct HubDataRemovalKept: Equatable {
     let path: String
-    /// Empty for an item that was never going to be deleted: only its path is shown.
     let reason: String
     /// The app's saved settings (the preferences file). Never an item the user is asked
     /// to delete by hand: the file belongs to the preferences service.
@@ -210,6 +209,9 @@ struct HubDataRemovalKept: Equatable {
 struct HubDataRemovalReport: Equatable {
     var deleted: [String] = []
     var kept: [HubDataRemovalKept] = []
+    /// Terrain cache folders outside the Hub's own folders. They were never going to be
+    /// deleted, so they are not failures.
+    var leftAlone: [String] = []
     var warnings: [String] = []
 
     /// A warning, not a failure: macOS still lists the service as turned off.
@@ -773,7 +775,7 @@ final class HubDataRemover: HubDataRemoving {
     }
 
     private func keepOutsideCaches(_ plan: HubDataRemovalPlan, report: inout HubDataRemovalReport) {
-        report.kept += plan.outsideCaches.map { HubDataRemovalKept(path: display(home: home, $0), reason: "") }
+        report.leftAlone += plan.outsideCaches.map { display(home: home, $0) }
     }
 
     private func removeRoot(_ planned: HubDataRemovalPlan.Entry,
