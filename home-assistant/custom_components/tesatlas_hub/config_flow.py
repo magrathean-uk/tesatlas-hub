@@ -81,7 +81,8 @@ def _endpoint_schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
             ): BooleanSelector(),
             vol.Optional(
                 CONF_TLS_PIN,
-                default=defaults.get(CONF_TLS_PIN, ""),
+                # An unpinned entry stores None, which the text selector refuses.
+                default=defaults.get(CONF_TLS_PIN) or "",
             ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
         }
     )

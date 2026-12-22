@@ -8,9 +8,16 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from aiohttp import ClientRequest
+from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
 
 from custom_components.tesatlas_hub.client import HubContractError, create_client
+from custom_components.tesatlas_hub.config_flow import _endpoint_schema
+from custom_components.tesatlas_hub.const import (
+    CONF_PORT,
+    CONF_TLS_PIN,
+    CONF_USE_TLS,
+)
 from custom_components.tesatlas_hub.credentials import (
     SIGNED64_MAX,
     HubCredentialExpiredError,
@@ -51,6 +58,18 @@ def test_create_client_refuses_plain_http_off_loopback(host: str) -> None:
 def test_create_client_accepts_plain_http_on_loopback(host: str) -> None:
     endpoint = HubEndpoint(host=host, port=8080, use_tls=False)
     assert isinstance(create_client(endpoint, session=MagicMock()), CurrentHubClient)
+
+
+@pytest.mark.parametrize(
+    ("saved_pin", "expected"), [(None, ""), ("", ""), ("a" * 64, "a" * 64)]
+)
+def test_endpoint_form_accepts_an_omitted_pin_for_every_saved_pin(
+    saved_pin: str | None, expected: str
+) -> None:
+    """Catch an unpinned entry failing the form before the flow can say why."""
+    submitted = {CONF_HOST: "hub.invalid", CONF_PORT: 443, CONF_USE_TLS: True}
+    schema = _endpoint_schema({**submitted, CONF_TLS_PIN: saved_pin})
+    assert schema(submitted)[CONF_TLS_PIN] == expected
 
 
 async def test_pinned_client_uses_and_detaches_ha_managed_request_wrapper(
