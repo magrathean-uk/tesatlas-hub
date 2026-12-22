@@ -505,7 +505,8 @@ impl HistoryRefresh {
     /// Asks for a turn that only has to bring what the read model already
     /// holds to the App (a first pairing, a device that reads only the
     /// physical head): with a probe it reads the recorder's tail, not the
-    /// whole history. A turn already running or queued covers it.
+    /// whole history, unless the last attempt failed: then it is the retry, a
+    /// full one. A turn already running or queued covers it.
     pub fn catch_up_handle(&self) -> mpsc::Sender<()> {
         self.catch_up.clone()
     }
@@ -658,8 +659,13 @@ async fn refresh_loop<P, Run, Attempt, Ended>(
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // What the probes have seen since the last attempt; a probe that
         // could not read the recorder, the baseline included, makes it a full
-        // checkpoint.
-        let mut pending = if baseline_missed { TailVerdict::Sweep } else { TailVerdict::Unchanged };
+        // checkpoint. So does an attempt that did not succeed: a tail turn in
+        // its place would call the history current with that change unread.
+        let mut pending = if baseline_missed || outcome != HistoryRefreshOutcome::Current {
+            TailVerdict::Sweep
+        } else {
+            TailVerdict::Unchanged
+        };
         loop {
             tokio::select! {
                 biased;
@@ -1149,6 +1155,49 @@ mod probe_tests {
         catch_up.try_send(()).unwrap();
         settle().await;
         assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep));
+        h.runner.request_stop();
+    }
+
+    /// A full comparison that failed is still owed. A request that comes next
+    /// must not replace it with a tail turn, whose success would hide what the
+    /// comparison never read until the next integrity sweep.
+    #[tokio::test(start_paused = true)]
+    async fn a_catch_up_request_after_a_failed_comparison_runs_the_full_one() {
+        // The comparison was refused.
+        let mut h = harness(vec![
+            (HistoryRefreshOutcome::NeedsAttention, false, false),
+            (HistoryRefreshOutcome::Current, false, false),
+        ]);
+        let catch_up = h.runner.catch_up_handle();
+        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
+        settle().await;
+        catch_up.try_send(()).unwrap();
+        settle().await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep), "the refused comparison is retried in full");
+        settle().await;
+        catch_up.try_send(()).unwrap();
+        settle().await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Tail), "once it succeeded a request reads the tail again");
+        h.runner.request_stop();
+
+        // The source failed twice; the request waited out the first retry.
+        let mut h = harness(vec![
+            (HistoryRefreshOutcome::SourceUnavailable, false, false),
+            (HistoryRefreshOutcome::SourceUnavailable, false, false),
+            (HistoryRefreshOutcome::Current, false, false),
+        ]);
+        let catch_up = h.runner.catch_up_handle();
+        assert_eq!(h.attempts.recv().await, Some(RefreshMode::Sweep));
+        settle().await;
+        catch_up.try_send(()).unwrap();
+        settle().await;
+        assert!(h.attempts.try_recv().is_err(), "a request does not cut the retry wait short");
+        advance(PROBE).await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep), "the probe saw the recorder answer");
+        settle().await;
+        assert_eq!(h.attempts.try_recv(), Ok(RefreshMode::Sweep), "the waiting request runs the comparison still owed");
+        settle().await;
+        assert!(h.attempts.try_recv().is_err());
         h.runner.request_stop();
     }
 
