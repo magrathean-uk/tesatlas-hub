@@ -568,18 +568,25 @@ test -d /var/lib/tesatlas-hub && echo "data kept" ; getent passwd tesatlas > /de
 EOF
 yes_no "apt remove prints no Failed to stop or unit-not-loaded noise" '! grep -i -E "failed to stop|not loaded" "$OUT/remove.log"' "remove.log"
 yes_no "apt remove keeps the data and the service user" 'grep -q "data kept" "$OUT/remove.log" && grep -q "user kept" "$OUT/remove.log"' "as documented"
+# Files an owner adds as the guides say; the package does not know them.
+gr <<'EOF'
+install -d -m 0750 /etc/tesatlas-hub/tls
+printf 'synthetic key\n' > /etc/tesatlas-hub/tls/hub.key
+printf 'synthetic backup password\n' > /etc/tesatlas-hub/backup-password
+EOF
 verified_tls=1
 run_blocks purge "$install_guide" remove-all; purge_rc=$?
 yes_no "the guide's purge and delete commands succeed" '[ "$purge_rc" = 0 ]' "rc $purge_rc"
-yes_no "purge prints no Failed to stop noise, no directory or group warnings" '! grep -i -E "failed to stop|not loaded|not empty so not removed|dpkg: warning|does not exist" "$OUT/purge.log"' "purge.log"
+yes_no "purge prints no Failed to stop noise and no warning but the documented one about /etc/tesatlas-hub" '! grep -v "/etc/tesatlas-hub.* not empty so not removed" "$OUT/purge.log" | grep -i -E "failed to stop|not loaded|not empty so not removed|dpkg: warning|does not exist"' "purge.log"
 gr <<'EOF' | tee "$OUT/after-purge.txt"
 echo "dpkg: $(dpkg -l tesatlas-hub 2>&1 | tail -n 1)"
 echo "data dir: $(test -e /var/lib/tesatlas-hub && echo present || echo gone)"
+echo "config dir: $(test -e /etc/tesatlas-hub && echo present || echo gone)"
 echo "user: $(getent passwd tesatlas || echo gone)"
 echo "group: $(getent group tesatlas || echo gone)"
 echo "left: $(find / -xdev -iname '*tesatlas*' -not -path '/proc/*' -not -path '/root/*' -not -path '/tmp/*' -not -path '/srv/*' -not -path '/var/cache/*' -not -path '/var/log/*' -not -path '/var/lib/dpkg/*' -not -path '/var/lib/apt/*' 2>/dev/null | tr '\n' ' ')"
 EOF
-yes_no "after the documented commands the data, the user and the group are gone" 'grep -q "^data dir: gone" "$OUT/after-purge.txt" && grep -q "^user: gone" "$OUT/after-purge.txt" && grep -q "^group: gone" "$OUT/after-purge.txt"' "$(tr '\n' ' ' < "$OUT/after-purge.txt" | cut -c1-300)"
+yes_no "after the documented commands the keys and passwords, the data, the user and the group are gone" 'grep -q "^config dir: gone" "$OUT/after-purge.txt" && grep -q "^data dir: gone" "$OUT/after-purge.txt" && grep -q "^user: gone" "$OUT/after-purge.txt" && grep -q "^group: gone" "$OUT/after-purge.txt"' "$(tr '\n' ' ' < "$OUT/after-purge.txt" | cut -c1-300)"
 yes_no "no stray Library directory was left anywhere" '! g "sudo find / -xdev -type d -name Library -not -path \"/proc/*\" 2>/dev/null" | grep -q .' "none"
 
 # ---------------------------------------------------------------------------------------------

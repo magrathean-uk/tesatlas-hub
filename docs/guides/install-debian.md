@@ -573,16 +573,16 @@ Removing the package never deletes your history or the service account:
 | Command | Removes | Keeps |
 |---|---|---|
 | `apt remove tesatlas-hub` | binary, unit | configuration, data, service user |
-| `apt purge tesatlas-hub` | binary, unit, `/etc/tesatlas-hub` | **data in `/var/lib/tesatlas-hub`, service user and group** |
+| `apt purge tesatlas-hub` | binary, unit, `/etc/tesatlas-hub/config.toml` | **data in `/var/lib/tesatlas-hub`, files you added to `/etc/tesatlas-hub` (passwords, TLS keys), service user and group** |
 
 To remove everything, after back-ups you still need are verified
 ([Backup and recovery](../operations/backup-and-recovery.md)), purge the package
-and delete the data and the account yourself:
+and delete the configuration folder, the data and the account yourself:
 
 <!-- journey: remove-all -->
 ```sh
-rm -f /etc/tesatlas-hub/source-password
 apt purge -y tesatlas-hub
+rm -rf /etc/tesatlas-hub
 rm -rf /var/lib/tesatlas-hub
 deluser --system tesatlas
 if getent group tesatlas >/dev/null; then delgroup --system tesatlas; fi
@@ -590,7 +590,14 @@ rm -f /usr/local/share/ca-certificates/recorder-ca.crt
 update-ca-certificates
 ```
 
-The password file goes first because it is not part of the package: `dpkg` would
-otherwise warn that `/etc/tesatlas-hub` is not empty and leave it behind. The `if` line
-removes the group only when `deluser` left it. The last two lines remove a CA you added
-for verified TLS; skip them if you did not.
+`dpkg` warns that `/etc/tesatlas-hub` is not empty when it holds files you added, such
+as `source-password`, `backup-password` or a TLS key. It leaves them, and the next line
+deletes them. The `if` line removes the group only when `deluser` left it. The last two
+lines remove a CA you added for verified TLS; skip them if you did not.
+
+Encrypted backups stay in the folder you chose, `/srv/tesatlas-hub-backups` in these
+guides. Delete them only when you no longer need the history:
+
+```sh
+rm -rf /srv/tesatlas-hub-backups
+```

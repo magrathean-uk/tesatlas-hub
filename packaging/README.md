@@ -66,11 +66,26 @@ Consequences:
   installed binary and unit under `/run`.
 - `postinst` creates the `tesatlas` user, `/var/lib/tesatlas-hub` and its
   `imports` folder (both `tesatlas:tesatlas` 0700, an existing folder is brought
-  to that mode, a link in its place is refused), migrates the data, restarts the
-  service if it ran, and rolls the files back if the new build does not become
-  ready.
-- `prerm` and `postrm` stop the service and remove the unit; `purge` removes
-  data only on request.
+  to that mode, a link in its place is refused). An upgrade then goes in this
+  order:
+  1. The installed program must be the one from this package (`tesatlas-hub
+     source`). After a rollback it is not, and the package has to be installed
+     again with `apt install --reinstall`.
+  2. The new build must accept the configuration.
+  3. `preflight` reports the stored and the supported schema version. Only when
+     the stored one is lower does the package run the migration
+     (`tesatlas-hub init`), and from then on the old program is never put back.
+  4. A service that ran before is started. The same process must answer for
+     several seconds. A closed collection window or a sign-in that needs
+     attention does not fail the upgrade.
+
+  A failure before the migration, or in an upgrade that needs none, puts the
+  old files back. Otherwise the new program stays, stopped, and
+  `dpkg --configure tesatlas-hub` finishes once the cause is cleared, starting
+  the Hub again if it ran before.
+- `prerm` and `postrm` stop the service and remove the unit. `purge` also
+  removes `config.toml`. No step removes the data in `/var/lib/tesatlas-hub` or
+  the files an owner added to `/etc/tesatlas-hub`.
 
 `scripts/test-linux-packaging.sh` checks the scripts and the version scheme with
 stand-in binaries; `scripts/test-linux-history.sh` runs the install, upgrade and

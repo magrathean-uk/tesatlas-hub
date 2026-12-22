@@ -71,6 +71,16 @@ Debian version (`2026.36.2-1+build<count>.<commit as letters>`, see
 [packaging/README.md](../../packaging/README.md)), so a later build is a
 normal upgrade and `--reinstall` is only for putting back the very same build.
 
+If the new build refuses the configuration, or does not serve and the data did
+not need a migration, the package puts the previous build back and says why.
+Correct the cause, then install the package file again with
+`apt install --reinstall ./<file>.deb`: `dpkg --configure` alone refuses,
+because the program in place is the previous one. After a migration the previous
+build cannot read the data, so the new one stays, stopped. Clear the cause the
+message names and run `dpkg --configure tesatlas-hub`, which also starts the Hub
+again if it was running. A sign-in that has ended is only a warning: the Hub
+keeps serving its history.
+
 A history-only Hub keeps its stored history basis across an upgrade unless the
 new build changes the history projection revision (its release notes say so).
 With the same revision and no new source data, the first refresh finds the
@@ -81,12 +91,46 @@ history in the background at once, without waiting for
 `full_rebuild_interval_minutes`; until it finishes `status` shows the earlier
 history, with the rebuild's progress.
 
+### Moving from the package's earlier name
+
+Source builds made before 16 November 2026 were called `teslatlas-hub`, with
+the service `teslatlas-hub.service` and the data in `/var/lib/teslatlas-hub`.
+The present package is separate from it: it starts empty beside the old one, on
+the same default address, and prints a warning when it finds the old folder.
+Nothing is moved or deleted for you. (A Compose installation of that time kept
+its data in the volume `teslatlas-hub-data`.)
+
+The present build reads data of schema 78 or later. Older data, including that
+of the tagged `2026.36.1`, cannot be moved: leave it where it is and
+[import from the recorder](../guides/install-debian.md#import-the-first-history)
+into the new Hub.
+
+To move newer data, install the present package, set up its configuration as in
+the [install guide](../guides/install-debian.md), and copy the data while both
+services are stopped. Never run both with one vehicle sign-in.
+
+```sh
+systemctl disable --now teslatlas-hub.service
+systemctl stop tesatlas-hub.service
+mv /var/lib/tesatlas-hub /var/lib/tesatlas-hub.empty
+cp -a /var/lib/teslatlas-hub /var/lib/tesatlas-hub
+chown -Rh tesatlas:tesatlas /var/lib/tesatlas-hub
+hub preflight
+```
+
+The output of `preflight` names the stored schema (`stored=` or
+`storedSchemaVersion`). If it is 78 or later, run
+`systemctl start tesatlas-hub.service`, which migrates the copy, and check
+`hub status`. If the Hub refreshes from a recorder, its password file must exist
+at the path the import used. Keep the old folder until the car, the latest drive
+and the latest charge are right.
+
 ### A loopback history-only configuration with TLS
 
 A history-only configuration that binds loopback and has a `[tls]` table now
 needs its `public_url` to be `https://` at exactly the bind address and port.
 A hostname there (a TLS-passthrough proxy or tunnel name) makes the Hub refuse
-to load the configuration, so the service does not start after the upgrade.
+to load the configuration, so the package puts the previous build back.
 Change `public_url` to the bind address, or remove `[tls]` to serve loopback
 over plain HTTP, before installing. The shipped Linux configuration binds
 `127.0.0.1:8080` without TLS and is not affected.
@@ -149,7 +193,8 @@ TESATLAS_DATA_NEWER_THAN_BUILD: the Hub data in /var/lib/tesatlas-hub is newer t
 ```
 
 The package is left unconfigured, the data is untouched, and the service stays
-stopped (the changes above affect permissions and rollback files). If you start it anyway it does not restart forever: after five
+stopped (the changes above affect permissions and rollback files). If it was
+running before, the next package that configures successfully starts it again. If you start it anyway it does not restart forever: after five
 starts in five minutes the unit ends `failed` and the journal shows the same
 refusal. Either install the newer package again, or
 go back to the older build with the backup you made before upgrading. The
