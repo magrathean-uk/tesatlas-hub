@@ -766,6 +766,11 @@ const LEDGER: &[Pin] = &[
             "The packs of replaced heads are also reclaimed while the service runs, and such a run may stop between two files. Reclaiming only deletes files that no head, retention, download, recovery path or backup pin needs; it projects and publishes nothing, so the fragments, packs and served bytes for the same source rows do not change.",
         ),
     },
+    Pin {
+        revision: 8,
+        sources: "918af1abe1b337051f241a9b75525c107014dba9e0b88fc27ad83b3f5124f5e5",
+        decision: Decision::Bumped,
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -859,6 +864,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "4fd37dccbc863281fb8c4cdc194b19036219359f2b12cc129fba76d4eae2449b",
     "1d1bfed384191a318a5a4dccc00405fba915347569f9674dcab02f8cfaf10397",
     "f5252a54cd6bef803ce8f7c72019bc0a6af5e8c8a047a04ccad6d9a58aa43eb6",
+    "2d597bc4e8476428884316e3fd5d609969ce0fcb25d57a0a9297628af370de45",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
