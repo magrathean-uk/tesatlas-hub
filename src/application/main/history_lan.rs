@@ -4,8 +4,7 @@
 // listener (Linux-first gap 1). The Hub serves one exact RFC1918 IPv4 address;
 // its self-signed P-256 leaf names that address as its only subject alternative
 // name, and the pairing link carries the leaf's SHA-256 as the phone's pin. The
-// Mac app asks with `--host` for every Hub; for a history-only one that form
-// chooses the address and ends here too.
+// Mac's `--host` flow (`setup_lan_tls`) is separate and unchanged.
 
 /// One `lan-tls --listen-ip` request.
 #[cfg(unix)]
@@ -381,86 +380,6 @@ fn setup_history_lan_tls_observed(
         certificate_path: certificate_text,
         private_key_path: private_key_text,
         certificate_expires_at_ms: expires_at_ms,
-    })
-}
-
-/// The IPv4 addresses a phone may reach `host` (this computer's own `.local` name)
-/// on, best first: the ones the name resolves to, with the address of the default
-/// route in front when it is one of them. That address alone when the name does
-/// not resolve.
-#[cfg(unix)]
-fn private_lan_candidates(host: &str) -> Vec<std::net::Ipv4Addr> {
-    use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs as _, UdpSocket};
-    let mut addresses: Vec<Ipv4Addr> = (host, LAN_TLS_PORT)
-        .to_socket_addrs()
-        .map(|found| {
-            found
-                .filter_map(|address| match address {
-                    SocketAddr::V4(address) => Some(*address.ip()),
-                    SocketAddr::V6(_) => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    // Connecting a datagram socket sends nothing: it only asks the system which
-    // address it would use towards a documentation address.
-    let outbound = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|socket| {
-        socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9))?;
-        socket.local_addr()
-    });
-    if let Ok(SocketAddr::V4(outbound)) = outbound {
-        match addresses.iter().position(|address| address == outbound.ip()) {
-            Some(position) => addresses.swap(0, position),
-            None => addresses.push(*outbound.ip()),
-        }
-    }
-    addresses
-}
-
-/// Whether this computer holds `ip` now: only then can a socket be bound to it.
-#[cfg(unix)]
-fn address_is_local(ip: std::net::Ipv4Addr) -> bool {
-    std::net::TcpListener::bind((ip, 0)).is_ok()
-}
-
-/// `lan-tls --host <name>.local` for a history-only Hub, which may bind one private
-/// address and no wildcard: the address it already serves while this computer still
-/// holds it, else the first private one of `candidates`. A configured address that
-/// is gone (the network gave another one) is replaced with a new identity, since no
-/// phone can reach the old one; every phone then pairs again. The report is the
-/// Mac form's, so its caller restarts the service on `created` as for any Hub.
-#[cfg(unix)]
-fn setup_history_lan_tls_for_host(
-    config_path: &Path,
-    config: &HubConfig,
-    candidates: &[std::net::Ipv4Addr],
-    is_local: impl Fn(std::net::Ipv4Addr) -> bool,
-    now: SystemTime,
-) -> Result<LanTlsReport, Box<dyn std::error::Error>> {
-    let configured = match config.bind.ip() {
-        std::net::IpAddr::V4(ip) if config.tls.is_some() && ip.is_private() => Some(ip),
-        _ => None,
-    };
-    let ip = configured
-        .into_iter()
-        .chain(candidates.iter().copied())
-        .find(|ip| ip.is_private() && is_local(*ip))
-        .ok_or(
-            "this computer has no private network address (10.x, 172.16 to 172.31 or 192.168.x) that a phone \
-             could reach; connect it to your network, then try again",
-        )?;
-    let request = HistoryLanRequest {
-        ip,
-        port: if configured.is_some() { config.bind.port() } else { LAN_TLS_PORT },
-        renew: configured.is_some_and(|configured| configured != ip),
-        identity_only: false,
-    };
-    let report = setup_history_lan_tls(config_path, request, now)?;
-    Ok(LanTlsReport {
-        status: if report.status == "existing" { "existing" } else { "created" },
-        public_url: report.public_url,
-        bind: report.bind,
-        certificate_expires_at_ms: report.certificate_expires_at_ms,
     })
 }
 
