@@ -81,6 +81,8 @@ pub struct FleetTelemetryAccumulator {
     ac_power: Option<TimedPackValue>,
     dc_power: Option<TimedPackValue>,
     connection_id: Option<String>,
+    /// The connection that the current one replaced.
+    replaced_connection_id: Option<String>,
     connection_boundary_ms: Option<i64>,
     created_at_ms: i64,
 }
@@ -104,6 +106,9 @@ struct CompleteAccumulatorState {
     ac_power: Option<TimedPackValue>,
     dc_power: Option<TimedPackValue>,
     connection_id: Option<String>,
+    /// Absent in states written before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaced_connection_id: Option<String>,
     connection_boundary_ms: Option<i64>,
     created_at_ms: i64,
 }
@@ -334,10 +339,10 @@ impl FleetTelemetryAccumulator {
             || state
                 .connection_boundary_ms
                 .is_some_and(|boundary| boundary < EARLIEST_TIMESTAMP_MS)
-            || state
-                .connection_id
-                .as_deref()
-                .is_some_and(|id| validate_identifier(id, MAX_TXID_BYTES).is_err())
+            || [&state.connection_id, &state.replaced_connection_id]
+                .into_iter()
+                .flatten()
+                .any(|id| validate_identifier(id, MAX_TXID_BYTES).is_err())
             || [
                 state.pack_voltage,
                 state.pack_current,
@@ -368,6 +373,7 @@ impl FleetTelemetryAccumulator {
             ac_power: state.ac_power,
             dc_power: state.dc_power,
             connection_id: state.connection_id,
+            replaced_connection_id: state.replaced_connection_id,
             connection_boundary_ms: state.connection_boundary_ms,
             created_at_ms: state.created_at_ms,
         })
@@ -399,6 +405,7 @@ impl FleetTelemetryAccumulator {
             ac_power: self.ac_power,
             dc_power: self.dc_power,
             connection_id: self.connection_id.clone(),
+            replaced_connection_id: self.replaced_connection_id.clone(),
             connection_boundary_ms: self.connection_boundary_ms,
             created_at_ms: self.created_at_ms,
         })
@@ -444,6 +451,7 @@ impl FleetTelemetryAccumulator {
             ac_power: None,
             dc_power: None,
             connection_id: None,
+            replaced_connection_id: None,
             connection_boundary_ms: None,
             created_at_ms,
         })
@@ -491,6 +499,7 @@ impl FleetTelemetryAccumulator {
         let mut next_ac_power = self.ac_power;
         let mut next_dc_power = self.dc_power;
         let mut next_connection_id = self.connection_id.clone();
+        let mut next_replaced_connection_id = self.replaced_connection_id.clone();
         let mut next_connection_boundary = self.connection_boundary_ms;
         let mut pack_value_changed = false;
         let mut charger_power_changed = false;
@@ -735,6 +744,14 @@ impl FleetTelemetryAccumulator {
                     .connection_id
                     .as_deref()
                     .is_some_and(|id| self.connection_id.as_deref() != Some(id));
+                // The server can notice the old socket's end only after its
+                // replacement is up. That record is about a connection that has
+                // already ended here, not about the current one. Any other ID
+                // can be the current connection's, because its
+                // CONNECTED record can be lost.
+                let replaced_connection = state == "offline"
+                    && payload.connection_id.is_some()
+                    && payload.connection_id == self.replaced_connection_id;
                 let boundary = state == "offline" || changed_connection;
                 let late = watermark.is_some_and(|time| timestamp_ms <= time);
                 // A later vehicle delta proves the car is online but says nothing
@@ -750,7 +767,7 @@ impl FleetTelemetryAccumulator {
                     && next_field_watermarks.iter().any(|(k, t)| {
                         !k.starts_with('_') && Some(*t) == watermark && *t > timestamp_ms
                     });
-                if late && !delayed_boundary {
+                if replaced_connection || (late && !delayed_boundary) {
                     regressed.insert("Connectivity".to_owned());
                 } else {
                     next_field_watermarks.insert("__connection_event".to_owned(), timestamp_ms);
@@ -784,6 +801,9 @@ impl FleetTelemetryAccumulator {
                             clocks.remove("chargerpower");
                         }
                         retain_newer_members(&mut next_owner_data, &clocks, timestamp_ms);
+                        if state == "online" {
+                            next_replaced_connection_id = self.connection_id.clone();
+                        }
                         next_connection_id = payload.connection_id.clone();
                         next_connection_boundary = Some(timestamp_ms);
                     }
@@ -808,6 +828,7 @@ impl FleetTelemetryAccumulator {
         self.ac_power = next_ac_power;
         self.dc_power = next_dc_power;
         self.connection_id = next_connection_id;
+        self.replaced_connection_id = next_replaced_connection_id;
         self.connection_boundary_ms = next_connection_boundary;
         self.created_at_ms = created_at_ms;
 

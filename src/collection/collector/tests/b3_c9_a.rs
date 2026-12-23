@@ -941,9 +941,9 @@ async fn c9_st33_cache_guard() {
         *requests.lock().unwrap(),
         vec![
             "/aws/skadi/N10/N10E021.hgt.gz",
-            "/esa/N10E021.hgt.zip",
+            "/esa/N10E021.SRTMGL1.hgt.zip",
             "/aws/skadi/N10/N10E021.hgt.gz",
-            "/esa/N10E021.hgt.zip",
+            "/esa/N10E021.SRTMGL1.hgt.zip",
         ]
     );
     server.abort();
@@ -1498,7 +1498,7 @@ async fn terrain_response_fixture() -> (
                     return Response::new(Body::from(gzip.finish().unwrap()));
                 }
                 let status =
-                    if path.ends_with("N10E022.hgt.gz") || path.ends_with("N10E024.hgt.zip") {
+                    if path.ends_with("N10E022.hgt.gz") || path.ends_with("N10E024.SRTMGL1.hgt.zip") {
                         StatusCode::SERVICE_UNAVAILABLE
                     } else {
                         StatusCode::NOT_FOUND

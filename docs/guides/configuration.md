@@ -865,7 +865,9 @@ Vehicle data requires `data` with at most 256 fields. Connectivity requires
   15 seconds.
 - A connectivity record that reports offline, or a different connection ID,
   ends the connection: its groups are cleared and later frames stamped at or
-  before that moment are ignored, even after a restart. If the offline record
+  before that moment are ignored, even after a restart. An offline record that
+  names the connection which the current one replaced arrived late, so it
+  changes nothing. If the offline record
   itself is lost, the old values stay until a later offline record or a new
   connection ID arrives; that is a known limit.
 - The receiver persists each vehicle's accumulated state across restarts.
@@ -945,6 +947,11 @@ connect_timeout_seconds = 15
 read_timeout_seconds = 60
 ```
 
+`read_timeout_seconds` is the longest wait for the next part of a download, not
+a limit on the whole download: a slow but steady connection can finish a tile.
+A tile that is not complete within five minutes is given up and tried again
+later.
+
 On a cache miss, terrain enrichment sends an HTTPS request first to
 `https://elevation-tiles-prod.s3.amazonaws.com/` and, if that source is
 unusable, to the ESA STEP SRTMGL1 fallback at
@@ -974,7 +981,8 @@ A cached tile is used only when its SHA-256 equals the digest the Hub recorded
 in its catalogue when it downloaded that tile. A tile with no record or a
 different digest is ignored, deleted and fetched again, so tiles cached by an
 earlier version, or copied in by hand, are downloaded once more the next time
-they are needed.
+they are needed. A tile that the Hub cannot open for a passing reason, such as a
+shortage of file descriptors, is kept and tried again later.
 
 To prevent all terrain-provider egress and terrain downloads, set:
 

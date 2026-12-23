@@ -451,6 +451,8 @@ struct RunState {
     /// payload, credential, tag or close reason into the decision log.
     end_reason: &'static str,
     retry: RetryState,
+    /// The stable-session timer fired in this attempt (R37), so its end is
+    /// followed by one quiet reconnect.
     stable_end: bool,
     unknown_error_type: Option<String>,
     /// The last delivered frame, for duplicate suppression (R26); per run only.
@@ -483,7 +485,6 @@ struct SessionState {
     subscribe_open: bool,
     /// An accepted frame (a duplicate included) has arrived in this session.
     accepted_seen: bool,
-    first_accepted_at: Option<Instant>,
     unknown_error_type: Option<String>,
     rejected_reasons: std::collections::BTreeMap<&'static str, u32>,
     /// Element counts of `column_count` refusals: observed count to frames.
@@ -1757,7 +1758,6 @@ impl TeslaStreamSupervisor {
             subscribe_receipt,
             subscribe_open: true,
             accepted_seen: false,
-            first_accepted_at: None,
             unknown_error_type: None,
             rejected_reasons: Default::default(),
             short_row_elements: Default::default(),
@@ -1773,9 +1773,6 @@ impl TeslaStreamSupervisor {
             .read_loop(&mut socket, shutdown, audit, run, &mut state)
             .await;
         run.end_reason = state.end_reason;
-        run.stable_end = state.first_accepted_at.is_some_and(|first| {
-            Instant::now().saturating_duration_since(first) > Duration::from_secs(60)
-        });
         run.unknown_error_type = state.unknown_error_type.clone();
         let outcome = self
             .finish_subscribed(socket, &mut end, shutdown, audit, run, &mut state)
@@ -2025,8 +2022,10 @@ impl TeslaStreamSupervisor {
                     // silence or a Ping due at the same instant is handled first:
                     // a session that the dead-socket or silence rule ends at
                     // exactly 60 s did not work for that minute, and keeps its
-                    // back-off.
+                    // back-off. The end reads this flag and not the clock,
+                    // because a timer always wakes a little after its deadline.
                     run.retry.on_stable();
+                    run.stable_end = true;
                     state.clocks.on_stable_applied();
                     tracing::debug!(
                         host = %self.endpoint_host,
@@ -2279,7 +2278,6 @@ impl TeslaStreamSupervisor {
         }
         if !state.accepted_seen {
             state.accepted_seen = true;
-            state.first_accepted_at = Some(queued_at);
             state.clocks.on_first_accepted(queued_at);
             if state.subscribe_open {
                 state.subscribe_open = false;

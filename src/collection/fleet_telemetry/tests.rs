@@ -816,6 +816,59 @@ fn a_newer_explicit_connection_survives_a_delta_then_a_late_disconnect() {
 }
 
 #[test]
+fn a_late_disconnect_of_a_replaced_connection_changes_nothing() {
+    let mut a = FleetTelemetryAccumulator::empty(VIN).unwrap();
+    a.apply_json(&connectivity_with(T0, "CONNECTED", Some("c1")))
+        .unwrap();
+    a.apply_json(&connectivity_with(T0 + 10, "CONNECTED", Some("c2")))
+        .unwrap();
+    a.apply_json(&transaction(T0 + 20, soc(80))).unwrap();
+    let mut a = FleetTelemetryAccumulator::restore_complete(&a.encode_complete().unwrap()).unwrap();
+    let s = a
+        .apply_json(&connectivity_with(T0 + 30, "DISCONNECTED", Some("c1")))
+        .unwrap();
+    assert_eq!(s.regressed_fields, ["Connectivity"]);
+    assert_eq!(s.owner_data["state"], "online");
+    assert_eq!(s.owner_data["charge_state"]["usable_battery_level"], 80);
+    assert_eq!(a.connection_id.as_deref(), Some("c2"));
+    assert_eq!(a.connection_boundary_ms, Some(T0 + 10));
+    // The current connection's own end still counts.
+    let s = a
+        .apply_json(&connectivity_with(T0 + 40, "DISCONNECTED", Some("c2")))
+        .unwrap();
+    assert_eq!(s.owner_data["state"], "offline");
+    assert!(s.owner_data.get("charge_state").is_none());
+}
+
+#[test]
+fn a_disconnect_counts_when_the_connected_record_was_lost_or_is_late() {
+    for ended_before in [true, false] {
+        let mut a = FleetTelemetryAccumulator::empty(VIN).unwrap();
+        a.apply_json(&connectivity_with(T0, "CONNECTED", Some("c1")))
+            .unwrap();
+        if ended_before {
+            a.apply_json(&connectivity_with(T0 + 20, "DISCONNECTED", Some("c1")))
+                .unwrap();
+        }
+        let s = a.apply_json(&transaction(T0 + 40, soc(80))).unwrap();
+        assert_eq!(s.owner_data["state"], "online");
+        // Nothing has said yet that c2 exists.
+        let s = a
+            .apply_json(&connectivity_with(T0 + 60, "DISCONNECTED", Some("c2")))
+            .unwrap();
+        assert_eq!(s.updated_fields, ["Connectivity"]);
+        assert_eq!(s.owner_data["state"], "offline");
+        assert!(s.owner_data.get("charge_state").is_none());
+        assert_eq!(a.connection_boundary_ms, Some(T0 + 60));
+        let s = a
+            .apply_json(&connectivity_with(T0 + 30, "CONNECTED", Some("c2")))
+            .unwrap();
+        assert_eq!(s.regressed_fields, ["Connectivity"]);
+        assert_eq!(s.owner_data["state"], "offline");
+    }
+}
+
+#[test]
 fn first_delayed_signal_is_not_dated_by_an_unrelated_group_member() {
     let mut a = FleetTelemetryAccumulator::empty(VIN).unwrap();
     a.apply_json(&transaction(T0 + 50, soc(80))).unwrap();

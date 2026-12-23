@@ -331,6 +331,13 @@ window verbs below have something to talk to:
 A Hub whose window state or ledger is missing, corrupt or chain-broken refuses
 every open until `window trust` is run again.
 
+A full disk or a power loss can cut the last line of a ledger short. That line
+was never confirmed, so neither the Hub nor the issuer counts it as damage: the
+next entry replaces it, and nothing has to be repaired by hand. If it was the
+ledger's very first line, the ledger was never created. Repeat the command that
+creates it: `window trust` on the Hub, or `window issuer-init` with a new
+`--key-out` file on the issuer's Mac.
+
 ## Issue a grant
 
 1. Agree the window with the owner and record the approval reference. Read the

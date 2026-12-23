@@ -27,6 +27,9 @@ const TERRAIN_DUE_RETRIES_SQL: &str = "SELECT t.vehicle_id, t.position_id, t.att
       ON p.vehicle_id = t.vehicle_id AND p.position_id = t.position_id
     WHERE t.status = 'failed' AND t.retry_after_ms <= ?1
     ORDER BY t.retry_after_ms, t.vehicle_id, t.position_id LIMIT ?2";
+const TERRAIN_RETRY_OUT_OF_REACH_SQL: &str = "SELECT EXISTS(
+    SELECT 1 FROM terrain_elevation_provenance
+    WHERE status = 'failed' AND retry_after_ms > ?1)";
 // M03-T12: the boundary stays below the Hub's id range (?3 is `HUB_ID_BASE`).
 const TERRAIN_WATERMARK_BOUNDARY_SQL: &str = "SELECT
     MIN(?3 - 1, MAX(0, COALESCE(MAX(w.max_source_row_id), 0))),
@@ -457,6 +460,18 @@ impl HubStore {
             });
         }
         Ok(result)
+    }
+
+    /// Whether a failed row waits longer from `now_ms` than any schedule asks: it
+    /// was stored while the clock was ahead and would stay parked until that date.
+    pub(crate) fn terrain_retry_out_of_reach(&self, now_ms: i64) -> Result<bool, StoreError> {
+        self.open_read_only_connection()?
+            .query_row(
+                TERRAIN_RETRY_OUT_OF_REACH_SQL,
+                [now_ms.saturating_add(K_RETRY_CAP_MAX_MS)],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Query)
     }
 
     /// C9 R24: read the earliest failed terrain retry time, if any.

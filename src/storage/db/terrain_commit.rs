@@ -116,6 +116,30 @@ thread_local! {
 }
 
 impl HubStore {
+    /// Makes the rows that [`Self::terrain_retry_out_of_reach`] reports due now.
+    /// Attempts and the rest of each row stay as they are.
+    pub(crate) fn release_terrain_retries_out_of_reach(
+        &self,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        if now_ms < 0 {
+            return Err(StoreError::NegativeTimestamp("now_ms"));
+        }
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::Begin)?;
+        admit_writable_catalogue(&transaction)?;
+        transaction
+            .execute(
+                "UPDATE terrain_elevation_provenance SET retry_after_ms = ?1
+                 WHERE status = 'failed' AND retry_after_ms > ?2",
+                params![now_ms, now_ms.saturating_add(K_RETRY_CAP_MAX_MS)],
+            )
+            .map_err(StoreError::LifecycleWrite)?;
+        transaction.commit().map_err(StoreError::LifecycleWrite)
+    }
+
     /// C9 R9, C9 R15, C9 R16: commit one chunk with its derived rows and frontier.
     /// Single-chunk callers and tests use this wrapper;
     /// the pass uses `apply_terrain_batch_for_tidy_run`.

@@ -513,6 +513,29 @@ async fn an_unreadable_digest_store_fails_closed_and_keeps_the_tile() {
     assert!(path.exists(), "a store failure does not delete the tile");
 }
 
+#[test]
+fn a_passing_open_failure_keeps_the_tile_and_an_unusable_entry_is_removed() {
+    let dir = tempdir().unwrap();
+    let (_data, store) = test_store();
+    let tile = tile_id();
+    let path = dir.path().join(format!("{}.hgt", tile.name()));
+    fs::write(&path, hgt_bytes()).unwrap();
+    record_digest(&store, tile, &hgt_bytes());
+    let cache = TerrainCache::new(options(dir.path(), "http://127.0.0.1:1/", &store)).unwrap();
+    let admit = || cache.admit(tile, &crate::geocoder::UnguardedEgress);
+
+    for errno in [Errno::MFILE, Errno::NFILE, Errno::IO, Errno::PERM] {
+        OPEN_ERROR.with(|error| error.set(Some(errno.raw_os_error())));
+        assert!(matches!(admit(), Err(TerrainCacheError::Io(_))), "{errno:?}");
+        assert!(path.exists(), "{errno:?}");
+    }
+    assert!(admit().unwrap().is_some());
+
+    OPEN_ERROR.with(|error| error.set(Some(Errno::ACCESS.raw_os_error())));
+    assert!(admit().unwrap().is_none());
+    assert!(!path.exists());
+}
+
 #[tokio::test]
 async fn a_tile_rewritten_after_admission_fails_the_final_identity_check() {
     let dir = tempdir().unwrap();
