@@ -886,7 +886,7 @@ fn record_credential_commit_pragmas(connection: &Connection) -> Result<(), Store
 }
 
 #[cfg(test)]
-mod pg3_maintenance_tests {
+mod maintenance_tests {
     use super::*;
     use crate::import::source_db::importer::HandbackRunFile;
 

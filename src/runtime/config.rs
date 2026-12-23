@@ -2818,7 +2818,7 @@ pub enum ConfigError {
 mod tests;
 
 #[cfg(test)]
-mod n1_src_runtime_config_rs_display_tests {
+mod runtime_config_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 

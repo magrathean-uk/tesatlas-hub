@@ -2986,7 +2986,7 @@ mod import_summary_tests;
 
 #[cfg(test)]
 #[path = "importer/error_display_tests.rs"]
-mod n1_src_import_source_db_importer_rs_display_tests;
+mod import_source_db_importer_display_tests;
 
 #[cfg(test)]
 #[path = "importer/import_seam_pack_tests.rs"]

@@ -67,8 +67,7 @@ Tests follow the same rule. Shared fixtures remain in the parent test module,
 and named fragments group database migration, pairing, projection, scheduler,
 terrain, pack-contract, and delta cases. A test file is named after what it tests,
 so that its name works as a test filter; a task code goes into its header comment.
-The layout gate refuses new names that start with a task code and lists the older
-files that still have one.
+The layout gate refuses names that start with a task code.
 
 ## Packages in this repository
 

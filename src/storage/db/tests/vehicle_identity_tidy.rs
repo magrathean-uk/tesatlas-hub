@@ -969,7 +969,7 @@ fn c6_st_i24_tidy_sources() {
 
 #[test]
 fn c6_st_i23b_tidy_preserves_inherited_walk() {
-    use crate::lifecycle::b3_c1_b::{inherited_state, old_blob, st111_obs1, st111_obs2};
+    use crate::lifecycle::inherited_drives::{inherited_state, old_blob, st111_obs1, st111_obs2};
     let ts = Ts::new();
     // The before blob is C1 ST111 (a)'s old blob (an open drive 1 lacking every
     // C1 R12 field, next position id 14) with `car_metadata` set as in the tidy

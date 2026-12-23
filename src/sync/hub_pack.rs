@@ -739,4 +739,4 @@ mod tests;
 
 #[cfg(test)]
 #[path = "hub_pack/vehicle_identity_tests.rs"]
-mod b3_c6_i1;
+mod vehicle_identity;

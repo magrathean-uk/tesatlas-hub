@@ -1142,4 +1142,4 @@ fn event(name: &'static str) {
 
 #[cfg(test)]
 #[path = "credential_keys/tests.rs"]
-mod g24_m2_k;
+mod key_tests;

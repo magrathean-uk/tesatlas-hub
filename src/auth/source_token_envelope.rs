@@ -495,7 +495,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod n1_src_auth_source_token_envelope_rs_display_tests {
+mod auth_source_token_envelope_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free};
 

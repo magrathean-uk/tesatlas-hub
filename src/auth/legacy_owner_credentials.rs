@@ -380,7 +380,7 @@ pub enum SourceDbCredentialRemovalError {
 mod tests;
 
 #[cfg(test)]
-mod n1_src_auth_legacy_owner_credentials_rs_display_tests {
+mod auth_legacy_owner_credentials_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 

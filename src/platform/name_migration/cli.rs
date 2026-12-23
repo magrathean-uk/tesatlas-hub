@@ -170,7 +170,7 @@ pub const CONFIRM_LIMIT: Duration = Duration::from_secs(60);
 /// How much longer a fresh load already begun may take: the whole unload budget,
 /// then the load and its confirmation.
 const RELOAD_LIMIT: Duration = Duration::from_secs(
-    crate::platform::r78_lifecycle::ServiceBudgets::PRODUCTION.unload.as_secs() + CONFIRM_LIMIT.as_secs(),
+    crate::platform::service_coordination::ServiceBudgets::PRODUCTION.unload.as_secs() + CONFIRM_LIMIT.as_secs(),
 );
 
 #[cfg(target_os = "macos")]

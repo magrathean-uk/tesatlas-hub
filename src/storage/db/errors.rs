@@ -604,7 +604,7 @@ pub enum NoWakeVerificationError {
 }
 
 #[cfg(test)]
-mod n1_src_storage_db_errors_rs_display_tests {
+mod storage_db_errors_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 

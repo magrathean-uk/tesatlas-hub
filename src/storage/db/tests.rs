@@ -44,48 +44,48 @@ include!("tests/collector_state.rs");
 include!("tests/receiver_and_retirement.rs");
 include!("tests/auth_state.rs");
 include!("tests/legacy_attempt_close.rs");
-include!("tests/r3_fix_round.rs");
+include!("tests/credential_rejection_store.rs");
 
-#[path = "tests/b3_c1_a.rs"]
-mod b3_c1_a;
-#[path = "tests/b3_inherited_drives.rs"]
-mod b3_c1_b;
-#[path = "tests/b3_c1_c.rs"]
-mod b3_c1_c;
-#[path = "tests/b3_c2_a.rs"]
-mod b3_c2_a;
-#[path = "tests/b3_c2_b.rs"]
-mod b3_c2_b;
-#[path = "tests/b3_c2_c.rs"]
-mod b3_c2_c;
-#[path = "tests/b3_c6_i1.rs"]
-mod b3_c6_i1;
+#[path = "tests/charge_dip_top_up.rs"]
+mod charge_dip_top_up;
+#[path = "tests/inherited_drives.rs"]
+mod inherited_drives;
+#[path = "tests/updates_watermark_seed.rs"]
+mod updates_watermark_seed;
+#[path = "tests/counter_restart_fee.rs"]
+mod counter_restart_fee;
+#[path = "tests/dc_session_brands.rs"]
+mod dc_session_brands;
+#[path = "tests/import_watermarks_and_charge_kind.rs"]
+mod import_watermarks_and_charge_kind;
+#[path = "tests/vehicle_identity.rs"]
+mod vehicle_identity;
 #[path = "tests/vehicle_identity_tidy.rs"]
-mod b3_c6_i2;
-#[path = "tests/b3_c8_l.rs"]
-mod b3_c8_l;
-#[path = "tests/b3_c8_sa.rs"]
-mod b3_c8_sa;
+mod vehicle_identity_tidy;
+#[path = "tests/geofence_relabel.rs"]
+mod geofence_relabel;
+#[path = "tests/geofence_validation.rs"]
+mod geofence_validation;
 #[path = "tests/geofence_save_and_import.rs"]
 mod geofence_save_and_import;
-#[path = "tests/b3_c9_ca.rs"]
-mod b3_c9_ca;
-#[path = "tests/b3_c9_cb.rs"]
-mod b3_c9_cb;
-#[path = "tests/b3_c9_cc.rs"]
-mod b3_c9_cc;
-#[path = "tests/b3_c9_q.rs"]
-mod b3_c9_q;
+#[path = "tests/terrain_commits.rs"]
+mod terrain_commits;
+#[path = "tests/terrain_recompute.rs"]
+mod terrain_recompute;
+#[path = "tests/terrain_seeds_and_restarts.rs"]
+mod terrain_seeds_and_restarts;
+#[path = "tests/terrain_queue.rs"]
+mod terrain_queue;
 
-#[path = "tests/g2_4_m1.rs"]
-pub(super) mod g2_4_m1;
+#[path = "tests/schema_floor.rs"]
+pub(super) mod schema_floor;
 
 #[path = "tests/import_seam_schema.rs"]
 mod import_seam_schema;
 #[path = "tests/import_seam_hub_ids.rs"]
 mod import_seam_hub_ids;
-#[path = "tests/pg2_consistent_reads.rs"]
-mod pg2_consistent_reads;
+#[path = "tests/consistent_handback_reads.rs"]
+mod consistent_handback_reads;
 #[path = "tests/seam_repair_store.rs"]
 mod seam_repair_store;
 #[path = "tests/seam_repair_handback.rs"]

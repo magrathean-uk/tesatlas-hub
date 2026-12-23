@@ -1471,7 +1471,7 @@ fn dev_publication_choice(delta: bool, base: u64) -> crate::runtime::development
 }
 
 #[cfg(test)]
-mod n1_src_sync_physical_publication_rs_display_tests {
+mod sync_physical_publication_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 

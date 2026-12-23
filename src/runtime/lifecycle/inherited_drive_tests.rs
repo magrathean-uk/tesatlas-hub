@@ -5,7 +5,7 @@
 //! identified when the stored state decodes (`walk_inherited`), listed by the
 //! step that closes it (`recompute_drive_ids`) and merged in step order. The
 //! storage half of ST111 (b), (c), (g), (h), (i), (j) and (k) is in
-//! `src/storage/db/tests/b3_inherited_drives.rs`. Synthetic data only. `T0` is
+//! `src/storage/db/tests/inherited_drives.rs`. Synthetic data only. `T0` is
 //! 1_760_000_000_000 ms; odometer values are miles as Tesla reports them, so the
 //! blob's kilometre readings are written as `miles * K_MILE_KM`.
 //!

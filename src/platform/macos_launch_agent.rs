@@ -45,7 +45,7 @@ const SERVICE_READY_DELAY: Duration = Duration::from_millis(100);
 const SERVICE_READY_DELAY: Duration = Duration::ZERO;
 const READINESS_CONNECT_TIMEOUT: Duration = Duration::from_millis(100);
 
-include!("r78_deadlines.rs");
+include!("service_deadlines.rs");
 
 /// Validate the configured collection authority, including receiver-only
 /// Fleet ingestion where no Tesla Fleet token is owned by Hub.

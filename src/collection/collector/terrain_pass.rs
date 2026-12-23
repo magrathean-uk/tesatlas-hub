@@ -666,7 +666,7 @@ fn terrain_pass_log(report: &TerrainPassReport, started: Instant) {
 }
 
 #[cfg(test)]
-mod b3_c9_p {
+mod pass_tests {
     use super::*;
 
     #[test]

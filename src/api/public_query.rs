@@ -673,12 +673,12 @@ fn lowercase_hex(value: &str) -> bool {
 }
 
 #[cfg(test)]
-#[path = "public_query/b3_c6_c1_tests.rs"]
-pub(crate) mod b3_c6_c1;
+#[path = "public_query/history_serialiser_tests.rs"]
+pub(crate) mod history_serialisers;
 
 #[cfg(test)]
-#[path = "public_query/b3_c6_c2_tests.rs"]
-pub(crate) mod b3_c6_c2;
+#[path = "public_query/history_profile_tests.rs"]
+pub(crate) mod history_profile;
 
 #[cfg(test)]
 mod tests {

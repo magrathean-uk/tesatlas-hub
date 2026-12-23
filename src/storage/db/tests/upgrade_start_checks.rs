@@ -75,10 +75,10 @@ fn fresh_install_journey_marker_check_admits_every_older_rung_and_the_start_migr
 
 #[test]
 fn fresh_install_journey_marker_check_admits_the_floor_store_and_the_start_migrates() {
-    let directory = g2_4_m1::copied_store(include_bytes!("../../../../fixtures/g2-4/m1/store-f.sqlite.zst"));
+    let directory = schema_floor::copied_store(include_bytes!("../../../../fixtures/g2-4/m1/store-f.sqlite.zst"));
     let connection = catalogue_connection(&directory);
     assert_eq!(schema_version(&connection).unwrap(), MIN_STORE_VERSION);
-    assert!(g2_4_m1::catalogue_floor_witnesses(&connection) > 0);
+    assert!(schema_floor::catalogue_floor_witnesses(&connection) > 0);
     let id = HubStore::open_migration_candidate_read_only(directory.path())
         .and_then(|store| store.installation_id())
         .expect("the floor store's installation id");

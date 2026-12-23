@@ -95,4 +95,4 @@ mod tests;
 
 #[cfg(all(test, unix))]
 #[path = "main/credential_sign_in_tests.rs"]
-mod g24_m2_cli;
+mod credential_sign_in_tests;

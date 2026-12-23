@@ -1,7 +1,7 @@
 # Reviewed fixtures, hashes and test keys (M00-T05); fingerprints only.
 src/application/main/tests.rs:generic-api-key:1993
 src/application/main/tests.rs:generic-api-key:1999
-src/auth/credential_recovery/tests/g24_m2_recovery.rs:generic-api-key:222
+src/auth/credential_recovery/tests/recovery_report.rs:generic-api-key:222
 src/auth/credential_vault/tests.rs:generic-api-key:534
 tests/fixtures/credential-pre-upgrade-invalid-pair.json:generic-api-key:5
 tests/fixtures/credential-pre-upgrade-invalid-pair.json:generic-api-key:10

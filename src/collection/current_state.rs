@@ -532,16 +532,16 @@ fn summarise_rows(
 }
 
 #[cfg(test)]
-#[path = "current_state/b3_c6_s1_tests.rs"]
-mod b3_c6_s1;
+#[path = "current_state/summary_engine_tests.rs"]
+mod summary_engine;
 
 #[cfg(test)]
-#[path = "current_state/b3_c6_s2_tests.rs"]
-mod b3_c6_s2;
+#[path = "current_state/summary_vehicle_field_tests.rs"]
+mod summary_vehicle_fields;
 
 #[cfg(test)]
-#[path = "current_state/b3_c6_c1_tests.rs"]
-mod b3_c6_c1;
+#[path = "current_state/summary_serialiser_tests.rs"]
+mod summary_serialisers;
 
 #[cfg(test)]
 mod tests {

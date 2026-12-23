@@ -87,4 +87,4 @@ pub use manager_fixture::seed_own_fleet_pair_for_test;
 
 #[cfg(test)]
 #[path = "credential_sign_in/tests.rs"]
-mod g24_m2_v2;
+mod sign_in_tests;

@@ -561,14 +561,14 @@ async fn plain_server_supervisor_shutdown_gracefully_awaits_listener_stop() {
 #[path = "tests/loopback_access.rs"]
 mod loopback_access;
 
-#[path = "tests/b3_c6_s1.rs"]
-mod b3_c6_s1;
+#[path = "tests/current_silence_tolerance.rs"]
+mod current_silence_tolerance;
 
-#[path = "tests/b3_c6_c1.rs"]
-mod b3_c6_c1;
+#[path = "tests/current_and_history_aliases.rs"]
+mod current_and_history_aliases;
 
-#[path = "tests/b3_c6_c2.rs"]
-mod b3_c6_c2;
+#[path = "tests/history_item_schemas.rs"]
+mod history_item_schemas;
 
 #[tokio::test]
 async fn native_readiness_binds_the_loaded_config_contract_digest() {

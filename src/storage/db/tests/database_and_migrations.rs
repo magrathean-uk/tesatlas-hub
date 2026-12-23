@@ -1443,7 +1443,7 @@ fn import_state_compaction_refuses_without_room_and_changes_nothing() {
     let test = "import_state_compaction_refuses_without_room_and_changes_nothing";
     let (temporary, vehicle, binding, answers, raw) = import_state_v80_fixture();
     let catalogue = import_state_catalogue_bytes(temporary.path());
-    let before = g2_4_m1::schema_snapshot(&import_state_raw_catalogue(temporary.path()));
+    let before = schema_floor::schema_snapshot(&import_state_raw_catalogue(temporary.path()));
     // One catalogue beside the old one is not enough: the replacement and
     // the journal need two.
     set_import_state_compaction_available_bytes(Some(catalogue + 64 * 1024 * 1024));
@@ -1457,7 +1457,7 @@ fn import_state_compaction_refuses_without_room_and_changes_nothing() {
         other => panic!("{test}: expected a budget refusal, got {other:?}"),
     }
     assert_eq!(
-        g2_4_m1::schema_snapshot(&import_state_raw_catalogue(temporary.path())),
+        schema_floor::schema_snapshot(&import_state_raw_catalogue(temporary.path())),
         before,
         "{test}: the refused store is unchanged"
     );

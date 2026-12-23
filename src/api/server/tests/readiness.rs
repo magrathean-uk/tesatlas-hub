@@ -175,7 +175,7 @@ async fn recorder_freshness_uses_source_observations_without_changing_readiness_
         "recorderStatusReason": "no_new_data",
     }));
     let uri = format!("/v1/vehicles/{}/current", saved.vehicle_id);
-    assert_eq!(b3_c6_c1::get_bytes(&app, &uri).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(current_and_history_aliases::get_bytes(&app, &uri).await.0, StatusCode::UNAUTHORIZED);
     let request = || pack_delivery::authorised_get(&uri, &phone.bearer);
     let current = app.clone().oneshot(request()).await.unwrap();
     let legacy = legacy_app.oneshot(request()).await.unwrap();

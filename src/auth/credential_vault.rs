@@ -1305,4 +1305,4 @@ impl CredentialVault {
 
 #[cfg(test)]
 #[path = "credential_vault/tests.rs"]
-mod g24_m2_v1;
+mod vault_tests;

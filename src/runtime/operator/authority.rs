@@ -1131,7 +1131,7 @@ fn publish_window_after_handback_until(
     let mut completed: Option<bool> = None;
     if let Err(error) = run_handback_requests(data_dir, stop, |run| {
         #[cfg(test)]
-        pg3_tests::observe_pass();
+        window_build_tests::observe_pass();
         completed = Some(publish_handback_once(data_dir, stop, run));
     }) {
         tracing::warn!(%error, "handback publication: the run lock or rerun request failed");
@@ -1312,7 +1312,7 @@ fn defer_lineage_rebases(store: &crate::db::HubStore) {
 }
 
 #[cfg(test)]
-mod pg3_tests {
+mod window_build_tests {
     use super::*;
     use crate::db::{HandbackCandidate, HubStore, PhysicalV3Kept};
     use std::{cell::RefCell, fs};
@@ -1643,7 +1643,7 @@ fn spawn_handback_publication(
     // Tests force the spawn itself to fail (as an exhausted thread allowance
     // does).
     #[cfg(test)]
-    let spawned = if pg3_tests::spawn_fails() {
+    let spawned = if window_build_tests::spawn_fails() {
         Err(std::io::Error::other("a forced thread start failure"))
     } else {
         builder.spawn(run)

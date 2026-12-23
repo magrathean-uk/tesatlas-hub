@@ -5,9 +5,9 @@ use crate::{auth::{credential_migration, credential_vault::{CredentialVault, Vau
 
 pub(crate) fn phase_b(kind: &str) -> (tempfile::TempDir, HubStore) {
     let root = match kind {
-        "mapping" => credential_migration::g24_m2_m::seed_admitted_fence_mapping(),
-        "blocked" => credential_migration::g24_m2_m::seed_admitted_blocked_owner(),
-        _ => credential_migration::g24_m2_m::seed_admitted_open_fixture(false, None, false, 0),
+        "mapping" => credential_migration::migration_tests::seed_admitted_fence_mapping(),
+        "blocked" => credential_migration::migration_tests::seed_admitted_blocked_owner(),
+        _ => credential_migration::migration_tests::seed_admitted_open_fixture(false, None, false, 0),
     };
     let store = HubStore::initialize(root.path()).expect("status fixture store");
     if kind == "pending" { return (root, store); }

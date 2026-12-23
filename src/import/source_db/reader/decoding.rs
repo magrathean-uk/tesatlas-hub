@@ -573,7 +573,7 @@ impl std::fmt::Display for PostgresFailure<'_> {
 }
 
 #[cfg(test)]
-mod n1_src_import_source_db_reader_decoding_rs_display_tests {
+mod import_source_db_reader_decoding_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 

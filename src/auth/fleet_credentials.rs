@@ -1273,7 +1273,7 @@ impl From<CredentialStoreError> for FleetCredentialError {
 mod tests;
 
 #[cfg(test)]
-mod n1_src_auth_fleet_credentials_rs_display_tests {
+mod auth_fleet_credentials_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 
@@ -1504,7 +1504,7 @@ mod fleet_partner_service_tests {
 }
 
 #[cfg(test)]
-mod m09_t19_partner_input {
+mod partner_input_tests {
     use std::sync::{Arc, Mutex};
 
     const SECRET: &str = "synthetic-partner-secret-0001";

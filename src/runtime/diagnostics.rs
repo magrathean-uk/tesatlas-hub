@@ -239,8 +239,8 @@ pub struct HubDoctorReport {
 const STREAM_AUDIT_DIAGNOSTIC_WINDOW_MS: i64 = 24 * 60 * 60 * 1_000;
 
 #[cfg(test)]
-#[path = "diagnostics/g24_m2_diagnostics.rs"]
-mod g24_m2_diagnostics;
+#[path = "diagnostics/durability_readiness_tests.rs"]
+mod durability_readiness_tests;
 
 impl HubDoctorReport {
     pub fn is_ok(&self) -> bool {
@@ -904,8 +904,8 @@ mod tests {
     include!("diagnostics/readiness_tests.rs");
 
     // The geocoder status member (C7 part C).
-    mod b3_c7_c {
-        include!("diagnostics/b3_c7_c_tests.rs");
+    mod geocoder_doctor {
+        include!("diagnostics/geocoder_doctor_tests.rs");
     }
 
     // A damaged frozen physical base record (STORAGE-T3a).
@@ -914,8 +914,8 @@ mod tests {
     }
 
     // The terrain status member (C9 R63).
-    mod b3_c9_w {
-        include!("diagnostics/b3_c9_w_tests.rs");
+    mod terrain_doctor {
+        include!("diagnostics/terrain_doctor_tests.rs");
     }
 
     #[test]

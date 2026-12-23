@@ -292,5 +292,5 @@ fn an_export_built_with_the_earlier_marker_decodes() {
     assert!(decode_envelope(&cipher, &renamed).is_err());
 }
 
-#[path = "tests/g24_m2_recovery.rs"]
-pub(in crate::auth) mod g24_m2_recovery;
+#[path = "tests/recovery_report.rs"]
+pub(in crate::auth) mod recovery_report;

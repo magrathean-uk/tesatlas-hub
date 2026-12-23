@@ -128,7 +128,7 @@ fn schema_55_cursor_encrypted_fleet_row_stays_refused_unread() {
     // A pre-upgrade cursor-encrypted Fleet row is pre-un-park material
     // (M02-T02, M09-T08): it is never converted into an admitted pair. The
     // slot stays pending, the load refuses it unread and nothing is stored.
-    let (root, _access, _refresh) = crate::auth::credential_migration::g24_m2_m::seed_admitted_cursor_fleet();
+    let (root, _access, _refresh) = crate::auth::credential_migration::migration_tests::seed_admitted_cursor_fleet();
     let lane = HubStore::open_immutable_read_only(root.path()).expect("immutable lane");
     assert!(lane.credential_format_state().expect("format").expect("state").fleet_api_state == crate::db::CredentialSlotFormatState::Pending, "preflight is pending");
     lane.verify_immutable_snapshot_unchanged().expect("preflight unchanged"); drop(lane);

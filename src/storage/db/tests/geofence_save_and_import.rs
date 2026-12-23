@@ -7,7 +7,7 @@
 //! relabel of an import (C8 R16) in C8 T15, C8 T42 and C8 T48. Synthetic data
 //! only.
 
-use super::b3_c8_sa::{
+use super::geofence_validation::{
     Fence, c8_store, c8_vehicle, count, fence, import_in_transaction, imported, rejection,
     source_owned_of,
 };

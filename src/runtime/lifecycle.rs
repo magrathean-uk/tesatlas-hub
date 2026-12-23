@@ -94,32 +94,32 @@ pub(crate) mod lead_checkpoint_tests;
 mod gate_tests;
 
 #[cfg(test)]
-#[path = "lifecycle/b3_c2_a_tests.rs"]
-mod b3_c2_a;
+#[path = "lifecycle/counter_restart_tests.rs"]
+mod counter_restart;
 
 #[cfg(test)]
-#[path = "lifecycle/b3_c1_a_tests.rs"]
-mod b3_c1_a;
+#[path = "lifecycle/counter_restart_use_tests.rs"]
+mod counter_restart_use;
 
 #[cfg(test)]
-#[path = "lifecycle/b3_c2_b_tests.rs"]
-mod b3_c2_b;
+#[path = "lifecycle/dc_session_price_tests.rs"]
+mod dc_session_price;
 
 #[cfg(test)]
-#[path = "lifecycle/b3_c2_c_tests.rs"]
-mod b3_c2_c;
+#[path = "lifecycle/charge_session_fold_tests.rs"]
+mod charge_session_folds;
 
 #[cfg(test)]
 #[path = "lifecycle/inherited_drive_tests.rs"]
-pub(crate) mod b3_c1_b;
+pub(crate) mod inherited_drives;
 
 #[cfg(test)]
-#[path = "lifecycle/b3_c1_c_tests.rs"]
-mod b3_c1_c;
+#[path = "lifecycle/updates_watermark_tests.rs"]
+mod updates_watermark;
 
 #[cfg(test)]
-#[path = "lifecycle/b3_c6_i1_tests.rs"]
-mod b3_c6_i1;
+#[path = "lifecycle/live_vehicle_patch_tests.rs"]
+mod live_vehicle_patch;
 
 #[cfg(test)]
 #[path = "lifecycle/charge_continuity_tests.rs"]

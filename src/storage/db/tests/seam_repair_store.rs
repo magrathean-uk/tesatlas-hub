@@ -59,7 +59,7 @@ pub(super) fn seam_repair_store_refused_v79_store_is_unchanged_twice() {
             .expect("v79 image without the keyring column");
     }
     let raw = || Connection::open(temporary.path().join("hub.sqlite")).expect("raw catalogue");
-    let before = super::g2_4_m1::schema_snapshot(&raw());
+    let before = super::schema_floor::schema_snapshot(&raw());
     assert_eq!(before.0, 79);
     assert!(!seam_repair_keyring_column(&raw()));
     for attempt in 0..2 {
@@ -77,7 +77,7 @@ pub(super) fn seam_repair_store_refused_v79_store_is_unchanged_twice() {
             "{test}: attempt {attempt}: the credential repair did not run"
         );
         assert_eq!(
-            super::g2_4_m1::schema_snapshot(&raw()),
+            super::schema_floor::schema_snapshot(&raw()),
             before,
             "{test}: attempt {attempt}: version, schema and every row are unchanged"
         );

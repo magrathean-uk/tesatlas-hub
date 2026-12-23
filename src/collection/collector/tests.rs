@@ -77,15 +77,15 @@ include!("tests/stream_evidence.rs");
 include!("tests/stream_evidence_b2.rs");
 include!("tests/no_wake_journey.rs");
 include!("tests/terrain.rs");
-#[path = "tests/b3_c7_c.rs"]
-mod b3_c7_c;
+#[path = "tests/geocoder_gate.rs"]
+mod geocoder_gate;
 // C9 Part W worker scheduling and diagnostics.
-#[path = "tests/b3_c9_a.rs"]
-mod b3_c9_a;
-#[path = "tests/b3_c9_p.rs"]
-mod b3_c9_p;
-#[path = "tests/b3_c9_s.rs"]
-mod b3_c9_s;
+#[path = "tests/terrain_acquisition.rs"]
+mod terrain_acquisition;
+#[path = "tests/terrain_passes.rs"]
+mod terrain_passes;
+#[path = "tests/terrain_samples.rs"]
+mod terrain_samples;
 #[path = "tests/terrain_worker.rs"]
 pub(super) mod terrain_worker;
 // M04-T01: restart, network loss, expiry and the window; the refused state.
@@ -103,12 +103,12 @@ include!("tests/provider_secret_scrub.rs");
 include!("tests/loop_waiting.rs");
 include!("tests/loop_drain.rs");
 include!("tests/credential_integration.rs");
-include!("tests/credential_fix_round.rs");
-include!("tests/fix_round_c3.rs");
+include!("tests/credential_stop_and_retry.rs");
+include!("tests/stream_drain_and_leases.rs");
 include!("tests/quiet_stream_sleep.rs");
 include!("tests/supervised_fix2.rs");
 include!("tests/late_denial.rs");
 include!("tests/write_guard.rs");
 include!("tests/write_guard_f3.rs");
 include!("tests/optional_work_faults.rs");
-include!("tests/r3_fix_round.rs");
+include!("tests/billing_probe_and_downtime.rs");

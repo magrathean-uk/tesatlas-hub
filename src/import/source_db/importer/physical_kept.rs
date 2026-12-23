@@ -2226,7 +2226,7 @@ include!("recorder_history.rs");
 include!("import_publication.rs");
 
 #[cfg(test)]
-mod pg3_kept_tests {
+mod kept_head_tests {
     use super::*;
     use std::fs;
 

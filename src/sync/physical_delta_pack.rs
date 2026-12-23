@@ -898,7 +898,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod n1_src_sync_physical_delta_pack_rs_display_tests {
+mod sync_physical_delta_pack_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 

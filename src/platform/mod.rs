@@ -13,9 +13,9 @@ pub mod macos_launch_agent;
 pub mod name_migration;
 #[cfg(unix)]
 pub(crate) mod private_directory;
-pub mod r78_lifecycle;
+pub mod service_coordination;
 #[cfg(unix)]
-pub mod r78_service;
+pub mod installed_service;
 #[cfg(unix)]
 pub mod start_preflight;
 #[cfg(unix)]

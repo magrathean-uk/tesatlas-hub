@@ -548,7 +548,7 @@ fn the_v69_step_adds_only_nullable_columns_with_their_checks() {
 #[test]
 fn version_one_lookup_rows_remain_unmatched_on_the_floor_store() {
     let test = "version_one_lookup_rows_remain_unmatched_on_the_floor_store";
-    let temporary = g2_4_m1::copied_store(include_bytes!(
+    let temporary = schema_floor::copied_store(include_bytes!(
         "../../../../fixtures/g2-4/m1/store-f.sqlite.zst"
     ));
     let path = temporary.path().join("hub.sqlite");
@@ -558,13 +558,13 @@ fn version_one_lookup_rows_remain_unmatched_on_the_floor_store() {
         MIN_STORE_VERSION,
         "M2P-54 address-cache fixture starts at the retained floor"
     );
-    let before_open = g2_4_m1::schema_snapshot(&floor);
+    let before_open = schema_floor::schema_snapshot(&floor);
     drop(floor);
     let catalogue_before_open = fs::read(&path).unwrap();
     let store = HubStore::open_existing(temporary.path()).unwrap();
     let floor = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     assert_eq!(
-        g2_4_m1::schema_snapshot(&floor),
+        schema_floor::schema_snapshot(&floor),
         before_open,
         "M2P-54 supported floor opens without changing version, schema or rows"
     );

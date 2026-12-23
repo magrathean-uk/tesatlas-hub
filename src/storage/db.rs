@@ -1648,8 +1648,8 @@ mod tests;
 mod credential_pairs;
 
 #[cfg(test)]
-#[path = "db/tests/g24_m1_suffix.rs"]
-mod g24_m1_suffix;
+#[path = "db/tests/schema_steps.rs"]
+mod schema_steps;
 
 #[cfg(test)]
 #[path = "db/terrain_background_tests.rs"]

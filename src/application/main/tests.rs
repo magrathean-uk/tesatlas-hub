@@ -73,10 +73,10 @@ fn only_store_commands_reach_the_writable_store() {
     }
 }
 
-#[path = "b3_c6_s2_tests.rs"]
-mod b3_c6_s2;
-#[path = "b3_c8_k_tests.rs"]
-mod b3_c8_k;
+#[path = "status_vehicle_tests.rs"]
+mod status_vehicle;
+#[path = "geofence_command_tests.rs"]
+mod geofence_commands;
 #[path = "charge_cost_cli_tests.rs"]
 mod charge_cost_cli_tests;
 #[path = "collector_cli_tests.rs"]
@@ -2582,8 +2582,8 @@ fn default_pairing_presentation_includes_a_plain_link() {
 #[path = "lan_tls_setup_tests.rs"]
 mod lan_tls_setup;
 
-#[path = "n1_cli_report_tests.rs"]
-mod n1_cli_report_tests;
+#[path = "source_check_report_tests.rs"]
+mod source_check_report_tests;
 
 #[cfg(target_os = "macos")]
 fn v2_credential_pair_fixture(owner: bool) -> (tempfile::TempDir, HubStore) {
