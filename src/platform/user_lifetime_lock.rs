@@ -255,6 +255,15 @@ fn validate_lock_file(fd: &impl AsFd) -> Result<rustix::fs::Stat, UserLifetimeLo
     Ok(stat)
 }
 
+impl Drop for UserLifetimeLock {
+    /// Releases the lock itself instead of only closing the file. A child that
+    /// another thread is starting holds a copy of the descriptor until it runs
+    /// its own program, and would keep the folder locked for that moment.
+    fn drop(&mut self) {
+        let _ = flock(&self.lock_fd, FlockOperation::Unlock);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -272,6 +281,16 @@ mod tests {
         );
         drop(first);
         UserLifetimeLock::acquire(&data_dir).expect("restart lock");
+    }
+
+    #[test]
+    fn a_copy_of_the_descriptor_does_not_keep_the_folder_locked() {
+        let temporary = crate::private_tempdir().expect("temporary directory");
+        let first = UserLifetimeLock::acquire(temporary.path()).expect("first lock");
+        let copy = first.lock_fd.try_clone().expect("the copy a starting child holds");
+        drop(first);
+        UserLifetimeLock::acquire(temporary.path()).expect("restart lock");
+        drop(copy);
     }
 
     #[test]

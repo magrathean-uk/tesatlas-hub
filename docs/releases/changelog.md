@@ -35,6 +35,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   waits for recovery instead of being replaced by a new one.
 - On a Mac, a Hub that an update, full diagnostics or a change of address lookup
   stopped is started again after a crash of the app or a failed restart.
+- A Hub that starts right after another one stopped is no longer refused as already
+  running while a helper process of the first one is just starting.
 - Signing in again works when the credential key file is damaged: the Hub keeps the
   file under another name and makes a new key.
 - A car that was never imported no longer has its whole history loaded into memory for
