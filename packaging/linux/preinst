@@ -212,13 +212,21 @@ backup_optional_file() {
     fi
 }
 
-[ ! -e "$backup_dir" ] && [ ! -L "$backup_dir" ] || {
+# An upgrade interrupted after its migration had begun leaves its backup, marked
+# forward-only: the older program in it must not come back.
+interrupted_migration=0
+if [ -d "$backup_dir" ] && [ ! -L "$backup_dir" ] \
+    && [ -f "$backup_dir/forward-only" ] && [ ! -L "$backup_dir/forward-only" ]; then
+    interrupted_migration=1
+fi
+[ "$interrupted_migration" = 1 ] || { [ ! -e "$backup_dir" ] && [ ! -L "$backup_dir" ]; } || {
     echo "Tesatlas Hub upgrade backup already exists: $backup_dir" >&2
     exit 1
 }
 # An upgrade that failed after its migration keeps the state it recorded and no
-# backup. This package takes it over: otherwise a fixed package could not replace
-# the failed one. Any other content is refused.
+# backup. This package takes it over, and an interrupted one in the same way:
+# otherwise a fixed package could not replace the failed one. Any other content
+# is refused.
 kept_state=
 kept_active=0
 if [ -e "$state_file" ] || [ -L "$state_file" ]; then
@@ -234,6 +242,7 @@ if [ -e "$state_file" ] || [ -L "$state_file" ]; then
     esac
     case $kept_state in ?' 1 '*) kept_active=1 ;; esac
 fi
+[ "$interrupted_migration" = 0 ] || find "$backup_dir" -depth -delete
 install -d -o root -g root -m 0700 "$backup_dir"
 services_recorded=0
 hub_active=0

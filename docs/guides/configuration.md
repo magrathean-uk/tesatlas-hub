@@ -269,6 +269,11 @@ new one atomically with its checkpoint and basis.
 Paired Apps using live sync can receive new sessions from the incremental
 view without waiting for new packs. The Hub rebuilds for a paired reader
 that needs a new physical head, including one that cannot use live sync.
+A changed car state, software update, car or setting is not part of live
+sync. When every paired App uses live sync, the Hub publishes such changes with
+one rebuild a day at most, because a car changes its state many times a day
+and live steps wait while a rebuild runs. New drives and charges do not wait for
+that rebuild.
 If the rebuild is deferred, the Hub checks again when it is due even on
 a quiet source. While no App is paired, `historyFreshness.rebuild` shows
 `deferred` with `waitingFor` set to `no_paired_app` if the view is ahead.

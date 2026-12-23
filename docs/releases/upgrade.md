@@ -78,7 +78,8 @@ Correct the cause, then install the package file again with
 because the program in place is the previous one. After a migration the previous
 build cannot read the data, so the new one stays, stopped. Clear the cause the
 message names and run `dpkg --configure tesatlas-hub`, which also starts the Hub
-again if it was running. A sign-in that has ended is only a warning: the Hub
+again if it was running. An upgrade that was cut off during its migration is
+finished in the same way, or by installing a newer package file. A sign-in that has ended is only a warning: the Hub
 keeps serving its history.
 
 A history-only Hub keeps its stored history basis across an upgrade unless the

@@ -1079,7 +1079,8 @@ impl FleetAuthManager {
 fn successor_can_be_stored_later(error: &CredentialStoreError) -> bool {
     !matches!(
         error,
-        CredentialStoreError::Store(StoreError::RefreshOutcomeUnknown { .. } | StoreError::CredentialPairInvalid | StoreError::RefreshTokenSpent)
+        CredentialStoreError::Store(StoreError::RefreshOutcomeUnknown { .. } | StoreError::CredentialPairInvalid | StoreError::CredentialEnvelope(_))
+            | CredentialStoreError::RefreshTokenSpent
             | CredentialStoreError::Envelope { .. }
             | CredentialStoreError::SuccessorNotCanonical
             | CredentialStoreError::EmptyAccessToken

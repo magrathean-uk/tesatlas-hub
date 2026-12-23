@@ -1271,7 +1271,7 @@ mod table_change_tests {
         for _ in 0..2 {
             let caught_up = fixture.catch_up().await;
             assert_eq!(caught_up, BEHIND);
-            assert_eq!(pack_catch_up(caught_up.overlay_state(), false), PackCatchUp::PublishHead);
+            assert_eq!(pack_catch_up(caught_up.overlay_state(), false), PackCatchUp::PublishHeadDaily);
         }
         let pending = lock(&fixture.overlay.inner.writer).rotation_requested(fixture.binding.vehicle_id).expect("rotation");
         assert!(pending.is_none(), "live steps go on while the rebuild waits");

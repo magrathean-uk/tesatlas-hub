@@ -75,7 +75,7 @@ fn run_storage_reclaim(
     let mut wait = poll;
     while wait_unless_cancelled(wait, cancelled) {
         wait = poll;
-        match store.reclaim_storage_if_due(last_reclaim.elapsed() >= sweep) {
+        match store.reclaim_storage_if_due(last_reclaim.elapsed() >= sweep, cancelled) {
             Ok(None) => {}
             Ok(Some(report)) => {
                 last_reclaim = Instant::now();

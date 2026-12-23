@@ -1022,25 +1022,29 @@ impl HubStore {
     /// replaced head has outlived its retention and delete grace, or when the
     /// caller's periodic `sweep` is due. `None` means that nothing ran, either
     /// because nothing is due or because a publication, import or backup holds
-    /// the gate; the caller asks again later. Only a due run takes the gate.
+    /// the gate; the caller asks again later. Only a due run takes the gate. A
+    /// long run stops between two files once `cancelled` says so, also with
+    /// `None`; the next one finishes it.
     pub fn reclaim_storage_if_due(
         &self,
         sweep: bool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<StorageReclaimReport>, StoreError> {
-        self.reclaim_storage_if_due_at(sweep, retired_lineage_clock_ms()?)
+        self.reclaim_storage_if_due_at(sweep, retired_lineage_clock_ms()?, cancelled)
     }
 
     fn reclaim_storage_if_due_at(
         &self,
         sweep: bool,
         now_ms: i64,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<StorageReclaimReport>, StoreError> {
         if !sweep && !self.replaced_head_outlived_retention_at(now_ms)? {
             return Ok(None);
         }
-        match self.reclaim_storage_at(now_ms) {
+        match self.reclaim_storage_until(now_ms, cancelled) {
             Err(StoreError::PublicationGateBusy) => Ok(None),
-            result => result.map(Some),
+            result => result.map(|(report, finished)| finished.then_some(report)),
         }
     }
 
@@ -1059,12 +1063,25 @@ impl HubStore {
     }
 
     fn reclaim_storage_at(&self, now_ms: i64) -> Result<StorageReclaimReport, StoreError> {
+        self.reclaim_storage_until(now_ms, &|| false).map(|(report, _)| report)
+    }
+
+    /// The reclaim, and whether it ran to its end. One that `cancelled` stopped
+    /// keeps the retention rows and reports the census it started from.
+    fn reclaim_storage_until(
+        &self,
+        now_ms: i64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(StorageReclaimReport, bool), StoreError> {
         let _publication_gate = self.try_acquire_publication_gate()?;
         let mut connection = self.open()?;
         let files = self.reclaim_inventory(&connection, now_ms)?;
         let before = storage_census_of(&connection, &files)?;
         let (mut reclaimed_files, mut reclaimed_bytes) = (0_u64, 0_u64);
         for file in files.iter().filter(|file| !file.needed) {
+            if cancelled() {
+                return Ok((StorageReclaimReport { before, reclaimed_files, reclaimed_bytes, after: before }, false));
+            }
             if let Some(bytes) = remove_storage_file(file)? {
                 reclaimed_files += 1;
                 reclaimed_bytes = reclaimed_bytes.saturating_add(bytes);
@@ -1079,12 +1096,7 @@ impl HubStore {
         transaction.commit().map_err(StoreError::LineageCatalog)?;
         let after =
             storage_census_of(&connection, &self.reclaim_inventory(&connection, now_ms)?)?;
-        Ok(StorageReclaimReport {
-            before,
-            reclaimed_files,
-            reclaimed_bytes,
-            after,
-        })
+        Ok((StorageReclaimReport { before, reclaimed_files, reclaimed_bytes, after }, true))
     }
 }
 

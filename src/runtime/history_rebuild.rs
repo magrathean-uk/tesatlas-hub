@@ -302,16 +302,25 @@ pub enum FoldCause {
     UnpublishableChange,
 }
 
+/// The least time between two heads that only rows outside the overlay ask for.
+/// A car changes its state many times a day, while the head of a long history
+/// takes hours to build, holds back the live steps meanwhile and leaves a whole
+/// set of packs on disk until its retention ends.
+pub const OVERLAY_GAP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// How the packs catch up with the JSON read model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PackCatchUp {
     /// The overlay serves the change; nothing is rebuilt.
     LiveOverlay,
     /// The overlay serves the change to the Apps that negotiate it, but a
-    /// paired device reads only the physical head (a 1.3 or 1.4 request), or
-    /// rows the overlay does not carry changed too: publish a new head with
-    /// the rate-limited rebuild, as before the overlay.
+    /// paired device reads only the physical head (a 1.3 or 1.4 request):
+    /// publish a new head for it with the rate-limited rebuild, as before the
+    /// overlay.
     PublishHead,
+    /// Every paired App reads the overlay, and only rows it does not carry are
+    /// outstanding: publish a new head, at most one per [`OVERLAY_GAP_INTERVAL`].
+    PublishHeadDaily,
     /// Fold the live rows into a new head (the full pipeline, once per interval).
     FoldIntoNewHead(FoldCause),
     /// No overlay: the full rebuild brings the packs up, as before.
@@ -323,7 +332,8 @@ pub fn pack_catch_up(state: OverlayState, head_readers: bool) -> PackCatchUp {
     match state {
         OverlayState::Serving if head_readers => PackCatchUp::PublishHead,
         OverlayState::Serving => PackCatchUp::LiveOverlay,
-        OverlayState::ServingSessions => PackCatchUp::PublishHead,
+        OverlayState::ServingSessions if head_readers => PackCatchUp::PublishHead,
+        OverlayState::ServingSessions => PackCatchUp::PublishHeadDaily,
         OverlayState::FoldRequired(cause) => PackCatchUp::FoldIntoNewHead(cause),
         OverlayState::Unavailable => PackCatchUp::FullRebuild,
     }
@@ -514,11 +524,12 @@ impl HistoryRebuilder {
     /// The JSON read model is ahead of the App's packs. With the live overlay
     /// serving, appends reach the App as changed sets and no rebuild starts;
     /// only a fold (the journal past its bound, a change a step cannot
-    /// carry), changed rows the overlay does not carry
-    /// ([`OverlayState::ServingSessions`]), a paired device that reads only
-    /// the physical head (`head_readers`) or a Hub without the overlay goes
-    /// through `consider`, so the rate limit, the crash back-off and the stop
-    /// token apply to it as ever.
+    /// carry), a paired device that reads only the physical head
+    /// (`head_readers`) or a Hub without the overlay goes through `consider`,
+    /// so the rate limit, the crash back-off and the stop token apply to it as
+    /// ever. Changed rows the overlay does not carry
+    /// ([`OverlayState::ServingSessions`]) do too, once per
+    /// [`OVERLAY_GAP_INTERVAL`].
     pub async fn catch_up_sync_packs<Rebuild, Work>(
         &self,
         overlay: OverlayState,
@@ -539,6 +550,9 @@ impl HistoryRebuilder {
                 self.clear_schedule(false);
                 PackCatchUpOutcome::Overlay
             }
+            PackCatchUp::PublishHeadDaily => PackCatchUpOutcome::Rebuild(
+                self.consider_after(HistoryRefreshReason::SyncPacksBehind, OVERLAY_GAP_INTERVAL, stop, rebuild).await,
+            ),
             PackCatchUp::PublishHead | PackCatchUp::FoldIntoNewHead(_) | PackCatchUp::FullRebuild => PackCatchUpOutcome::Rebuild(
                 self.consider(HistoryRefreshReason::SyncPacksBehind, stop, rebuild).await,
             ),
@@ -569,6 +583,22 @@ impl HistoryRebuilder {
     pub async fn consider<Rebuild, Work>(
         &self,
         refusal: HistoryRefreshReason,
+        stop: &CancellationToken,
+        rebuild: Rebuild,
+    ) -> RebuildOutcome
+    where
+        Rebuild: FnOnce(RebuildProgressSink, CancellationToken) -> Work,
+        Work: Future<Output = RebuildRun> + Send,
+    {
+        self.consider_after(refusal, Duration::ZERO, stop, rebuild).await
+    }
+
+    /// [`Self::consider`], with at least `since_success` between the last
+    /// rebuild that succeeded and this one. A failed one keeps its back-off.
+    async fn consider_after<Rebuild, Work>(
+        &self,
+        refusal: HistoryRefreshReason,
+        since_success: Duration,
         stop: &CancellationToken,
         rebuild: Rebuild,
     ) -> RebuildOutcome
@@ -626,7 +656,10 @@ impl HistoryRebuilder {
                 return RebuildOutcome::Deferred { next_attempt_ms };
             }
         };
-        let interval = self.policy.retry_interval(state.consecutive_failures);
+        let mut interval = self.policy.retry_interval(state.consecutive_failures);
+        if state.last.as_ref().is_some_and(|last| last.result == RebuildResult::Succeeded) {
+            interval = interval.max(since_success);
+        }
         if let RebuildDecision::Defer { next_attempt_ms } =
             decide(interval, now, state.last.as_ref(), refusal.rebuilds_at_once())
         {
@@ -1428,27 +1461,57 @@ mod tests {
     }
 
     /// A changed update, state, car or setting is in no live step: with every
-    /// paired App on live sync it still publishes a head, and the schedule is
-    /// kept, not cleared, while that rebuild waits for its interval.
+    /// paired App on live sync it still publishes a head, but one a day at most,
+    /// however often the car changes its state. A fold keeps its own interval,
+    /// and so does a device that reads only the head.
     #[tokio::test(start_paused = true)]
-    async fn rows_the_overlay_does_not_carry_publish_a_head_without_a_head_only_reader() {
+    async fn rows_the_overlay_does_not_carry_publish_one_head_a_day_without_a_head_only_reader() {
+        const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
         let (rebuilder, clock, store, _data) = rebuilder(true);
         let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
         let behind = OverlayState::ServingSessions;
-        assert_eq!(pack_catch_up(behind, false), PackCatchUp::PublishHead);
+        assert_eq!(pack_catch_up(behind, false), PackCatchUp::PublishHeadDaily);
         assert_eq!(pack_catch_up(behind, true), PackCatchUp::PublishHead);
         let first = rebuilder.catch_up_sync_packs(behind, false, &stop, counted(&runs, || RebuildRun::Succeeded)).await;
         assert!(matches!(first, PackCatchUpOutcome::Rebuild(RebuildOutcome::Succeeded)), "{first:?}");
         assert_eq!(runs.load(Ordering::SeqCst), 1);
-        // Another change inside the interval waits, and the wait is recorded.
-        let again = rebuilder.catch_up_sync_packs(behind, false, &stop, counted(&runs, || RebuildRun::Succeeded)).await;
-        assert!(matches!(again, PackCatchUpOutcome::Rebuild(RebuildOutcome::Deferred { .. })), "{again:?}");
+        // The next changes wait for the rest of the day, and the wait is recorded.
+        for now in [START, START + INTERVAL_MS, START + DAY_MS - 1] {
+            clock.store(now, Ordering::SeqCst);
+            let again = rebuilder.catch_up_sync_packs(behind, false, &stop, counted(&runs, || RebuildRun::Succeeded)).await;
+            assert!(matches!(again, PackCatchUpOutcome::Rebuild(RebuildOutcome::Deferred { .. })), "{again:?}");
+            assert_eq!(store.history_rebuild_state().unwrap().next_attempt_ms, Some(START + DAY_MS));
+        }
         assert_eq!(runs.load(Ordering::SeqCst), 1);
-        assert_eq!(store.history_rebuild_state().unwrap().next_attempt_ms, Some(START + INTERVAL_MS));
-        clock.store(START + INTERVAL_MS, Ordering::SeqCst);
+        clock.store(START + DAY_MS, Ordering::SeqCst);
         let later = rebuilder.catch_up_sync_packs(behind, false, &stop, counted(&runs, || RebuildRun::Succeeded)).await;
         assert!(matches!(later, PackCatchUpOutcome::Rebuild(RebuildOutcome::Succeeded)), "{later:?}");
         assert_eq!(runs.load(Ordering::SeqCst), 2);
+        // What the App cannot do without does not wait for the day to end.
+        for (now, state, head_readers) in [
+            (START + DAY_MS + INTERVAL_MS, OverlayState::FoldRequired(FoldCause::JournalBound), false),
+            (START + DAY_MS + 2 * INTERVAL_MS, behind, true),
+        ] {
+            clock.store(now, Ordering::SeqCst);
+            let run = rebuilder.catch_up_sync_packs(state, head_readers, &stop, counted(&runs, || RebuildRun::Succeeded)).await;
+            assert!(matches!(run, PackCatchUpOutcome::Rebuild(RebuildOutcome::Succeeded)), "{run:?}");
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 4);
+    }
+
+    /// A failed attempt is repeated after the ordinary back-off, not a day later.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_head_for_rows_outside_the_overlay_keeps_the_ordinary_back_off() {
+        let (rebuilder, clock, _store, _data) = rebuilder(true);
+        let (runs, stop) = (Arc::new(AtomicUsize::new(0)), CancellationToken::new());
+        let behind = OverlayState::ServingSessions;
+        let first = rebuilder
+            .catch_up_sync_packs(behind, false, &stop, counted(&runs, || failed(HistoryRefreshReason::RefreshTimedOut)))
+            .await;
+        assert!(matches!(first, PackCatchUpOutcome::Rebuild(RebuildOutcome::Failed { .. })), "{first:?}");
+        clock.store(START + INTERVAL_MS, Ordering::SeqCst);
+        let again = rebuilder.catch_up_sync_packs(behind, false, &stop, counted(&runs, || RebuildRun::Succeeded)).await;
+        assert!(matches!(again, PackCatchUpOutcome::Rebuild(RebuildOutcome::Succeeded)), "{again:?}");
     }
 
     #[test]

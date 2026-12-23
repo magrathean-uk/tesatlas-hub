@@ -1368,6 +1368,39 @@ async fn a_refreshed_pair_for_a_read_only_vault_ends_the_exchange() {
     auth.stop().await;
 }
 
+/// A successor the Hub has already used is refused for good: the exchange ends,
+/// gives its vault back and leaves the owner to sign in again.
+#[tokio::test]
+async fn a_refreshed_pair_the_hub_already_spent_ends_the_exchange() {
+    let (temporary, store) = due_fleet_store();
+    let mut manager =
+        FleetAuthManager::from_store(store.clone(), temporary.path()).expect("Fleet manager");
+    let input = manager.credential_generation();
+    let auth = GatedAuth::start(std::time::Duration::from_secs(5)).await;
+    let spent = crate::db::LegacyCandidates::for_successor(
+        "e30.eyJzY3AiOlsidmVoaWNsZV9kZXZpY2VfZGF0YSIsInZlaGljbGVfbG9jYXRpb24iXX0.fleet-next-access",
+        "fleet-next-refresh",
+    ).expect("successor form");
+    store.open().expect("catalogue").execute(
+        "INSERT INTO credential_legacy_fences(legacy_generation,identity,fenced_at_ms) VALUES(?1,'opaque',1)",
+        [spent.0[0].to_string()],
+    ).expect("spent successor");
+
+    start_and_drop_the_caller(&mut manager, &auth).await;
+    auth.release.notify_one();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), manager.finish_exchange())
+        .await
+        .expect("the exchange ends");
+    assert!(ended.is_err(), "{ended:?}");
+    assert!(matches!(
+        manager.refresh_now(&auth.api, SystemTime::now()).await,
+        Err(FleetCredentialError::RotationOutcomeUnknown)
+    ));
+    assert_eq!(auth.posts(), 1, "nothing is sent again");
+    assert_eq!(fleet_ledger(&store).expect("pair").generation, Some(input), "the stored pair is kept");
+    auth.stop().await;
+}
+
 /// A store that cannot reserve the refresh sent nothing, so the next attempt may
 /// refresh: only a spent or refused input ends the refreshes of a login.
 #[tokio::test]

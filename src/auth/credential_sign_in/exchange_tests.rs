@@ -355,7 +355,11 @@ fn owner_exchange_logs_carry_no_secret() {
     let sink = Sink(Arc::clone(&logs));
     let subscriber = tracing_subscriber::fmt().without_time().with_ansi(false).with_max_level(tracing::Level::TRACE)
         .with_writer(move || sink.clone()).finish();
+    // A second registered dispatcher keeps a parallel test without a subscriber
+    // from switching this capture off (see `discovery_tests`).
+    let _union = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let _default = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     runtime.block_on(async {
         let (_root, _store, entry) = fixture();
@@ -1059,6 +1063,33 @@ async fn fleet_sign_in_redeem_binding_and_unsent_failures_keep_the_attempt() {
     let signed_in = fleet_exchange_at(&entry, &mut held, input.as_bytes(), url()).await.expect("the unsent code is still usable");
     assert_eq!(signed_in, OwnerSignIn::Complete);
     assert!(held.is_none(), "a sent redeem uses the sign-in up");
+    assert_eq!(stub.accepted(), 1);
+}
+
+/// The redeem opens the vault anew. One that cannot store a login refuses before
+/// any request too, and the same sign-in and code still redeem once it can.
+#[tokio::test]
+async fn fleet_sign_in_checks_the_vault_before_the_code_is_spent() {
+    use crate::auth::{credential_keys::CredentialKeyError, credential_vault::fixtures::wait_in_next_exclusion};
+    let (root, store, entry) = fixture();
+    let stub = Stub::spawn(Reply::Json(200, fleet_valid_answer())).await;
+    let url = || Some(Url::parse(&stub.url).expect("stub URL"));
+    let window = TestWindow::open(600);
+    let _route = window.route(&stub.url);
+    let begun = fleet_begin(&entry, &stub).expect("begin");
+    let input = fleet_redeem_input_for("code-fleet-vault-first", &begun);
+    let mut held = Some(begun);
+    drop(entry);
+    wait_in_next_exclusion(&root.path().join("secrets"), Box::new(|| Err(CredentialKeyError::BackupExclusionFailed)));
+    let entry = CredentialVaultEntry::for_test(open_fixture_vault(store.clone(), root.path()));
+    let error = fleet_exchange_at(&entry, &mut held, input.as_bytes(), url()).await.unwrap_err();
+    assert_eq!(error.code(), "secrets_backup_exclusion_failed");
+    assert_eq!(stub.accepted(), 0, "no connection opened");
+    assert!(held.is_some(), "the sign-in is kept");
+
+    entry.vault().test_exclusion_check_due();
+    let signed_in = fleet_exchange_at(&entry, &mut held, input.as_bytes(), url()).await.expect("the code was not spent");
+    assert_eq!(signed_in, OwnerSignIn::Complete);
     assert_eq!(stub.accepted(), 1);
 }
 

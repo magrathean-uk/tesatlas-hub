@@ -219,8 +219,11 @@ hub_is_serving() {
     if status_has '"ready":true' || status_has '"vehicles":[]'; then
         return 0
     fi
-    if status_has '"readinessReason":"collector_absent"' \
-        && status_has '"collectionMode":"windows"'; then
+    # Between two windows no collector runs. A Hub that died in a window leaves
+    # the lease of its last collector, which only the next one replaces.
+    if status_has '"collectionMode":"windows"' \
+        && { status_has '"readinessReason":"collector_absent"' \
+            || status_has '"readinessReason":"collector_stale"'; }; then
         return 0
     fi
     if status_has '"readinessReason":"collector_auth_terminal"'; then

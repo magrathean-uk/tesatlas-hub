@@ -46,6 +46,7 @@ the persisted Tesla account credentials. It stays stopped across logins until
 | `doctor` | Check database, credentials, TLS, and collector readiness. Collection attention alone does not fail it; an independent integrity, credential, unresolved Legacy refresh, TLS, stale-lease or stream-recovery fault does. |
 | `collector retry\|resume <UUID>\|gaps acknowledge` | Ask the running collector to retry after a refusal, clear one car's collector pause, or mark alert gaps as seen. They record a request the collector applies within seconds; they are not `control pause` and `control resume`. Output shapes: [Collector](configuration.md#when-collection-stops-or-a-car-is-held). |
 | `preflight` | Confirm one configured vehicle can be served. |
+| `storage-census` | Print what the history packs hold on disk and how much of it nothing needs any more. `--reclaim` deletes that part, as the running service does by itself. Stop the service first. |
 | `repair` | Validate integrity, remove orphaned packs and clear ended rotation-grace successors. |
 | `observe` | Observe one admitted vehicle for a bounded duration. It refuses at once, with the cadence message, when the collector cadence breaks a rule; unlike `serve` it never waits. |
 

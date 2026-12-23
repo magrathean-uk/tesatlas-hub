@@ -1144,17 +1144,39 @@ if grep -Fqx 'start tesatlas-hub.service' "$systemctl_log"; then
     fail 'the Hub was started over data with an unreadable schema'
 fi
 
-# Between two collection windows no collector runs; that is a healthy Hub. In
-# always-on collection the same answer is not.
+# Between two collection windows no collector runs; that is a healthy Hub, also
+# when its last collector left its lease. In always-on collection the same answer
+# is not.
+for reason in collector_absent collector_stale; do
+    begin_upgrade
+    configure_upgrade HUB_READY=0 "HUB_REASON=$reason" HUB_MODE=windows \
+        || fail "an upgrade between two collection windows was refused: $reason"
+    assert_file_is "$installed_binary" new-binary "an upgrade between two collection windows: $reason"
+    begin_upgrade
+    if configure_upgrade HUB_READY=0 "HUB_REASON=$reason" HUB_MODE=always_on; then
+        fail "an always-on Hub without its collector was accepted: $reason"
+    fi
+    assert_file_is "$installed_binary" old-binary "an always-on Hub without its collector: $reason"
+done
+
+# An upgrade killed in its migration, then a package installed over it: the older
+# program never comes back, and the Hub that was running runs again.
 begin_upgrade
-configure_upgrade HUB_READY=0 HUB_REASON=collector_absent HUB_MODE=windows \
-    || fail 'an upgrade between two collection windows was refused'
-assert_file_is "$installed_binary" new-binary 'an upgrade between two collection windows'
-begin_upgrade
-if configure_upgrade HUB_READY=0 HUB_REASON=collector_absent HUB_MODE=always_on; then
-    fail 'an always-on Hub without its collector was accepted'
-fi
-assert_file_is "$installed_binary" old-binary 'an always-on Hub without its collector'
+: > "$upgrade_backup/forward-only"
+: > "$systemctl_log"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 SYSTEMCTL_ENABLED=1 \
+    sh "$test_root/preinst" upgrade 1.0.0 \
+    || fail 'a package could not replace an interrupted migration'
+[ "$(cat "$maintainer_state")" = '1 1 1 0 0 0 0 0 0' ] \
+    || fail 'an interrupted migration lost the service state'
+[ ! -e "$upgrade_backup/forward-only" ] || fail 'the interrupted backup was kept'
+assert_file_is "$upgrade_backup/tesatlas-hub" new-binary 'the program that began the migration'
+printf '%s\n' next-binary > "$installed_binary"
+configure_upgrade HUB_STORED_SCHEMA=83 \
+    || fail 'the package after an interrupted migration was not configured'
+assert_file_is "$installed_binary" next-binary 'a package after an interrupted migration'
+grep -Fq ' init' "$hub_status_log" || fail 'the interrupted migration was not finished'
+require_log 'start tesatlas-hub.service'
 
 # The stored data is ready, but the new process does not answer, or exits and is
 # started again: the old program comes back.

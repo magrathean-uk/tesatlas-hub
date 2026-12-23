@@ -368,6 +368,35 @@ fn storage_reclaim_resumes_after_an_interrupted_run() {
     assert!(expired.iter().all(|(path, _)| !path.exists()));
 }
 
+/// A service that stops does not wait for a long reclaim: it ends between two
+/// files, keeps the rows that name the rest, and the next run finishes.
+#[test]
+fn storage_reclaim_stops_between_two_files_when_the_service_stops() {
+    let fixture = public_fixture();
+    let store = &fixture.store;
+    let census = store.storage_census_at(fixture.now_ms).expect("census");
+    assert!(census.total.reclaimable_files > 1);
+    let asked = std::cell::Cell::new(0);
+    let stopping = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 1
+    };
+
+    let stopped = store.reclaim_storage_if_due_at(false, fixture.now_ms, &stopping).expect("stopped reclaim");
+
+    assert_eq!(stopped, None);
+    let left = store.storage_census_at(fixture.now_ms).expect("partial census");
+    assert_eq!(left.total.reclaimable_files, census.total.reclaimable_files - 1);
+    assert_eq!(retained_receipts(store).len(), 2);
+    let report = store
+        .reclaim_storage_if_due_at(false, fixture.now_ms, &|| false)
+        .expect("next reclaim")
+        .expect("still due");
+    assert_eq!(report.reclaimed_files, census.total.reclaimable_files - 1);
+    assert_eq!(report.after.total.reclaimable_files, 0);
+    assert_eq!(retained_receipts(store), vec![fixture.retained.receipt_id.clone()]);
+}
+
 #[test]
 fn storage_reclaim_keeps_a_blocked_rotations_predecessor_for_its_recovery() {
     let (temporary, store) = try_test_store().expect("store");
@@ -435,7 +464,7 @@ fn storage_reclaim_in_the_service_bounds_the_folder_over_many_heads() {
         }
         heads.push((admission, None));
 
-        if let Some(report) = store.reclaim_storage_if_due_at(false, now_ms).expect("service reclaim") {
+        if let Some(report) = store.reclaim_storage_if_due_at(false, now_ms, &|| false).expect("service reclaim") {
             assert!(report.reclaimed_bytes > 0, "head {sequence}: a due reclaim frees its head");
             reclaimed += report.reclaimed_files;
         }
@@ -464,20 +493,20 @@ fn storage_reclaim_in_the_service_runs_only_when_due_and_waits_for_the_gate() {
     // One moment before the first head's grace ends nothing is due, although
     // the store holds an orphan the periodic sweep would remove.
     let grace_ends_ms = 1_000 + RETENTION + GRACE;
-    assert_eq!(store.reclaim_storage_if_due_at(false, grace_ends_ms - 1).expect("not due"), None);
+    assert_eq!(store.reclaim_storage_if_due_at(false, grace_ends_ms - 1, &|| false).expect("not due"), None);
     assert_eq!(pack_object_hashes(store), hashes);
 
     // Due, but a publication holds the gate: nothing runs and nothing fails.
     let gate = store.try_acquire_publication_gate().expect("gate");
     for sweep in [false, true] {
-        assert_eq!(store.reclaim_storage_if_due_at(sweep, fixture.now_ms).expect("gate held"), None);
+        assert_eq!(store.reclaim_storage_if_due_at(sweep, fixture.now_ms, &|| false).expect("gate held"), None);
     }
     assert_eq!(pack_object_hashes(store), hashes);
     assert_eq!(retained_receipts(store).len(), 2);
     drop(gate);
 
     let report = store
-        .reclaim_storage_if_due_at(false, fixture.now_ms)
+        .reclaim_storage_if_due_at(false, fixture.now_ms, &|| false)
         .expect("due reclaim")
         .expect("the expired head is due");
     assert_eq!(report.before.total.reclaimable_bytes, report.reclaimed_bytes);
@@ -488,10 +517,10 @@ fn storage_reclaim_in_the_service_runs_only_when_due_and_waits_for_the_gate() {
     assert!(chunk_files(store, &fixture.retained).iter().all(|(path, _)| path.is_file()));
 
     // Its rows went with it, so it is not due again; the sweep still runs.
-    assert_eq!(store.reclaim_storage_if_due_at(false, fixture.now_ms).expect("nothing due"), None);
+    assert_eq!(store.reclaim_storage_if_due_at(false, fixture.now_ms, &|| false).expect("nothing due"), None);
     write_unreferenced_pack(store, 0x0c, 400);
     let swept = store
-        .reclaim_storage_if_due_at(true, fixture.now_ms)
+        .reclaim_storage_if_due_at(true, fixture.now_ms, &|| false)
         .expect("sweep")
         .expect("the sweep runs");
     assert_eq!((swept.reclaimed_files, swept.reclaimed_bytes), (1, 400));
