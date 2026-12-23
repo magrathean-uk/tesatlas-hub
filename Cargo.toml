@@ -53,7 +53,7 @@ aes-gcm = { version = "0.11.1", features = ["zeroize"] }
 # Argon2id (RFC 9106) derives the encrypted-backup key from the recovery password.
 argon2 = { version = "0.6.0", default-features = false, features = ["zeroize"] }
 axum = "0.8.9"
-axum-server = { version = "0.8.0", features = ["tls-rustls-no-provider"] }
+axum-server = { version = "0.9.2", features = ["tls-rustls-no-provider"] }
 base64 = "0.23.1"
 clap = { version = "4", features = ["derive"] }
 ed25519-dalek = "=3.0.0"
