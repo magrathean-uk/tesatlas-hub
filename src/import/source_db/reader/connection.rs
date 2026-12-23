@@ -437,6 +437,13 @@ async fn probe_source_addresses(
     (tls_addresses, plaintext_addresses, last_probe_error)
 }
 
+/// Whether the server answered the TLS request with "no". The driver says so in
+/// this text only; the test with a declining server holds it.
+fn declined_tls(error: &tokio_postgres::Error) -> bool {
+    std::error::Error::source(error)
+        .is_some_and(|cause| cause.to_string() == "server does not support TLS")
+}
+
 async fn connect_source_with_tls(
     source: &ReadOnlySource,
     user: &str,
@@ -449,17 +456,7 @@ async fn connect_source_with_tls(
     let tls = verified_source_tls()?;
     let (client, connection) = match configuration.connect(tls).await {
         Ok(connected) => connected,
-        Err(error) if error.code().is_none() && !rejected_certificate(&error) => {
-            let probe_timeout =
-                private_source_probe_timeout(limits.connect_timeout, addresses.len());
-            let (offering, declining, _) =
-                probe_private_source_addresses(addresses, probe_timeout).await;
-            return Err(if offering.is_empty() && !declining.is_empty() {
-                SourceDbReaderError::SourceTlsDeclined
-            } else {
-                error.into()
-            });
-        }
+        Err(error) if declined_tls(&error) => return Err(SourceDbReaderError::SourceTlsDeclined),
         Err(error) => return Err(error.into()),
     };
     transport_history().verified_tls.insert(transport_key(source));
