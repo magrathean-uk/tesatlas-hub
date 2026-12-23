@@ -44,7 +44,7 @@ final class DiagnosticsReportReplacementTests: XCTestCase {
 
     private func existingReport() throws -> URL {
         let manager = FileManager.default
-        let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let directory = HubTestScratch.fixtureRoot("DiagnosticsReport")
         try manager.createDirectory(at: directory, withIntermediateDirectories: false,
                                     attributes: [.posixPermissions: 0o700])
         addTeardownBlock { try manager.removeItem(at: directory) }
