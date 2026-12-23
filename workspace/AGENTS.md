@@ -18,7 +18,7 @@ Start here, in this order: the [handover](.plan/STATE.md) for the current state 
 - For implementation checks, use the test entry point of the repository that owns the code. For a documentation change, check the referenced path and revision in each affected repository, and record each revision separately at handover. Scope independent review to a frozen change.
 - A successful fixture run does not establish deployment or device acceptance. Keep account selection, production actions and distribution outside project instructions.
 - Files in `.plan/work/`, `ideas/` and `archive/` folders are dated records. The fifteen `AGENTS.md` files inside the archives are records too: their scope, models and permissions no longer apply.
-- The scripts were written for the old workspace layout, with `app/` and `hub/` inside it. Check their paths before running one.
+- The scripts in `scripts/dev` work on the Hub checkout you stand in; `merge-gate.sh app` needs the App checkout named with `-C`.
 - App skills are kept with the App. Follow the App's guidance when using them.
 
 ## Done

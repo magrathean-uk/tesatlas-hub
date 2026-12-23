@@ -26,4 +26,8 @@ Keep caches outside the repositories. Pin the toolchain, dependency lock, build 
 
 Use artificial cars and a loopback-only network for collection experiments. Keep credentials, accounts, routing and host-specific commands outside project documentation. Isolate the input, the observer and the products under test. Record OS, architecture, cgroup limits, competing work and any emulation. Compare matching service boundaries. Keep package construction, clean installations, device testing and live operation separate.
 
+## Shared scripts
+
+`scripts/dev` holds what is still used: `env.sh` (Rust toolchain and build limits), `run.sh` (runs a command in the Hub checkout you stand in and prints its commit), `with-heavy-build-lock.sh` (one heavy build at a time) with `retry-lock.sh`, and `merge-gate.sh` (the checks before a push). They need rustup and Python 3.
+
 The [old wrapper guide](ENVIRONMENT-20261215.md) records a previous machine layout. Its commands and permissions are historical.

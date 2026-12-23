@@ -17,7 +17,7 @@ git clone https://github.com/magrathean-uk/tesatlas-hub.git
 git clone https://github.com/magrathean-uk/tesatlas.git   # needs access to the private App
 ```
 
-A full clone is useful for comparisons with older revisions. The script `scripts/clone-children.sh` creates the former nested layout. Do not use it.
+A full clone is useful for comparisons with older revisions.
 
 | Directory | Repository | First check |
 | --- | --- | --- |

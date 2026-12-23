@@ -154,7 +154,7 @@ for base in "$root/.." "$main_parent" "${TESATLAS_WORKSPACE:-}" "${TESLATLAS_WOR
     fi
 done
 [ -n "$workspace" ] || {
-    printf '%s\n' "gate: workspace scripts/dev (heavy-build lock, env.sh) not found; set TESATLAS_WORKSPACE" >&2
+    printf '%s\n' "gate: workspace scripts/dev (heavy-build lock, env.sh) not found; set TESATLAS_WORKSPACE, for example to the workspace folder of this checkout" >&2
     exit 2
 }
 export TESATLAS_WORKSPACE="$workspace"
@@ -183,6 +183,10 @@ case $node_version in
         ;;
 esac
 node_bin="${DEVMACHINE:-${DEV:-}/machine}/toolchains/node-pinned/v$node_version/bin"
+# Without the pinned copy, the Node on PATH serves when it is the named version.
+if [ ! -x "$node_bin/node" ] && [ "$(node --version 2>/dev/null)" = "v$node_version" ]; then
+    node_bin=$(dirname -- "$(command -v node)")
+fi
 if [ ! -x "$node_bin/node" ] || [ ! -x "$node_bin/npm" ]; then
     printf '%s\n' "gate: pinned Node toolchain unavailable at $node_bin" >&2
     exit 2
