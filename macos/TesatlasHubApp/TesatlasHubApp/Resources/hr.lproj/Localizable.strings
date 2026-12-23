@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "310|Odabrano vozilo";
 "hub.vehicles.statusUnavailable" = "311|Stanje vozila nije dostupno";
 "hub.vehicles.statusUnavailableDetail" = "312|Hub nije vratio izvješće o stanju. Postojeći pohranjeni podaci nisu uklonjeni.";
+"hub.backup.keepRoom" = "320|U mapi mora biti mjesta za jednu kopiju više od broja koji se čuva.";

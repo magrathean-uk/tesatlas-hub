@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Wybrany pojazd";
 "hub.vehicles.statusUnavailable" = "Stan pojazdu niedostępny";
 "hub.vehicles.statusUnavailableDetail" = "Hub nie zwrócił raportu o stanie. Zapisane dane nie zostały usunięte.";
+"hub.backup.keepRoom" = "W folderze musi być miejsce na jedną kopię więcej, niż jest przechowywanych.";

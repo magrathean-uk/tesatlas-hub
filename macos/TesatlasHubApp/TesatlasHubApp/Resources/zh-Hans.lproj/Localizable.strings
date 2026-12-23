@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "所选车辆";
 "hub.vehicles.statusUnavailable" = "车辆状态不可用";
 "hub.vehicles.statusUnavailableDetail" = "Hub 尚未返回状态报告。已存储的现有数据未被移除。";
+"hub.backup.keepRoom" = "文件夹需要有足够空间，能比保留数量多存放一个备份。";

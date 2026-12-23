@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Таңдалған көлік";
 "hub.vehicles.statusUnavailable" = "Көлік күйі қолжетімсіз";
 "hub.vehicles.statusUnavailableDetail" = "Hub күй есебін қайтарған жоқ. Сақталған деректер жойылған жоқ.";
+"hub.backup.keepRoom" = "Қалтада сақталатын көшірмелерден тағы бір көшірмеге артық орын болуы керек.";

@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Вибраний автомобіль";
 "hub.vehicles.statusUnavailable" = "Стан автомобіля недоступний";
 "hub.vehicles.statusUnavailableDetail" = "Hub не повернув звіт про стан. Наявні збережені дані не видалено.";
+"hub.backup.keepRoom" = "У теці має бути місце ще на одну копію понад ті, що зберігаються.";

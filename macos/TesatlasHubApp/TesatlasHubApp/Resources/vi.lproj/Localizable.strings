@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Xe đã chọn";
 "hub.vehicles.statusUnavailable" = "Không có trạng thái xe";
 "hub.vehicles.statusUnavailableDetail" = "Hub chưa trả về báo cáo trạng thái. Dữ liệu đã lưu không bị xóa.";
+"hub.backup.keepRoom" = "Thư mục cần đủ chỗ cho nhiều hơn một bản sao lưu so với số được giữ.";

@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Избран автомобил";
 "hub.vehicles.statusUnavailable" = "Състоянието на автомобила не е достъпно";
 "hub.vehicles.statusUnavailableDetail" = "Hub не е върнал отчет за състоянието. Съхранените данни не са премахнати.";
+"hub.backup.keepRoom" = "В папката трябва да има място за едно копие повече, отколкото пази.";

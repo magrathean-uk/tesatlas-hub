@@ -191,9 +191,9 @@ nothing. There a failed run empties its own incomplete file where it still can,
 and the file stays under a name such as
 `.teslatlas-hub-backup-<generation>.partial`. A run that was killed, or that
 stopped with its archive complete but not yet published, leaves the file at
-its full size. The failure message of a service backup and the
-`rotationError` of the next successful report name these files. Delete them by
-hand while no backup runs. A run
+its full size. The failure message of a backup, by the service or by the
+`backup` command, and the `rotationError` of the next successful report name
+these files. Delete them by hand while no backup runs. A run
 reports success only after it has read the published file back in full: on a
 volume that enforces ownership it must be the same file the run wrote,
 unchanged; on a network share or a volume that ignores ownership the file under
@@ -228,8 +228,14 @@ Rotation keeps some files outside the keep count and names them in
 `rotationError`: files that do not open with the current recovery password
 (after a password change, the whole older set), files that cannot be opened as
 a backup, and backups dated after the newest one because a clock was wrong. The
-new backup is still good. An older backup within the keep count is not read
-again in full, so use `verify-backup` to check a copy you rely on.
+new backup is still good.
+
+A run always reads its new backup back in full, and the old one it is about to
+remove. A kept backup is read again only when a removal depends on it and its
+file has changed or was last read more than 30 days ago. The Hub notes these
+reads in `backup-archive-reads.json` in its data folder; without that file, the
+next removal reads every kept backup once more. Use `verify-backup` to check a
+copy you rely on.
 
 The data backup contains the catalogue and all referenced immutable packs,
 including active or retained PhysicalV3, changed-set, and prepared-map packs.

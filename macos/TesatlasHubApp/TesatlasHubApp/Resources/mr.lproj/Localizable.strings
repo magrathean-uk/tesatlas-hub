@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "निवडलेले वाहन";
 "hub.vehicles.statusUnavailable" = "वाहन स्थिती उपलब्ध नाही";
 "hub.vehicles.statusUnavailableDetail" = "Hub ने स्थिती अहवाल दिलेला नाही. आधीपासून साठवलेला डेटा काढलेला नाही.";
+"hub.backup.keepRoom" = "फोल्डरमध्ये तो ठेवतो त्यापेक्षा एका जास्तीच्या बॅकअपसाठी जागा हवी.";

@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "310|নির্বাচিত গাড়ি";
 "hub.vehicles.statusUnavailable" = "311|গাড়ির স্থিতি উপলভ্য নয়";
 "hub.vehicles.statusUnavailableDetail" = "312|Hub কোনো স্থিতি রিপোর্ট ফেরত দেয়নি। বিদ্যমান সংরক্ষিত ডেটা সরানো হয়নি।";
+"hub.backup.keepRoom" = "320|ফোল্ডারে যতগুলো ব্যাকআপ রাখা হয় তার চেয়ে একটি বেশি রাখার জায়গা দরকার।";

@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Vybrané vozidlo";
 "hub.vehicles.statusUnavailable" = "Stav vozidla nie je dostupný";
 "hub.vehicles.statusUnavailableDetail" = "Hub nevrátil správu o stave. Existujúce uložené údaje neboli odstránené.";
+"hub.backup.keepRoom" = "Priečinok potrebuje miesto na o jednu zálohu viac, než koľko ich uchováva.";

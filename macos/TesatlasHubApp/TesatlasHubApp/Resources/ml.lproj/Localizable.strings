@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "തിരഞ്ഞെടുത്ത വാഹനം";
 "hub.vehicles.statusUnavailable" = "വാഹനത്തിന്റെ നില ലഭ്യമല്ല";
 "hub.vehicles.statusUnavailableDetail" = "Hub ഒരു നില റിപ്പോർട്ട് നൽകിയിട്ടില്ല. സംഭരിച്ചിരിക്കുന്ന ഡാറ്റ നീക്കിയിട്ടില്ല.";
+"hub.backup.keepRoom" = "സൂക്ഷിക്കുന്നതിനേക്കാൾ ഒരു ബാക്കപ്പിന് കൂടി ഫോൾഡറിൽ ഇടം വേണം.";

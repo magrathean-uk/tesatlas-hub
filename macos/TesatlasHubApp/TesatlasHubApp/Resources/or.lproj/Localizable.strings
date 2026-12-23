@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "ବଛାଯାଇଥିବା ଯାନ";
 "hub.vehicles.statusUnavailable" = "ଯାନ ସ୍ଥିତି ଉପଲବ୍ଧ ନାହିଁ";
 "hub.vehicles.statusUnavailableDetail" = "Hub କୌଣସି ସ୍ଥିତି ରିପୋର୍ଟ ଫେରାଇନାହିଁ। ପୂର୍ବରୁ ସଂରକ୍ଷିତ ତଥ୍ୟ ହଟାଯାଇନାହିଁ।";
+"hub.backup.keepRoom" = "ରଖୁଥିବା ସଂଖ୍ୟାଠାରୁ ଆଉ ଗୋଟିଏ ଅଧିକ ବ୍ୟାକଅପ୍ ପାଇଁ ଫୋଲ୍ଡରରେ ସ୍ଥାନ ଦରକାର।";

@@ -102,6 +102,45 @@ fn ct079_keyring_lost_at_runtime() {
     assert_eq!(own(&entry, "access-0002", "refresh-0001").unwrap_err().code(), "refresh_token_spent");
 }
 
+/// A damaged key file refuses every open. The owner's sign-in keeps it under
+/// another name and makes a new key; a key file of a newer Hub is not touched.
+#[test]
+fn a_sign_in_sets_only_a_damaged_key_file_aside() {
+    use std::{path::Path, sync::Arc};
+    let (root, store, entry) = fixture();
+    own(&entry, "access-0001", "refresh-0001").expect("entry");
+    drop(entry);
+    let secrets = root.path().join("secrets");
+    let key = secrets.join("credential-keys");
+    let good = std::fs::read(&key).expect("key file");
+    let store = restart_fixture_context(store, root.path()).expect("new process");
+    let admission = crate::auth::credential_vault::fixtures::fixture_admission(&store, root.path());
+    let open = |store: HubStore, admission: Arc<crate::hub_user_process::AdmittedUserHub>, data: &Path| CredentialVaultEntry::open_for_test(store, admission, data, true);
+
+    let mut newer = good.clone();
+    newer[4] = 2;
+    std::fs::write(&key, &newer).expect("newer key file");
+    let refused = open_credential_vault_for_sign_in(store.clone(), Arc::clone(&admission), root.path(), open).err().expect("refused");
+    assert_eq!(refused.code(), "keyring_newer");
+    assert_eq!(std::fs::read(&key).expect("untouched"), newer);
+
+    let damaged = &good[..40];
+    std::fs::write(&key, damaged).expect("damaged key file");
+    let refused = open(store.clone(), Arc::clone(&admission), root.path()).err().expect("refused");
+    assert_eq!(refused.code(), "keyring_invalid");
+    assert_eq!(std::fs::read(&key).expect("untouched"), damaged);
+
+    let entry = open_credential_vault_for_sign_in(store, admission, root.path(), open).unwrap_or_else(|error| panic!("{}", error.code()));
+    assert!(!key.exists(), "the damaged file has another name");
+    let aside: Vec<_> = std::fs::read_dir(&secrets).expect("secrets").map(|entry| entry.expect("entry").path())
+        .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("credential-keys-damaged-"))).collect();
+    assert_eq!(aside.len(), 1);
+    assert_eq!(std::fs::read(&aside[0]).expect("kept"), damaged);
+    grant(&entry, "access-0002", "refresh-0002");
+    assert_eq!(owner(&entry).access.as_str(), "access-0002");
+    assert!(key.exists(), "a new key file");
+}
+
 #[test]
 fn ct080_foreign_key_row() {
     let (_root, store, entry) = fixture();

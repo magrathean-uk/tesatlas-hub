@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Geselecteerd voertuig";
 "hub.vehicles.statusUnavailable" = "Voertuigstatus niet beschikbaar";
 "hub.vehicles.statusUnavailableDetail" = "De Hub heeft geen statusrapport teruggegeven. Bestaande opgeslagen gegevens zijn niet verwijderd.";
+"hub.backup.keepRoom" = "De map moet ruimte hebben voor één back-up meer dan er worden bewaard.";

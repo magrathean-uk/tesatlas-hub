@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "הרכב שנבחר";
 "hub.vehicles.statusUnavailable" = "מצב הרכב לא זמין";
 "hub.vehicles.statusUnavailableDetail" = "ה-Hub לא החזיר דוח מצב. הנתונים השמורים הקיימים לא הוסרו.";
+"hub.backup.keepRoom" = "בתיקייה נדרש מקום לגיבוי אחד יותר ממספר הגיבויים שהיא שומרת.";

@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "รถที่เลือก";
 "hub.vehicles.statusUnavailable" = "ไม่มีข้อมูลสถานะรถ";
 "hub.vehicles.statusUnavailableDetail" = "Hub ยังไม่ได้ส่งคืนรายงานสถานะ ข้อมูลที่จัดเก็บไว้ไม่ได้ถูกลบ";
+"hub.backup.keepRoom" = "โฟลเดอร์ต้องมีที่ว่างสำหรับข้อมูลสำรองมากกว่าจำนวนที่เก็บไว้หนึ่งชุด";

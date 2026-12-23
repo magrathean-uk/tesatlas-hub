@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "選択中の車両";
 "hub.vehicles.statusUnavailable" = "車両の状態を取得できません";
 "hub.vehicles.statusUnavailableDetail" = "Hubから状態報告が返されていません。保存済みのデータは削除されていません。";
+"hub.backup.keepRoom" = "フォルダには、保持するバックアップより1つ多く保存できる空き容量が必要です。";

@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Vybrané vozidlo";
 "hub.vehicles.statusUnavailable" = "Stav vozidla není k dispozici";
 "hub.vehicles.statusUnavailableDetail" = "Hub nevrátil zprávu o stavu. Stávající uložená data nebyla odstraněna.";
+"hub.backup.keepRoom" = "Složka potřebuje místo na o jednu zálohu víc, než kolik jich uchovává.";

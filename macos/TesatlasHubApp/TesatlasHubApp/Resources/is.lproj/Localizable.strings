@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Valið ökutæki";
 "hub.vehicles.statusUnavailable" = "Staða ökutækis ekki tiltæk";
 "hub.vehicles.statusUnavailableDetail" = "Hub hefur ekki skilað stöðuskýrslu. Vistuð gögn hafa ekki verið fjarlægð.";
+"hub.backup.keepRoom" = "Mappan þarf pláss fyrir einu afriti meira en hún geymir.";

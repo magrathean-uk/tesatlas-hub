@@ -1474,28 +1474,87 @@ fn data_recovery_m06_t15_a_partial_on_a_volume_mounted_again_stays_on_record() {
     assert_eq!(last.rotation_error, None);
 }
 
-/// Archives are read in full only when one of them is about to go.
-#[test]
-fn data_recovery_m06_t15_rotation_reads_no_older_archive_within_the_keep_count() {
-    let hub = hub(VolumeTrust::Posix);
-    let reads = std::rc::Rc::new(std::cell::Cell::new(0_u32));
-    let counted = reads.clone();
-    set_hook(move |stage, _| {
+/// Collects the path of every older archive that a rotation reads in full.
+fn observe_full_reads() -> std::rc::Rc<std::cell::RefCell<BTreeSet<PathBuf>>> {
+    let reads = std::rc::Rc::new(std::cell::RefCell::new(BTreeSet::new()));
+    let observed = reads.clone();
+    set_hook(move |stage, path| {
         if stage == "rotation_member" {
-            counted.set(counted.get() + 1);
+            observed.borrow_mut().insert(path.to_path_buf());
         }
         HookAction::Continue
     });
+    reads
+}
+
+/// Where a rotation reads the archive it is about to remove.
+fn claimed(path: &Path) -> PathBuf {
+    path.with_file_name(".teslatlas-hub-removals").join(file_name(path))
+}
+
+/// Within the keep count no older archive is read, and beyond it only the one
+/// that is about to go.
+#[test]
+fn data_recovery_m06_t15_rotation_reads_only_the_archive_that_goes() {
+    let hub = hub(VolumeTrust::Posix);
+    let reads = observe_full_reads();
+    let mut paths = Vec::new();
     for _ in 0..3 {
         let report = hub.backup(Some(3)).expect("within the keep count");
         assert_eq!((report.rotated_generations, report.rotation_error), (0, None));
+        paths.push(report.path);
         tick();
     }
-    assert_eq!(reads.get(), 0, "no kept archive was read");
+    assert!(reads.borrow().is_empty(), "no kept archive was read");
     let report = hub.backup(Some(3)).expect("one beyond the keep count");
     clear_hook();
     assert_eq!((report.rotated_generations, report.rotation_error), (1, None));
-    assert!(reads.get() > 0, "a removal still reads what it keeps and what goes");
+    assert!(!paths[0].exists(), "the oldest goes");
+    assert_eq!(
+        reads.borrow().iter().collect::<Vec<_>>(),
+        [&claimed(&paths[0])],
+        "kept archives that have not changed are not read again"
+    );
+}
+
+/// A kept archive is read again when its file has changed, or when its last
+/// full read is more than 30 days old.
+#[test]
+fn data_recovery_m06_t15_rotation_reads_a_changed_or_long_unread_archive_again() {
+    let hub = hub(VolumeTrust::Posix);
+    let first = hub.backup(Some(2)).expect("first");
+    tick();
+    let second = hub.backup(Some(2)).expect("second");
+    let record = hub
+        .store
+        .database_path()
+        .with_file_name("backup-archive-reads.json");
+    let mut value: Value = serde_json::from_slice(&fs::read(&record).expect("record")).unwrap();
+    for read in value["reads"].as_array_mut().expect("reads") {
+        let read_at_ms = read["read_at_ms"].as_i64().expect("time");
+        read["read_at_ms"] = Value::from(read_at_ms - 31 * 24 * 60 * 60 * 1000);
+    }
+    fs::write(&record, serde_json::to_vec(&value).unwrap()).unwrap();
+    tick();
+
+    let reads = observe_full_reads();
+    let third = hub.backup(Some(2)).expect("third");
+    clear_hook();
+    assert_eq!(third.rotated_generations, 1, "{:?}", third.rotation_error);
+    assert!(reads.borrow().contains(&second.path), "a long unread archive is read again");
+    assert!(!first.path.exists());
+    // Long enough for the coarsest file times to differ.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+
+    let mut bytes = fs::read(&third.path).unwrap();
+    let near_end = bytes.len() - 5;
+    bytes[near_end] ^= 0x01;
+    fs::write(&third.path, &bytes).unwrap();
+    let fourth = hub.backup(Some(2)).expect("fourth");
+    assert_eq!(fourth.rotated_generations, 0, "the damaged one does not count");
+    let note = fourth.rotation_error.expect("the damaged archive is reported");
+    assert!(note.contains(&file_name(&third.path)), "{note}");
+    verify_encrypted_backup(&second.path, PASSWORD).expect("the good older one stays");
 }
 
 /// A generation this Hub made while its clock was ahead, complete and

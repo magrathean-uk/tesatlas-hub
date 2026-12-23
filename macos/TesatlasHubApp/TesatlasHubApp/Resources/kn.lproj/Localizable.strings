@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "ಆಯ್ಕೆಮಾಡಿದ ವಾಹನ";
 "hub.vehicles.statusUnavailable" = "ವಾಹನದ ಸ್ಥಿತಿ ಲಭ್ಯವಿಲ್ಲ";
 "hub.vehicles.statusUnavailableDetail" = "Hub ಸ್ಥಿತಿ ವರದಿ ನೀಡಿಲ್ಲ. ಈಗಾಗಲೇ ಸಂಗ್ರಹಿಸಿದ ಡೇಟಾವನ್ನು ತೆಗೆದುಹಾಕಿಲ್ಲ.";
+"hub.backup.keepRoom" = "ಫೋಲ್ಡರ್‌ಗೆ ಅದು ಇರಿಸುವುದಕ್ಕಿಂತ ಒಂದು ಹೆಚ್ಚುವರಿ ಬ್ಯಾಕಪ್‌ಗೆ ಸ್ಥಳ ಬೇಕು.";

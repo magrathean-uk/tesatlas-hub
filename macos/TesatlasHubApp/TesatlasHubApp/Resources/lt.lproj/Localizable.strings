@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Pasirinkta transporto priemonė";
 "hub.vehicles.statusUnavailable" = "Transporto priemonės būsena nepasiekiama";
 "hub.vehicles.statusUnavailableDetail" = "Hub negrąžino būsenos ataskaitos. Jau saugomi duomenys nepašalinti.";
+"hub.backup.keepRoom" = "Aplanke reikia vietos viena atsargine kopija daugiau, nei jame saugoma.";

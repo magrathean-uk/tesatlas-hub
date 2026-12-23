@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Valittu ajoneuvo";
 "hub.vehicles.statusUnavailable" = "Ajoneuvon tila ei saatavilla";
 "hub.vehicles.statusUnavailableDetail" = "Hub ei ole palauttanut tilaraporttia. Tallennettuja tietoja ei ole poistettu.";
+"hub.backup.keepRoom" = "Kansiossa on oltava tilaa yhdelle varmuuskopiolle enemmän kuin siinä säilytetään.";

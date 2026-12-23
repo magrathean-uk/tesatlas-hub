@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "所選車輛";
 "hub.vehicles.statusUnavailable" = "無法取得車輛狀態";
 "hub.vehicles.statusUnavailableDetail" = "Hub 尚未傳回狀態報告。現有的已儲存資料並未移除。";
+"hub.backup.keepRoom" = "資料夾需要有足夠空間，能比保留數量多放一份備份。";

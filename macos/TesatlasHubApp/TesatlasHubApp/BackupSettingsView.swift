@@ -550,6 +550,11 @@ final class BackupSettingsView: NSView {
         keepNoteLabel.identifier = NSUserInterfaceItemIdentifier("hub.backup.keep-note")
         keepNoteLabel.font = HubTypography.caption
         keepNoteLabel.textColor = HubPalette.mutedForeground
+        let keepRoomLabel = NSTextField(wrappingLabelWithString:
+            HubL10n.text("hub.backup.keepRoom", fallback: "The folder needs room for one backup more than it keeps."))
+        keepRoomLabel.identifier = NSUserInterfaceItemIdentifier("hub.backup.keep-room")
+        keepRoomLabel.font = HubTypography.caption
+        keepRoomLabel.textColor = HubPalette.mutedForeground
 
         destinationLabel.identifier = NSUserInterfaceItemIdentifier("hub.backup.destination")
         destinationLabel.font = HubTypography.caption
@@ -589,8 +594,8 @@ final class BackupSettingsView: NSView {
 
         let divider = HubModalChrome.divider()
         let contents = NSStackView(views: [title, detail, spaceLabel, rowsStack, blockedLabel, runRow, divider,
-                                           scheduleTitle, enabledCheckbox, cadenceRow, keepNoteLabel, folderRow, passwordRow,
-                                           scheduleStateLabel, noteLabel])
+                                           scheduleTitle, enabledCheckbox, cadenceRow, keepNoteLabel, keepRoomLabel,
+                                           folderRow, passwordRow, scheduleStateLabel, noteLabel])
         contents.orientation = .vertical
         contents.alignment = .leading
         contents.spacing = 8
@@ -612,7 +617,7 @@ final class BackupSettingsView: NSView {
             contents.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -14),
             divider.widthAnchor.constraint(equalTo: contents.widthAnchor)
         ])
-        for view in [detail, spaceLabel, blockedLabel, keepNoteLabel, scheduleStateLabel, noteLabel, folderRow, passwordRow, rowsStack] {
+        for view in [detail, spaceLabel, blockedLabel, keepNoteLabel, keepRoomLabel, scheduleStateLabel, noteLabel, folderRow, passwordRow, rowsStack] {
             view.widthAnchor.constraint(lessThanOrEqualTo: contents.widthAnchor).isActive = true
         }
         show(settings: settings)

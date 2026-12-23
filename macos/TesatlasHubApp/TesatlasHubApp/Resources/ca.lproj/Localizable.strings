@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "310|Vehicle seleccionat";
 "hub.vehicles.statusUnavailable" = "311|Estat del vehicle no disponible";
 "hub.vehicles.statusUnavailableDetail" = "312|El Hub no ha retornat cap informe d’estat. Les dades ja desades no s’han eliminat.";
+"hub.backup.keepRoom" = "320|La carpeta necessita espai per a una còpia més de les que conserva.";

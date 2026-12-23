@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Valgt køretøj";
 "hub.vehicles.statusUnavailable" = "Køretøjets status er ikke tilgængelig";
 "hub.vehicles.statusUnavailableDetail" = "Hub har ikke returneret en statusrapport. Eksisterende gemte data er ikke fjernet.";
+"hub.backup.keepRoom" = "Mappen skal have plads til én backup mere, end den beholder.";

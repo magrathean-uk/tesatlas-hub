@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Seçili araç";
 "hub.vehicles.statusUnavailable" = "Araç durumu bilgisi yok";
 "hub.vehicles.statusUnavailableDetail" = "Hub bir durum raporu döndürmedi. Kayıtlı veriler silinmedi.";
+"hub.backup.keepRoom" = "Klasörde, sakladığı sayıdan bir fazla yedek için yer olmalıdır.";

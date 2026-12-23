@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Kendaraan yang dipilih";
 "hub.vehicles.statusUnavailable" = "Status kendaraan tidak tersedia";
 "hub.vehicles.statusUnavailableDetail" = "Hub belum mengembalikan laporan status. Data yang sudah tersimpan tidak dihapus.";
+"hub.backup.keepRoom" = "Folder memerlukan ruang untuk satu cadangan lebih banyak daripada yang disimpan.";

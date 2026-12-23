@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Kijelölt jármű";
 "hub.vehicles.statusUnavailable" = "A jármű állapota nem érhető el";
 "hub.vehicles.statusUnavailableDetail" = "A Hub nem küldött állapotjelentést. A meglévő tárolt adatok nem lettek eltávolítva.";
+"hub.backup.keepRoom" = "A mappában a megtartottnál eggyel több mentésnek kell elférnie.";

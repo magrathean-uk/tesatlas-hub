@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Επιλεγμένο όχημα";
 "hub.vehicles.statusUnavailable" = "Μη διαθέσιμη κατάσταση οχήματος";
 "hub.vehicles.statusUnavailableDetail" = "Το Hub δεν επέστρεψε αναφορά κατάστασης. Τα ήδη αποθηκευμένα δεδομένα δεν αφαιρέθηκαν.";
+"hub.backup.keepRoom" = "Ο φάκελος χρειάζεται χώρο για ένα αντίγραφο περισσότερο από όσα διατηρεί.";

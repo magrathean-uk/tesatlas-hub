@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "310|चयनित वाहन";
 "hub.vehicles.statusUnavailable" = "311|वाहन की स्थिति उपलब्ध नहीं";
 "hub.vehicles.statusUnavailableDetail" = "312|Hub ने कोई स्थिति रिपोर्ट नहीं दी है। पहले से रखा डेटा हटाया नहीं गया है।";
+"hub.backup.keepRoom" = "320|फ़ोल्डर में रखे जाने वाले बैकअप से एक अधिक बैकअप की जगह होनी चाहिए।";

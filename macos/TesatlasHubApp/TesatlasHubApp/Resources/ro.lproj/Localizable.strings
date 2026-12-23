@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Vehicul selectat";
 "hub.vehicles.statusUnavailable" = "Starea vehiculului nu este disponibilă";
 "hub.vehicles.statusUnavailableDetail" = "Hub nu a returnat un raport de stare. Datele deja stocate nu au fost eliminate.";
+"hub.backup.keepRoom" = "Dosarul are nevoie de loc pentru o copie în plus față de cele păstrate.";

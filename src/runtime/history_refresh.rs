@@ -236,6 +236,49 @@ pub struct HistoryFreshness {
     pub rebuild: Option<super::history_rebuild::HistoryRebuildStatus>,
 }
 
+/// Rows the last whole read of the source left out of the history because a
+/// figure it needs is missing. Counts only, for the log and `status`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryRowsLeftOut {
+    /// Positions without a usable coordinate.
+    pub positions: u64,
+    /// Software updates without an end or a version.
+    pub updates: u64,
+    /// Charge samples the Hub collected without charger power, energy added
+    /// or ideal range. The Hub shows them, but the App's packs cannot hold them.
+    pub charge_samples: u64,
+}
+
+/// Says in the log how many rows a refresh or rebuild left out, and records
+/// the counts for `status`. An unchanged source and a refresh of a few changed
+/// sessions, which reports no positions, keep those of the last whole read.
+pub fn record_rows_left_out(store: &crate::db::HubStore, report: &crate::source_db_import::SourceDbImportReport) {
+    if report.skipped || report.projection.projected_positions == 0 {
+        return;
+    }
+    let recorded = store
+        .history_samples_without_figures(report.vehicle_id)
+        .and_then(|charge_samples| {
+            let left_out = HistoryRowsLeftOut {
+                positions: report.projection.skipped_unlocated_positions,
+                updates: report.projection.skipped_incomplete_updates,
+                charge_samples,
+            };
+            store.record_history_rows_left_out(report.vehicle_id, left_out).map(|()| left_out)
+        });
+    match recorded {
+        Ok(left_out) if left_out != HistoryRowsLeftOut::default() => tracing::info!(
+            positions = left_out.positions,
+            updates = left_out.updates,
+            charge_samples = left_out.charge_samples,
+            "history refresh left out rows that lack a required figure"
+        ),
+        Ok(_) => {}
+        Err(_) => tracing::warn!("could not record how many history rows were left out"),
+    }
+}
+
 /// What one attempt ended with, and when it wants its next try if that is
 /// sooner than the outcome's normal interval (a deferred rebuild falling due).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1000,6 +1043,43 @@ mod refusal_tests {
             .expect("current refresh");
         let current = store.history_freshness(None, 4_000).unwrap();
         assert_eq!((current.outcome, current.reason), (Some(HistoryRefreshOutcome::Current), None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rows_left_out_keep_the_counts_of_the_last_whole_read() {
+        use crate::{source_db_import::SourceDbImportReport, source_db_projection::ProjectionReport};
+        let data = crate::private_tempdir().expect("Hub data directory");
+        let store = crate::db::HubStore::initialize(data.path()).expect("Hub store");
+        let vehicle_id = Uuid::from_u128(1);
+        let report = |projection, skipped| SourceDbImportReport {
+            source_id: Uuid::from_u128(2),
+            vehicle_id,
+            snapshot_id: Uuid::from_u128(3),
+            sequence: 1,
+            projection,
+            projected_rows: 1,
+            skipped,
+            cutover_unsettled: false,
+            seam_skipped: Default::default(),
+        };
+        assert_eq!(store.history_rows_left_out(vehicle_id).unwrap(), None);
+        let whole = ProjectionReport {
+            projected_positions: 10,
+            skipped_unlocated_positions: 3,
+            skipped_incomplete_updates: 1,
+            ..Default::default()
+        };
+        record_rows_left_out(&store, &report(whole, false));
+        let counted = Some(HistoryRowsLeftOut { positions: 3, updates: 1, charge_samples: 0 });
+        assert_eq!(store.history_rows_left_out(vehicle_id).unwrap(), counted);
+        // Neither an unchanged source nor a few changed sessions say anything
+        // about the rest of the history.
+        record_rows_left_out(&store, &report(ProjectionReport::default(), true));
+        record_rows_left_out(&store, &report(ProjectionReport { projected_charges: 1, ..Default::default() }, false));
+        assert_eq!(store.history_rows_left_out(vehicle_id).unwrap(), counted);
+        record_rows_left_out(&store, &report(ProjectionReport { projected_positions: 13, ..Default::default() }, false));
+        assert_eq!(store.history_rows_left_out(vehicle_id).unwrap(), Some(HistoryRowsLeftOut::default()));
     }
 
     #[test]

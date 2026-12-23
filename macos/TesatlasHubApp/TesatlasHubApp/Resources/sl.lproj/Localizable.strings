@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Izbrano vozilo";
 "hub.vehicles.statusUnavailable" = "Stanje vozila ni na voljo";
 "hub.vehicles.statusUnavailableDetail" = "Hub ni vrnil poročila o stanju. Že shranjeni podatki niso bili odstranjeni.";
+"hub.backup.keepRoom" = "V mapi mora biti prostora za eno kopijo več, kot jih obdrži.";

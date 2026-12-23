@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "منتخب گاڑی";
 "hub.vehicles.statusUnavailable" = "گاڑی کی حالت دستیاب نہیں";
 "hub.vehicles.statusUnavailableDetail" = "Hub نے حالت کی کوئی رپورٹ نہیں دی۔ پہلے سے محفوظ ڈیٹا ہٹایا نہیں گیا۔";
+"hub.backup.keepRoom" = "فولڈر میں رکھے جانے والے بیک اپس سے ایک بیک اپ زیادہ کی جگہ ہونی چاہیے۔";

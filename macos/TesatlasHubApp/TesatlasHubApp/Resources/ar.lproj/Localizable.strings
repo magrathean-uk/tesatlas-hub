@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "المركبة المحددة";
 "hub.vehicles.statusUnavailable" = "حالة المركبة غير متاحة";
 "hub.vehicles.statusUnavailableDetail" = "لم يُعِد Hub تقرير حالة. لم تُزَل البيانات المخزنة الموجودة.";
+"hub.backup.keepRoom" = "يحتاج المجلد إلى مساحة لنسخة احتياطية واحدة أكثر مما يحتفظ به.";

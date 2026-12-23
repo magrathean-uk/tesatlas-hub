@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "Valt fordon";
 "hub.vehicles.statusUnavailable" = "Fordonsstatus inte tillgänglig";
 "hub.vehicles.statusUnavailableDetail" = "Hub har inte returnerat någon statusrapport. Befintliga lagrade data har inte tagits bort.";
+"hub.backup.keepRoom" = "Mappen behöver plats för en säkerhetskopia mer än den behåller.";

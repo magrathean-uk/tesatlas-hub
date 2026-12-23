@@ -1211,3 +1211,4 @@
 "hub.vehicles.selected" = "ਚੁਣਿਆ ਵਾਹਨ";
 "hub.vehicles.statusUnavailable" = "ਵਾਹਨ ਸਥਿਤੀ ਉਪਲਬਧ ਨਹੀਂ";
 "hub.vehicles.statusUnavailableDetail" = "Hub ਨੇ ਸਥਿਤੀ ਰਿਪੋਰਟ ਨਹੀਂ ਦਿੱਤੀ। ਪਹਿਲਾਂ ਤੋਂ ਸਟੋਰ ਕੀਤਾ ਡਾਟਾ ਨਹੀਂ ਹਟਾਇਆ ਗਿਆ।";
+"hub.backup.keepRoom" = "ਫੋਲਡਰ ਵਿੱਚ ਰੱਖੇ ਜਾਣ ਵਾਲੇ ਬੈਕਅੱਪਾਂ ਤੋਂ ਇੱਕ ਵਾਧੂ ਬੈਕਅੱਪ ਲਈ ਥਾਂ ਹੋਣੀ ਚਾਹੀਦੀ ਹੈ।";

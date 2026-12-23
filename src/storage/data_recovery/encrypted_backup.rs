@@ -1785,6 +1785,7 @@ pub fn create_encrypted_backup(
     let (rotated_generations, rotation_error) = match request.keep {
         Some(keep) => retention::rotate_after_publish(
             &admitted,
+            live_data,
             keep.get(),
             &newest,
             request.password,
