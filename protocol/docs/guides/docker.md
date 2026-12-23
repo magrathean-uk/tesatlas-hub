@@ -2,7 +2,7 @@
 
 This repository has no server daemon. The image is a small, outbound-only
 checker for the current `hub-http-v1@1.3.0` profile (the retained `1.2.0` is held by
-`conformance/hub_http_12.py`, which the checker does not use). Its pinned Python 3.13.13
+`conformance/hub_http_12.py`, which the checker does not use). Its pinned Python 3.15.3
 and uv 0.12.9 image references are selected by digest in the
 [`Dockerfile`](../../Dockerfile). The image installs the locked development group,
 then runs with `UV_OFFLINE=1`; the local gate cannot fetch packages at runtime.
