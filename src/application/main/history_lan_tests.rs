@@ -13,7 +13,7 @@ use std::{
 
 use super::{
     Cli, Command, HistoryLanRequest, lan_tls_form, HubConfig, LAN_TLS_PORT, pair_with_configured_tls, PairingRequest,
-    setup_history_lan_tls, setup_history_lan_tls_observed,
+    setup_history_lan_tls, setup_history_lan_tls_for_host, setup_history_lan_tls_observed,
 };
 
 fn history_hub(bind: &str) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
@@ -133,6 +133,43 @@ fn rerun_keeps_the_identity_and_a_new_address_needs_renew() {
     assert!(!std::path::Path::new(&created.certificate_path).exists());
     assert!(!std::path::Path::new(&created.private_key_path).exists());
     assert_eq!(tls_files(&data).len(), 3);
+}
+
+/// The Mac app asks with `--host` whatever the Hub's mode is, so that form must
+/// set up the only kind of Hub a fresh Mac offers.
+#[test]
+fn the_host_form_gives_a_first_run_history_hub_a_listener_a_phone_can_pair_with() {
+    let (_root, config_path, data) = history_hub("127.0.0.1:8080");
+    let addresses = |values: &[&str]| -> Vec<std::net::Ipv4Addr> {
+        values.iter().map(|value| value.parse().expect("IPv4")).collect()
+    };
+    let set_up = |candidates: &[&str], held: &[&str]| {
+        let config = HubConfig::load(&config_path).expect("config");
+        let held = addresses(held);
+        setup_history_lan_tls_for_host(&config_path, &config, &addresses(candidates), |ip| held.contains(&ip), SystemTime::now())
+    };
+    // No private address at all: nothing is written.
+    let error = set_up(&["203.0.113.5", "127.0.0.1"], &["203.0.113.5", "127.0.0.1"]).expect_err("no private address");
+    assert!(error.to_string().contains("no private network address"), "{error}");
+    assert!(!data.join("tls").exists());
+
+    // A public address and one that is not this computer's are passed over.
+    let created = set_up(&["203.0.113.5", "192.168.50.9", "192.168.50.7"], &["203.0.113.5", "192.168.50.7"]).expect("created");
+    assert_eq!((created.status, created.bind.as_str()), ("created", "192.168.50.7:8443"));
+    let config = HubConfig::load(&config_path).expect("published configuration loads");
+    assert_eq!(config.tls.as_ref().expect("[tls]").public_url, "https://192.168.50.7:8443/");
+    tesatlas_hub::platform::start_preflight::preflight_history_only(&config).expect("start admits it");
+
+    // Asked again, it keeps the address and the pin, whatever comes first now.
+    let published = fs::read(&config_path).expect("config");
+    let again = set_up(&["10.0.0.4", "192.168.50.7"], &["10.0.0.4", "192.168.50.7"]).expect("existing");
+    assert_eq!((again.status, again.bind.as_str()), ("existing", "192.168.50.7:8443"));
+    assert_eq!(fs::read(&config_path).expect("config"), published);
+
+    // The network gave the computer another address: a new listener and identity.
+    let moved = set_up(&["192.168.50.8"], &["192.168.50.8"]).expect("moved");
+    assert_eq!((moved.status, moved.bind.as_str()), ("created", "192.168.50.8:8443"));
+    assert_eq!(tls_files(&data).len(), 3, "the earlier identity is retired");
 }
 
 #[test]

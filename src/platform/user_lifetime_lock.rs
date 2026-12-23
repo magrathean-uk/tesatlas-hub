@@ -113,6 +113,11 @@ impl UserLifetimeLock {
         Ok(lock)
     }
 
+    /// The folder part of [`Self::acquire`], for an existing folder.
+    pub(crate) fn check_data_dir(data_dir: &Path) -> Result<(), UserLifetimeLockError> {
+        checked_data_dir(data_dir).map(drop)
+    }
+
     pub(crate) fn revalidate(&self) -> Result<(), UserLifetimeLockError> {
         let (_, path_identity) = checked_data_dir(&self.data_dir)?;
         if path_identity != self.data_dir_identity {

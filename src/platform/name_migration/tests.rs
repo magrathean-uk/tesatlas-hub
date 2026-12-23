@@ -642,6 +642,8 @@ const SERVING_BETWEEN_WINDOWS: &str = r#"echo '{"status":"serving","readiness":"
 struct FakeService {
     job: LoadedJob,
     reload_fails: bool,
+    /// How long a fresh load takes (a Hub that ends slowly).
+    reloading: Duration,
     /// How long decoding the installed file takes (a decoder that hangs).
     decoding: Duration,
     identity: Option<(PathBuf, PathBuf)>,
@@ -650,7 +652,7 @@ struct FakeService {
 
 impl FakeService {
     fn new(job: LoadedJob) -> Self {
-        Self { job, reload_fails: false, decoding: Duration::ZERO, identity: None, calls: Arc::default() }
+        Self { job, reload_fails: false, reloading: Duration::ZERO, decoding: Duration::ZERO, identity: None, calls: Arc::default() }
     }
 
     fn calls(&self) -> Vec<&'static str> {
@@ -676,6 +678,7 @@ impl CurrentService for FakeService {
     }
 
     fn reload(&mut self) -> io::Result<()> {
+        std::thread::sleep(self.reloading);
         self.calls.lock().unwrap().push("reload");
         if self.reload_fails { Err(io::Error::other("launchctl failed")) } else { Ok(()) }
     }
@@ -926,6 +929,21 @@ fn handover_no_restart_is_begun_after_the_limit() {
     assert!(ended.exists());
     assert_eq!(changes(&service), Vec::<&str>::new());
     assert_kept_for_the_next_attempt(&home);
+}
+
+#[test]
+fn handover_a_fresh_load_begun_before_the_limit_is_waited_for() {
+    let home = Home::new();
+    let (_launchd, config) = prepared_for_start(&home);
+    // The earlier definition's Hub ends after the limit. Returning then would
+    // end the step's process between the unload and the load.
+    let hub = recording_hub(&home, SERVING_BETWEEN_WINDOWS);
+    let mut service = FakeService::new(LoadedJob::Stale);
+    service.reloading = Duration::from_millis(800);
+    let done = complete_with(&home, &hub, &config, &service, Duration::from_millis(200));
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    assert_eq!(changes(&service), ["reload"], "loaded again before the step ended");
+    assert!(!home.plist(EARLIER_LABEL).exists() && note_in(&home.current()).is_none());
 }
 
 #[test]

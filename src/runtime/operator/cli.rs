@@ -206,10 +206,13 @@ pub enum ControlCommand {
     /// Resume Owner API and streaming collection for the selected car.
     Resume,
     /// Stop the service and remove the persisted Tesla account credentials. On macOS
-    /// the service stays stopped across logins until Start Hub in the app.
+    /// the service stays stopped across logins until Start Hub in the app. On Linux,
+    /// stop the service first and run this as the service's own account.
     #[command(name = "sign-out")]
     SignOut,
-    /// Rotate the credential key while the service is stopped.
+    /// Rotate the credential key. On macOS a running service is stopped for the
+    /// rotation and started again. On Linux, stop the service first, run this as the
+    /// service's own account, then start the service.
     #[command(name = "rotate-credential-key")]
     RotateCredentialKey,
     // Preserve these retired spellings for an explicit runtime refusal.
@@ -579,7 +582,8 @@ pub enum Command {
     /// P-256, valid 397 days, written to the data folder's `tls/`. With --host (the
     /// Mac) the Hub then listens on 0.0.0.0:8443. With --listen-ip (a history-only
     /// Hub, such as on Linux) the certificate names that one private IPv4 address and
-    /// the Hub listens on it alone. Restart the Hub afterwards. Does nothing when the
+    /// the Hub listens on it alone. With --host a history-only Hub does the same with a
+    /// private address of this computer, and keeps it while the computer has it. Restart the Hub afterwards. Does nothing when the
     /// configured identity already matches.
     #[command(name = "lan-tls")]
     LanTls {

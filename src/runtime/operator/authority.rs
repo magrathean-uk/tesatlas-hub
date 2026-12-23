@@ -370,26 +370,61 @@ pub const CREDENTIAL_RECOVERY_PENDING: &str = "credential_recovery_pending";
 /// Whether the data directory holds data a cursor key signed (sync
 /// manifests or heads) but no cursor key: a data-only restore. Starting the
 /// API now would create a new key that can never match the signed data and
-/// would make the original key unrestorable (review finding 2).
+/// would make the original key unrestorable (review finding 2). With the key
+/// missing, a catalogue that cannot be read counts as signed too: waiting ends
+/// with a restart, a second key cannot be undone.
 pub fn credential_recovery_pending(data_dir: &Path) -> bool {
     let key = crate::legacy_owner_credentials::cursor_key_path(data_dir);
     if !matches!(std::fs::symlink_metadata(&key), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
     {
         return false;
     }
-    let Ok(connection) = rusqlite::Connection::open_with_flags(
-        data_dir.join("hub.sqlite"),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
+    let database = data_dir.join("hub.sqlite");
+    if matches!(std::fs::symlink_metadata(&database), Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
         return false;
-    };
-    connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sync_manifests) OR EXISTS(SELECT 1 FROM sync_heads)",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
-        .unwrap_or(false)
+    }
+    for attempt in 0..SIGNED_DATA_READ_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(SIGNED_DATA_READ_DELAY);
+        }
+        if let Ok(signed) = holds_signed_data(&database) {
+            return signed;
+        }
+    }
+    tracing::error!(
+        "the signing key is missing and the Hub database cannot be read, so the service waits for a credential recovery; if the database is sound, restart the service"
+    );
+    true
+}
+
+/// A fault that passes, such as a busy lock, is not worth a recovery state.
+const SIGNED_DATA_READ_ATTEMPTS: u32 = 3;
+const SIGNED_DATA_READ_DELAY: Duration = Duration::from_millis(500);
+
+fn holds_signed_data(database: &Path) -> rusqlite::Result<bool> {
+    rusqlite::Connection::open_with_flags(
+        database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?
+    .query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_manifests) OR EXISTS(SELECT 1 FROM sync_heads)",
+        [],
+        |row| row.get::<_, bool>(0),
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn an_unreadable_catalogue_without_its_key_waits_for_recovery() {
+    let root = crate::private_tempdir().expect("data folder");
+    assert!(!credential_recovery_pending(root.path()), "no catalogue: nothing was signed");
+    std::fs::write(root.path().join("hub.sqlite"), b"not a database, longer than its header is, so that it is read").expect("catalogue");
+    assert!(credential_recovery_pending(root.path()), "it may hold signed data");
+    // With the key present there is nothing to protect.
+    let key = crate::legacy_owner_credentials::cursor_key_path(root.path());
+    std::fs::create_dir_all(key.parent().expect("secrets folder")).expect("secrets folder");
+    std::fs::write(&key, [7_u8; 32]).expect("key");
+    assert!(!credential_recovery_pending(root.path()));
 }
 
 /// The service's recovery state (review finding 2). While pending, the

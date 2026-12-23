@@ -770,6 +770,11 @@ fn only_known_launchctl_absence_is_nonfatal() {
         Some(1),
         "permission denied"
     ));
+    // A job that is still ending is neither absent nor a failure.
+    let ending = "Boot-out failed: 36: Operation now in progress";
+    assert!(launchctl_still_unloading("bootout", Some(36), ending));
+    assert!(!launchctl_still_unloading("bootstrap", Some(36), ending));
+    assert!(!launchctl_still_unloading("bootout", Some(1), "permission denied"));
 }
 
 #[test]
@@ -1132,6 +1137,37 @@ fn a_stale_loaded_definition_is_replaced_without_disabling_the_service() {
     assert_eq!(refused.to_string(), format!("{RELOAD_LEFT_UNLOADED} (launchctl failed)"));
     assert!(refused.to_string().starts_with("the Hub service is not running now"));
     assert!(refused.to_string().contains("Try Again starts it"));
+}
+
+#[test]
+fn a_reload_waits_for_a_hub_that_ends_slowly_and_then_loads_it() {
+    let plist = Path::new("/private/tmp/com.tesatlas.hub.plist");
+    // The Hub may take 50 s to end: 500 observations at the 100 ms poll.
+    let mut answers = std::iter::repeat_n(true, 1 + 500).chain([false, true, true]);
+    let mut last = Vec::new();
+    let mut runner = |arguments: &[&OsStr]| {
+        last.push(arguments[0].to_string_lossy().into_owned());
+        answers.next().ok_or_else(|| io::Error::other("unexpected launchctl call"))
+    };
+    reload_installed_with_runner(plist, "gui/501", "gui/501/com.tesatlas.hub", &mut runner).expect("reload");
+    assert_eq!(last[last.len() - 2..], ["bootstrap", "print"]);
+
+    // A job that never unloads: the owner is told that nothing runs the Hub.
+    let mut never = |_: &[&OsStr]| Ok(true);
+    let refused = reload_installed_with_runner(plist, "gui/501", "gui/501/com.tesatlas.hub", &mut never).unwrap_err();
+    assert!(refused.to_string().starts_with(RELOAD_LEFT_UNLOADED), "{refused}");
+}
+
+#[test]
+fn a_pause_boots_out_and_waits_without_disabling_the_service() {
+    let mut answers = std::collections::VecDeque::from([true, true, false]);
+    let mut calls = Vec::new();
+    pause_installed_with_runner("gui/501/com.tesatlas.hub", &mut |arguments| {
+        calls.push(arguments[0].to_string_lossy().into_owned());
+        answers.pop_front().ok_or_else(|| io::Error::other("unexpected launchctl call"))
+    })
+    .expect("pause");
+    assert_eq!(calls, ["bootout", "print", "print"]);
 }
 
 #[test]

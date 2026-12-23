@@ -9,8 +9,15 @@
 //! active issuer matches the pin and endorsed it. `window issuer-trust` signs
 //! the document with the issuer key.
 //! Anything else, the first trust of a fresh Hub included, is a bootstrap and
-//! needs the owner's confirmation in the logged-in session, which another
-//! process of the same user cannot give.
+//! needs the owner's confirmation in the logged-in session.
+//!
+//! That guards against a mistaken or a foreign trust document, not against a
+//! hostile program of the same user. Another program cannot press the dialog's
+//! button without the Accessibility permission, but it can avoid the dialog: the
+//! active issuer is read from a file the user can write, and the pin is a login
+//! keychain item stored through `/usr/bin/security`, which every program of the
+//! user can run. One that rewrites both has its own document accepted. Nothing
+//! inside the user's account can be a boundary against that account here.
 
 use std::{
     fmt,

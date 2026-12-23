@@ -39,17 +39,9 @@ impl ServiceEffects for InstalledServiceEffects {
     }
 
     fn loaded(&mut self, deadline: Instant) -> io::Result<bool> {
-        #[cfg(feature = "credential-relocation-fixture")]
-        let loaded = {
-            require_time(deadline.min(Instant::now() + self.budgets.command))?;
-            super::r78_recording::with_fixture_backend(|backend| backend.loaded_query())?
-        };
-        #[cfg(all(target_os = "macos", not(feature = "credential-relocation-fixture")))]
+        #[cfg(target_os = "macos")]
         let loaded = super::macos_launch_agent::service_is_loaded_until(deadline, self.budgets)?;
-        #[cfg(all(
-            not(target_os = "macos"),
-            not(feature = "credential-relocation-fixture")
-        ))]
+        #[cfg(not(target_os = "macos"))]
         let loaded = {
             require_time(deadline.min(Instant::now() + self.budgets.command))?;
             false
@@ -171,20 +163,8 @@ pub(crate) fn require_time(deadline: Instant) -> io::Result<()> {
 
 /// A local helper has no pipe which a hung process can fill. Output is bounded
 /// when read, and every timeout kills and waits for the exact child we spawned.
-#[cfg(all(target_os = "macos", not(feature = "credential-relocation-fixture")))]
+#[cfg(target_os = "macos")]
 pub(crate) fn run_helper_until(
-    program: &Path,
-    arguments: &[&std::ffi::OsStr],
-    deadline: Instant,
-) -> io::Result<std::process::Output> {
-    run_spawned_helper_until(program, arguments, deadline)
-}
-
-#[cfg(all(
-    any(target_os = "macos", debug_assertions),
-    not(feature = "credential-relocation-fixture")
-))]
-fn run_spawned_helper_until(
     program: &Path,
     arguments: &[&std::ffi::OsStr],
     deadline: Instant,
@@ -248,26 +228,5 @@ fn run_spawned_helper_until(
             stdout: read_output(&mut stdout)?,
             stderr: read_output(&mut stderr)?,
         })
-    }
-}
-
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub fn sleeping_helper_for_test(deadline: Instant) -> io::Result<()> {
-    // CT100(q) runs this from inside a test hook, which holds the thread's hook slot,
-    // so the hung helper is spawned directly rather than routed through the hook again.
-    #[cfg(feature = "credential-relocation-fixture")]
-    {
-        let _ = deadline;
-        Err(io::Error::new(io::ErrorKind::Unsupported, "fixture_child_refused"))
-    }
-    #[cfg(not(feature = "credential-relocation-fixture"))]
-    {
-        run_spawned_helper_until(
-            Path::new("/bin/sleep"),
-            &[std::ffi::OsStr::new("30")],
-            deadline,
-        )
-        .map(|_| ())
     }
 }

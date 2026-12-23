@@ -24,17 +24,11 @@ fn main() -> ExitCode {
 }
 
 async fn hub_main() -> ExitCode {
-    #[cfg(feature = "credential-relocation-fixture")]
-    { credential_relocation_fixture::entry().await }
-    #[cfg(not(feature = "credential-relocation-fixture"))]
-    {
     #[cfg(unix)]
     if let Some(code) = tesatlas_hub::platform::name_migration::run_if_requested() { return code; }
     run_cli(Cli::parse()).await
-    }
 }
 
-#[cfg(not(feature = "credential-relocation-fixture"))]
 async fn run_cli(cli: Cli) -> ExitCode {
     // The Fleet figures in effect (M09-T21, DEC-225) are answered first, before
     // the development journal is initialised, a command event is recorded or
@@ -121,7 +115,6 @@ async fn run_cli(cli: Cli) -> ExitCode {
 /// 11), the form `setup-fleet figures` writes and the Mac app reads, with
 /// exit 1. An error that carries no refusal code is reported as every other
 /// command reports it.
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn report_fleet_outcome(
     result: Result<(), Box<dyn std::error::Error>>,
     stderr: &mut impl std::io::Write,
@@ -468,12 +461,126 @@ fn run_collector_command(
     Ok(())
 }
 
+/// The refusal of `control sign-out` and `control rotate-credential-key` from an
+/// account that does not own the data folder, such as root with the Debian
+/// package. It comes before the service is touched.
+const CREDENTIAL_CONTROL_ACCOUNT: &str = "the Hub's data folder is not a private folder (mode 0700) of this \
+    account, so the stored credentials cannot be changed from it; nothing was stopped or changed. Run the \
+    command as the account the Hub runs as. With the Debian package: stop the service (systemctl stop tesatlas-hub.service), run the command \
+    with runuser -u tesatlas -- before it, then start the service again";
+
+/// The installed service as a credential command finds it and puts it back.
+trait CredentialService {
+    /// Whether it runs, so that a pause owes it a start.
+    fn is_running(&mut self) -> Result<bool, Box<dyn std::error::Error>>;
+    /// Stops it until the owner starts it.
+    fn stop(&mut self) -> Result<(), Box<dyn std::error::Error>>;
+    /// Stops it for the length of one command.
+    fn pause(&mut self) -> Result<(), Box<dyn std::error::Error>>;
+    /// Starts it after a pause.
+    fn resume(&mut self) -> Result<(), Box<dyn std::error::Error>>;
+}
+
+/// The per-user LaunchAgent on a Mac, the packaged systemd unit on Linux.
+struct InstalledCredentialService;
+
+#[cfg(target_os = "macos")]
+impl CredentialService for InstalledCredentialService {
+    fn is_running(&mut self) -> Result<bool, Box<dyn std::error::Error>> {
+        Ok(tesatlas_hub::macos_launch_agent::service_is_loaded()?)
+    }
+    fn stop(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(tesatlas_hub::macos_launch_agent::stop_installed()?)
+    }
+    fn pause(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(tesatlas_hub::macos_launch_agent::pause_installed()?)
+    }
+    fn resume(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(tesatlas_hub::macos_launch_agent::load_installed()?)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl CredentialService for InstalledCredentialService {
+    /// Without systemd (a container) there is no unit to stop. A Hub that runs
+    /// another way holds the lifetime lock, which refuses the command.
+    fn is_running(&mut self) -> Result<bool, Box<dyn std::error::Error>> {
+        Ok(tesatlas_hub::linux_systemd::status().is_ok_and(|status| status.needs_stop()))
+    }
+    /// A unit that is stopped already needs no administrator rights here.
+    fn stop(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        if self.is_running()? { self.pause() } else { Ok(()) }
+    }
+    fn pause(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        use tesatlas_hub::linux_systemd::{ServiceAction, apply};
+        apply(ServiceAction::Stop).map(drop).map_err(|error| {
+            format!(
+                "{error}; nothing was changed. Stop the service as an administrator first \
+                 (systemctl stop tesatlas-hub.service), then run this command again"
+            )
+            .into()
+        })
+    }
+    fn resume(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        use tesatlas_hub::linux_systemd::{ServiceAction, apply};
+        Ok(apply(ServiceAction::Start).map(drop)?)
+    }
+}
+
+/// `control sign-out` and `control rotate-credential-key`. Sign-out leaves the
+/// service stopped. A rotation only pauses it: a service that ran is started
+/// again whatever the rotation answered, because a Hub left off records nothing.
+fn run_credential_command(
+    config: &HubConfig,
+    command: &ControlCommand,
+    service: &mut impl CredentialService,
+    open: impl FnOnce(HubStore, std::sync::Arc<AdmittedUserHub>, &Path) -> Result<tesatlas_hub::CredentialVaultEntry, tesatlas_hub::CredentialVaultEntryError>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    if !matches!(command, ControlCommand::RotateCredentialKey) {
+        return run_credential_control_with(config, command, || service.stop(), open);
+    }
+    let mut paused = false;
+    let result = run_credential_control_with(config, command, || {
+        if service.is_running()? {
+            // Noted first: a stop that fails half-way still owes the start.
+            paused = true;
+            service.pause()?;
+        }
+        Ok(())
+    }, open);
+    // A refused stop leaves the service running, and then nothing is owed.
+    let resumed = if paused && !matches!(service.is_running(), Ok(true)) { service.resume() } else { Ok(()) };
+    match (result, resumed) {
+        (Ok(mut document), Ok(())) => {
+            document["service"] = serde_json::Value::from(if paused { "started" } else { "stopped" });
+            Ok(document)
+        }
+        (Err(error), Ok(())) => Err(error),
+        (Ok(_), Err(restart)) => Err(format!(
+            "the credential key was rotated, but the Hub service is not running and could not be started again: {restart}"
+        )
+        .into()),
+        (Err(error), Err(restart)) => Err(format!(
+            "{error}; the Hub service is not running and could not be started again: {restart}"
+        )
+        .into()),
+    }
+}
+
 fn run_credential_control_with(
     config: &HubConfig,
     command: &ControlCommand,
     stop: impl FnOnce() -> Result<(), Box<dyn std::error::Error>>,
     open: impl FnOnce(HubStore, std::sync::Arc<AdmittedUserHub>, &Path) -> Result<tesatlas_hub::CredentialVaultEntry, tesatlas_hub::CredentialVaultEntryError>,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    // Asked before the stop: a refusal after it would leave the Hub off with its
+    // credentials unchanged.
+    AdmittedUserHub::check_account(&config.data_dir).map_err(|error| -> Box<dyn std::error::Error> {
+        match error {
+            tesatlas_hub::hub_user_process::UserLifetimeLockError::UnsafeInstallationPath => CREDENTIAL_CONTROL_ACCOUNT.into(),
+            error => error.into(),
+        }
+    })?;
     stop()?;
     let admission = AdmittedUserHub::admit(&config.data_dir)?;
     // The existing-store lane is deliberately read-only and carries no
@@ -492,13 +599,6 @@ fn run_credential_control_with(
         ControlCommand::RotateCredentialKey => Ok(serde_json::to_value(tesatlas_hub::auth::credential_sign_in::rotate_credential_key(&entry)?)?),
         _ => unreachable!("credential controls are selected before this boundary"),
     }
-}
-
-fn open_control_credential_vault(store: HubStore, admission: std::sync::Arc<AdmittedUserHub>, data: &Path) -> Result<tesatlas_hub::CredentialVaultEntry, tesatlas_hub::CredentialVaultEntryError> {
-    #[cfg(feature = "credential-relocation-fixture")]
-    { tesatlas_hub::CredentialVaultEntry::open_for_test(store, admission, data, true) }
-    #[cfg(not(feature = "credential-relocation-fixture"))]
-    { tesatlas_hub::open_credential_vault_for_entry(store, admission, data) }
 }
 
 async fn run_control(
@@ -525,17 +625,12 @@ async fn run_control(
         return Err(history_only_refusal().into());
     }
     if matches!(command, ControlCommand::SignOut | ControlCommand::RotateCredentialKey) {
-        #[cfg(feature = "credential-relocation-fixture")]
-        credential_relocation_fixture::require_entry_path(&config.data_dir)?;
-        let result = run_credential_control_with(&config, command, || {
-            #[cfg(feature = "credential-relocation-fixture")]
-            tesatlas_hub::platform::r78_recording::with_fixture_backend(|backend| backend.persistent_stop())?;
-            #[cfg(all(target_os = "macos", not(feature = "credential-relocation-fixture")))]
-            tesatlas_hub::macos_launch_agent::stop_installed()?;
-            #[cfg(all(target_os = "linux", not(feature = "credential-relocation-fixture")))]
-            tesatlas_hub::linux_systemd::apply(tesatlas_hub::linux_systemd::ServiceAction::Stop)?;
-            Ok(())
-        }, open_control_credential_vault)?;
+        let result = run_credential_command(
+            &config,
+            command,
+            &mut InstalledCredentialService,
+            tesatlas_hub::open_credential_vault_for_entry,
+        )?;
         println!("{}", serde_json::to_string(&result)?);
         return Ok(());
     }

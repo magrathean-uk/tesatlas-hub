@@ -164,6 +164,23 @@ Tesla streaming, stops the HTTP listener, and waits only for the bounded
 shutdown grace period.
 It does not delete history.
 
+`control sign-out` stops the service and leaves it stopped.
+`control rotate-credential-key` needs it stopped only for a moment: on macOS the
+command stops a running Hub, rotates the key and starts it again, also when the
+rotation fails. Its answer names the service `started`, or `stopped` when it was
+not running before. When the start fails, the error says that the Hub is not
+running: use **Start Hub**.
+
+On Debian, stop the service as an administrator, run either command as the service
+account and start the service again:
+
+```sh
+sudo systemctl stop tesatlas-hub.service
+sudo runuser -u tesatlas -- /usr/bin/tesatlas-hub \
+  --config /etc/tesatlas-hub/config.toml control rotate-credential-key
+sudo systemctl start tesatlas-hub.service
+```
+
 On Debian, the package ships only the Hub unit, so the Hub service command is the
 whole lifecycle control.
 
@@ -215,6 +232,6 @@ If credentials or a paired bearer may be exposed:
 1. stop Hub;
 2. revoke the affected paired device or provider tokens;
 3. preserve redacted logs and exact version information;
-4. rotate credentials;
+4. rotate credentials (see [Start, stop, and restart](#start-stop-and-restart));
 5. run `doctor` before restart;
 6. report a product vulnerability privately under the [security policy](../../.github/SECURITY.md).

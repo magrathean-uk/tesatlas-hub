@@ -94,10 +94,3 @@ mod tests;
 #[cfg(all(test, unix))]
 #[path = "main/credential_sign_in_tests.rs"]
 mod g24_m2_cli;
-
-#[cfg(all(feature = "credential-relocation-fixture", debug_assertions))]
-#[path = "main/credential_relocation_fixture.rs"]
-mod credential_relocation_fixture;
-#[cfg(test)]
-#[path = "main/credential_relocation_fixture_tests.rs"]
-mod g24_m2_fixture;

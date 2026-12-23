@@ -214,10 +214,17 @@ hub migrate --source "$SOURCE_URL" --car-id "$CAR_ID" \
   --online-snapshot --history-only --accept-schema-evidence
 ```
 
-The import reserves free space on the data volume before it publishes: a two-car
-fixture of a few rows needed 30,786,191,360 bytes (about 29 GiB) free, however small the
-history. Check `df -h /var/lib/tesatlas-hub` first; with less free space the import
-stops with `projection full snapshot needs ... free bytes` and publishes nothing.
+The import needs free space on the data volume that follows the size of the history.
+Allow 1 GiB, plus about 2.5 KiB for each position and charge sample in the recorder:
+
+| Source rows | Free space |
+|---|---|
+| A few thousand | A little over 1 GiB (the fixed reserve, worked out from the program) |
+| 12.6 million | About 33 GB (12.0 GB in use before publishing, then a reserve of about 20.5 GB, from a measured history rebuild, which is the same import) |
+
+Check `df -h /var/lib/tesatlas-hub` first. The import checks again before it
+publishes; with less free space it stops with `projection full snapshot needs ...
+free bytes` and publishes nothing.
 
 The time depends on the number of position rows and, above all, on the disk.
 As a guide, a history of about 12 million positions from a PostgreSQL on the
@@ -534,6 +541,20 @@ Keep sign-in material out of shell arguments, logs and command history.
 Check `hub window status` and `hub status`. Verify that observations advance
 while the car is active and that the next closed session reaches the reader.
 A ready service alone cannot tell you that.
+
+### Sign out, or rotate the credential key
+
+Both commands need the service stopped and must run as the service user, because
+only that account may use the data folder. Stop the service as `root` first:
+
+```sh
+systemctl stop tesatlas-hub.service
+hub control sign-out
+systemctl start tesatlas-hub.service
+```
+
+`sign-out` removes the stored Tesla login. Use `hub control rotate-credential-key`
+in its place to keep the login and protect it with a new key. Run as `root` itself, they refuse before they stop or change anything.
 
 ## Paths and sandboxing
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Serve preflight, inherited log compaction, the persistent launchctl stop used by
-//! sign-out and the installed-service helpers retained for C10.
+//! sign-out, the short pause used by the key rotation and the installed-service
+//! helpers retained for C10.
 
 use std::{
     ffi::OsStr,
@@ -12,7 +13,6 @@ use std::{
     time::Duration,
 };
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 use std::{io::Read, net::SocketAddr, process::{Command, Stdio}};
 
 #[cfg(unix)]
@@ -25,24 +25,22 @@ use std::os::{
 mod fixture_clock;
 pub use fixture_clock::fixture_summary_now_ms;
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 pub(crate) const LABEL: &str = "com.tesatlas.hub";
-#[cfg(not(feature = "credential-relocation-fixture"))]
 const PLIST_NAME: &str = "com.tesatlas.hub.plist";
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
-const SERVICE_UNLOAD_ATTEMPTS: usize = 100;
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
+/// One observation every 100 ms for the whole unload budget: launchd gives the
+/// Hub its ExitTimeOut (270 s) to end, and a wait shorter than that reports a
+/// job that is still going to unload.
+const SERVICE_UNLOAD_ATTEMPTS: usize = (ServiceBudgets::PRODUCTION.unload.as_millis() / 100) as usize;
 const SERVICE_READY_ATTEMPTS: usize = 50;
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 const SERVICE_READY_STABLE_OBSERVATIONS: usize = 10;
 const LOCK_RELEASE_ATTEMPTS: usize = 100;
 pub const DEVELOPMENT_SERVE_ENV: &str = "TESATLAS_HUB_DEVELOPMENT";
 pub const DEVELOPMENT_SERVE_MODE_ENV: &str = "TESATLAS_HUB_DEVELOPMENT_MODE";
-#[cfg(all(not(test), not(feature = "credential-relocation-fixture")))]
+#[cfg(not(test))]
 const SERVICE_UNLOAD_DELAY: Duration = Duration::from_millis(100);
 #[cfg(test)]
 const SERVICE_UNLOAD_DELAY: Duration = Duration::ZERO;
-#[cfg(all(not(test), not(feature = "credential-relocation-fixture")))]
+#[cfg(not(test))]
 const SERVICE_READY_DELAY: Duration = Duration::from_millis(100);
 #[cfg(test)]
 const SERVICE_READY_DELAY: Duration = Duration::ZERO;
@@ -50,7 +48,6 @@ const SERVICE_READY_DELAY: Duration = Duration::ZERO;
 const LOCK_RELEASE_DELAY: Duration = Duration::from_millis(100);
 #[cfg(test)]
 const LOCK_RELEASE_DELAY: Duration = Duration::ZERO;
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 const READINESS_CONNECT_TIMEOUT: Duration = Duration::from_millis(100);
 
 include!("r78_deadlines.rs");
@@ -614,13 +611,8 @@ fn preflight_private_lan_serve(config: &crate::config::HubConfig) -> io::Result<
 
 /// Query the per-user LaunchAgent without changing it.
 pub fn service_is_loaded() -> io::Result<bool> {
-    #[cfg(feature = "credential-relocation-fixture")]
-    { super::r78_recording::with_fixture_backend(|backend| backend.loaded_query()) }
-    #[cfg(not(feature = "credential-relocation-fixture"))]
-    {
     let (_, service) = service_identifiers();
     service_is_loaded_with_runner(&service, &mut real_launchctl)
-    }
 }
 
 /// Wait for a stopped Serve process to release the lifetime lock, then retain
@@ -637,54 +629,43 @@ pub fn wait_for_installed_readiness(
     config: &crate::config::HubConfig,
     config_digest: crate::protocol::Sha256Digest,
 ) -> io::Result<()> {
-    #[cfg(feature = "credential-relocation-fixture")]
-    { let _ = (config, config_digest); wait_for_current_installed_readiness() }
-    #[cfg(not(feature = "credential-relocation-fixture"))]
-    {
     let (_, service) = service_identifiers();
     let mut ready_pid = None;
     wait_for_service_ready_with_probe(&mut || {
         installed_service_is_ready(config, config_digest, &service, &mut ready_pid)
     })
-    }
 }
 
 /// Identify the exact configuration served by the existing job.
 pub fn wait_for_current_installed_readiness() -> io::Result<()> {
-    #[cfg(feature = "credential-relocation-fixture")]
-    { wait_for_current_installed_readiness_until(Instant::now() + ServiceBudgets::PRODUCTION.restart, ServiceBudgets::PRODUCTION, ServiceBudgets::PRODUCTION.readiness) }
-    #[cfg(not(feature = "credential-relocation-fixture"))]
-    {
     let (config, digest) = configured_identity_from_plist(&installed_plist()?)?;
     wait_for_installed_readiness(&config, digest)
-    }
 }
 
 /// Start after the caller validated the exact loaded configuration.
 pub fn start_preflighted_installed() -> io::Result<()> {
-    #[cfg(feature = "credential-relocation-fixture")]
-    { start_preflighted_installed_until(Instant::now() + ServiceBudgets::PRODUCTION.restart, ServiceBudgets::PRODUCTION) }
-    #[cfg(not(feature = "credential-relocation-fixture"))]
-    {
     let plist = installed_plist()?;
     let (domain, service) = service_identifiers();
     start_installed_with_runner(&plist, &domain, &service, &mut real_launchctl)
-    }
 }
 
 /// Persistently stop the per-user LaunchAgent: disable, then bootout, then wait
 /// until it is unloaded. The service stays disabled across logins until the app's
 /// Start Hub enables it. Never use this for a transient stop: a disabled job
 /// cannot be loaded, and start_preflighted_installed issues no enable. A transient
-/// stop is bootout plus wait_for_service_unloaded_with_runner.
+/// stop is [`pause_installed`].
 pub fn stop_installed() -> io::Result<()> {
-    #[cfg(feature = "credential-relocation-fixture")]
-    { super::r78_recording::with_fixture_backend(|backend| backend.persistent_stop()) }
-    #[cfg(not(feature = "credential-relocation-fixture"))]
-    {
     let (_, service) = service_identifiers();
     stop_installed_with_runner(&service, &mut real_launchctl)
-    }
+}
+
+/// Stops the loaded per-user LaunchAgent for the length of one command: bootout,
+/// then wait until it is unloaded. Nothing is disabled, so [`load_installed`], or
+/// the next login, starts it again. A caller that gets an error still owes that
+/// start, because the job may have been unloaded already.
+pub fn pause_installed() -> io::Result<()> {
+    let (_, service) = service_identifiers();
+    pause_installed_with_runner(&service, &mut real_launchctl)
 }
 
 /// Refuse production start unless this data directory has a
@@ -783,7 +764,6 @@ fn provider_credentials_are_usable(
     Ok(())
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn configured_identity_from_plist(
     plist: &Path,
 ) -> io::Result<(crate::config::HubConfig, crate::protocol::Sha256Digest)> {
@@ -794,17 +774,7 @@ fn configured_identity_from_plist(
 /// The configuration the installed current LaunchAgent serves: its `--config`
 /// argument. The rename hand-over confirms the started service against it.
 pub fn installed_config_path() -> io::Result<PathBuf> {
-    #[cfg(feature = "credential-relocation-fixture")]
-    {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the installed Hub configuration is unavailable in the fixture build",
-        ))
-    }
-    #[cfg(not(feature = "credential-relocation-fixture"))]
-    {
-        configured_config_path_from_plist(&installed_plist()?)
-    }
+    configured_config_path_from_plist(&installed_plist()?)
 }
 
 pub use crate::platform::name_migration::hand_over::LoadedJob;
@@ -813,19 +783,9 @@ pub use crate::platform::name_migration::hand_over::LoadedJob;
 /// rename hand-over uses it to choose between confirming, restarting and
 /// loading the installed definition.
 pub fn installed_job() -> io::Result<LoadedJob> {
-    #[cfg(feature = "credential-relocation-fixture")]
-    {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the installed Hub job is unavailable in the fixture build",
-        ))
-    }
-    #[cfg(not(feature = "credential-relocation-fixture"))]
-    {
-        let (program, _) = installed_arguments_from_plist(&installed_plist()?)?;
-        let (_, service) = service_identifiers();
-        Ok(loaded_job(real_launchctl_print(&service)?.as_deref(), &program))
-    }
+    let (program, _) = installed_arguments_from_plist(&installed_plist()?)?;
+    let (_, service) = service_identifiers();
+    Ok(loaded_job(real_launchctl_print(&service)?.as_deref(), &program))
 }
 
 /// Loads the installed definition afresh: `bootout`, wait until it is
@@ -833,22 +793,12 @@ pub fn installed_job() -> io::Result<LoadedJob> {
 /// stale definition, and for a loaded job that is not serving: a fresh load
 /// starts at once, where `kickstart -k` of a job launchd throttles after
 /// failed runs is held until the throttle ends. A transient stop: nothing is
-/// disabled. When the definition cannot be loaded after the unload, the error
-/// says so ([`RELOAD_LEFT_UNLOADED`]).
+/// disabled. When the unload does not end in its budget, or the definition cannot
+/// be loaded after it, the error says so ([`RELOAD_LEFT_UNLOADED`]).
 pub fn reload_installed() -> io::Result<()> {
-    #[cfg(feature = "credential-relocation-fixture")]
-    {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the installed Hub job is unavailable in the fixture build",
-        ))
-    }
-    #[cfg(not(feature = "credential-relocation-fixture"))]
-    {
-        let plist = installed_plist()?;
-        let (domain, service) = service_identifiers();
-        reload_installed_with_runner(&plist, &domain, &service, &mut real_launchctl)
-    }
+    let plist = installed_plist()?;
+    let (domain, service) = service_identifiers();
+    reload_installed_with_runner(&plist, &domain, &service, &mut real_launchctl)
 }
 
 /// Loads the installed definition of a job that is not loaded: `bootstrap`
@@ -856,22 +806,11 @@ pub fn reload_installed() -> io::Result<()> {
 /// after: a `kickstart -k` straight after the load would wait out launchd's
 /// throttle. A job already loaded is left as it is.
 pub fn load_installed() -> io::Result<()> {
-    #[cfg(feature = "credential-relocation-fixture")]
-    {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the installed Hub job is unavailable in the fixture build",
-        ))
-    }
-    #[cfg(not(feature = "credential-relocation-fixture"))]
-    {
-        let plist = installed_plist()?;
-        let (domain, service) = service_identifiers();
-        load_installed_with_runner(&plist, &domain, &service, &mut real_launchctl)
-    }
+    let plist = installed_plist()?;
+    let (domain, service) = service_identifiers();
+    load_installed_with_runner(&plist, &domain, &service, &mut real_launchctl)
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn load_installed_with_runner(
     plist: &Path,
     domain: &str,
@@ -892,7 +831,6 @@ fn load_installed_with_runner(
 pub const RELOAD_LEFT_UNLOADED: &str =
     "the Hub service is not running now: it was stopped to be loaded again, and could not be loaded. Try Again starts it";
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn loaded_job(print: Option<&str>, installed_program: &Path) -> LoadedJob {
     match print {
         None => LoadedJob::Absent,
@@ -904,7 +842,6 @@ fn loaded_job(print: Option<&str>, installed_program: &Path) -> LoadedJob {
 }
 
 /// The job's own `program = ` line, one tab deep in `launchctl print`.
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn launchctl_print_program(output: &str) -> Option<PathBuf> {
     output
         .lines()
@@ -913,7 +850,6 @@ fn launchctl_print_program(output: &str) -> Option<PathBuf> {
         .filter(|program| program.is_absolute())
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn reload_installed_with_runner(
     plist: &Path,
     domain: &str,
@@ -921,8 +857,10 @@ fn reload_installed_with_runner(
     runner: &mut impl FnMut(&[&std::ffi::OsStr]) -> io::Result<bool>,
 ) -> io::Result<()> {
     let _ = runner(&[OsStr::new("bootout"), OsStr::new(service)])?;
-    wait_for_service_unloaded_with_runner(service, runner)?;
-    let loaded = run_launchctl(runner, &[OsStr::new("bootstrap"), OsStr::new(domain), plist.as_os_str()])
+    // From here on the job ends whatever happens next, so every failure says
+    // that nothing runs the Hub now.
+    let loaded = wait_for_service_unloaded_with_runner(service, runner)
+        .and_then(|()| run_launchctl(runner, &[OsStr::new("bootstrap"), OsStr::new(domain), plist.as_os_str()]))
         .and_then(|()| service_is_loaded_with_runner(service, runner));
     match loaded {
         Ok(true) => Ok(()),
@@ -931,13 +869,11 @@ fn reload_installed_with_runner(
     }
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn configured_config_path_from_plist(plist: &Path) -> io::Result<PathBuf> {
     installed_arguments_from_plist(plist).map(|(_, config)| config)
 }
 
 /// The installed file's program and `--config` path, both absolute.
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn installed_arguments_from_plist(plist: &Path) -> io::Result<(PathBuf, PathBuf)> {
     if fs::metadata(plist)?.len() > 1024 * 1024 {
         return Err(io::Error::other("installed plist is too large"));
@@ -984,14 +920,12 @@ fn installed_arguments_from_plist(plist: &Path) -> io::Result<(PathBuf, PathBuf)
     Ok((program.to_path_buf(), config_path.to_path_buf()))
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn service_identifiers() -> (String, String) {
     let domain = format!("gui/{}", rustix::process::geteuid().as_raw());
     let service = format!("{domain}/{LABEL}");
     (domain, service)
 }
 
-#[cfg(not(feature = "credential-relocation-fixture"))]
 fn installed_plist() -> io::Result<PathBuf> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -1010,7 +944,6 @@ fn installed_plist() -> io::Result<PathBuf> {
     Ok(plist)
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn start_installed_with_runner(
     plist: &Path,
     domain: &str,
@@ -1043,12 +976,18 @@ fn start_installed_with_runner(
     Ok(())
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn stop_installed_with_runner(
     service: &str,
     runner: &mut impl FnMut(&[&std::ffi::OsStr]) -> io::Result<bool>,
 ) -> io::Result<()> {
     run_launchctl(runner, &[OsStr::new("disable"), OsStr::new(service)])?;
+    pause_installed_with_runner(service, runner)
+}
+
+fn pause_installed_with_runner(
+    service: &str,
+    runner: &mut impl FnMut(&[&std::ffi::OsStr]) -> io::Result<bool>,
+) -> io::Result<()> {
     let bootout = [
         std::ffi::OsStr::new("bootout"),
         std::ffi::OsStr::new(service),
@@ -1076,7 +1015,6 @@ fn wait_for_admission_with_probe<T>(
     ))
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn wait_for_service_unloaded_with_runner(
     service: &str,
     runner: &mut impl FnMut(&[&std::ffi::OsStr]) -> io::Result<bool>,
@@ -1095,7 +1033,6 @@ fn wait_for_service_unloaded_with_runner(
     ))
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn service_is_loaded_with_runner(
     service: &str,
     runner: &mut impl FnMut(&[&std::ffi::OsStr]) -> io::Result<bool>,
@@ -1103,7 +1040,6 @@ fn service_is_loaded_with_runner(
     runner(&[std::ffi::OsStr::new("print"), std::ffi::OsStr::new(service)])
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn wait_for_service_ready_with_probe(
     probe: &mut impl FnMut() -> io::Result<bool>,
 ) -> io::Result<()> {
@@ -1127,7 +1063,6 @@ fn wait_for_service_ready_with_probe(
     ))
 }
 
-#[cfg(not(feature = "credential-relocation-fixture"))]
 fn installed_service_is_ready(
     config: &crate::config::HubConfig,
     config_digest: crate::protocol::Sha256Digest,
@@ -1152,7 +1087,6 @@ fn installed_service_is_ready(
     })
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn readiness_observation(
     ready_pid: &mut Option<u32>,
     pid: u32,
@@ -1164,7 +1098,6 @@ fn readiness_observation(
     Ok(same_pid && listener_ready)
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn configured_application_is_ready(
     config: &crate::config::HubConfig,
     config_digest: crate::protocol::Sha256Digest,
@@ -1175,7 +1108,6 @@ fn configured_application_is_ready(
         Instant::now() + Duration::from_millis(500))
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn configured_application_is_ready_with_bounds(
     config: &crate::config::HubConfig,
     config_digest: crate::protocol::Sha256Digest,
@@ -1270,7 +1202,6 @@ fn configured_application_is_ready_with_bounds(
     .map_err(|_| io::Error::other("readiness probe thread failed"))?
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn application_readiness_matches(
     status: reqwest::StatusCode,
     headers: &reqwest::header::HeaderMap,
@@ -1295,7 +1226,6 @@ fn application_readiness_matches(
         && serde_json::from_slice::<Ready>(body).is_ok_and(|ready| ready.status == "ready")
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn readiness_address(configured: SocketAddr) -> SocketAddr {
     if configured.ip().is_unspecified() {
         match configured {
@@ -1307,7 +1237,6 @@ fn readiness_address(configured: SocketAddr) -> SocketAddr {
     }
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn run_launchctl(
     runner: &mut impl FnMut(&[&std::ffi::OsStr]) -> io::Result<bool>,
     arguments: &[&std::ffi::OsStr],
@@ -1330,12 +1259,11 @@ fn refuse_real_launchctl_in_unit_tests() -> io::Result<()> {
     ))
 }
 
-#[cfg(all(not(test), not(feature = "credential-relocation-fixture")))]
+#[cfg(not(test))]
 fn refuse_real_launchctl_in_unit_tests() -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn real_launchctl(arguments: &[&std::ffi::OsStr]) -> io::Result<bool> {
     refuse_real_launchctl_in_unit_tests()?;
     let mut command = Command::new("/bin/launchctl");
@@ -1364,13 +1292,15 @@ fn real_launchctl(arguments: &[&std::ffi::OsStr]) -> io::Result<bool> {
     if expected_launchctl_absence(action, output.status.code(), &detail) {
         return Ok(false);
     }
+    if launchctl_still_unloading(action, output.status.code(), &detail) {
+        return Ok(true);
+    }
     Err(io::Error::other(format!(
         "launchctl {action} failed ({}): {detail}",
         output.status
     )))
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn real_service_running_pid(service: &str) -> io::Result<Option<u32>> {
     refuse_real_launchctl_in_unit_tests()?;
     let output = Command::new("/bin/launchctl")
@@ -1401,7 +1331,6 @@ fn real_service_running_pid(service: &str) -> io::Result<Option<u32>> {
 }
 
 /// `launchctl print` of `service`: its description, or `None` when it is not loaded.
-#[cfg(not(feature = "credential-relocation-fixture"))]
 fn real_launchctl_print(service: &str) -> io::Result<Option<String>> {
     refuse_real_launchctl_in_unit_tests()?;
     let output = Command::new("/bin/launchctl")
@@ -1421,7 +1350,6 @@ fn real_launchctl_print(service: &str) -> io::Result<Option<String>> {
     Err(io::Error::other(format!("launchctl print failed ({}): {detail}", output.status)))
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
 fn launchctl_print_running_pid(output: &str) -> Option<u32> {
     let running = output.lines().any(|line| line.trim() == "state = running");
     let pid = output.lines().find_map(|line| {
@@ -1433,7 +1361,12 @@ fn launchctl_print_running_pid(output: &str) -> Option<u32> {
     running.then_some(pid).flatten()
 }
 
-#[cfg(any(test, not(feature = "credential-relocation-fixture")))]
+/// `launchctl bootout` stopped waiting while the job ends: the request was taken,
+/// and the caller waits for the unload itself.
+fn launchctl_still_unloading(action: &str, status: Option<i32>, detail: &str) -> bool {
+    action == "bootout" && status == Some(36) && detail.contains("Operation now in progress")
+}
+
 fn expected_launchctl_absence(action: &str, status: Option<i32>, detail: &str) -> bool {
     (action == "print" && status == Some(113) && detail.contains("Could not find service"))
         || (action == "bootout" && status == Some(3) && detail.contains("No such process"))

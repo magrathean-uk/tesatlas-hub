@@ -666,7 +666,8 @@ const LAN_TLS_DIRECTORY: &str = "tls";
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct LanTlsReport {
-    /// `created` when this run made the identity, `existing` when `[tls]` was set.
+    /// `created` when this run made the identity, `existing` when `[tls]` was set
+    /// and still fits.
     status: &'static str,
     public_url: String,
     bind: String,
@@ -953,7 +954,9 @@ fn recover_lan_tls_runs(
 /// any failure before that the run's files are removed and the configuration is
 /// unchanged; a run lost to a crash is settled by the next run. With `[tls]`
 /// already set the identity is checked and nothing is written. The private key is
-/// never printed.
+/// never printed. A history-only Hub refuses a wildcard bind, so there the Hub
+/// serves one private address of this computer instead
+/// ([`setup_history_lan_tls_for_host`]).
 #[cfg(unix)]
 fn setup_lan_tls(
     config_path: &Path,
@@ -980,13 +983,15 @@ fn setup_lan_tls_observed(
             "--host must be this Mac's lowercase .local name, such as office-mac.local".into(),
         );
     }
-    // Held to the end of this function, every return included.
-    let _writer = lock_config_writer(config_path, lock_wait)?;
+    // Held to the end of this function, every return but the history-only one included.
+    let writer = lock_config_writer(config_path, lock_wait)?;
     // One admitted read: the bytes that are checked are the bytes that are edited.
     let admitted = read_admitted_config(config_path)?;
     let (config, _) = HubConfig::from_exact_bytes(&admitted.bytes)?;
     if config.is_history_only() {
-        return Err(history_only_refusal().into());
+        // The history-only form takes the lock and reads the configuration itself.
+        drop(writer);
+        return setup_history_lan_tls_for_host(config_path, &config, &private_lan_candidates(host), address_is_local, now);
     }
     let directory = config.data_dir.join(LAN_TLS_DIRECTORY);
     if let Some(tls) = &config.tls {
