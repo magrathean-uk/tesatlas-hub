@@ -163,7 +163,11 @@ final class HubLifecycleAuthority: @unchecked Sendable {
     private var idleWaiters: [@Sendable () -> Void] = []
     private var journalStorage: [Event] = []
     /// Called, outside the lock, after every release (the controller drains deferred work).
-    var onIdle: (@Sendable () -> Void)?
+    var onIdle: (@Sendable () -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return idleHandler }
+        set { lock.lock(); idleHandler = newValue; lock.unlock() }
+    }
+    private var idleHandler: (@Sendable () -> Void)?
 
     // MARK: Reading
 

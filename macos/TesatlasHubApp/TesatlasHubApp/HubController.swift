@@ -743,12 +743,12 @@ final class HubController: @unchecked Sendable {
     }
 
     /// This Mac's Bonjour name; tests replace it.
-    var localHostNameProvider: @Sendable () -> String? = {
+    @MainActor var localHostNameProvider: @Sendable () -> String? = {
         SCDynamicStoreCopyLocalHostName(nil) as String?
     }
 
     /// This Mac's private IPv4 addresses, best first; tests replace it.
-    var privateIPv4AddressesProvider: @Sendable () -> [String] = HubLocalNetwork.privateIPv4Addresses
+    @MainActor var privateIPv4AddressesProvider: @Sendable () -> [String] = HubLocalNetwork.privateIPv4Addresses
 
     // A refresh may have sampled status before a take-over committed, then finish
     // after its reconciliation. Order all status reads at launch, across both writers.

@@ -20,7 +20,7 @@ extension HubController {
     /// this Mac's local name. A history-only Hub may open one private address only: the one
     /// it already serves while this Mac still has it, else the best one now, which needs a
     /// new identity when another address had one.
-    func lanTLSOptions() throws -> [String] {
+    @MainActor func lanTLSOptions() throws -> [String] {
         guard let content = try readConfigIfPresent(), HubConfigEditor.isHistoryOnly(content) else {
             guard let host = Self.lanHostName(from: localHostNameProvider()) else {
                 throw HubPairingRefusal(message:
