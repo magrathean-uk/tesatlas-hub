@@ -587,7 +587,8 @@ impl VehicleScheduler {
     /// - Gear P while Driving: a read is due, which captures the parked state (C1
     ///   closes the drive on the stream's own P frame).
     /// - A parked frame with `|power| >= K_STREAM_POWER_KW`: a read is due, at most
-    ///   one per Online interval, gated if Suspended. The Driving, Charging and
+    ///   one per Online interval, gated if Suspended. A failed read's scheduled
+    ///   retry and a pending state check keep their time. The Driving, Charging and
     ///   Updating phases are already read on their own cadence and change nothing.
     ///
     /// A read made due this way is not faster than `K_MIN_READ_SPACING` after the
@@ -660,6 +661,14 @@ impl VehicleScheduler {
                     | PollPhase::Suspended
             )
         {
+            // As for Park above, power frames must leave a failed read's retry
+            // or state check time in place. A Suspended car has no timed retry,
+            // so later evidence may still ask for a gated read after a failure.
+            if vehicle.unavailable_check
+                || (vehicle.consecutive_failures > 0 && vehicle.next_read_due.is_some())
+            {
+                return;
+            }
             let spaced = vehicle
                 .last_power_trigger
                 .is_none_or(|last| now.saturating_duration_since(last) >= timing.online);
@@ -1031,4 +1040,93 @@ fn plan_no_data_events(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod parked_power_back_off_tests {
+    use super::*;
+
+    /// A car read Online whose next scheduled read answered `status`, with the
+    /// time of that failure.
+    fn failed_online_read(status: u16) -> (VehicleScheduler, VehicleId, Instant) {
+        let cadence = crate::config::CollectorConfig {
+            interval_seconds: crate::config::DEFAULT_INVENTORY_INTERVAL_SECONDS,
+            ..crate::config::CollectorConfig::default()
+        }
+        .cadence()
+        .expect("default cadence");
+        let policy = cadence.fleet_policy();
+        let t0 = Instant::now();
+        let mut scheduler = VehicleScheduler::new_with(
+            cadence,
+            crate::config::CollectorMode::Legacy,
+            policy,
+            t0,
+            ManualClock::new(t0, 1_760_000_000_000),
+            FixedJitter::constant(0.0),
+        );
+        let id = VehicleId::from_test(1);
+        scheduler.accept_discovery(
+            vec![Vehicle::for_test(1, "VIN00000000000001", "online")],
+            t0,
+        );
+        assert_eq!(scheduler.due_vehicles(t0), vec![id]);
+        scheduler.vehicle_succeeded(id, PollPhase::Online, true, t0);
+        let failed_at = scheduler.vehicles[&id].next_read_due.expect("next read");
+        assert_eq!(scheduler.due_vehicles(failed_at), vec![id]);
+        fail(&mut scheduler, id, status, failed_at);
+        (scheduler, id, failed_at)
+    }
+
+    fn fail(scheduler: &mut VehicleScheduler, id: VehicleId, status: u16, now: Instant) {
+        let error = CollectorError::OwnerApi(OwnerApiError::HttpStatus(status));
+        scheduler.vehicle_failed_for_error(id, &error, now);
+    }
+
+    fn power_frame(scheduler: &mut VehicleScheduler, id: VehicleId, now: Instant) {
+        scheduler.schedule_stream_evidence(id, Some("P"), Some(0.0), Some(5), now);
+    }
+
+    #[test]
+    fn parked_power_frames_do_not_shorten_an_online_cars_read_back_off() {
+        for status in [503, 408] {
+            let (mut scheduler, id, failed_at) = failed_online_read(status);
+            let retry_at = scheduler.vehicles[&id].next_read_due.expect("retry");
+            let mut now = failed_at + Duration::from_secs(1);
+            assert!(now < retry_at, "{status}: the retry waits");
+            while now < retry_at {
+                power_frame(&mut scheduler, id, now);
+                assert_eq!(
+                    scheduler.vehicles[&id].next_read_due,
+                    Some(retry_at),
+                    "{status}: a power frame moved the retry"
+                );
+                now += Duration::from_secs(1);
+            }
+            // Once a read succeeds, power brings the next read forward again.
+            scheduler.vehicle_succeeded(id, PollPhase::Online, true, retry_at);
+            let later = retry_at + Duration::from_secs(15);
+            power_frame(&mut scheduler, id, later);
+            assert_eq!(scheduler.vehicles[&id].next_read_due, Some(later), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_suspended_cars_power_evidence_survives_a_failed_gated_read() {
+        let (mut scheduler, id, _) = failed_online_read(503);
+        let idle = scheduler.vehicles[&id].suspend_at.expect("idle window");
+        scheduler.vehicle_succeeded(id, PollPhase::Online, true, idle);
+        assert_eq!(scheduler.vehicles[&id].phase, PollPhase::Suspended);
+        // Past the least spacing after the read at `idle`.
+        let first = idle + Duration::from_secs(15);
+        power_frame(&mut scheduler, id, first);
+        assert_eq!(scheduler.due_vehicles(first), vec![id]);
+        fail(&mut scheduler, id, 503, first);
+        assert_eq!(scheduler.vehicles[&id].next_read_due, None);
+        // One Online interval later the car may ask for a gated read again.
+        let second = first + scheduler.timing.online;
+        power_frame(&mut scheduler, id, second);
+        assert!(scheduler.requires_live_stream_power_gate(id));
+        assert_eq!(scheduler.vehicles[&id].next_read_due, Some(second));
+    }
 }

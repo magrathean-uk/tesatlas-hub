@@ -6,6 +6,12 @@ import { HubTlsPinMismatchError, HubTlsPinUnavailableError } from "./client.js";
 import type { HubClaimTransport } from "./models.js";
 
 const maximumResponseBytes = 1_048_576;
+/**
+ * One deadline bounds the whole claim: connection, TLS, request and response. It stays above the
+ * Hub's 15 s handler budget, so a slow Hub can still answer with its own error. An expired claim is
+ * not retried, because the invitation is single use.
+ */
+const claimDeadlineMs = 30_000;
 
 export interface NodeHubTlsOptions {
   /** CA certificates for the claim connection. Omit to use Node's configured trust roots. */
@@ -21,6 +27,7 @@ export function createNodeHubClaimTransport(options: NodeHubTlsOptions = {}): Hu
       const settle = (operation: () => void) => {
         if (settled) return;
         settled = true;
+        clearTimeout(deadline);
         operation();
       };
       const request = httpsRequest(
@@ -97,6 +104,10 @@ export function createNodeHubClaimTransport(options: NodeHubTlsOptions = {}): Hu
           else reject(new TransportError());
         });
       });
+      const deadline = setTimeout(() => {
+        settle(() => reject(new TransportError()));
+        request.destroy();
+      }, claimDeadlineMs);
       request.end(body);
     });
   };
