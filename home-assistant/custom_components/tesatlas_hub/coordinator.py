@@ -31,7 +31,7 @@ from .credentials import (
     validate_current_hub_credential,
     validate_epoch_milliseconds,
 )
-from .models import HubSnapshot
+from .models import HubSnapshot, PairingResult
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,6 +39,9 @@ POLL_INTERVAL_SECONDS = 30
 POLL_BACKOFF_SECONDS = (30, 60, 120, 300)
 ROTATION_LEAD_TIME = timedelta(days=7)
 ROTATION_LEAD_TIME_MS = ROTATION_LEAD_TIME // timedelta(milliseconds=1)
+# Must stay well below the 24 hours for which the Hub still accepts a bearer whose
+# replacement was lost on the way.
+ROTATION_RETRY_DELAY_MS = timedelta(minutes=5) // timedelta(milliseconds=1)
 
 
 class TesatlasDataCoordinator(DataUpdateCoordinator[HubSnapshot]):
@@ -69,6 +72,7 @@ class TesatlasDataCoordinator(DataUpdateCoordinator[HubSnapshot]):
         self._shutdown_task: asyncio.Task[None] | None = None
         self._terminal_credential: tuple[str, int] | None = None
         self.rotation_reason: str | None = None
+        self._rotation_failed_at_ms: int | None = None
 
     @property
     def last_event_id(self) -> None:
@@ -79,7 +83,19 @@ class TesatlasDataCoordinator(DataUpdateCoordinator[HubSnapshot]):
     async def _async_update_data(self) -> HubSnapshot:
         """Poll one bounded set of independently observed vehicle states."""
         try:
-            await self._async_rotate_bearer_if_due()
+            try:
+                await self._async_rotate_bearer_if_due()
+            except (HubConnectionError, HubContractError) as err:
+                # The current bearer may still be good, and only the Hub knows. A
+                # read answers that: a dead bearer gets a 401 and starts reauth.
+                _LOGGER.log(
+                    logging.WARNING
+                    if self._rotation_failed_at_ms is None
+                    else logging.DEBUG,
+                    "Tesatlas Hub credential rotation failed and will be retried: %s",
+                    err,
+                )
+                self._rotation_failed_at_ms = epoch_milliseconds(self._now())
             snapshot = await self.client.async_snapshot()
         except HubAuthenticationError as err:
             raise ConfigEntryAuthFailed("Tesatlas Hub authentication expired") from err
@@ -109,6 +125,13 @@ class TesatlasDataCoordinator(DataUpdateCoordinator[HubSnapshot]):
     async def _async_rotate_bearer_if_due(self) -> None:
         """Persist a replacement bearer before making it active in the client."""
         async with self._rotation_lock:
+            if self._rotation_failed_at_ms is not None:
+                elapsed_ms = (
+                    epoch_milliseconds(self._now()) - self._rotation_failed_at_ms
+                )
+                # A negative value means that the clock was set back.
+                if 0 <= elapsed_ms < ROTATION_RETRY_DELAY_MS:
+                    return
             expires_at_ms = self.config_entry.data.get(CONF_TOKEN_EXPIRES_AT_MS)
             if expires_at_ms is None:
                 return
@@ -140,27 +163,39 @@ class TesatlasDataCoordinator(DataUpdateCoordinator[HubSnapshot]):
                 now_ms=epoch_milliseconds(self._now()),
             )
             if rotated.reason == ROTATION_MAX_LIFETIME:
-                if current != (rotated.access_token, rotated.expires_at_ms):
+                if rotated.access_token != current[0]:
                     raise HubContractError(
                         "A max_lifetime rotation must return the current credential"
                     )
+                if rotated.expires_at_ms != expires_at_ms:
+                    # The Hub extends a bearer on use without telling the client.
+                    self._store_credential(rotated)
                 # Reads keep using the valid credential; the owner must re-pair.
-                self._terminal_credential = current
+                self._terminal_credential = (
+                    rotated.access_token,
+                    rotated.expires_at_ms,
+                )
+                self._rotation_failed_at_ms = None
                 self.rotation_reason = rotated.reason
                 self.config_entry.async_start_reauth(self.hass)
                 return
             if rotated.reason is not None:
                 raise HubContractError("Unsupported rotation reason")
 
-            updated_data: dict[str, Any] = {
-                **self.config_entry.data,
-                CONF_ACCESS_TOKEN: rotated.access_token,
-                CONF_TOKEN_EXPIRES_AT_MS: rotated.expires_at_ms,
-            }
-            self.hass.config_entries.async_update_entry(
-                self.config_entry, data=updated_data
-            )
-            self.client.set_bearer(rotated.access_token, rotated.expires_at_ms)
+            self._store_credential(rotated)
+            self._rotation_failed_at_ms = None
+
+    def _store_credential(self, rotated: PairingResult) -> None:
+        """Persist a credential, then make it active in the client."""
+        updated_data: dict[str, Any] = {
+            **self.config_entry.data,
+            CONF_ACCESS_TOKEN: rotated.access_token,
+            CONF_TOKEN_EXPIRES_AT_MS: rotated.expires_at_ms,
+        }
+        self.hass.config_entries.async_update_entry(
+            self.config_entry, data=updated_data
+        )
+        self.client.set_bearer(rotated.access_token, rotated.expires_at_ms)
 
     @override
     async def async_shutdown(self) -> None:

@@ -239,7 +239,13 @@ impl BackupRunner for StoreBackupRunner {
         request.scratch_budget_bytes = job.scratch.budget_bytes;
         request.scratch_directory = job.scratch.directory.as_deref();
         let report = create_encrypted_backup(&self.store, &request).map_err(|error| {
-            refusal_from(&error, refused_credential_backup_message(&self.store, &error))
+            let mut refusal =
+                refusal_from(&error, refused_credential_backup_message(&self.store, &error));
+            // Files no later run may remove: the owner has to be told which.
+            if let Some(note) = request.unfinished_note(&self.store) {
+                refusal.message = format!("{}; {note}", refusal.message);
+            }
+            refusal
         })?;
         serde_json::to_value(&report)
             .map_err(|_| OperatorRefusal::new(BACKUP_FAILED, "the report is not encodable"))
@@ -250,8 +256,8 @@ impl BackupRunner for StoreBackupRunner {
 ///
 /// The base is the last success plus the interval, or, with no success, the
 /// service start plus its delay. A failed latest attempt delays the run to
-/// at least that attempt plus the retry wait. A recorded time in the future
-/// (a clock set back) counts as now.
+/// at least the end of that attempt plus the retry wait. A recorded time in
+/// the future (a clock set back) counts as now.
 pub fn next_due_ms(
     settings: &BackupSettings,
     state: &ScheduleState,
@@ -280,8 +286,8 @@ impl Deadline {
         self.at_ms = self.at_ms.min(now_ms.saturating_add(self.wait_ms));
         self.at_ms
     }
-    fn defer_retry(&mut self, attempted_ms: i64, retry_ms: i64) {
-        let retry = Self::after(attempted_ms, retry_ms);
+    fn defer_retry(&mut self, failed_ms: i64, retry_ms: i64) {
+        let retry = Self::after(failed_ms, retry_ms);
         if retry.at_ms >= self.at_ms {
             *self = retry;
         }
@@ -296,8 +302,17 @@ impl Deadline {
             Some(success) => Self::after(success, settings.interval_ms),
             None => Self::after(started_ms, settings.startup_delay_ms),
         };
-        if let (Some(_), Some(attempt)) = (&state.last_failure_code, state.last_attempt_ms) {
-            due.defer_retry(attempt, settings.retry_ms);
+        // A state written before the end of a failure was recorded has only its start.
+        let failed_ms = state.last_failure_finished_ms.or(state.last_attempt_ms);
+        if let (Some(_), Some(failed_ms)) = (&state.last_failure_code, failed_ms) {
+            // As in `execute_held`: a run that was due when it started.
+            let was_due = state.last_success_ms.is_some()
+                && state.last_attempt_ms.is_some_and(|attempt| due.at_ms <= attempt);
+            if was_due {
+                due = Self::after(failed_ms, settings.retry_ms);
+            } else {
+                due.defer_retry(failed_ms, settings.retry_ms);
+            }
         }
         due.observe(now_ms);
         due
@@ -355,6 +370,17 @@ impl Drop for RunSlot<'_> {
     }
 }
 
+/// Whether two names lead to the same existing folder.
+fn same_folder(one: &Path, other: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(one), std::fs::metadata(other)) {
+        (Ok(one), Ok(other)) => {
+            one.is_dir() && one.dev() == other.dev() && one.ino() == other.ino()
+        }
+        _ => false,
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -409,7 +435,7 @@ impl Shared {
 
     fn execute_manual(&self, job: &BackupJob, now_ms: i64) -> Result<Value, OperatorRefusal> {
         let slot = RunSlot::take(&self.running)?;
-        self.execute_held(slot, job, now_ms, false)
+        self.execute_held(slot, job, now_ms, false, &wall_ms)
     }
 
     fn execute_held(
@@ -418,14 +444,28 @@ impl Shared {
         job: &BackupJob,
         now_ms: i64,
         scheduled: bool,
+        clock: &dyn Fn() -> i64,
     ) -> Result<Value, OperatorRefusal> {
         let result = self.runner.run(job);
+        // A run elsewhere says nothing about the configured destination, so
+        // the schedule's deadline, failures and last generation stay as they are.
+        if !self.is_configured_destination(&job.destination) {
+            return result;
+        }
+        // The retry wait counts from the end of the run: a run that took
+        // longer than the wait must still be followed by a pause.
+        let finished_ms = clock();
         let mut progress = lock(&self.state);
         if result.is_ok() {
             progress.due = Deadline::after(now_ms, self.settings.interval_ms);
+        } else if progress.due.at_ms <= now_ms {
+            // Compared with the start of the run: when the clock is set back
+            // while it runs, the passed deadline lies ahead again and would
+            // hold the retry back for up to a whole interval.
+            progress.due = Deadline::after(finished_ms, self.settings.retry_ms);
         } else {
-            progress.due.observe(now_ms);
-            progress.due.defer_retry(now_ms, self.settings.retry_ms);
+            progress.due.observe(finished_ms);
+            progress.due.defer_retry(finished_ms, self.settings.retry_ms);
         }
         let state = &mut progress.recorded;
         state.last_attempt_ms = Some(now_ms);
@@ -433,6 +473,7 @@ impl Shared {
             Ok(report) => {
                 state.last_success_ms = Some(now_ms);
                 state.last_failure_code = None;
+                state.last_failure_finished_ms = None;
                 state.consecutive_scheduled_failures = 0;
                 if let Some(run) = state.scheduled_failure_run_id.take()
                     && cfg!(any(target_os = "macos", test))
@@ -446,6 +487,7 @@ impl Shared {
             }
             Err(refusal) => {
                 state.last_failure_code = Some(refusal.code.clone());
+                state.last_failure_finished_ms = Some(finished_ms);
                 if scheduled && refusal.code != BACKUP_CANCELLED {
                     state.consecutive_scheduled_failures =
                         state.consecutive_scheduled_failures.saturating_add(1);
@@ -463,6 +505,15 @@ impl Shared {
         result
     }
 
+    /// The configured folder can be named in another way: in other letter case
+    /// on a Mac volume, or through a linked parent folder.
+    fn is_configured_destination(&self, destination: &Path) -> bool {
+        self.settings
+            .destination
+            .as_deref()
+            .is_some_and(|configured| configured == destination || same_folder(configured, destination))
+    }
+
     fn scheduled_job(&self) -> Option<BackupJob> {
         Some(BackupJob {
             destination: self.settings.destination.clone()?,
@@ -473,7 +524,8 @@ impl Shared {
         })
     }
 
-    fn tick(&self, now_ms: i64) -> Tick {
+    /// One timer step at `now_ms`; `clock` gives the time when a run ends.
+    fn tick(&self, now_ms: i64, clock: &dyn Fn() -> i64) -> Tick {
         if !self.settings.enabled {
             return Tick::Disabled;
         }
@@ -500,7 +552,7 @@ impl Shared {
                 wait_ms: due.saturating_sub(now_ms),
             };
         }
-        match self.execute_held(slot, &job, now_ms, true) {
+        match self.execute_held(slot, &job, now_ms, true, clock) {
             Err(refusal) if refusal.code == BACKUP_RUNNING => Tick::Busy,
             Ok(report) => {
                 // The archive was verified. A retention failure needs attention
@@ -524,7 +576,7 @@ impl Shared {
 
     fn timer(&self) {
         while !self.cancel.load(Ordering::SeqCst) {
-            let wait_ms = match self.tick(wall_ms()) {
+            let wait_ms = match self.tick(wall_ms(), &wall_ms) {
                 Tick::Disabled => return,
                 Tick::NotDue { wait_ms } => wait_ms,
                 Tick::Busy => BUSY_RECHECK_MS,
@@ -615,7 +667,9 @@ impl BackupScheduler {
     /// One manual run, the same operation as a scheduled one. `destination`
     /// defaults to the configuration's; a `password_file` given here is read as
     /// a file, otherwise the configured source is used. Both paths must be
-    /// absolute. Returns the operation's report, or the refusal.
+    /// absolute. A run to another folder than the configured one removes no
+    /// older generation there and leaves the schedule as it is. Returns the
+    /// operation's report, or the refusal.
     pub fn run_now(
         &self,
         destination: Option<&Path>,
@@ -655,10 +709,17 @@ impl BackupScheduler {
                 "the service is stopping; no backup starts",
             ));
         }
+        // The keep count is a rule for the configured folder. Another folder
+        // may hold copies its owner means to keep for good.
+        let keep = if self.shared.is_configured_destination(&destination) {
+            settings.keep
+        } else {
+            None
+        };
         let job = BackupJob {
             destination,
             password,
-            keep: settings.keep,
+            keep,
             cancel: Arc::clone(&self.shared.cancel),
             scratch: settings.scratch.clone(),
         };
@@ -717,7 +778,7 @@ impl BackupScheduler {
     /// Steps the timer once at `now_ms` (tests drive time through this).
     #[cfg(test)]
     fn tick(&self, now_ms: i64) -> Tick {
-        self.shared.tick(now_ms)
+        self.shared.tick(now_ms, &|| now_ms)
     }
 
     /// Quiesces the schedule at once (issue #38): the timer stops, a run in

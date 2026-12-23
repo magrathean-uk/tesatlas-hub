@@ -8,9 +8,16 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from aiohttp import ClientRequest
+from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
 
 from custom_components.tesatlas_hub.client import HubContractError, create_client
+from custom_components.tesatlas_hub.config_flow import _endpoint_schema
+from custom_components.tesatlas_hub.const import (
+    CONF_PORT,
+    CONF_TLS_PIN,
+    CONF_USE_TLS,
+)
 from custom_components.tesatlas_hub.credentials import (
     SIGNED64_MAX,
     HubCredentialExpiredError,
@@ -37,6 +44,32 @@ def test_create_client_returns_current_profile_adapter() -> None:
 
     assert isinstance(client, CurrentHubClient)
     assert "fixture-device-bearer" not in repr(client)
+
+
+@pytest.mark.parametrize("host", ["192.0.2.10", "hub.invalid", "localhost"])
+def test_create_client_refuses_plain_http_off_loopback(host: str) -> None:
+    """Catch a pairing secret or bearer leaving this machine in clear text."""
+    endpoint = HubEndpoint(host=host, port=8080, use_tls=False)
+    with pytest.raises(HubContractError, match="loopback"):
+        create_client(endpoint, session=MagicMock())
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
+def test_create_client_accepts_plain_http_on_loopback(host: str) -> None:
+    endpoint = HubEndpoint(host=host, port=8080, use_tls=False)
+    assert isinstance(create_client(endpoint, session=MagicMock()), CurrentHubClient)
+
+
+@pytest.mark.parametrize(
+    ("saved_pin", "expected"), [(None, ""), ("", ""), ("a" * 64, "a" * 64)]
+)
+def test_endpoint_form_accepts_an_omitted_pin_for_every_saved_pin(
+    saved_pin: str | None, expected: str
+) -> None:
+    """Catch an unpinned entry failing the form before the flow can say why."""
+    submitted = {CONF_HOST: "hub.invalid", CONF_PORT: 443, CONF_USE_TLS: True}
+    schema = _endpoint_schema({**submitted, CONF_TLS_PIN: saved_pin})
+    assert schema(submitted)[CONF_TLS_PIN] == expected
 
 
 async def test_pinned_client_uses_and_detaches_ha_managed_request_wrapper(
@@ -112,8 +145,7 @@ def test_epoch_and_telemetry_math_preserve_zero_null_and_skew_boundary() -> None
     assert _telemetry_age(0, epoch) == 0
     assert _telemetry_age(-(2**63), epoch) == (2**63) // 1000
     assert _telemetry_age(300_000, epoch) == 0
-    with pytest.raises(HubContractError, match="future"):
-        _telemetry_age(300_001, epoch)
+    assert _telemetry_age(300_001, epoch) is None
 
 
 async def test_pair_rejects_dual_secret_keywords_before_dispatch() -> None:

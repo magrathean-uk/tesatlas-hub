@@ -1,6 +1,6 @@
 # Design: live-collected data on the signed sync wire
 
-Status: G2-0 design, 2026-10-08, amended 2026-10-09 to match the hub-sync-v1@1.5.0 candidate. Not implemented. Revises the 2026-10-08 plan decision "the collector publishes physical changed-set packs" after reading the code; the plan row is updated to match this note. Anchors: `hub@6ac8ef0` (the Hub anchors added by the amendment read the same at `hub@b74a130`; `protocol/` anchors are this checkout) and the preserved App client (`A/`). The wire is `protocol/profiles/hub-sync-v1/1.5.0/` (status `candidate`, no Hub serves it); the `live_rules.*` keys named below are its machine-readable form, and where this note and the profile differ the profile wins.
+Status: G2-0 design, 2026-10-08, amended 2026-10-09 to match the hub-sync-v1@1.5.0 candidate. Built since: a Hub that refreshes its history from a saved source serves the overlay (`src/runtime/live_overlay.rs`, `src/api/server/hub_sync_v1.rs`). Revises the 2026-10-08 plan decision "the collector publishes physical changed-set packs" after reading the code; the plan row is updated to match this note. Anchors: `hub@6ac8ef0` (the Hub anchors added by the amendment read the same at `hub@b74a130`; `protocol/` anchors are this checkout) and the preserved App client (`A/`). The wire is `protocol/profiles/hub-sync-v1/1.5.0/` (status `candidate`); the `live_rules.*` keys named below are its machine-readable form, and where this note and the profile differ the profile wins.
 
 ## Problem
 

@@ -733,7 +733,9 @@ pub enum Command {
         /// Unique ID for result lookup. Generated if omitted.
         #[arg(long)]
         request_id: Option<uuid::Uuid>,
-        /// Backup folder (default: `backup.destination`).
+        /// Backup folder (default: `backup.destination`). In any other folder
+        /// no older backup is removed (`backup.keep` does not apply) and the
+        /// schedule's state does not change.
         #[arg(long)]
         destination: Option<PathBuf>,
         /// Owned mode-0600 file holding the recovery password, in place of the

@@ -82,6 +82,7 @@ include!("main/history_refresh.rs");
 include!("main/control.rs");
 include!("main/source_check.rs");
 include!("main/dispatch.rs");
+include!("main/pack_maintenance.rs");
 include!("main/migration.rs");
 include!("main/pairing.rs");
 include!("main/history_lan.rs");

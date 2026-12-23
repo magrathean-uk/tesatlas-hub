@@ -908,6 +908,45 @@ async fn connection_failure_is_known_unsent() {
     );
 }
 
+/// The connect timeout covers the TLS handshake, so a listener that accepts and
+/// stays silent stalls it: the token was never sent and stays usable.
+#[tokio::test]
+async fn a_token_connection_that_never_completes_is_known_unsent() {
+    let silent = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("silent listener");
+    let address = silent.local_addr().expect("local address");
+    let holder = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = silent.accept().await {
+            held.push(socket);
+        }
+    });
+    let endpoint = Url::parse(&format!("https://{address}/oauth2/v3/token")).expect("auth URL");
+    let auth = FleetAuthApi::for_fake_http_with_connect_timeout(
+        endpoint,
+        Duration::from_millis(200),
+        Duration::from_secs(5),
+    )
+    .expect("Fleet auth client");
+
+    let started = std::time::Instant::now();
+    assert_eq!(
+        auth.refresh(
+            &FleetClientId::parse("client-id").expect("client"),
+            &FleetRefreshToken::new("old-refresh").expect("refresh token"),
+        )
+        .await
+        .expect_err("the connection never completes"),
+        FleetApiError::RequestNotSent
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "not the total budget"
+    );
+    holder.abort();
+}
+
 // Bearer reflection (csf_2a9d): a Fleet response that echoes a live credential
 // into an allowlisted field must not reach VehicleData or the vehicle list.
 
@@ -1207,9 +1246,18 @@ fn r06_fleet_auth_builder_clamps_the_effective_timeout() {
             "a configured {configured} seconds"
         );
     }
-    // The production constructor shares this builder (`FleetAuthApi::build`), so the
-    // clamp is proved here without constructing a client for a production host.
     assert_eq!(FLEET_TOKEN_REQUEST_MAX_TIMEOUT, Duration::from_secs(60));
+    // The production constructor does not take the configured request timeout for
+    // the token request: a short one would fence a token Tesla still answers.
+    for configured in [1, 15, 120] {
+        assert_eq!(
+            FleetAuthApi::new(FleetRegion::NorthAmericaAndAsiaPacific, Duration::from_secs(configured))
+                .expect("production client")
+                .effective_timeout(),
+            Duration::from_secs(60),
+            "a configured {configured} seconds"
+        );
+    }
     // A zero timeout is still invalid, and the sub-second values are untouched.
     assert!(matches!(
         FleetAuthApi::for_fake_http(endpoint.clone(), Duration::ZERO),

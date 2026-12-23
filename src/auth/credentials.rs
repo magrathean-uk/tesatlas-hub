@@ -385,6 +385,16 @@ type Rebuild = Arc<dyn Fn(&OwnerTokens, &(i64, i64)) -> Result<LegacyAuth, Legac
 fn endpoint_rebuild(endpoint: &AuthEndpointConfig) -> Rebuild {
     let endpoint = endpoint.clone();
     Arc::new(move |tokens, stored| {
+        // The Owner slot holds only logins that Tesla issued (the Hub's own, or
+        // the one taken over): in provider mode every request would carry one to
+        // a host that is not Tesla's. The stored login itself is left alone. The
+        // loopback doubles of the tests stand in for either kind of host.
+        let double = endpoint.allow_loopback_http;
+        #[cfg(test)]
+        let double = double || endpoint.token_url.as_deref().is_some_and(|url| url.starts_with("https://127.0.0.1:"));
+        if endpoint.mode == AuthMode::Provider && !double {
+            return Err(LegacyAuthError::TeslaLoginInProviderMode);
+        }
         LegacyAuth::from_persisted_state(
             tokens.access_token(),
             tokens.refresh_token(),
@@ -437,6 +447,7 @@ fn configuration_error_of(reason: ConfigurationReason) -> LegacyAuthError {
         ConfigurationReason::IssuerNotAllowed => LegacyAuthError::InvalidIssuer,
         ConfigurationReason::TokenUrlInvalid => LegacyAuthError::TokenUrlInvalid,
         ConfigurationReason::TokenUrlNotAllowed => LegacyAuthError::TokenUrlNotAllowed,
+        ConfigurationReason::TeslaLoginInProviderMode => LegacyAuthError::TeslaLoginInProviderMode,
     }
 }
 

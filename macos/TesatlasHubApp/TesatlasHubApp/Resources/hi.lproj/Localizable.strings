@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Tesatlas Hub सहायता";
 "hub.AppDelegate.227.53" = "स्थानीय Hub विकास कॉन्फ़िगरेशन अस्वीकार किया गया";
 "hub.AppDelegate.229.54" = "बाहर निकलें";
-"hub.AppDelegate.332.71" = "सारांश में Hub की स्थिति एक नज़र में दिखती है। वाहनों में स्थिति और कमांड हैं। गतिविधि में हाल की घटनाएँ साथ दिखती हैं, और सेटिंग्ज़ में कनेक्शन, डायग्नॉस्टिक्स, इंपोर्ट और सेवा विवरण हैं।";
+"hub.AppDelegate.332.71" = "सारांश में Hub की स्थिति एक नज़र में दिखती है। गतिविधि में हाल की घटनाएँ साथ दिखती हैं, और सेटिंग्ज़ में कनेक्शन, डायग्नॉस्टिक्स, इंपोर्ट और सेवा विवरण हैं।";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "लाइसेंस देखें";
 "hub.AppDelegate.349.76" = "संबंधित स्रोत";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub तैयार है";
 "hub.OnboardingWindowController.602.1926" = "आपका अपना Tesla टेलीमेट्री कलेक्टर, इसी Mac पर निजी तौर पर चल रहा है।";
 "hub.OnboardingWindowController.604.1927" = "नया Hub सेट अप करें या स्रोत अनुप्रयोग से अपना इतिहास लाएँ।";
-"hub.OnboardingWindowController.606.1928" = "शुरू करने के लिए अपने Tesla मालिक खाते से साइन इन करें। अगर आप चाहें, तो Fleet Telemetry उपलब्ध है।";
+"hub.OnboardingWindowController.606.1928" = "शुरू करने के लिए अपने Tesla मालिक खाते से साइन इन करें।";
 "hub.OnboardingWindowController.608.1929" = "Tesla Fleet ऐप्लिकेशन बनाएँ, फिर नीचे उसके क्रेडेंशियल चिपकाएँ।";
 "hub.OnboardingWindowController.612.1931" = "वाहन इतिहास इंपोर्ट करने के लिए अपने स्रोत अनुप्रयोग सर्वर से कनेक्ट करें।";
 "hub.OnboardingWindowController.614.1932" = "सेटअप की सभी चीज़ें सही तरह काम कर रही हैं या नहीं, यह जाँचा जा रहा है।";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hub शुरू नहीं हुआ, और उसकी अधूरी शुरुआत को हटाना विफल रहा: %1$@ हटाना पूरा करने के लिए “Tesla कनेक्ट करें” दबाएँ।";
 
 "hub.signIn.idle.title" = "Hub इस Mac पर सेट अप हो गया है और चल रहा है";
-"hub.signIn.idle.detail" = "Tesla साइन इन केवल संग्रह विंडो के दौरान खुलता है, और विंडो खुलने पर आपको सूचित किया जाएगा। इस विंडो को बंद करने पर भी Hub चलता रहता है।";
+"hub.signIn.idle.detail" = "Tesla साइन इन केवल संग्रह विंडो के दौरान खुलता है। इस विंडो को बंद करने पर भी Hub चलता रहता है।";
 "hub.signIn.pageSubtitle" = "संग्रह विंडो खुली होने पर Tesla में साइन इन करें।";
 "hub.signIn.privacy" = "आपका Tesla पासवर्ड केवल Tesla के पास जाता है। Hub अपना अलग लॉगिन रखता है, जो इस Mac पर एन्क्रिप्टेड है।";
 "hub.signIn.fleetDetail" = "Tesla का आधिकारिक स्ट्रीमिंग API, आपके अपने Fleet API ऐप के साथ।";

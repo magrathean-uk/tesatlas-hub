@@ -58,6 +58,7 @@ fn vehicle_products_require_a_valid_distinct_stream_id() {
         vin: Some(TEST_VIN.to_owned()),
         state: Some("online".to_owned()),
         display_name: None,
+        energy_site_id: None,
     };
 
     let vehicle = product(Some(serde_json::json!(42)))
@@ -87,15 +88,42 @@ fn vehicle_products_require_a_valid_distinct_stream_id() {
             .expect_err("invalid stream id must fail closed");
         assert_eq!(error, OwnerApiError::InvalidVehicleRecord);
     }
+}
 
-    let energy_product = ProductWire {
-        vehicle_id: None,
-        id: None,
-        vin: None,
-        state: None,
-        display_name: None,
+/// An account with a Powerwall or solar system lists it beside its cars. Such a
+/// record has an `id` but no `vehicle_id`, and must not fail the whole list.
+#[test]
+fn energy_products_are_skipped_without_losing_the_vehicles_beside_them() {
+    let list = |products: serde_json::Value| {
+        let count = products.as_array().expect("product array").len();
+        parse_vehicle_list(
+            serde_json::from_value(serde_json::json!({"response": products, "count": count}))
+                .expect("list envelope"),
+        )
     };
-    assert!(energy_product.into_vehicle().is_none());
+    let car = serde_json::json!({
+        "id": 9, "vehicle_id": 42, "vin": TEST_VIN, "state": "online", "display_name": "Synthetic",
+    });
+    let battery = serde_json::json!({
+        "energy_site_id": 1_000_000_001_u64, "resource_type": "battery",
+        "site_name": "Synthetic site", "id": "SYNTHETIC-SITE-0001", "gateway_id": "SYNTHETIC-GATEWAY-0001",
+        "energy_left": 5000.5, "percentage_charged": 50.5, "battery_power": 0,
+    });
+    let solar = serde_json::json!({
+        "energy_site_id": 1_000_000_002_u64, "resource_type": "solar",
+        "id": 1_000_000_003_u64, "solar_power": 0,
+    });
+
+    let vehicles = list(serde_json::json!([battery, car, solar])).expect("mixed product list");
+    assert_eq!(vehicles.len(), 1);
+    assert_eq!(vehicles[0].id.get(), 9);
+
+    let mut malformed = car.clone();
+    malformed.as_object_mut().expect("car").remove("vehicle_id");
+    assert_eq!(
+        list(serde_json::json!([battery, malformed])).expect_err("a car without its stream id"),
+        OwnerApiError::InvalidVehicleRecord
+    );
 }
 
 #[test]

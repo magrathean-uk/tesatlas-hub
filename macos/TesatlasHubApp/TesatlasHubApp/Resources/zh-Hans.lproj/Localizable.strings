@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Tesatlas Hub 帮助";
 "hub.AppDelegate.227.53" = "本地 Hub 开发配置被拒绝";
 "hub.AppDelegate.229.54" = "退出";
-"hub.AppDelegate.332.71" = "“概览”可快速查看 Hub 运行状况；“车辆”显示状态和控制命令；“活动”汇总近期事件；“设置”包含连接、诊断、导入和服务详情。";
+"hub.AppDelegate.332.71" = "“概览”可快速查看 Hub 运行状况；“活动”汇总近期事件；“设置”包含连接、诊断、导入和服务详情。";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "查看许可证";
 "hub.AppDelegate.349.76" = "对应源代码";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub 已就绪";
 "hub.OnboardingWindowController.602.1926" = "在此 Mac 上私密运行的专属 Tesla 遥测采集器。";
 "hub.OnboardingWindowController.604.1927" = "全新设置 Hub，或从源应用程序导入现有历史记录。";
-"hub.OnboardingWindowController.606.1928" = "请先使用 Tesla 车主账户登录。如果你更喜欢，也可以使用 Fleet Telemetry。";
+"hub.OnboardingWindowController.606.1928" = "请先使用 Tesla 车主账户登录。";
 "hub.OnboardingWindowController.608.1929" = "创建 Tesla Fleet 应用，然后在下方粘贴其凭据。";
 "hub.OnboardingWindowController.612.1931" = "连接到源应用程序服务器以导入其中的车辆历史记录。";
 "hub.OnboardingWindowController.614.1932" = "正在检查各项配置是否正确连接。";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hub 未启动，且移除其未完成的启动失败：%1$@ 请按“连接 Tesla”完成移除。";
 
 "hub.signIn.idle.title" = "Hub 已在此 Mac 上设置完成并正在运行";
-"hub.signIn.idle.detail" = "仅在采集窗口打开期间才可使用 Tesla 登录，窗口打开时会通知你。关闭此窗口后，Hub 会继续运行。";
+"hub.signIn.idle.detail" = "仅在采集窗口打开期间才可使用 Tesla 登录。关闭此窗口后，Hub 会继续运行。";
 "hub.signIn.pageSubtitle" = "请在采集窗口打开时使用 Tesla 登录。";
 "hub.signIn.privacy" = "你的 Tesla 密码只会发送给 Tesla。Hub 保留自己的登录信息，并在此 Mac 上加密。";
 "hub.signIn.fleetDetail" = "Tesla 官方的流式 API，使用你自己的 Fleet API 应用。";

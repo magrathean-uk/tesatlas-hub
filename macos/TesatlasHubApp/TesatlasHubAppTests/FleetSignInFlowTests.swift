@@ -1265,6 +1265,9 @@ private final class FleetFlowRunner: HubCommandRunning {
             completion(.success(success(verb, stdin: stdin)))
         } else if arguments.contains("preflight") {
             completion(.success(preflight))
+        } else if arguments.contains("serving-check") {
+            // A start is reported only after Hub confirms that it serves.
+            completion(.success(#"{"status":"serving","readiness":"ready"}"#))
         } else if arguments.contains("window") {
             completion(.success(#"{"phase":"open","trusted":true,"faulted":false,"closeReason":null,"seq":1}"#))
         } else if arguments.contains("status") {

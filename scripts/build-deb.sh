@@ -381,6 +381,9 @@ for legal_component in "$legal_bundle"/*; do
 done
 install -D -m 0755 "$root/packaging/linux/preinst" "$package_root/DEBIAN/preinst"
 install -D -m 0755 "$root/packaging/linux/postinst" "$package_root/DEBIAN/postinst"
+# postinst refuses to configure a program built from another commit.
+sed "s/@SOURCE_COMMIT@/$source_commit/g" "$root/packaging/linux/postinst" \
+    > "$package_root/DEBIAN/postinst"
 install -D -m 0755 "$root/packaging/linux/prerm" "$package_root/DEBIAN/prerm"
 install -D -m 0755 "$root/packaging/linux/postrm" "$package_root/DEBIAN/postrm"
 sed \

@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Tesatlas Hub Help";
 "hub.AppDelegate.227.53" = "Local Hub development configuration was rejected";
 "hub.AppDelegate.229.54" = "Quit";
-"hub.AppDelegate.332.71" = "Overview shows Hub health at a glance. Vehicles contains status and commands. Activity keeps recent events together, and Settings contains connections, diagnostics, imports and service details.";
+"hub.AppDelegate.332.71" = "Overview shows Hub health at a glance. Activity keeps recent events together, and Settings contains connections, diagnostics, imports and service details.";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "View Licence";
 "hub.AppDelegate.349.76" = "Corresponding Source";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub is ready";
 "hub.OnboardingWindowController.602.1926" = "Your own Tesla telemetry collector, running privately on this Mac.";
 "hub.OnboardingWindowController.604.1927" = "Set up a fresh Hub or bring your history over from the source application.";
-"hub.OnboardingWindowController.606.1928" = "Sign in with your Tesla owner account to start. Fleet Telemetry is available if you prefer it.";
+"hub.OnboardingWindowController.606.1928" = "Sign in with your Tesla owner account to start.";
 "hub.OnboardingWindowController.608.1929" = "Create a Tesla Fleet application, then paste its credentials below.";
 "hub.OnboardingWindowController.612.1931" = "Connect to your source application server to import its vehicle history.";
 "hub.OnboardingWindowController.614.1932" = "Making sure everything is wired up correctly.";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hub did not start, and removing its unfinished start failed: %1$@ Press Connect Tesla to finish removing it.";
 
 "hub.signIn.idle.title" = "Hub is set up and running on this Mac";
-"hub.signIn.idle.detail" = "Tesla sign-in opens only during a collection window, and you will be told when one opens. Closing this window leaves Hub running.";
+"hub.signIn.idle.detail" = "Tesla sign-in opens only during a collection window. Closing this window leaves Hub running.";
 "hub.signIn.pageSubtitle" = "Sign in with Tesla while a collection window is open.";
 "hub.signIn.privacy" = "Your Tesla password goes only to Tesla. Hub keeps its own login, encrypted on this Mac.";
 "hub.signIn.fleetDetail" = "Tesla's official streaming API, with your own Fleet API app.";

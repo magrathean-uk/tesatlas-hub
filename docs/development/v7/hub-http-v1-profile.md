@@ -13,10 +13,16 @@ require their own evidence.
   in 1.3.0 as deprecated aliases, with the exceptions in `deprecated_aliases`.
 - Sync `hub-sync-v1@1.3.0` is served for the legacy and lineage 2.1 path.
 - Sync `hub-sync-v1@1.4.0` is served for PhysicalV3 checkpoints and changed sets.
-- Sync `hub-sync-v1@1.5.0` is a candidate and is not served.
+- HTTP `hub-http-v1@1.4.0` is served only to a drive list or drive request that selects it
+  with `x-teslatlas-http-profile`; discovery keeps naming 1.3.0.
+- Sync `hub-sync-v1@1.5.0`, the live overlay, is served while the Hub refreshes
+  its history from a saved source. Any other Hub answers its selector with an
+  empty 406.
+- Sync `hub-sync-v1@1.6.0` (pack bundle), `1.7.0` (live wait), `1.8.0` and `1.9.0`
+  (stable chunks) are served to a client that selects them.
 
-H1 does not deliver live-collected drives after handover. The live-overlay
-revision follows separately, and the source-to-Hub handover waits for it.
+The profile files of sync 1.5.0 to 1.9.0 still carry the status `candidate`: it
+records that client acceptance is open, not that the Hub does not serve them.
 
 ## Contract authority
 
@@ -70,11 +76,11 @@ are advertised only when configured. Browser origins are empty by default.
 
 The [sync guide](../../../protocol/docs/reference/hub-sync.md) describes the
 selectors and checkpoints. The authenticated vehicle-bound signing-keys route
-returns `profile_id: hub-sync-v1@1.3.0` for both served revisions. The 1.4.0
+returns `profile_id: hub-sync-v1@1.3.0` whichever revision is selected. The 1.4.0
 signing-keys schema validates that shared document, so a strict 1.4 client can
 verify the keys without expecting a different profile identity.
 
 Only the immediate predecessor can receive a 1.4 physical changed set. Its pack
 includes unchanged context needed to close impacted roots. An older retained
 base receives a signed complete replacement; an expired base receives unsigned
-422 `unknown_base_receipt`. Live-overlay behaviour belongs to candidate 1.5.0.
+422 `unknown_base_receipt`. Live-overlay behaviour belongs to 1.5.0.

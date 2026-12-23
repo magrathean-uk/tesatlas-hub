@@ -400,6 +400,14 @@ impl<'a> EncryptedBackupRequest<'a> {
             chunk_bytes: DEFAULT_CHUNK_BYTES,
         }
     }
+
+    /// Names the files that unfinished runs left in this destination and that
+    /// no run may remove there, for the owner to delete. `None` when there are
+    /// none, or when the destination cannot be read now.
+    pub fn unfinished_note(&self, store: &HubStore) -> Option<String> {
+        let (admitted, _) = admit_run_destination(store, self).ok()?;
+        retention::unfinished_note(store, &admitted)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -414,8 +422,9 @@ pub struct EncryptedBackupReport {
     pub archive_bytes: u64,
     /// Older generations removed by rotation after this run.
     pub rotated_generations: usize,
-    /// Set when rotation failed; the new generation is still good (it was
-    /// authenticated in full as the object the run wrote before rotation).
+    /// Set when rotation failed, or kept something the owner should look at;
+    /// the new generation is still good (it was authenticated in full as the
+    /// object the run wrote before rotation).
     pub rotation_error: Option<String>,
     /// The three space needs the run measured before it started (M06-T21).
     pub space_needs: EncryptedBackupSpaceNeeds,
@@ -1475,7 +1484,13 @@ pub fn create_encrypted_backup(
     let source_installation_id = store.installation_id()?;
     // Before the catalogue copy, so reading a recorded partial never runs
     // beside it.
-    retention::clear_abandoned_runs(store, &admitted, request.password, source_installation_id)?;
+    retention::clear_abandoned_runs(
+        store,
+        &admitted,
+        request.password,
+        source_installation_id,
+        cancel,
+    )?;
     cancelled(cancel)?;
     store.catalogue_check()?;
     // The three needs (M06-T21), measured before anything is attached or
@@ -1550,6 +1565,9 @@ pub fn create_encrypted_backup(
     let partial_name = format!("{PARTIAL_PREFIX}{generation}{PARTIAL_SUFFIX}");
     let partial = destination.join(&partial_name);
     let mut written: Option<retention::FileIdentity> = None;
+    // The run's own descriptor of its partial, held only while the archive in
+    // it is incomplete.
+    let mut incomplete: Option<File> = None;
     let run = (|| {
         cancelled(cancel)?;
         let catalogue = match catalogue {
@@ -1608,6 +1626,10 @@ pub fn create_encrypted_backup(
         let (file, identity) =
             retention::create_partial(&admitted, &partial_name)?;
         written = Some(identity);
+        incomplete = Some(
+            file.try_clone()
+                .map_err(|source| io_error("holding the backup archive", &partial, source))?,
+        );
         retention::record_run(store, generation, &admitted, identity)?;
         let (archive_bytes, archive_sha256) = write_partial(
             request,
@@ -1622,6 +1644,9 @@ pub fn create_encrypted_backup(
             (member_count, payload_bytes),
             &mut pins,
         )?;
+        // A complete archive is never emptied: the publication below can fail
+        // after its rename, when the file already has its final name.
+        incomplete = None;
         hook("before_publish", &partial)?;
         cancelled(cancel)?;
         retention::publish(&admitted, &partial_name, &final_name)?;
@@ -1647,7 +1672,9 @@ pub fn create_encrypted_backup(
                 return Err(error);
             }
             if let Some(identity) = written {
-                retention::discard_failed_partial(store, &admitted, generation, identity);
+                retention::discard_failed_partial(
+                    store, &admitted, generation, identity, incomplete,
+                );
             }
             return Err(error);
         }
@@ -1683,6 +1710,8 @@ pub fn create_encrypted_backup(
         ),
         None => (0, None),
     };
+    let rotation_error =
+        retention::join_notes(rotation_error, retention::unfinished_note(store, &admitted));
     retention::confirm_still_published(&admitted, &newest, rotated_generations)?;
     drop(newest);
     Ok(EncryptedBackupReport {
