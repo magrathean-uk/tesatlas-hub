@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Sedang bekerja…";
 "hub.repairs.noCars" = "Tiada kereta untuk dipaparkan.";
 "hub.repairs.done.noChange" = "Tiada apa-apa untuk dibaiki.";
+"hub.repairs.done.refused" = "Hub menemui jurang, tetapi tidak dapat membaikinya.";
 "hub.repairs.done.repaired" = "Sejarah dibaiki (kelompok %1$@). Anda boleh membuat asalnya.";
 "hub.repairs.done.deferred" = "Semakan ditangguhkan. Hub akan melihat semula kemudian.";
 "hub.repairs.done.protected" = "Dilindungi daripada pembaikan.";

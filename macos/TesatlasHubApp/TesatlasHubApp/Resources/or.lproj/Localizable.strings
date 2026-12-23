@@ -888,6 +888,7 @@
 "hub.repairs.working" = "କାମ ଚାଲିଛି…";
 "hub.repairs.noCars" = "ଦେଖାଇବାକୁ କୌଣସି ଗାଡ଼ି ନାହିଁ।";
 "hub.repairs.done.noChange" = "ମରାମତି କରିବାକୁ କିଛି ନଥିଲା।";
+"hub.repairs.done.refused" = "Hub ଫାଙ୍କ ପାଇଲା, କିନ୍ତୁ ସେଗୁଡ଼ିକର ମରାମତି କରିପାରିବ ନାହିଁ।";
 "hub.repairs.done.repaired" = "ଇତିହାସ ମରାମତି ହେଲା (ବ୍ୟାଚ୍ %1$@)। ଆପଣ ଏହାକୁ ପୂର୍ବ ଅବସ୍ଥାକୁ ଫେରାଇପାରିବେ।";
 "hub.repairs.done.deferred" = "ଯାଞ୍ଚ ସ୍ଥଗିତ ହେଲା। Hub ପରେ ପୁଣି ଦେଖିବ।";
 "hub.repairs.done.protected" = "ମରାମତିରୁ ସୁରକ୍ଷିତ ହେଲା।";

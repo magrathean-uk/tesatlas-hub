@@ -46,7 +46,7 @@
 //! manual job is joined when the service stops.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
@@ -121,6 +121,9 @@ impl Deferral {
 pub enum PassOutcome {
     /// The pass completed and changed nothing; nothing was published.
     NoChange,
+    /// As [`Self::NoChange`], but gaps were found and refused: how many
+    /// drives, by the code of the reason.
+    Refused(BTreeMap<String, u64>),
     /// A batch was activated and its head is served.
     Repaired { batch_id: i64 },
     /// The pass did not start; nothing is recorded.
@@ -436,7 +439,7 @@ pub fn record_outcome(
     let finished_ms = finished_ms.max(started_ms);
     match outcome {
         PassOutcome::Deferred(_) => return false,
-        PassOutcome::NoChange | PassOutcome::Repaired { .. } => {
+        PassOutcome::NoChange | PassOutcome::Refused(_) | PassOutcome::Repaired { .. } => {
             record.last_run_ms = Some(started_ms);
             record.last_attempt_ms = Some(started_ms);
             record.next_run_ms = Some(finished_ms.saturating_add(INTERVAL_MS));
@@ -444,8 +447,12 @@ pub fn record_outcome(
             record.failures = 0;
             record.last_failure = None;
             record.last_outcome = Some(
-                if matches!(outcome, PassOutcome::NoChange) { "no_change" } else { "repaired" }
-                    .to_owned(),
+                match outcome {
+                    PassOutcome::NoChange => "no_change",
+                    PassOutcome::Refused(_) => "refused",
+                    _ => "repaired",
+                }
+                .to_owned(),
             );
         }
         PassOutcome::Failed(code) => {
@@ -1005,13 +1012,14 @@ impl RepairPassRunner for StoreRepairRunner {
             PublicationInputs::Deferred(reason) => return PassOutcome::Deferred(reason),
             PublicationInputs::Failed(code) => return PassOutcome::Failed(code.to_owned()),
         };
-        match self.store.plan_drive_repairs(vehicle, now_ms) {
+        let refused = match self.store.plan_drive_repairs(vehicle, now_ms) {
             Ok(report) if !report.index_present => return PassOutcome::Deferred(Deferral::Import),
-            Ok(_) => {}
+            Ok(report) => report.counts.refused,
             Err(error) => return failed("plan", &error),
-        }
+        };
         match apply_drive_repairs(&self.store, &cursor_key, &gate, vehicle, now_ms) {
-            Ok(DriveRepairApplyOutcome::Idle(_)) => PassOutcome::NoChange,
+            Ok(DriveRepairApplyOutcome::Idle(_)) if refused.is_empty() => PassOutcome::NoChange,
+            Ok(DriveRepairApplyOutcome::Idle(_)) => PassOutcome::Refused(refused),
             Ok(DriveRepairApplyOutcome::Served { batch_id, .. }) => PassOutcome::Repaired { batch_id },
             Ok(DriveRepairApplyOutcome::Refused(reason)) => {
                 match self.store.import_publication_holds() {

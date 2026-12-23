@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Bezig…";
 "hub.repairs.noCars" = "Geen auto's om te tonen.";
 "hub.repairs.done.noChange" = "Er hoefde niets te worden hersteld.";
+"hub.repairs.done.refused" = "Hub heeft hiaten gevonden, maar kan ze niet herstellen.";
 "hub.repairs.done.repaired" = "Geschiedenis hersteld (batch %1$@). Je kunt dit ongedaan maken.";
 "hub.repairs.done.deferred" = "De controle is uitgesteld. Hub kijkt later opnieuw.";
 "hub.repairs.done.protected" = "Beschermd tegen herstel.";

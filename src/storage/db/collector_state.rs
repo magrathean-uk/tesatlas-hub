@@ -529,7 +529,7 @@ impl HubStore {
 
     /// Every gap, oldest first, for status and tests (C3 R13, R66). Bounded by
     /// `limit`.
-    #[allow(dead_code)] // Consumer: the gaps resource of the next `hub-http-v1` minor (C3 R66, section 8 item 15), written by the protocol owner; tested here.
+    #[allow(dead_code)] // Tests only until the API has a gaps resource: HUB-GAPS-RESOURCE in workspace/.plan/BACKLOG.md.
     pub(crate) fn collection_gaps(
         &self,
         limit: i64,

@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Työn alla…";
 "hub.repairs.noCars" = "Ei näytettäviä autoja.";
 "hub.repairs.done.noChange" = "Mitään ei tarvinnut korjata.";
+"hub.repairs.done.refused" = "Hub löysi aukkoja, mutta ei voi korjata niitä.";
 "hub.repairs.done.repaired" = "Historia korjattu (erä %1$@). Voit perua sen.";
 "hub.repairs.done.deferred" = "Tarkistus lykättiin. Hub katsoo myöhemmin uudelleen.";
 "hub.repairs.done.protected" = "Suojattu korjaukselta.";

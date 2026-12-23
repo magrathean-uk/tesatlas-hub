@@ -713,7 +713,7 @@ thread_local! {
 #[cfg(test)]
 type HandbackTick = Box<dyn FnOnce()>;
 
-use crate::runtime::operator::authority::{HandbackBuildStop, HandbackGateClock};
+use crate::{platform::build_stop::HandbackBuildStop, runtime::operator::authority::HandbackGateClock};
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]

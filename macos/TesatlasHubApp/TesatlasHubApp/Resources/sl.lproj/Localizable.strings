@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Delo poteka…";
 "hub.repairs.noCars" = "Ni avtomobilov za prikaz.";
 "hub.repairs.done.noChange" = "Ni bilo ničesar za popraviti.";
+"hub.repairs.done.refused" = "Hub je našel vrzeli, vendar jih ne more popraviti.";
 "hub.repairs.done.repaired" = "Zgodovina popravljena (serija %1$@). To lahko razveljavite.";
 "hub.repairs.done.deferred" = "Pregled je odložen. Hub bo pogledal znova pozneje.";
 "hub.repairs.done.protected" = "Zaščiteno pred popravkom.";

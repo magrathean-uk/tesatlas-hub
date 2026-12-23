@@ -665,16 +665,6 @@ fn fleet_telemetry_debug_redacts_ca() {
     assert!(!format!("{config:?}").contains("secret-ca"));
 }
 
-#[test]
-fn fleet_telemetry_typed_policy_matches_ingest_mapping_policy() {
-    let typed = serde_json::to_value(FleetTelemetryConfigBuilder::recommended_fields())
-        .expect("typed field policy JSON");
-    assert_eq!(
-        typed,
-        crate::fleet_telemetry::recommended_cheap_fields_config()["fields"]
-    );
-}
-
 #[tokio::test]
 async fn invalid_charge_limit_fails_before_transport() {
     let fake = FakeServer::spawn(FakeResponse::Normal).await;

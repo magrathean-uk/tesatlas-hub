@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Wird ausgeführt…";
 "hub.repairs.noCars" = "Keine Autos vorhanden.";
 "hub.repairs.done.noChange" = "Es war nichts zu reparieren.";
+"hub.repairs.done.refused" = "Hub hat Lücken gefunden, kann sie aber nicht reparieren.";
 "hub.repairs.done.repaired" = "Verlauf repariert (Stapel %1$@). Du kannst das rückgängig machen.";
 "hub.repairs.done.deferred" = "Die Prüfung wurde verschoben. Der Hub sieht später erneut nach.";
 "hub.repairs.done.protected" = "Vor Reparatur geschützt.";

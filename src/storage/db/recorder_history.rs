@@ -28,20 +28,36 @@ const RECORDER_VEHICLES: &str = "FROM vehicles v
 // of a live table. The primary key supplies the last ID without a scan.
 const RECORDER_STATE_KEY: &str = "recorder_physical_state:";
 
-fn recorder_bootstrap_due_in(connection: &Connection) -> bool {
+/// How long a change of state alone waits before it is published. Each publication
+/// reads and packs the car's whole history, so a car that wakes and sleeps through
+/// the day must not cause one per change. A closed drive or charge asks for its own
+/// publication, which carries the states along.
+const RECORDER_STATE_WAIT_MS: i64 = 6 * 60 * 60 * 1000;
+
+/// Whether a recorder car has no published head yet, or has held an unpublished state
+/// for [`RECORDER_STATE_WAIT_MS`]. A state that starts after `now_ms` was written
+/// while the clock was wrong and does not wait.
+fn recorder_bootstrap_due_in(connection: &Connection, now_ms: i64) -> bool {
     let sql = format!(
         "SELECT EXISTS(SELECT 1 {RECORDER_VEHICLES}
            AND NOT EXISTS (
                SELECT 1 FROM pending_physical_v3_admissions p
                  JOIN hub_metadata m ON m.key = ?1 || p.vehicle_id
                 WHERE p.vehicle_id = v.vehicle_id
-                  AND m.value = p.receipt_id || ':' || COALESCE((
-                      SELECT state_id FROM materialised_states
-                       WHERE vehicle_id = p.vehicle_id ORDER BY state_id DESC LIMIT 1
-                  ), 0)))"
+                  AND substr(m.value, 1, length(p.receipt_id) + 1) = p.receipt_id || ':'
+                  AND COALESCE((
+                      SELECT json_extract(state_json, '$.start_date_ms') FROM materialised_states
+                       WHERE vehicle_id = p.vehicle_id
+                         AND state_id > CAST(substr(m.value, length(p.receipt_id) + 2) AS INTEGER)
+                       ORDER BY state_id LIMIT 1
+                  ) BETWEEN ?2 AND ?3, 1)))"
     );
     connection
-        .query_row(&sql, params![RECORDER_STATE_KEY], |row| row.get(0))
+        .query_row(
+            &sql,
+            params![RECORDER_STATE_KEY, now_ms.saturating_sub(RECORDER_STATE_WAIT_MS) + 1, now_ms],
+            |row| row.get(0),
+        )
         .unwrap_or(false)
 }
 

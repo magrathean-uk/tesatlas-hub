@@ -888,6 +888,7 @@
 "hub.repairs.working" = "جارٍ العمل…";
 "hub.repairs.noCars" = "لا توجد سيارات لعرضها.";
 "hub.repairs.done.noChange" = "لم يكن هناك ما يلزم إصلاحه.";
+"hub.repairs.done.refused" = "وجد Hub فجوات، لكنه لا يستطيع إصلاحها.";
 "hub.repairs.done.repaired" = "تم إصلاح السجل (الدفعة %1$@). يمكنك التراجع عن ذلك.";
 "hub.repairs.done.deferred" = "تم تأجيل الفحص. سينظر Hub مرة أخرى لاحقًا.";
 "hub.repairs.done.protected" = "تمت الحماية من الإصلاح.";

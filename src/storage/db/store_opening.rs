@@ -714,7 +714,7 @@ impl HubStore {
             .map_err(StoreError::Open)?
         };
         configure_read_only(&connection)?;
-        crate::runtime::operator::authority::HandbackBuildStop::watch_sql(&mut connection)
+        crate::platform::build_stop::HandbackBuildStop::watch_sql(&mut connection)
             .map_err(StoreError::Configure)?;
         Ok(connection)
     }

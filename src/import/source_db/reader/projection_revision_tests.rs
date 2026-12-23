@@ -131,13 +131,13 @@ const DEPENDENCIES: &[(&str, Coverage)] = &[
     ("crate::tesla_stream", Coverage::Outside("the live stream parser; a history pass reads no stream")),
     ("crate::data_recovery", Coverage::Outside("backup pins of existing files")),
     ("crate::durability_fault", Coverage::Outside("fault injection points")),
-    ("crate::platform", Coverage::Outside("file and directory helpers")),
+    ("crate::platform", Coverage::Outside("file and directory helpers and cancellation of private handback work")),
     ("crate::hub_user_process", Coverage::Outside("the user process that may open a Hub store")),
     ("crate::runtime::development_event_log", Coverage::Outside("development event log")),
     ("crate::runtime::history_rebuild", Coverage::Outside("when a rebuild runs, not what it publishes")),
     ("crate::runtime::history_refresh", Coverage::Outside("when a refresh runs, not what it publishes")),
     ("crate::runtime::recorder_freshness", Coverage::Outside("recorder status and event reporting")),
-    ("crate::runtime::operator", Coverage::Outside("operator messages and cancellation of private handback work")),
+    ("crate::runtime::operator", Coverage::Outside("operator messages and the handback gate clock")),
     ("crate::runtime::name_test_support", Coverage::Outside("test support")),
     ("crate::server", Coverage::Outside("HTTP header names and routing")),
     ("crate::terrain", Coverage::Outside("a terrain tile identifier type")),
@@ -771,6 +771,13 @@ const LEDGER: &[Pin] = &[
         sources: "918af1abe1b337051f241a9b75525c107014dba9e0b88fc27ad83b3f5124f5e5",
         decision: Decision::Bumped,
     },
+    Pin {
+        revision: 8,
+        sources: "a2fa2434b468d956b63871f140e3041b10297a74d11ad7ebe0c05721d61f24ad",
+        decision: Decision::NoOutputChange(
+            "The changed-set code moved from import to sync and the build stop to platform, files were split, and functions and a pack layout that nothing used were removed. A change of state alone on a car that was never imported waits up to six hours, so only the time of that publication moves. The same source rows give the same fragments, packs and served bytes.",
+        ),
+    },
 ];
 
 /// Frozen: line `i` is the SHA-256 of `LEDGER[..=i]` (see [`ledger_chain`]).
@@ -865,6 +872,7 @@ const LEDGER_CHAIN: &[&str] = &[
     "1d1bfed384191a318a5a4dccc00405fba915347569f9674dcab02f8cfaf10397",
     "f5252a54cd6bef803ce8f7c72019bc0a6af5e8c8a047a04ccad6d9a58aa43eb6",
     "2d597bc4e8476428884316e3fd5d609969ce0fcb25d57a0a9297628af370de45",
+    "118d60786a65ef0c8968c2d6f73d0614d36a3d1d6ead3f74c1e68bc738cde035",
 ];
 
 const MINIMUM_REASON_CHARS: usize = 40;
@@ -1169,7 +1177,7 @@ fn an_edit_to_physical_capture_or_a_history_writer_changes_the_guarded_digest() 
         "src/import/source_db/reader/v2_rows.rs",
         "src/import/source_db/stage/kept_archive.rs",
         "src/import/source_db/importer/import_publication.rs",
-        "src/import/source_db/physical_delta_pack_v1.sql",
+        "src/sync/physical_delta_pack_v1.sql",
         "src/storage/db/migrations.rs",
         "src/storage/db/import_finalization/materialisation.rs",
         "src/storage/db/physical_v3_admission.rs",

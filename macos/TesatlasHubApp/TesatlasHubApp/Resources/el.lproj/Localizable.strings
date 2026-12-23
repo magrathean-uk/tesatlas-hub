@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Σε εξέλιξη…";
 "hub.repairs.noCars" = "Δεν υπάρχουν αυτοκίνητα για εμφάνιση.";
 "hub.repairs.done.noChange" = "Δεν υπήρχε τίποτα προς επιδιόρθωση.";
+"hub.repairs.done.refused" = "Το Hub βρήκε κενά, αλλά δεν μπορεί να τα επιδιορθώσει.";
 "hub.repairs.done.repaired" = "Το ιστορικό επιδιορθώθηκε (δέσμη %1$@). Μπορείτε να το αναιρέσετε.";
 "hub.repairs.done.deferred" = "Ο έλεγχος αναβλήθηκε. Το Hub θα ξανακοιτάξει αργότερα.";
 "hub.repairs.done.protected" = "Προστατεύτηκε από επιδιόρθωση.";

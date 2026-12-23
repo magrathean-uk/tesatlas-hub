@@ -23,6 +23,3 @@ Delete this file when that link is updated, together with its entries in
 ## Leave as they are
 
 - `docs/legal/changelog.md`: a dated record.
-- `scripts/fleet-telemetry-evidence.py` and `scripts/go-proxy-evidence.py`: SPDX
-  document namespaces. They are identifiers, not links, and changing them is a
-  separate decision.

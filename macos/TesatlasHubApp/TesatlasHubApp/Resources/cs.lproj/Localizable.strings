@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Pracuje se…";
 "hub.repairs.noCars" = "Žádná auta k zobrazení.";
 "hub.repairs.done.noChange" = "Nebylo co opravovat.";
+"hub.repairs.done.refused" = "Hub našel mezery, ale nemůže je opravit.";
 "hub.repairs.done.repaired" = "Historie opravena (dávka %1$@). Můžete to vrátit zpět.";
 "hub.repairs.done.deferred" = "Kontrola byla odložena. Hub se podívá později.";
 "hub.repairs.done.protected" = "Chráněno před opravou.";

@@ -205,7 +205,6 @@ where
 struct FleetClients {
     api: FleetApi,
     auth_api: FleetAuthApi,
-    command_proxy: Option<FleetCommandProxy>,
 }
 
 /// The real Fleet clients of the configuration, for the stored credentials' region.
@@ -218,7 +217,6 @@ fn production_fleet_clients(
     Ok(FleetClients {
         api: FleetApi::new(region, timeout)?,
         auth_api: FleetAuthApi::new(region, timeout)?,
-        command_proxy: fleet_command_proxy(config)?,
     })
 }
 
@@ -641,7 +639,6 @@ where
     let FleetClients {
         api,
         auth_api,
-        command_proxy,
     } = fleet_clients_for(manager.region())?;
     write_guard.check("cursor-key")?;
     let cursor_key = crate::legacy_owner_credentials::load_or_create_cursor_key(&config.data_dir)
@@ -654,7 +651,6 @@ where
         cadence,
         api,
         auth_api,
-        command_proxy,
         Arc::new(tokio::sync::Mutex::new(manager)),
         cursor_key,
         ready,
@@ -663,113 +659,6 @@ where
         shutdown,
     )
     .await
-}
-
-#[cfg(unix)]
-fn fleet_command_proxy(config: &HubConfig) -> Result<Option<FleetCommandProxy>, CollectorError> {
-    const MAX_CERTIFICATE_BYTES: u64 = 128 * 1024;
-    let Some(endpoint) = config.collector.fleet_command_proxy_url.as_deref() else {
-        return Ok(None);
-    };
-    let base = FleetCommandProxyBase::parse(endpoint)?;
-    let certificate = config
-        .collector
-        .fleet_command_proxy_root_certificate_path
-        .as_deref()
-        .map(|path| read_fleet_proxy_root_certificate(path, MAX_CERTIFICATE_BYTES))
-        .transpose()?;
-    FleetCommandProxy::new(
-        base,
-        Duration::from_secs(config.collector.request_timeout_seconds),
-        certificate.as_deref(),
-    )
-    .map(Some)
-    .map_err(Into::into)
-}
-
-#[cfg(unix)]
-fn read_fleet_proxy_root_certificate(
-    path: &Path,
-    maximum: u64,
-) -> Result<Vec<u8>, FleetApiConfigError> {
-    read_fleet_proxy_root_certificate_after_open(path, maximum, || {})
-}
-
-#[cfg(unix)]
-fn read_fleet_proxy_root_certificate_after_open(
-    path: &Path,
-    maximum: u64,
-    after_open: impl FnOnce(),
-) -> Result<Vec<u8>, FleetApiConfigError> {
-    let descriptor = open(
-        path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .map_err(|_| FleetApiConfigError::InvalidRootCertificate)?;
-    let held = fstat(&descriptor).map_err(|_| FleetApiConfigError::InvalidRootCertificate)?;
-    let current_uid = getuid().as_raw();
-    if !FileType::from_raw_mode(held.st_mode).is_file()
-        || (held.st_uid != current_uid && held.st_uid != 0)
-        || (held.st_mode as u32 & 0o022) != 0
-        || held.st_nlink != 1
-        || held.st_size < 0
-        || u64::try_from(held.st_size)
-            .ok()
-            .is_none_or(|size| size > maximum)
-    {
-        return Err(FleetApiConfigError::InvalidRootCertificate);
-    }
-
-    after_open();
-
-    let file: std::fs::File = descriptor.into();
-    let mut bytes = Vec::with_capacity(
-        usize::try_from(held.st_size)
-            .unwrap_or_default()
-            .min(8 * 1024),
-    );
-    (&file)
-        .take(maximum.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|_| FleetApiConfigError::InvalidRootCertificate)?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > maximum {
-        return Err(FleetApiConfigError::InvalidRootCertificate);
-    }
-
-    let after = fstat(&file).map_err(|_| FleetApiConfigError::InvalidRootCertificate)?;
-    let current =
-        std::fs::symlink_metadata(path).map_err(|_| FleetApiConfigError::InvalidRootCertificate)?;
-    #[allow(clippy::useless_conversion)]
-    let held_nlink = u64::from(held.st_nlink);
-    if after.st_dev != held.st_dev
-        || after.st_ino != held.st_ino
-        || after.st_mode != held.st_mode
-        || after.st_nlink != held.st_nlink
-        || after.st_uid != held.st_uid
-        || after.st_gid != held.st_gid
-        || after.st_size != held.st_size
-        || after.st_mtime != held.st_mtime
-        || after.st_mtime_nsec != held.st_mtime_nsec
-        || after.st_ctime != held.st_ctime
-        || after.st_ctime_nsec != held.st_ctime_nsec
-        || current.file_type().is_symlink()
-        || !current.file_type().is_file()
-        || current.dev() != held.st_dev as u64
-        || current.ino() != held.st_ino
-        || current.mode() != held.st_mode as u32
-        || current.nlink() != held_nlink
-        || current.uid() != held.st_uid
-        || current.gid() != held.st_gid
-        || current.len() != u64::try_from(held.st_size).unwrap_or(u64::MAX)
-        || current.mtime() != held.st_mtime
-        || current.mtime_nsec() != held.st_mtime_nsec as i64
-        || current.ctime() != held.st_ctime
-        || current.ctime_nsec() != held.st_ctime_nsec as i64
-    {
-        return Err(FleetApiConfigError::InvalidRootCertificate);
-    }
-    Ok(bytes)
 }
 
 /// Whether this tick has refreshed the Fleet token (C3 R47: at most one token

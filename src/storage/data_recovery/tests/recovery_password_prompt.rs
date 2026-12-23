@@ -368,7 +368,7 @@ pub(super) fn wait_for_prompt(pty: &mut Pty) {
 
 /// The child test of this module.
 #[cfg(target_os = "macos")]
-const CHILD: &str = "m06_t14::data_recovery_pty_child_reads_one_terminal_password";
+const CHILD: &str = "recovery_password_prompt::data_recovery_pty_child_reads_one_terminal_password";
 
 /// Finding 3: a line longer than the cap is read to its end and discarded
 /// with echo off, then refused; the next reader of the terminal gets none of

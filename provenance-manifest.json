@@ -173,46 +173,6 @@
       }
     },
     {
-      "id": "tesla-command-proxy-overlay",
-      "class": "THIRD-PARTY",
-      "rationale": "Patch contains context and a build-policy modification against Tesla's Apache-2.0 vehicle-command go.mod.",
-      "paths": [
-        "packaging/tesla-command-proxy/0001-go-1.27-runtime-defaults.patch"
-      ],
-      "exception": {
-        "origin": "Tesla vehicle-command v0.4.1, revision 49977a18fd68567501d59e16a6c9e4a8b9348544, plus the dated Tesatlas Go 1.27 runtime-default modification identified by the patch.",
-        "licensing": "Apache-2.0 for the upstream source and distributed modified command proxy; the modified go.mod carries a prominent change notice.",
-        "release_treatment": "Ship the patch, pinned upstream module sources, Apache-2.0 text, notices, checksums, and clean-rebuild evidence with bundled proxy releases."
-      }
-    },
-    {
-      "id": "fleet-telemetry-overlay",
-      "class": "THIRD-PARTY",
-      "rationale": "Patch contains context and modifications against Tesla's Fleet Telemetry receiver source.",
-      "paths": [
-        "packaging/fleet-telemetry-bridge/0001-tesatlas-http-dispatcher.patch"
-      ],
-      "exception": {
-        "origin": "Tesla Fleet Telemetry v0.9.4, revision d64c73ab65e7c5fb5fc12b35fe507e2c6054227b, plus the Tesatlas loopback-dispatcher modifications identified by the patch.",
-        "licensing": "Apache-2.0 for the upstream receiver and the distributed modified receiver; upstream notices remain required.",
-        "release_treatment": "Ship the patch, pinned upstream identity, Apache-2.0 text, notices, source archive, and modification record with bundled receiver releases."
-      }
-    },
-    {
-      "id": "fleet-telemetry-module-graph",
-      "class": "THIRD-PARTY",
-      "rationale": "Replacement go.mod and go.sum that the Fleet Telemetry bridge build copies over the upstream files to select the locked Go module graph.",
-      "paths": [
-        "packaging/fleet-telemetry-bridge/module-graph/go.mod",
-        "packaging/fleet-telemetry-bridge/module-graph/go.sum"
-      ],
-      "exception": {
-        "origin": "Tesla Fleet Telemetry v0.9.4, revision d64c73ab65e7c5fb5fc12b35fe507e2c6054227b, go.mod and go.sum, with the go directive and module requirements updated for the Tesatlas Go 1.27.4 build. packaging/fleet-telemetry-bridge/fleet-telemetry-bridge-lock.json records the SHA-256 of each file.",
-        "licensing": "Apache-2.0 for the upstream files and the distributed modified receiver. The go.sum lines are checksum facts about the named modules.",
-        "release_treatment": "Ship both files with the patch, pinned upstream identity, Apache-2.0 text, notices and source evidence. Add a prominent change notice to the modified go.mod before a modified receiver is distributed."
-      }
-    },
-    {
       "id": "generated-cargo-lock",
       "class": "GENERATED",
       "rationale": "Cargo resolver output pinned from Cargo.toml and dependency metadata.",
@@ -336,21 +296,6 @@
       }
     },
     {
-      "id": "pinned-build-facts",
-      "class": "DATA-OR-FACTS",
-      "rationale": "Machine-readable upstream, toolchain, component, checksum, and build-host facts used by release gates.",
-      "paths": [
-        "packaging/fleet-telemetry-bridge/fleet-telemetry-bridge-lock.json",
-        "packaging/fleet-telemetry-bridge/fleet-telemetry-legal-lock.json",
-        "scripts/tesla-proxy-lock.json"
-      ],
-      "exception": {
-        "origin": "Captured from reviewed Tesla upstream revisions, archives, toolchains, and local clean builds identified inside each lock.",
-        "licensing": "Recorded facts do not replace Apache-2.0, dependency, notice, or source-offer obligations for the locked components.",
-        "release_treatment": "Verify the exact locks and their referenced bytes in the Go and Fleet Telemetry evidence verifiers; regenerate rather than hand-edit."
-      }
-    },
-    {
       "id": "hub-original-rust",
       "class": "MAGRATHEAN-ORIGINAL",
       "rationale": "Rust implementation and tests currently treated by the repository as project-created, excluding separately classified compatibility paths.",
@@ -383,12 +328,12 @@
         "src/auth/credential_migration/tests/cases_b.rs",
         "src/auth/credential_recovery/tests/g24_m2_recovery.rs",
         "src/storage/data_recovery/encrypted_backup/restore_staging/plaintext_retry.rs",
-        "src/storage/db/tests/g24_m2_s/owner_progress.rs",
-        "src/storage/db/tests/g24_m2_s/migration_addition.rs",
-        "src/storage/db/tests/g24_m2_s/migration_addition/atomic.rs",
-        "src/storage/db/tests/g24_m2_s/migration_addition/cleanup.rs",
-        "src/storage/db/tests/g24_m2_s/migration_addition/readers.rs",
-        "src/storage/db/tests/g24_m2_s/migration_addition/snapshot_admission.rs",
+        "src/storage/db/tests/credential_pairs/owner_progress.rs",
+        "src/storage/db/tests/credential_pairs/migration_addition.rs",
+        "src/storage/db/tests/credential_pairs/migration_addition/atomic.rs",
+        "src/storage/db/tests/credential_pairs/migration_addition/cleanup.rs",
+        "src/storage/db/tests/credential_pairs/migration_addition/readers.rs",
+        "src/storage/db/tests/credential_pairs/migration_addition/snapshot_admission.rs",
         "src/auth/credential_vault.rs",
         "src/auth/credential_vault/entry.rs",
         "src/auth/credential_vault/fixtures.rs",
@@ -474,7 +419,7 @@
       "class": "MAGRATHEAN-ORIGINAL",
       "rationale": "Pack schemas reproduced verbatim, apart from their header comments, from the Apache-2.0 Tesatlas Protocol hub-sync-v1 contracts: physical-delta-pack-v1.sql from profile 1.4.0 and prepared-pack-v1.sql from profile 1.3.0. They are source-neutral protocol material, not derived from another program's code. This treatment does not prove chain of title.",
       "paths": [
-        "src/import/source_db/physical_delta_pack_v1.sql",
+        "src/sync/physical_delta_pack_v1.sql",
         "src/sync/prepared_pack_v1.sql"
       ]
     },
@@ -520,7 +465,11 @@
         "macos/TesatlasHubApp/TesatlasHubApp/HubSourceCheckResult.swift",
         "macos/TesatlasHubApp/TesatlasHubApp/HubConfigEditor.swift",
         "macos/TesatlasHubApp/TesatlasHubApp/HubLocalNetwork.swift",
-        "macos/TesatlasHubApp/TesatlasHubApp/HubOwedRestart.swift"
+        "macos/TesatlasHubApp/TesatlasHubApp/HubOwedRestart.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubProcessRunner.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubLifecycleAuthority.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubServiceController.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubFleetOnboarding.swift"
       ],
       "globs": [
         "macos/TesatlasHubApp/TesatlasHubAppTests/*.swift"
@@ -615,7 +564,6 @@
         "packaging/docker/prepare-volumes.sh",
         "source_identity.rs",
         "src/api/server/tests/catalogue.rs",
-        "src/api/server/tests/fleet_listener.rs",
         "src/api/server/tests/hub_sync.rs",
         "src/api/server/tests/live_rebuild.rs",
         "src/api/server/tests/loopback_access.rs",
@@ -673,13 +621,13 @@
         "src/api/server/tests/pack_delivery.rs",
         "src/api/server/tests/pack_offers.rs",
         "src/api/server/tests/public_history.rs",
+        "src/api/server/tests/publication_start.rs",
         "src/api/server/tests/readiness.rs",
-        "src/api/server/tests/receiver.rs",
+        "src/api/server/tests/request_isolation.rs",
         "src/api/server/tests/route_docs.rs",
         "src/api/server/tests/server_limits.rs",
         "src/api/server/tests/stable_chunks.rs",
         "src/api/server/tests/vehicle_grants.rs",
-        "src/api/server/tests/request_isolation.rs",
         "src/collection/current_state/b3_c6_c1_tests.rs",
         "src/collection/current_state/http_serializers.rs",
         "src/collection/source_db_current.rs",

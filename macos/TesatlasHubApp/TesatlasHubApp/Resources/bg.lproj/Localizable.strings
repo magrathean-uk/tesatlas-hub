@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Работи се…";
 "hub.repairs.noCars" = "Няма автомобили за показване.";
 "hub.repairs.done.noChange" = "Нямаше какво да се поправя.";
+"hub.repairs.done.refused" = "Hub намери пропуски, но не може да ги поправи.";
 "hub.repairs.done.repaired" = "Историята е поправена (пакет %1$@). Можете да я отмените.";
 "hub.repairs.done.deferred" = "Проверката е отложена. Hub ще погледне отново по-късно.";
 "hub.repairs.done.protected" = "Защитено от поправка.";

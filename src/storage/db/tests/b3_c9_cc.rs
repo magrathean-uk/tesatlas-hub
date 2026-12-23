@@ -471,7 +471,7 @@ fn assert_st67(store: &HubStore, v: Uuid) {
             .unwrap();
         assert_eq!(serde_json::from_str::<Value>(&payload).unwrap(), current);
     }
-    assert!(b3_c8_sb::export_revision(store, v) > 0);
+    assert!(geofence_save_and_import::export_revision(store, v) > 0);
 }
 fn filled_outcome(store: &HubStore, v: Uuid, p: i64, elevation_m: i16) -> TerrainOutcome {
     TerrainOutcome {

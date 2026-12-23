@@ -16,58 +16,15 @@ use crate::{
     hub_pack::{ProjectionBinding, ProjectionPackError, ProjectionPackWriter},
     physical_fragments::{
         SourceDbPhysicalFragmentError, SourceDbPhysicalFragmentLimits, StableChunkReuse,
-        write_staged_physical_stable_snapshot_v3_with_limits,
         write_staged_physical_stable_snapshot_v3_with_reuse,
         write_staged_physical_updates_snapshot_v3_with_limits,
     },
+    platform::build_stop::HandbackBuildStop,
     protocol::{CursorKey, ProtocolLimits, SequenceRange, Sha256Digest},
-    runtime::operator::authority::HandbackBuildStop,
     source_db_stage::{SourceDbStage, SourceDbStageError, SourceDbStageFormat},
 };
 
 const MAX_IJSON_INTEGER: u64 = 9_007_199_254_740_991;
-
-/// How the Hub cuts a physical head into packs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PhysicalPackLayout {
-    /// Each pack names its head (snapshot id, ordinal, sequence), so no pack
-    /// survives a head rotation. What every released App reads.
-    HeadBound,
-    /// Month-keyed chunks whose bytes name no head (hub-sync-v1@1.8.0): a
-    /// rotation reuses every pack of every month that did not change.
-    Stable,
-}
-
-static PACK_LAYOUT_STABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(test)]
-thread_local! {
-    /// Overrides the process layout on this thread only (tests run in parallel).
-    static TEST_PACK_LAYOUT: std::cell::Cell<Option<PhysicalPackLayout>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// Choose the layout every later publication builds. The default is
-/// [`PhysicalPackLayout::HeadBound`]; only the runtime switches it, once the
-/// served manifest can be negotiated per client.
-pub fn set_physical_pack_layout(layout: PhysicalPackLayout) {
-    PACK_LAYOUT_STABLE.store(
-        layout == PhysicalPackLayout::Stable,
-        std::sync::atomic::Ordering::Release,
-    );
-}
-
-pub fn physical_pack_layout() -> PhysicalPackLayout {
-    #[cfg(test)]
-    if let Some(layout) = TEST_PACK_LAYOUT.with(std::cell::Cell::get) {
-        return layout;
-    }
-    if PACK_LAYOUT_STABLE.load(std::sync::atomic::Ordering::Acquire) {
-        PhysicalPackLayout::Stable
-    } else {
-        PhysicalPackLayout::HeadBound
-    }
-}
 
 #[cfg(test)]
 thread_local! {
@@ -81,10 +38,6 @@ thread_local! {
 /// test opts in per thread, so the suites that count pack objects keep their
 /// head-bound baseline.
 pub(crate) fn stable_chunks_enabled() -> bool {
-    if physical_pack_layout() == PhysicalPackLayout::Stable {
-        // The head is already stable: no second representation.
-        return false;
-    }
     #[cfg(test)]
     {
         TEST_STABLE_CHUNKS.with(std::cell::Cell::get).unwrap_or(false)
@@ -771,7 +724,7 @@ fn publish_sealed_physical_v3_stage_inner(
                 // The changed set reads every prior pack, and one is damaged.
                 Ok(_) if !intact => None,
                 Ok(target) => {
-                    match crate::import::source_db::physical_delta_pack::prepare_changed_set_of_verified_heads(
+                    match crate::sync::physical_delta_pack::prepare_changed_set_of_verified_heads(
                         &prior,
                         &target,
                         &candidate.binding,
@@ -923,7 +876,7 @@ pub(crate) fn cleanup_unpublished_builder_pack(path: &std::path::Path, digest: S
 }
 
 type PhysicalCandidate = crate::sync::physical_fragments::StagedPhysicalProjectionV3;
-type PhysicalDelta = crate::import::source_db::physical_delta_pack::StagedPhysicalDelta;
+type PhysicalDelta = crate::sync::physical_delta_pack::StagedPhysicalDelta;
 
 enum HandbackHead {
     Unchanged(Box<PendingPhysicalV3Admission>),
@@ -1071,9 +1024,9 @@ pub(crate) fn build_handback_head(
                     continue;
                 }
                 let reserve = minimum_free.checked_add(pack.compressed_bytes)
-                    .ok_or(crate::import::source_db::physical_delta_pack::PhysicalDeltaPackError::Capacity)?;
+                    .ok_or(crate::sync::physical_delta_pack::PhysicalDeltaPackError::Capacity)?;
                 if crate::hub_pack::available_bytes(scratch)? < reserve {
-                    return Err(crate::import::source_db::physical_delta_pack::PhysicalDeltaPackError::Capacity);
+                    return Err(crate::sync::physical_delta_pack::PhysicalDeltaPackError::Capacity);
                 }
                 let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
                 let source = std::fs::OpenOptions::new().read(true)
@@ -1092,8 +1045,8 @@ pub(crate) fn build_handback_head(
             }
             let target = crate::db::physical_v3_admission_from_manifest(
                 &full.manifest, full.binding.selected_car_id,
-            ).map_err(|_| crate::import::source_db::physical_delta_pack::PhysicalDeltaPackError::MissingContext)?;
-            crate::import::source_db::physical_delta_pack::prepare_changed_set_of_verified_heads(
+            ).map_err(|_| crate::sync::physical_delta_pack::PhysicalDeltaPackError::MissingContext)?;
+            crate::sync::physical_delta_pack::prepare_changed_set_of_verified_heads(
                 prior, &target, &full.binding, cursor_key, stage_digest, scratch, minimum_free,
             )
         })();
@@ -1349,7 +1302,7 @@ fn install_handback_pack(
             Ok(true)
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let intact = crate::import::source_db::physical_delta_pack::verified_immutable_pack(
+            let intact = crate::sync::physical_delta_pack::verified_immutable_pack(
                 target,
                 pack.compressed_bytes,
                 pack.sha256,
@@ -1419,26 +1372,15 @@ fn build_full_candidate(
             "open sessions left out of the head; each reaches the App as a live root when it closes"
         );
     }
-    let candidate = match physical_pack_layout() {
-        PhysicalPackLayout::HeadBound => write_staged_physical_updates_snapshot_v3_with_limits(
-            stage,
-            &writer,
-            binding.clone(),
-            snapshot_id,
-            sequence,
-            cursor_key,
-            fragment_limits,
-        )?,
-        PhysicalPackLayout::Stable => write_staged_physical_stable_snapshot_v3_with_limits(
-            stage,
-            &writer,
-            binding.clone(),
-            snapshot_id,
-            sequence,
-            cursor_key,
-            fragment_limits,
-        )?,
-    };
+    let candidate = write_staged_physical_updates_snapshot_v3_with_limits(
+        stage,
+        &writer,
+        binding.clone(),
+        snapshot_id,
+        sequence,
+        cursor_key,
+        fragment_limits,
+    )?;
     let stable = build_stable_sidecar(
         stage, &writer, &binding, snapshot_id, sequence, cursor_key, fragment_limits, reuse,
     );

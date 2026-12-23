@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+//! The terrain worker (task C9-W): its schedule, back-off, stopping, disabled
+//! conditions and status. Synthetic data only.
+
 use super::super::terrain_pass::{SensitiveAccessCheck, run_terrain_enrichment_pass};
 use super::super::terrain_worker::{TerrainWorkerDeps, spawn_terrain_worker_with};
 use super::super::*;

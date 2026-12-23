@@ -126,19 +126,12 @@ and notarised download.
 The source includes an AppKit control app and an app-only builder
 for Apple-silicon macOS, with a macOS 13 deployment target. The current
 `scripts/build-macos-app.sh` is not portable: it requires output folders outside
-the checkout, a reviewed Go host identity and the maintainer's signing identity
-for the embedded service binary.
+the checkout and the maintainer's signing identity for the embedded service
+binary.
 
-The packager checks Xcode, XcodeGen, rustup and exactly Go 1.27.4. It expects
+The packager checks Xcode, XcodeGen and rustup. It expects
 Cargo output in the checkout's git-ignored `target/` directory, so leave
 `CARGO_TARGET_DIR` unset.
-
-`scripts/tesla-proxy-lock.json` records the Go 1.27.4 command-proxy subjects
-and the reviewed build host: the selected Go executable and its binary, Xcode
-27.2 (27B52), its Apple Clang toolchain and the macOS 27.2 SDK (26B118). `TESATLAS_GO` may
-select only a Go executable recorded there; another Go 1.27.4 installation is
-insufficient. The lock covers the proxy component only. It does not establish a
-working app or installed Hub.
 
 The packaging source checks select exactly the maintained Rust 1.98.1 toolchain
 for `Cargo.toml`'s `1.98.1` minimum and reject incompatible minimum changes. That
@@ -146,8 +139,7 @@ check proves the source-level toolchain selection only; a successful local
 app build and ordinary-user install or upgrade acceptance remain required.
 
 ```sh
-TESATLAS_GO=/absolute/reviewed/path/to/go \
-  TESATLAS_HUB_SOURCE_COMMIT="$HUB_SOURCE_COMMIT" \
+TESATLAS_HUB_SOURCE_COMMIT="$HUB_SOURCE_COMMIT" \
   TESATLAS_LAB=/absolute/path/to/output \
   TESATLAS_DERIVED_DATA=/absolute/path/to/xcode-staging \
   ./scripts/build-macos-app.sh

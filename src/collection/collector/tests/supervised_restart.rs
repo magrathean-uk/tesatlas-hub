@@ -906,7 +906,6 @@ fn p3_fleet_clients(base: &url::Url) -> Result<FleetClients, CollectorError> {
     Ok(FleetClients {
         api: FleetApi::for_fake_http(base.clone(), timeout)?,
         auth_api: FleetAuthApi::for_fake_http(base.clone(), timeout)?,
-        command_proxy: None,
     })
 }
 

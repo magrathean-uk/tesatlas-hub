@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Trwa praca…";
 "hub.repairs.noCars" = "Brak samochodów do pokazania.";
 "hub.repairs.done.noChange" = "Nic nie wymagało naprawy.";
+"hub.repairs.done.refused" = "Hub znalazł luki, ale nie może ich naprawić.";
 "hub.repairs.done.repaired" = "Historia naprawiona (partia %1$@). Możesz to cofnąć.";
 "hub.repairs.done.deferred" = "Sprawdzenie odłożono. Hub zajrzy ponownie później.";
 "hub.repairs.done.protected" = "Chronione przed naprawą.";

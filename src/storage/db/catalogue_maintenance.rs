@@ -1679,62 +1679,6 @@ fn ensure_stream_session_capacity(transaction: &Transaction<'_>) -> Result<(), S
     Ok(())
 }
 
-fn invalid_outbound_request_receipt_value(index: usize) -> rusqlite::Error {
-    rusqlite::Error::FromSqlConversionFailure(
-        index,
-        rusqlite::types::Type::Text,
-        Box::new(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "invalid outbound request receipt",
-        )),
-    )
-}
-
-fn receipt_from_row(row: &rusqlite::Row<'_>) -> Result<OutboundRequestReceipt, rusqlite::Error> {
-    let correlation: String = row.get(1)?;
-    let correlation_id =
-        Uuid::parse_str(&correlation).map_err(|_| invalid_outbound_request_receipt_value(1))?;
-    let transport: String = row.get(6)?;
-    let operation: String = row.get(7)?;
-    let safety_class: String = row.get(8)?;
-    let precondition: String = row.get(9)?;
-    let outcome: String = row.get(10)?;
-    let http_status = row
-        .get::<_, Option<i64>>(11)?
-        .map(|value| u16::try_from(value).map_err(|_| invalid_outbound_request_receipt_value(11)))
-        .transpose()?;
-    let retry_after_seconds = row
-        .get::<_, Option<i64>>(12)?
-        .map(|value| u64::try_from(value).map_err(|_| invalid_outbound_request_receipt_value(12)))
-        .transpose()?;
-    Ok(OutboundRequestReceipt {
-        id: OutboundRequestReceiptId(row.get(0)?),
-        correlation_id,
-        started_at_ms: row.get(2)?,
-        completed_at_ms: row.get(3)?,
-        duration_ms: row.get(4)?,
-        vehicle_tesla_id: row.get(5)?,
-        transport: OutboundRequestTransport::parse(&transport)
-            .ok_or_else(|| invalid_outbound_request_receipt_value(6))?,
-        operation: OutboundRequestOperation::parse(&operation)
-            .ok_or_else(|| invalid_outbound_request_receipt_value(7))?,
-        safety_class: OutboundRequestSafetyClass::parse(&safety_class)
-            .ok_or_else(|| invalid_outbound_request_receipt_value(8))?,
-        precondition: OutboundRequestPrecondition::parse(&precondition)
-            .ok_or_else(|| invalid_outbound_request_receipt_value(9))?,
-        outcome: if outcome == "started" {
-            None
-        } else {
-            Some(
-                OutboundRequestOutcome::parse(&outcome)
-                    .ok_or_else(|| invalid_outbound_request_receipt_value(10))?,
-            )
-        },
-        http_status,
-        retry_after_seconds,
-    })
-}
-
 fn cleanup_abandoned_import_generations(connection: &Connection) -> Result<(), StoreError> {
     connection
         .execute("DELETE FROM import_generations", [])

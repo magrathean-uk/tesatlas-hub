@@ -888,6 +888,7 @@
 "hub.repairs.working" = "ਕੰਮ ਜਾਰੀ ਹੈ…";
 "hub.repairs.noCars" = "ਦਿਖਾਉਣ ਲਈ ਕੋਈ ਕਾਰ ਨਹੀਂ।";
 "hub.repairs.done.noChange" = "ਮੁਰੰਮਤ ਲਈ ਕੁਝ ਨਹੀਂ ਸੀ।";
+"hub.repairs.done.refused" = "Hub ਨੂੰ ਖਾਲੀ ਥਾਵਾਂ ਮਿਲੀਆਂ, ਪਰ ਉਹ ਇਨ੍ਹਾਂ ਦੀ ਮੁਰੰਮਤ ਨਹੀਂ ਕਰ ਸਕਦਾ।";
 "hub.repairs.done.repaired" = "ਇਤਿਹਾਸ ਦੀ ਮੁਰੰਮਤ ਹੋ ਗਈ (ਬੈਚ %1$@)। ਤੁਸੀਂ ਇਸਨੂੰ ਪਿਛਲੀ ਹਾਲਤ ਵਿੱਚ ਕਰ ਸਕਦੇ ਹੋ।";
 "hub.repairs.done.deferred" = "ਜਾਂਚ ਮੁਲਤਵੀ ਕੀਤੀ ਗਈ। Hub ਬਾਅਦ ਵਿੱਚ ਦੁਬਾਰਾ ਵੇਖੇਗਾ।";
 "hub.repairs.done.protected" = "ਮੁਰੰਮਤ ਤੋਂ ਸੁਰੱਖਿਅਤ ਕੀਤਾ।";

@@ -1055,7 +1055,6 @@ impl FleetLoopBed {
                 cadence,
                 api,
                 auth_api,
-                None,
                 task_manager,
                 cursor_key,
                 ready_tx,

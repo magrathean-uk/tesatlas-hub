@@ -1285,13 +1285,6 @@ impl WindowController {
             .is_some_and(|dir| coverage_unreconciled_pending(&dir))
     }
 
-    /// Whether the store holds a request for a fresh compatibility base that
-    /// is due (issue #106); the supervisor then runs the hand-back
-    /// publication thread, as for unreconciled coverage. It writes nothing.
-    pub fn lineage_rebase_due(&self) -> bool {
-        self.publication_due(false)
-    }
-
     pub(crate) fn publication_due(&self, bootstrap: bool) -> bool {
         let Some(dir) = self.data_dir() else {
             return false;

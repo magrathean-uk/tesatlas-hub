@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+//! The stored credential pairs, their receipts and schema (task G2-4 M2-S).
 
 use super::*;
 use crate::auth::credential_envelope::{
@@ -2992,8 +2993,8 @@ fn source_takeover_write_gate_pairs_provenance_and_origin() {
     let fenced = f.pair_with(CredentialSlot::OwnerApi, 1, CredentialOrigin::SourceToken, RefreshOwner::Hub, b"access-0001", b"refresh-0001");
     refused(&mut f, &fenced, ReplacePolicy::OnlyIfEmpty, |error| matches!(error, StoreError::FreshSignInRequired), "opaque fence");
 }
-#[path = "g24_m2_s/owner_progress.rs"]
+#[path = "credential_pairs/owner_progress.rs"]
 mod owner_progress;
 
-#[path = "g24_m2_s/migration_addition.rs"]
+#[path = "credential_pairs/migration_addition.rs"]
 mod migration_addition;

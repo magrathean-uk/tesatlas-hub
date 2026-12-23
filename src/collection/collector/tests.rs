@@ -2,7 +2,7 @@
 
 use std::{
     fs,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::PermissionsExt,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -26,7 +26,7 @@ use crate::{
     credentials::{LegacyAuthManager, OwnerTokens},
     db::{SourceDescriptor, StoreReadFault, SyncMutation, SyncMutationClaim, VehicleDescriptor},
     lifecycle::OpenSessionState,
-    owner_api::{Vehicle, VehicleData},
+    owner_api::{ProviderSecrets, Vehicle, VehicleData},
 };
 
 // Paused worker clocks must not expire while another runtime owns the pass lock.
@@ -58,8 +58,6 @@ macro_rules! terrain_test_timing {
 }
 
 include!("tests/runtime_and_setup.rs");
-#[path = "tests/receiver_corrections.rs"]
-mod receiver_corrections;
 include!("tests/legacy_auth.rs");
 include!("tests/projection_and_outbox.rs");
 include!("tests/close_count.rs");
@@ -88,8 +86,8 @@ mod b3_c9_a;
 mod b3_c9_p;
 #[path = "tests/b3_c9_s.rs"]
 mod b3_c9_s;
-#[path = "tests/b3_c9_w.rs"]
-pub(super) mod b3_c9_w;
+#[path = "tests/terrain_worker.rs"]
+pub(super) mod terrain_worker;
 // M04-T01: restart, network loss, expiry and the window; the refused state.
 #[path = "tests/collector_resilience.rs"]
 mod collector_resilience;

@@ -888,6 +888,7 @@
 "hub.repairs.working" = "A trabalhar…";
 "hub.repairs.noCars" = "Não há carros para mostrar.";
 "hub.repairs.done.noChange" = "Não havia nada para reparar.";
+"hub.repairs.done.refused" = "O Hub encontrou lacunas, mas não as consegue reparar.";
 "hub.repairs.done.repaired" = "Histórico reparado (lote %1$@). Pode anulá-lo.";
 "hub.repairs.done.deferred" = "A verificação foi adiada. O Hub voltará a verificar mais tarde.";
 "hub.repairs.done.protected" = "Protegido contra reparação.";

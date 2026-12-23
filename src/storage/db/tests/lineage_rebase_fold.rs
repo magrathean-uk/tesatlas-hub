@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::hub_pack::{
     ProjectionCarSettingsPatch, ProjectionCharge, ProjectionChargeSample,
-    ProjectionDeltaPackRequest, ProjectionState, ProjectionUpdate,
+    ProjectionDeltaPackRequest, ProjectionSnapshot, ProjectionState, ProjectionUpdate,
     signed_full_snapshot_manifest,
 };
 use crate::protocol::{CursorClaims, HUB_PROJECTION_SCHEMA_V1, ProtocolVersion};

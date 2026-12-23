@@ -53,7 +53,7 @@ struct PreparedPhysicalV3Rotation {
 pub(crate) struct PreparedHistoryPhysicalHead {
     publication: crate::physical_publication::PhysicalV3Publication,
     rotation: Option<PreparedPhysicalV3Rotation>,
-    delta: Option<Box<crate::import::source_db::physical_delta_pack::StagedPhysicalDelta>>,
+    delta: Option<Box<crate::sync::physical_delta_pack::StagedPhysicalDelta>>,
 }
 
 impl PreparedHistoryPhysicalHead {
@@ -125,7 +125,7 @@ impl PreparedPhysicalV3Rotation {
     fn write(
         &self,
         transaction: &Transaction<'_>,
-        delta: Option<&crate::import::source_db::physical_delta_pack::StagedPhysicalDelta>,
+        delta: Option<&crate::sync::physical_delta_pack::StagedPhysicalDelta>,
         packs_dir: &Path,
         serve_state: &'static str,
     ) -> Result<(), StoreError> {
@@ -188,7 +188,7 @@ impl HubStore {
         &self,
         _gate: &PublicationGate,
         candidate: &crate::sync::physical_fragments::StagedPhysicalProjectionV3,
-        delta: Option<Box<crate::import::source_db::physical_delta_pack::StagedPhysicalDelta>>,
+        delta: Option<Box<crate::sync::physical_delta_pack::StagedPhysicalDelta>>,
         prior_sequence: Option<u64>,
         now_ms: i64,
     ) -> Result<PreparedHistoryPhysicalHead, StoreError> {
@@ -340,7 +340,7 @@ impl HubStore {
         &self,
         publication_gate: &PublicationGate,
         candidate: crate::sync::physical_fragments::StagedPhysicalProjectionV3,
-        delta: Option<crate::import::source_db::physical_delta_pack::StagedPhysicalDelta>,
+        delta: Option<crate::sync::physical_delta_pack::StagedPhysicalDelta>,
         retained_at_ms: i64,
     ) -> Result<PendingPhysicalV3Admission, StoreError> {
         self.rotate_physical_v3_admission_at(publication_gate, candidate, delta, retained_at_ms, false)
@@ -353,7 +353,7 @@ impl HubStore {
         &self,
         publication_gate: &PublicationGate,
         candidate: crate::sync::physical_fragments::StagedPhysicalProjectionV3,
-        delta: Option<crate::import::source_db::physical_delta_pack::StagedPhysicalDelta>,
+        delta: Option<crate::sync::physical_delta_pack::StagedPhysicalDelta>,
         retained_at_ms: i64,
     ) -> Result<PendingPhysicalV3Admission, StoreError> {
         self.rotate_physical_v3_admission_at(publication_gate, candidate, delta, retained_at_ms, true)
@@ -363,7 +363,7 @@ impl HubStore {
         &self,
         publication_gate: &PublicationGate,
         mut candidate: crate::sync::physical_fragments::StagedPhysicalProjectionV3,
-        mut delta: Option<crate::import::source_db::physical_delta_pack::StagedPhysicalDelta>,
+        mut delta: Option<crate::sync::physical_delta_pack::StagedPhysicalDelta>,
         retained_at_ms: i64,
         public: bool,
     ) -> Result<PendingPhysicalV3Admission, StoreError> {
@@ -406,7 +406,7 @@ impl HubStore {
     fn rotate_pending_physical_v3_admission_inner(
         &self,
         candidate: &crate::sync::physical_fragments::StagedPhysicalProjectionV3,
-        delta: Option<&crate::import::source_db::physical_delta_pack::StagedPhysicalDelta>,
+        delta: Option<&crate::sync::physical_delta_pack::StagedPhysicalDelta>,
         retained_at_ms: i64,
         serve_state: &'static str,
     ) -> Result<PendingPhysicalV3Admission, StoreError> {
@@ -493,7 +493,7 @@ impl HubStore {
             #[cfg(test)]
             StoreInstrumentation::bump(&self.instrumentation.physical_v3_pack_verifications);
             if candidate.handback_packs_verified() {
-                crate::import::source_db::physical_delta_pack::verified_immutable_pack(
+                crate::sync::physical_delta_pack::verified_immutable_pack(
                     &expected_path, expected.compressed_bytes, expected.sha256,
                     ProtocolLimits::hub_sync_v1_1_3_schema_2_2().max_compressed_pack_bytes,
                 ).map_err(|source| StoreError::InspectCatalogPack { path: expected_path, source })?;
@@ -2014,7 +2014,7 @@ fn insert_physical_v3_delta_transition(
     transaction: &Transaction<'_>,
     prior: &PendingPhysicalV3Admission,
     target: &PendingPhysicalV3Admission,
-    delta: &crate::import::source_db::physical_delta_pack::StagedPhysicalDelta,
+    delta: &crate::sync::physical_delta_pack::StagedPhysicalDelta,
     packs_dir: &std::path::Path,
 ) -> Result<(), StoreError> {
     if delta.vehicle_id != target.vehicle_id
@@ -2052,7 +2052,7 @@ fn insert_physical_v3_delta_transition(
             || pack.uncompressed_bytes > 268_435_456
             || pack.path != packs_dir.join("sha256").join(format!("{}.sqlite.zst",pack.sha256))
             || {
-                let authentic = crate::import::source_db::physical_delta_pack::verified_immutable_pack(
+                let authentic = crate::sync::physical_delta_pack::verified_immutable_pack(
                     &pack.path, pack.compressed_bytes, pack.sha256, 16_777_216,
                 ).is_ok();
                 #[cfg(test)]

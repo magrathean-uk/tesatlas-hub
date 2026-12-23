@@ -888,6 +888,7 @@
 "hub.repairs.working" = "กำลังทำงาน…";
 "hub.repairs.noCars" = "ไม่มีรถให้แสดง";
 "hub.repairs.done.noChange" = "ไม่มีสิ่งที่ต้องซ่อม";
+"hub.repairs.done.refused" = "Hub พบช่องว่าง แต่ซ่อมไม่ได้";
 "hub.repairs.done.repaired" = "ซ่อมแซมประวัติแล้ว (ชุด %1$@) คุณย้อนกลับได้";
 "hub.repairs.done.deferred" = "เลื่อนการตรวจออกไป Hub จะดูอีกครั้งภายหลัง";
 "hub.repairs.done.protected" = "ป้องกันจากการซ่อมแซมแล้ว";

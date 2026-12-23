@@ -384,37 +384,6 @@ impl<F: Future> Future for PendingLogged<'_, F> {
     }
 }
 
-/// Test only (G2-6 6A S5): configure `vin` as Fleet vehicle `eid` the way a Fleet
-/// collection does: the Fleet source and vehicle are registered and the base is
-/// published, so the vehicle is a configured one. Returns its Hub vehicle UUID.
-#[cfg(test)]
-pub(crate) async fn configure_fleet_vehicle_for_test(
-    store: &HubStore,
-    cursor_key: &CursorKey,
-    eid: u64,
-    vin: &str,
-) -> Uuid {
-    finish_collection_for_provider(
-        store,
-        cursor_key,
-        &ManualCollection {
-            vehicles: vec![Vehicle::for_test(eid, vin, "online")],
-            snapshots: Vec::new(),
-            failures: Vec::new(),
-        },
-        CollectorProvider::Fleet,
-    )
-    .await
-    .expect("configured Fleet vehicle");
-    store
-        .configured_tesla_vehicles()
-        .expect("configured vehicles")
-        .into_iter()
-        .find(|(_, configured_eid, _)| *configured_eid == eid as i64)
-        .expect("the vehicle is configured")
-        .0
-}
-
 /// Test only (G2-6 6A S9): a vehicle with a v2 base and unpublished derived work,
 /// the state the retirement step leaves a retired consumer's vehicle in. The
 /// vehicle is registered under `vehicle_id` when one is given (so a test can

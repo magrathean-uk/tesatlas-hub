@@ -4,6 +4,8 @@
 
 pub mod hub_pack;
 pub(crate) mod manifest_signing;
+pub(crate) mod physical_delta_compare;
+pub(crate) mod physical_delta_pack;
 pub mod updates_delivery;
 pub mod updates_logical;
 

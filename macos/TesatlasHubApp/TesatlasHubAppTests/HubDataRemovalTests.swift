@@ -393,7 +393,7 @@ final class HubDataRemovalTests: XCTestCase {
 
     func testRefusesDataDirOutsideHubFolder() throws {
         let cases: [(String, (Fixture) -> String)] = [
-            ("an external string", { _ in "/Volumes/4TB/dev/lab/tesatlas-v7/x" }),
+            ("an external string", { _ in "/Volumes/External/other/x" }),
             ("a similarly prefixed neighbour", {
                 $0.home.path + "/Library/Application Support/Tesatlas Hub Backup/data"
             }),

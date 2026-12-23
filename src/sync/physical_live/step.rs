@@ -89,7 +89,7 @@ pub(crate) struct PreparedLiveStep {
     pub to_revision: i64,
     pub receipt_json: Vec<u8>,
     pub packs: Vec<StepPack>,
-    pub total_rows: u64,
+    #[cfg(test)]
     pub impacted_roots: u64,
     pub total_compressed_bytes: u64,
     mark: Vec<(&'static str, i64)>,
@@ -122,7 +122,8 @@ fn root_table(kind: &str) -> &'static str {
 pub(crate) enum PrepareOutcome {
     Nothing,
     Step(Box<PreparedLiveStep>),
-    NeedsRotation(RotationReason),
+    /// The overlay folds the live rows whatever the reason; tests check it.
+    NeedsRotation(#[allow(dead_code)] RotationReason),
 }
 
 type Key = (&'static str, i64);
@@ -496,7 +497,7 @@ impl LiveStore {
             to_revision,
             receipt_json,
             packs: packs.into_packs(),
-            total_rows,
+            #[cfg(test)]
             impacted_roots: roots.len() as u64,
             total_compressed_bytes: total_compressed,
             mark: marked,
@@ -821,7 +822,7 @@ fn publish_pack(source: &Path, packs_dir: &Path, minimum_free_bytes: u64) -> Res
     let created = match fs::hard_link(compressed.path(), &path) {
         Ok(()) => true,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            crate::import::source_db::physical_delta_pack::verified_immutable_pack(&path, bytes, sha256, MAX_COMPRESSED)?;
+            crate::sync::physical_delta_pack::verified_immutable_pack(&path, bytes, sha256, MAX_COMPRESSED)?;
             false
         }
         Err(error) => return Err(error.into()),

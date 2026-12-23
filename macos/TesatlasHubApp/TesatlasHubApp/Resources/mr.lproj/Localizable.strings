@@ -888,6 +888,7 @@
 "hub.repairs.working" = "काम सुरू आहे…";
 "hub.repairs.noCars" = "दाखवण्यासाठी कोणत्याही कार नाहीत.";
 "hub.repairs.done.noChange" = "दुरुस्त करण्यासारखे काहीही नव्हते.";
+"hub.repairs.done.refused" = "Hub ला रिकाम्या जागा आढळल्या, पण तो त्या दुरुस्त करू शकत नाही.";
 "hub.repairs.done.repaired" = "इतिहास दुरुस्त केला (बॅच %1$@). तुम्ही हे पूर्ववत करू शकता.";
 "hub.repairs.done.deferred" = "तपासणी पुढे ढकलली. Hub नंतर पुन्हा पाहील.";
 "hub.repairs.done.protected" = "दुरुस्तीपासून संरक्षित केले.";

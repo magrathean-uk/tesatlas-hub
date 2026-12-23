@@ -995,3 +995,37 @@ fn c6_st_s31_geofence() {
     // Without rows: no position and no name.
     assert_eq!(named(&[], None).geofence_name, None);
 }
+
+/// A merged telemetry row of an earlier version: a speed is as old as its own
+/// signal, not as the newest one, and without the matching stored state it is
+/// not shown.
+#[test]
+fn a_retained_telemetry_row_never_refreshes_speed_from_a_heading_update() {
+    let mut row = fd(1, T0, json!({"vin": V3, "drive_state": {"speed": 30.0, "heading": 90}}));
+    row.payload["provider_feed"] = json!("fleet_telemetry");
+    let state = json!({
+        "version": 2, "vin": V3,
+        "owner_data": row.payload["provider_raw_json"]["response"].clone(),
+        "field_watermarks": {"vehiclespeed": T0 - 5_000, "heading": T0},
+        "pack_voltage": null, "pack_current": null, "ac_power": null, "dc_power": null,
+        "connection_id": null, "connection_boundary_ms": null, "created_at_ms": T0
+    });
+    let summary = |state: Option<&Value>, max_age_ms| {
+        super::build_stored_vehicle_summary(
+            vehicle(),
+            crate::db::CurrentVehicleRows {
+                observations: vec![row.clone()],
+                receiver_state: state.map(|state| serde_json::to_vec(state).expect("state")),
+                car: None,
+                lifecycle: None,
+            },
+            T0,
+            max_age_ms,
+        )
+    };
+    assert!(summary(Some(&state), 5_000).speed_kmh.is_some());
+    let expired = summary(Some(&state), 4_999);
+    assert_eq!((expired.speed_kmh, expired.heading), (None, Some(90.0)));
+    let unmatched = summary(None, 5_000);
+    assert_eq!((unmatched.speed_kmh, unmatched.heading), (None, Some(90.0)));
+}

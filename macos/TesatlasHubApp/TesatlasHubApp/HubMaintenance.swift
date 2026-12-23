@@ -813,6 +813,8 @@ enum HubRepairAction: Equatable {
 /// What a finished repair verb reports.
 enum HubRepairResult: Equatable {
     case noChange
+    /// Gaps were found, and none of them can be repaired.
+    case refused
     case repaired(batchId: Int64)
     case deferred
     case automatic(on: Bool)
@@ -828,6 +830,7 @@ enum HubRepairResult: Equatable {
         case .checkNow:
             switch result?["outcome"] as? String {
             case "no_change": return .noChange
+            case "refused": return .refused
             case "repaired":
                 guard let batch = (result?["batchId"] as? NSNumber)?.int64Value else { return nil }
                 return .repaired(batchId: batch)

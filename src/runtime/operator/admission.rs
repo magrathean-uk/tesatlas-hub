@@ -94,7 +94,6 @@ pub const HOME_MISSING: &str = "home_missing";
 pub const HOME_NOT_OWNED: &str = "home_not_owned";
 pub const HOME_NOT_WRITABLE: &str = "home_not_writable";
 pub const PROVIDER_PARKED: &str = "provider_parked";
-pub const SOURCE_CREDENTIAL_DISABLED: &str = "source_credential_disabled";
 pub const SETUP_INPUT_INVALID: &str = "setup_input_invalid";
 
 /// Routes one parsed command (pure: reads nothing).

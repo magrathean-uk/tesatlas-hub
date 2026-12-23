@@ -28,7 +28,6 @@ fn readiness_app(
         None,
         None,
         Some(Sha256Digest::of_bytes(b"configuration digest")),
-        None,
     );
     if let Some(mode) = mode {
         state = state.with_readiness_mode(mode);
@@ -154,7 +153,7 @@ async fn recorder_freshness_uses_source_observations_without_changing_readiness_
     let mut config = local_plain_server_config(temporary.path().to_owned(), "127.0.0.1:0".parse().unwrap());
     config.import_source.mode = ImportSourceMode::HistoryOnly;
     let phone = pack_delivery::pair_phone(&store, "current reader");
-    let legacy_state = AppState::new(store.clone(), false, true, false, None, None, None, None)
+    let legacy_state = AppState::new(store.clone(), false, true, false, None, None, None)
         .with_summary_now_ms(Some(NOW_MS + 1));
     let legacy_app = router_for_state(legacy_state.clone(), CorsPolicy::default());
     let state = legacy_state.with_history_only(true).with_recorder_source(&config);

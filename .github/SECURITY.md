@@ -36,7 +36,6 @@ Reports are especially useful where they could break a documented boundary:
 - TLS and paired-device bearer authentication for remote sync;
 - short-lived, single-use pairing invitations, where only the claim is an
   unauthenticated mutation;
-- the private bearer on the supervised loopback Fleet Telemetry route;
 - the private local bearer and matching `Host` header required for protected
   loopback routes;
 - the requirement for TLS on a non-loopback bind;

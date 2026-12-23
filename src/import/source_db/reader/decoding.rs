@@ -236,7 +236,6 @@ impl<'a> FromSql<'a> for PostgresTimestampUs {
     }
 }
 
-#[allow(dead_code)] // reached only from intentionally unlinked candidate readers.
 fn required_timestamp_pg_us(
     row: &Row,
     table: &'static str,
@@ -248,7 +247,6 @@ fn required_timestamp_pg_us(
     Ok(value.0)
 }
 
-#[allow(dead_code)] // reached only from intentionally unlinked candidate readers.
 fn required_timestamp_0_pg_us(
     row: &Row,
     table: &'static str,
@@ -275,7 +273,6 @@ fn validate_timestamp_0_pg_us(
     Ok(())
 }
 
-#[allow(dead_code)] // reached only from intentionally unlinked candidate readers.
 fn optional_timestamp_pg_us(
     row: &Row,
     table: &'static str,

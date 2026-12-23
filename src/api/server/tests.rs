@@ -51,9 +51,6 @@ use crate::{
     },
 };
 
-#[path = "tests/fleet_listener.rs"]
-mod fleet_listener;
-
 #[path = "tests/hub_sync.rs"]
 mod hub_sync;
 
@@ -72,8 +69,8 @@ mod live_wait_tests;
 #[path = "tests/stable_chunks.rs"]
 mod stable_chunks;
 
-#[path = "tests/receiver.rs"]
-mod receiver;
+#[path = "tests/publication_start.rs"]
+mod publication_start;
 
 #[path = "tests/request_isolation.rs"]
 mod request_isolation;
@@ -2706,7 +2703,6 @@ fn one_device_cannot_consume_the_global_pack_stream_pool() {
         None,
         None,
         None,
-        None,
     );
     let first_id = Uuid::new_v4();
     let first = state
@@ -2733,7 +2729,6 @@ async fn stalled_pack_body_releases_global_and_device_slots() {
         false,
         true,
         true,
-        None,
         None,
         None,
         None,
@@ -2785,7 +2780,6 @@ async fn stalled_verified_pack_body_releases_real_global_and_device_slots() {
         false,
         true,
         true,
-        None,
         None,
         None,
         None,
@@ -2851,7 +2845,6 @@ async fn sync_control_work_retains_bounded_admission_after_caller_cancellation()
         false,
         false,
         false,
-        None,
         None,
         None,
         None,
@@ -2925,7 +2918,6 @@ async fn physical_changes_since_does_not_wait_for_legacy_verification_admission(
         false,
         Some(ManifestSigning::from_cursor_key(&key)),
         Some(key),
-        None,
         None,
     );
     let _legacy_permit = state
@@ -3015,7 +3007,7 @@ async fn a_claimed_pairing_wakes_the_overlay_catch_up() {
     let temporary = crate::private_tempdir().expect("temporary store");
     let store = HubStore::initialize(temporary.path()).expect("store");
     let (sender, mut woken) = tokio::sync::mpsc::channel(1);
-    let mut state = AppState::new(store.clone(), false, true, true, None, None, None, None);
+    let mut state = AppState::new(store.clone(), false, true, true, None, None, None);
     state.live_overlay = Arc::new(crate::runtime::live_overlay::LiveOverlaySlot::with_catch_up_wake(sender));
     let router = router_for_state(state, CorsPolicy::default());
     let invitation = store.create_pairing("first", 1_000, i64::MAX).expect("pairing invitation");

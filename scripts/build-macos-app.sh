@@ -10,7 +10,6 @@ esac
 # Earlier variable names still work for one release (DEC-160).
 [ -n "${TESATLAS_LAB-}" ] || [ -z "${TESLATLAS_LAB-}" ] || export TESATLAS_LAB="$TESLATLAS_LAB" # rename:keep
 [ -n "${TESATLAS_DERIVED_DATA-}" ] || [ -z "${TESLATLAS_DERIVED_DATA-}" ] || export TESATLAS_DERIVED_DATA="$TESLATLAS_DERIVED_DATA" # rename:keep
-[ -n "${TESATLAS_GO-}" ] || [ -z "${TESLATLAS_GO-}" ] || export TESATLAS_GO="$TESLATLAS_GO" # rename:keep
 [ -n "${TESATLAS_HUB_SOURCE_COMMIT-}" ] || [ -z "${TESLATLAS_HUB_SOURCE_COMMIT-}" ] || export TESATLAS_HUB_SOURCE_COMMIT="$TESLATLAS_HUB_SOURCE_COMMIT" # rename:keep
 [ -n "${TESATLAS_HUB_SERVICE_SIGNING_IDENTITY-}" ] || [ -z "${TESLATLAS_HUB_SERVICE_SIGNING_IDENTITY-}" ] || export TESATLAS_HUB_SERVICE_SIGNING_IDENTITY="$TESLATLAS_HUB_SERVICE_SIGNING_IDENTITY" # rename:keep
 
@@ -45,15 +44,12 @@ Builds the local ad-hoc-signed macOS app; its embedded Hub service binary is
 signed with the stable Apple Development identity named in project.yml.
 
 Options:
-  --check-go-toolchain        Validate and print the selected Go executable.
-  --check-go-toolchain-chain  Validate selection through all downstream tools.
   --sign-service-binary PATH  Sign one Hub service binary as the app build does, and stop.
   --history-candidate PATH    Build a private unsigned history-only release candidate.
   --verify-history-candidate PATH  Verify the private candidate against its build record.
 EOF
 }
 
-check_go_toolchain=none
 sign_only=
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -61,14 +57,6 @@ while [ "$#" -gt 0 ]; do
             [ "$#" -ge 2 ] || die "--sign-service-binary needs a path"
             sign_only=$2
             shift 2
-            ;;
-        --check-go-toolchain)
-            check_go_toolchain=single
-            shift
-            ;;
-        --check-go-toolchain-chain)
-            check_go_toolchain=chain
-            shift
             ;;
         -h|--help)
             usage
@@ -129,42 +117,6 @@ if [ -n "$sign_only" ]; then
     printf '%s\n' "$sign_only"
     exit 0
 fi
-GO_TOOLCHAIN_HELPER="$ROOT/scripts/go_toolchain.py"
-[ -f "$GO_TOOLCHAIN_HELPER" ] && [ ! -L "$GO_TOOLCHAIN_HELPER" ] \
-    || die "Go toolchain selector is missing or unsafe"
-TESATLAS_GO=$(/usr/bin/python3 "$GO_TOOLCHAIN_HELPER" \
-    --expected-version go1.27.4) \
-    || die "cannot select the pinned Go toolchain"
-export TESATLAS_GO
-
-probe_go_toolchain() {
-    probe_label=$1
-    shift
-    probe_selection=$("$@") || die "$probe_label Go toolchain probe failed"
-    [ "$probe_selection" = "$TESATLAS_GO" ] \
-        || die "$probe_label selected a different Go executable"
-    printf '%s\n' "$probe_label=$probe_selection"
-}
-
-case "$check_go_toolchain" in
-    single)
-        printf '%s\n' "$TESATLAS_GO"
-        exit 0
-        ;;
-    chain)
-        printf '%s\n' "parent=$TESATLAS_GO"
-        probe_go_toolchain tesla-command-proxy \
-            "$ROOT/scripts/build-tesla-command-proxy.sh" --check-go-toolchain
-        probe_go_toolchain fleet-telemetry \
-            "$ROOT/scripts/build-fleet-telemetry-bridge.sh" --check-go-toolchain
-        probe_go_toolchain go-proxy-evidence /usr/bin/python3 \
-            "$ROOT/scripts/go-proxy-evidence.py" --repo "$ROOT" --check-go-toolchain
-        probe_go_toolchain fleet-telemetry-evidence /usr/bin/python3 \
-            "$ROOT/scripts/fleet-telemetry-evidence.py" --repo "$ROOT" \
-            --check-go-toolchain
-        exit 0
-        ;;
-esac
 
 [ -n "${TESATLAS_DERIVED_DATA-}" ] && [ -n "${TESATLAS_LAB-}" ] \
     || die "set TESATLAS_LAB and TESATLAS_DERIVED_DATA to folders outside the checkout for the app and the Xcode staging"
@@ -210,18 +162,12 @@ GENERATED="$DERIVED/generated"
 PROJECT_DIR="$DERIVED/project"
 PROJECT="$PROJECT_DIR/TesatlasHubApp.xcodeproj"
 RUST_BINARY="$TARGET_DIRECTORY/release/tesatlas-hub"
-PROXY_BINARY="$GENERATED/tesla-http-proxy"
-FLEET_TELEMETRY_BINARY="$GENERATED/fleet-telemetry"
 PRODUCT="$DERIVED/Build/Products/Release/Tesatlas Hub.app"
 DIST="$TESATLAS_LAB/build/hub/dist"
 DIST_APP="$DIST/Tesatlas Hub.app"
 DIST_PACKAGE="$DIST/TesatlasHub.pkg"
 STALE_DIST_SERVICE_PACKAGE="$DIST/TesatlasHubService.pkg"
-GO_EVIDENCE="$GENERATED/go-proxy-evidence"
-FLEET_TELEMETRY_EVIDENCE="$GENERATED/fleet-telemetry-evidence"
 LEGAL_BUNDLE="$GENERATED/dependency-legal"
-DIST_GO_EVIDENCE="$DIST/go-proxy-evidence"
-DIST_FLEET_TELEMETRY_EVIDENCE="$DIST/fleet-telemetry-evidence"
 DIST_LEGAL_BUNDLE="$DIST/dependency-legal"
 
 [ -f "$APP_SOURCE/TesatlasHubApp/Resources/AppIcon.icns" ] \
@@ -338,32 +284,12 @@ ensure_real_directory "$DIST"
         cargo build --locked --release --bin tesatlas-hub
 )
 
-"$ROOT/scripts/build-tesla-command-proxy.sh" \
-    --output "$PROXY_BINARY" >/dev/null
-"$ROOT/scripts/build-fleet-telemetry-bridge.sh" \
-    --target darwin-arm64 \
-    --output "$FLEET_TELEMETRY_BINARY" >/dev/null
-
-for generated_legal_input in "$GO_EVIDENCE" "$FLEET_TELEMETRY_EVIDENCE" "$LEGAL_BUNDLE"; do
-    case "$generated_legal_input" in
-        "$GENERATED"/*) ;;
-        *) die "refusing unsafe generated legal input path" ;;
-    esac
-    if [ -e "$generated_legal_input" ] || [ -L "$generated_legal_input" ]; then
-        [ -d "$generated_legal_input" ] && [ ! -L "$generated_legal_input" ] \
-            || die "unsafe generated legal input path"
-        /usr/bin/find "$generated_legal_input" -depth -delete
-    fi
-done
-"$ROOT/scripts/go-proxy-evidence.py" --repo "$ROOT" \
-    --proxy-binary "$PROXY_BINARY" --output-dir "$GO_EVIDENCE" >/dev/null
-"$ROOT/scripts/fleet-telemetry-evidence.py" --repo "$ROOT" \
-    --receiver-binary "$FLEET_TELEMETRY_BINARY" \
-    --source-archive "$TESATLAS_LAB/build/hub/upstream-cache/fleet-telemetry-d64c73ab65e7c5fb5fc12b35fe507e2c6054227b-a30818d9d832cf6dcec7cf0d61b780d4bea52cc7c9f8edb31a111bc0f25cd6b9.tar.gz" \
-    --output-dir "$FLEET_TELEMETRY_EVIDENCE" >/dev/null
+if [ -e "$LEGAL_BUNDLE" ] || [ -L "$LEGAL_BUNDLE" ]; then
+    [ -d "$LEGAL_BUNDLE" ] && [ ! -L "$LEGAL_BUNDLE" ] \
+        || die "unsafe generated legal input path"
+    /usr/bin/find "$LEGAL_BUNDLE" -depth -delete
+fi
 "$ROOT/scripts/legal-bundle.py" --repo "$ROOT" \
-    --go-proxy-evidence "$GO_EVIDENCE" \
-    --fleet-telemetry-evidence "$FLEET_TELEMETRY_EVIDENCE" \
     --output-dir "$LEGAL_BUNDLE" >/dev/null
 
 xcodegen generate --quiet \
@@ -398,9 +324,6 @@ resources="$PRODUCT/Contents/Resources"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$PRODUCT/Contents/Info.plist")" = AppIcon ] \
     || die "App icon Info.plist value is missing"
 /usr/bin/install -m 0755 "$RUST_BINARY" "$resources/tesatlas-hub"
-# The command proxy must stay beside the Hub binary: Serve starts it from its own directory.
-/usr/bin/install -m 0755 "$PROXY_BINARY" "$resources/tesla-http-proxy"
-/usr/bin/install -m 0755 "$FLEET_TELEMETRY_BINARY" "$resources/fleet-telemetry"
 for required_release_legal_file in LICENSE NOTICE docs/legal/third-party-notices.md \
     docs/legal/provenance.md docs/legal/additional-terms.md \
     docs/legal/source-availability.md docs/releases/verification.md; do
@@ -414,9 +337,7 @@ for legal_component in "$LEGAL_BUNDLE"/*; do
         "$resources/DependencyLegal/$(/usr/bin/basename "$legal_component")"
 done
 "$ROOT/scripts/legal-bundle.py" --repo "$ROOT" \
-    --verify-dir "$resources/DependencyLegal" \
-    --go-proxy-evidence "$GO_EVIDENCE" \
-    --fleet-telemetry-evidence "$FLEET_TELEMETRY_EVIDENCE" >/dev/null \
+    --verify-dir "$resources/DependencyLegal" >/dev/null \
     || die "app dependency legal bundle is invalid"
 for legal_entry in \
     'LICENSE|LICENSE' \
@@ -442,29 +363,6 @@ done
 is_executable_macho "$resources/tesatlas-hub" \
     || die "embedded Hub binary is not a Mach-O executable"
 require_macos_13_or_earlier "$resources/tesatlas-hub"
-[ "$(/usr/bin/lipo -archs "$resources/tesla-http-proxy")" = arm64 ] \
-    || die "embedded Tesla command proxy is not arm64-only"
-is_executable_macho "$resources/tesla-http-proxy" \
-    || die "embedded Tesla command proxy is not a Mach-O executable"
-require_macos_13_or_earlier "$resources/tesla-http-proxy"
-[ "$(/usr/bin/lipo -archs "$resources/fleet-telemetry")" = arm64 ] \
-    || die "embedded Fleet Telemetry receiver is not arm64-only"
-is_executable_macho "$resources/fleet-telemetry" \
-    || die "embedded Fleet Telemetry receiver is not a Mach-O executable"
-require_macos_13_or_earlier "$resources/fleet-telemetry"
-proxy_minimum_macos=$(
-    /usr/bin/otool -l "$resources/tesla-http-proxy" | /usr/bin/awk '
-        $1 == "cmd" { command = $2 }
-        command == "LC_BUILD_VERSION" && $1 == "minos" { print $2; exit }
-        command == "LC_VERSION_MIN_MACOSX" && $1 == "version" { print $2; exit }
-    '
-)
-proxy_minimum_major=${proxy_minimum_macos%%.*}
-case "$proxy_minimum_macos" in
-    ''|*[!0-9.]*) die "cannot read proxy macOS deployment target" ;;
-esac
-[ "$proxy_minimum_major" -le 13 ] \
-    || die "embedded Tesla command proxy requires macOS $proxy_minimum_macos"
 reject_appledouble "$resources"
 app_binary="$PRODUCT/Contents/MacOS/Tesatlas Hub"
 [ "$(/usr/bin/lipo -archs "$app_binary")" = arm64 ] \
@@ -473,40 +371,14 @@ is_executable_macho "$app_binary" || die "App binary is not a Mach-O executable"
 require_macos_13_or_earlier "$app_binary"
 
 # The Hub service binary is signed with the stable identity (see
-# sign_service_binary); nothing binds its build-time bytes to evidence. Go
-# already emits valid ad-hoc signatures for the two Go binaries: preserve their
-# exact evidence-bound bytes here, since re-signing them would change the
-# subjects bound to the clean-build evidence.
+# sign_service_binary).
 sign_service_binary "$resources/tesatlas-hub"
-for evidence_bound_binary in \
-    "$resources/tesla-http-proxy" \
-    "$resources/fleet-telemetry"; do
-    /usr/bin/codesign --verify --strict "$evidence_bound_binary" \
-        || die "embedded release binary lacks its build-time ad-hoc signature"
-done
 /usr/bin/codesign --force --options runtime --sign - --timestamp=none "$PRODUCT" >/dev/null
 /usr/bin/codesign --verify --deep --strict "$PRODUCT"
 product_signature=$(/usr/bin/codesign --display --verbose=2 "$PRODUCT" 2>&1) \
     || die "cannot read the app signature"
 signed_with_hardened_runtime "$product_signature" \
     || die "the app signature lacks the hardened runtime"
-
-evidence_proxy_sha256=$(python3 -c \
-    'import json,sys; print(json.load(open(sys.argv[1]))["subject"]["sha256"])' \
-    "$GO_EVIDENCE/go-component-manifest.json") \
-    || die "cannot read Go proxy evidence subject"
-embedded_proxy_sha256=$(/usr/bin/shasum -a 256 \
-    "$resources/tesla-http-proxy" | /usr/bin/awk '{print $1}')
-[ "$evidence_proxy_sha256" = "$embedded_proxy_sha256" ] \
-    || die "app proxy changed after evidence generation"
-evidence_fleet_telemetry_sha256=$(python3 -c \
-    'import json,sys; print(json.load(open(sys.argv[1]))["subject"]["sha256"])' \
-    "$FLEET_TELEMETRY_EVIDENCE/fleet-telemetry-component-manifest.json") \
-    || die "cannot read Fleet Telemetry evidence subject"
-embedded_fleet_telemetry_sha256=$(/usr/bin/shasum -a 256 \
-    "$resources/fleet-telemetry" | /usr/bin/awk '{print $1}')
-[ "$evidence_fleet_telemetry_sha256" = "$embedded_fleet_telemetry_sha256" ] \
-    || die "app Fleet Telemetry receiver changed after evidence generation"
 
 case "$DIST_APP" in
     "$TESATLAS_LAB/build/hub/dist/Tesatlas Hub.app") ;;
@@ -544,7 +416,8 @@ done
     && [ ! -L "$STALE_DIST_SERVICE_PACKAGE" ] \
     || die "stale installer was not removed"
 
-for dist_evidence in "$DIST_GO_EVIDENCE" "$DIST_FLEET_TELEMETRY_EVIDENCE" "$DIST_LEGAL_BUNDLE"; do
+# The first two are folders that earlier builds left.
+for dist_evidence in "$DIST/go-proxy-evidence" "$DIST/fleet-telemetry-evidence" "$DIST_LEGAL_BUNDLE"; do
     case "$dist_evidence" in
         "$DIST"/*) ;;
         *) die "refusing unsafe distribution evidence path" ;;
@@ -555,12 +428,8 @@ for dist_evidence in "$DIST_GO_EVIDENCE" "$DIST_FLEET_TELEMETRY_EVIDENCE" "$DIST
         /usr/bin/find "$dist_evidence" -depth -delete
     fi
 done
-/usr/bin/ditto --noextattr --norsrc "$GO_EVIDENCE" "$DIST_GO_EVIDENCE"
-/usr/bin/ditto --noextattr --norsrc "$FLEET_TELEMETRY_EVIDENCE" "$DIST_FLEET_TELEMETRY_EVIDENCE"
 /usr/bin/ditto --noextattr --norsrc "$LEGAL_BUNDLE" "$DIST_LEGAL_BUNDLE"
-"$ROOT/scripts/legal-bundle.py" --repo "$ROOT" --verify-dir "$DIST_LEGAL_BUNDLE" \
-    --go-proxy-evidence "$DIST_GO_EVIDENCE" \
-    --fleet-telemetry-evidence "$DIST_FLEET_TELEMETRY_EVIDENCE" >/dev/null \
+"$ROOT/scripts/legal-bundle.py" --repo "$ROOT" --verify-dir "$DIST_LEGAL_BUNDLE" >/dev/null \
     || die "distribution dependency legal bundle is invalid"
 
 # Drop the exact Xcode staging tree so repeated builds do not retain hundreds

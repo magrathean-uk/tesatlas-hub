@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Í vinnslu…";
 "hub.repairs.noCars" = "Engir bílar til að sýna.";
 "hub.repairs.done.noChange" = "Ekkert var til að lagfæra.";
+"hub.repairs.done.refused" = "Hub fann eyður en getur ekki lagfært þær.";
 "hub.repairs.done.repaired" = "Ferill lagfærður (lota %1$@). Þú getur afturkallað það.";
 "hub.repairs.done.deferred" = "Athuguninni var frestað. Hub skoðar aftur síðar.";
 "hub.repairs.done.protected" = "Varið gegn viðgerð.";

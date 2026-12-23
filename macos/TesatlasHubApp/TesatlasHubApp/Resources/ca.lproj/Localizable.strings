@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Treballant…";
 "hub.repairs.noCars" = "No hi ha cap cotxe per mostrar.";
 "hub.repairs.done.noChange" = "No hi havia res per reparar.";
+"hub.repairs.done.refused" = "Hub ha trobat buits, però no els pot reparar.";
 "hub.repairs.done.repaired" = "Historial reparat (lot %1$@). Podeu desfer-ho.";
 "hub.repairs.done.deferred" = "La comprovació s'ha ajornat. Hub ho tornarà a mirar més tard.";
 "hub.repairs.done.protected" = "Protegit de la reparació.";

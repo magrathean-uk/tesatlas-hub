@@ -888,6 +888,7 @@
 "hub.repairs.working" = "処理中…";
 "hub.repairs.noCars" = "表示できる車がありません。";
 "hub.repairs.done.noChange" = "修復するものはありませんでした。";
+"hub.repairs.done.refused" = "Hubは欠落を見つけましたが、修復できません。";
 "hub.repairs.done.repaired" = "履歴を修復しました(バッチ %1$@)。元に戻すことができます。";
 "hub.repairs.done.deferred" = "チェックは延期されました。Hub は後でもう一度確認します。";
 "hub.repairs.done.protected" = "修復から保護しました。";

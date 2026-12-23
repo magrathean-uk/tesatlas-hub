@@ -888,6 +888,7 @@
 "hub.repairs.working" = "En cours…";
 "hub.repairs.noCars" = "Aucune voiture à afficher.";
 "hub.repairs.done.noChange" = "Rien à réparer.";
+"hub.repairs.done.refused" = "Hub a trouvé des lacunes, mais ne peut pas les réparer.";
 "hub.repairs.done.repaired" = "Historique réparé (lot %1$@). Vous pouvez l'annuler.";
 "hub.repairs.done.deferred" = "La vérification a été reportée. Hub regardera de nouveau plus tard.";
 "hub.repairs.done.protected" = "Protégé de la réparation.";

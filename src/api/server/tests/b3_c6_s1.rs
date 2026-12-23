@@ -42,7 +42,7 @@ async fn c6_st_s53_configured_gap() {
     // (a) The builder holds the configured value in milliseconds; without it the
     // state holds C1's default.
     let state = |store: &HubStore| {
-        AppState::new(store.clone(), false, false, false, None, None, None, None)
+        AppState::new(store.clone(), false, false, false, None, None, None)
     };
     let default_ms = i64::try_from(DEFAULT_OFFLINE_DRIVE_TIMEOUT.as_millis()).unwrap();
     assert_eq!(state(&store).offline_drive_timeout_ms, default_ms);
@@ -209,7 +209,7 @@ fn fx1_seed(store: &HubStore) -> Uuid {
 }
 
 fn fx1_state(store: &HubStore, pin: Option<i64>) -> AppState {
-    AppState::new(store.clone(), false, false, false, None, None, None, None)
+    AppState::new(store.clone(), false, false, false, None, None, None)
         .with_summary_now_ms(pin)
 }
 
