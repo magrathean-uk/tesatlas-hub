@@ -1615,6 +1615,14 @@ async fn run_history_only_service(
         }),
     )?;
 
+    // A history rebuild replaces the whole head, so this service frees the
+    // packs of expired heads too.
+    let reclaim = tesatlas_hub::runtime::shutdown::TrackedWorker::new("storage reclaim");
+    let reclaim_store = store.clone();
+    reclaim.start(move |cancelled| {
+        run_storage_reclaim(&reclaim_store, STORAGE_RECLAIM_POLL, STORAGE_RECLAIM_SWEEP, cancelled);
+    })?;
+
     let mut refresh = start_history_service_refresh(config, &store, &admission, &maintenance);
     let stopping_refresh = refresh.as_ref().map(|refresh| refresh.stop_handle());
     let stopping = Arc::clone(&budget);
@@ -1641,9 +1649,11 @@ async fn run_history_only_service(
     budget.begin();
     backup.request_stop();
     let refresh_budget = Arc::clone(&budget);
-    let (channel_stopped, backup_stopped, refresh_stopped) = tokio::join!(
+    let reclaim_budget = Arc::clone(&budget);
+    let (channel_stopped, backup_stopped, reclaim_stopped, refresh_stopped) = tokio::join!(
         tokio::task::spawn_blocking(move || drop(channel)),
         tokio::task::spawn_blocking(move || backup.stop_within(&budget)),
+        tokio::task::spawn_blocking(move || reclaim.stop_within(&reclaim_budget)),
         async {
             if let Some(refresh) = refresh.as_mut() {
                 refresh.stop_within(&refresh_budget).await?;
@@ -1654,6 +1664,7 @@ async fn run_history_only_service(
     result?;
     channel_stopped?;
     backup_stopped??;
+    reclaim_stopped??;
     refresh_stopped?;
     Ok(())
 }
@@ -2374,8 +2385,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 // Issue #51: after the listener is bound, one tracked worker
                 // logs the inventory and then reconciles the pack store in
                 // the background (orphan final names, missing or damaged
-                // objects). Starting it never waits for it, and the service
-                // stop cancels and joins it within the shutdown budget.
+                // objects). It then stays to free the packs of expired heads.
+                // Starting it never waits for it, and the service stop
+                // cancels and joins it within the shutdown budget.
                 let diagnostics_worker = std::sync::Arc::new(
                     tesatlas_hub::runtime::shutdown::TrackedWorker::new("pack reconciliation"),
                 );
@@ -2514,6 +2526,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                                 if !cancelled() {
                                     log_pack_reconciliation(&store, cancelled);
                                 }
+                                run_storage_reclaim(
+                                    &store, STORAGE_RECLAIM_POLL, STORAGE_RECLAIM_SWEEP, cancelled,
+                                );
                             });
                             if let Err(error) = started {
                                 tracing::warn!(%error, "pack reconciliation did not start");
@@ -2998,5 +3013,111 @@ fn log_pack_reconciliation(store: &HubStore, cancelled: &dyn Fn() -> bool) {
         }
         Status::Failed(error) => tracing::warn!(status = "failed", %error, "Hub pack reconciliation"),
         Status::Pending | Status::Running => {}
+    }
+}
+
+/// How often the running service asks whether a replaced head has expired. The
+/// question is one small catalogue read. It is short so that a reclaim finds
+/// the gate free between two long rebuilds.
+#[cfg(unix)]
+const STORAGE_RECLAIM_POLL: Duration = Duration::from_secs(60);
+/// The longest a service runs without a reclaim, which also frees the files no
+/// expired head accounts for.
+#[cfg(unix)]
+const STORAGE_RECLAIM_SWEEP: Duration = Duration::from_secs(24 * 60 * 60);
+/// The wait after a failed reclaim, so a damaged record is not retried at once.
+#[cfg(unix)]
+const STORAGE_RECLAIM_RETRY: Duration = Duration::from_secs(60 * 60);
+
+/// Frees the packs of replaced heads while the service runs, until
+/// `cancelled`. Every publication writes a whole new set of head-bound packs,
+/// so without this the data folder grows by one history per publication. The
+/// store decides what may go: retention, delete grace, download leases and
+/// backup pins hold as they do for `storage-census --reclaim`.
+#[cfg(unix)]
+fn run_storage_reclaim(
+    store: &HubStore,
+    poll: Duration,
+    sweep: Duration,
+    cancelled: &dyn Fn() -> bool,
+) {
+    let mut last_reclaim = Instant::now();
+    let mut wait = poll;
+    while wait_unless_cancelled(wait, cancelled) {
+        wait = poll;
+        match store.reclaim_storage_if_due(last_reclaim.elapsed() >= sweep) {
+            Ok(None) => {}
+            Ok(Some(report)) => {
+                last_reclaim = Instant::now();
+                tracing::info!(
+                    reclaimed_files = report.reclaimed_files,
+                    reclaimed_bytes = report.reclaimed_bytes,
+                    remaining_bytes = report.after.total.bytes,
+                    "Hub storage reclaim"
+                );
+            }
+            Err(error) => {
+                wait = STORAGE_RECLAIM_RETRY;
+                tracing::warn!(%error, "Hub storage reclaim failed; it is tried again later");
+            }
+        }
+    }
+}
+
+/// Waits for `wait`; `false` as soon as `cancelled` says so.
+#[cfg(unix)]
+fn wait_unless_cancelled(wait: Duration, cancelled: &dyn Fn() -> bool) -> bool {
+    let started = Instant::now();
+    loop {
+        if cancelled() {
+            return false;
+        }
+        let left = wait.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return true;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(500)));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod storage_reclaim_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A synthetic Hub with one pack file no catalogue row names.
+    fn hub_with_orphan() -> (tempfile::TempDir, HubStore, PathBuf) {
+        let root = tempfile::tempdir().expect("synthetic Hub");
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).expect("private Hub");
+        let store = HubStore::initialize(root.path()).expect("store");
+        let objects = store.packs_dir().join("sha256");
+        fs::create_dir_all(&objects).expect("pack objects");
+        let orphan = objects.join(format!("{}.sqlite.zst", "0a".repeat(32)));
+        fs::write(&orphan, [0x0a; 64]).expect("orphan pack");
+        (root, store, orphan)
+    }
+
+    #[test]
+    fn the_running_service_reclaims_when_its_sweep_is_due_and_stops_when_asked() {
+        let (_root, store, orphan) = hub_with_orphan();
+        let checks = Cell::new(0);
+        run_storage_reclaim(&store, Duration::ZERO, Duration::ZERO, &|| {
+            checks.set(checks.get() + 1);
+            !orphan.exists() || checks.get() > 10
+        });
+        assert!(!orphan.exists(), "the running service never reclaimed");
+    }
+
+    #[test]
+    fn the_running_service_leaves_the_store_alone_until_something_is_due() {
+        let (_root, store, orphan) = hub_with_orphan();
+        let checks = Cell::new(0);
+        run_storage_reclaim(&store, Duration::ZERO, STORAGE_RECLAIM_SWEEP, &|| {
+            checks.set(checks.get() + 1);
+            checks.get() > 3
+        });
+        assert_eq!(checks.get(), 4);
+        assert!(orphan.exists());
     }
 }
