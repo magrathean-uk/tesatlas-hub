@@ -4,6 +4,11 @@ Hub can fill gaps in a car's drive history using trips it already holds. A
 repair changes only Hub's own history. It sends nothing to Tesla, and every
 repair can be undone.
 
+**Imported history cannot be repaired yet.** A repair needs every position of the
+drives it joins in Hub's own store. An import keeps the positions of its drives in
+the published history files instead, so Hub refuses those repairs and changes
+nothing. The check then says that it found gaps but cannot repair them.
+
 Open **Service details** in the Hub app and find **History repairs**. When Hub
 serves more than one car, pick the car first; every figure and action below
 applies to that car.
@@ -24,8 +29,8 @@ applies to that car.
 ## What you can do
 
 - **Check now** runs one repair pass for the selected car. The panel follows
-  the job and reports whether it repaired the history, found nothing to repair
-  or deferred.
+  the job and reports whether it repaired the history, found nothing to repair,
+  found gaps that it cannot repair, or deferred.
 - **Automatic repairs** switches the monthly check on or off. Switching it on
   asks you to confirm first, because it records that a phone has shown the
   repaired history correctly. Switching it off needs no confirmation.
@@ -61,5 +66,8 @@ tesatlas-hub repairs retry --vehicle <uuid> --component-key <64 hex digits>
 ```
 
 `check-now` and `undo` start a job and print its receipt; follow it with
-`repairs job`. The other verbs print their result directly. The
+`repairs job`. When a check found gaps and refused them all, its `outcome` is
+`refused`, and `refused` counts the drives by reason, for example
+`samples_not_materialised` for imported history. The other verbs print their
+result directly. The
 [command-line guide](cli.md) covers the general options.

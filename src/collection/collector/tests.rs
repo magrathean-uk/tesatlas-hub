@@ -88,8 +88,8 @@ mod b3_c9_a;
 mod b3_c9_p;
 #[path = "tests/b3_c9_s.rs"]
 mod b3_c9_s;
-#[path = "tests/b3_c9_w.rs"]
-pub(super) mod b3_c9_w;
+#[path = "tests/terrain_worker.rs"]
+pub(super) mod terrain_worker;
 // M04-T01: restart, network loss, expiry and the window; the refused state.
 #[path = "tests/collector_resilience.rs"]
 mod collector_resilience;

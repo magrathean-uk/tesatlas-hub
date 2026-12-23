@@ -69,7 +69,7 @@ fn rotated(rotations: u64) -> Rotated {
     let preview =
         crate::db::physical_v3_admission_from_manifest(&second.manifest, binding.selected_car_id)
             .expect("B identity");
-    let delta = crate::import::source_db::physical_delta_pack::prepare_changed_set(
+    let delta = crate::sync::physical_delta_pack::prepare_changed_set(
         &first,
         &preview,
         &binding,

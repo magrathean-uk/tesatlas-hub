@@ -1394,7 +1394,7 @@ pub struct DriveRepairSchedule {
     /// The code of the latest failed pass; absent once one completes.
     #[serde(default)]
     pub last_failure: Option<String>,
-    /// `no_change` or `repaired` for the latest completed pass.
+    /// `no_change`, `refused` or `repaired` for the latest completed pass.
     #[serde(default)]
     pub last_outcome: Option<String>,
 }

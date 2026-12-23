@@ -193,6 +193,17 @@ fn broken_drive_repair_schedule_first_run_is_due_after_the_first_completed_impor
 }
 
 #[test]
+fn broken_drive_repair_schedule_records_a_pass_that_refused_every_gap() {
+    let refused = std::collections::BTreeMap::from([("synthetic_reason".to_owned(), 2)]);
+    let fixture = fixture(vec![PassOutcome::Refused(refused)]);
+    fixture.on();
+    assert!(Fixture::ran(&fixture.step(T0)));
+    let record = fixture.record();
+    assert_eq!(record.last_outcome.as_deref(), Some("refused"));
+    assert_eq!((record.failures, record.next_run_ms), (0, Some(T0 + 30 * DAY)));
+}
+
+#[test]
 fn broken_drive_repair_schedule_runs_every_thirty_days() {
     let fixture = fixture(Vec::new());
     fixture.on();

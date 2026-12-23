@@ -239,7 +239,7 @@ fn selection_child_peak(mode: &str) -> u64 {
         output.status.success() && stdout.contains(&format!("M06T15_SELECTION_CHILD {mode}")),
         "child {mode} failed:\n{stdout}\n{stderr}"
     );
-    super::m06_t10::peak_resident_bytes(&stderr).expect("peak resident set")
+    super::uncapped_members::peak_resident_bytes(&stderr).expect("peak resident set")
 }
 
 /// Finding 1: the schema 2.2 no-op selection that backup and restore run
@@ -1097,13 +1097,13 @@ const RACE_SHELL: &str = "\"$@\"; status=$?; sleep 3; printf '\\nCHILD-STATUS %s
 /// is pending. Outside the harness it does nothing.
 #[test]
 fn data_recovery_m06_t15_pty_child_racing_activation() {
-    let Ok(_scenario) = std::env::var(super::m06_t14::PTY_SCENARIO) else {
+    let Ok(_scenario) = std::env::var(super::recovery_password_prompt::PTY_SCENARIO) else {
         return;
     };
     crate::data_recovery::recovery_password::test_seam::race_activation_with_termination(
         std::time::Duration::from_millis(1_000),
     );
-    super::m06_t14::pty_child_report(crate::data_recovery::read_recovery_password(false));
+    super::recovery_password_prompt::pty_child_report(crate::data_recovery::read_recovery_password(false));
 }
 
 /// Carried finding 6: a termination signal while the hidden-typing mode is
@@ -1112,8 +1112,8 @@ fn data_recovery_m06_t15_pty_child_racing_activation() {
 #[cfg(target_os = "macos")]
 #[test]
 fn data_recovery_m06_t15_pty_termination_during_activation_restores_the_terminal() {
-    let mut pty = super::m06_t14::Pty::start_with_shell(
-        "m06_t15::data_recovery_m06_t15_pty_child_racing_activation",
+    let mut pty = super::recovery_password_prompt::Pty::start_with_shell(
+        "publication_and_restore_races::data_recovery_m06_t15_pty_child_racing_activation",
         "single",
         RACE_SHELL,
     );
@@ -1121,8 +1121,8 @@ fn data_recovery_m06_t15_pty_termination_during_activation_restores_the_terminal
         pty.fail("the child did not end");
     };
     assert_eq!(status, "143", "ended by SIGTERM");
-    let shown = super::m06_t14::finish_with_next_line(pty);
-    super::m06_t14::assert_terminal_restored(&shown);
+    let shown = super::recovery_password_prompt::finish_with_next_line(pty);
+    super::recovery_password_prompt::assert_terminal_restored(&shown);
 }
 
 // REV2-CX-M06-T10 finding 11 -------------------------------------------------
@@ -1133,13 +1133,13 @@ fn data_recovery_m06_t15_pty_termination_during_activation_restores_the_terminal
 /// nothing.
 #[test]
 fn data_recovery_m06_t15_pty_child_signalled_before_activation() {
-    let Ok(_scenario) = std::env::var(super::m06_t14::PTY_SCENARIO) else {
+    let Ok(_scenario) = std::env::var(super::recovery_password_prompt::PTY_SCENARIO) else {
         return;
     };
     crate::data_recovery::recovery_password::test_seam::race_termination_before_activation_lock(
         std::time::Duration::from_millis(1_000),
     );
-    super::m06_t14::pty_child_report(crate::data_recovery::read_recovery_password(false));
+    super::recovery_password_prompt::pty_child_report(crate::data_recovery::read_recovery_password(false));
 }
 
 /// Finding 11: a termination signal handled just before the prompt takes its
@@ -1150,8 +1150,8 @@ fn data_recovery_m06_t15_pty_child_signalled_before_activation() {
 #[cfg(target_os = "macos")]
 #[test]
 fn data_recovery_m06_t15_pty_signal_before_activation_keeps_the_terminal() {
-    let mut pty = super::m06_t14::Pty::start_with_shell(
-        "m06_t15::data_recovery_m06_t15_pty_child_signalled_before_activation",
+    let mut pty = super::recovery_password_prompt::Pty::start_with_shell(
+        "publication_and_restore_races::data_recovery_m06_t15_pty_child_signalled_before_activation",
         "single",
         RACE_SHELL,
     );
@@ -1159,8 +1159,8 @@ fn data_recovery_m06_t15_pty_signal_before_activation_keeps_the_terminal() {
         pty.fail("the child did not end");
     };
     assert_eq!(status, "143", "ended by SIGTERM");
-    let shown = super::m06_t14::finish_with_next_line(pty);
-    super::m06_t14::assert_terminal_restored(&shown);
+    let shown = super::recovery_password_prompt::finish_with_next_line(pty);
+    super::recovery_password_prompt::assert_terminal_restored(&shown);
 }
 
 // REV2-CX-M06-T10 finding 2 --------------------------------------------------

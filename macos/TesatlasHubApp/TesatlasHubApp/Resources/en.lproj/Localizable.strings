@@ -1018,6 +1018,7 @@
 "hub.repairs.working" = "Working…";
 "hub.repairs.noCars" = "No cars to show.";
 "hub.repairs.done.noChange" = "Nothing needed repairing.";
+"hub.repairs.done.refused" = "Hub found gaps, but it cannot repair them.";
 "hub.repairs.done.repaired" = "History repaired (batch %1$@). You can undo it.";
 "hub.repairs.done.deferred" = "The check was postponed. Hub will look again later.";
 "hub.repairs.done.protected" = "Protected from repair.";

@@ -34,7 +34,7 @@ struct DecodingTee<R, W: Write> {
 
 impl<R: Read, W: Write> Read for DecodingTee<R, W> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        crate::runtime::operator::authority::HandbackBuildStop::check()?;
+        crate::platform::build_stop::HandbackBuildStop::check()?;
         let read = self.inner.read(buffer)?;
         self.decoder.write_all(&buffer[..read])?;
         Ok(read)
@@ -174,7 +174,7 @@ pub(crate) fn compress_file_with_workers(
     encoder
         .multithread(workers)
         .map_err(ProjectionPackError::Compress)?;
-    crate::runtime::operator::authority::HandbackBuildStop::copy(&mut source, &mut encoder)
+    crate::platform::build_stop::HandbackBuildStop::copy(&mut source, &mut encoder)
         .map_err(ProjectionPackError::Compress)?;
     crate::durability_fault::check(
         crate::durability_fault::DurabilityFaultPoint::PackCompressedWrite,

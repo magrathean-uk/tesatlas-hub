@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Arbejder…";
 "hub.repairs.noCars" = "Ingen biler at vise.";
 "hub.repairs.done.noChange" = "Der var intet at reparere.";
+"hub.repairs.done.refused" = "Hub fandt huller, men kan ikke reparere dem.";
 "hub.repairs.done.repaired" = "Historik repareret (batch %1$@). Du kan fortryde det.";
 "hub.repairs.done.deferred" = "Kontrollen blev udsat. Hub ser igen senere.";
 "hub.repairs.done.protected" = "Beskyttet mod reparation.";

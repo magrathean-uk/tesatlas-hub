@@ -59,7 +59,7 @@ fn peak_of(child: &str) -> u64 {
         "{child} failed:\n{stdout}\n{stderr}"
     );
     let peak = if cfg!(target_os = "macos") {
-        super::m06_t10::peak_resident_bytes(&stderr)
+        super::uncapped_members::peak_resident_bytes(&stderr)
     } else {
         stdout.lines().find_map(|line| {
             let (_, value) = line.split_once("PEAK_RESIDENT_BYTES=")?;
@@ -73,7 +73,7 @@ fn peak_of(child: &str) -> u64 {
 }
 
 fn print_peak() {
-    println!("PEAK_RESIDENT_BYTES={}", super::m06_t07::peak_resident_bytes());
+    println!("PEAK_RESIDENT_BYTES={}", super::large_catalogues::peak_resident_bytes());
 }
 
 #[test]

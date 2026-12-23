@@ -888,6 +888,7 @@
 "hub.repairs.working" = "ಕೆಲಸ ನಡೆಯುತ್ತಿದೆ…";
 "hub.repairs.noCars" = "ತೋರಿಸಲು ಯಾವುದೇ ಕಾರುಗಳಿಲ್ಲ.";
 "hub.repairs.done.noChange" = "ದುರಸ್ತಿ ಮಾಡಲು ಏನೂ ಇರಲಿಲ್ಲ.";
+"hub.repairs.done.refused" = "Hub ಅಂತರಗಳನ್ನು ಕಂಡುಹಿಡಿದಿದೆ, ಆದರೆ ಅವುಗಳನ್ನು ದುರಸ್ತಿ ಮಾಡಲು ಸಾಧ್ಯವಿಲ್ಲ.";
 "hub.repairs.done.repaired" = "ಇತಿಹಾಸ ದುರಸ್ತಿಯಾಯಿತು (ಬ್ಯಾಚ್ %1$@). ನೀವು ಇದನ್ನು ರದ್ದುಗೊಳಿಸಬಹುದು.";
 "hub.repairs.done.deferred" = "ಪರಿಶೀಲನೆಯನ್ನು ಮುಂದೂಡಲಾಗಿದೆ. Hub ನಂತರ ಮತ್ತೆ ನೋಡುತ್ತದೆ.";
 "hub.repairs.done.protected" = "ದುರಸ್ತಿಯಿಂದ ರಕ್ಷಿಸಲಾಗಿದೆ.";

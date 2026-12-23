@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Radi se…";
 "hub.repairs.noCars" = "Nema automobila za prikaz.";
 "hub.repairs.done.noChange" = "Nije bilo ništa za popraviti.";
+"hub.repairs.done.refused" = "Hub je našao praznine, ali ih ne može popraviti.";
 "hub.repairs.done.repaired" = "Povijest je popravljena (serija %1$@). Možete to poništiti.";
 "hub.repairs.done.deferred" = "Provjera je odgođena. Hub će pogledati ponovno kasnije.";
 "hub.repairs.done.protected" = "Zaštićeno od popravka.";

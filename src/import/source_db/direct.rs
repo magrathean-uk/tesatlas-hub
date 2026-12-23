@@ -41,7 +41,8 @@ use crate::{
         SourceDbAddress, SourceDbCarPhysicalV2_2, SourceDbCarSettingsPhysicalV2_2,
         SourceDbChargingProcess, SourceDbDrive, SourceDbGeofence, SourceDbOpenSession,
         SourceDbPosition, SourceDbPositionPhysicalV2_2, SourceDbProjectionError, SourceDbSettingsPhysicalV2_2, SourceDbState,
-        SourceDbUpdate, SourceDbUpdatePhysicalV2_2, project_car, project_charge,
+        SourceDbUpdate, SourceDbUpdatePhysicalV2_2, cleared_charge_readings, cleared_drive_readings,
+        cleared_position_readings, cleared_sample_readings, project_car, project_charge,
         project_charge_sample, project_drive, project_position, project_state, project_update,
         retain_current_open_state,
     },
@@ -1943,6 +1944,7 @@ fn validate_direct_source_counts(
             .projected_positions
             .checked_add(report.held_open_session_positions)
             .and_then(|count| count.checked_add(report.skipped_unattached_positions))
+            .and_then(|count| count.checked_add(report.skipped_unlocated_positions))
             .ok_or(SourceDbDirectError::CountOverflow { table: "positions" })?,
     )?;
     validate_direct_count(
@@ -2012,6 +2014,7 @@ async fn write_drives(
             report.skipped_open_drives = checked_increment(report.skipped_open_drives)?;
             continue;
         };
+        report.cleared_readings += cleared_drive_readings(&drive, &projected);
         logical_fingerprint.record(DirectProjectionFingerprintFact::Drive, &projected)?;
         accumulator.prepare(sink, |_| Ok((1, serialized_bytes(&projected)?)))?;
         accumulator.drives.push(projected.clone());
@@ -2154,6 +2157,10 @@ async fn write_positions(
             );
         }
         broken_drives.observe(&position);
+        if !position.has_usable_coordinate() {
+            report.skipped_unlocated_positions = checked_increment(report.skipped_unlocated_positions)?;
+            return Ok(());
+        }
         if !matches!(capture_mode, DirectCaptureMode::LegacyBridgeCapture) {
             expected_detached += u64::from(detachment.expects_detachment(&position));
         }
@@ -2162,6 +2169,7 @@ async fn write_positions(
                 checked_increment(report.held_open_session_positions)?;
             return Ok(());
         }
+        report.cleared_readings += cleared_position_readings(&position);
         let Some(drive_id) = position.drive_id else {
             let projected = crate::lifecycle::imported_position(&position);
             detachment.validate(&position, &projected)?;
@@ -2406,6 +2414,7 @@ async fn write_charges(
             related(geofences, process.geofence_id),
             facts.get(&process.id).unwrap_or(&empty_charge_facts),
         )?;
+        report.cleared_readings += cleared_charge_readings(&process, &projected);
         record_direct_charge(
             &projected,
             sample_counts.get(&process.id).copied().unwrap_or(0) != 0,
@@ -2475,6 +2484,7 @@ async fn write_charges(
             },
         )?;
         let projected = project_charge_sample(&sample);
+        report.cleared_readings += cleared_sample_readings(&sample, &projected);
         logical_fingerprint.record(DirectProjectionFingerprintFact::ChargeSample, &projected)?;
         let parent_is_present = samples.charge_ids.contains(&parent.id);
         samples.prepare_with_parent(

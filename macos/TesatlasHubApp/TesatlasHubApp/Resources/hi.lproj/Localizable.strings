@@ -888,6 +888,7 @@
 "hub.repairs.working" = "काम चल रहा है…";
 "hub.repairs.noCars" = "दिखाने के लिए कोई कार नहीं है।";
 "hub.repairs.done.noChange" = "मरम्मत के लिए कुछ नहीं था।";
+"hub.repairs.done.refused" = "Hub को अंतराल मिले, लेकिन वह उनकी मरम्मत नहीं कर सकता।";
 "hub.repairs.done.repaired" = "इतिहास की मरम्मत हुई (बैच %1$@)। आप इसे पूर्ववत कर सकते हैं।";
 "hub.repairs.done.deferred" = "जाँच स्थगित की गई। Hub बाद में फिर देखेगा।";
 "hub.repairs.done.protected" = "मरम्मत से सुरक्षित किया गया।";

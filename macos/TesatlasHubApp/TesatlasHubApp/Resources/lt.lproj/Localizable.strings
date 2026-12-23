@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Dirbama…";
 "hub.repairs.noCars" = "Nėra rodytinų automobilių.";
 "hub.repairs.done.noChange" = "Nebuvo ką taisyti.";
+"hub.repairs.done.refused" = "Hub rado spragų, bet negali jų pataisyti.";
 "hub.repairs.done.repaired" = "Istorija pataisyta (partija %1$@). Galite tai atšaukti.";
 "hub.repairs.done.deferred" = "Patikrinimas atidėtas. Hub pažiūrės vėliau.";
 "hub.repairs.done.protected" = "Apsaugota nuo taisymo.";

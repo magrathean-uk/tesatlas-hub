@@ -11,7 +11,7 @@ use tempfile::NamedTempFile;
 use thiserror::Error;
 
 use crate::protocol::{CursorKey, ProtocolLimits, SyncManifest};
-use crate::runtime::operator::authority::HandbackBuildStop;
+use crate::platform::build_stop::HandbackBuildStop;
 use crate::sync::hub_pack::{
     PHYSICAL_DELTA_TEMP_RANDOM_BYTES, PackCheck, PhysicalTypedRow, ProjectionBinding,
     ProjectionPackError, available_bytes, ensure_private_staging_directory,
@@ -55,7 +55,6 @@ pub(crate) enum PhysicalCompareError {
 
 /// Holds only exact row digests, pack ordinals, and dependency edges on disk.
 /// Drop closes and removes the private scratch database, including on error.
-#[allow(dead_code)] // Foundation; publication/HTTP wiring follows Protocol 1.4.
 pub(crate) struct PhysicalDeltaComparison {
     connection: Connection,
     scratch: NamedTempFile,
@@ -716,7 +715,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod n1_src_import_source_db_physical_delta_compare_rs_display_tests {
+mod n1_src_sync_physical_delta_compare_rs_display_tests {
     use super::*;
     use crate::runtime::name_test_support::{ErrorExample, assert_name_free, example};
 

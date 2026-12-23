@@ -200,4 +200,4 @@ pub(crate) fn publish_unpublished_sync_mutations(
 mod tests;
 
 #[cfg(test)]
-pub(crate) use tests::b3_c9_w::fill_diagnostic_fixture;
+pub(crate) use tests::terrain_worker::fill_diagnostic_fixture;

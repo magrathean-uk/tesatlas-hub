@@ -65,8 +65,8 @@ mod b3_c6_i2;
 mod b3_c8_l;
 #[path = "tests/b3_c8_sa.rs"]
 mod b3_c8_sa;
-#[path = "tests/b3_c8_sb.rs"]
-mod b3_c8_sb;
+#[path = "tests/geofence_save_and_import.rs"]
+mod geofence_save_and_import;
 #[path = "tests/b3_c9_ca.rs"]
 mod b3_c9_ca;
 #[path = "tests/b3_c9_cb.rs"]

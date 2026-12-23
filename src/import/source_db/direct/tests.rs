@@ -534,6 +534,8 @@ fn broken_drive_count_gate_accounts_for_subsets_without_double_counting() {
         detached_positions: 2,
         held_open_session_positions: 2,
         skipped_unattached_positions: 3,
+        skipped_unlocated_positions: 1,
+        cleared_readings: 2,
         projected_positions: 4,
         projected_charges: 5,
         projected_charge_samples: 6,
@@ -547,7 +549,7 @@ fn broken_drive_count_gate_accounts_for_subsets_without_double_counting() {
             SourceDbCounts {
                 cars: 1,
                 drives: 3,
-                positions: 9,
+                positions: 10,
                 charging_processes: 5,
                 charges: 6,
                 states: 7,

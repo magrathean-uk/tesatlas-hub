@@ -888,6 +888,7 @@
 "hub.repairs.working" = "处理中…";
 "hub.repairs.noCars" = "没有可显示的车辆。";
 "hub.repairs.done.noChange" = "没有需要修复的内容。";
+"hub.repairs.done.refused" = "Hub 发现了缺口，但无法修复。";
 "hub.repairs.done.repaired" = "历史已修复(批次 %1$@)。你可以撤销。";
 "hub.repairs.done.deferred" = "检查已推迟。Hub 稍后会再次查看。";
 "hub.repairs.done.protected" = "已防止被修复。";

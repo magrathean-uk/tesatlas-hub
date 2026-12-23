@@ -4,7 +4,11 @@
 // `hub_metadata` key-value table, so it needs no schema step and travels with
 // backups. These two accessors read and write exactly this row and nothing
 // else; the geocoder module owns the text, validates it and treats a value it
-// cannot read as absent. This file is `include!`d into `db.rs`.
+// cannot read as absent.
+
+use rusqlite::{OptionalExtension, params};
+
+use super::{HubStore, StoreError};
 
 /// C7 K-STATE-KEY: the `hub_metadata` key of the provider-state row.
 pub(crate) const GEOCODER_PROVIDER_STATE_KEY: &str = "geocoder_provider_state";

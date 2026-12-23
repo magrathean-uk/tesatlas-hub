@@ -353,7 +353,6 @@ const REASON_CODES: &[&str] = &[
     "session_return",
     "use_evidence_snapshot",
     "use_evidence_stream",
-    "use_evidence_telemetry",
     "idle_window_started",
     "suspended_idle",
     "suspension_ended_still_online",

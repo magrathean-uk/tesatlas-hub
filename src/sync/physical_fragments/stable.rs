@@ -209,7 +209,7 @@ impl ChunkFlush for StableFlusher<'_> {
             sequence: self.sequence,
             snapshot: &snapshot,
         };
-        crate::runtime::operator::authority::HandbackBuildStop::check()
+        crate::platform::build_stop::HandbackBuildStop::check()
             .map_err(ProjectionPackError::Compress)?;
         // The one small roots chunk is always built: the car row holds a
         // plain float, whose text form does not tell every value apart.

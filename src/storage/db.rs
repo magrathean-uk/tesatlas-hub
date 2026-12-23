@@ -1570,6 +1570,15 @@ macro_rules! next_observation_id_sql {
     };
 }
 
+mod device_grants;
+mod geocoder_provider_state;
+
+pub use device_grants::{
+    PairedDeviceListing, PairingScope, PendingPairingListing, VehicleScope, VehicleVisibility,
+};
+#[cfg(test)]
+pub(crate) use geocoder_provider_state::GEOCODER_PROVIDER_STATE_KEY;
+
 include!("db/store_opening.rs");
 include!("db/credential_pairs.rs");
 include!("db/credential_migration.rs");
@@ -1597,7 +1606,6 @@ include!("db/identity_and_audit.rs");
 include!("db/stream_unresolved.rs");
 include!("db/source_key_guards.rs");
 include!("db/device_credentials.rs");
-include!("db/device_grants.rs");
 include!("db/observations_and_lifecycle.rs");
 include!("db/collector_state.rs");
 include!("db/recorder_progress.rs");
@@ -1605,6 +1613,9 @@ include!("db/auth_state.rs");
 include!("db/owner_refresh.rs");
 include!("db/readiness.rs");
 include!("db/geofences_and_terrain.rs");
+include!("db/lifecycle_commit.rs");
+include!("db/charge_closing.rs");
+include!("db/catalogue_repair.rs");
 include!("db/catalogue_models.rs");
 include!("db/domain_models.rs");
 include!("db/catalogue_helpers.rs");
@@ -1634,7 +1645,6 @@ include!("db/terrain_tidy.rs");
 include!("db/geofence_models.rs");
 include!("db/geofence_storage.rs");
 include!("db/geofence_relabel.rs");
-include!("db/geocoder_provider_state.rs");
 include!("db/v2_lineage_rebase.rs");
 
 #[cfg(test)]
@@ -1642,8 +1652,8 @@ include!("db/v2_lineage_rebase.rs");
 mod tests;
 
 #[cfg(test)]
-#[path = "db/tests/g24_m2_s.rs"]
-mod g24_m2_s;
+#[path = "db/tests/credential_pairs.rs"]
+mod credential_pairs;
 
 #[cfg(test)]
 #[path = "db/tests/g24_m1_suffix.rs"]

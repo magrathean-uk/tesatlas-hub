@@ -104,6 +104,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   no longer names its account, server, database or car.
 - The catalogue no longer keeps a second copy of every recorded row: a storage reclaim
   removes the published journal rows that nothing reads again.
+- A check for broken drives that finds gaps but may not repair them says so, instead of
+  reporting that nothing needed repair. Drives in the imported base history cannot be
+  repaired yet.
 
 ### Backups
 

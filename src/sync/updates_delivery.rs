@@ -26,7 +26,6 @@ use crate::{
         ProjectionPackWriter, ProjectionPreferredRangeV2_2, ProjectionSnapshotV2_2,
         ProjectionUnitOfLengthV2_2, ProjectionUnitOfPressureV2_2, ProjectionUnitOfTemperatureV2_2,
     },
-    import::source_db::physical_delta_pack::verified_immutable_pack,
     protocol::{
         CursorKey, HUB_PROJECTION_SCHEMA_V2, HUB_PROJECTION_SCHEMA_V3, OpaqueCursor,
         ProtocolLimits, SequenceRange, SyncManifest, TransportPack,
@@ -36,6 +35,7 @@ use crate::{
     source_db_schema::{
         CURRENT_REVIEWED_SOURCE_SET, ReviewedSourceSet, reviewed_source_set,
     },
+    sync::physical_delta_pack::verified_immutable_pack,
     updates_logical::{
         LogicalUpdatesStream, LogicalUpdatesSummary, PINNED_SELECTED_CAR_ID, UpdatesLogicalError,
         encode_updates_logical_stream, hex_sha256,

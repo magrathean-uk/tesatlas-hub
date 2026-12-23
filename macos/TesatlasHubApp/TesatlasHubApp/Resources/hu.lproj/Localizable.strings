@@ -888,6 +888,7 @@
 "hub.repairs.working" = "Folyamatban…";
 "hub.repairs.noCars" = "Nincs megjeleníthető autó.";
 "hub.repairs.done.noChange" = "Nem volt mit javítani.";
+"hub.repairs.done.refused" = "A Hub hiányokat talált, de nem tudja kijavítani őket.";
 "hub.repairs.done.repaired" = "Az előzmények kijavítva (köteg: %1$@). Ez visszavonható.";
 "hub.repairs.done.deferred" = "Az ellenőrzés elhalasztva. A Hub később újra megnézi.";
 "hub.repairs.done.protected" = "A javítástól védett.";

@@ -2,7 +2,7 @@
 
 // Sleep, suspend and stream evidence (C3 part K4): the idle window and the
 // suspension (R31 to R33), the evidence before a read after the car reports online
-// (R34, R35), stream evidence and the power gate calls (R36, R37), the stream's
+// (R34, R35), stream evidence and the power gate calls (R36), the stream's
 // start and stop rule and run spacing (R28), the install that never ends (R41)
 // and the stream-only status note (R54). The Hub never wakes a car (R38): no code
 // here sends anything; each rule only decides whether and when a read is due.
@@ -78,33 +78,15 @@ enum GatedEvidence {
     Power,
 }
 
-/// Where evidence came from: the legacy stream (R36) or a telemetry push (R37).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EvidenceSource {
-    Stream,
-    #[allow(dead_code)] // R37: no caller until a push source calls `telemetry_evidence`.
-    Telemetry,
-}
-
-impl EvidenceSource {
-    /// The reason code of a phase change this evidence causes (C3 section 7.4).
-    const fn reason(self) -> &'static str {
-        match self {
-            Self::Stream => "use_evidence_stream",
-            Self::Telemetry => "use_evidence_telemetry",
-        }
-    }
-}
-
-/// What one frame or telemetry message says, in the terms R36 acts on.
+/// What one stream frame says, in the terms R36 acts on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct FrameEvidence {
     /// The gear is D, R or N, or there is no gear and the car is moving.
     motion: bool,
     /// The gear is P (after Driving, a read captures the parked state).
     parked_gear: bool,
-    /// A parked frame whose power (or a charging state) says energy is flowing:
-    /// one read then classifies charging versus climate.
+    /// A parked frame whose power says energy is flowing: one read then
+    /// classifies charging versus climate.
     wants_read: bool,
 }
 
@@ -128,23 +110,6 @@ impl FrameEvidence {
             wants_read: !motion
                 && power
                     .is_some_and(|power| power.unsigned_abs() >= K_STREAM_POWER_KW.unsigned_abs()),
-        }
-    }
-
-    /// A telemetry message (C3 R37): the same rules, with the gear alone deciding
-    /// motion (D, R or N after C1 R40a) and a charging state of `Charging` or
-    /// `Starting` in place of the stream's power.
-    #[allow(dead_code)] // R37: no caller until a push source calls `telemetry_evidence`.
-    fn from_telemetry(gear: Option<&str>, charging_state: Option<&str>) -> Self {
-        let gear = gear
-            .and_then(crate::lifecycle::normalise_enum_text)
-            .filter(|name| matches!(*name, "P" | "R" | "N" | "D"));
-        let motion = matches!(gear, Some("D" | "R" | "N"));
-        let charging = charging_state.and_then(crate::lifecycle::normalise_enum_text);
-        Self {
-            motion,
-            parked_gear: gear == Some("P"),
-            wants_read: !motion && matches!(charging, Some("Charging" | "Starting")),
         }
     }
 }
@@ -534,7 +499,7 @@ impl VehicleScheduler {
         );
     }
 
-    // ---- Stream evidence (C3 R36, R37) ----------------------------------------
+    // ---- Stream evidence (C3 R36) ---------------------------------------------
 
     /// A stream frame as evidence (C3 R36): see [`Self::apply_frame_evidence`].
     /// `shift_state`, `speed` and `power` are the frame's own values.
@@ -549,7 +514,6 @@ impl VehicleScheduler {
         self.apply_frame_evidence(
             id,
             FrameEvidence::from_stream(shift_state, speed, power),
-            EvidenceSource::Stream,
             now,
         );
     }
@@ -567,27 +531,6 @@ impl VehicleScheduler {
         now: Instant,
     ) {
         self.schedule_stream_evidence(id, shift_state, None, power, now);
-    }
-
-    /// Telemetry (a push source other than the stream) as evidence (C3 R37): the
-    /// same rules as the stream (gear D, R or N after C1 R40a is motion; a charging
-    /// state of `Charging` or `Starting` makes a read due). It has no caller until
-    /// a Fleet Telemetry or provider-stream path calls it (IF a6); one rule serves
-    /// every push source.
-    #[allow(dead_code)] // R37: no caller until a push source calls it.
-    fn telemetry_evidence(
-        &mut self,
-        id: VehicleId,
-        gear: Option<&str>,
-        charging_state: Option<&str>,
-        now: Instant,
-    ) {
-        self.apply_frame_evidence(
-            id,
-            FrameEvidence::from_telemetry(gear, charging_state),
-            EvidenceSource::Telemetry,
-            now,
-        );
     }
 
     /// Act on what a frame shows (C3 R36). A car that is Disabled or Removed is not
@@ -614,7 +557,6 @@ impl VehicleScheduler {
         &mut self,
         id: VehicleId,
         evidence: FrameEvidence,
-        source: EvidenceSource,
         now: Instant,
     ) {
         let wall_ms = self.wall_or_last();
@@ -647,7 +589,7 @@ impl VehicleScheduler {
                         PollPhase::Driving,
                         now,
                         wall_ms,
-                        source.reason(),
+                        "use_evidence_stream",
                     );
                     if reads_allowed {
                         make_read_due(vehicle);

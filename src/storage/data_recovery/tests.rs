@@ -1487,8 +1487,8 @@ fn add_acl(path: &Path, entry: &str) {
     assert!(status.success(), "cannot set `{entry}` on {}", path.display());
 }
 
-#[path = "tests/b2.rs"]
-mod b2;
+#[path = "tests/sealed_collector_lease.rs"]
+mod sealed_collector_lease;
 
 #[path = "tests/encrypted.rs"]
 mod encrypted;
@@ -1496,48 +1496,48 @@ mod encrypted;
 #[path = "tests/plaintext_retry.rs"]
 mod plaintext_retry;
 
-#[path = "tests/m06_t02.rs"]
-mod m06_t02;
+#[path = "tests/generations_and_access.rs"]
+mod generations_and_access;
 
-#[path = "tests/m06_t07.rs"]
-mod m06_t07;
+#[path = "tests/large_catalogues.rs"]
+mod large_catalogues;
 
 #[cfg(target_os = "linux")]
-#[path = "tests/h8_linux_scratch.rs"]
-mod h8_linux_scratch;
+#[path = "tests/linux_scratch.rs"]
+mod linux_scratch;
 
-#[path = "tests/m06_t08.rs"]
-mod m06_t08;
+#[path = "tests/password_and_plaintext_admission.rs"]
+mod password_and_plaintext_admission;
 
-#[path = "tests/m06_t09.rs"]
-mod m06_t09;
+#[path = "tests/restored_hub_access.rs"]
+mod restored_hub_access;
 
-#[path = "tests/m06_t10.rs"]
-mod m06_t10;
+#[path = "tests/uncapped_members.rs"]
+mod uncapped_members;
 
-#[path = "tests/m06_t11.rs"]
-mod m06_t11;
+#[path = "tests/published_backup_checks.rs"]
+mod published_backup_checks;
 
-#[path = "tests/m06_t14.rs"]
-mod m06_t14;
+#[path = "tests/recovery_password_prompt.rs"]
+mod recovery_password_prompt;
 
-#[path = "tests/m06_t14_seams.rs"]
-mod m06_t14_seams;
+#[path = "tests/recovery_prompt_and_destination_faults.rs"]
+mod recovery_prompt_and_destination_faults;
 
-#[path = "tests/m06_t16.rs"]
-mod m06_t16;
+#[path = "tests/physical_state_reissue.rs"]
+mod physical_state_reissue;
 
-#[path = "tests/g2_4_m1.rs"]
-mod g2_4_m1;
+#[path = "tests/schema_floor.rs"]
+mod schema_floor;
 
-#[path = "tests/m06_t15.rs"]
-mod m06_t15;
+#[path = "tests/publication_and_restore_races.rs"]
+mod publication_and_restore_races;
 
-#[path = "tests/m06_t18.rs"]
-mod m06_t18;
+#[path = "tests/finder_metadata.rs"]
+mod finder_metadata;
 
-#[path = "tests/m06_t21.rs"]
-mod m06_t21;
+#[path = "tests/backup_space_needs.rs"]
+mod backup_space_needs;
 
 #[path = "tests/drive_repair.rs"]
 mod drive_repair;

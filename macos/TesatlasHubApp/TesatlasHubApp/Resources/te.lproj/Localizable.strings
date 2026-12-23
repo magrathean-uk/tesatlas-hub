@@ -888,6 +888,7 @@
 "hub.repairs.working" = "పని జరుగుతోంది…";
 "hub.repairs.noCars" = "చూపించడానికి కార్లు లేవు.";
 "hub.repairs.done.noChange" = "మరమ్మతు చేయడానికి ఏమీ లేదు.";
+"hub.repairs.done.refused" = "Hub ఖాళీలను కనుగొంది, కానీ వాటిని మరమ్మతు చేయలేదు.";
 "hub.repairs.done.repaired" = "చరిత్ర మరమ్మతు అయింది (బ్యాచ్ %1$@). మీరు దీన్ని రద్దు చేయవచ్చు.";
 "hub.repairs.done.deferred" = "తనిఖీ వాయిదా పడింది. Hub తర్వాత మళ్ళీ చూస్తుంది.";
 "hub.repairs.done.protected" = "మరమ్మతు నుండి రక్షించబడింది.";
