@@ -26,7 +26,7 @@ installed-Hub, App or SDK acceptance.
 | Hub sync `hub-sync-v1@1.7.0` | Candidate, served. The live wait route is named in discovery to a client that selects it; it includes `1.6.0`. Same checks and limit as `1.6.0`. |
 | Hub sync `hub-sync-v1@1.8.0` | Candidate, not for new clients. The Hub returns an empty `406` for every history that holds more than the three root rows. Same checks and limit as `1.6.0`. |
 | Hub sync `hub-sync-v1@1.9.0` | Candidate, served for a head whose stable chunks the Hub has built; otherwise an empty `406`. Same checks and limit as `1.6.0`. |
-| Receiver envelope `receiver-v1@1.0.0` | Implemented in the Hub source and not offered: the Hub refuses the configuration that turns its receiver route on. Evidence: the independent profile tests T1 (`tests/test_receiver_profile.py`) and the Hub route tests T2 (`receiver_answers_the_profile_vectors` in `src/api/server/tests/receiver.rs`) against the same vectors. Edge delivery (`edge-delivery-v2@2.0.0`) was retired; its dated evidence below is historical. |
+| Receiver envelope `receiver-v1@1.0.0` | Published, not served: the Hub takes no telemetry push and has no receiver route. Evidence: the independent profile tests T1 (`tests/test_receiver_profile.py`). Edge delivery (`edge-delivery-v2@2.0.0`) was retired; its dated evidence below is historical. |
 
 The [contract corrections](../../README.md#contract-corrections) preserve the
 advertised versions. The offline gate checks the corrected OpenAPI references,

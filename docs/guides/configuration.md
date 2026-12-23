@@ -373,7 +373,12 @@ is waiting for its turn), after a refresh request, on macOS when the Mac wakes
 from sleep, or at a restart. Read the last outcome as `historyFreshness.outcome`
 in `tesatlas-hub status`; `stale` is `true` when no refresh has succeeded for 30
 minutes. The 30-minute figure is the retry and staleness limit, not a refresh
-interval, and has no configuration key.
+interval, and has no configuration key. After a refresh or rebuild that read the
+whole source, `historyFreshness.rowsLeftOut` counts what the history leaves out
+because a figure is missing: `positions` without a usable coordinate, `updates`
+without an end or a version, and `chargeSamples` that the Hub collected without
+charger power, energy added or ideal range. The log gives the same counts when
+one is not zero.
 
 ## Collector mode
 
@@ -845,47 +850,6 @@ The Hub refuses `[collector.fleet_telemetry]`. Fleet configuration also
 refuses `fleet_command_proxy_url` and `fleet_command_proxy_root_certificate_path`.
 Remove these settings before starting the service. Leave inbound ports closed.
 
-### What the receiver route accepts
-
-The receiver profile below describes offline protocol fixtures. The installed
-Hub does not offer a receiver.
-
-The self-hosted receiver posts one envelope per request to the Hub's private
-route (profile `receiver-v1`, `protocol/profiles/receiver-v1/1.0.0/`).
-Before sending, [check the payload for its transaction type](../../protocol/README.md#check-a-receiver-request-before-sending).
-Vehicle data requires `data` with at most 256 fields. Connectivity requires
-`status` or its alias `Status`.
-
-- VINs are uppercase and use the 17 characters without I, O or Q. Only the
-  documented envelope keys are accepted: `version`, `vin`, `txid`, `tx_type`,
-  `received_at_ms`, `timestamp_ms`, `payload` and the optional snake-case
-  `device_client_version` and `firmware_version`. Camel-case spellings, an
-  explicit `null` and a payload that is not an object get a 400.
-- `alerts` and `errors` records are kept as events and stay in the store when
-  the processed observations are pruned. They never change the vehicle's current
-  state. The stored record carries the receiver's own event
-  time as the time it happened and the Hub's admission time as the time it was
-  received; the dispatcher's arrival time is not the admission time.
-- A cumulative charge-energy figure appears only when the vehicle sends
-  `DCChargingEnergyIn`; `ChargeEnergyAdded` is recognised and never fills it.
-  Charger power uses the AC figure while it is above zero, then the DC figure,
-  and the generic charger figure only until a specific one arrives on the
-  connection. `FastChargerPresent` and `FastChargerType` are requested every
-  15 seconds.
-- A connectivity record that reports offline, or a different connection ID,
-  ends the connection: its groups are cleared and later frames stamped at or
-  before that moment are ignored, even after a restart. An offline record that
-  names the connection which the current one replaced arrived late, so it
-  changes nothing. If the offline record
-  itself is lost, the old values stay until a later offline record or a new
-  connection ID arrives; that is a known limit.
-- The receiver persists each vehicle's accumulated state across restarts.
-  If a stored state cannot be used, the Hub logs one warning (the vehicle's Hub
-  identifier only) and starts again from the vehicle's latest stored values.
-- The receiver fixtures cover drive closure after
-  `offline_drive_timeout_seconds` of silence. Neither `[collector.edge]` nor
-  `[collector.fleet_telemetry]` enables an installed receiver. Both are refused.
-
 ## Geocoding and terrain
 
 Address lookup (geocoding) is off by default in every build, source builds and the
@@ -1012,6 +976,8 @@ rhythm (on a network share or a disk that ignores ownership no old backup is
 removed, whatever `keep` says), and the recovery password's source
 (`password_source`, `password_file`) is described in
 [Backup and recovery](../operations/backup-and-recovery.md#where-scheduled-encrypted-backups-read-the-recovery-password).
+An old backup goes only after the new one has been written and read back, so the
+folder needs room for one backup more than `keep`.
 Two optional keys control where a large catalogue is copied while a backup
 runs:
 

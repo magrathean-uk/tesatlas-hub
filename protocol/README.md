@@ -47,7 +47,8 @@ It carries three distinct contract families with different identities:
   (live wait) and `1.9.0` (roots-first stable bootstrap) require
   explicit selection. A 1.8.0 selection can receive the common roots-only
   layout or a refusal allowing the usual head-bound fallback.
-- `profiles/receiver-v1/1.0.0/`: the receiver envelope a self-hosted telemetry receiver posts to the Hub
+- `profiles/receiver-v1/1.0.0/`: the envelope of a self-hosted telemetry
+  receiver; the current Hub offers no route for it
 
 These are protocol profiles, not claims about a deployed Hub or SDK release.
 This repository contains no Hub implementation, generated SDK, or proprietary
@@ -191,10 +192,11 @@ release acceptance. It uses no hosted CI.
 
 ### Check a receiver request before sending
 
-The served `receiver-v1@1.0.0` envelope, digest and record identities stay
-unchanged. The outer schema alone admits some requests the receiver refuses.
+The published `receiver-v1@1.0.0` envelope, digest and record identities stay
+unchanged. The current Hub does not serve this profile.
+The outer schema alone admits some requests the receiver refuses.
 The additive [payload check](conformance/receiver_payload.py) documents the
-existing route. It needs no negotiation and sends nothing. From this directory
+profile's rules. It needs no negotiation and sends nothing. From this directory
 with the locked dependencies installed, call it on a decoded envelope with
 unique object keys.
 

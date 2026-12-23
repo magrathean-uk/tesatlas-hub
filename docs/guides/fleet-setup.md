@@ -45,12 +45,13 @@ secret for the registration and the sign-in exchange only, and never stores it.
 Tokens are never typed in or pasted: the Hub app and the service exchange the
 authorisation code themselves.
 
-## 1. Set up in the Hub app
+## 1. Enter the application details
 
-In the Hub app's onboarding, choose **New installation**, then **Fleet API
-(your own Tesla developer app, polling)**. The page lists these prerequisites
-as a checklist, then asks for the client ID, the client secret (a hidden
-field), the region, the redirect URI and your domain.
+The Mac app does not show its Fleet pages in this release, on a new installation
+either. On Linux, give the same details to the `setup-fleet` steps; their `--help`
+names each one. Where the pages are switched on, the first lists these
+prerequisites as a checklist, then asks for the client ID, the client secret (a
+hidden field), the region, the redirect URI and your domain.
 
 The redirect URI must be exactly the address registered on your application.
 The Hub app's sign-in window cancels that navigation before it loads, so no
