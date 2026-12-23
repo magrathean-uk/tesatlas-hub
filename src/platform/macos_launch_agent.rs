@@ -1399,13 +1399,17 @@ fn inherited_agent_log_paths(home: Option<&Path>) -> Option<[PathBuf; 2]> {
     })
 }
 
-/// Best-effort startup compaction of the fixed per-user agent logs.
+/// Best-effort compaction of the fixed per-user agent logs, at the start and
+/// from time to time while the service runs.
 /// See the diagnostic-log compaction contract in spec section 2.6.
 pub fn compact_inherited_logs() {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let paths = inherited_agent_log_paths(home.as_deref());
-    let stdout = io::stdout();
-    let stderr = io::stderr();
+    // Held until both files are done: a line that another thread writes waits.
+    // Without that it could be lost with the truncated file, or move the shared
+    // offset and leave a hole.
+    let stdout = io::stdout().lock();
+    let stderr = io::stderr().lock();
     let _ = compact_inherited_log_descriptors(
         stdout.as_fd(),
         stderr.as_fd(),

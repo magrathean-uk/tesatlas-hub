@@ -1044,6 +1044,8 @@ fn no_data_is_due_in_transaction(
                 .filter(|(id, _)| *id == event.vehicle.id)
                 .map(|(_, received_at_ms)| *received_at_ms),
         )
+        // A receipt ahead of the clock was stored before the clock was set back.
+        .filter(|evidence_ms| *evidence_ms <= decision_ms.saturating_add(K_SKEW_MS))
         .max();
     let Some(evidence_ms) = evidence_ms else {
         return Ok(false);

@@ -213,6 +213,10 @@ impl HubStore {
         }
         validate_private_store_directory(data_dir)
             .map_err(|()| StoreError::UnsafeDataDir(data_dir.to_path_buf()))?;
+        // On macOS an inherited access entry can let other users in although the
+        // mode is 0700. Cleared here, once per start, before the catalogue is made.
+        crate::platform::private_directory::clear_owned_directory_acl(data_dir)
+            .map_err(|_| StoreError::UnsafeDataDir(data_dir.to_path_buf()))?;
         let packs_dir = data_dir.join("packs");
         if packs_dir.exists() {
             validate_private_store_directory(&packs_dir)
@@ -262,6 +266,8 @@ impl HubStore {
         }
         validate_private_store_directory(&packs_dir)
             .map_err(|()| StoreError::UnsafePacksDir(packs_dir.clone()))?;
+        crate::platform::private_directory::clear_owned_directory_acl(&packs_dir)
+            .map_err(|_| StoreError::UnsafePacksDir(packs_dir.clone()))?;
         store.ensure_schema_22_noop_directory()?;
         migrate(&connection)?;
         // C6 R54, R57 (C6 section 7 item 11): the one-time identity tidy runs

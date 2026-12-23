@@ -685,6 +685,50 @@ fn broken_drive_repair_apply_p2_restart_compensates_a_withheld_repair_publicatio
     assert_agree(&mut setup);
 }
 
+/// A published head that lost a pack file says nothing about its batch: when
+/// the head cannot be built again either, the batch waits and no row is
+/// restored. The file's return settles it.
+#[test]
+fn a_truncated_pack_of_the_repaired_head_leaves_its_batch_publishing() {
+    let mut setup = setup();
+    let vehicle = setup.fixture.binding.vehicle_id;
+    hook(DriveRepairHookPoint::AfterPublication, |store| {
+        damage_kept_source(store);
+        crash(store)
+    });
+    apply_drive_repairs_bounded(&setup.fixture.store, &setup.fixture.cursor_key, &setup.fixture.gate, vehicle, NOW, 5)
+        .expect_err("the crash");
+    let batch = setup.fixture.store.drive_repair_publishing_batch(vehicle).expect("batch").expect("publishing");
+    let repaired = hub_reads(&setup.fixture);
+    let head = setup
+        .fixture
+        .store
+        .pending_physical_v3_control_admission_for_vehicle(vehicle)
+        .expect("head")
+        .expect("the published head is served");
+    let pack = setup
+        .fixture
+        .store
+        .packs_dir()
+        .join("sha256")
+        .join(format!("{}.sqlite.zst", head.manifest.chunks[0].sha256));
+    let bytes = std::fs::read(&pack).expect("pack");
+    std::fs::write(&pack, b"truncated").expect("truncate the pack");
+
+    publish_physical_after_handback(&setup.fixture.store, &setup.fixture.cursor_key, &setup.fixture.gate)
+        .expect("the start's handback publication");
+    assert_eq!(setup.fixture.store.drive_repair_publishing_batch(vehicle).expect("batch"), Some(batch));
+    assert_eq!(hub_reads(&setup.fixture), repaired, "no row is restored");
+
+    std::fs::write(&pack, bytes).expect("put the pack back");
+    publish_physical_after_handback(&setup.fixture.store, &setup.fixture.cursor_key, &setup.fixture.gate)
+        .expect("the next handback publication");
+    assert_eq!(setup.fixture.store.drive_repair_publishing_batch(vehicle).expect("batch"), None);
+    assert!(served(&setup.fixture));
+    assert_eq!(current_head(&setup.fixture), head.snapshot_id);
+    assert_agree(&mut setup);
+}
+
 /// REV-CX-T28 P2 "Protect can leave the vehicle's current physical head
 /// unservable": a protection that supersedes an active component refuses
 /// the head planned with the old layer; the protection's republication and

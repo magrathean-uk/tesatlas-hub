@@ -243,7 +243,7 @@ async fn run_macos_migration_prepared(
                 None
             } else {
                 Some(tesatlas_hub::runtime::history_refresh::HistoryRefreshSource {
-                    source_url: source_url.to_owned(),
+                    source_url: tesatlas_hub::source_db_reader::source_url_to_keep(&source, source_url),
                     source_key: import_source_key.to_owned(),
                     vehicle_id: report.vehicle_id,
                     car_id,
@@ -268,6 +268,8 @@ async fn run_macos_migration_prepared(
                 "skippedOpenDrives": report.projection.skipped_open_drives,
                 "heldOpenSessionPositions": report.projection.held_open_session_positions,
                 "detachedPositions": report.projection.detached_positions,
+                "skippedUnlocatedPositions": report.projection.skipped_unlocated_positions,
+                "clearedReadings": report.projection.cleared_readings,
                 "snapshotId": report.snapshot_id,
                 "sequence": report.sequence,
                 "cutoverUnsettled": report.cutover_unsettled,
@@ -321,6 +323,8 @@ async fn run_macos_migration_prepared(
                 "heldOpenSessionPositions": initial_report.projection.held_open_session_positions,
                 "skippedOpenDrives": initial_report.projection.skipped_open_drives,
                 "detachedPositions": initial_report.projection.detached_positions,
+                "skippedUnlocatedPositions": initial_report.projection.skipped_unlocated_positions,
+                "clearedReadings": initial_report.projection.cleared_readings,
                 "snapshotId": initial_report.snapshot_id,
                 "sequence": initial_report.sequence,
                 "profileVersion": profile.version,
@@ -393,6 +397,8 @@ async fn run_macos_migration_prepared(
                 "heldOpenSessionPositions": report.projection.held_open_session_positions,
                 "skippedOpenDrives": report.projection.skipped_open_drives,
                 "detachedPositions": report.projection.detached_positions,
+                "skippedUnlocatedPositions": report.projection.skipped_unlocated_positions,
+                "clearedReadings": report.projection.cleared_readings,
             "snapshotId": report.snapshot_id,
             "sequence": report.sequence,
             "cutoverUnsettled": report.cutover_unsettled,

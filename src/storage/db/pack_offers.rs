@@ -631,9 +631,9 @@ fn pack_offer_rows(
 }
 
 /// The digests only expired or dead offer leases name at `now_ms`: no live
-/// lease and no other reference keeps them. The encrypted backup's file walk
-/// skips them, so an object reclaim has not unlinked yet does not enter a
-/// fresh archive (issue #98 review finding 7). Empty without the lease table.
+/// lease and no other reference keeps them. The encrypted backup leaves them
+/// out of its count of leftover pack files, because reclaim removes them by
+/// itself. Empty without the lease table.
 pub(crate) fn expired_lease_only_pack_digests(
     connection: &Connection,
     now_ms: i64,

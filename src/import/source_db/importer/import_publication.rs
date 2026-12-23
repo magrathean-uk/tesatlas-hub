@@ -659,9 +659,9 @@ pub(crate) fn resume_import_publications(
     Ok(outcomes)
 }
 
-/// A missing, truncated or unauthentic pack of the current physical head is
-/// this vehicle's alone: it refuses the vehicle's publication, as it does in
-/// a handback, and never the import or repair of another one.
+/// A catalogue row that contradicts the current physical head is this
+/// vehicle's alone: it refuses the vehicle's publication, as it does in a
+/// handback, and never the import or repair of another one.
 fn checked_resume_outcome(
     result: Result<ImportPublicationOutcome, SourceDbImportError>,
 ) -> Result<ImportPublicationOutcome, SourceDbImportError> {

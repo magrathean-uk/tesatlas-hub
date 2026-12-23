@@ -315,7 +315,7 @@ printf '%s\n' \
     '' \
     'Package: tesatlas-hub' \
     "Architecture: $architecture" \
-    'Description: Self-hosted multi-car Tesla telemetry hub' > "$stage/debian/control"
+    'Description: Self-hosted multi-car vehicle telemetry hub' > "$stage/debian/control"
 runtime_dependencies=
 if [ "$binary_is_dynamic" = true ]; then
     command -v dpkg-shlibdeps >/dev/null 2>&1 || {

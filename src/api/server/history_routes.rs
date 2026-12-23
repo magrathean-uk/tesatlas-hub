@@ -58,13 +58,13 @@ const CHARGE_SAMPLE_HISTORY_TEXT: PublicHistoryText = PublicHistoryText {
 /// AND granted to the device. A malformed, non-UTF-8, nil, unknown, retired,
 /// unpublished or ungranted vehicle is the same 404 `vehicle_not_found`.
 #[allow(clippy::result_large_err)] // an axum Response is the handler error by design
-fn require_public_history_access<'a>(
+async fn require_public_history_access<'a>(
     state: &'a AppState,
     headers: &HeaderMap,
     uri: &Uri,
     text: &PublicHistoryText,
 ) -> Result<(&'a CursorKey, Uuid), Response> {
-    let device = match require_authorized_device(state, headers) {
+    let device = match authorized_device(state, headers).await {
         Ok(device) => device,
         Err(status) => return Err(device_auth_reject(status)),
     };
@@ -210,7 +210,7 @@ pub(super) async fn drives(
     parameters: Result<Query<PageQueryParameters>, QueryRejection>,
 ) -> Response {
     let (cursor_key, vehicle_id) =
-        match require_public_history_access(&state, &headers, &uri, &DRIVE_HISTORY_TEXT) {
+        match require_public_history_access(&state, &headers, &uri, &DRIVE_HISTORY_TEXT).await {
             Ok(access) => access,
             Err(response) => return response,
         };
@@ -301,7 +301,7 @@ fn with_elevation_coverage(
 pub(super) async fn drive(State(state): State<AppState>, uri: Uri, headers: HeaderMap) -> Response {
     // The query string of an item route is ignored.
     let (_, vehicle_id) =
-        match require_public_history_access(&state, &headers, &uri, &DRIVE_HISTORY_TEXT) {
+        match require_public_history_access(&state, &headers, &uri, &DRIVE_HISTORY_TEXT).await {
             Ok(access) => access,
             Err(response) => return response,
         };
@@ -348,7 +348,7 @@ pub(super) async fn drive_positions(
     parameters: Result<Query<PageQueryParameters>, QueryRejection>,
 ) -> Response {
     let (cursor_key, vehicle_id) =
-        match require_public_history_access(&state, &headers, &uri, &POSITION_HISTORY_TEXT) {
+        match require_public_history_access(&state, &headers, &uri, &POSITION_HISTORY_TEXT).await {
             Ok(access) => access,
             Err(response) => return response,
         };
@@ -430,7 +430,7 @@ pub(super) async fn charges(
     parameters: Result<Query<PageQueryParameters>, QueryRejection>,
 ) -> Response {
     let (cursor_key, vehicle_id) =
-        match require_public_history_access(&state, &headers, &uri, &CHARGE_HISTORY_TEXT) {
+        match require_public_history_access(&state, &headers, &uri, &CHARGE_HISTORY_TEXT).await {
             Ok(access) => access,
             Err(response) => return response,
         };
@@ -478,7 +478,7 @@ pub(super) async fn charge(
 ) -> Response {
     // The query string of an item route is ignored.
     let (_, vehicle_id) =
-        match require_public_history_access(&state, &headers, &uri, &CHARGE_HISTORY_TEXT) {
+        match require_public_history_access(&state, &headers, &uri, &CHARGE_HISTORY_TEXT).await {
             Ok(access) => access,
             Err(response) => return response,
         };
@@ -511,7 +511,7 @@ pub(super) async fn charge_samples(
     parameters: Result<Query<PageQueryParameters>, QueryRejection>,
 ) -> Response {
     let (cursor_key, vehicle_id) =
-        match require_public_history_access(&state, &headers, &uri, &CHARGE_SAMPLE_HISTORY_TEXT) {
+        match require_public_history_access(&state, &headers, &uri, &CHARGE_SAMPLE_HISTORY_TEXT).await {
             Ok(access) => access,
             Err(response) => return response,
         };

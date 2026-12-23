@@ -1313,7 +1313,14 @@ impl VehicleScheduler {
             vehicle.last_stored_obs_ms = Some(
                 vehicle
                     .last_stored_obs_ms
-                    .map_or(received_at_ms, |stored| stored.max(received_at_ms)),
+                    // A stored time ahead of this receipt is from before the clock was set back.
+                    .map_or(received_at_ms, |stored| {
+                        if stored > received_at_ms.saturating_add(K_SKEW_MS) {
+                            received_at_ms
+                        } else {
+                            stored.max(received_at_ms)
+                        }
+                    }),
             );
             vehicle.force_closed_at_gap = false;
             vehicle.lifecycle_stale = true;

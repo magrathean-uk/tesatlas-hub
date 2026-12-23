@@ -1001,8 +1001,7 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
     }
 
     /// `setup-fleet public-key` (M09-T18): the Hub's Fleet public key as PEM,
-    /// the key pair made on first use. The private key stays in the secrets
-    /// folder; nothing is sent.
+    /// made on first use. Its private half is not kept; nothing is sent.
     fn fleet_public_key(&self) -> Result<serde_json::Value, OperatorRefusal> {
         let pem = tesatlas_hub::auth::fleet_credentials::fleet_public_key_pem(&self.data_dir).map_err(partner_refusal)?;
         Ok(serde_json::json!({ "publicKeyPem": pem }))
@@ -1399,12 +1398,7 @@ fn open_command_credential_vault(store: HubStore, admission: std::sync::Arc<Admi
 {
     #[cfg(test)]
     if let Some(open) = COMMAND_ENTRY_OPENER.with(std::cell::Cell::get) { return open(store, admission, data); }
-    #[cfg(feature = "credential-relocation-fixture")]
-    { tesatlas_hub::CredentialVaultEntry::open_for_test(store, admission, data, true) }
-    #[cfg(not(feature = "credential-relocation-fixture"))]
-    {
     tesatlas_hub::open_credential_vault_for_entry(store, admission, data)
-    }
 }
 
 /// Serve's start, phase by phase (M08-T32): one log line per phase with its
@@ -1597,10 +1591,11 @@ async fn run_history_only_service(
 
 async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let run_started = Instant::now();
-    #[cfg(feature = "credential-relocation-fixture")]
-    credential_relocation_fixture::require_dispatch(&cli)?;
     if matches!(cli.command, Command::BackupConfigCheck) {
         return run_backup_config_check(std::io::stdin().lock());
+    }
+    if matches!(cli.command, Command::GenerateBackupPassword) {
+        return run_generate_backup_password();
     }
     // The packager reads these directly from the binary. A machine's
     // configuration must neither be required nor migrated to identify a build.
@@ -1975,13 +1970,6 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Command::Status => {
-            #[cfg(feature = "credential-relocation-fixture")]
-            tesatlas_hub::platform::r78_recording::with_fixture_backend(|backend| {
-                backend.loaded_query()?;
-                backend.pid_query()?;
-                backend.plist_decode()?;
-                Ok(())
-            })?;
             let config = HubConfig::load(&config_path)?;
             let store = HubStore::open_read_only(&config.data_dir)?;
             #[allow(unused_mut)]
@@ -2729,7 +2717,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         | Command::Repairs { .. } => {
             unreachable!("credential recovery, the purge, the backup and the repair verbs are forwarded to the running service")
         }
-        Command::VerifyBackup { .. } | Command::RestoreData { .. } | Command::BackupPassword { .. } | Command::BackupConfigCheck => {
+        Command::VerifyBackup { .. } | Command::RestoreData { .. } | Command::BackupPassword { .. } | Command::BackupConfigCheck | Command::GenerateBackupPassword => {
             unreachable!("immutable data-recovery commands return before writable Hub state")
         }
     }

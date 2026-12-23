@@ -914,6 +914,29 @@ fn design_later_106_b_fold_equals_an_independent_applier_with_imported_history()
     assert!(decoded.0.contains_key(&("charge_samples".to_owned(), 31)));
 }
 
+/// A served delta may hold a reading below zero from before such readings were
+/// cleared: the fresh base still carries it.
+#[test]
+fn a_negative_reading_in_a_served_delta_does_not_refuse_the_fresh_base() {
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let mut fragments = Vec::new();
+    let (binding, lineage) = fold_test_imported_base(&store, false, |car_id| {
+        fragments = fold_test_base_fragments(car_id, false);
+        fragments.clone()
+    });
+    let mut expected = FoldTestMirror::default();
+    expected.base(&fragments, false);
+    let mut successor = fold_test_delta(&binding);
+    let mut sample = fold_test_sample(31, 2);
+    sample.charger_actual_current = Some(-3.0);
+    successor.charge_samples = vec![sample];
+    let lineage = fold_test_import_delta(&store, &binding, &lineage, &successor);
+    expected.delta(&successor);
+    let decoded = fold_test_assert_candidate(&store, &lineage, fold_test_small_packs(), &expected);
+    assert_eq!(decoded.0[&("charge_samples".to_owned(), 31)]["charger_actual_current"], -3.0);
+}
+
 #[test]
 fn design_later_106_b_upserts_and_tombstones_across_import_and_collector_deltas() {
     let temporary = crate::private_tempdir().expect("temporary store");

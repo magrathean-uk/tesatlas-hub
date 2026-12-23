@@ -572,6 +572,7 @@ fn history_refresh_refusal(
             unavailable
         }
         SourceDbReaderError::Postgres(_) => attention(HistoryRefreshReason::SourceRefused),
+        SourceDbReaderError::SourceTlsDeclined => attention(HistoryRefreshReason::SourceTlsDeclined),
         _ => attention(HistoryRefreshReason::ImportFailed),
     }
 }
@@ -691,6 +692,10 @@ mod history_refresh_source_error_tests {
         assert_eq!(
             history_refresh_refusal(&SourceDbImportError::HistoryRefreshTimedOut),
             (HistoryRefreshOutcome::NeedsAttention, HistoryRefreshReason::RefreshTimedOut)
+        );
+        assert_eq!(
+            history_refresh_refusal(&SourceDbImportError::Reader(SourceDbReaderError::SourceTlsDeclined)),
+            (HistoryRefreshOutcome::NeedsAttention, HistoryRefreshReason::SourceTlsDeclined)
         );
         assert_eq!(
             history_refresh_refusal(&SourceDbImportError::InvalidSelectedCarId),

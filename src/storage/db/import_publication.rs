@@ -633,8 +633,8 @@ impl HubStore {
             .transpose()
     }
 
-    /// Retain the latest observation seen by a source probe. This is
-    /// status evidence only. It does not move any import or lifecycle cursor.
+    /// [`Self::record_source_recorder_observation_until`] without a clock.
+    #[cfg(test)]
     pub(crate) fn record_source_recorder_observation(
         &self,
         vehicle_id: Uuid,
@@ -644,9 +644,10 @@ impl HubStore {
         self.record_source_recorder_observation_until(vehicle_id, source_key, at_ms, i64::MAX)
     }
 
-    /// As [`Self::record_source_recorder_observation`]; a time after
-    /// `latest_ms`, the newest one the caller's clock allows, is not kept,
-    /// and a kept one that is after it gives way to an earlier time.
+    /// Retain the latest observation seen by a source probe. This is
+    /// status evidence only. It does not move any import or lifecycle cursor.
+    /// A time after `latest_ms`, the newest one the caller's clock allows, is
+    /// not kept, and a kept one that is after it gives way to an earlier time.
     pub(crate) fn record_source_recorder_observation_until(
         &self,
         vehicle_id: Uuid,

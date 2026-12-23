@@ -1647,7 +1647,7 @@ grep -Fqx "Version: 1.0.0-1+build735.abcdefghijklmnopabcdefghijklmnopabcdefgh" "
     || fail 'stable semver was not mapped to a Debian revision with the build identity'
 grep -Fqx 'Depends: adduser, ca-certificates, systemd (>= 254), libc6 (>= 2.38), libgcc-s1 (>= 3.0)' \
     "$captured_control" || fail 'amd64 shared-library dependencies missing from control'
-grep -Fqx 'Description: Self-hosted multi-car Tesla telemetry hub' "$captured_control" \
+grep -Fqx 'Description: Self-hosted multi-car vehicle telemetry hub' "$captured_control" \
     || fail 'package description does not describe multi-car support'
 : > "$strip_log"
 run_package good_arm64 arm64 || fail 'valid dynamic arm64 ELF rejected'

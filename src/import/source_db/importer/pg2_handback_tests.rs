@@ -269,16 +269,15 @@ fn resumed_import_cannot_include_a_tick_that_its_seam_never_saw() {
 }
 
 #[test]
-fn pg2_handback_damaged_first_pack_still_serves_the_next_vehicle() {
+fn pg2_handback_repairs_a_damaged_first_pack_and_serves_the_next_vehicle() {
     check_damaged_first_pack(false);
 }
 
 /// M08-T19: a pack of the current head whose bytes changed (same length)
-/// fails the first state lookup's digest check of that head, before any
-/// emission or comparison and as the last thing the run does; nothing is
-/// published.
+/// fails the first state lookup's digest check. The hand-back then publishes
+/// a complete successor without reading that head again.
 #[test]
-fn handback_refuses_a_damaged_pack_of_the_current_head() {
+fn handback_replaces_a_head_with_a_damaged_pack() {
     let (fixture, _root, env) = planned_then_refused(true);
     let head = current_snapshot(&fixture);
     let sha256: String = fixture
@@ -310,67 +309,33 @@ fn handback_refuses_a_damaged_pack_of_the_current_head() {
     std::fs::set_permissions(&path, permissions).expect("restore permissions");
     let damaged = sha256.clone();
     reset_check_counters();
-    // The vehicle publisher must still return the exact integrity error.
-    // Only the outer sweep translates this refusal to a per-vehicle outcome.
     let result = publish_vehicle_after_handback(
         &fixture.store,
         &fixture.cursor_key,
         &fixture.gate,
         fixture.binding.vehicle_id,
     );
-    assert!(
-        matches!(
-            result,
-            Err(SourceDbImportError::PhysicalPublication(
-                crate::physical_publication::SourceDbPhysicalPublicationError::Store(
-                    crate::db::StoreError::PhysicalV3AdmissionConflict
-                )
-            ))
-        ),
-        "a damaged pack of the current head is refused: {result:?}"
+    assert_eq!(
+        result.expect("a damaged pack does not block the next head"),
+        published(PhysicalV3PublicationKind::Rotation)
     );
-    // The check this test names refused it: the first state lookup, before
-    // any emission or comparison, hashed the damaged pack first and failed,
-    // and nothing ran after it. Whether the damaged bytes would decompress
-    // does not matter: no later reader runs.
     let log = crate::hub_pack::verifications();
     let failed: Vec<_> = log.iter().filter(|verification| !verification.ok).collect();
     assert_eq!(failed.len(), 1, "{log:#?}");
     assert_eq!(failed[0].place, "admission-pack-digest");
     assert_eq!(failed[0].object, damaged);
-    let first_hash = log.iter().position(|verification| {
-        verification.place == "admission-pack-digest" && verification.object == damaged
-    });
-    assert_eq!(
-        first_hash,
-        Some(log.len() - 1),
-        "the first hash of that pack refused it, last: {log:#?}"
-    );
     assert!(
-        !log.iter().any(|verification| matches!(
-            verification.place,
-            "stage-emit" | "compare" | "context-copy" | "pack-decode" | "pack-reader"
-        )),
-        "no emission, comparison or pack read precedes the refusal: {log:#?}"
+        !log.iter().any(|verification| verification.place == "compare"),
+        "no changed set is attempted from a damaged head: {log:#?}"
     );
-    assert_eq!(current_snapshot(&fixture), head, "nothing is published");
-    assert_eq!(
-        handback(&fixture),
-        HandbackPhysicalOutcome::Withheld("the current physical head failed admission".into())
-    );
-    assert_eq!(
-        current_snapshot(&fixture),
-        head,
-        "a sweep also refuses the damaged pack"
-    );
-    assert_eq!(
-        PhysicalClient::bootstrap(&env, &fixture).err(),
-        Some(axum::http::StatusCode::NOT_ACCEPTABLE)
-    );
+    assert_ne!(current_snapshot(&fixture), head, "the successor is published");
+    assert!(!current_head_has_a_changed_set(&fixture));
+    PhysicalClient::bootstrap(&env, &fixture).expect("the successor is served");
+    assert_eq!(handback(&fixture), HandbackPhysicalOutcome::Current);
 }
 
 #[test]
-fn split_handback_damaged_first_pack_still_serves_the_next_vehicle() {
+fn split_handback_repairs_a_damaged_first_pack_and_serves_the_next_vehicle() {
     check_damaged_first_pack(true);
 }
 
@@ -394,6 +359,16 @@ fn check_damaged_first_pack(split: bool) {
             &VehicleDescriptor::new(account.source_id, CAR.to_string()),
             T,
             first,
+        )
+        .unwrap();
+    // Its import stored the same drive, so its own hand-back restates nothing.
+    store
+        .open()
+        .unwrap()
+        .execute(
+            "INSERT INTO materialised_drives(vehicle_id, drive_id, car_id, drive_json)
+             SELECT ?1, drive_id, car_id, drive_json FROM materialised_drives WHERE vehicle_id = ?2",
+            params![first.to_string(), fixture.binding.vehicle_id.to_string()],
         )
         .unwrap();
     let binding = ProjectionBinding {
@@ -453,12 +428,21 @@ fn check_damaged_first_pack(split: bool) {
     .expect("vehicle-local pack damage does not end handback");
     assert_eq!(outcomes.len(), 2);
     assert_eq!(outcomes[0].0, first);
-    assert!(matches!(
-        outcomes[0].1,
-        HandbackPhysicalOutcome::Withheld(_)
-    ));
-    assert!(store.physical_v3_current_head_served(first).is_err());
-    assert_eq!(std::fs::read(path).unwrap(), b"truncated");
+    assert!(
+        matches!(outcomes[0].1, HandbackPhysicalOutcome::Published(_)),
+        "the damaged head is published again: {:?}",
+        outcomes[0].1
+    );
+    assert_eq!(
+        store.physical_v3_current_head_served(first).unwrap(),
+        Some(true)
+    );
+    assert!(
+        store
+            .pending_physical_v3_admission_for_vehicle(first)
+            .expect("every pack of the head verifies")
+            .is_some()
+    );
     assert_eq!(
         outcomes[1],
         (
@@ -473,11 +457,12 @@ fn check_damaged_first_pack(split: bool) {
     );
 }
 
-/// A damaged pack of one vehicle's current head refuses that vehicle's
-/// interrupted publication and keeps its intent. The resume that every import
-/// and repair runs first still succeeds, so the other vehicles go on.
+/// A catalogue row that contradicts one vehicle's current head refuses that
+/// vehicle's interrupted publication and keeps its intent. The resume that
+/// every import and repair runs first still succeeds, so the other vehicles
+/// go on.
 #[test]
-fn a_damaged_pack_refuses_one_resumed_import_and_not_the_sweep() {
+fn an_inconsistent_head_row_refuses_one_resumed_import_and_not_the_sweep() {
     let fixture = fixture();
     let root = crate::private_tempdir().expect("stage root");
     publish_kept(&fixture, root.path(), "base", &base_history(), None);
@@ -495,25 +480,20 @@ fn a_damaged_pack_refuses_one_resumed_import_and_not_the_sweep() {
         ),
     );
     let head = current_snapshot(&fixture);
-    let sha256: String = fixture
+    let changed = fixture
         .store
         .open()
         .expect("catalogue")
-        .query_row(
-            "SELECT sha256 FROM pending_physical_v3_packs WHERE snapshot_id = ?1 ORDER BY ordinal LIMIT 1",
+        .execute(
+            "UPDATE pending_physical_v3_packs SET compressed_bytes = compressed_bytes + 1
+              WHERE snapshot_id = ?1 AND ordinal = 0",
             params![head.to_string()],
-            |row| row.get(0),
         )
-        .expect("a pack of the head");
-    let path = fixture
-        .store
-        .packs_dir()
-        .join("sha256")
-        .join(format!("{sha256}.sqlite.zst"));
-    std::fs::write(&path, b"truncated").expect("damage the pack");
+        .expect("contradict the head's manifest");
+    assert_eq!(changed, 1);
 
     let resumed = resume_import_publications(&fixture.store, &fixture.cursor_key, &fixture.gate)
-        .expect("one vehicle's damaged pack does not end the resume");
+        .expect("one vehicle's inconsistent head does not end the resume");
     assert!(
         matches!(
             resumed.as_slice(),

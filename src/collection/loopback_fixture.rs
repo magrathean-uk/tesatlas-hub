@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
 //! Synthetic loopback issuer, Owner API and stream peer for retained journeys.
 use std::sync::{Arc,Mutex,atomic::{AtomicBool,AtomicI64,AtomicUsize,Ordering}};
 use futures_util::{SinkExt,StreamExt};

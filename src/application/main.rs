@@ -59,9 +59,7 @@ use tesatlas_hub::{
         SchemaCompatibilityError,
     },
 };
-#[cfg(not(feature = "credential-relocation-fixture"))]
 use std::io::IsTerminal;
-#[cfg(not(feature = "credential-relocation-fixture"))]
 use tracing_subscriber::EnvFilter;
 
 #[cfg(unix)]

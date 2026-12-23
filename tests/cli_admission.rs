@@ -1704,7 +1704,7 @@ fn setup_fleet_refusals_are_the_contract_lines() {
     let oversized = vec![b' '; 5000];
     let token: &[u8] = br#"{"accessToken":"access-0001"}"#;
     let begin: &[u8] = br#"{"clientId":"fleet-client-0001","region":"eu","redirectUri":"https://owner.example/fleet/callback"}"#;
-    let redeem: &[u8] = br#"{"code":"code-0001","redirectUri":"https://owner.example/fleet/callback","clientId":"fleet-client-0001","clientSecret":"fleet-secret-value-0001","region":"eu","binding":"6f1c2a52-7d7e-4b8e-9a39-2d1f6b0c4e11"}"#;
+    let redeem: &[u8] = br#"{"code":"code-0001","redirectUri":"https://owner.example/fleet/callback","clientId":"fleet-client-0001","clientSecret":"fleet-secret-value-0001","region":"eu","binding":"6f1c2a52-7d7e-4b8e-9a39-2d1f6b0c4e11","state":"synthetic-state-0001"}"#;
     let register: &[u8] = br#"{"clientId":"synthetic-client","clientSecret":"fleet-secret-value-0001","domain":"synthetic.example.test","region":"eu"}"#;
     // The command checks the sign-in settings with the sign-in's own error,
     // whose text already starts with its code (present behaviour, M09-T24
@@ -1919,6 +1919,25 @@ fn history_only_serve_refuses_a_failed_handback_before_binding() {
         assert_eq!(count(), 1);
     }
     assert_eq!(hub.endpoint.connections(), 0);
+}
+
+/// The Mac app and the owner take the password from standard output, before a
+/// configuration exists: it is the only line there.
+#[test]
+fn generate_backup_password_prints_one_password_without_a_configuration() {
+    let hub = Hub::new();
+    let printed = || {
+        let output = hub.run_at(&hub.path("absent.toml"), &["generate-backup-password"], b"", &[]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(output.stderr.is_empty(), "{}", stderr(&output));
+        stdout(&output)
+    };
+    let first = printed();
+    let groups: Vec<&str> = first.strip_suffix('\n').expect("one line").split('-').collect();
+    assert_eq!(groups.len(), 8);
+    assert!(groups.iter().all(|group| group.len() == 4 && group.bytes().all(|byte| byte.is_ascii_alphanumeric())));
+    assert_ne!(printed(), first, "each password is new");
+    assert!(!hub.data().exists() && !hub.path("absent.toml").exists(), "nothing is saved");
 }
 
 #[test]

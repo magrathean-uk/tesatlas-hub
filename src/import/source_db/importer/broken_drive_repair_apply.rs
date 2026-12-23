@@ -224,7 +224,9 @@ fn settle_drive_repair_batch(
     use crate::db::DriveRepairSettlement;
     publish_physical_heads_after_handback(store, cursor_key, publication_gate)?;
     drive_repair_hook(store, DriveRepairHookPoint::AfterPublication)?;
-    let served = store.physical_v3_current_head_served(vehicle_id)? == Some(true);
+    // A head that lost a pack file says nothing about the batch: the error
+    // leaves it publishing until the head can be read or built again.
+    let served = store.physical_v3_intact_head_served(vehicle_id)? == Some(true);
     let compensation =
         match store.settle_drive_repair_batch(publication_gate, vehicle_id, batch_id, served, now_ms)? {
             DriveRepairSettlement::Complete => {

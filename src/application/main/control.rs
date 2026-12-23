@@ -16,6 +16,11 @@ fn main() -> ExitCode {
     let code = runtime.block_on(hub_main());
     let budget = tesatlas_hub::runtime::shutdown::ShutdownBudget::process();
     if budget.is_stopping() {
+        // A token exchange that was already sent is waited for past the budget: its
+        // answer replaces the login's refresh token and comes only once.
+        if !budget.wait_for_token_exchanges(&tesatlas_hub::runtime::shutdown::TokenExchanges::process()) {
+            tracing::warn!("a token exchange did not finish before the Hub stopped");
+        }
         runtime.shutdown_timeout(budget.remaining_total());
     } else {
         drop(runtime);
@@ -79,6 +84,11 @@ async fn run_cli(cli: Cli) -> ExitCode {
     #[cfg(target_os = "macos")]
     if matches!(&cli.command, Command::Serve) {
         tesatlas_hub::macos_launch_agent::compact_inherited_logs();
+        // A service can run for months: keep its log files short meanwhile.
+        let _ = std::thread::Builder::new().name("log-compaction".to_owned()).spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_secs(6 * 60 * 60));
+            tesatlas_hub::macos_launch_agent::compact_inherited_logs();
+        });
     }
     let kind = match &cli.command {
         Command::Migrate { .. } => dev::Kind::Import,

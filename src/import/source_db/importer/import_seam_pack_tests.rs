@@ -537,15 +537,17 @@ impl Client {
         }
     }
 
-    /// No two drives overlap by more than the seam's slack: the client
-    /// holds each session once.
+    /// No two drives overlap by more than the seam's slack, or by half of a
+    /// short one: the client holds each session once.
     fn assert_each_session_once(&self, at: &str) {
         let drives: Vec<_> = self.drives.iter().collect();
         for (index, (a, (a_start, a_end))) in drives.iter().enumerate() {
             for (b, (b_start, b_end)) in &drives[index + 1..] {
                 let overlap = a_end.min(b_end) - a_start.max(b_start);
+                let shorter = (*a_end - *a_start).min(*b_end - *b_start);
                 assert!(
-                    overlap <= SEAM_SLACK_MS,
+                    overlap <= SEAM_SLACK_MS
+                        && (shorter > SEAM_SLACK_MS || overlap <= 0 || overlap * 2 < shorter),
                     "{at}: drives {a} and {b} are the same session"
                 );
             }

@@ -783,7 +783,7 @@ pub(crate) fn publish_physical_handback(
             let Some(batch) = store.drive_repair_publishing_batch(vehicle_id)? else {
                 continue;
             };
-            let served = match store.physical_v3_current_head_served(vehicle_id) {
+            let served = match store.physical_v3_intact_head_served(vehicle_id) {
                 Err(StoreError::PhysicalV3AdmissionConflict) => {
                     tracing::warn!(%vehicle_id, batch, "repair settlement awaits a valid physical head");
                     continue;
@@ -819,8 +819,10 @@ fn handback_clock_ms() -> Result<i64, crate::physical_publication::SourceDbPhysi
         .ok_or(crate::physical_publication::SourceDbPhysicalPublicationError::Clock)
 }
 
-// A missing, truncated or unauthentic pack refuses its own vehicle. Keep
-// all other errors (including catalogue I/O) fatal to the sweep.
+// An inconsistent catalogue row or a blocked rotation that does not verify
+// refuses its own vehicle. A missing or damaged pack of a public head does
+// not: the hand-back publishes that head again. Keep all other errors
+// (including catalogue I/O) fatal to the sweep.
 fn handback_admission_conflict(error: &SourceDbImportError) -> bool {
     matches!(
         error,

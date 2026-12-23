@@ -39,6 +39,16 @@ pub(in crate::auth) fn power_observer(observer: Option<Box<dyn FnMut(&str, Optio
 
 #[cfg(test)]
 pub(crate) struct FixtureExclusion;
+/// The key of a registered wait. The vault holds its `secrets/` folder by its
+/// resolved path, and a Mac's temporary folder lies behind the `/var` link. The
+/// parent is resolved, since the folder itself may not exist yet.
+#[cfg(test)]
+fn wait_key(path: &Path) -> std::path::PathBuf {
+    path.parent()
+        .zip(path.file_name())
+        .and_then(|(parent, name)| Some(parent.canonicalize().ok()?.join(name)))
+        .unwrap_or_else(|| path.to_owned())
+}
 /// The outcome of the fixture exclusion's next check of one secrets directory, in
 /// place of the immediate answer: a test stands in for the wait of tmutil there
 /// (M04-T08). Keyed by the directory, so parallel tests do not see each other's.
@@ -48,7 +58,7 @@ pub(crate) type ExclusionWait = Box<dyn FnOnce() -> Result<ExclusionState, Crede
 static EXCLUSION_WAITS: Mutex<std::collections::BTreeMap<std::path::PathBuf, ExclusionWait>> = Mutex::new(std::collections::BTreeMap::new());
 #[cfg(test)]
 pub(crate) fn wait_in_next_exclusion(secrets: &Path, wait: ExclusionWait) {
-    EXCLUSION_WAITS.lock().expect("exclusion waits").insert(secrets.to_owned(), wait);
+    EXCLUSION_WAITS.lock().expect("exclusion waits").insert(wait_key(secrets), wait);
 }
 /// The wait of the next durability sync of `path`, in place of the sync's own
 /// (M04-T09): the catalogue path for the credential connection's barrier, the
@@ -61,7 +71,7 @@ pub(crate) type SyncWait = Box<dyn FnOnce() -> bool + Send>;
 static SYNC_WAITS: Mutex<std::collections::BTreeMap<std::path::PathBuf, SyncWait>> = Mutex::new(std::collections::BTreeMap::new());
 #[cfg(test)]
 pub(crate) fn wait_in_next_sync(path: &Path, wait: SyncWait) {
-    SYNC_WAITS.lock().expect("sync waits").insert(path.to_owned(), wait);
+    SYNC_WAITS.lock().expect("sync waits").insert(wait_key(path), wait);
 }
 /// A key rotation a previous process published and did not finish (M04-T09): the
 /// next opening resumes it.
@@ -80,7 +90,7 @@ pub(crate) fn before_next_reseal(control: Box<dyn FnOnce()>) {
 /// Runs the registered wait of `path`, if any: `true` when the sync then fails.
 #[cfg(test)]
 pub(crate) fn sync_wait(path: &Path) -> bool {
-    let wait = SYNC_WAITS.lock().expect("sync waits").remove(path);
+    let wait = SYNC_WAITS.lock().expect("sync waits").remove(&wait_key(path));
     wait.is_some_and(|wait| wait())
 }
 #[cfg(test)]
@@ -99,7 +109,7 @@ pub(crate) fn legacy_vault(store: &HubStore, data: &Path) -> Arc<CredentialVault
 #[cfg(test)]
 impl BackupExclusion for FixtureExclusion {
     fn ensure_excluded(&self, secrets: &Path) -> Result<ExclusionState, CredentialKeyError> {
-        let wait = EXCLUSION_WAITS.lock().expect("exclusion waits").remove(secrets);
+        let wait = EXCLUSION_WAITS.lock().expect("exclusion waits").remove(&wait_key(secrets));
         if let Some(wait) = wait { return wait(); }
         #[cfg(target_os = "macos")] { Ok(ExclusionState::Verified) }
         #[cfg(not(target_os = "macos"))] { Ok(ExclusionState::NotApplicable) }

@@ -376,11 +376,17 @@ fn h8_backup_above_the_threshold_uses_the_hubs_own_scratch_and_restores_equal() 
 fn h8_scratch_on_another_filesystem_is_refused_before_copying() {
     let hub = hub();
     let Ok(other) = tempfile::Builder::new().prefix("h8-other-").tempdir_in("/dev/shm") else {
-        eprintln!("skipped: /dev/shm is not writable here");
+        assert!(
+            std::env::var_os("TESATLAS_HUB_ALLOW_SKIPPED_TESTS").is_some(),
+            "/dev/shm is not writable; set TESATLAS_HUB_ALLOW_SKIPPED_TESTS to go without this check"
+        );
         return;
     };
     if fs::metadata(other.path()).unwrap().dev() == fs::metadata(hub.data()).unwrap().dev() {
-        eprintln!("skipped: /dev/shm is on the data directory's filesystem");
+        assert!(
+            std::env::var_os("TESATLAS_HUB_ALLOW_SKIPPED_TESTS").is_some(),
+            "/dev/shm is on the data directory's filesystem; set TMPDIR to another one, or set TESATLAS_HUB_ALLOW_SKIPPED_TESTS to go without this check"
+        );
         return;
     }
     fs::set_permissions(other.path(), fs::Permissions::from_mode(0o700)).unwrap();

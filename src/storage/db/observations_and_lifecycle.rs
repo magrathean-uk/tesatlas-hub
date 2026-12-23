@@ -576,7 +576,8 @@ impl HubStore {
                 payload_json=excluded.payload_json
              WHERE excluded.observed_at_ms > current_observations.observed_at_ms
                 OR (excluded.observed_at_ms = current_observations.observed_at_ms
-                    AND excluded.payload_sha256 != current_observations.payload_sha256)"
+                    AND excluded.payload_sha256 != current_observations.payload_sha256)
+                OR current_observations.observed_at_ms > ?8"
                 ),
                 params![
                     input.vehicle_id.to_string(),
@@ -586,6 +587,8 @@ impl HubStore {
                     received_at_ms,
                     digest.as_bytes().as_slice(),
                     payload,
+                    // A row dated ahead of this receipt is from before the clock was set back.
+                    received_at_ms.saturating_add(crate::lifecycle::K_SKEW_MS),
                 ],
             )
             .map_err(StoreError::AppendObservation)?;
@@ -793,6 +796,14 @@ impl HubStore {
                 .map_err(|_| StoreError::InvalidLifecycleSession)?,
             None => crate::lifecycle::OpenSessionState::new(),
         };
+        // A watermark ahead of this receipt was written before the clock was set
+        // back. Kept, it would refuse every reachability report until the clock
+        // reaches it again.
+        if state.last_observed_at_ms.is_some_and(|at| {
+            at > received_at_ms.saturating_add(crate::lifecycle::K_SKEW_MS)
+        }) {
+            state.last_observed_at_ms = Some(input.observed_at_ms.min(received_at_ms));
+        }
         // Incremental path: no full open-child rehydrate per observation.
         let observations = observations_after_id_in_transaction(
             transaction,

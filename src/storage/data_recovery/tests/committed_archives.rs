@@ -8,8 +8,6 @@
 // Never write them again: an archive that no longer opens is the finding. When
 // the format or the data schema changes, add one more. Synthetic data only.
 
-use std::io::Write as _;
-
 use super::*;
 use crate::data_recovery::{
     EncryptedBackupRequest,

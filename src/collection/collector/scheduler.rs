@@ -2537,6 +2537,12 @@ impl VehicleScheduler {
         view: LifecycleView,
         last_stored_obs_ms: Option<i64>,
     ) {
+        // A receipt ahead of the clock was stored before the clock was set back.
+        // Its true time is unknown, so the wait for new evidence starts now.
+        let wall_ms = self.wall_or_last();
+        let last_stored_obs_ms = last_stored_obs_ms.map(|stored| {
+            if stored > wall_ms.saturating_add(K_SKEW_MS) { wall_ms } else { stored }
+        });
         if let Some(vehicle) = self.vehicles.get_mut(&id) {
             vehicle.lifecycle = Some(view);
             vehicle.lifecycle_stale = false;

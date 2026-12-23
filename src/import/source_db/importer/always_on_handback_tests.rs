@@ -95,7 +95,7 @@ fn always_on_seal_brings_a_collected_drive_to_1_4_clients() {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .expect("one always-on coverage row");
-    assert_eq!((opened, closed, digest.as_str()), (T, T + 45 * MINUTE, "always-on"));
+    assert_eq!((opened, closed, digest.as_str()), (T, T + 40 * MINUTE + 1, "always-on"));
     assert_eq!(handback(&fixture), published(PhysicalV3PublicationKind::Rotation));
     assert_eq!(existing.sync(&env, &fixture), "physical_changed_set");
     assert_eq!(existing.mirror.drives.keys().copied().collect::<Vec<_>>(), vec![10, h1]);

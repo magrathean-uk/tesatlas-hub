@@ -47,8 +47,8 @@ const FLEET_REFUSAL_CODES: &[&str] = &[
     // begin and redeem.
     "setup_input_invalid", "source_credential_disabled", "sign_in_settings_invalid", "window_closed",
     "sign_in_busy", "collector_still_running", "sign_in_unavailable", "discovery_selection_invalid",
-    "sign_in_binding_invalid", "sign_in_expired", "sign_in_material_invalid", "sign_in_code_reused",
-    "sign_in_refused", "sign_in_answer_invalid", "fleet_scope_missing_vehicle_device_data",
+    "sign_in_binding_invalid", "sign_in_state_mismatch", "sign_in_expired", "sign_in_material_invalid",
+    "sign_in_code_reused", "sign_in_refused", "sign_in_answer_invalid", "fleet_scope_missing_vehicle_device_data",
     "fleet_scope_missing_vehicle_location", "fleet_scopes_missing", "fleet_token_claims_invalid",
     "sign_in_stored_unconfirmed", "setup_marker_unavailable",
     // The vault's codes.

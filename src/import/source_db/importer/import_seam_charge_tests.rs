@@ -445,7 +445,8 @@ impl ChargeClient {
         }
     }
 
-    /// No two charges overlap by more than the seam's slack.
+    /// No two charges overlap by more than the seam's slack, or by half of a
+    /// short one.
     pub(super) fn assert_each_charge_once(&self, at: &str) {
         let charges: Vec<_> = self.charges.iter().collect();
         for (index, (a, (a_start, a_end))) in charges.iter().enumerate() {
@@ -453,8 +454,10 @@ impl ChargeClient {
                 let a_end = a_end.unwrap_or(*a_start);
                 let b_end = b_end.unwrap_or(*b_start);
                 let overlap = a_end.min(b_end) - a_start.max(b_start);
+                let shorter = (a_end - *a_start).min(b_end - *b_start);
                 assert!(
-                    overlap <= SEAM_SLACK_MS,
+                    overlap <= SEAM_SLACK_MS
+                        && (shorter > SEAM_SLACK_MS || overlap <= 0 || overlap * 2 < shorter),
                     "{at}: charges {a} and {b} are the same session"
                 );
             }

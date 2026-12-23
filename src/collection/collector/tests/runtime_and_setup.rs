@@ -1658,7 +1658,8 @@ impl M09T19FleetRig {
             let binding = crate::auth::credential_sign_in::begin_fleet_sign_in_with_stub_for_test(&entry, begin.as_bytes(), token_url.as_str())
                 .expect("begin");
             let redeem = json!({"code": format!("m09-t19-{}", Uuid::new_v4()), "redirectUri": "https://owner.example/fleet/callback", "clientId": "m09-t19-client",
-                "clientSecret": "m09-t19-secret", "region": "eu", "binding": binding.id().to_string()}).to_string();
+                "clientSecret": "m09-t19-secret", "region": "eu", "binding": binding.id().to_string(),
+                "state": binding.returned_state_for_test()}).to_string();
             let mut held = Some(binding);
             crate::auth::credential_sign_in::exchange_fleet_code_with_stub_for_test(&entry, &mut held, redeem.as_bytes(), token_url.as_str())
                 .await

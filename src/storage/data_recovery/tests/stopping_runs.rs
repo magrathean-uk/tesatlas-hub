@@ -7,7 +7,6 @@
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::{cell::RefCell, rc::Rc};
 use std::{
-    io::Write as _,
     process::Stdio,
     sync::{
         Arc,

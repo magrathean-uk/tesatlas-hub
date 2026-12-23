@@ -321,7 +321,10 @@ fn direct_successor_reconciles_imported_drives_and_preserves_live_only_rows() {
     let removed = import_materialised_test_drive(8, 10, 5.0);
     let (vehicle, binding, mut car, base) =
         direct_materialised_base(&store, &[first.clone(), removed.clone()]);
-    let live_only = import_materialised_test_drive(99, binding.selected_car_id, 9.0);
+    let mut live_only = import_materialised_test_drive(99, binding.selected_car_id, 9.0);
+    // An hour later: at the time of an imported drive it would be the same session.
+    live_only.start_date_ms += 60 * 60 * 1_000;
+    live_only.end_date_ms += 60 * 60 * 1_000;
     let live_json = serde_json::to_string(&live_only).expect("serialize live-only drive");
     store
         .open()

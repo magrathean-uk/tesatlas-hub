@@ -920,6 +920,7 @@ fn mixed() -> (HubCoverage, Store, SourceRows) {
         .concat(),
         imported_drives: vec![40, 41],
         imported_charges: vec![70],
+        ..HubRows::default()
     });
     hub.links.drives.insert(43, hub_id(1));
     let source = SourceRows {

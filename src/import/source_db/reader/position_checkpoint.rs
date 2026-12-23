@@ -2136,9 +2136,9 @@ fn position_checkpoint_statements_cover_aligned_bounded_windows() {
 }
 
 /// G4 repro. Point TESATLAS_HUB_W07_TEST_SOURCE at the disposable two-car
-/// fixture with the scale history (`run-w05-fixture.sh` probe
-/// `w07-range-probe` shape) and set TESATLAS_HUB_CHECKPOINT_TEST_LIMIT_MS to
-/// a limit that one whole-car statement exceeds on that host.
+/// fixture with the scale history (`scripts/test-history-postgres.sh` makes
+/// one) and set TESATLAS_HUB_CHECKPOINT_TEST_LIMIT_MS to a limit that one
+/// whole-car statement exceeds on that host.
 #[cfg(test)]
 #[tokio::test]
 #[ignore = "needs the disposable two-car PostgreSQL fixture with the scale history"]

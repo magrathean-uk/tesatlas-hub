@@ -132,6 +132,33 @@ fn a_discovery_dated_ahead_of_the_clock_does_not_hide_the_next_state() {
 }
 
 #[test]
+fn a_car_falls_asleep_after_the_clock_is_set_back() {
+    const HOUR: i64 = 3_600_000;
+    let temp = crate::private_tempdir().expect("temp directory");
+    let store = HubStore::initialize(temp.path()).expect("store initializes");
+    let (source, vehicle) = test_registered_vehicle(&store);
+    for (state, at_ms) in [("online", 9 * HOUR), ("asleep", 4 * HOUR)] {
+        store
+            .accept_owner_observation_and_lifecycle(
+                &ObservationInput {
+                    source_id: source.source_id,
+                    vehicle_id: vehicle.vehicle_id,
+                    observed_at_ms: at_ms,
+                    payload: serde_json::json!({
+                        "record_type": "owner_api_discovery_v1",
+                        "source_vehicle_state": state
+                    }),
+                },
+                at_ms,
+                1,
+            )
+            .expect("discovery");
+        let view = store.collector_lifecycle_snapshot(vehicle.vehicle_id).expect("view");
+        assert_eq!(view.last_reach.as_deref(), Some(state));
+    }
+}
+
+#[test]
 fn observations_are_time_ordered_and_query_is_bounded() {
     let temp = crate::private_tempdir().expect("temp directory");
     let store = HubStore::initialize(temp.path()).expect("store initializes");

@@ -137,6 +137,8 @@ pub enum HistoryRefreshReason {
     RefreshTimedOut,
     /// The source answered with an SQL error (permissions, statement timeout).
     SourceRefused,
+    /// The source declined TLS although it must use it; it is not read in clear.
+    SourceTlsDeclined,
     /// The data volume lacks the room a background rebuild needs.
     InsufficientFreeSpace,
     /// The JSON read model is ahead of the App's sync packs (an incremental
@@ -170,6 +172,7 @@ impl HistoryRefreshReason {
             Self::BasisChanged => "basis_changed",
             Self::RefreshTimedOut => "refresh_timed_out",
             Self::SourceRefused => "source_refused",
+            Self::SourceTlsDeclined => "source_tls_declined",
             Self::InsufficientFreeSpace => "insufficient_free_space",
             Self::SyncPacksBehind => "sync_packs_behind",
             Self::RebuildCrashed => "rebuild_crashed",

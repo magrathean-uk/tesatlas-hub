@@ -391,22 +391,10 @@ where
     .await
 }
 
-/// How long a graceful shutdown waits for a token exchange that had started (C5
-/// R33a, Codex R06): the 60-second bound of the token request itself (headers and
-/// body included) plus a five-second allowance for the completion that follows the
-/// answer. It is not a total deadline of the synchronous store work the completion
-/// then does, and it proves no platform acceptance.
-const FLEET_EXCHANGE_SHUTDOWN_WAIT: Duration = Duration::from_secs(65);
-
-/// The least shutdown allowance the service definitions give the Hub (C5 R33a): the
-/// settlement fits inside it, and the token request fits inside the settlement.
-const SERVICE_SHUTDOWN_ALLOWANCE: Duration = Duration::from_secs(90);
-
-const _: () = assert!(
-    crate::fleet_api::FLEET_TOKEN_REQUEST_MAX_TIMEOUT.as_secs()
-        < FLEET_EXCHANGE_SHUTDOWN_WAIT.as_secs()
-        && FLEET_EXCHANGE_SHUTDOWN_WAIT.as_secs() < SERVICE_SHUTDOWN_ALLOWANCE.as_secs()
-);
+/// How long the settlement waits for a token exchange that had started (C5 R33a,
+/// Codex R06). It is the process stop's own limit, which is checked against the token
+/// request and the service definitions where it is defined.
+const FLEET_EXCHANGE_SHUTDOWN_WAIT: Duration = crate::runtime::shutdown::TOKEN_EXCHANGE_STOP_WAIT;
 
 /// What waiting for a Fleet token exchange at shutdown came to (C3 R8, C5 R23, B2
 /// clarification 3). The settlement returns its actual outcome instead of dropping

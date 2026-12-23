@@ -585,6 +585,26 @@ async fn history_two_car_late_close_preserves_both_heads_when_commit_aborts() {
             (freshness.latest_drive_end_ms, freshness.latest_charge_end_ms),
         )
     };
+    // The same rows again put back a pack file that the head has lost.
+    let head = store.pending_physical_v3_control_admission_for_vehicle(vehicle)
+        .expect("physical lookup").expect("served physical head");
+    let pack = store.packs_dir().join("sha256")
+        .join(format!("{}.sqlite.zst", head.manifest.chunks[0].sha256));
+    std::fs::remove_file(&pack).expect("lose a pack of the head");
+    let again = import_selected_history_snapshot_from_postgres_with_schema_22_and_progress(
+        &store, &source, &password, &cursor_key, &request, limits, Default::default(),
+    )
+    .await
+    .expect("an unchanged history with a lost pack");
+    assert!(again.import.skipped);
+    assert!(pack.is_file(), "the pack is built again");
+    assert_eq!(
+        store.pending_physical_v3_control_admission_for_vehicle(vehicle)
+            .expect("physical lookup").expect("served physical head"),
+        head,
+        "clients keep the head they hold"
+    );
+
     let old = visible(&store);
     assert_eq!(old.1, [1101]);
     assert_eq!(old.2, [1201]);

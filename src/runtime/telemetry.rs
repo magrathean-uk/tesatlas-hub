@@ -118,7 +118,7 @@ pub const KNOWN_CODES: &[&str] = &[
     "access_refused", "saved_source_invalid", "password_unreadable", "cursor_key_unavailable",
     "clock_unavailable", "different_history", "no_stored_checkpoint", "checkpoint_unavailable",
     "history_too_large", "too_many_changes", "basis_changed", "refresh_timed_out", "source_refused",
-    "insufficient_free_space", "sync_packs_behind", "rebuild_crashed", "import_failed",
+    "source_tls_declined", "insufficient_free_space", "sync_packs_behind", "rebuild_crashed", "import_failed",
     // Collector classes, operations and providers.
     "store", "post_clear_scrub", "Legacy", "Fleet", "legacy", "fleet",
     // SQLite journal modes.

@@ -1206,6 +1206,9 @@ async fn import_pass(
     let reuse_physical_head = if unchanged_history
         && successor
         && source.verifies_history_role()
+        // A head with a missing or truncated pack is not reused: this import
+        // publishes it again.
+        && store.physical_v3_current_head_served(vehicle.vehicle_id)? == Some(true)
         && let Some(stage) = physical_stage.as_mut()
         && let Some(current) =
             store.pending_physical_v3_control_admission_for_vehicle(vehicle.vehicle_id)?

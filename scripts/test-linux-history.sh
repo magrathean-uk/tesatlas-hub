@@ -12,6 +12,7 @@
 # blocks marked "<!-- journey: NAME -->" in docs/guides/install-debian.md and docs/releases/upgrade.md
 # are extracted and executed as written, as root, after the guide's settings block. Only the
 # documented placeholders (addresses, ports, passwords) are set. It checks:
+#   sign-out and key rotation with the packaged configuration (root is refused, the service user is not),
 #   TLS-off import of car 101 only, verify-full import, service enable, /readyz, drives and charges
 #   through the paired API, a fixture advance appearing once after a refresh, stop and catch-up,
 #   kill -9 restart, a true reboot, encrypted backup, verify and restore to scratch (equal IDs,
@@ -293,6 +294,38 @@ yes_no "no python3 dependency" '! grep "^Depends:" "$OUT/install-facts.txt" | gr
 yes_no "the packaged binary is stripped" 'grep -q "^symbols: stripped" "$OUT/install-facts.txt"' "$(grep '^binary bytes' "$OUT/install-facts.txt")"
 yes_no "the unit is installed under /usr/lib/systemd/system" 'grep -q "^/usr/lib/systemd/system/tesatlas-hub.service" "$OUT/install-facts.txt"' "path"
 yes_no "the service is installed disabled and stopped" 'grep -q "^enabled=disabled active=inactive" "$OUT/install-facts.txt"' "as documented"
+
+# ---------------------------------------------------------------------------------------------
+step "sign-out and key rotation, which the history-only configuration refuses, with the packaged one"
+# Every line ends up in the log and the checks read them there. Whatever the answers are, the data
+# folder is put back as the package left it, and the service is stopped, for the steps that follow.
+gr <<'EOF' 2>&1 | tee "$OUT/credential-control.log"
+program=/usr/bin/tesatlas-hub
+config=/etc/tesatlas-hub/config.toml
+unit=tesatlas-hub.service
+hub() { runuser -u tesatlas -- "$program" --config "$config" "$@" </dev/null; }
+cp -a /var/lib/tesatlas-hub /root/data.installed
+hub bootstrap
+systemctl start "$unit"
+for _ in $(seq 60); do
+  curl -s -m 5 -o /dev/null http://127.0.0.1:8080/healthz && { echo "the service answers"; break; }
+  sleep 2
+done
+before=$(systemctl show -p MainPID --value "$unit")
+"$program" --config "$config" control sign-out </dev/null; echo "root sign-out rc=$?"
+echo "after root: $(systemctl is-active "$unit") pid=$([ "$(systemctl show -p MainPID --value "$unit")" = "$before" ] && echo same || echo changed)"
+systemctl stop "$unit"
+hub control sign-out; echo "sign-out rc=$?"
+hub control rotate-credential-key; echo "rotation rc=$?"
+echo "at the end: $(systemctl is-active "$unit")"
+systemctl reset-failed "$unit" 2>/dev/null
+find /var/lib/tesatlas-hub -mindepth 1 -delete
+cp -a /root/data.installed/. /var/lib/tesatlas-hub/
+rm -rf /root/data.installed
+EOF
+yes_no "root is refused and the running service goes on" 'grep -qx "the service answers" "$OUT/credential-control.log" && grep -qx "root sign-out rc=1" "$OUT/credential-control.log" && grep -qx "after root: active pid=same" "$OUT/credential-control.log"' "$(grep -E '^(root sign-out|after root)' "$OUT/credential-control.log" | tr '\n' ' ')"
+yes_no "the service user signs a stopped Hub out" 'grep -q "\"status\":\"signed_out\"" "$OUT/credential-control.log" && grep -qx "sign-out rc=0" "$OUT/credential-control.log"' "$(grep '^sign-out rc' "$OUT/credential-control.log")"
+yes_no "the service user's key rotation reaches the key store of a stopped Hub, which has no key without a login" 'grep -q "keyring_missing: " "$OUT/credential-control.log" && grep -qx "rotation rc=1" "$OUT/credential-control.log" && grep -qx "at the end: inactive" "$OUT/credential-control.log"' "$(grep -E '^(rotation rc|at the end)' "$OUT/credential-control.log" | tr '\n' ' ')"
 
 # ---------------------------------------------------------------------------------------------
 step "history-only configuration, reader password, TLS off: source-check and first import"

@@ -1411,7 +1411,8 @@ async fn m09_t19_fleet_sign_in(store: &HubStore, data: &Path) {
     let begin = serde_json::json!({"clientId": "m09-t19-client", "region": "eu", "redirectUri": "https://owner.example/fleet/callback"}).to_string();
     let binding = crate::auth::credential_sign_in::begin_fleet_sign_in_with_stub_for_test(&entry, begin.as_bytes(), &token).expect("begin");
     let redeem = serde_json::json!({"code": format!("m09-t19-{}", uuid::Uuid::new_v4()), "redirectUri": "https://owner.example/fleet/callback",
-        "clientId": "m09-t19-client", "clientSecret": "m09-t19-secret", "region": "eu", "binding": binding.id().to_string()}).to_string();
+        "clientId": "m09-t19-client", "clientSecret": "m09-t19-secret", "region": "eu", "binding": binding.id().to_string(),
+        "state": binding.returned_state_for_test()}).to_string();
     let mut held = Some(binding);
     crate::auth::credential_sign_in::exchange_fleet_code_with_stub_for_test(&entry, &mut held, redeem.as_bytes(), &token)
         .await
