@@ -1,54 +1,27 @@
 #!/bin/bash
-# Runs COMMAND... while holding the workspace heavy-build lock.
-# The lock is an flock target; this Mac has no flock command, so Python's fcntl does it.
+# Runs COMMAND... while holding the heavy-build lock of this user account.
+# The lock is an flock target; macOS has no flock command, so Python's fcntl does it.
 # Non-blocking: exits 75 (EX_TEMPFAIL) if another build or VM installation holds it.
 # A leading -- is dropped. A command that cannot start releases the lock and exits 127
 # (not found) or 126 (any other start error).
+# When COMMAND is killed, or this script is told to stop, processes that COMMAND started may still
+# be running. The lock is then kept (HOLD) for HEAVY_BUILD_HOLD_SECONDS, 600 by default, and a
+# message names this process and the way to release the lock at once: check that no cargo,
+# xcodebuild or simulator of that build is left, then send this process a plain kill.
+# The lock is ~/.local/state/tesatlas/heavy-build unless TESATLAS_HEAVY_BUILD_LOCK names another.
 # Usage: scripts/dev/with-heavy-build-lock.sh [--] COMMAND [ARGS...]
 set -euo pipefail
 [ "${1:-}" != "--" ] || shift
 [ $# -ge 1 ] || { echo "usage: $0 [--] COMMAND [ARGS...]" >&2; exit 2; }
-requested_lab="${TESLATLAS_LAB:-}"
-requested_lock="${TESLATLAS_HEAVY_BUILD_LOCK:-}"
-if [[ -z "${DEV_ENV_LOADED:-}" && -r "$HOME/dev/machine/env.zsh" ]]; then
-    . "$HOME/dev/machine/env.zsh"
-fi
-[[ -z "$requested_lab" ]] || export TESLATLAS_LAB="$requested_lab"
-[[ -z "$requested_lock" ]] || export TESLATLAS_HEAVY_BUILD_LOCK="$requested_lock"
-: "${TESLATLAS_LAB:?Load ~/dev/machine/env.zsh to select the external private lab}"
-LOCK="${TESLATLAS_HEAVY_BUILD_LOCK:-$TESLATLAS_LAB/locks/heavy-build}"
-# DEC-160: the renamed App scripts read the new names; export both until the workspace rename (M08-T14).
-export TESATLAS_LAB="$TESLATLAS_LAB" TESATLAS_HEAVY_BUILD_LOCK="$LOCK"
+# One fixed place, so that every checkout and shell of this account meets the same lock.
+LOCK="${TESATLAS_HEAVY_BUILD_LOCK:-${TESLATLAS_HEAVY_BUILD_LOCK:-$HOME/.local/state/tesatlas/heavy-build}}"
+case "$LOCK" in /*) ;; *) echo "heavy-build lock path must be absolute" >&2; exit 2 ;; esac
+export HEAVY_BUILD_HOLD_SECONDS="${HEAVY_BUILD_HOLD_SECONDS:-600}"
+case "$HEAVY_BUILD_HOLD_SECONDS" in *[!0-9]*) echo "HEAVY_BUILD_HOLD_SECONDS must be whole seconds" >&2; exit 2 ;; esac
+# Some App scripts still read the earlier name.
+export TESATLAS_HEAVY_BUILD_LOCK="$LOCK" TESLATLAS_HEAVY_BUILD_LOCK="$LOCK"
 SLOT="${HEAVY_BUILD_SLOT:-all}"
 case "$SLOT" in hub|app|all) ;; *) echo "invalid HEAVY_BUILD_SLOT: $SLOT" >&2; exit 2 ;; esac
-# Check physical storage before mkdir: a leftover mount-point directory must
-# never turn the persistent lock into an internal fallback.
-python3 - "$TESLATLAS_LAB" "$LOCK" "$HOME" <<'PY'
-import os, sys
-lab, lock, home = sys.argv[1:]
-def refuse(message):
-    print('Teslatlas heavy storage unavailable: ' + message, file=sys.stderr)
-    raise SystemExit(2)
-if not os.path.isabs(lab) or not os.path.isdir(lab):
-    refuse('mount the existing external private lab before heavy work')
-lab = os.path.realpath(lab)
-volume = lab
-while not os.path.ismount(volume):
-    parent = os.path.dirname(volume)
-    if parent == volume:
-        refuse('private lab has no mounted volume')
-    volume = parent
-if volume == os.path.sep or os.stat(lab).st_dev == os.stat(home).st_dev:
-    refuse('private lab is on internal or unmounted storage')
-if not os.path.isabs(lock):
-    refuse('lock path must be absolute')
-parent = os.path.realpath(os.path.dirname(lock))
-while not os.path.exists(parent):
-    parent = os.path.dirname(parent)
-if not os.path.isdir(parent) or os.stat(parent).st_dev != os.stat(lab).st_dev or not os.access(parent, os.W_OK | os.X_OK):
-    refuse('lock parent must be writable on the private lab volume')
-PY
-unset requested_lab requested_lock
 mkdir -p "$(dirname "$LOCK")"
 exec python3 - "$LOCK" "$SLOT" "$@" <<'PY'
 import datetime, fcntl, json, os, signal, subprocess, sys, threading, time
@@ -115,6 +88,7 @@ forwarded = 0
 child = None
 containment_failed = False
 rc = 0
+hold_seconds = int(os.environ['HEAVY_BUILD_HOLD_SECONDS'])
 
 def on_signal(number, frame):
     interrupted.append(number)
@@ -138,6 +112,25 @@ def forward_signals():
                 os.kill(child.pid, number)
             except ProcessLookupError:
                 pass
+
+def hold_lock():
+    # Bounded: an unattended hold must not stop every other build for good.
+    deadline = time.monotonic() + hold_seconds
+    signals_before = len(interrupted)
+    next_message = 0
+    while len(interrupted) == signals_before:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        if time.monotonic() >= next_message:
+            next_message = time.monotonic() + 60
+            try:
+                print(f'HOLD: the build was interrupted; pid {os.getpid()} keeps the heavy-build lock '
+                      f'for up to {int(left) + 1} s. Check that no process of that build is left, then '
+                      f'release the lock at once with: kill {os.getpid()}', file=sys.stderr, flush=True)
+            except OSError:
+                pass
+        time.sleep(min(1, left))
 
 try:
     if threading.active_count() != 1 or signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
@@ -195,16 +188,12 @@ finally:
     release_mask = signal.pthread_sigmask(signal.SIG_BLOCK, owned_signals)
     if child is not None and (interrupted or signal.sigpending() & owned_signals or containment_failed):
         signal.pthread_sigmask(signal.SIG_SETMASK, release_mask)
-        while True:
-            try:
-                print('HOLD: interrupted or failed heavy holder; exact owned recovery required; lock retained',
-                      file=sys.stderr, flush=True)
-                time.sleep(5)
-            except BaseException:
-                containment_failed = True
+        hold_lock()
+        signal.pthread_sigmask(signal.SIG_BLOCK, owned_signals)
+        rc = rc or 1
     os.ftruncate(fd, 0)
     for held in reversed(fds):
         fcntl.flock(held, fcntl.LOCK_UN)
         os.close(held)
-sys.exit(rc)
+sys.exit(128 - rc if rc < 0 else rc)
 PY

@@ -5,6 +5,7 @@ here="$(cd "$(dirname "$0")" && pwd -P)"
 shim="$here/codex-shim"
 T="$(mktemp -d "${TMPDIR:-/tmp}/codex-shim-test.XXXXXX")" || exit 1
 trap 'rm -rf "$T"' EXIT
+T="$(cd "$T" && pwd -P)"  # the shim prints physical paths, and TMPDIR is behind a symlink on a Mac
 fail=0
 ok() { echo "ok - $1"; }
 bad() { echo "FAIL - $1"; fail=1; }

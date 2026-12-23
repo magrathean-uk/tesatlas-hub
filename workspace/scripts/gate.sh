@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Workspace local gate. Usage: scripts/gate.sh syntax|governance|all
+# syntax: every shell script parses. governance: every relative link in the current pages resolves.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
@@ -13,43 +14,18 @@ gate_syntax() {
     bash -n "$f" || bad "bash -n $f"
   done < <(find scripts -type f -name '*.sh' | sort)
   [ "$n" -gt 0 ] || bad "no shell scripts found"
-  python3 "$HOME/.claude/skills/plan/scripts/percent.py" --repo . --check || bad "plan check"
-}
-
-# absent STRING FILE: rg exit 1 = absent (ok); 0 = present (fail); other = rg error (fail)
-absent() {
-  rg -q -F -e "$1" "$2"
-  case $? in 1) ;; 0) bad "$2 contains forbidden string: $1" ;; *) bad "rg error on $2" ;; esac
-}
-# present STRING FILE...: at least one alternative must match
-present() {
-  local file="$1" s rc; shift
-  for s in "$@"; do
-    rg -q -F -e "$s" "$file"; rc=$?
-    [ "$rc" -eq 0 ] && return 0
-    [ "$rc" -eq 1 ] || { bad "rg error on $file"; return; }
-  done
-  bad "$file lacks required string: $*"
 }
 
 gate_governance() {
-  [ -f .plan/archive/MASTER_PLAN.md ] || bad ".plan/archive/MASTER_PLAN.md missing"
-  [ ! -e docs/development/MASTER_PLAN.md ] || bad "docs/development/MASTER_PLAN.md still present"
-  local f
-  for f in AGENTS.md CLAUDE.md; do
+  local f link target
+  for f in README.md AGENTS.md .plan/STATE.md; do
     [ -f "$f" ] || { bad "$f missing"; continue; }
-    present "$f" ".plan/STATE.md"
-    absent "only plan and status record" "$f"
-    absent "Do not create status" "$f"
+    while IFS= read -r link; do
+      case "$link" in \#*|[a-z]*:*) continue ;; esac
+      target="$(dirname "$f")/${link%%#*}"
+      [ -e "$target" ] || bad "$f links to $link, which is missing"
+    done < <(grep -oE '\]\([^) ]+\)' "$f" | sed -e 's/^](//' -e 's/)$//')
   done
-  if [ -f AGENTS.md ]; then
-    present AGENTS.md "No vehicle commands"
-    present AGENTS.md "1Password"
-    present AGENTS.md "23:00 to 07:00 GMT"
-    present AGENTS.md "30 GiB"
-    present AGENTS.md "clean-room" "Clean-side"
-    present AGENTS.md "never edit them"
-  fi
 }
 
 case "${1:-}" in

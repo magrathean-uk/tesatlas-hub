@@ -1,2 +1,1 @@
-# Known-red Hub gates on main 06e1ecf0 (9 Dec 2026). One name per line; shrink to empty (I3).
-layout  # src/import/source_db/importer.rs is 3008 lines (limit 3000); backlog: green-main Hub slice (split the file)
+# Known-red Hub gates. One name per line, with a backlog note after "#"; keep it empty when main is green.
