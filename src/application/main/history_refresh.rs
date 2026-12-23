@@ -120,7 +120,10 @@ fn start_history_service_refresh(
                     stop.clone(),
                 )
                 .await
-                .map(|report| (HistoryRefreshOutcome::Current, !report.skipped, notes.unexplained_edit))
+                .map(|report| {
+                    tesatlas_hub::runtime::history_refresh::record_rows_left_out(&store, &report);
+                    (HistoryRefreshOutcome::Current, !report.skipped, notes.unexplained_edit)
+                })
                 .map_err(|error| {
                     let (outcome, reason) = history_refresh_refusal(&error);
                     (outcome, reason, Some(error.to_string()))
@@ -448,6 +451,7 @@ async fn run_selected_history_pipeline(
     let reporter = SourceDbMigrationProgressReporter::new(move |event: SourceDbMigrationProgressEvent| {
         progress.update(event.phase, event.completed_rows, event.total_rows);
     });
+    let counted = store.clone();
     let run = run_at_low_priority(stop, move |stop, priority| async move {
         tracing::info!(
             cpu_lowered = priority.cpu_lowered,
@@ -475,6 +479,7 @@ async fn run_selected_history_pipeline(
                 cutover_unsettled = selected.import.cutover_unsettled,
                 "history rebuild published a new history"
             );
+            tesatlas_hub::runtime::history_refresh::record_rows_left_out(&counted, &selected.import);
             RebuildRun::Succeeded
         }
         LowPriorityRun::Done(Err(error)) => {

@@ -35,6 +35,14 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   waits for recovery instead of being replaced by a new one.
 - On a Mac, a Hub that an update, full diagnostics or a change of address lookup
   stopped is started again after a crash of the app or a failed restart.
+- Signing in again works when the credential key file is damaged: the Hub keeps the
+  file under another name and makes a new key.
+- A car that was never imported no longer has its whole history loaded into memory for
+  each new head. A change between online, asleep and offline alone starts at most one
+  new head an hour; a closed drive or charge still publishes at once.
+- The telemetry receiver, which no configuration could turn on, is gone with its
+  internal route. A Fleet Hub whose terrain worker fails at start now names that worker
+  instead of the collector heartbeat.
 
 ### Check these after the upgrade
 
@@ -104,6 +112,12 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   no longer names its account, server, database or car.
 - The catalogue no longer keeps a second copy of every recorded row: a storage reclaim
   removes the published journal rows that nothing reads again.
+- `status` counts the rows that a history refresh left out because a figure is missing,
+  in `historyFreshness.rowsLeftOut`.
+- `repairs check-now` and `repairs summary` give the number of broken drives that the
+  check found and did not repair, by reason, in `refused`, and the Mac panel no longer
+  calls that nothing to repair. The Hub cannot yet repair a history that only an import
+  brought; see [History repairs](../guides/history-repairs.md).
 
 ### Backups
 
@@ -115,6 +129,8 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   network share, where nothing is removed.
 - An encrypted restore reads the packs back once instead of three times, uses no more
   memory for a long history, and names the staging that a killed one left behind.
+- A failed or cancelled `backup` names the unfinished files that stay. Removing an old
+  backup no longer reads every kept one again.
 
 ### Mac app
 
@@ -125,6 +141,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   configuration before the app saves it. The app and its service are signed with the
   hardened runtime, which keeps other programs' code out of the service that reads the
   backup password.
+- The app no longer contains Tesla's command proxy and telemetry receiver, which the Hub
+  could never start. `scripts/build-macos-app.sh` no longer needs Go, and `TESATLAS_GO`,
+  `--check-go-toolchain` and `--check-go-toolchain-chain` are gone.
 
 ### API, clients and Docker
 
@@ -188,18 +207,7 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
   API for polling only. `status` no longer reports `edgeDelivery` and `doctor` no longer
   reports an `edge` collector block. The source-run `edge` development mode and the
   `edge-test-faults` feature are gone.
-- The receiver route is stricter and keeps more: uppercase-only VINs, exact envelope keys,
-  alert and error events kept (and kept through later pruning) without touching current
-  state, accumulator state kept across restarts, connection boundaries enforced, and the energy counter filled only by
-  `DCChargingEnergyIn`. Unchanged vehicle identities cause no registration writes.
-- The receiver orders and de-duplicates the observations it stores by the newest
-  event time its accumulator has seen, not by the drive timestamp or the Hub's receipt
-  time. This keeps a delayed drive record that arrives after a newer charge record.
-  Records stored before this change used the older key, so on an upgraded Hub the first
-  records after the upgrade may be skipped until vehicle time passes the last
-  receipt-time key already stored.
-- A Hub that serves the receiver route refuses `offline_drive_timeout_seconds = 0` with
-  a startup error instead of answering every vehicle and connectivity POST with 503.
+- Unchanged vehicle identities cause no registration writes.
 - The collector-less publication task counts and logs one vehicle's failed store read
   once (with the Hub vehicle identifier) and goes on to the next vehicle; an error of the
   whole pass is logged once per back-off step. A v74 migration step that fails for any

@@ -15,6 +15,3 @@ pub mod schema;
 pub mod seam;
 pub mod source;
 pub mod stage;
-
-// The store still names the changed-set writer through this module.
-pub(crate) use crate::sync::physical_delta_pack;

@@ -304,6 +304,32 @@ fn status_reports_recorder_freshness_alongside_history_refresh() {
     }));
 }
 
+#[test]
+fn status_counts_the_rows_a_history_refresh_left_out() {
+    use tesatlas_hub::config::ImportSourceMode;
+    let (temporary, store) = private_hub();
+    seed_car(&store);
+    let mut config = load(temporary.path(), "history.toml", "interval_seconds = 0");
+    config.import_source.mode = ImportSourceMode::HistoryOnly;
+    let freshness = |now_ms| status(temporary.path(), &config, now_ms)["historyFreshness"].clone();
+    assert!(freshness(NOW_MS).get("rowsLeftOut").is_none(), "nothing was counted yet");
+
+    let vehicle = store.published_vehicles().expect("vehicles")[0].vehicle_id;
+    sql(&store)
+        .execute(
+            "INSERT INTO hub_metadata(key, value) VALUES (?1, ?2)",
+            params![
+                format!("history_rows_left_out:{vehicle}"),
+                r#"{"positions":2,"updates":1,"chargeSamples":0}"#,
+            ],
+        )
+        .expect("stored counts");
+    assert_eq!(
+        freshness(NOW_MS)["rowsLeftOut"],
+        serde_json::json!({ "positions": 2, "updates": 1, "chargeSamples": 0 }),
+    );
+}
+
 /// A downgrade to an earlier build of the same schema keeps its data, and its
 /// `status` must still read what a later build stored: a field it does not know
 /// in the refresh row, an outcome or reason it does not know, and a rebuild

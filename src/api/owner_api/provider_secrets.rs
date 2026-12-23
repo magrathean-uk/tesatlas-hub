@@ -80,7 +80,8 @@ pub struct ProviderSecrets<'a> {
 }
 
 impl<'a> ProviderSecrets<'a> {
-    /// No live secret is known (Fleet Telemetry ingest): the scrub is a no-op.
+    /// No live secret is known: the scrub is a no-op. For tests.
+    #[cfg(test)]
     pub(crate) fn none() -> Self {
         Self {
             secrets: Vec::new(),

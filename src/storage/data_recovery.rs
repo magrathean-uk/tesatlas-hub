@@ -2650,7 +2650,7 @@ pub(crate) use backup_admission::{FolderRepair, dedicated_folder_fix, folder_rep
 #[cfg(test)]
 pub(crate) use archive_crypto::KdfParams as TestKdfParams;
 #[cfg(test)]
-pub(crate) use encrypted_backup::test_hooks::{Action as TestHookAction, clear_hook as clear_test_hook, set_hook as set_test_hook};
+pub(crate) use encrypted_backup::test_hooks::{Action as TestHookAction, set_hook as set_test_hook};
 pub use encrypted_backup::{
     EncryptedBackupReport, EncryptedBackupRequest, EncryptedBackupSpaceNeeds,
     RETENTION_INCOMPLETE, RETENTION_UNPROTECTED, create_encrypted_backup, encrypted_backup_space_needs, restore_encrypted_backup,

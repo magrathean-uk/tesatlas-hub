@@ -39,8 +39,7 @@ use crate::collection::window::{
     WindowStatus,
 };
 use crate::import::source_db::importer::{HandbackRunFile, HandbackRunGuard};
-// The store still names the stop through this module.
-pub(crate) use crate::runtime::build_stop::HandbackBuildStop;
+use crate::runtime::build_stop::HandbackBuildStop;
 
 /// Login-keychain service holding the Hub's consumption anchor (ruling R3).
 pub const HUB_ANCHOR_SERVICE: &str = "Tesatlas Hub Window";
@@ -2332,8 +2331,13 @@ impl RepairControl {
         use crate::runtime::broken_drive_repair::{PassOutcome, VehicleStep};
         let vehicle = self.indexed_vehicle(vehicle)?;
         let scheduler = Arc::clone(&self.scheduler);
+        let store = self.store.clone();
         self.spawn("check_now", vehicle, move || match scheduler.run_now(vehicle) {
-            Ok(VehicleStep::Ran(PassOutcome::NoChange)) => Ok(json!({ "outcome": "no_change" })),
+            Ok(VehicleStep::Ran(PassOutcome::NoChange)) => match store.drive_repair_refusals(vehicle) {
+                Ok(refused) if refused.is_empty() => Ok(json!({ "outcome": "no_change" })),
+                Ok(refused) => Ok(json!({ "outcome": "no_change", "refused": refused })),
+                Err(_) => Err(REPAIR_STORE.to_owned()),
+            },
             Ok(VehicleStep::Ran(PassOutcome::Repaired { batch_id })) => {
                 Ok(json!({ "outcome": "repaired", "batchId": batch_id }))
             }
@@ -2559,6 +2563,10 @@ impl RepairControl {
             .store
             .drive_repair_summary(vehicle)
             .map_err(|error| repair_store_refusal(&error))?;
+        let refused = self
+            .store
+            .drive_repair_refusals(vehicle)
+            .map_err(|error| repair_store_refusal(&error))?;
         let schedule = self
             .scheduler
             .status(vehicle)
@@ -2579,6 +2587,7 @@ impl RepairControl {
             "suppressed": summary.suppressed,
             "protected": summary.protected,
             "attested": summary.attested,
+            "refused": refused,
             "schedule": Self::schedule_json(&schedule),
             "runningJob": running,
         }))

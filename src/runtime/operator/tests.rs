@@ -2181,6 +2181,19 @@ mod repair_controls {
     }
 
     #[test]
+    fn broken_drive_repair_control_check_now_reports_what_the_plan_refused() {
+        let repairs = repairs();
+        // Two days on, the drive that would take the pieces has long been closed.
+        repairs.store.plan_drive_repairs(repairs.vehicle, NOW + 48 * 60 * MINUTE).expect("plan");
+        let receipt = repairs
+            .call(OperatorRequest::RepairCheckNow { vehicle: repairs.id() })
+            .expect("receipt");
+        let done = repairs.settled(&receipt);
+        assert_eq!(done["result"], json!({ "outcome": "no_change", "refused": { "not_import_owned": 2 } }));
+        assert_eq!(repairs.summary()["refused"], json!({ "not_import_owned": 2 }));
+    }
+
+    #[test]
     fn broken_drive_repair_control_one_running_job_per_vehicle() {
         let repairs = repairs();
         repairs.runner.hold();

@@ -184,7 +184,11 @@ fn build_status_report(
         let binding = selected.map(|id| store.v2_projection_binding(id)).transpose()?;
         let mut freshness = store.history_freshness(binding.as_ref(), now_ms)?;
         freshness.rebuild = store.history_rebuild_state().ok().and_then(|state| state.status(now_ms));
-        report["historyFreshness"] = serde_json::to_value(freshness)?;
+        let mut freshness = serde_json::to_value(freshness)?;
+        if let Some(left_out) = selected.and_then(|id| store.history_rows_left_out(id).ok().flatten()) {
+            freshness["rowsLeftOut"] = serde_json::to_value(left_out)?;
+        }
+        report["historyFreshness"] = freshness;
     }
     // Refused credentials are kept until the owner removes them (DEC-083);
     // status names the command while any is kept.
@@ -924,10 +928,11 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
         let report = owner_setup(
             &self.custody,
             &*self.kick,
-            || open_command_credential_vault(
+            || sign_in::open_credential_vault_for_sign_in(
                 self.store.clone(),
                 std::sync::Arc::clone(&self.admission),
                 &self.data_dir,
+                open_command_credential_vault,
             ),
             |entry| run_owner_exchange(|| async {
                 // A test build's journey doubles name a loopback token
@@ -982,7 +987,12 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
         let report = with_vault_custody(
             &self.custody,
             &*self.kick,
-            || open_command_credential_vault(self.store.clone(), std::sync::Arc::clone(&self.admission), &self.data_dir),
+            || sign_in::open_credential_vault_for_sign_in(
+                self.store.clone(),
+                std::sync::Arc::clone(&self.admission),
+                &self.data_dir,
+                open_command_credential_vault,
+            ),
             |entry| {
                 let binding = sign_in::begin_fleet_sign_in(entry, input.0.as_bytes())?;
                 let report = serde_json::json!({
@@ -1058,7 +1068,12 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
         let report = fleet_setup(
             &self.custody,
             &*self.kick,
-            || open_command_credential_vault(self.store.clone(), std::sync::Arc::clone(&self.admission), &self.data_dir),
+            || sign_in::open_credential_vault_for_sign_in(
+                self.store.clone(),
+                std::sync::Arc::clone(&self.admission),
+                &self.data_dir,
+                open_command_credential_vault,
+            ),
             // The input, with the client secret, is wiped as soon as the
             // exchange returns, before the discovery runs (review N5).
             move |entry| {
@@ -2383,10 +2398,10 @@ async fn run_with_store(
             request.scratch_budget_bytes = config.backup.scratch_budget_bytes;
             request.scratch_directory = config.backup.scratch_directory.as_deref();
             let needs = tesatlas_hub::data_recovery::encrypted_backup_space_needs(&store, &request)
-                .map_err(|error| backup_refusal(&store, error))?;
+                .map_err(|error| offline_backup_refusal(&store, &request, error))?;
             eprintln!("{}", backup_space_needs_text(&needs));
             let report = tesatlas_hub::data_recovery::create_encrypted_backup(&store, &request)
-                .map_err(|error| backup_refusal(&store, error))?;
+                .map_err(|error| offline_backup_refusal(&store, &request, error))?;
             println!("{}", serde_json::to_string(&report)?);
         }
         StoreCommand::BackupPlaintextDirectory { destination } => {

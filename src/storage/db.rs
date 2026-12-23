@@ -94,6 +94,7 @@ pub(crate) const EXPORT_OUTBOX_VEHICLE_PAGE: usize = 256;
 
 /// Record type of a receiver alert or error event kept as one raw observation
 /// (G2-6 6A S5). It has no current row and the processed-row prune keeps it.
+#[cfg(test)]
 pub(crate) const RECEIVER_EVENT_RECORD_TYPE: &str = "fleet_telemetry_event_v1";
 
 /// The read API is deliberately capped so callers cannot accidentally turn a
@@ -453,11 +454,6 @@ pub(crate) struct StoreCounts {
 
 #[cfg(test)]
 impl StoreCounts {
-    /// Every connection this store opened, writable or read-only.
-    pub(crate) fn opens(self) -> usize {
-        self.writable_opens + self.read_only_opens
-    }
-
     /// Both registration implementations together.
     pub(crate) fn registration_calls(self) -> usize {
         self.source_registration_calls + self.vehicle_registration_calls

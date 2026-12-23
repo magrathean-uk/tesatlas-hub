@@ -419,6 +419,9 @@ impl HubStore {
     /// must be [`RECEIVER_EVENT_RECORD_TYPE`]; it has no current row and is not
     /// delivered to the lifecycle. A replay of the same event (same vehicle,
     /// event time and payload) inserts nothing.
+    /// Nothing records such events any more; tests use it to store the rows an
+    /// older Hub left.
+    #[cfg(test)]
     pub(crate) fn append_event_observation_in_transaction(
         transaction: &Transaction<'_>,
         input: &ObservationInput,

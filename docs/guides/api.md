@@ -23,6 +23,7 @@ and 1.1.0 profiles have been retired and are no longer part of the protocol pack
 - Health (`GET /healthz`), readiness (`GET /readyz`) and the registered discovery route are intentionally unauthenticated on TLS and loopback, including automatic HEAD. Their response fields remain public for the Mac app, serving check and phone. Browser access still follows CORS admission.
 - `POST /v1/pairings/{pairing_id}/claim` is the sole unauthenticated mutation
   and accepts only a live, single-use invitation.
+- The Hub takes no Fleet Telemetry push and has no route for it.
 - Ordinary request bodies are capped at 4 KiB. Concurrency and handler time are
   bounded. The routes that need no bearer have request limits of their own, and
   a pairing claim must send its body within 5 seconds, so a device that is not
