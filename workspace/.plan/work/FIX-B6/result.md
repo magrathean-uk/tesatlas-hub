@@ -1,0 +1,7 @@
+## RESULT FIX-B6
+status: partial
+summary: The only P2 (#53: every projected seam batch stayed in memory until publication) is fixed in 005deed9. Each projected batch is now written to an anonymous temporary file before the next is read, and pack writing and finalisation read back one batch at a time. New test: staged_seam_sync_keeps_only_the_batch_being_projected_in_memory. Unverified: the one lane run (job-rr) never got a heavy slot (exit 124), so nothing was compiled or tested, including the fail-before run. Review repair notes added to .plan/work/FIX-B6/notes.md.
+changes: src/storage/db/import_seam_publication.rs, src/import/source_db/importer/seam_ahead.rs, src/storage/db/tests/live_sync.rs; notes in .plan/work/FIX-B6/notes.md, verify script at hub/.plan/work/FIX-B6/verify-review-repair.sh
+verification: run-job job-rr (day-lane: fail-before test, cargo check --locked --all-targets, cargo test --locked --lib staged_seam_sync import_seam_pack_tests seam_repair_packs_tests window_rebind) not run: no slot within 1200 s (exit 124); rustfmt --check not usable (the files already differ from default rustfmt); compile reviewed by reading only
+risks: Not compiled; the lead should run verify-review-repair.sh, clippy and the gates. The temporary file goes in the process temp directory: unnamed, mode 0600, never in the Hub-private import spool. The waiting backlog still costs disk space, and the pack-count check still runs after staging.
+questions_for_g: none

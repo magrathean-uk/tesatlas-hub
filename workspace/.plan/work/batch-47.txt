@@ -1,0 +1,2 @@
+# Hub batch 47 (day-safe, read-only): REV-M05-R5 receipt linkage for M05 row 5 (f576e79).
+--task REV-M05-R5 --role terra --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M05-R5.md --inplace --tags size:S --timeout 5400

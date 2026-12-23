@@ -1,0 +1,2 @@
+# Hub batch 83 (day, no builds): CLS-V1 round 5, DEC-043 addendum for 4 records.
+--task CLS-V1 --role terra --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CLS-V1.md --inplace --tags size:S --timeout 3600

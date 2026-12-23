@@ -1,0 +1,17 @@
+utc: 2026-11-21T13:59:30Z
+task: M03-T27a
+role: terra
+dry-run: no
+launcher: claude-2 (--account)
+model: sonnet (MODELS.md)
+effort: high (--effort)
+placement: branch
+round: 1 (rung 1)
+worktree: /Volumes/4TB/dev/worktrees/hub/M03-T27a (will create branch task/M03-T27a-t27a from main)
+branch: task/M03-T27a-t27a
+cwd: /Volumes/4TB/dev/worktrees/hub/M03-T27a
+timeout: 7200
+max-turns: 120
+budget: 10 (--budget)
+max-lines: 150 (role terra)
+command: cd /Volumes/4TB/dev/worktrees/hub/M03-T27a && run-job --timeout 7200 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M03-T27a/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\ PLAN_HEAVY_WAIT=\"\$4\"\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 4\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/M03-T27a /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M03-T27a/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M03-T27a/stderr.txt 600 claude-2 -p --model sonnet --effort high --max-turns 120 --max-budget-usd 10 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M03-T27a < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M03-T27a/brief.md

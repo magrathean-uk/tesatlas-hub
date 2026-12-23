@@ -1,0 +1,18 @@
+utc: 2026-11-19T17:23:58Z
+task: TM450-PIN
+role: sol
+dry-run: no
+launcher: claude-4 (--account)
+model: claude-opus-5-5 (MODELS.md)
+effort: high (default medium raised to the sol floor)
+placement: branch
+round: 1 (rung 1)
+rounds-ok: evidence correction and live co-check
+worktree: /Volumes/4TB/dev/worktrees/hub/TM450-PIN (exists, reuse on task/TM450-PIN-tm450)
+branch: task/TM450-PIN-tm450
+cwd: /Volumes/4TB/dev/worktrees/hub/TM450-PIN
+timeout: 14400
+max-turns: 80
+budget: 12 (--budget)
+max-lines: 60 (role sol)
+command: cd /Volumes/4TB/dev/worktrees/hub/TM450-PIN && run-job --timeout 14400 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/TM450-PIN/job-2 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/TM450-PIN /Users/owner/dev/source/teslatlas-service/hub/.plan/work/TM450-PIN/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/TM450-PIN/stderr.txt claude-4 -p --model claude-opus-5-5 --effort high --max-turns 80 --max-budget-usd 12 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/TM450-PIN < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/TM450-PIN/brief.md

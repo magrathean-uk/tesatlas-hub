@@ -1,0 +1,18 @@
+utc: 2026-11-19T08:56:40Z
+task: FIX-B1
+role: terra
+dry-run: no
+launcher: claude-1 (--account)
+model: claude-sonnet-5-5 (MODELS.md)
+effort: medium (default)
+placement: branch
+round: 1 (rung 1)
+rounds-ok: rerun after seat login expiry
+worktree: /Volumes/4TB/dev/worktrees/hub/FIX-B1 (exists, reuse on task/FIX-B1-b1)
+branch: task/FIX-B1-b1
+cwd: /Volumes/4TB/dev/worktrees/hub/FIX-B1
+timeout: 14400
+max-turns: 60
+budget: 6 (--budget)
+max-lines: 150 (role terra)
+command: cd /Volumes/4TB/dev/worktrees/hub/FIX-B1 && run-job --timeout 14400 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/FIX-B1/job-2 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/FIX-B1 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/FIX-B1/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/FIX-B1/stderr.txt claude-1 -p --model claude-sonnet-5-5 --effort medium --max-turns 60 --max-budget-usd 6 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/FIX-B1 < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/FIX-B1/brief.md

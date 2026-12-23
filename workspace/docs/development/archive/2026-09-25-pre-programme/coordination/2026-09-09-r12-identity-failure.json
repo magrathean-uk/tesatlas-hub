@@ -1,0 +1,10 @@
+{
+  "received_at": "2026-09-09T05:43:48.805602+00:00",
+  "source": "Hub owner outcome",
+  "result": "single_submission_failed_application_identity_and_cleaned",
+  "failure": "TLS completed; pinned receiver rejected certificate lacking required X.509 identity extensions and carrying unauthorized custom issuer.",
+  "data": "No Edge admission/ACK/queue record; Hub applications,sequences,pending,accumulator=0 and ack=null; no Edge-origin HA value.",
+  "cleanup": "Temporary HA entry removed and primary18483 restored; Hub child exit0 and18493 closed; receiver-first Edge shutdown and20843/20844 closed; installed8443/primary18483 healthy.",
+  "authority": "Single record consumed; no retry/reuse.",
+  "next_action": "Edge derives synthetic certificate profile from pinned application verifier and proves positive/negative authorization; Hub reviews before another fresh integrated cohort."
+}

@@ -1,0 +1,11 @@
+## RESULT CC-2
+status: done-unverified
+summary: Commit 74494f7f. Schema v84 adds a nullable `continues_plug_in` column to `materialised_charges`; the charge upsert stores the lifecycle's flag and never clears a known one.
+Live close and retroactive fill waive the session fee exactly when the flag is true; `NULL` (older or imported rows) falls back to the old inference. The stored charge JSON, sync payloads and pack rows are unchanged.
+A v83 store upgrades on its first writable open with its rows intact. The read-only openers now accept v83, and the fill treats the missing column as `NULL`.
+check-1 (before the final test fix): check, clippy and 661 focused tests passed; 5 new cost assertions failed because the test readings weren't DC. The fees were right; the fix is in the test helper only.
+check-2 on 74494f7f got no slot within 10 minutes and was stopped (`blocked: slot` under the day rules); the lead needs to rerun `.plan/work/CC-2/check.sh`. Notes: `.plan/work/CC-2/notes.md`.
+changes: src/storage/db.rs, src/storage/db/migrations.rs, src/storage/db/store_opening.rs, src/storage/db/geofences_and_terrain.rs, src/storage/db/drive_repair.rs (one-line const assert), src/runtime/lifecycle/models.rs, src/storage/db/tests/{cost_close,upgrade_start_checks,drive_repair,g2_4_m1}.rs
+verification: check-1 lane: `cargo check --locked --all-targets` pass; `cargo clippy --locked --all-targets -- -D warnings` pass; `cargo test --locked --lib -- cc2_ charge_continuity_ lifecycle cost_tests geofence migration store_opening upgrade_start_checks setup_marker handback broken_drive_repair g2_4_m1 g24_m1_suffix t49 t35 t63 r50 r47`: 661 pass, 5 fail (fixed after). Gates (layout, provenance, own-code, name policy --strict): pass. Not run on 74494f7f: the same three commands (no slot).
+risks: The `drive_repair.rs` assert change (`==` to `<`) is outside the named files; the version bump forced it. Admitting v83 on the read-only openers is my call, and it relies on the fill being the only non-collector reader of the column. Pack and 1.4 physical row bytes are checked through the stored charge JSON and sync payloads, not by building a pack (no file under src/sync changed).
+questions_for_g: none

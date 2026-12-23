@@ -1,0 +1,2 @@
+# Hub batch 94: CLS-PC, classify the new K, M and V2 records from the stricter runner (DEC-056), Opus on claude-1.
+--task CLS-PC --role sol --account claude-1 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CLS-PC.md --inplace --tags size:L,hard --max-turns 300 --timeout 14400

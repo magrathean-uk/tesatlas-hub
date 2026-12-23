@@ -1,0 +1,466 @@
+{
+  "captured_at": "2026-09-20T15:56:01.491538+00:00",
+  "scope": "Current changed code/support files only, excluding planning, generated build/cache/private state. Review identity, not retrospective runtime evidence.",
+  "repositories": [
+    {
+      "repo": "hub",
+      "head": "b37064c46d7b4a72ad5540a27d7fdc5171b8ac80",
+      "branch": "main",
+      "changed_source_files": [
+        {
+          "path": "examples/interop_fixture.rs",
+          "sha256": "2c1aea8e205d83d3a7a1aa467752cdff599ce380b0c4af55714f17793cc36945",
+          "tracked": true
+        },
+        {
+          "path": "macos/TeslatlasHubApp/DEVELOPMENT.md",
+          "sha256": "8b990261800566518c11aa95336f8b7923e6b6a7889d0ff76374aef17e2a13e2",
+          "tracked": false
+        },
+        {
+          "path": "macos/TeslatlasHubApp/TeslatlasHubApp.xcodeproj/project.pbxproj",
+          "sha256": "d95e02aa754faa940799308687a581b6411ad817c615f9c9c04650d57538d973",
+          "tracked": false
+        },
+        {
+          "path": "macos/TeslatlasHubApp/TeslatlasHubApp.xcodeproj/project.xcworkspace/contents.xcworkspacedata",
+          "sha256": "7f3b00b5c3fdb45242d7b87e1e5c4e25d1fa8129a16c94295ecc4e8ea2235c5f",
+          "tracked": false
+        },
+        {
+          "path": "macos/TeslatlasHubApp/TeslatlasHubApp.xcodeproj/xcshareddata/xcschemes/TeslatlasHubApp.xcscheme",
+          "sha256": "c4de325b2c5732578380a68d7bdb45883d7914cd2de34d980b06c826da1db85b",
+          "tracked": false
+        },
+        {
+          "path": "macos/TeslatlasHubApp/TeslatlasHubApp/AppDelegate.swift",
+          "sha256": "cddddbbd379cdd8911fc82396e86fde311b11128ab640f664c748d3ca2860b0a",
+          "tracked": true
+        },
+        {
+          "path": "macos/TeslatlasHubApp/TeslatlasHubApp/DevelopmentHubRuntime.swift",
+          "sha256": "97036d74e2d76230048745fa3a72e1616aee9262765f500d1c4c4da735227691",
+          "tracked": false
+        },
+        {
+          "path": "macos/TeslatlasHubApp/TeslatlasHubApp/HubController.swift",
+          "sha256": "6d6ba590ee10773fc06aa4ef85eed8fc5f3613feebd31a193d0c2f5f3bb8b583",
+          "tracked": true
+        },
+        {
+          "path": "macos/TeslatlasHubApp/TeslatlasHubApp/ServiceDetailsWindowController.swift",
+          "sha256": "b7deb82de531a71afb6e83439fa7443f95c2a8506e12989dfca72bfbc803d3e8",
+          "tracked": true
+        },
+        {
+          "path": "macos/TeslatlasHubApp/TeslatlasHubAppTests/DevelopmentHubRuntimeTests.swift",
+          "sha256": "f2a25b49c14e57d294a1304130623c4c2955d0ac6b16a300108fb67cdd7fead9",
+          "tracked": false
+        },
+        {
+          "path": "src/api/server.rs",
+          "sha256": "c544b0d0b98bc5aaff852ef476ee79759a77304733e78926556e989d541c2740",
+          "tracked": true
+        },
+        {
+          "path": "src/api/server/tests.rs",
+          "sha256": "9b8c9a1c67543d420fb9b4ff29c91a83752378ba90b777169dd432d9234a2112",
+          "tracked": true
+        },
+        {
+          "path": "src/application/main/dispatch.rs",
+          "sha256": "0d603ffee2ad3b28457533956f9cb99221bdd228ab2fd9d46d814aa5cf1c7abc",
+          "tracked": true
+        },
+        {
+          "path": "src/collection/collector/authentication.rs",
+          "sha256": "8d1a2b4dc4b7c8f56716d2c8811aaa8da56555c6b5bb8050960c1bdd23273b94",
+          "tracked": true
+        },
+        {
+          "path": "src/collection/collector/fleet_setup.rs",
+          "sha256": "60354bdd9a6111c9631da699a958ed8036213ba507e2f508a7410deaab2e6063",
+          "tracked": true
+        },
+        {
+          "path": "src/collection/collector/fleet_supervision.rs",
+          "sha256": "f966e01b53acf7b6c47adfae1f095d1076167e7152b0c7fae442a1c81d9858f7",
+          "tracked": true
+        },
+        {
+          "path": "src/collection/collector/owner_supervision.rs",
+          "sha256": "eeb57ef7dc282b2b369f1a5cac2756770292bc3687c95138dc3aa1fd1f411a7d",
+          "tracked": true
+        },
+        {
+          "path": "src/collection/collector/tests/runtime_and_setup.rs",
+          "sha256": "eda780009c505344c693d8f610b0ba17f6db96b0e28cd5b0309e4b99619ff67c",
+          "tracked": true
+        },
+        {
+          "path": "src/import/teslamate/direct.rs",
+          "sha256": "4683fcf297bc09510d9c3ad09a33efca7a80bd8c16ad8e58d2c61ec2db4c0fdc",
+          "tracked": true
+        },
+        {
+          "path": "src/import/teslamate/importer.rs",
+          "sha256": "0f56547c2a0e03c2fb07a1c06dda91e3f5b3eba32c7355ee0173722bb4688cdd",
+          "tracked": true
+        },
+        {
+          "path": "src/import/teslamate/importer/tests.rs",
+          "sha256": "ef76515a9bf55e9a5f132c2b8099035995fc06005756fe9e628be784b25927cb",
+          "tracked": true
+        },
+        {
+          "path": "src/import/teslamate/projection_state/capture.rs",
+          "sha256": "a01351ca2afdd1c22ea2823546f1359025063faa1f91a3c55c285c740e98d4b9",
+          "tracked": true
+        },
+        {
+          "path": "src/platform/macos_launch_agent.rs",
+          "sha256": "b0b258a525ee901a96cb7bb8e080900211676edfaf014f54dd89f967bebf1425",
+          "tracked": true
+        },
+        {
+          "path": "src/storage/data_recovery/tests.rs",
+          "sha256": "1111e4e75a0f32b375f1d55a4f449511e97aa3d2ab0323a5e96c5c83343a5a07",
+          "tracked": true
+        },
+        {
+          "path": "src/storage/db.rs",
+          "sha256": "fa4e1447d8864f9c896c94a2b8f8fee99b10a2442828e1c70797705c13762a78",
+          "tracked": true
+        },
+        {
+          "path": "src/storage/db/identity_and_audit.rs",
+          "sha256": "bbdba79a70a2cca7be1d6b755992fd762f04447e2059293cf3c383e69b66568e",
+          "tracked": true
+        },
+        {
+          "path": "src/storage/db/import_finalization.rs",
+          "sha256": "7fedecf6469c065eae09670adf3b434c329cedaf1f49958f8479a5007cdeba37",
+          "tracked": true
+        },
+        {
+          "path": "src/storage/db/live_sync.rs",
+          "sha256": "3eb70ae1313976d85c03dd580dffbc5248982c7b46d71e834db94b46521a6d69",
+          "tracked": true
+        },
+        {
+          "path": "src/storage/db/migrations.rs",
+          "sha256": "f41565c8aea68c73fc1bc4660b5fbb88721ea88c6bac9219d2deba637060d191",
+          "tracked": true
+        },
+        {
+          "path": "src/storage/db/tests/catalogue_and_pairing.rs",
+          "sha256": "b806210d2eee8e50b0d91171769b43f8e76d3229551b2f163c440b39a0242931",
+          "tracked": true
+        },
+        {
+          "path": "src/storage/db/tests/database_and_migrations.rs",
+          "sha256": "e5c5a65721654f4df6da81453b2e20b6377df3fef753d0af77bb5e60b9512c12",
+          "tracked": true
+        },
+        {
+          "path": "src/storage/db/tests/edge_delivery.rs",
+          "sha256": "211cea9c17611b6cf32ba348d974d235e03ae9b067f32079d71df42ce7706470",
+          "tracked": true
+        },
+        {
+          "path": "src/storage/db/tests/observations_and_import_setup.rs",
+          "sha256": "df7144d59bad8cea81bbf94a5917f1f373c986cb6d9ad9f352098f4dd8877a2c",
+          "tracked": true
+        },
+        {
+          "path": "src/storage/db/tests/projection_state.rs",
+          "sha256": "262050a5168a69e3d608bc17b24e29c698154875477288a9f8aca31619d118ab",
+          "tracked": true
+        },
+        {
+          "path": "src/storage/db/tests/schema22_and_lifecycle.rs",
+          "sha256": "88b3522bc8ae75aa65c589598b82a3ce0df2a85dac8b953354284b918ab5bcba",
+          "tracked": true
+        },
+        {
+          "path": "tests/interop/seed.rs",
+          "sha256": "b516ff1ccbe836efcf3db46d86823f30c7a4d873d7ec24b089c6e514793fc905",
+          "tracked": true
+        },
+        {
+          "path": "tests/interop_fixture.rs",
+          "sha256": "07447de4cae6ac5912c35637f0621481bb716a49afd243e89c933df926177f49",
+          "tracked": true
+        },
+        {
+          "path": "tools/interop/README.md",
+          "sha256": "27c4d829d9bfc2524d599a56c38076b71590f10453aa77f29dcdfcab3f7bfa5f",
+          "tracked": true
+        },
+        {
+          "path": "tools/interop/fixture.py",
+          "sha256": "b9f9076829b9f0592ada74c019ffaeea94f46130d7a36c2d05a914e1bd7251a0",
+          "tracked": true
+        },
+        {
+          "path": "tools/interop/test_fixture.py",
+          "sha256": "4420cf3915cc8de6d03fb8b89d65a19595c644896526317d21af8fe1b273a3a7",
+          "tracked": true
+        }
+      ]
+    },
+    {
+      "repo": "teslatlas-protocol",
+      "head": "c8a3ffab9183a428a61a4759c8d72bd405cbd2ca",
+      "branch": "main",
+      "changed_source_files": []
+    },
+    {
+      "repo": "teslatlas-sdk-typescript",
+      "head": "983e8c4bbdca6158204a21d936cb4324be8621b3",
+      "branch": "main",
+      "changed_source_files": [
+        {
+          "path": "docs/macos-firefox-nss-browser.md",
+          "sha256": "c61fdd744b247b3b6ef8e8a2a521bf380067a98770884963a087bfc8f14a8a60",
+          "tracked": false
+        },
+        {
+          "path": "scripts/browser-hub-runner.mjs",
+          "sha256": "4ad83ca49172fed5c7a78f728efeb74eb9ab882b84853f3d170f7c4a2f70f176",
+          "tracked": true
+        },
+        {
+          "path": "scripts/browser-pairing-preflight.d.mts",
+          "sha256": "89691b863781cbe118487da9e0ec5a018373d725db31c0310ad0489400cace1f",
+          "tracked": false
+        },
+        {
+          "path": "scripts/browser-pairing-preflight.mjs",
+          "sha256": "252f49979616ca50ed90382239b5ee31eaf0e2a1122467eaca1abc21ca04fa7d",
+          "tracked": false
+        },
+        {
+          "path": "scripts/firefox-cors-evidence.d.mts",
+          "sha256": "c5e086bc3c4bbfa23592109c0c6ac6ff671ee55a0ddd0160832542dfb26a000c",
+          "tracked": false
+        },
+        {
+          "path": "scripts/firefox-cors-evidence.mjs",
+          "sha256": "1debede502000d0314bbd98e226f2cd39c82d4d5659dd8dabcf69b309560e445",
+          "tracked": false
+        },
+        {
+          "path": "scripts/firefox-nss-profile.d.mts",
+          "sha256": "51a2093bce58658f3fa326ce0eafe940224cb4a9ec74570d8878ddb7bd2d58d8",
+          "tracked": false
+        },
+        {
+          "path": "scripts/firefox-nss-profile.mjs",
+          "sha256": "76f0fc5b5c23ab170eb47bb86079fd3cb30882f6095352b357e873592dc699b6",
+          "tracked": false
+        },
+        {
+          "path": "scripts/hub-signature-evidence.d.mts",
+          "sha256": "a539821a8791c6700338a207a7a0cec1a826af6e74f87b9f46c22b5a42b81af7",
+          "tracked": false
+        },
+        {
+          "path": "scripts/hub-signature-evidence.mjs",
+          "sha256": "8d30029dce5e4df256579e1176a8118f7dc2fb5959971882a2d9cf620f1dd358",
+          "tracked": false
+        },
+        {
+          "path": "scripts/hub-sync-contract-evidence.d.mts",
+          "sha256": "bd0872b3f1c0d8a2ba839419a1887b4fdacfa5f1f3eeceb2efa359e1192a3193",
+          "tracked": false
+        },
+        {
+          "path": "scripts/hub-sync-contract-evidence.mjs",
+          "sha256": "b554a44a1ab8162fc291ebef6fa530feabaecb71eac8a18d527d67b4ef3cb890",
+          "tracked": false
+        },
+        {
+          "path": "scripts/redacted-semantic-snapshot.d.mts",
+          "sha256": "0cf214cec87c52f69eda75d5d31172ce86f4f18e13703cc690f770477dfa9f86",
+          "tracked": false
+        },
+        {
+          "path": "scripts/redacted-semantic-snapshot.mjs",
+          "sha256": "95a047aa80c88e22d86082dc5013f6814eaba2b82fc8e8b4e8bf1ab33325daae",
+          "tracked": false
+        },
+        {
+          "path": "scripts/test-hub-browser-direct.mjs",
+          "sha256": "654c2d37fded379c757f1ec5f3829e7456b4fa4f33e374b2c07c0c16d5f6cd50",
+          "tracked": false
+        },
+        {
+          "path": "scripts/test-hub-node.mjs",
+          "sha256": "f7a88e7af21e0f9782c54920aa65895f1d875c4672fbf7c311f4b2fa23341cea",
+          "tracked": true
+        },
+        {
+          "path": "scripts/test-hub-semantic-node.mjs",
+          "sha256": "feda3fbfd42b1bebd88e4dda1582324fa1d612e6209eed52edbf31d2c1ef9eca",
+          "tracked": false
+        },
+        {
+          "path": "scripts/test-hub-sync-contract.mjs",
+          "sha256": "a7384b1f1d16391366d36ba1e402e54459f93baf918353e7893b3f978d367f5f",
+          "tracked": false
+        },
+        {
+          "path": "tests/unit/browser-pairing-preflight.test.ts",
+          "sha256": "48c812138a2d62130a6d64c5c58c75b14f19297bc14a42910453f4f251e55f63",
+          "tracked": false
+        },
+        {
+          "path": "tests/unit/firefox-cors-evidence.test.ts",
+          "sha256": "ad7535d9b72a1a9b050430b6b940c65a1c99f7c6d98f86685fdfa76469588d59",
+          "tracked": false
+        },
+        {
+          "path": "tests/unit/firefox-nss-profile.test.ts",
+          "sha256": "07acfc4c122ac89912a7077367f22d6b553a74c13d72846027e6064c76a59f9f",
+          "tracked": false
+        },
+        {
+          "path": "tests/unit/hub-signature-evidence.test.ts",
+          "sha256": "9f1e8b63937d580ce0d7045f08337bada76262b2f36d75086442c5e153a168ba",
+          "tracked": false
+        },
+        {
+          "path": "tests/unit/hub-sync-contract-evidence.test.ts",
+          "sha256": "18711c20b5d1a326e48b56379f481f1087088bceafd1095f4398ad9e1aa21095",
+          "tracked": false
+        },
+        {
+          "path": "tests/unit/redacted-semantic-snapshot.test.ts",
+          "sha256": "7754d5bd53ee05690d6a3b32bd3d94d7646d2808ac62b3717b29d93459b6c41a",
+          "tracked": false
+        }
+      ]
+    },
+    {
+      "repo": "teslatlas-edge",
+      "head": "bd632c8f800dbf813cc7c1f69968ab4e61153b17",
+      "branch": "main",
+      "changed_source_files": []
+    },
+    {
+      "repo": "teslatlas-sdk-swift",
+      "head": "8c254d78392b795b16c25142cfd6d2bf670a33a2",
+      "branch": "main",
+      "changed_source_files": [
+        {
+          "path": "Examples/CurrentHubConsumer/Package.swift",
+          "sha256": "82b343c49f0d7331d6e21d2a269dbe9a0cf41be8229b008f43bc1021dd55ec13",
+          "tracked": true
+        },
+        {
+          "path": "Examples/CurrentHubConsumer/README.md",
+          "sha256": "eca941877d27d6e6f0eec00a26ea73b4d27886021dc3cd1fd54a4aa5e22390f6",
+          "tracked": true
+        },
+        {
+          "path": "Examples/CurrentHubConsumer/Sources/CurrentHubConsumer/ConsumerSupport.swift",
+          "sha256": "1f56f0527189f042adf0a00d1c850b32978e72513e47cb57de8c0eaebe5cc2e8",
+          "tracked": true
+        },
+        {
+          "path": "Examples/CurrentHubConsumer/Sources/CurrentHubConsumer/CurrentHubConsumer.swift",
+          "sha256": "0373542149c51a089af2a73156935511f17245b29e6fe9443ba0ca2de3f86ef2",
+          "tracked": true
+        },
+        {
+          "path": "Examples/CurrentHubConsumer/Sources/CurrentHubConsumer/SemanticSnapshot.swift",
+          "sha256": "8b6f20d10704db267b762617ef0c3ed73b9095bfdb64188601c7b9977e14dc64",
+          "tracked": false
+        },
+        {
+          "path": "Examples/CurrentHubConsumer/Sources/FourLibraryContractConsumer/FourLibraryContractConsumer.swift",
+          "sha256": "423ecd14f97c88547049f6885741c0f5e37c3d007c67f06c1e07173a7e313431",
+          "tracked": false
+        },
+        {
+          "path": "Examples/CurrentHubConsumer/Tests/CurrentHubConsumerTests/CurrentHubConsumerTests.swift",
+          "sha256": "97558fc7e486c3f37cd82a971c1b8a021f2c552e4fadf0af6c2be7d9431c5a74",
+          "tracked": true
+        }
+      ]
+    },
+    {
+      "repo": "teslatlas-home-assistant",
+      "head": "b8747341d8d9384ee0925851de96388c5a30ea63",
+      "branch": "main",
+      "changed_source_files": [
+        {
+          "path": "custom_components/teslatlas_hub/config_flow.py",
+          "sha256": "bce144bb74038c61ca149ff1ba29e86fbb82ac45704a26894619afcc122d960a",
+          "tracked": true
+        },
+        {
+          "path": "custom_components/teslatlas_hub/strings.json",
+          "sha256": "ab1875b1c3fbb033acd9e4f2f047411743c2b4ab3e0c44bf044c37dca92c0e1d",
+          "tracked": true
+        },
+        {
+          "path": "custom_components/teslatlas_hub/translations/en.json",
+          "sha256": "ab1875b1c3fbb033acd9e4f2f047411743c2b4ab3e0c44bf044c37dca92c0e1d",
+          "tracked": true
+        },
+        {
+          "path": "docs/docker.md",
+          "sha256": "bb038158ba2d6d049b33a3215d319de2677bc44e37a55c877d9611c5cd11a775",
+          "tracked": true
+        },
+        {
+          "path": "tests/integration/test_current_hub_client.py",
+          "sha256": "72e24eaf72402cbf70efc21aa3cdf5f8f3cf0ac688089f72418109ed532df08a",
+          "tracked": true
+        },
+        {
+          "path": "tests/test_config_flow.py",
+          "sha256": "9fdf3b95889971f2f398782c1299c17554c7590b362c4ab85453a8a02aba8e31",
+          "tracked": true
+        },
+        {
+          "path": "tests/test_documentation.py",
+          "sha256": "521d43dab730136c33c4f3d203495aef759dbdc25a0b607034aa0c3a97955367",
+          "tracked": true
+        },
+        {
+          "path": "tests/test_mac_hub_forward.py",
+          "sha256": "cbbc9c64fc50227829579408eee6e39395e8c9d5065431b8c1148d98c55904eb",
+          "tracked": false
+        },
+        {
+          "path": "tests/test_matrix_live.py",
+          "sha256": "28d693f92aff9d7986f02d700d6273e5ecb80dfc5e842a536aa12b9e01c7c578",
+          "tracked": true
+        },
+        {
+          "path": "tests/test_sensor.py",
+          "sha256": "a5b019ec30da1ffd1a7927bafbdf6c64fc2af2714dd9b4b952aa8a7d178024af",
+          "tracked": true
+        },
+        {
+          "path": "tools/mac-hub-forward",
+          "sha256": "6773333a82544fab36fa80facaae3dfb16fced16e01d62a06da1b8e54550ec83",
+          "tracked": false
+        },
+        {
+          "path": "tools/matrix-contract.json",
+          "sha256": "0e35d5d177589aa405b280224bbdbf6f4797a41b53c8f7c435fa277f245908b4",
+          "tracked": true
+        },
+        {
+          "path": "tools/matrix_contract.py",
+          "sha256": "6b68dfa30a448130fccea7cbd1ff61ae301601438a0f908e7b8662807f4a4793",
+          "tracked": true
+        }
+      ]
+    }
+  ]
+}

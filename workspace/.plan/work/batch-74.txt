@@ -1,0 +1,2 @@
+# Hub batch 74 (day, no builds): CLS-V1 round 3, DEC-043 for the 15 findings-file reads.
+--task CLS-V1 --role terra --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CLS-V1.md --inplace --tags size:S --timeout 3600

@@ -1,0 +1,5 @@
+# Hub batch 13 (day, DEC-010): design, mapping and source records beside M00's night-gated tail; no builds, no lock. Workspace lines need no --repo.
+--task M02-T01 --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M02-T01.md --readonly --tags size:M,cross-cutting --timeout 3600
+--task M01-T01 --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T01.md --inplace --tags size:S --timeout 3600
+--task M05-T01 --role luna --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M05-T01.md --readonly --tags size:M --effort high --max-turns 60 --budget 4 --timeout 1800
+--task M03-T01 --role terra --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M03-T01.md --readonly --tags size:S --timeout 1800

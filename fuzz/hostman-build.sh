@@ -33,7 +33,7 @@ mkdir -p "$FZ"/{repos/hub,build/hub,bin,seeds,dicts,corpus,crashes,tools,logs}
 #    folders (fixtures, docs, macos fixtures), so the whole repository is copied (about 65 MB).
 rsync -a --delete \
   --exclude '/target' --exclude '/fuzz/target' --exclude '/fuzz/corpus' --exclude '/fuzz/artifacts' \
-  --exclude '/.git' \
+  --exclude '/.git' --exclude '/workspace' \
   "$REPO/" "$FZ/repos/hub/"
 
 # 2. Toolchain: pinned nightly with rust-src (cargo-fuzz builds std with the sanitizer).

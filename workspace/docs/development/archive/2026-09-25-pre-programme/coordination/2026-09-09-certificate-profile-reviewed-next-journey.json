@@ -1,0 +1,13 @@
+{
+  "received_at": "2026-09-09T06:02:24.466973+00:00",
+  "evidence": {
+    "reported_by": "Hub independent review",
+    "scope": "source/parser proof only",
+    "generator_tests": "2/2 using corrected explicit sibling PYTHONPATH",
+    "pinned_parser_tests": "3/3; known issuer Tesla Motors Products CA resolves leaf VIN to vehicle_device; wrong issuer and no-OID alternative issuer rejected",
+    "python_compilation": "passed",
+    "runtime": "none"
+  },
+  "authorized_next_action": "Hub/Edge/HA coordinate fresh sealed identity/runtime, validate certificate application identity and empty readiness, submit one VehicleName record, prove durable Hub acceptance and HA device-name update, then clean up.",
+  "constraints": "One new synthetic record; no closed-root or record replay; no numeric sensor, passive provenance, production or platform claim."
+}

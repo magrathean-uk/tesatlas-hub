@@ -1,0 +1,13 @@
+{
+  "checked_at": "2026-09-09T08:22:14.757838+00:00",
+  "stage": "R1 bounded synthetic recovery and Viewer data-state gates passed; named-source operational parity remains open",
+  "actions": [
+    "Read authority, master stage, all seven status files and individual compact snapshots.",
+    "Read new Viewer Docker receipt; recorded bounded runtime/cleanup evidence.",
+    "Requested Hub correct stale Viewer summary during its ongoing manifest review; no duplicate handoff or runtime launch.",
+    "Await owner-selected TeslaMate backup for R1; no repeated owner question."
+  ],
+  "task_state": "08:21Z: Hub verifying Protocol handoff; Protocol/Viewer/HA/Edge active on bounded evidence handoffs. TypeScript/Swift idle after source handoffs; no ready installed SessionInputs.",
+  "heavy_build_lock": "absent",
+  "remaining_owner_input": "Preserved named TeslaMate backup/source; already requested."
+}

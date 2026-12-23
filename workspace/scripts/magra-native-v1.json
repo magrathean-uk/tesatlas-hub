@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "3faa34c138133ba1ba9b42e6d8008bfda6b24664",
+  "sourceSha256": "8b7d069f3c15ca1bd06561ead1c824f2b22e7a8605e02a79961c2653dcf3e157",
+  "colors": {
+    "text": {"light": "#202b3d", "dark": "#f1f4f8"},
+    "text-2": {"light": "#59677a", "dark": "#b5c0ce"},
+    "warning": {"light": "#8c5200", "dark": "#ffb847"},
+    "danger": {"light": "#b81c17", "dark": "#ff736b"},
+    "accent-tesatlas": {"light": "#1c5dbb", "dark": "#62a3ff"}
+  },
+  "sizes": {
+    "s1": "4px",
+    "s2": "8px",
+    "s3": "12px",
+    "s4": "16px",
+    "fs-caption": ".75rem",
+    "app-tap": "44px",
+    "app-radius": "10px"
+  },
+  "durations": {
+    "dur-ack": "200ms",
+    "dur-swap": "300ms",
+    "dur-reduce": "120ms"
+  }
+}

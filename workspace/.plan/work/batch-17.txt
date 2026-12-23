@@ -1,0 +1,2 @@
+# Hub batch 17: M01-T01 round 3 (manager rulings, DEC-012); accepted on its selftest. No builds.
+--task M01-T01 --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T01-r3.md --inplace --tags size:S --timeout 3600

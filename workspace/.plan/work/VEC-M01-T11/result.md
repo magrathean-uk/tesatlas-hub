@@ -1,0 +1,11 @@
+## RESULT VEC-M01-T11
+status: done
+summary: I generated `credential-pre-upgrade-invalid-pair.json` (sha256 c5545cc0efc839921d0986d8b932aec7708b9ced9a50b5a5e8e81db30c838c8d) the same way the existing vectors were made: a scratch preparation module plus an example binary in a hub@734fc0a worktree, calling the base's retained interfaces.
+verdict per case at the base: `legacy_crlf_refresh` = `InvalidPlaintext`; `legacy_space_refresh` = `empty_canonical_refresh` (the pair decrypts and the trimmed refresh is empty).
+The CR/LF case was encrypted with the base's own lower-level encrypt step after both public writers refused it. The space case went through the public pair writer.
+Self-check passed on the file in the lab folder. Each case authenticates under its own key and gives `AuthenticationFailed` under a fresh key and under the other case's key. A one-byte tamper made the check fail, as it should.
+The existing vectors file is unchanged: sha256 a0d4f1e46a975603e9b4085373a53fc0fee00ec661b2de99d5444cec6299c18d in mirrors m2v2a and m2v2b.
+changes: /Volumes/4TB/dev/lab/teslatlas-v7/v7/G2-4/M2-prep/part-V2/vectors-dec068/credential-pre-upgrade-invalid-pair.json and self-check.md (new); /Users/owner/dev/source/teslatlas-service/hub/.plan/work/VEC-M01-T11/notes.md; harness kept uncommitted in this worktree only (`src/auth/source_token_envelope/vec_m01_t11_harness.rs`, `examples/vec_m01_t11_vectors.rs`, plus a 3-line module declaration in `src/auth/source_token_envelope.rs`); build output under $CLEAN_DEV_BUILDS/vec-m01-t11
+verification: harness build (`cargo build --locked --offline --example vec_m01_t11_vectors` under with-heavy-build-lock.sh, nice 12, 3 jobs, toolchain 1.98.1) pass; generate pass; check on the scratch copy pass (exit 0); check on the lab copy pass (exit 0); tamper control fails as expected (exit 1); shasum of the existing vectors file in both mirrors matches a0d4f1e4
+risks: C10 calls `"\r\n"` the empty-canonical-refresh variant, but the base gives `InvalidPlaintext` for it; the clean-side OLD-D may report the other name, though both are R48-invalid. Generations are fresh v4 UUIDs, not derived from the refresh as in the old vectors (a CR/LF refresh cannot be turned into a token pair, so it cannot be derived). none further
+questions_for_g: none

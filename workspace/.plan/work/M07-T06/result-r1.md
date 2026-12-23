@@ -1,0 +1,10 @@
+## RESULT M07-T06
+status: done
+summary: Wrote `.plan/work/M07-T06/contract.md` for the App team, frozen at hub `1a5eeb8042d111ac9bf65a1225950d70d0abcb91` under DEC-005. It covers all six required sections: profile ids and revisions, fixture paths with sha256, tokens, pagination and cursors, what H1 does not deliver, and the change procedure.
+Fixtures required: all of `hub-http-v1@1.3.0` (32 files), all of `hub-sync-v1@1.4.0` (36), and the 36 `hub-sync-v1@1.3.0` files that 1.4.0 inherits (schema 2.2 manifest, no-op, error body, signing keys). It also pins 5 reference checker scripts and lists the 1.3-only files H1 does not need.
+Tokens and pages: the token rules (30-day sliding expiry, 180-day default maximum, 24 h grace, self-revoke, logout) and the page and cursor rules are each cited to profile and code file:line. There is no logout route, so logout is defined as self-revoke and then discarding the stored bearer.
+H1 gap: drives collected live after the handover do not reach the App under H1. The future 1.5.0 upgrade needs only a new manifest on the same head.
+changes: `.plan/work/M07-T06/contract.md` (new), `.plan/work/M07-T06/evidence.md` (new); hub not touched (`git -C hub status` empty)
+verification: `test -s .plan/work/M07-T06/contract.md` pass; all 109 sha256 rows rechecked against `git show 1a5eeb8:<path> | shasum -a 256` and the checked-out files, 0 mismatches; `shasum -a 256 -c SHA256SUMS` in the three profile directories, 0 mismatches each; checked for the source-project name and em dashes, 0 hits
+risks: `./conformance/run` does not run sync 1.4.0 (`protocol/docs/reference/verification.md:21`), so the App must test its 1.4 handling directly against the 1.4.0 fixture set. Which 1.3.0 files count as inherited is my call, based on the 1.4.0 openapi and profile references and `hub_sync_14.py:209-221`; a reviewer should confirm it. Re-bootstrapping after 422 `unknown_base_receipt` is inferred from the response's not-retryable flag, because the 1.4 profile does not say how to recover.
+questions_for_g: none

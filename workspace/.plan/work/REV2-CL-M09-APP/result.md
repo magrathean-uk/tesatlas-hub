@@ -1,0 +1,21 @@
+## RESULT REV2-CL-M09-APP
+status: done
+summary: verdict: changes-required. reviewed: 78bfb83a. B2, B3, B5, S1, S3 and N4 are fixed at 78bfb83a. S2 is not fixed: the restart and dead-session reconnect is not reachable in the UI, and its test gets through only by calling a test-only hook. No blocking defect found: no key or token leak, no silent breakage of the Tesla login, the Hub always has a sign-in route and no data is lost. Full findings: .plan/work/REV2-CL-M09-APP/findings.md
+changes: .plan/work/REV2-CL-M09-APP/findings.md, .plan/work/REV2-CL-M09-APP/progress.md
+verification: none run (read-only static review as briefed); writer's 34/435 test counts not reproduced
+risks: shared take-over status cache can be overwritten by an older status reading (N1); a different login already in the Owner slot traps onboarding (N3); the decline route leaves its collecting config in place if it fails partway (N2)
+questions_for_g: none
+
+### Findings
+- B2 fixed: the decline first checks status. Only `present == false` leads to awaiting_sign_in. From there the app writes the legacy collecting config and waits for preflight to report `awaiting_sign_in`. It then starts the service, waits for /healthz and uses the existing window-gated sign-in (macos/TesatlasHubApp/TesatlasHubApp/OnboardingWindowController.swift:2562, macos/TesatlasHubApp/TesatlasHubApp/HubController.swift:5719).
+- B3 fixed: whether the login was taken over now comes only from `legacyCredentials` in status, read after every outcome. "Not taken over" is shown only when status says `present == false`. The keep-stopped warning and its acknowledgement are shown for taken-over or unknown, and Continue stays disabled while unknown. A restart checks status again first (HubController.swift:5063, OnboardingWindowController.swift:1307, :1603, :414).
+- B5 fixed: the text comes from `refreshProgress` with no clock check. All four values read truthfully, and a missing or unknown value says "progress unavailable, keep the source stopped" with no advice about going back (HubController.swift:2285, OnboardingWindowController.swift:1646).
+- S1 fixed: discovery now uses `ps -a` and still refuses none and more than one. The stop check is unchanged and still needs an explicit `running=false` (macos/TesatlasHubApp/TesatlasHubApp/SourceDiscovery.swift:52, :70).
+- S2 NOT fixed (R1): what is saved is right (no secret; a corrupt record resumes at verification and starts nothing). But in awaiting_takeover, `takeoverBody` never shows the server connection form. After a restart the Connect to Server button stays disabled with nothing to fill in. With password sign-in, an in-session reconnect sends an empty password and fails silently (OnboardingWindowController.swift:1002, :1756, :2315). The new reconnect text (:1047) can never appear. The new Reconnect button (:1204) only appears where its action does nothing. The test (SourceTakeoverFlowTests.swift:405-414) fills the hidden fields through `connectToSourceForTests` instead of the visible form.
+- S3 fixed: the key field is cleared on every path that abandons the source. `HubSensitiveInput` wipes its bytes with memset_s straight after the pipe write and on every failure exit. Nothing new is logged, saved to defaults, written to a file or kept (HubController.swift:742, :1204; OnboardingWindowController.swift:507).
+- N4 fixed: the comments are corrected at SourceDiscovery.swift:261-277 and HubController.swift:4962.
+- N1: the take-over status cache is written from a background queue and from the main-queue refresh. A status reading taken before the commit can briefly overwrite the take-over state (HubController.swift:5097, :5125).
+- N2: if the decline-to-sign-in route fails partway, the collecting config it wrote stays. Each retry runs the whole route again and restarts the service.
+- N3: when the Owner slot already holds a different login (`otherLogin`), or after a crash just after sign-in, onboarding has no way forward. It should advance to verification.
+- N4: the `attempt_recorded` text tells the owner to sign in again in Hub before the outcome is known.
+- N5: the /healthz probe reads only a top-level `bind` and uses plain http, so it fails closed on TLS or private-lan Hubs.

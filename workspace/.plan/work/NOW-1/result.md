@@ -1,0 +1,7 @@
+## RESULT NOW-1
+status: done
+summary: A catalogue that SQLite cannot open or read read-only (hot rollback journal, no read permission, damaged header), beside a keyring and with no marker, now refuses with `SetupMarkerError::CatalogueUnresolvedBesideKeyring(found)`. The error is raised in `check_unmarked_catalogue`, where `is_schema_empty` became `probe()` returning SchemaEmpty, Readable or Unresolved. The message says what was found, that nothing was created or changed, and what the owner can do: fix access, let SQLite finish the interrupted write, or restore-data. Without a keyring, and on the marked path, behaviour is unchanged. A readable catalogue that SQLite opens but the Hub cannot (older schema, newer schema, foreign id) is still left to the start. Details: .plan/work/NOW-1/notes.md
+changes: src/storage/setup_marker.rs (commit 0577f8ef, five new tests)
+verification: lane NOW-1-check-1: fmt check pass, cargo check --locked --all-targets pass, test --lib setup_marker 7 passed, fresh_install_journey 6 passed, upgrade_start_checks 5 passed; NOW-1-check-2: clippy --all-targets -D warnings pass; gates: layout, provenance, own-code, name-policy --strict pass
+risks: The hot-journal test uses a synthetic journal on a catalogue switched to DELETE mode, because a live Hub catalogue in WAL mode rarely leaves a rollback journal. In the error, "let SQLite finish the interrupted write" assumes the owner runs sqlite3 as the Hub's user.
+questions_for_g: none

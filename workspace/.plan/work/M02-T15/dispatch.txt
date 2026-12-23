@@ -1,0 +1,17 @@
+utc: 2026-11-12T11:43:14Z
+task: M02-T15
+role: terra
+dry-run: no
+launcher: claude-5 (--account)
+model: claude-sonnet-5-5 (MODELS.md)
+effort: high (--effort)
+placement: branch
+round: 1 (rung 1)
+worktree: /Volumes/4TB/dev/worktrees/hub/M02-T15 (will create branch task/M02-T15-owner-sign-in-first from task/M02-T14-mac-sign-in-report)
+branch: task/M02-T15-owner-sign-in-first
+cwd: /Volumes/4TB/dev/worktrees/hub/M02-T15
+timeout: 6000
+max-turns: 200
+budget: 15 (--budget)
+max-lines: 150 (role terra)
+command: cd /Volumes/4TB/dev/worktrees/hub/M02-T15 && run-job --timeout 6000 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M02-T15/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/M02-T15 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M02-T15/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M02-T15/stderr.txt claude-5 -p --model claude-sonnet-5-5 --effort high --max-turns 200 --max-budget-usd 15 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M02-T15 < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M02-T15/brief.md

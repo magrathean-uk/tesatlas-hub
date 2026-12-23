@@ -1,0 +1,22 @@
+## RESULT CHK-SEAM6
+status: done
+summary: The whole library suite ran once on 93f056f (worktree clean) and one test failed. `check: fail`. A focused rerun of the failing test fails the same way (deterministic, not load).
+summary: The brief's review file `REV-M03-T21` does not exist. I took the findings from `REV-CX-M03-T19` (F1, F2, journal test), which T21 closes, plus the block's acceptance lines. `REV-CX-M03-T20` approved with no open findings.
+summary: The seam-stack findings are closed. The failing test is an older one, so the stack cannot be accepted until it is resolved.
+check: fail
+checked: 93f056fb9afed5b17ca57843797f768b40712e11
+Verify: 3487 passed, 1 failed, 114 ignored. All 4 `seam_physical_route_*` tests, the `seam_repair_packs_*` tests and all `seam_repair_handback_*` tests passed.
+Open: `import_seam_charge_inside_a_window_is_the_hubs` (module `import_seam_pack_tests::charges`, M03-T17, not a new test) fails at `src/import/source_db/importer/import_seam_charge_tests.rs:568`: `assert_eq!(skipped.charges, 1)`, left 0, right 1. That is the second import, after the source corrects charge 22's times. Likely cause (read, not confirmed): the already-skipped, corrected charge no longer reaches the counted skip path since the T19 stage/forms rework.
+Not a handback failure: no older test failed on M03-T20's close-at-last-evidence.
+changes: none
+verification: `cargo test --locked --lib -- --test-threads=3` via hostload, build lock and `run-job` (job `CHK-SEAM6-20261114T0244b`): exit 101, fail (1 failed). The first launch (`...T0232`) was killed by the harness background limit before it had a slot, exit 143, nothing ran. Focused rerun of the failing test once (job `...T0307c`): exit 101, same assertion, fail. Preconditions (HEAD and clean tree): pass.
+risks: The failing test's later assertions (links, client state, store charges, lines 569 onward) were not reached, so whether state is still correct after a source time correction is untested for now. Whether the test or the counter is wrong needs the author to decide.
+risks: Three new guards have no direct negative test (details in `.plan/work/CHK-SEAM6/evidence.md`). One is the `physical_v3_delta_receipt_for_base_at` served check; the other two are the malformed planned-set error and the planned-set pruning in `record_physical_v3_seam_planned`.
+risks: The R1 risk (charge samples without a physical form are left out of the 1.4 head) is a stated limit, not a finding. The R2 risk (the 1.4 route is refused between a vehicle's first window and the next import) is covered by the `1_4_route_refuses_while_unplanned` test. Neither leaves a finding open.
+questions_for_g: none
+### Findings
+- CX-T19 F1 (pack resolvers apply the seam check): closed. `seam_repair_packs_1_4_objects_of_an_unplanned_head_are_refused` passed. It serves snapshot and changed-set packs (200 without the seam, 404 after collection) and the manifest (406). The code is `src/storage/db/physical_v3_admission.rs:960` (snapshot) and `:1312` (changed-set pack). The receipt resolver (`:1271`) is guarded but has no isolating test, so this is closed with that gap.
+- CX-T19 F2 (capture lens misses transitive overlap): closed. `seam_repair_packs_transitive_overlap_moves_a_packed_position_at_once` and `..._sample_at_once` replay the review's exact B/A/H case (`src/import/source_db/importer/seam_repair_packs_tests.rs:806`, `seam_repair_packs_charge_tests.rs:160`). They check fresh and existing clients, the fingerprint path and a forced replay publishing nothing. `seam_physical_route_transitive_overlap_reaches_the_existing_client_at_once` covers the 1.4 route. The code is `close_over_source` and `close_chains` in `src/import/source_db/seam.rs:1041`.
+- CX-T19 journal test (finalisation journal comparison): closed. `seam_repair_packs_finalisation_refuses_a_journal_that_changed_after_staging` (`seam_repair_packs_tests.rs:881`) asserts the plan digest is unchanged, then `ImportGenerationConflict` and unchanged client and store state. The refusal can only come from the journal comparison.
+- T21 acceptance, fresh and existing 1.4 clients (drives, positions, charges, samples, after a second import, unchanged replay publishes nothing): closed. The three `seam_physical_route_*` client tests passed. `seam_physical_route_refuses_a_target_it_cannot_plan` covers the refusal that remains.
+- Regression in an older test: open. `import_seam_charge_inside_a_window_is_the_hubs`, `src/import/source_db/importer/import_seam_charge_tests.rs:568`. Evidence is in `.plan/work/CHK-SEAM6/evidence.md`.

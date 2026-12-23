@@ -1,0 +1,7 @@
+## RESULT M08-T08
+status: done
+summary: `cargo clippy --locked --all-targets -- -D warnings` exits 0 at HEAD 2c879d0 (run 3 of 3, nothing changed since). About 100 errors cleared in two commits, by lint kind. Allows are item-level with a reason and are listed in .plan/work/M08-T08/notes.md. A few dead items nobody used were deleted, and there are no behaviour changes.
+changes: src/api/fleet_api.rs, src/application/main/control.rs, src/application/main/n1_cli_report_tests.rs, src/auth/ (credential_migration, credential_sign_in, credential_vault, credentials, fleet_credentials, legacy_auth), src/collection/collector/tests/, src/platform/private_directory.rs, src/platform/r78_service.rs, src/runtime/ (backup_schedule, config, diagnostics, operator tests), src/storage/data_recovery*, src/storage/db* (db.rs, auth_state.rs, credential_pairs.rs, identity_and_audit.rs, import_table_names.rs, tests/g2_4_m1.rs), src/import/source_db/projection/charger_type_tests.rs (one line)
+verification: `cargo clippy --locked --all-targets -- -D warnings` pass (run 3); `cargo check --locked --tests` pass; lib `cargo check --locked` pass, no warnings
+risks: Dead-code items used only by tests carry `cfg_attr(not(test), expect(dead_code))`, so they warn if tests stop using them. Only the root package was linted; compute/ and protocol/ are covered only if they are workspace members, and I did not check that.
+questions_for_g: none

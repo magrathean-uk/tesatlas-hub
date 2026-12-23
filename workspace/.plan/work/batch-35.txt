@@ -1,0 +1,2 @@
+# Hub batch 35: M01-T09 round 3 (DEC-021; accepted on selftest and clean audits). No builds.
+--task M01-T09 --role sol --account claude-4 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T09-r3.md --inplace --tags size:S,hard --max-turns 160 --budget 30 --timeout 3600

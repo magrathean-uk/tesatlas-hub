@@ -1,0 +1,16 @@
+utc: 2026-11-12T11:03:40Z
+task: EXPL-M02-T13-F1
+role: terra
+dry-run: no
+launcher: claude-5 (--account)
+model: claude-sonnet-5-5 (MODELS.md)
+effort: high (--effort)
+placement: readonly
+worktree: /Volumes/4TB/dev/worktrees/hub/ro-EXPL-M02-T13-F1 (will create detached at a06464b1d48a)
+branch: task/M02-T13-owner-car-discovery
+cwd: /Volumes/4TB/dev/worktrees/hub/ro-EXPL-M02-T13-F1
+timeout: 2400
+max-turns: 60
+budget: 6 (role terra)
+max-lines: 30 (template terra-explain)
+command: cd /Volumes/4TB/dev/worktrees/hub/ro-EXPL-M02-T13-F1 && run-job --timeout 2400 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/EXPL-M02-T13-F1/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/ro-EXPL-M02-T13-F1 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/EXPL-M02-T13-F1/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/EXPL-M02-T13-F1/stderr.txt claude-5 -p --model claude-sonnet-5-5 --effort high --max-turns 60 --max-budget-usd 6 --output-format json --tools Read\,Grep\,Glob\,Bash\,WebSearch\,WebFetch --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/EXPL-M02-T13-F1 < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/EXPL-M02-T13-F1/brief.md

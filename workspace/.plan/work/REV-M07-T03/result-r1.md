@@ -1,0 +1,17 @@
+## RESULT REV-M07-T03
+status: done
+summary: verdict: changes-required
+reviewed: 63c764b
+The bundled 1.3.0 profile is byte-identical to hub@1a5eeb8, SHA256SUMS verifies, and PROFILE_SHA256 and the hash in hub.json both match. The retired 1.0.0 bundle is unchanged, and the inventory change only adds the 32 new paths. The diff has no secrets, live calls or source-project names. Changes are required because the new discovery check rejects the next additive 1.x revision, the new behaviour has no tests in the repo, and the receipt file is git-ignored.
+changes: none (review notes in /Users/owner/dev/source/teslatlas-service/teslatlas-home-assistant/.plan/work/REV-M07-T03/notes.md)
+verification: diff -r of hub@1a5eeb8 archive against the bundled 1.3.0 pass; shasum -c SHA256SUMS pass; sha256(SHA256SUMS) == PROFILE_SHA256 == hub.json pass; git diff on the 1.0.0 bundle empty pass; no pytest run (read-only brief)
+risks: F1 makes a compatible Hub minor upgrade fail every Home Assistant poll; the gate fails in a fresh workspace until the receipt is tracked
+questions_for_g: none
+### Findings
+- F1 Medium, custom_components/teslatlas_hub/current_hub_client.py:339: the check is an exact match against `hub-http-v1@1.3.0`. In 1.3.0, `discovery.schema.json` allows the pattern `hub-http-v1@1.x.y` and `profile.json` `additive_policy` allows additive 1.x changes. `async_snapshot` probes discovery on every poll (:364), so a Hub that advertises 1.4.0 breaks every deployed install. This conflicts with the AGENTS.md rule "must keep working at every Hub API change". Fix: accept `^hub-http-v1@1\.(\d+)\.\d+$` with minor >= 3, and reject any other major.
+- F2 Medium, tests/: no committed test covers the discovery-profile rejection (:339-340) or the rule that canonical keys, including null, win over legacy aliases (:513-521). The writer's 15 checks live in .plan/work/M07-T03/test_served_profile.py, outside the repo. Add them to tests/integration/test_current_hub_client.py.
+- F3 Medium, tests/test_package.py:53-60: this test still pins only the 1.0.0 bundle hash. No test ties PROFILE_SHA256 (current_hub_client.py:49) or compatibility/hub.json to the 1.3.0 SHA256SUMS and its per-file sums, so only tools/gate.sh would catch drift. The verify chain would not.
+- F4 Medium, compatibility/hub.json:19: the receipt `.plan/work/M07-T03/evidence.md` exists but is git-ignored in the workspace. `.plan/work/.gitignore` has no `!M07-T03/evidence.md` exception, unlike `M05-T02/evidence.md`, so `tools/gate.sh:35-37` fails on a fresh workspace. The fix is on the workspace side, at integration.
+- F5 Low, tests/test_documentation.py:25: the test still requires `hub-http-v1@1.0.0` in the current-docs corpus. It passes only because of the "retired" sentence and docs/architecture/overview.md:5, which still says the integration maps 1.0.0. Update both. The three docs named in item 10 are correctly updated.
+- F6 Low, current_hub_client.py:289: 1.3.0 adds a 413 to claim, but the pairing-error set {400,401,404,415,422} leaves it out, so 413 surfaces as HubContractError "Unexpected HTTP 413". It is unlikely in practice because the request is bounded. Add 413 to the set.
+- Pass: headers are only `Accept` plus `Bearer` on bearer routes, with no queries, and 1.3.0 requires no protocol header. Paths and the claim body are unchanged and match 1.3.0. The fields read are present and required in the 1.3.0 `current` schema. hub.json keeps the right profile, revision and capabilities, and empties tested versions and fingerprints with status `locally_verified`.

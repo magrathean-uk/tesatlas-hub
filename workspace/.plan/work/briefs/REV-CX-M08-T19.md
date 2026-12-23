@@ -1,0 +1,25 @@
+# Brief REV-CX-M08-T19 - the one review of the cheaper hand-back publication at 1597da78
+
+## Context
+- Hub repository `/Users/owner/dev/source/teslatlas-service/hub`, frozen commit `1597da78` (branch `task/M08-T19-handback-cost`). Review `git diff 650be4f3..1597da78` (four commits; product code in `src/import/source_db/importer/{physical_kept,physical_route}.rs`, `src/import/source_db/{seam,stage}.rs`, `stage/sealed_copy.rs`, `physical_delta_compare.rs`, `physical_delta_pack.rs`, `src/storage/db/physical_v3_admission.rs`, `src/sync/hub_pack/physical_row_scan.rs`, `src/sync/physical_publication.rs`, and tests). Read with `git show`, `git diff` and `git grep`; do not check out or switch branches. A Claude model (Opus) wrote it.
+- Why it exists. On the owner's Mac the Hub holds an imported history of about 11.9 million positions. After every service start and every close of a collection window, the hand-back publication verified and rewrote that whole history: 12 to 14 minutes at up to one core, usually to conclude `Published(Unchanged)`. The owner quit the service because of it. The change: (a) a hand-back whose plan would come out unchanged is recognised before the kept stage is opened or copied, and the existing head is served again under the new coverage; (b) a hand-back that does publish verifies the kept stage once and each pack once per run instead of several times. Acceptance: the block "### M08-T19" in `/Users/owner/dev/source/teslatlas-service/.plan/milestones/M08-beta-acceptance.md`. The writer's notes for you, with the rule and its proof and what each test pins: `/Users/owner/dev/source/teslatlas-service/.plan/work/M08-T19/notes.md`; lab figures before and after: `measure.md` beside it; result: `result.md`. An explanation of the code as it was: `/Users/owner/dev/source/teslatlas-service/.plan/work/EXPLAIN-PUBLICATION-COST/notes.md`. Claims to be checked, not trusted.
+- Reported executing results at 1597da78: 38 handback tests (7 new), 128 physical_ tests, Clippy with -D warnings, the repository gates; lab runs on synthetic histories of 20 thousand, 200 thousand and one million positions (an unchanged hand-back 8.8 s of CPU before, 0.04 s after, at one million).
+
+## Task
+1. The early answer. State the rule from the code: which inputs are recorded with a head, and what is compared at the next hand-back. Is the plan's result really a function of exactly those inputs? Walk through each way the true result could differ while the recorded inputs match: a new drive or charge collected in the window; a drive that closed; a changed, restated or removed source row at the seam; a second car; coverage that changed in a way the plan reads (not only its digest); an import between two hand-backs; a rotation interrupted half-way; the first hand-back after an upgrade from a store without the recorded value. In any of them, can a stale or wrong head be served to the phone, or a needed publication be skipped?
+2. Serving the head again under new coverage: what exactly is rebound, in which transaction, and can a crash between the steps leave a head that is served although it was planned for other coverage, or no head at all?
+3. Verification once. Which integrity checks and hashes no longer run a second or third time, and is every one of them still run at least once on the bytes that are then used? Can a kept stage or a pack that was damaged after its one check (or a copy that differs from what was checked) now be published? The writer says a copy of a stage already checked in the same run is trusted, and packs whose digest was verified in the run are decoded without a second check: is the thing checked provably the thing used?
+4. The reordering the writer names: the kept stage is now opened after the seam transaction, so a damaged stage is refused after the Hub-side rows committed. Is the store consistent and the head refused in that state, and is it reachable before this change as the writer says?
+5. While a publication that does write runs, can `/readyz` answer `published_content_unservable` (the upgrade's serving check refuses on that), and for how long?
+6. The new tests can fail for the faults they are named for; name any that cannot. Is the lab harness test-only (no production path to it)?
+
+Report blocking defects, then at most five should-fix items, then at most three notes, each with path:line and the concrete sequence. Blocking means: the phone can be served stale, wrong or damaged history; a needed publication is skipped; a crash leaves the store without a servable head or with an inconsistent one. No style points.
+
+Write `/Users/owner/dev/source/teslatlas-service/.plan/work/REV-CX-M08-T19/findings.md`.
+
+## Constraints
+- Read-only except that folder. No builds, tests, git writes or network. No Keychain access of any kind (never run `security`). Do not open TeslaMate's source code.
+- This is the one review of this change: list every defect now.
+
+## Done when
+- The summary starts with `verdict: approve` or `verdict: changes-required`, then `reviewed: 1597da78`.

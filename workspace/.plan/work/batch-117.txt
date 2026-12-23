@@ -1,0 +1,2 @@
+# Hub batch 117: REPLAN-DEC070 (Opus on claude-1).
+--task REPLAN-DEC070 --role sol --account claude-1 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REPLAN-DEC070.md --inplace --tags size:L,hard --max-turns 200 --timeout 7200

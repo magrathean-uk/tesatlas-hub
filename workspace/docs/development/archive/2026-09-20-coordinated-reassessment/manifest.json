@@ -1,0 +1,201 @@
+{
+  "schema_version": 1,
+  "reason": "Owner requested guidance refresh before live reassessment and coordinated plan/goal rewrite on 2026-09-20",
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "2d735908619d9da1eb87bc0d4952042869b096c47af405ac98f5d3feee9dce1e",
+      "bytes": 2112
+    },
+    {
+      "path": "WORKSPACE_AUTHORITY.md",
+      "sha256": "a9e8efc350f6814c558593073f6942f3f2535d22c9cdfda48f658598f73b3812",
+      "bytes": 4343
+    },
+    {
+      "path": "docs/development/ENVIRONMENT.md",
+      "sha256": "3f61d107625c1ac75a9836f7a1e835b566a89e7e043ba6ddb4d441e72d851604",
+      "bytes": 8054
+    },
+    {
+      "path": "docs/development/ACTIVE_SCOPE.md",
+      "sha256": "3039cfc9ddf67d510f09461ad78e4cf212d3c2ca787840756334a3e51b98ca73",
+      "bytes": 1629
+    },
+    {
+      "path": "docs/development/APP_V7_READINESS.md",
+      "sha256": "1f79da9fd701f84d3b5be2ede8b998ee654aca5496aa7f5a1bf8679d5e3f754a",
+      "bytes": 13955
+    },
+    {
+      "path": "docs/development/F0_ACCEPTANCE_LEDGER.md",
+      "sha256": "e3435075dbcdfe53ca0961031a659e5125f1a077c780e40c1be6ca118dc57378",
+      "bytes": 14780
+    },
+    {
+      "path": "docs/development/REASSESSMENT.md",
+      "sha256": "60faa643bd209bc4ef30cbcc20e26a3ca184b77a865b9aebe9280521f13e2ec1",
+      "bytes": 4001
+    },
+    {
+      "path": "docs/development/COORDINATION.md",
+      "sha256": "c91f4f972ff7ca1ffa155cbf553fb096eab4084dd86788cd6357c168ecc61264",
+      "bytes": 3932
+    },
+    {
+      "path": "docs/development/START_AUTHORIZATION.md",
+      "sha256": "4fef9e38cd46fc45f08bca9f5e4de26b7ee5f4a44068b6352a83e1dca4b572e5",
+      "bytes": 1874
+    },
+    {
+      "path": "docs/development/GOAL_PROMPT.md",
+      "sha256": "46c77a6066f4c663d994f3df6d8282ae102c5f3771ce32b47838f77674824784",
+      "bytes": 5733
+    },
+    {
+      "path": "docs/development/HANDOFF_PROMPT.md",
+      "sha256": "ad133099d3dc3ea21a257288fef2419d5dbe3eb2b83f04f8c68b8a1ffb6346af",
+      "bytes": 715
+    },
+    {
+      "path": "docs/development/VM_ACCESS.md",
+      "sha256": "b50ec743a0ab49f44a5086986805f0b4522e6aee262c096f2abb234821f961a6",
+      "bytes": 3553
+    },
+    {
+      "path": "docs/development/PRODUCT_SPEC.md",
+      "sha256": "c21e45f8ec4bbb323647e63d827af40b8e4c691c2ac7e6970e5985933ae7281c",
+      "bytes": 2843
+    },
+    {
+      "path": "docs/development/MASTER_PLAN.md",
+      "sha256": "f63751d8dc073f3d4f69b0c545cfe92a18643eeedb35e86fcef98845daf00a55",
+      "bytes": 6934
+    },
+    {
+      "path": "docs/development/RESEARCH.md",
+      "sha256": "f6f230c74959355511e0e4aee45118fce34013c98a4c137841f890d947116fdd",
+      "bytes": 6047
+    },
+    {
+      "path": "docs/development/SUPERSEDED_PLANS.md",
+      "sha256": "600127f60cd89b34e86b54b9ee1ba4d3ae82ec60706a3b605a87109d496ec25d",
+      "bytes": 12369
+    },
+    {
+      "path": "docs/development/HISTORY_REVIEW.md",
+      "sha256": "85df4529a38053669f71dd79c36ea3aaecf1d0b534410a387ed1d43c4ae4be44",
+      "bytes": 3546
+    },
+    {
+      "path": "docs/development/NEXT_PHASE_PLAN.md",
+      "sha256": "948010977eacd104d35b1c306103040a4f213a6627e9a2c793c893f9ea249bcc",
+      "bytes": 8510
+    },
+    {
+      "path": "docs/development/TASKS.json",
+      "sha256": "f9b6ff6ca1845ae523836f9899e627a91da5acdf00ebaa529d99b1c407c76ab0",
+      "bytes": 41099
+    },
+    {
+      "path": "docs/development/COORDINATOR_STATUS.json",
+      "sha256": "66e7a4d7a224b090a5146422f4cf31a5e2b66a76e0ed9bf7cd022d19561be313",
+      "bytes": 51078
+    },
+    {
+      "path": "docs/development/UPLOAD_STATUS.json",
+      "sha256": "41941956961f90a9c52f1b8da0dd4e984167832605be291e586380674e489339",
+      "bytes": 9828
+    },
+    {
+      "path": "hub/AGENTS.md",
+      "sha256": "b960ab4a3ebaee395a0203d9b694f1c8b18d16aeddf9be5d9f9c9ed75e490c27",
+      "bytes": 1667
+    },
+    {
+      "path": "hub/docs/development/PLAN.md",
+      "sha256": "6cb72ab3f42edfa79170b2b4850aa04b4e27d72274cd018329f0249903bbdb23",
+      "bytes": 34535
+    },
+    {
+      "path": "hub/docs/development/STATUS.json",
+      "sha256": "d173b7310d89003b76f076da466559ea29be249a8e2b3cfb5fe569d382f0c80e",
+      "bytes": 58455
+    },
+    {
+      "path": "teslatlas-protocol/AGENTS.md",
+      "sha256": "15daf2a4f2993432dfda58c0a4ccb184df17a71037e68f8192d8cd0ea03936f6",
+      "bytes": 2755
+    },
+    {
+      "path": "teslatlas-protocol/docs/development/PLAN.md",
+      "sha256": "6b754aee23d0106787daa3f2f3723720e0cacac3a2d35fad22c51d1eac3b5088",
+      "bytes": 8741
+    },
+    {
+      "path": "teslatlas-protocol/docs/development/STATUS.json",
+      "sha256": "55e83807d16b479f18e32182c723b1315ac727148c0d11bba06f555fa79bfcf5",
+      "bytes": 13685
+    },
+    {
+      "path": "teslatlas-sdk-typescript/AGENTS.md",
+      "sha256": "87a4878cb602ad87f4dafbc008b95c8d5140c89b4fd8cdaf8865108f6c956c6c",
+      "bytes": 934
+    },
+    {
+      "path": "teslatlas-sdk-typescript/docs/development/PLAN.md",
+      "sha256": "1e8b0b062d6ceca427cf15e3a2b1487fbb73af464170306bfb8b82882efdce99",
+      "bytes": 10536
+    },
+    {
+      "path": "teslatlas-sdk-typescript/docs/development/STATUS.json",
+      "sha256": "d0f8a6c9d65c2f82b86c8be03a620354216b1d26ea77265ddbd66650a5b9b80f",
+      "bytes": 12565
+    },
+    {
+      "path": "teslatlas-edge/AGENTS.md",
+      "sha256": "66f92563b554151d930903a1ba29009e81c02e280231add7b927b28216978177",
+      "bytes": 949
+    },
+    {
+      "path": "teslatlas-edge/docs/development/PLAN.md",
+      "sha256": "3b99790f75683408125fedce282ae92b8ed66c68247945d4137b433144553cbf",
+      "bytes": 4526
+    },
+    {
+      "path": "teslatlas-edge/docs/development/STATUS.json",
+      "sha256": "dc12f3ad2ee3ac81d5a33dd4e8b8de7da5978d28bebd7c43cad97c47b8d3a724",
+      "bytes": 8220
+    },
+    {
+      "path": "teslatlas-sdk-swift/AGENTS.md",
+      "sha256": "1696e8fb9028195f97b2f6e419f53bcaeb347722941280331aabd8b63c6409ca",
+      "bytes": 1614
+    },
+    {
+      "path": "teslatlas-sdk-swift/docs/development/PLAN.md",
+      "sha256": "86709a77a9e1c1beab03134203d020f3afb8e8761b3f821106fff289dc075d74",
+      "bytes": 11399
+    },
+    {
+      "path": "teslatlas-sdk-swift/docs/development/STATUS.json",
+      "sha256": "2dc3486d0ae553bc2e266570f46ff8f5b83927f4ef97099b723d7040f4b1180d",
+      "bytes": 16184
+    },
+    {
+      "path": "teslatlas-home-assistant/AGENTS.md",
+      "sha256": "b7d1e136de1885e688b4718bb6334363913e20a7594c52e0afb81cf4c1c5b9d2",
+      "bytes": 1537
+    },
+    {
+      "path": "teslatlas-home-assistant/docs/development/PLAN.md",
+      "sha256": "33d3665527319b527e897aad1dba84fa89cb28a77cac5924c43c680393df4d8f",
+      "bytes": 5298
+    },
+    {
+      "path": "teslatlas-home-assistant/docs/development/STATUS.json",
+      "sha256": "a014a88477f2aeb17a9914773f2d6c75cfe7d290c2c5b5317dcc1e4e6085bddf",
+      "bytes": 8587
+    }
+  ]
+}

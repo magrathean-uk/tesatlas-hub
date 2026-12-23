@@ -1,0 +1,17 @@
+utc: 2026-11-18T08:11:59Z
+task: ASTRA-B2-INT
+role: sol
+dry-run: no
+launcher: claude-1 (--account)
+model: claude-opus-5-5 (MODELS.md)
+effort: high (default medium raised to the sol floor)
+placement: branch
+round: 1 (rung 1)
+worktree: /Volumes/4TB/dev/worktrees/hub/ASTRA-B2-INT (will create branch task/ASTRA-B2-INT-astra-b2 from task/M09-T12-fleet-app)
+branch: task/ASTRA-B2-INT-astra-b2
+cwd: /Volumes/4TB/dev/worktrees/hub/ASTRA-B2-INT
+timeout: 43200
+max-turns: 400
+budget: 80 (--budget)
+max-lines: 60 (role sol)
+command: cd /Volumes/4TB/dev/worktrees/hub/ASTRA-B2-INT && run-job --timeout 43200 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/ASTRA-B2-INT/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/ASTRA-B2-INT /Users/owner/dev/source/teslatlas-service/hub/.plan/work/ASTRA-B2-INT/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/ASTRA-B2-INT/stderr.txt claude-1 -p --model claude-opus-5-5 --effort high --max-turns 400 --max-budget-usd 80 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/ASTRA-B2-INT < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/ASTRA-B2-INT/brief.md

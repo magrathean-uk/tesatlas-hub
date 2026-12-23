@@ -1,0 +1,2 @@
+# Hub batch 101: REV-V1-R13, focused review of the V1 round 13 product change (Opus on claude-5).
+--task REV-V1-R13 --role sol --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-V1-R13.md --inplace --tags size:M,review,hard --max-turns 150 --timeout 7200

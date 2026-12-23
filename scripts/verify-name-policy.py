@@ -29,6 +29,8 @@ FORBIDDEN = {'vendor', 'upstream', 'repository-roots', 'node_modules', 'Tesatlas
 ARCHIVES = ('docs/development/archive/', 'protocol/docs/development/archive/', 'sdk-typescript/docs/development/archive/')
 IMAGE_SUFFIXES = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.icns', '.pdf'}
 BINARY_SUFFIXES = IMAGE_SUFFIXES | {'.zst', '.gz', '.sqlite', '.tar', '.zip'}
+# Programme documents, not part of any release: not checked as repository content.
+EXCLUDED_PREFIX = 'workspace/'
 REQUIRED_REFERENCES = ('legacy_names::', 'import_source_names_step::')
 BASE_PATTERN = re.compile('tesla' + r'[\W_]{0,6}' + 'mate')
 LOOKALIKES = {}
@@ -184,7 +186,8 @@ def source_paths(args):
         if len(paths) != len(set(paths)):
             raise PolicyError('duplicate input path')
         return sorted(paths)
-    return [item.decode('utf-8') for item in git_bytes(args.repo, 'ls-files', '-z').split(b'\0') if item]
+    return [item.decode('utf-8') for item in git_bytes(args.repo, 'ls-files', '-z').split(b'\0')
+            if item and not item.startswith(EXCLUDED_PREFIX.encode())]
 
 
 def load_data(root):

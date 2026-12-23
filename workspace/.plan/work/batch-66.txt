@@ -1,0 +1,2 @@
+# Hub batch 66 (day, read-only): M01-T03 independent V1 review (Opus, other family) at snapshot round-1 (tree cf3aae2eb07f).
+--task REV-M01-T02 --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M01-T02.md --inplace --tags size:L,review,hard --timeout 14400

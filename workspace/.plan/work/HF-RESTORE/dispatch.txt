@@ -1,0 +1,17 @@
+utc: 2026-11-23T19:47:13Z
+task: HF-RESTORE
+role: sol
+dry-run: no
+launcher: claude-4 (--account)
+model: opus (MODELS.md)
+effort: high (--effort)
+placement: branch
+round: 1 (rung 1)
+worktree: /Volumes/4TB/dev/work/worktrees/hub/HF-RESTORE (will create branch task/HF-RESTORE-hfrestore from main)
+branch: task/HF-RESTORE-hfrestore
+cwd: /Volumes/4TB/dev/work/worktrees/hub/HF-RESTORE
+timeout: 10800
+max-turns: 250
+budget: 40 (--budget)
+max-lines: 60 (role sol)
+command: cd /Volumes/4TB/dev/work/worktrees/hub/HF-RESTORE && run-job --timeout 10800 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/HF-RESTORE/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\ PLAN_HEAVY_WAIT=\"\$4\"\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 4\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/work/worktrees/hub/HF-RESTORE /Users/owner/dev/source/teslatlas-service/hub/.plan/work/HF-RESTORE/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/HF-RESTORE/stderr.txt 600 claude-4 -p --model opus --effort high --max-turns 250 --max-budget-usd 40 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/HF-RESTORE < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/HF-RESTORE/brief.md

@@ -1,0 +1,18 @@
+utc: 2026-11-22T04:25:35Z
+task: PG-2
+role: sol
+dry-run: no
+launcher: claude-3 (--account)
+model: opus (MODELS.md)
+effort: high (default medium raised to the sol floor)
+placement: branch
+round: 6 (rung 4)
+rounds-ok: test fixture only, after the lead's lane; no review round
+worktree: /Volumes/4TB/dev/worktrees/hub/PG-2 (exists, reuse on task/PG-2-pg2)
+branch: task/PG-2-pg2
+cwd: /Volumes/4TB/dev/worktrees/hub/PG-2
+timeout: 3600
+max-turns: 80
+budget: 15 (--budget)
+max-lines: 60 (role sol)
+command: cd /Volumes/4TB/dev/worktrees/hub/PG-2 && run-job --timeout 3600 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/PG-2/job-6 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\ PLAN_HEAVY_WAIT=\"\$4\"\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 4\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/PG-2 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/PG-2/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/PG-2/stderr.txt 600 claude-3 -p --model opus --effort high --max-turns 80 --max-budget-usd 15 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/PG-2 < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/PG-2/brief.md

@@ -1,0 +1,16 @@
+## RESULT INT-B8
+status: done
+summary: Final commit 1c7aa56: merges 5a90a3d (M02-T20) and 650f69e (M02-T21) on 32a354d, plus one test fix; git status clean. Passed/failed/ignored on 650f69e: lib 3397/1/114 (the one failing test then passed 1/0/0 on 1c7aa56 after a test-side fix, net 3398/0/114); bin 140/0/2; cli_admission 8/0/0; delivery_restart 8/0/0; idle_start 2/0/0; fresh_install_journey 4/0/0; the re-lock's own verify passed. AppKit on 1c7aa56: 785 executed, 785 passed, 0 failed, 0 skipped.
+The app was built once from 1c7aa56 at /Volumes/4TB/dev/lab/teslatlas-v7/build/hub/dist/Teslatlas Hub.app. Its `Contents/Resources/teslatlas-hub source` prints https://github.com/magrathean-uk/teslatlas-hub/tree/1c7aa560669e8ea6b19557b89897e79c333ea605.
+Binary sha256 2e0958a9ae7b34c4c9ef80bf89a7c9b3a6397a1ce5772b40669c5cd968040e88, arm64. The ad-hoc signature verifies, and `strings` finds 0 hits for "journey". The app was not installed, launched or copied.
+changes: merge commits 5a90a3d and 650f69e; 1c7aa56 changes one test line plus a comment in src/storage/setup_marker.rs. No product code changed.
+verification: On 650f69e: the four gates pass (layout 2443 files, provenance, name policy strict with 0 errors, own-code 0 hits) and `cargo check --locked --tests` passes. All suites passed. Each ran once under run-job (new INT-B8-* folders), hostload, the heavy-build lock and umask 022. The app build passed on its second attempt. Logs and evidence are in hub/.plan/work/INT-B8/logs/ (suites-summary.txt, gates.log, appkit-tests.txt, appkit-summary.json, app-identity.txt, app-preflight.log), and result.md is beside it.
+risks: Only the AppKit run and the single lib rerun used the final commit 1c7aa56; the other suites ran on 650f69e, and 1c7aa56 changes only one #[cfg(test)] line. The build replaced the previous app in the shared lab dist folder, as the script is meant to. 1c7aa56 is not on origin (no push in this brief), so the guide's ls-remote check does not find it.
+questions_for_g: none
+### Findings
+- Conflicts: none. The two branches share no changed file since 32a354d.
+- Test changed: `storage::setup_marker::tests::fresh_install_journey_marker_refuses_a_missing_empty_or_replaced_catalogue` (new in M02-T21) used `tempfile::tempdir()`. Under umask 022 that folder was 0755, and `HubStore::initialize` admits only a 0700 data folder, so it returned UnsafeDataDir. The test now uses `crate::private_tempdir()`, as the other store tests do. The cause was on the test side; the store's check is correct.
+- Product faults: none found.
+- First app build attempt (INT-B8-app-20261114T061820Z): it stopped at once because build-macos-app.sh needs TESLATLAS_DERIVED_DATA, which only run.sh sets, and run.sh hub would build the main checkout rather than this worktree.
+- Second attempt: it kept run-worktree.sh and set TESLATLAS_DERIVED_DATA to the value run.sh derives ($XCODE_DERIVED_DATA_PATH/teslatlas/hub). TESLATLAS_GO=/opt/homebrew/bin/go, the executable the locked selector picked. No signing identity, notarisation or sudo was needed.
+- Counts against 32a354d: lib +6 passed, bin +1, AppKit +19. HubControllerTests (225), OnboardingWindowControllerTests (149), HubLocalizationTests (11) and HubServiceLifecycleTests (90) all ran and passed.

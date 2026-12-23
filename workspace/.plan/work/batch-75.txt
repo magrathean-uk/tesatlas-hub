@@ -1,0 +1,2 @@
+# Hub batch 75 (day, no builds): M01-T03 round 2, the second and last independent review of V1 at snapshot round-2 (Claude Opus).
+--task REV-M01-T02 --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M01-T02.md --inplace --tags size:L,review,hard --timeout 14400

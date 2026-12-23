@@ -1,0 +1,10 @@
+# Brief REV-CX-COLLECT-GATE-PG2 - re-check COLLECT-GATE and review PG-2 as one landing pair
+
+Hub repository /Users/owner/dev/source/teslatlas-service/hub. Read with git show, git diff and git grep; do not check out, switch branches or build.
+
+1. COLLECT-GATE, branch task/COLLECT-GATE-cg frozen at f2ab878f; the repair since your review is `git diff 20c9b95b..f2ab878f`. Your earlier findings: /Users/owner/dev/source/teslatlas-service/.plan/work/REV-CX-COLLECT-GATE/findings.md. The lead's ruling: /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/COLLECT-GATE-r2.md (P1 and the restart P2 fixed here; the read P2 handed to PG-2). Lead lane at f2ab878f: check and clippy clean; collect_gate_ 7, c9_ 148, live_delta_ 5, handback 58, tick 42, intake_latency 9, p3bf2 38, fleet_loop 3, r56g 15 pass.
+2. PG-2, branch task/PG-2-pg2 frozen at 4f4e78d7; the change is `git diff db395b0f..4f4e78d7` (src/storage/db/import_seam_publication.rs, import_seam_ahead.rs, physical_v3_admission.rs, tests). Brief: /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/PG-2.md; design: /Users/owner/dev/source/teslatlas-service/.plan/work/DESIGN-PUBLICATION-GATE/design.md (sections 1.2 and the PG-2 entry). Lead lane at 4f4e78d7: check and clippy clean; pg2_ 5, handback 58, seam_physical_route_ 16, import_seam 133, design_later_60_ 12, kept_archive 23, live_delta_ 5 pass.
+
+Last round for COLLECT-GATE, first for PG-2. Correctness and fence only, no style. For COLLECT-GATE's P1 and its two P2s say CLOSED or OPEN (the read P2 judged on the pair merged together). Then report only P1 or P2 defects with file, line and a concrete failure, in particular: with both branches merged, can a tick that commits while a hand-back holds the gate still make the hand-back read a sample without its charge, a position newer than its seam plan, or publish a head inconsistent with what it planned? Does the seam dry run's DEFERRED transaction with its IMMEDIATE fall-back ever write while another writer commits, or retry without bound?
+
+Output: /Users/owner/dev/source/teslatlas-service/.plan/work/REV-CX-COLLECT-GATE-PG2/findings.md with verdict approve or changes required.

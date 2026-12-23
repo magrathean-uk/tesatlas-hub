@@ -1,0 +1,18 @@
+utc: 2026-11-20T14:30:45Z
+task: ISS-A1332
+role: sol
+dry-run: no
+launcher: claude-1 (--account)
+model: claude-opus-5-5 (MODELS.md)
+effort: high (default medium raised to the sol floor)
+placement: branch
+round: 3 (rung 3)
+rounds-ok: one review repair
+worktree: /Volumes/4TB/dev/worktrees/hub/ISS-A1332 (exists, reuse on task/ISS-A1332-a1332)
+branch: task/ISS-A1332-a1332
+cwd: /Volumes/4TB/dev/worktrees/hub/ISS-A1332
+timeout: 7200
+max-turns: 80
+budget: 8 (--budget)
+max-lines: 60 (role sol)
+command: cd /Volumes/4TB/dev/worktrees/hub/ISS-A1332 && run-job --timeout 7200 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/ISS-A1332/job-3 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/ISS-A1332 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/ISS-A1332/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/ISS-A1332/stderr.txt claude-1 -p --model claude-opus-5-5 --effort high --max-turns 80 --max-budget-usd 8 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/ISS-A1332 < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/ISS-A1332/brief.md

@@ -83,3 +83,6 @@ home-assistant/docs/hub-admission-handoff-2026-09-08.json:generic-api-key:180
 home-assistant/docs/hub-admission-handoff-2026-09-08.json:generic-api-key:195
 home-assistant/docs/hub-admission-handoff-2026-10-07.json:generic-api-key:426
 tests/fixtures/source-token-envelope-vector.json:generic-api-key:6
+workspace/docs/development/archive/2026-09-18-reset/teslatlas-edge/docs/development/PLAN.md:generic-api-key:139
+workspace/docs/development/archive/2026-09-18-reset/teslatlas-sdk-typescript/docs/development/STATUS.json:generic-api-key:1218
+workspace/docs/development/archive/2026-09-20-coordinated-reassessment/docs/development/GOAL_PROMPT.md:generic-api-key:13

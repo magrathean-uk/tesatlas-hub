@@ -1,0 +1,217 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-09-20T20:25:00+00:00",
+  "scope": "Current Mac source-run product; bounded prior results retained, affected acceptance reopened",
+  "state": "MACOS_WORKING_PRODUCT_ACCEPTED",
+  "authority": [
+    "WORKSPACE_AUTHORITY.md",
+    "docs/development/MASTER_PLAN.md",
+    "docs/development/NEXT_PHASE_PLAN.md",
+    "docs/development/GOAL_PROMPT.md"
+  ],
+  "source_heads": {
+    "hub": "8d8ecfb446966902d53b8b89748dbc3299a41df8",
+    "edge": "94bb86996254ed67ba90208573d5c6e0ad20c0bd",
+    "protocol": "788cfa2fec520896e9dc4accfc9202325327a135",
+    "typescript": "971074c40728025e923af049e1030e104a92b81f",
+    "swift": "df1410cba8770d7bdcd8838aede1dcebd177b56c",
+    "home_assistant": "97dbebfe7d50fac94871e46ab1ffe67fee3038ec"
+  },
+  "host": {
+    "architecture": "arm64",
+    "macos_major": 27,
+    "free_space_gib": 84,
+    "required_free_space_gib": 30,
+    "purgeable_time_machine_snapshots": 0,
+    "purgeable_snapshots_verified_by_apfs": true,
+    "disk_gate": "OPEN_ABOVE_30_GIB_FLOOR",
+    "keychain_policy": "NO_FURTHER_KEYCHAIN_OR_TOUCH_ID_ACCESS",
+    "reclaim_result": "6.47_GB_INACTIVE_GUEST_DOCKER_BUILD_CACHE_PRUNED_AND_8.1_GIB_FREE_BLOCKS_TRIMMED; APFS_LATER_RELEASED_RETAINED_BLOCKS_AUTOMATICALLY_AND_HOST_FREE_SPACE_REACHED_88_GIB_BEFORE_CURRENT_BUILDS; FINAL_POST_BUILD_MEASUREMENT_20_GIB_CLOSES_HEAVY_BUILD_GATE"
+  },
+  "hub_runtime": {
+    "kind": "unsigned native AppKit development per-user LaunchAgent",
+    "label": "com.teslatlas.hub.development.mrrepair20260920",
+    "bind": "127.0.0.1:21444",
+    "tls": true,
+    "synthetic_only": true,
+    "running": true,
+    "binary_sha256": "4385ef8fc7059ec94ab0cb48113464bca694bd9624564416c28228c25f3a20f3",
+    "base_fixture_binary_sha256": "ce1081f6ce5aaa951d1de0e664ea4158bd087d1315cc1674d930debb521025f2",
+    "retirement_fixture_binary_sha256": "b1b0fd6f59a66e01fe31aa40f4f25a54bbbfecd16e0b1e35b338c983dd394927",
+    "active_fixture_identity": "RETIREMENT_FIXTURE",
+    "app_debug_dylib_sha256": "372003cf62183a7c7a9c5ce67847d8bb224ef3cabcc1521d2fc57395c240c9e4",
+    "source_binding": "CURRENT_DIRTY_WORKTREE_SOURCE_BUILD",
+    "runtime_root": "/Users/owner/dev/teslatlas-lab/runtime-fixtures/macos-mr-repair-20260920-r1",
+    "data_preserving_restart": "PASS",
+    "authenticated_restart_recovery": "PASS_SWIFT_CANONICAL_SNAPSHOT; PACKED_NODE_POST_RESTART_REREAD_NOT_A_SECOND_CLAIM",
+    "backup_verify_restore": "PASS_FINAL_ACTIVE_BINARY_D74FF712_BOUNDED_ISOLATED_TWO_VEHICLE_RECOVERY; PRIVATE_RECEIPT_SHA256_C5831538536F48F82E6EF69D9772307365166BC2E93DDA2C1BA83AC0FB007FA6",
+    "protocol_conformance": "24_OF_24_PASS_CURRENT_SOURCE_REAL_PROCESS",
+    "native_app_lifecycle": "START_RESTART_STOP_DAMAGED_LOG_PATH_STOP_AND_0644_LOG_REPAIR_PASS",
+    "sync_contract": "LIVE_SCHEMA_21_SIGNED_MANIFEST_AND_PACK_PASS; SCHEMA_22_ONLY_NEGOTIATION_406_503",
+    "known_defect": null,
+    "last_recorded_process_binary_sha256": "d74ff712d16ae0bd9c1f989b82389819d9d0faed20696443af1726a62cce96a7",
+    "last_recorded_app_debug_dylib_sha256": "ff5458b4b38180c0e7315f07ce0800933b5a21714c1e79d9b3020d9b7c2e5ba4",
+    "last_verified_running_at": "2026-09-20T20:16:06Z",
+    "current_disk_binary_sha256": "4385ef8fc7059ec94ab0cb48113464bca694bd9624564416c28228c25f3a20f3",
+    "current_state": "LAUNCHD_JOB_AND_21444_LISTENER_PRESENT_EDGE_SOURCE_RUN",
+    "observation_limit": "MR-3 closeout paired Node/Firefox/Swift/HA on this 1-vehicle 0-drive edge job. Schema 2.2-only sync fail-closes; live signed sync is schema 2.1. Teslatlas Hub.app cannot address LaunchAgent mrrepair20260920. 21443 comparison service was not touched."
+  },
+  "guest_runtime": {
+    "name": "debian13-arm64",
+    "state": "RUNNING",
+    "architecture": "arm64",
+    "free_space_gib": 16,
+    "docker_engine": "26.1.5+dfsg1",
+    "home_assistant_image_present": true,
+    "docker_build_cache_gib": 0,
+    "pinned_inactive_images_gib": 5.051,
+    "hub_forward": "guest 127.0.0.1:18443 to Mac 127.0.0.1:21444",
+    "private_tls_verification": "PASS",
+    "component_tree_sha256": "e3ce825c87b4cab40372fe381aa3a39bbc7e7e0b86ede7dc168899b9b052d56f",
+    "compose_validation": "PASS",
+    "container_image": "ghcr.io/home-assistant/home-assistant:2026.8.3",
+    "container_image_digest": "sha256:14931c6b13756317849f46da1d01b45937a1150db66c081cfe529d48215943fe",
+    "container_id": "5c1c3db60dc374619548dc43131da38a2912b523557b6ff4ed0da7ea55219526",
+    "private_ca_environment": "SSL_CERT_FILE_AND_REQUESTS_CA_BUNDLE_SAME_CONFIG_LOCAL_COMBINED_BUNDLE",
+    "ha_managed_ssl_probe": "PASS_HTTP_200_AFTER_CONTAINER_RECREATE",
+    "container_acceptance": "MAC4_ACCEPTED_NO_FINDINGS; PAIRING_POLLING_UNITS_SEMANTICS_OUTAGE_DYNAMIC_RETURN_RESTART_STOP_START_RELOAD_DISABLE_ENABLE_RECONFIGURE_DIAGNOSTICS_REAUTH_AND_REMOVAL_PASS",
+    "last_recorded_state": "RUNNING"
+  },
+  "milestones": {
+    "MAC-0": "RECONCILED_DISK_AND_RETAINED_21444_RUNTIME",
+    "MAC-1": "REPAIRED_IMPORT_COLLISION_LEGACY_SETTINGS_AND_SOURCE_RUN_MODES",
+    "MAC-2": "COMBINED_RECEIVER_EDGE_APP_MANAGED_HUB_PASS",
+    "MAC-3": "LIVE_CONSUMERS_PAIRED_ON_1_VEHICLE_EDGE_COHORT; SCHEMA_22_LIVE_NOOP_NOT_PUBLISHED",
+    "MAC-4": "ACCEPTED_CURRENT_SOURCE_HEADED_LIFECYCLE_AND_REMOVAL",
+    "MAC-5": "REOPENED_AFFECTED_CLAIMS_SEE_MR_0_TO_MR_3"
+  },
+  "source_checks": {
+    "hub": "CURRENT_SOURCE_HUB_AND_FIXTURE_BUILD_PASS; STATUS_DOCTOR_HEALTH_APPKIT_START_RESTART_STOP_DAMAGED_PATH_RECOVERY_PROTOCOL_24_OF_24_SIGNED_SYNC_AND_CURRENT_BINARY_BACKUP_RESTORE_REPAIR_PASS; FIXTURE_PREFLIGHT_7_OF_7_PASS",
+    "edge": "NATIVE_ARM64_EDGE_AND_RECEIVER_BUILD_PASS; 68_FOCUSED_TESTS_PASS; FULL_MTLS_BEARER_REPLAY_FAULT_LOST_ACK_RESTART_PARITY_AND_SIGTERM_MATRIX_PASS",
+    "protocol": "5_GENERATOR_142_UNIT_31_RICH_39_FOCUSED_PASS; CURRENT_SOURCE_ACTUAL_HUB_24_OF_24_PASS_AND_CLEAN_STOP",
+    "typescript": "CURRENT_PACK_E22565D6; LIVE_NODE_CLAIM_1_VEHICLE_0_DRIVES; STRICT_FIREFOX_NSS_CORS_PASS; SCHEMA_22_LIVE_GATE_406_503; SCHEMA_21_SIGNED_MANIFEST_AND_PACK_PASS; MAC5_CANONICAL_SHA_20B164B4_IS_HISTORICAL_NOT_THIS_COHORT",
+    "swift": "LIVE_1_VEHICLE_0_DRIVE_RESTART_SNAPSHOT_994D42D6; LOST_DATA_UNIT_GATE_PASS; TRAILING_SLASH_INVITATION_ORIGIN_NORMALIZED; MAC5_CANONICAL_SHA_20B164B4_IS_HISTORICAL_NOT_THIS_COHORT",
+    "home_assistant": "EXISTING_DEBIAN13_ARM64_GUEST; 18443_TO_21444_STRICT_TLS; TESLATLAS_ENTRY_LOADED; 13_SENSORS; INVITATION_REPLAY_401; CONTAINER_RESTART_LOADED; MAC4_39_ENTITY_JOURNEY_IS_HISTORICAL"
+  },
+  "durable_status": {
+    "root_tasks": "MACOS_MR3_CLOSEOUT_AWAITING_INDEPENDENT_REVIEW",
+    "product_ledgers": "RECONCILED_TO_LIVE_1_VEHICLE_EDGE_COHORT",
+    "operator_guide": "MR-3 closeout recorded; Hub.app cannot address mrrepair20260920; schema 2.2 live no-op not published",
+    "cross_consumer_synthetic_receipt_sha256": "f6d4e7fe2bf0eb34127883fb65095b50b50d69b410184dc8a8c70807d33cfda3",
+    "canonical_semantic_snapshot_sha256": "20b164b499673ba207136dcb0107d8c8d74170029721125442914b99f3ae173a",
+    "canonical_semantic_snapshot_scope": "HISTORICAL_MAC5_THREE_VEHICLE_FIXTURE_NOT_THIS_1_VEHICLE_EDGE_COHORT",
+    "this_cohort_swift_post_restart_snapshot_sha256": "994d42d6320a466204dbb26d3432edd4df2fbfd5da14a6204de2c60742fc63db",
+    "no_keychain_policy": "ENFORCED_FOR_ACCEPTED_RUNTIME_AND_ANY_FUTURE_WORK"
+  },
+  "mac5_real_data_acceptance": {
+    "state": "ACCEPTED_READ_ONLY_REAL_DATA_INTEGRATION_RECOVERY_AND_OPERATOR_HANDOFF",
+    "owner_only_receipt": "/Users/owner/dev/teslatlas-lab/runtime-fixtures/macos-realdata-20260920/mac5-real-acceptance.private.json",
+    "owner_only_receipt_sha256": "a98bebe3aa828ceed3bde30b381690133b6019f44552d75d7a71b3b150e699db",
+    "source_dump_sha256": "ff78fefa7396fe2aac356cda702d7a2b55b70cdc112b94cd43ab13762f12cb09",
+    "source_dump_bytes": 787728,
+    "source_rows": {
+      "cars": 1,
+      "drives": 4,
+      "positions": 5278,
+      "states": 4,
+      "charging": 0
+    },
+    "source_safety": "TeslaMate paused for the read-only dump and healthy within 15 seconds after resume; the source was never written.",
+    "source_cleanup": "Temporary database, role and tunnels removed.",
+    "final_hub_binary_sha256": "4749ad918414664d2a55f8bf7c07c23b2cae39ea1789a68e5034b47d752c603e",
+    "canonical_semantic_bytes": 3429,
+    "canonical_semantic_sha256": "621d88a12417871a8b28d33933083b4e1a7376a4b7e9049d9381bdcc699ba8c8",
+    "consumer_equality": "NODE_FIREFOX_SWIFT_AND_RESTORED_NODE_EXACT",
+    "vehicle_count": 4,
+    "drive_counts": [
+      4,
+      0,
+      0,
+      0
+    ],
+    "drive_page_boundary": [
+      3,
+      1
+    ],
+    "firefox_trust": "STRICT_DISPOSABLE_NSS_NO_KEYCHAIN",
+    "swift_lifecycle": "FRESH_CLAIM_ROTATE_RESTART_REVOKE_PASS",
+    "home_assistant": "2026.8.3; 52 enabled entities; primary vehicle offline with 12 unknown; loaded across Container restart; removal restored exact 7-entry/3-device/17-entity baseline.",
+    "recovery": "Backup, verify and isolated restore reproduced the exact semantic digest after fresh pairing; temporary recovery secrets removed.",
+    "runtime_cleanup": "Real-data test runtime stopped after evidence; retained synthetic Hub on 127.0.0.1:21444 remains active.",
+    "independent_review": "ACCEPT_NO_P1_P2_P3"
+  },
+  "browser_trust": {
+    "existing_chrome_lane": "REJECTED_REQUIRES_MACOS_LOGIN_KEYCHAIN",
+    "firefox_installed": "SYSTEM_155.0.1_AND_PLAYWRIGHT_153.0",
+    "profile_local_normal_tls": "PASS_DISPOSABLE_SQL_NSS_DATABASE_USING_NSS_3_129_CERTUTIL",
+    "current_blocker": null,
+    "forbidden_fallbacks": [
+      "macOS Keychain trust mutation",
+      "ignoreHTTPSErrors",
+      "certificate-error command-line bypass"
+    ],
+    "acceptance": "PASS_CURRENT_SOURCE_STRICT_TLS_NO_KEYCHAIN"
+  },
+  "independent_review": {
+    "result": "POST_COMPLETION_REVIEW_REOPENS_AGGREGATE_ACCEPTANCE",
+    "report": "docs/development/POST_COMPLETION_REVIEW.md",
+    "plan_review": "Sol/high ACCEPT",
+    "original_completion_review_preserved_in": "previous_completion_record.independent_review",
+    "new_product_runtime_tests": false
+  },
+  "acceptance_boundaries": [
+    "The local Home Assistant owner paired successfully and the same entry retained three devices and 39 entities across polling, dynamic return, restart, stop/start, reload, disable/enable, 18443-to-18444-to-18443 reconfiguration and successful same-entry reauthentication. Healthy and outage diagnostics contain none of the known sensitive values. Confirmed final removal returned Home Assistant exactly to its unrelated pre-pair 7-entry/3-device/17-entity baseline, produced zero Hub requests over 45 seconds, revoked only the replacement HA bearer and left the three Node/Swift consumer devices active.",
+    "The coordinator's pairing stop/start briefly activated a shared-target schema-60 debug binary before the retirement review completed. The synthetic collector was disabled and no reviewed defect path executed; that binary has been superseded by the independently reviewed isolated replacement.",
+    "The pre-review shared-target runtime was replaced by independently reviewed isolated ARM64 Hub SHA-256 d74ff712d16ae0bd9c1f989b82389819d9d0faed20696443af1726a62cce96a7 after a stopped private rollback snapshot. Dynamic expose, retire, restart while absent, restore and Container stop/start preserve the identical three-device/39-entity registry.",
+    "The authoritative frozen owner-only MAC-5 synthetic comparison receipt r2 SHA-256 f6d4e7fe2bf0eb34127883fb65095b50b50d69b410184dc8a8c70807d33cfda3 supersedes retained receipt SHA-256 36bfdeccbf953a251d0309bb17e954da42d458226b8bfa753e3f8d26bb0cccc5 and binds packed Node, real Firefox and external Swift to the identical 2,959-byte canonical semantic SHA-256 20b164b499673ba207136dcb0107d8c8d74170029721125442914b99f3ae173a. The accepted Home Assistant receipt is an honest matching value/unit/null/unavailable/staleness projection without drive history. Pairing restarted the exact final Hub binary, the semantic hash remained identical, and the one fresh Swift device was revoked, returning the active-device count to three.",
+    "The owner-authorized read-only TeslaMate dump SHA-256 ff78fefa7396fe2aac356cda702d7a2b55b70cdc112b94cd43ab13762f12cb09 contained one car, four drives, 5,278 positions, four states and no charging rows. TeslaMate was paused only for the dump, returned healthy within 15 seconds, and was never written. Temporary database, role and tunnels were removed.",
+    "Final Hub binary SHA-256 4749ad918414664d2a55f8bf7c07c23b2cae39ea1789a68e5034b47d752c603e produced the exact 3,429-byte semantic SHA-256 621d88a12417871a8b28d33933083b4e1a7376a4b7e9049d9381bdcc699ba8c8 across Node, strict-NSS Firefox, Swift and restored Node: four vehicles, drive counts [4,0,0,0] and page boundary [3,1]. Swift fresh claim/rotate/restart/revoke passed.",
+    "Home Assistant 2026.8.3 exposed 52 enabled entities; the primary vehicle was offline with 12 unknown entities, the integration loaded across Container restart, and removal restored the exact unrelated 7-entry/3-device/17-entity baseline.",
+    "Backup, verification and isolated restore reproduced the exact semantic digest after fresh pairing. Temporary recovery secrets and the real-data test runtime were removed; the retained synthetic 21444 runtime remains active.",
+    "Independent Sol/high final review returned ACCEPT_NO_P1_P2_P3. This accepts only the current Apple-silicon Mac source-run working product; broader F0-F7, packaging/distribution, older-platform, App, Viewer, production/public-ingress and vehicle-command work remain unaccepted or deferred.",
+    "No current source commit has been created or pushed."
+  ],
+  "previous_completion_record": {
+    "recorded_at": "2026-09-20T15:38:26Z",
+    "state": "MACOS_WORKING_PRODUCT_ACCEPTED",
+    "milestones": {
+      "MAC-0": "ACCEPTED_CURRENT_MAC_ENVIRONMENT",
+      "MAC-1": "ACCEPTED_CURRENT_SOURCE_NATIVE_UI_CLI_API_AND_RECOVERY",
+      "MAC-2": "ACCEPTED_CURRENT_SOURCE_NATIVE_FAULT_AND_RESTART_MATRIX",
+      "MAC-3": "ACCEPTED_CURRENT_SOURCE_PROTOCOL_NODE_FIREFOX_AND_SWIFT",
+      "MAC-4": "ACCEPTED_CURRENT_SOURCE_HEADED_LIFECYCLE_AND_REMOVAL",
+      "MAC-5": "ACCEPTED_READ_ONLY_REAL_DATA_INTEGRATION_RECOVERY_AND_OPERATOR_HANDOFF"
+    },
+    "independent_review": {
+      "result": "ACCEPT_NO_P1_P2_P3_MACOS_WORKING_PRODUCT_ACCEPTED",
+      "source_assessment": "SCHEMA_60_RETIREMENT_EID_ROTATION_EMPTY_INVENTORY_REDISCOVERY_AND_PARTIAL_FIXTURE_REPAIR_ACCEPTED",
+      "runtime_acceptance": "MAC_0_THROUGH_MAC_5_ACCEPTED_CURRENT_MAC; READ_ONLY_REAL_DATA_IMPORT, EXACT CROSS_CONSUMER SEMANTICS, FINAL_BINARY_RECOVERY_AND_OPERATOR_HANDOFF ACCEPTED; FULL_SOLUTION_AND_CROSS_PLATFORM_SCOPE_NOT_ACCEPTED",
+      "final_binary_recovery_receipt_sha256": "c5831538536f48f82e6ef69d9772307365166bc2e93dda2c1ba83ac0fb007fa6",
+      "mac4_receipt_sha256": "127bcb3497c9d5f3ee0fc4c5134043d7877d07aa4709f528b0674aed1dd3af88",
+      "cross_consumer_synthetic_receipt_sha256": "f6d4e7fe2bf0eb34127883fb65095b50b50d69b410184dc8a8c70807d33cfda3",
+      "canonical_semantic_snapshot_sha256": "20b164b499673ba207136dcb0107d8c8d74170029721125442914b99f3ae173a",
+      "mac5_real_acceptance_receipt_sha256": "a98bebe3aa828ceed3bde30b381690133b6019f44552d75d7a71b3b150e699db",
+      "reviewed_at": "2026-09-20T15:38:26Z"
+    },
+    "archive": "docs/development/archive/2026-09-20-post-completion-review/docs/development/MACOS_RUNTIME_MANIFEST.json"
+  },
+  "source_checks_scope": "Historical per-case results retained; these summaries do not close the new post-completion findings or bind all current dirty files.",
+  "acceptance_boundaries_role": "Historical completion statements; current review observations and findings take precedence. Original bytes are archived.",
+  "post_completion_review": {
+    "report": "docs/development/POST_COMPLETION_REVIEW.md",
+    "source_snapshot": "docs/development/archive/2026-09-20-post-completion-review/review-source-snapshot.json",
+    "findings": [
+      "MR-F1",
+      "MR-F2",
+      "MR-F3",
+      "MR-F4",
+      "MR-F5",
+      "MR-F6",
+      "MR-F7"
+    ],
+    "fresh_real_data_receipt_hash_verified": true,
+    "native_goal_created_or_modified": false,
+    "implementation_started": true,
+    "publication": "LOCAL_NOT_PUSHED"
+  }
+}

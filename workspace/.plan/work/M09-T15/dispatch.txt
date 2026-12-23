@@ -1,0 +1,18 @@
+utc: 2026-11-17T02:30:25Z
+task: M09-T15
+role: sol
+dry-run: no
+launcher: claude-5 (--account)
+model: claude-opus-5-5 (MODELS.md)
+effort: high (default medium raised to the sol floor)
+placement: branch
+round: 1 (rung 1)
+worktree: /Volumes/4TB/dev/worktrees/hub/M09-T15 (will create branch task/M09-T15-takeover-cars from task/M09-T04-takeover-verb)
+branch: task/M09-T15-takeover-cars
+cwd: /Volumes/4TB/dev/worktrees/hub/M09-T15
+timeout: 21600
+max-turns: 250
+budget: 50 (--budget)
+max-lines: 60 (template terra-implement)
+var-rewrite: MILESTONE: .plan/milestones/M09-takeover-onboarding.md -> /Users/owner/dev/source/teslatlas-service/hub/.plan/milestones/M09-takeover-onboarding.md
+command: cd /Volumes/4TB/dev/worktrees/hub/M09-T15 && run-job --timeout 21600 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M09-T15/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/M09-T15 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M09-T15/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M09-T15/stderr.txt claude-5 -p --model claude-opus-5-5 --effort high --max-turns 250 --max-budget-usd 50 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M09-T15 < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M09-T15/brief.md

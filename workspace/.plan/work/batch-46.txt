@@ -1,0 +1,2 @@
+# Hub batch 46 (day-safe, read-only): REV-M05-R15 deletion-completeness receipt for M05 row 15 (f19224d).
+--task REV-M05-R15 --role terra --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M05-R15.md --inplace --tags size:S --timeout 3600

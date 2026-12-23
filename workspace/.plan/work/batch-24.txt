@@ -1,0 +1,2 @@
+# Hub batch 24: Codex review of M01-T08 (runner honours dispositions).
+--task REV-M01-T08 --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M01-T08.md --readonly --tags review,hard --timeout 3600

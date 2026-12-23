@@ -1,0 +1,7 @@
+# Brief M03-T25 (resume) - the import works with a source that holds broken drives
+
+Read `/Users/owner/dev/source/teslatlas-service/.plan/work/briefs/DAY-RULES.md` first: it explains the restart and how heavy commands run now. Then your task as it was given: `/Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M03-T25-broken-drives.md` and the lead's later note `/Users/owner/dev/source/teslatlas-service/.plan/work/M03-T25/second-copy.md`, and your own notes: `/Users/owner/dev/source/teslatlas-service/.plan/work/M03-T25/progress.md`, `notes.md` and `repair-proposal.md` beside it. Your worktree is `/Volumes/4TB/dev/worktrees/hub/M03-T25` (branch task/M03-T25-broken-drives, head e9c884ae, one uncommitted file: the test correction your last run was about to commit). Your queued job `M03-T25-verified3` died with the restart before it ran. Check that no lab PostgreSQL server of yours is left running or half-started (ports <port> on loopback); stop it cleanly if one is, and say so.
+
+Finish it: in one lane entry (label M03-T25) run check, the broken_drive and import tests by name, Clippy (-D warnings) and the layout, name-policy (strict) and own-code gates; commit the test correction; then the native proof on the real copy if it has not run (inside a lane entry, the server on loopback only, stopped afterwards). Where your notes say PLAN_LOAD_MAX, do not use it.
+
+Done when: the task brief's Done-when holds at your final commit.

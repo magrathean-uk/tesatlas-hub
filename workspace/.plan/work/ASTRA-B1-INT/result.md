@@ -1,0 +1,11 @@
+## RESULT ASTRA-B1-INT
+status: partial
+summary: All 20 land and land-with-change PRs are merged with true merges, with the 11 named changes plus one Clippy fix for #28's new tests (5d4756b1). Main is merged in at de984056; it is still the final commit and main has not moved since.
+Verify passed at 3d3ae142: check, 562 lib + 4 bin focused tests (1 manual ignore), Clippy -D warnings. de984056 differs from it only in macos/ Swift files from main, so that result covers it; the four gates were re-run at de984056 and pass.
+Proofs: 10 yes. #36 no, as its reader predicted; kept merged with the portable test cf54cf62. #42 is docs, with no proof.
+Partial because the proofs of #40, #17, #28, #34, #18 and #24 did not run: day-lane refused them under the app-test hold (DEC-231). They stay merged and their fix-side tests pass on the branch.
+Not merged: #19, #39 and #44, all held. No land or land-with-change PR was refused.
+changes: src/auth/source_token_row.rs, src/auth/credential_sign_in/exchange_tests.rs, src/collection/window/controller.rs, src/platform/private_directory.rs, src/platform/user_lifetime_lock.rs, src/storage/db/store_opening.rs, src/storage/db/tests/database_and_migrations.rs, src/geo/geocoder.rs, src/runtime/operator/tests.rs, src/application/main/b3_c6_s2_tests.rs, src/runtime/lifecycle/drive_and_charge.rs, src/runtime/lifecycle/charge_tests.rs (merge conflict), docs/operations/collection-windows.md; .plan/work/ASTRA-INTAKE/b1/integration.md
+verification: at 3d3ae142 (Rust tree identical at de984056): cargo check --locked --all-targets pass; cargo test --lib (readers' PROOFS filters plus intake tests, plus geocoder, lifecycle, operator under umask 022) 562 pass, 0 fail; cargo test --bin tesatlas-hub (3 filters) 4 pass; cargo clippy --all-targets -D warnings pass (it had failed at fa7bb0ac on 2 lints in #28's tests, fixed at 5d4756b1); at de984056: layout, provenance, own-code and name-policy --strict gates pass
+risks: 5d4756b1 goes beyond the reader's named change: 2 borrows in #28's tests, test-only, needed to pass Clippy. The six unrun proofs rest on their readers for the fail-before half until the lead reruns them after the hold. The readers' Mac checks that need the Keychain, Tesla traffic, lab Hubs, the app or the phone are not done; they are listed in integration.md.
+questions_for_g: none

@@ -1,0 +1,5 @@
+# Brief ISS-B100
+
+Implement Batch B (#100) exactly as designed in /Users/owner/dev/source/teslatlas-service/.plan/work/DESIGN-ISSUES-LATER/design.md (sections "#100" and "Batch B"). Files only those listed there. One commit for the fix ending "Fixes #100", tests named design_later_100_*. Verify with the commands in Batch B.
+
+Rules: /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/DAY-RULES.md (day lane, gates, no cargo fmt, no TeslaMate source, counts only). Develop with cargo check; run focused tests and clippy -D warnings plus the four gates through one lane entry at the end (at most one rerun). Never end your turn while a lane job runs: wait for its .done in the foreground. Write a fail-before run for each new regression when practical. Add a new schema migration only at the next free rung after main; the lead renumbers at integration if needed. Commit with pathspecs. Notes in /Users/owner/dev/source/teslatlas-service/.plan/work/ISS-B100/notes.md. End with the RESULT block (status, summary, changes, verification, risks, questions_for_g).

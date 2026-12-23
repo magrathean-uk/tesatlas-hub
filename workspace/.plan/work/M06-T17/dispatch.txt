@@ -1,0 +1,18 @@
+utc: 2026-11-16T14:09:19Z
+task: M06-T17
+role: sol
+dry-run: no
+launcher: claude-5 (--account)
+model: claude-opus-5-5 (MODELS.md)
+effort: high (tags)
+placement: branch
+round: 3 (rung 3)
+rounds-ok: rebase onto main and finish after an infrastructure failure (exit 137); CR-1 proof only
+worktree: /Volumes/4TB/dev/worktrees/hub/M06-T17 (exists, reuse on task/M06-T17-keychain-password-repair)
+branch: task/M06-T17-keychain-password-repair
+cwd: /Volumes/4TB/dev/worktrees/hub/M06-T17
+timeout: 14400
+max-turns: 200
+budget: 40 (--budget)
+max-lines: 60 (role sol)
+command: cd /Volumes/4TB/dev/worktrees/hub/M06-T17 && run-job --timeout 14400 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M06-T17/job-5 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/M06-T17 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M06-T17/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M06-T17/stderr.txt claude-5 -p --model claude-opus-5-5 --effort high --max-turns 200 --max-budget-usd 40 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M06-T17 < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M06-T17/brief.md

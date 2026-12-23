@@ -1,0 +1,7 @@
+## RESULT M07-T06
+status: done
+summary: Round 2 fixed F1 to F4 in contract.md. I checked each finding against the cited code at hub commit 1a5eeb8042d111ac9bf65a1225950d70d0abcb91 first, and all four held up. F1: on 422 with code unknown_base_receipt the App recovers through a full 1.4 bootstrap and keeps its local data until the replacement is admitted. Other 422 codes keep the checkpoint. The error body has no retry flag: the argument the old text read as one is no_store. F2: the HTTP revision is compared as numbers, so an earlier revision such as 1.2.0 is unsupported. F3: sliding expiry applies to the current bearer only, writes are coalesced at the 15-minute threshold, grace use never renews, and the App does no expiry arithmetic. F4: an empty 406 on bootstrap means "selected bootstrap unavailable", not a revision change. Fixture hashes are unchanged. Revised contract.md sha256 is 1e926f542d1b6bd9d260f2540a2dd4a9c953f5001c2e171bd25acf1bcbc6446f.
+changes: .plan/work/M07-T06/contract.md (lines 172, 195-197, 219, 221); .plan/work/M07-T06/fix-log.md (new)
+verification: test -s .plan/work/M07-T06/contract.md PASS; all 109 fixture hash rows recomputed as SHA-256 of `git show 1a5eeb8:<path>` blobs, 0 mismatches, PASS; each cited hub line re-read at 1a5eeb8, PASS
+risks: The unknown_base_receipt recovery is a client policy set by this contract. The 1.4 profile does not define it, and the contract says so.
+questions_for_g: none

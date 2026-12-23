@@ -1,0 +1,16 @@
+utc: 2026-11-11T19:14:50Z
+task: M04-T03
+role: sol
+dry-run: no
+launcher: claude-1 (--account)
+model: claude-opus-5-5 (MODELS.md)
+effort: high (--effort)
+placement: branch
+worktree: /Volumes/4TB/dev/worktrees/hub/M04-T03 (will create branch task/M04-T03-mac-app-collection-status from task/M02-T08-mac-app-no-source-key)
+branch: task/M04-T03-mac-app-collection-status
+cwd: /Volumes/4TB/dev/worktrees/hub/M04-T03
+timeout: 7200
+max-turns: 250
+budget: 35 (--budget)
+max-lines: 60 (role sol)
+command: cd /Volumes/4TB/dev/worktrees/hub/M04-T03 && run-job --timeout 7200 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M04-T03/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/M04-T03 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M04-T03/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M04-T03/stderr.txt claude-1 -p --model claude-opus-5-5 --effort high --max-turns 250 --max-budget-usd 35 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M04-T03 < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M04-T03/brief.md

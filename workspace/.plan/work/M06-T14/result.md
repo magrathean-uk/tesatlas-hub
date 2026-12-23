@@ -1,0 +1,12 @@
+## RESULT M06-T14
+status: done
+summary: Repaired REV-CX-M06-T08 findings 1 to 6. Stdin is read as one line by default, without waiting for end of input; trailing input is refused. A first line `#pw-file` selects a lossless mode that accepts any password the schedule accepts.
+  The terminal prompt runs with echo, canonical input and signals off. An overlong line is discarded unseen. Echo is restored on Ctrl-C, SIGINT/TERM/HUP/QUIT, and a failed restore is reported.
+  The destination is opened without following a final link, and all checks bind to the opened directory, including a `..` walk for containment. The shipped `backup` requires owner-only access by mode and ACL; the schedule keeps no-foreign-write.
+  No CLI switch was added: the subcommand enum lives in src/runtime/operator/cli.rs, outside `files:`, and a new field would break out-of-list tests. Commits 5387e74 (fix and tests) and 543c512 (docs). Notes, evidence and per-acceptance test list: .plan/work/M06-T14/notes.md and evidence.md.
+changes: src/storage/data_recovery/recovery_password.rs, src/storage/data_recovery/backup_admission.rs, src/storage/data_recovery/encrypted_backup.rs (request field and destination admission call only), src/storage/data_recovery/tests.rs, src/storage/data_recovery/tests/m06_t14.rs (new), src/storage/data_recovery/tests/m06_t14_seams.rs (new), src/application/main/dispatch.rs (sets private_destination; command tests module), docs/operations/backup-and-recovery.md
+verification: cargo check --locked --tests: pass. Verify `cargo test --locked --lib data_recovery && cargo test --locked --bin teslatlas-hub backup` (3 test threads, hostload slot, heavy-build lock) on 543c512: pass; lib 95 passed, 0 failed, 1 pre-existing ignored; bin 8 passed. verify-repository-layout, verify-provenance and verify-name-policy --strict: pass. Coordinator to run the full lib and bin suites for the batch.
+risks: m06_t14_seams.rs cannot be built at 07c87b9 (needs the new request field and seams); its tests are shown failing on the old code by reasoning only, and the old ancestor race had no hook to reach.
+  PTY tests are macOS-only (script(1)). The F4 command test uses the per-user /var/folders temp directory when TMPDIR is on the noowners 4TB volume.
+  Internal free space is about 27 GB, below the 40 GB threshold.
+questions_for_g: Should scheduled backups and backup-now also require an owner-only destination? My recommendation is no for now: the App's folder chooser creates 0755 folders, so scheduled runs would start failing; it needs an App change first.

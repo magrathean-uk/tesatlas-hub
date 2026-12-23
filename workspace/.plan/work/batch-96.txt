@@ -1,0 +1,2 @@
+# Hub batch 96: CLS-PC round 2, DEC-057 ruled entries for L06 record 34 (Sonnet on claude-1).
+--task CLS-PC --role terra --account claude-1 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CLS-PC.md --inplace --tags size:S --timeout 3600

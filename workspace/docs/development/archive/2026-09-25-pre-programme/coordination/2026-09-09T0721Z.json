@@ -1,0 +1,27 @@
+{
+  "checked_at": "2026-09-09T07:22:20.302963+00:00",
+  "stage": "R1 bounded synthetic recovery and Viewer data-state gates passed; named-source operational parity remains open",
+  "native_goal_activation": "All seven previously confirmed; none recreated",
+  "native_blocked": [
+    "teslatlas-sdk-typescript",
+    "teslatlas-sdk-swift",
+    "teslatlas-edge"
+  ],
+  "progressing": [
+    "hub",
+    "teslatlas-protocol",
+    "teslatlas-viewer",
+    "teslatlas-home-assistant"
+  ],
+  "actions": [
+    "Read current authority, master stage, all seven product statuses and compact task snapshots.",
+    "Sent TypeScript the changed r13 and Viewer evidence for documentation-only reconciliation of its stale r9 blocker; no runtime inputs supplied.",
+    "Left Hub, Protocol, Viewer and HA progressing without redundant prompts; Swift and Edge have no newly executable target handoff.",
+    "No coordinator product source or runtime mutations; only coordinator documents updated."
+  ],
+  "heavy_build_lock": "absent",
+  "priority_dependency": {
+    "owner": "Hub H7 evidence-plan owner; source/service owners retain access authority",
+    "unblock_event": "Reviewable named-source plan specifies exact preserved input, read-only boundaries and comparison receipts, with separately scoped passive/migration/soak requirements."
+  }
+}

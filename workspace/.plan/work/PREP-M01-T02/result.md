@@ -1,0 +1,15 @@
+## RESULT PREP-M01-T02
+status: done
+summary: m2v1g built from the M2P-214 certified PRIST hub (1,258 files, byte-identical to the M2P-97 export hub) plus a fresh clean input set; PRIST metadata and inputs not carried (earlier-round patches, grants, rulings copies). Fence scan 0 hits on mirror and base; 61 inherited read-fenced module paths are pinned only when identical to the certified record (122 hits without it). Sheet and writer brief written; writer not started.
+changes: LAB/mirrors/m2v1g/** (new); LAB/v7/G2-4/M2-prep/part-V1/m2v1g/** (interface-sheet.md, base-pristine/, inputs/ frozen spec copies, unavailable-ledger.json, approved-inputs.json, identity.json, placements/ six receipts, fence-scan JSONs, m2v1g-build-receipt.json, an empty audit/ made in error); .plan/work/briefs/M01-T02.md; .plan/work/PREP-M01-T02/{fence-scan.py, landed-decls.txt, notes.md, evidence.md}
+verification: fence-scan.py mirror and base with record: pass (0 hits, identity 0/0/0); control without record: 122 hits as expected; place-inputs.py x6: MIR equals PRIST each time; spec copy hashes: pass; sheet text scan: 0 fence words; run-mirror.sh preconditions: pass; no cargo run
+risks: 1) Building inside the Codex sandbox is unproven (M00-T04 had no writer); the first compile is the probe, with the DEC-013 fallback to a Claude writer. 2) CT21 step 2 (SQLITE_FULL) had no route in earlier rounds (M2P-230); if the allowed test-only max_page_count control fails, ct021 stays red and the coordinator rules. 3) part-check.sh audits rollouts with the json family only, which lacks the three read-fenced module names and the workspace path, so the brief's rules are the only control there; adding them to the runner would be a separate task.
+questions_for_g: none
+### Findings
+- Base tree: ac37badecdaf95bc047cd51501edc8aba01acad79b1aa6f8d71faac1764b1d0b (PRIST, 1,323 files); hub subset f31ddc8eea26c642d61c9478d35f3a39006b73223ae2550d2e4865a6e355e368. M2P-97 export tree ab27f04a... (now 94e21c51...) has the same hub.
+- m2v1g tree: 2e7039ca2df94c45733b7db273cdceb33470804b12418bffb3511d331f77fbc9 (1,264 files), equal to part-V1/m2v1g/base-pristine.
+- Sheet sha256: 99589f7783da192aaf8f7dd1143b246dc2479e040c017b5482a97031eae1281d (also at m2v1g/inputs/interface-sheet.md).
+- Build receipt sha256: c90ef1b6b86292e939abd06f97e1f83c6ef8fa4002f11f1cac423bc765b8a146.
+- Engine: Codex gpt-6.1-sol, reasoning xhigh, fresh session through the codex-shim, on the Codex account with more weekly headroom. The plan owner is codex, so the M01-T03 Claude Opus review is the other family; Codex also has the most quota. Fallback (DEC-013): Claude Opus writer with auto memory off and no Agent or Task tool, reviewed by Codex sol.
+- PLAN_CODEX_EXTRA_WRITABLE: /Volumes/4TB/dev/lab/teslatlas-v7/mirrors/m2v1g:/Volumes/4TB/machine/cache/builds:/Users/owner/dev/machine/toolchains/rust/cargo:/Volumes/4TB/dev/lab/teslatlas-v7/locks:/Volumes/4TB/dev/lab/teslatlas-v7/tmp (cargo target is m2v1g/hub/target inside the mirror root).
+- Notes and evidence: /Users/owner/dev/source/teslatlas-service/.plan/work/PREP-M01-T02/notes.md and evidence.md

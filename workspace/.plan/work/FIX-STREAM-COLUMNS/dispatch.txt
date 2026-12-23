@@ -1,0 +1,18 @@
+utc: 2026-11-20T09:24:38Z
+task: FIX-STREAM-COLUMNS
+role: sol
+dry-run: no
+launcher: claude-3 (--account)
+model: claude-opus-5-5 (MODELS.md)
+effort: high (default medium raised to the sol floor)
+placement: branch
+round: 3 (rung 3)
+rounds-ok: regression from this branch, lead correction
+worktree: /Volumes/4TB/dev/worktrees/hub/FIX-STREAM-COLUMNS (exists, reuse on task/FIX-STREAM-COLUMNS-stream)
+branch: task/FIX-STREAM-COLUMNS-stream
+cwd: /Volumes/4TB/dev/worktrees/hub/FIX-STREAM-COLUMNS
+timeout: 5400
+max-turns: 80
+budget: 6 (--budget)
+max-lines: 60 (role sol)
+command: cd /Volumes/4TB/dev/worktrees/hub/FIX-STREAM-COLUMNS && run-job --timeout 5400 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/FIX-STREAM-COLUMNS/job-3 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/FIX-STREAM-COLUMNS /Users/owner/dev/source/teslatlas-service/hub/.plan/work/FIX-STREAM-COLUMNS/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/FIX-STREAM-COLUMNS/stderr.txt claude-3 -p --model claude-opus-5-5 --effort high --max-turns 80 --max-budget-usd 6 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/FIX-STREAM-COLUMNS < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/FIX-STREAM-COLUMNS/brief.md

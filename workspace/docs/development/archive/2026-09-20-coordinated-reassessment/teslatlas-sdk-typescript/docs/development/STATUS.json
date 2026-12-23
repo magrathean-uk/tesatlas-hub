@@ -1,0 +1,112 @@
+{
+  "schema_version": 2,
+  "product": "TypeScript SDK",
+  "updated_at": "2026-09-20T00:43:52Z",
+  "update_scope": "f6_native_linux_arm64_docker_package_publication_readback",
+  "programme": "2026-09-19-full-hub-ecosystem-completion",
+  "state": "G3_G4_ACCEPTED",
+  "source_objective_state": "PACKED_NODE_BROWSER_AND_BINDING_ACCEPTED",
+  "current_gate_ids": ["F3", "F6"],
+  "completion_gate_ids": ["F0", "F3", "F5", "F6", "F7"],
+  "accepted_receipts_immutable": true,
+  "full_solution_state": "NOT_ACCEPTED",
+  "accepted_gate_ids": ["G3", "G4"],
+  "planning_state": "FULL_PRODUCT_ACTIVE_F3_F6_NATIVE_DOCKER_ACCEPTED_PREDECESSOR_AND_FINAL_RUNTIME_GAPS_OPEN",
+  "objective": "Complete every documented TypeScript SDK Node/browser contract, support claim, reproducible package lifecycle, mandatory real-input semantics and final installed consumer journey.",
+  "source": {
+    "head": "3e9b8aa6bc4b93b87df8b0c1f9a905dc11e3e235",
+    "branch": "main",
+    "dirty_entries_at_goal_activation": 2,
+    "tracked_dirty_entries_at_goal_activation": 0,
+    "tracked_dirty_entries_at_check": 0,
+    "reviewed_ts_02_source_commit": "3cc72520c6d857b20e10129be039965f4ca1f4ab",
+    "accepted_runtime_source_head": "b1cd548fef7ddd26be2637c14bb435480166cef7",
+    "checked_at": "2026-09-20T00:43:52Z"
+  },
+  "current_worker": null,
+  "model_policy": {
+    "implementation": "gpt-5.6-sol/high",
+    "exploration": "gpt-5.6-luna/max",
+    "coordinator": "gpt-5.6-sol/max",
+    "fast_mode": false
+  },
+  "evidence_summary": [
+    "The exact reviewed 81-member @teslatlas/sdk@2026.36.2 archive passed a fresh Node v26.7.0 consumer against the final Mac Hub cohort: claim/replay, both vehicles, 2/2/1 drives, 304/cursor and credential rotation.",
+    "Chrome 153.0.8010.52 passed the real reviewed orchestration route with untrusted rejection, user-domain scoped trust and effective SSL verification, normal TLS, seven CORS preflights, discovery/readiness/current/drives/304/cursor/rotation and exact cleanup.",
+    "The runner CDP-target and trust-hook payload defects were repaired with focused tests; the corrections are outside the packed archive, whose hash remains unchanged.",
+    "Final Hub and task-owned Chrome processes, listeners, profiles, credentials, certificates and private runtimes are absent.",
+    "G3 final admission binds the G4 evidence to product 2026.36.2 and hub-http-v1@1.0.0 b80d940e...d926 using the accepted content-bound G2/G4 Hub fingerprint; the scoped checker and focused Protocol lock/readback pass under r2 receipt SHA-256 5df27073463ca985f409332a043b5f46aa753ba4b1b65fe214bc434521ef1865.",
+    "TS-02 source/test boundary is independently accepted at published commit 3cc72520c6d857b20e10129be039965f4ca1f4ab: Node validates normal TLS plus the invitation DER leaf SHA-256 before claim bytes, missing or malformed pins fail before network I/O, ordinary TLS failures remain bounded transport_error values, and browser claim fails closed without a pin-capable caller transport.",
+    "Independent GPT-5.6 Sol/high review returned ACCEPT with no P1/P2 for the exact four-file TS-02 patch after exact Node 26.7.0/npm 11.19.0 build, typecheck and Protocol lock passed; three focused unit files passed 55 tests and pack:check verified 88 files. The initial ambient Node 26.8.2 Protocol rejection was a correct devEngines refusal and is not acceptance evidence.",
+    "The exact Node 26.7.0/npm 11.19.0 package gate produced a deterministic 83-member unpublished archive SHA-256 42348d3688c5a723bd154e3c1e8172bc07b20d1bf28944818ccfdbf3d97891f7; clean install/import/reinstall/removal passed.",
+    "Independent review found and the source now closes a process-wide TLS-disable bypass, binds browser example credentials to endpoint plus Hub UUID, and safely rejects null-body or out-of-range native claim statuses. The updated Chrome cross-Hub regression is added but not run while the shared heavy lane is occupied.",
+    "The independently accepted platform foundation pins the official Node OCI index sha256:4db36457f406501e6f608802e5da617e5fbd0e80b75901b6a09de1ae5a667d32 and records Linux ARM64/v8 child sha256:2b028cd57303b2761d24173789c85a013558d6cf20e78f51723385f368b6e34d from a fresh registry readback.",
+    "The first independent Sol/high review rejected the candidate with two P1 and three P2 findings; the same reviewer accepted all five source/test closures with no remaining P1/P2 findings.",
+    "Candidate and predecessor admission now require separate immutable independently accepted receipts binding deterministic frozen-source manifests, exact commits, archive hashes/member counts, versions and toolchains; the historical 42348d...91f7 archive is explicitly rejected as the changed candidate.",
+    "The strict Hub-owned schema-1 catalog validator requires exact Protocol, TypeScript SDK, Swift SDK, Home Assistant and Edge identities, while the final target separately validates exact Hub source/artifact identity; empty placeholders, extra fields and mismatches fail closed.",
+    "Strict duplicate-key JSON and bounded tar admission reject duplicate members, links, special entries, unsafe paths and unsafe modes before npm or Docker; Docker cleanup always attempts image and context cleanup and aggregates failures.",
+    "The accepted reviewer reported three non-semantic Ajv strictTypes warnings in catalog allOf refinements; each now declares type object, the Ajv 2020 strict:true regression compiles both schemas with zero warnings, and the same reviewer accepted the metadata/schema delta with no findings.",
+    "Focused static/type checks and 23 non-pack unit tests pass without Docker, browser, Hub, VM or package installation. One existing npm pack --dry-run test was invoked during validation but exact devEngines rejected local Node 26.8.2 before packing; no replacement archive or dry-run report was produced.",
+    "The exact 56a07dd clean export produced the same 88-member unpublished archive twice under Node 26.7.0/npm 11.19.0: SHA-256 070906b5e3ead04a32223ca996d88ebf6f22be252821e56ef1839da3a13e23d7, 283749 bytes. Its 285-file source manifest is 546b517f6ce86556252e7fbcde19bee320d7e30017e3bd4d8ad075220b939d2b.",
+    "Fresh external Node and browser imports plus removal passed against the exact candidate. The package-cleanliness harness now copies the packaged tools directory and reproduces the exact candidate hash for clean and stale builds.",
+    "Independent GPT-5.6 Sol/high review accepted the exact candidate source/toolchain/archive/receipt/cleanup/claim-integrity slice with no P1/P2 findings. This is candidate-only admission and does not satisfy predecessor, catalog, Docker, browser-floor, final-Hub, F3, F5, F6 or F7 acceptance.",
+    "The source-only F6 input candidate preserves the independently accepted 285-file receipt identity 546b517f...39d2b while reproducing Hub's fully bounded 284-file bootstrap identity b6c12d42...7052b from the same stable no-follow file reads. The exact 070906b5 package, e9625cc8 receipt and 96ada184 five-companion catalog admit together without Docker. Independent Sol/high review accepted the source slice after closing three P2 contract/stability/ledger findings; source commit 21b7d316 was pushed and read back exactly.",
+    "The exact admitted package/source/catalog tuple then passed the native Debian Linux ARM64 Docker lane with Node 26.7.0/npm 11.19.0 in the pinned official image. The runner now forces BuildKit rather than silently accepting the legacy builder; independent Sol/high review accepted the runtime slice with no P1/P2 findings. The task-owned gate tag, contexts, staging root, guest and shared lock were cleaned up; implementation commit 3e9b8aa6 was pushed and read back exactly."
+  ],
+  "evidence_paths": [
+    "docs/development/macos-browser-supervisor-orchestration-source-package-2026-09-12-r1.json",
+    "docs/development/macos-arm64-packed-node-browser-g4-2026-09-18-r1.json",
+    "../hub/docs/development/active-macos-typescript-browser-orchestration-source-review-2026-09-18-r3.json",
+    "../teslatlas-protocol/docs/development/g3-compatibility-admission-2026-09-19-r2.json",
+    "docs/development/f3-f6-node-tls-package-foundation-2026-09-19-r1.json",
+    "docs/development/f3-f6-platform-package-lifecycle-foundation-2026-09-19-r1.json",
+    "docs/development/f3-f6-candidate-package-2026-09-19-r1.json",
+    "docs/development/f3-f6-candidate-package-admission-2026-09-19-r1.json",
+    "docs/development/f6-catalog-source-admission-2026-09-20-r1.json",
+    "docs/development/f6-native-linux-arm64-docker-package-2026-09-20-r1.json"
+  ],
+  "remaining": [
+    "F0 TS-02 SDK-owned source/test boundary is independently accepted at 3cc72520c6d857b20e10129be039965f4ca1f4ab; coordinator-owned root-ledger closeout remains separate metadata work.",
+    "F3 runtime: prove the newly admitted packed Node pin path and real-browser Web PKI/CORS/read/rotation path against the exact final F1 Hub.",
+    "F3 floors: establish evidence-backed Node, npm, browser and active operating-system floors; current machine-readable floors remain null rather than invented or silently reduced.",
+    "F5: consume mandatory fresh real-input semantic evidence.",
+    "F6 predecessor: supply an exact older reachable npm archive, frozen source export and independent accepted predecessor receipt/catalog cohort, then run install/update/rollback/removal; same-candidate reinstall is insufficient.",
+    "F6 catalog/lifecycle: the exact accepted 070906b5...e23d7 archive, 546b517f...39d2b receipt source and catalog's 284-file b6c12d42...7052b Hub bootstrap view pass source admission and native Linux ARM64 Docker package execution; exact predecessor lifecycle and final Hub retention remain pending.",
+    "F7: supply the exact final F1 Hub artifact handoff and run the fresh external Node plus real-browser combined installed journey and cleanup."
+  ],
+  "next_goal_draft": {
+    "id": "FULL_TYPESCRIPT_SDK_F0_F7",
+    "state": "ACTIVE_F3_F6",
+    "objective": "Complete all documented SDK contracts and support claims, then prove reproducible package lifecycle and final installed Node/browser consumers.",
+    "acceptance_evidence": [
+      "F0 claim ledger and exact Protocol/generated binding",
+      "F3 clean external Node and real-browser full-surface receipts",
+      "F5 real-input field/unit/null/history semantic receipt",
+      "F6 deterministic archive, docs, update/removal and Hub-catalog receipt",
+      "F7 combined installed consumer and cleanup receipt"
+    ],
+    "execution_authorized": true
+  },
+  "historical_status": {
+    "path": "docs/development/archive/2026-09-18-reset/teslatlas-sdk-typescript/docs/development/STATUS.json",
+    "sha256": "383ea716d70f20cafe43d32c107433546f26622088fc08f8c5f98b8fe0a4061a",
+    "note": "Exact pre-reset STATUS with detailed receipt keys, historical goals and assertions; not live execution authority."
+  },
+  "legacy_task": {
+    "thread_id": "01a082b7-890b-70b3-8a0e-9e964636849f",
+    "state": "ARCHIVED",
+    "archive_confirmed_via": "codex archive returned exit 0 on 2026-09-18",
+    "native_goal_state": "historical_not_mutated_by_archival"
+  },
+  "runtime_state": "G4 runtime accepted and closed; G3 metadata admitted; the bounded platform/package-lifecycle foundation and strictTypes cleanup remain accepted; exact 56a07dd candidate package build/repeatability/fresh external install-removal passed; the native Linux ARM64 Docker package slice is independently accepted and cleaned up; no final Hub/browser runtime or predecessor lifecycle ran",
+  "acceptance_limits": [
+    "No App integration acceptance",
+    "No real-data parity or production acceptance",
+    "Current macOS 27.0 Apple silicon was exercised; the documented macOS 13 minimum floor was not independently run",
+    "Ordinary browser Fetch cannot enforce the invitation raw leaf pin; browser claim fails closed unless a caller supplies a pin-capable transport",
+    "TS-02 focused coverage is synthetic and package-local; it does not prove the unpublished archive against the final F1 Hub or a real browser pairing bridge",
+    "The historical 83-member archive remains immutable prior evidence. The exact 56a07dd follow-on is independently admitted as unpublished 88-member candidate 070906b5...e23d7 and passed the native Linux ARM64 package-only Docker lane, but it has not run against the final F1 Hub or a real browser floor",
+    "No exact predecessor package was supplied, so no update or rollback claim is made; final Hub catalog retention remains pending",
+    "Viewer excluded; x86/Intel paused"
+  ]
+}

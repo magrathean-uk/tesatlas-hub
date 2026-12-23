@@ -1,0 +1,16 @@
+utc: 2026-11-11T20:54:48Z
+task: M05-T05
+role: terra
+dry-run: no
+launcher: claude-1 (--account)
+model: claude-sonnet-5-5 (MODELS.md)
+effort: high (--effort)
+placement: branch
+worktree: /Volumes/4TB/dev/worktrees/hub/M05-T05 (will create branch task/M05-T05-deprecated-aliases from task/M02-T11-purge-refused-credentials)
+branch: task/M05-T05-deprecated-aliases
+cwd: /Volumes/4TB/dev/worktrees/hub/M05-T05
+timeout: 5400
+max-turns: 200
+budget: 20 (--budget)
+max-lines: 150 (role terra)
+command: cd /Volumes/4TB/dev/worktrees/hub/M05-T05 && run-job --timeout 5400 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M05-T05/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/M05-T05 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M05-T05/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M05-T05/stderr.txt claude-1 -p --model claude-sonnet-5-5 --effort high --max-turns 200 --max-budget-usd 20 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M05-T05 < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/M05-T05/brief.md

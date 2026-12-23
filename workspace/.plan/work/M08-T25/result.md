@@ -1,0 +1,16 @@
+## RESULT M08-T25
+status: done
+summary: Point 1: I chose the live read-only reader (`HubStore::open_read_only`). The wrapper's notes reserve the immutable snapshot for `doctor`'s consistent diagnosis, and the service's own start already reads this way, so `hub.sqlite` is no longer hashed. The whole verb (set-up marker check and reader included) is now the library's `start_preflight`.
+Point 2: the idle path reads through `readiness_check` and the car and credential rows only. Point 5: `diagnostics::selected_credential_decision` is the one decision that `inspect_hub` and Start both call.
+Point 4: a clock before 1970 is refused in both branches with the old words. Start also refuses, read-only, a pack staging folder or import spool that the service's start would stop on.
+Point 6: a test-only read probe shows zero pack opens and zero whole-catalogue reads on every Start call, including the idle path with an existing catalogue. A failed open that the caller ignores still counts.
+Commits: 56f7312f (5), a23a290a (1, 6 probe), f9c77df8 (2), b0a70d3f (4), 8ccecbd2 (6 states); main merged at 1c985f12.
+changes: src/platform/macos_launch_agent.rs, src/platform/macos_launch_agent/tests.rs, src/application/main/dispatch.rs, src/runtime/diagnostics.rs, test-only probe lines in src/storage/db/projection_helpers.rs, lineage_verification.rs, maintenance.rs, catalogue_models.rs
+verification: day lane M08-T25 (job M08-T25-d), run on the tree now committed as 8ccecbd2: cargo check --locked --all-targets pass; cargo test --locked --lib preflight 19, macos_launch_agent 73, production_start_admission 3, diagnostics 27, doctor 18, all passed, 0 failed; cargo clippy --locked --all-targets -D warnings pass. Gates at 8ccecbd2: layout, provenance, own-code and name-policy --strict pass.
+risks: Inside the staging and spool folders the leftovers are not checked: deciding which ones the start would stop on needs rules private to src/sync and src/import, outside the permitted files. Pack opens inside src/sync/hub_pack are not counted by the probe; no Start path reaches them.
+The idle rule is shared with the service's own idle start, so that start is now bounded too: a never-configured store that fails only quick_check or a pack hash starts idle instead of being refused.
+The guest run of Start on the 2.28 GB store has not been done.
+questions_for_g: none
+### Findings
+Tests per ruling: 1 and 6, every Start test through the zero-read `start()` helper, plus `start_preflight_awaiting_sign_in_reads_neither_the_whole_store_nor_a_pack` and `start_preflight_signed_in_reads_neither_the_whole_store_nor_a_pack`; 2, `start_preflight_idle_with_a_catalogue_reads_neither_the_whole_store_nor_a_pack`; 4a, `start_preflight_answers_every_state_the_app_shows` and `start_preflight_refuses_a_clock_before_1970_in_both_branches`; 4b, `start_preflight_refuses_a_staging_folder_the_start_stops_on` and `start_preflight_refuses_an_import_spool_the_start_stops_on`; 5, the state test plus the diagnostics and doctor filters; 6, `start_preflight_refuses_pending_blocked_and_key_store_faults`.
+Notes (point 1 choice, point 3 credential reads, the 4b entry-by-entry table, the 4c gone refusals with old and new path:line, receipt): ~/dev/source/teslatlas-service/.plan/work/M08-T25/repair-notes.md

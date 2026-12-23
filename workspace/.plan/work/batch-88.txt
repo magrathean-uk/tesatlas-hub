@@ -1,0 +1,2 @@
+# Hub batch 88 (V1 round 13: fixture seam approach 4, DEC-050; network on; nice 12).
+--task M01-T02 --role codex --account codex2 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T02.md --inplace --tags size:L,cross-cutting,hard --timeout 28800

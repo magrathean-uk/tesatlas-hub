@@ -120,7 +120,8 @@ Every release file must be classified as:
 `UNKNOWN` blocks release.
 
 The machine-readable baseline is `provenance-manifest.json`. It classifies
-every path returned by `git ls-files` exactly once. Paths may be named
+every path returned by `git ls-files` exactly once, except the programme
+documents in `workspace/`, which are never part of a release. Paths may be named
 explicitly or by a directory- and file-type-bounded glob. Third-party,
 generated and data/fact rules must record origin, licensing treatment and
 release treatment.

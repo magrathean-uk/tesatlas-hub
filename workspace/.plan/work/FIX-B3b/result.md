@@ -1,0 +1,7 @@
+## RESULT FIX-B3b
+status: done
+summary: Fixed F2. After a quiet stop, a credential admission that was already waiting for the manager lock can still take and release the lock, but its result is now thrown away. The session waits for the ordinary stop or the end of the window and then ends before subscribing. So a token read after the quiet stop no longer leads to a subscribe write, and a failed admission no longer sends a Close. Commit d390d5c6 ends "Fixes #86". The new test fails with the fix reverted and passes with it. Round 2 notes are in .plan/work/FIX-B3b/notes.md.
+changes: src/collection/tesla_stream/session.rs, src/collection/tesla_stream/session_tests.rs
+verification: lane run5 at /Volumes/4TB/dev/jobs/teslatlas-service/FIX-B3b/run5 (same tree as d390d5c6): the new test with the fix reverted fails as expected; with the fix, cargo clippy --locked --all-targets -D warnings pass; cargo test --locked --lib p05_f05_ tesla_stream:: supervised_fix2 legacy_auth pass (319 passed); verify-repository-layout, verify-provenance, verify-own-code, verify-name-policy --strict pass
+risks: rustfmt --check reports 4 diffs in session_tests.rs that were already there at ca71305e and are left untouched; while quiet, the admitting wait does no Pings or dead-socket checks until the ordinary stop or the end of the window, which matches the rule that nothing is read or sent
+questions_for_g: none

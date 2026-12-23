@@ -1,0 +1,16 @@
+utc: 2026-11-10T16:21:51Z
+task: M01-T14
+role: terra
+dry-run: no
+launcher: claude-1 (--account)
+model: claude-sonnet-5-5 (MODELS.md)
+effort: low (tags)
+placement: branch
+worktree: /Volumes/4TB/dev/worktrees/teslatlas-service/M01-T14 (exists, reuse on task/M01-T14-lock-slots)
+branch: task/M01-T14-lock-slots
+cwd: /Volumes/4TB/dev/worktrees/teslatlas-service/M01-T14
+timeout: 3600
+max-turns: 120
+budget: 6 (role terra)
+max-lines: 150 (role terra)
+command: cd /Volumes/4TB/dev/worktrees/teslatlas-service/M01-T14 && run-job --timeout 3600 /Users/owner/dev/source/teslatlas-service/.plan/work/M01-T14/job-2 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/teslatlas-service/M01-T14 /Users/owner/dev/source/teslatlas-service/.plan/work/M01-T14/raw.json /Users/owner/dev/source/teslatlas-service/.plan/work/M01-T14/stderr.txt claude-1 -p --model claude-sonnet-5-5 --effort low --max-turns 120 --max-budget-usd 6 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/.plan/work/M01-T14 < /Users/owner/dev/source/teslatlas-service/.plan/work/M01-T14/brief.md

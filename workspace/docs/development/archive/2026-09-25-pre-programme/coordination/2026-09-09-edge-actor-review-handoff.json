@@ -1,0 +1,13 @@
+{
+  "received_at": "2026-09-09T03:20:38.631999+00:00",
+  "source_task": "01a082b7-37ed-7ea3-98fc-849284695b63",
+  "evidence": {
+    "scope": "Hub-reported independent source/build review, not guest runtime acceptance",
+    "native_go_tests": "4/4 including server requiring and verifying selected client certificate",
+    "helper_sha256": "d5f1fa538086cd3f7b7acc74766d92e3e5d9bebf977787b67c1999d34f658d4c",
+    "embedded_vin": false,
+    "hub_candidate_sha256": "d242cbf0b361cea6b5735b9aaf9c3301319df85c9abee3f377f6b1d77359f8de",
+    "seed_sha256": "8a293fe891552cee643e42aa5b522a1c938bdbe1b33ac4b4ae9ae77ef24daf74"
+  },
+  "next_action": "Hub runs one exact EdgeConsumer reqwest/TLS GET against the fresh sealed empty Docker Edge spool before submission or HA attachment; classify transport independently."
+}

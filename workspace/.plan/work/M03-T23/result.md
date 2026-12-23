@@ -1,0 +1,18 @@
+## RESULT M03-T23
+status: partial
+summary: Findings 1, 2 and 4 are fixed. Finding 3 is only partly fixed, which is the cause of the partial status: the rebind and its seam are still two catalogue commits. Hub head c2e2626.
+  F1 fixed: after reconciliation the rebind journal is rebuilt as one mutation per final row, so no batch reads a row that a later batch deletes. Tested with 10,050 extra Hub positions; the import and the next collector publication both go through.
+  F2 fixed: a source drive that wins and widens around a kept Hub position is journalled as an upsert of its stored row, next to the tombstones for the losers. The 2.1 lineage, the 1.4 head and the store now agree.
+  F4 fixed (hub_sync_v1.rs, 1.3.0 path only): a retired 2.1 receipt on a multi-pack base now gets the signed rebase_required with a 2.2 chunk replacement, which the 1.3.0 hint schema already allows, instead of 406. The frozen hub-sync-v1@1.4.0 profile and route are untouched. If no public 2.2 checkpoint exists yet the answer is a retryable 503.
+  F3 partly fixed: the source is now read once and the seam is published from the rebind's own capture, so no second PostgreSQL read sits between the commits. The rebind leaves a pending fingerprint, so after an interruption the Hub still collects and the next import completes the seam (tested). Between the two commits the window lineage is retired and the raw base is served; this is not rolled back (.plan/work/M03-T23/evidence.md).
+changes: src/storage/db/import_finalization.rs, src/import/source_db/importer.rs, src/import/source_db/projection_state/capture.rs, src/import/source_db/projection_state/seam_forms.rs, src/import/source_db/importer/seam_physical_route_handback_tests.rs, src/api/server/hub_sync_v1.rs (commits 32a2d53, ff3f4db, c2e2626)
+verification: cargo test --locked --lib import -- --test-threads 3 on c2e2626: pass (120 passed)
+  cargo test --locked --lib seam -- --test-threads 3 (covers the M03-T21/T22 seam_physical_route and seam_repair_packs tests): pass (478 passed, 7 ignored)
+  cargo test --lib import_after_windows: 7 passed. Negative runs on the old code fail as expected: F1 "Store(SyncMutation("missing materialised drive 1073741826"))"; F2 "2.1 clients hold drive 14 as stored"; F4 "left: 406 schema_range_unsupported"; F3 with the pending fingerprint disabled "the rebind left its fingerprint pending: the next import is no unchanged skip"
+  cargo test --lib server::: 190 passed, 3 failed in fleet_listener, all AddrInUse on the fixed Fleet ingress port held by something else on the Mac; those tests are unrelated to these changes
+  Lint: ARCHITECTURE.md has no lint entry and DECISIONS line 879 keeps clippy out of tasks; git diff --check 28f9568..HEAD: pass
+  git status --porcelain is empty in both worktrees
+risks: F3: an interruption between the rebind commit and the seam commit exposes the raw import base (window lineage retired) until the next import publishes the seam.
+  F4: a 2.1 client of the window lineage gets a 2.2 replacement; it needs a 2.2-capable client, and gets a 503 until the physical head is public.
+  The production importer orchestration is still covered through its helpers (rebind_window_base, publish_rebound_window_seam), not end to end against PostgreSQL.
+questions_for_g: Is it acceptable for F3 that an interrupted rebind is completed by the next import rather than published in one catalogue transaction? Doing it in one transaction means merging the base and successor finalisations and planning the seam against the uncommitted rebind, which is a restructure beyond one repair round. I recommend accepting it and putting single-transaction publication on the backlog.

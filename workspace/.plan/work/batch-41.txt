@@ -1,0 +1,2 @@
+# Hub batch 41: architect analysis of the M01-T05 compile failure (sol, read-only).
+--task ARCH-M01-T05 --role sol --account claude-1 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/ARCH-M01-T05.md --readonly --tags size:M,hard --max-turns 120 --budget 25 --timeout 5400

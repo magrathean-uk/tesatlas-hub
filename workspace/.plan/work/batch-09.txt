@@ -1,0 +1,2 @@
+# Hub batch 09 (workspace): M00-T17 lock wrapper fix, to merge before the night batch
+--task M00-T17 --role terra --template terra-implement --branch --slug lock-spawn-release --tags size:S --timeout 3600 --var TITLE="Make the lock wrapper release the lock when its command cannot start" --var MILESTONE=/Users/owner/dev/source/teslatlas-service/.plan/milestones/M00-foundation.md --var FILES="scripts/dev/with-heavy-build-lock.sh scripts/dev/test-with-heavy-build-lock.sh"

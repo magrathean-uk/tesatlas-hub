@@ -1,0 +1,2 @@
+# Hub batch 69 (day, no builds): PREP-M01-T11 V2 interface sheet and writer briefs (sol on claude-5).
+--task PREP-M01-T11 --role sol --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/PREP-M01-T11.md --inplace --tags size:L,hard --timeout 14400

@@ -1,0 +1,223 @@
+{
+  "schema": "teslatlas-phase1-denominator-v1",
+  "frozen_on": "2026-08-11",
+  "state": "frozen_denominator_token_evidence_22_of_22_updates_bound_5_of_5_source_fixture_6_rows_data_evidence_pending",
+  "objective": {
+    "path": "/Users/owner/.codex/attachments/19ea88c1-fffc-4542-827f-e2bac571c79a/goal-objective.md",
+    "sha256": "6e22170e44431b75dbc41ce13cc5bd72eace3c96775ec66de5e3b279056d4c77"
+  },
+  "reference": {
+    "product": "TeslaMate",
+    "commit": "7054517c10475f39f480edeae8f90c6f717985a3",
+    "auth_mode": "legacy_ownerapi",
+    "vehicle_count": 1
+  },
+  "architecture_decision": "minimal_single_runtime",
+  "token_behavior": {
+    "scenario_count": 22,
+    "current_fixture": {
+      "path": "hub/fixtures/teslamate-token-parity/v1/scenarios.json",
+      "sha256": "08aa89501258117c99c7c33cf3a1328b216bdcb8326a7d88e851eeb840884c59",
+      "scenario_count": 22
+    },
+    "implementation_state_counts": {
+      "covered_by_current_fixture": 22,
+      "missing_from_current_fixture": 0
+    },
+    "scenarios": [
+      {"id":"T00_startup_no_tokens","kind":"baseline","current_fixture_id":"startup_no_tokens","implementation_state":"covered_by_current_fixture"},
+      {"id":"T01_startup_valid_response","kind":"required_parity","current_fixture_id":"startup_refresh_success","implementation_state":"covered_by_current_fixture"},
+      {"id":"T02_startup_timeout","kind":"required_parity","current_fixture_id":"startup_refresh_timeout","implementation_state":"covered_by_current_fixture"},
+      {"id":"T03_startup_transport_failure","kind":"required_parity","current_fixture_id":"startup_refresh_transport_error","implementation_state":"covered_by_current_fixture"},
+      {"id":"T04_startup_non_200","kind":"required_parity","current_fixture_id":"startup_refresh_failure","implementation_state":"covered_by_current_fixture"},
+      {"id":"T05_startup_json_decode_failure","kind":"required_parity","current_fixture_id":"startup_refresh_invalid_json","implementation_state":"covered_by_current_fixture"},
+      {"id":"T06_scheduled_valid_response","kind":"required_parity","current_fixture_id":"scheduled_refresh_success","implementation_state":"covered_by_current_fixture"},
+      {"id":"T07_scheduled_timeout","kind":"required_parity","current_fixture_id":"scheduled_refresh_timeout","implementation_state":"covered_by_current_fixture"},
+      {"id":"T08_scheduled_transport_failure","kind":"required_parity","current_fixture_id":"scheduled_refresh_transport_error","implementation_state":"covered_by_current_fixture"},
+      {"id":"T09_scheduled_non_200","kind":"required_parity","current_fixture_id":"scheduled_refresh_failure","implementation_state":"covered_by_current_fixture"},
+      {"id":"T10_scheduled_json_decode_failure","kind":"required_parity","current_fixture_id":"scheduled_refresh_invalid_json","implementation_state":"covered_by_current_fixture"},
+      {"id":"T11_malformed_http_200_body","kind":"required_parity","current_fixture_id":"startup_refresh_missing_token_type_http_200","implementation_state":"covered_by_current_fixture"},
+      {"id":"T12_startup_persistence_failure_after_valid_response","kind":"required_parity","current_fixture_id":"startup_save_failure","implementation_state":"covered_by_current_fixture"},
+      {"id":"T13_scheduled_persistence_failure_after_valid_response","kind":"required_parity","current_fixture_id":"scheduled_save_failure","implementation_state":"covered_by_current_fixture"},
+      {"id":"T14_kill_before_response","kind":"required_parity","current_fixture_id":"kill_before_response_restart_uses_old_pair","implementation_state":"covered_by_current_fixture"},
+      {"id":"T15_kill_after_response_before_save","kind":"required_parity","current_fixture_id":"crash_after_response_before_save","implementation_state":"covered_by_current_fixture"},
+      {"id":"T16_kill_after_save","kind":"required_parity","current_fixture_id":"kill_after_save_restart_uses_pair_2","implementation_state":"covered_by_current_fixture"},
+      {"id":"T17_restart_after_persisted_rotation","kind":"baseline","current_fixture_id":"restart_after_persisted_rotation","implementation_state":"covered_by_current_fixture"},
+      {"id":"T18_redirect_three_then_200","kind":"required_parity","current_fixture_id":"startup_refresh_three_relative_redirects_then_success","implementation_state":"covered_by_current_fixture"},
+      {"id":"T19_redirect_fourth_rejected","kind":"required_parity","current_fixture_id":"startup_refresh_four_relative_redirects_rejected","implementation_state":"covered_by_current_fixture"},
+      {"id":"T20_redirect_final_non_200","kind":"required_parity","current_fixture_id":"startup_refresh_three_relative_redirects_then_http_400","implementation_state":"covered_by_current_fixture"},
+      {"id":"T21_unauthorized_six_within_ten_minutes","kind":"required_parity","current_fixture_id":"unauthorized_six_within_ten_minutes","implementation_state":"covered_by_current_fixture"}
+    ],
+    "canonical_request_and_timing": {
+      "method": "POST",
+      "endpoint": "https://auth.tesla.com/oauth2/v3/token",
+      "content_type": "application/json",
+      "client_id": "ownerapi",
+      "grant_type": "refresh_token",
+      "scope": "openid email offline_access",
+      "receive_timeout_ms": 60000,
+      "hidden_retry_count": 0,
+      "maximum_redirects": 3,
+      "success_refresh_fraction": 0.75,
+      "scheduled_failure_retry_ms": 300000,
+      "startup_failure_retry_ms": 450000,
+      "durable_unit": "access_and_refresh_pair",
+      "restart_rule": "reload_saved_pair_then_attempt_startup_refresh"
+    },
+    "required_comparator_observations": [
+      "scenario_id",
+      "reference_commit",
+      "request_count",
+      "request_shape",
+      "resident_pair",
+      "persisted_pair",
+      "retry_time_ms",
+      "restart_result",
+      "terminal_availability"
+    ],
+    "completion_rule": "all_22_scenarios_have_identical_inputs_reference_observation_hub_observation_and_meet_or_exceed_verdict"
+  },
+  "data_and_feature_behavior": {
+    "source_field_inventory": {
+      "path": "hub/docs/contracts/teslamate-v4-field-ledger.json",
+      "sha256": "953c384464262db830d9e05f72ee839d7434f024fe032ec787408b1c159a6c42",
+      "physical_field_count": 169,
+      "table_count": 11,
+      "tables": [
+        {"table":"settings","field_count":11},
+        {"table":"car_settings","field_count":8},
+        {"table":"cars","field_count":16},
+        {"table":"drives","field_count":25},
+        {"table":"positions","field_count":30},
+        {"table":"charging_processes","field_count":18},
+        {"table":"charges","field_count":22},
+        {"table":"addresses","field_count":19},
+        {"table":"geofences","field_count":10},
+        {"table":"states","field_count":5},
+        {"table":"updates","field_count":5}
+      ],
+      "current_status_counts": {
+        "blocked_unreconciled": 168,
+        "blocked_sensitive_exclusion_review": 1
+      },
+      "full_169_field_equivalence_required": false,
+      "all_169_fields_must_receive_a_final_classification": true
+    },
+    "table_binding_contracts": [
+      {
+        "table": "updates",
+        "contract": {
+          "path": "hub/docs/contracts/teslamate-v4-updates-binding.json",
+          "sha256": "dcb1b0a03dc220b06e3b231795435536b1d649fbf70100beaa37467e3477494e"
+        },
+        "validator": {
+          "path": "hub/scripts/test-teslamate-v4-updates-binding.sh",
+          "sha256": "2f15e336c54bf754149eb7f04872189b9eaf25694f155a794b116f2aebc70efe"
+        },
+        "source_fixture": {
+          "sql": {
+            "path": "hub/fixtures/teslamate-corpus/v1/updates-lossless-selected-car.sql",
+            "sha256": "d8eebcbbb2f7e2039caa5cc509b0ff76b4aea56e4db1631d16f27aabf86d23db"
+          },
+          "manifest": {
+            "path": "hub/fixtures/teslamate-corpus/v1/updates-lossless-manifest.json",
+            "sha256": "9698b3b39be51867a7ed1ed8afbde2449f7803c2b496280e2329e0b97b221dad"
+          },
+          "validator": {
+            "path": "hub/scripts/test-teslamate-v4-updates-lossless-fixture.sh",
+            "sha256": "384a745f71bd70f75d2c5b1087c6a958b3827ac090bc2286c75f7d5db424936e"
+          },
+          "selected_car_id": -32768,
+          "row_count": 6,
+          "completed_row_count": 5,
+          "open_row_count": 1,
+          "null_version_row_count": 2,
+          "empty_version_row_count": 1,
+          "canonical_source_sha256": "0c74cec3c0a5fb956d53600b5cb9bad76479e3234f011a415e47d3b0f4bdabf4",
+          "canonical_stream_bytes": 218,
+          "state": "fixture_only_blocked_app_schema",
+          "receipt_state": "missing"
+        },
+        "source_field_count": 5,
+        "bound_field_count": 5,
+        "accepted_field_count": 0,
+        "proposed_classification_counts": {
+          "required_app_visible": 1,
+          "required_supported_history_or_derivation": 4
+        },
+        "state": "blocked_app_schema",
+        "receipt_state": "missing",
+        "canonical_stream_schema": "teslatlas-updates-logical-row-v1",
+        "blockers": [
+          "shipping_thp1_2_1_omits_open_and_null_version_updates",
+          "app_v21_requires_non_null_end_and_version",
+          "signed_id_and_raw_postgres_microsecond_mapping_not_accepted",
+          "candidate_bound_source_hub_app_receipt_missing"
+        ]
+      }
+    ],
+    "app_hub_projection": {
+      "path": "app/teslatlas-core/src/db/hub_import.rs",
+      "sha256": "d0064f879c3b0fa65ea5ce46a49dd8cac66ba5886462684c7c165a73863c3b57",
+      "schema": "THP1-2.1",
+      "physical_column_count": 140,
+      "logical_table_count": 7,
+      "physical_table_count": 8,
+      "tables": [
+        {"table":"cars","column_count":13,"columns":["id","name","model","vin","source_eid","source_vid","trim_badging","marketing_name","exterior_color","wheel_type","spoiler_type","firmware_version","efficiency_wh_per_km"]},
+        {"table":"car_settings","column_count":9,"columns":["car_id","enabled","use_streaming_api","suspend_after_idle_min","suspend_min","suspend_min_resolved","req_not_unlocked","free_supercharging","lfp_battery"]},
+        {"table":"drives","column_count":29,"columns":["id","car_id","optimized_at_ms","start_date_ms","end_date_ms","distance_km","duration_min","efficiency","outside_temp_avg","inside_temp_avg","speed_max","power_max","power_min","start_ideal_range_km","end_ideal_range_km","start_address","end_address","start_geofence","end_geofence","start_latitude","start_longitude","end_latitude","end_longitude","start_soc","end_soc","start_rated_range_km","end_rated_range_km","ascent","descent"]},
+        {"table":"charges","column_count":27,"columns":["id","car_id","start_date_ms","end_date_ms","charge_energy_added","charge_energy_used_kwh","start_ideal_range_km","end_ideal_range_km","cost","fast_charger_type","billing_type","cost_per_unit","session_fee","start_latitude","start_longitude","start_battery_level","end_battery_level","duration_min","address","location_name","geofence","is_dc","charge_rate_km_per_hour","max_charger_power_kw","outside_temp_avg","start_rated_range_km","end_rated_range_km"]},
+        {"table":"positions","column_count":30,"columns":["id","drive_id","car_id","date_ms","latitude","longitude","speed","power","battery_level","usable_battery_level","elevation","odometer","ideal_battery_range_km","est_battery_range_km","rated_battery_range_km","fan_status","driver_temp_setting","passenger_temp_setting","is_climate_on","is_rear_defroster_on","is_front_defroster_on","inside_temp","outside_temp","battery_heater","battery_heater_on","battery_heater_no_power","tpms_pressure_fl","tpms_pressure_fr","tpms_pressure_rl","tpms_pressure_rr"]},
+        {"table":"charge_samples","column_count":22,"columns":["id","charge_process_id","timestamp_ms","battery_level","usable_battery_level","charge_energy_added_kwh","charger_power_kw","charger_voltage","charger_actual_current","charger_pilot_current","charger_phases","ideal_range_km","rated_range_km","outside_temp_c","battery_heater_on","battery_heater","battery_heater_no_power","not_enough_power_to_heat","fast_charger_present","fast_charger_brand","fast_charger_type","charge_cable"]},
+        {"table":"states","column_count":5,"columns":["id","car_id","state","start_date_ms","end_date_ms"]},
+        {"table":"updates","column_count":5,"columns":["id","car_id","start_date_ms","end_date_ms","version"]}
+      ],
+      "all_140_columns_must_be_bound_or_classified_outside_claim": true
+    },
+    "allowed_final_classifications": [
+      "required_app_visible",
+      "required_supported_history_or_derivation",
+      "intentionally_excluded_with_reason",
+      "unsupported_outside_product_claim"
+    ],
+    "required_binding_fields": [
+      "source_field",
+      "hub_representation",
+      "app_consumer",
+      "null_unknown_rule",
+      "history_limit",
+      "fixture_or_live_receipt"
+    ],
+    "global_rules": {
+      "null_or_unknown_to_zero_allowed": false,
+      "initial_sync_may_be_progressive": true,
+      "eventual_history_limit": "all_supported_history_for_selected_car",
+      "arbitrary_30_day_limit_allowed": false,
+      "arbitrary_1_year_limit_allowed": false,
+      "universal_all_data_claim_allowed_without_ledger_support": false
+    },
+    "hub_ios_control_chain_count": 17,
+    "hub_ios_control_chains": [
+      {"id":"C01_pairing_parse_and_claim","paths":["app/Teslatlas/Networking/TeslatlasHubConfiguration.swift","app/Teslatlas/Networking/TeslatlasHubClient.swift","app/Teslatlas/Networking/TeslatlasHubProtocol.swift"],"focused_tests":["TeslatlasHubConfigurationTests.swift","TeslatlasHubClientTests.swift","TeslatlasHubProtocolTests.swift"]},
+      {"id":"C02_pending_pairing_recovery","paths":["app/Teslatlas/Networking/TeslatlasHubPendingPairing.swift","app/Teslatlas/Features/Onboarding/OnboardingFlow.swift"],"focused_tests":["TeslatlasHubPendingPairingTests.swift","OnboardingCrashRegressionTests.swift"]},
+      {"id":"C03_profile_and_bearer_keychain_persistence","paths":["app/Teslatlas/Networking/TeslatlasHubStoredProfile.swift","app/Teslatlas/Core/Security/KeychainManager.swift"],"focused_tests":["TeslatlasHubStoredProfileTests.swift"]},
+      {"id":"C04_capabilities_and_exactly_one_vehicle","paths":["app/Teslatlas/Networking/TeslatlasHubProtocol.swift","app/Teslatlas/Networking/TeslatlasHubStageCoordinator.swift","app/Teslatlas/Features/Onboarding/OnboardingFlow.swift"],"focused_tests":["TeslatlasHubProtocolTests.swift","OnboardingFlowPolicyTests.swift"]},
+      {"id":"C05_signed_manifest_and_lineage","paths":["app/Teslatlas/Networking/TeslatlasHubLineageProtocol.swift","app/Teslatlas/Core/RustBridge/RustBridgeHubLineage.swift","app/teslatlas-core/src/c_ffi/hub_lineage_bridge.rs"],"focused_tests":["RustBridgeHubLineageTests.swift"]},
+      {"id":"C06_pack_digest_signature_and_shape","paths":["app/Teslatlas/Networking/TeslatlasHubPackDownloader.swift","app/teslatlas-core/src/db/hub_pack_intake.rs"],"focused_tests":["TeslatlasHubPackDownloaderTests.swift"]},
+      {"id":"C07_stage_import_finalize_atomic_activation","paths":["app/Teslatlas/Networking/TeslatlasHubImportService.swift","app/Teslatlas/Networking/TeslatlasHubStageCoordinator.swift","app/Teslatlas/Core/RustBridge/RustBridgeHubStage.swift","app/Teslatlas/Core/RustBridge/RustBridgeHubFinalization.swift","app/teslatlas-core/src/db/hub_import.rs"],"focused_tests":["TeslatlasHubStageCoordinatorTests.swift","RustBridgeHubStageTests.swift"]},
+      {"id":"C08_current_and_history_reads_from_local_mirror","paths":["app/Teslatlas/Core/RustBridge/RustBridge.swift","app/Teslatlas/Core/Sync/SyncRuntime.swift","app/teslatlas-core/src/db/hub_import.rs"],"focused_tests":["RustBridgeAnalyticsReadContractTests.swift","SyncCoordinatorTests.swift"]},
+      {"id":"C09_offline_local_mirror","paths":["app/Teslatlas/Core/Sync/SyncRuntime.swift","app/Teslatlas/App/Environment/AppEnvironment+Setup.swift"],"focused_tests":["SyncCoordinatorTests.swift"]},
+      {"id":"C10_incremental_reconnect","paths":["app/Teslatlas/Networking/TeslatlasHubLineageProtocol.swift","app/Teslatlas/Networking/TeslatlasHubStageCoordinator.swift","app/teslatlas-core/src/db/hub_delta.rs"],"focused_tests":["TeslatlasHubStageCoordinatorTests.swift","RustBridgeHubLineageTests.swift"]},
+      {"id":"C11_reject_wrong_hub","paths":["app/Teslatlas/Networking/TeslatlasHubStoredProfile.swift","app/Teslatlas/Networking/TeslatlasHubLineageProtocol.swift"],"focused_tests":["TeslatlasHubStoredProfileTests.swift","RustBridgeHubLineageTests.swift"]},
+      {"id":"C12_reject_wrong_vehicle","paths":["app/Teslatlas/Networking/TeslatlasHubProtocol.swift","app/Teslatlas/Networking/TeslatlasHubStageCoordinator.swift"],"focused_tests":["TeslatlasHubProtocolTests.swift","TeslatlasHubStageCoordinatorTests.swift"]},
+      {"id":"C13_reject_stale_generation","paths":["app/Teslatlas/Networking/TeslatlasHubLineageProtocol.swift","app/Teslatlas/Core/RustBridge/RustBridgeHubLineage.swift"],"focused_tests":["RustBridgeHubLineageTests.swift"]},
+      {"id":"C14_reject_corrupted_pack","paths":["app/Teslatlas/Networking/TeslatlasHubPackDownloader.swift","app/teslatlas-core/src/db/hub_pack_intake.rs"],"focused_tests":["TeslatlasHubPackDownloaderTests.swift"]},
+      {"id":"C15_reject_expired_or_replayed_link","paths":["app/Teslatlas/Networking/TeslatlasHubConfiguration.swift","app/Teslatlas/Networking/TeslatlasHubClient.swift"],"focused_tests":["TeslatlasHubConfigurationTests.swift","TeslatlasHubClientTests.swift"]},
+      {"id":"C16_progressive_then_complete_supported_history","paths":["app/Teslatlas/Networking/TeslatlasHubImportService.swift","app/Teslatlas/Networking/TeslatlasHubStageCoordinator.swift","app/teslatlas-core/src/db/hub_import.rs"],"focused_tests":["TeslatlasHubStageCoordinatorTests.swift","RustBridgeHubStageTests.swift"]},
+      {"id":"C17_preserve_null_and_unknown","paths":["app/teslatlas-core/src/db/hub_import.rs","app/Teslatlas/Core/RustBridge/RustBridge.swift"],"focused_tests":["RustBridgeAnalyticsReadContractTests.swift"]}
+    ],
+    "control_chain_state": "mapped_not_accepted",
+    "completion_rule": "169_source_fields_classified_140_projection_columns_bound_or_classified_out_17_control_chains_proved_and_every_supported_screen_or_calculation_has_a_receipt"
+  }
+}

@@ -1,0 +1,18 @@
+utc: 2026-11-20T01:55:59Z
+task: INTEG-20261119
+role: terra
+dry-run: no
+launcher: claude-4 (--account)
+model: claude-sonnet-5-5 (MODELS.md)
+effort: medium (default)
+placement: branch
+round: 2 (rung 1)
+rounds-ok: suite repair, same round
+worktree: /Volumes/4TB/dev/worktrees/hub/INTEG-20261119 (exists, reuse on task/INTEG-20261119-integ)
+branch: task/INTEG-20261119-integ
+cwd: /Volumes/4TB/dev/worktrees/hub/INTEG-20261119
+timeout: 14400
+max-turns: 60
+budget: 5 (--budget)
+max-lines: 150 (role terra)
+command: cd /Volumes/4TB/dev/worktrees/hub/INTEG-20261119 && run-job --timeout 14400 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/INTEG-20261119/job-2 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/hub/INTEG-20261119 /Users/owner/dev/source/teslatlas-service/hub/.plan/work/INTEG-20261119/raw.json /Users/owner/dev/source/teslatlas-service/hub/.plan/work/INTEG-20261119/stderr.txt claude-4 -p --model claude-sonnet-5-5 --effort medium --max-turns 60 --max-budget-usd 5 --output-format json --permission-mode bypassPermissions --add-dir /Users/owner/dev/source/teslatlas-service/hub/.plan/work/INTEG-20261119 < /Users/owner/dev/source/teslatlas-service/hub/.plan/work/INTEG-20261119/brief.md

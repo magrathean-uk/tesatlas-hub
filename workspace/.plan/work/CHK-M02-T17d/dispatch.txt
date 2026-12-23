@@ -1,0 +1,16 @@
+utc: 2026-11-12T14:28:57Z
+task: CHK-M02-T17d
+role: terra
+dry-run: no
+launcher: claude-1 (--account)
+model: claude-sonnet-5-5 (MODELS.md)
+effort: high (--effort)
+placement: inplace
+worktree: none (runs in /Users/owner/dev/source/teslatlas-service)
+branch: main
+cwd: /Users/owner/dev/source/teslatlas-service
+timeout: 4800
+max-turns: 100
+budget: 6 (role terra)
+max-lines: 150 (role terra)
+command: cd /Users/owner/dev/source/teslatlas-service && run-job --timeout 4800 /Users/owner/dev/source/teslatlas-service/.plan/work/CHK-M02-T17d/job-1 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Users/owner/dev/source/teslatlas-service /Users/owner/dev/source/teslatlas-service/.plan/work/CHK-M02-T17d/raw.json /Users/owner/dev/source/teslatlas-service/.plan/work/CHK-M02-T17d/stderr.txt claude-1 -p --model claude-sonnet-5-5 --effort high --max-turns 100 --max-budget-usd 6 --output-format json --permission-mode bypassPermissions < /Users/owner/dev/source/teslatlas-service/.plan/work/CHK-M02-T17d/brief.md

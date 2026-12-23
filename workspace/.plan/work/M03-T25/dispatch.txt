@@ -1,0 +1,15 @@
+utc: 2026-11-17T15:10:34Z
+task: M03-T25
+role: codex
+dry-run: no
+launcher: codex2 (--account)
+model: gpt-6.1-sol (--model)
+effort: high (--effort)
+placement: readonly
+worktree: /Volumes/4TB/dev/worktrees/teslatlas-service/ro-M03-T25 (will create detached at 8f932726b52e)
+branch: 8f93272
+cwd: /Volumes/4TB/dev/worktrees/teslatlas-service/ro-M03-T25
+timeout: 21600
+budget: n/a (codex)
+max-lines: 60 (role codex)
+command: cd /Volumes/4TB/dev/worktrees/teslatlas-service/ro-M03-T25 && run-job --timeout 21600 /Users/owner/dev/source/teslatlas-service/.plan/work/M03-T25/job-3 -- /bin/bash -c cd\ --\ \"\$1\"\ \|\|\ exit\ 125\;\ export\ PYTHONDONTWRITEBYTECODE=1\;\ o=\"\$2\"\;\ e=\"\$3\"\;\ shift\ 3\;\ exec\ \"\$@\"\ \>\"\$o\"\ 2\>\"\$e\" plan-worker /Volumes/4TB/dev/worktrees/teslatlas-service/ro-M03-T25 /Users/owner/dev/source/teslatlas-service/.plan/work/M03-T25/raw.txt /Users/owner/dev/source/teslatlas-service/.plan/work/M03-T25/stderr.txt codex2 exec -m gpt-6.1-sol -c model_reasoning_effort=high -s danger-full-access -C /Volumes/4TB/dev/worktrees/teslatlas-service/ro-M03-T25 --skip-git-repo-check -o /Users/owner/dev/source/teslatlas-service/.plan/work/M03-T25/raw.last.md - < /Users/owner/dev/source/teslatlas-service/.plan/work/M03-T25/brief.md

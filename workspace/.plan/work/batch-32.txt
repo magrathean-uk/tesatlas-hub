@@ -1,0 +1,2 @@
+# Hub batch 32 (round 4: gitleaks allowlist for the synthetic vectors and two test literals): M01-T05 admit E, K, S and M into hub (Codex writer through the shim at nice 12; DEC-013, DEC-018, DEC-019).
+--task M01-T05 --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T05.md --repo /Users/owner/dev/source/teslatlas-service/hub --branch --slug admit-ekms --tags size:M,cross-cutting --timeout 7200

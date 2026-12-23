@@ -1,0 +1,2 @@
+# Hub batch 67 (day, no builds): PREP-M01-T04 phase 1, V2 rebase analysis and writer brief (sol on claude-5).
+--task PREP-M01-T04 --role sol --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/PREP-M01-T04.md --inplace --tags size:M,hard --timeout 10800

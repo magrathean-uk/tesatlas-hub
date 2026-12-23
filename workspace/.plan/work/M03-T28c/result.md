@@ -1,0 +1,7 @@
+## RESULT M03-T28c
+status: done
+summary: Service details > History repairs panel is committed as 2e711060 on task/M03-T28c-t28c, with nothing pushed. It shows automatic on/off, next and last run, counts and sync state, and offers Attest, Protect, Check now, Undo and Retry through the T28b verbs. It adds 62 `hub.repairs.*` strings in all 56 localizations. I did not run app tests; the lead runs `BrokenDriveRepairTests` (including `testScheduleAndUndo`) and `HubLocalizationTests`. Notes are at `.plan/work/M03-T28c/notes.md`.
+changes: macos/TesatlasHubApp/TesatlasHubApp/HistoryRepairsView.swift (new), HubMaintenance.swift, ServiceDetailsWindowController.swift, 56 Resources/*.lproj/Localizable.strings, macos/TesatlasHubApp/TesatlasHubAppTests/BrokenDriveRepairTests.swift (new), HubLocalizationTests.swift, docs/guides/history-repairs.md (new), provenance-manifest.json
+verification: App target build-for-testing in the lane at 2e711060 on <owner-mac>: pass, with no warnings or errors in the touched Swift files. verify-repository-layout, verify-provenance and verify-name-policy --strict: pass after the commit. The brief says four gates, but I only ran these three after the commit, and my earlier summary does not say which was the fourth. App tests: not run, per the brief.
+risks: Translations are mine and not native-reviewed. Panel behaviour is covered only by fake-backend tests that have not been run. It has not been exercised against a real Hub.
+questions_for_g: none

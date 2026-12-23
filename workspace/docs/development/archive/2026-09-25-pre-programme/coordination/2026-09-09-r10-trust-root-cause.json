@@ -1,0 +1,8 @@
+{
+  "received_at": "2026-09-09T03:36:54.012939+00:00",
+  "reported_by": "Hub task",
+  "result": "Root cause identified; not yet corrected-runtime acceptance",
+  "root_cause": "Consumer server-ca.pem was byte-identical to server leaf, CA:FALSE/serverAuth, instead of its issuing CA. Issuer verification failed at depth0; reqwest correctly rejected before HTTP.",
+  "r10": "Probe consumed; no route/ACK/producer/HA action reported; preserve inputs and do not retry.",
+  "next_authorization": "After reviewed test-backed trust-generation repair, one fresh sealed runtime/input root and one non-submitting exact EdgeConsumer probe; no telemetry/HA attachment."
+}
