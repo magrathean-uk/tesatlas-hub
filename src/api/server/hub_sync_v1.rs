@@ -277,9 +277,37 @@ pub(super) async fn bootstrap_manifest(
     vehicle_id: Uuid,
     physical_only: bool,
 ) -> Response {
+    let physical = state
+        .run_blocking(&state.store_slots, move |state| {
+            bootstrap_physical_manifest(&state, scope, vehicle_id)
+        })
+        .await;
+    match physical {
+        Some(Some(response)) => return response,
+        Some(None) => {}
+        None => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+    if physical_only {
+        return unavailable_bootstrap_manifest();
+    }
+    // Only this lineage tail verifies stored packs, so only it takes the
+    // sync-control slot; the physical front half above never waits for it.
+    state
+        .sync_control_response(move |state| bootstrap_lineage_manifest(&state, vehicle_id))
+        .await
+}
+
+/// The schema-2.2 bootstrap answer, or `None` for a vehicle with no physical
+/// head to serve. Records the offers, so it can wait for the write lock and
+/// must run off the async runtime.
+fn bootstrap_physical_manifest(
+    state: &AppState,
+    scope: VehicleScope,
+    vehicle_id: Uuid,
+) -> Option<Response> {
     let Some(signing) = state.manifest_signing.as_deref() else {
         tracing::error!(%vehicle_id, "manifest signing key is unavailable");
-        return unavailable_bootstrap_manifest();
+        return Some(unavailable_bootstrap_manifest());
     };
     // A head that moves between selection and the offer write is selected
     // again once (issue #98 review); a second move is the retryable 503.
@@ -303,10 +331,10 @@ pub(super) async fn bootstrap_manifest(
                         reselected = true;
                         continue;
                     }
-                    Ok(false) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                    Err(response) => return response,
+                    Ok(false) => return Some(StatusCode::SERVICE_UNAVAILABLE.into_response()),
+                    Err(response) => return Some(response),
                 }
-                return signed_control_response(
+                return Some(signed_control_response(
                     StatusCode::OK,
                     &Manifest22Payload {
                         manifest_id: admission.snapshot_id.to_string(),
@@ -318,25 +346,16 @@ pub(super) async fn bootstrap_manifest(
                         chunks: admission.manifest.chunks.iter().map(wire_chunk).collect(),
                     },
                     signing,
-                );
+                ));
             }
-            Ok(Some(_)) => return unavailable_bootstrap_manifest(),
-            Ok(None) => break,
+            Ok(Some(_)) => return Some(unavailable_bootstrap_manifest()),
+            Ok(None) => return None,
             Err(error) => {
                 tracing::error!(%error, %vehicle_id, "cannot load admitted physical bootstrap");
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                return Some(StatusCode::SERVICE_UNAVAILABLE.into_response());
             }
         }
     }
-    if physical_only {
-        return unavailable_bootstrap_manifest();
-    }
-    // Only this lineage tail verifies stored packs, so only it takes the
-    // sync-control slot and leaves the async runtime; the physical front half
-    // above never waits for it.
-    state
-        .sync_control_response(move |state| bootstrap_lineage_manifest(&state, vehicle_id))
-        .await
 }
 
 /// A chunk of a vehicle's served physical head for the pack route: a
@@ -519,7 +538,8 @@ pub(super) async fn changes_since(
     State(state): State<AppState>,
     request: Request<Body>,
 ) -> Response {
-    let device = match require_authorized_device(&state, request.headers()) {
+    let (parts, body) = request.into_parts();
+    let device = match authorized_device(&state, &parts.headers).await {
         Ok(device) => device,
         Err(status) => return device_auth_reject(status),
     };
@@ -533,7 +553,7 @@ pub(super) async fn changes_since(
             false,
         )
     };
-    let Some(vehicle_id) = path_vehicle_id(request.uri()) else {
+    let Some(vehicle_id) = path_vehicle_id(&parts.uri) else {
         return vehicle_not_available();
     };
     let scope = state.vehicle_scope(&device);
@@ -545,7 +565,7 @@ pub(super) async fn changes_since(
         }
     }
 
-    let raw = match to_bytes(request.into_body(), MAX_CHANGES_SINCE_REQUEST_BYTES + 1).await {
+    let raw = match to_bytes(body, MAX_CHANGES_SINCE_REQUEST_BYTES + 1).await {
         Ok(raw) if raw.len() <= MAX_CHANGES_SINCE_REQUEST_BYTES => raw,
         Ok(_) | Err(_) => {
             return sync_error_response(
@@ -568,7 +588,11 @@ pub(super) async fn changes_since(
         return match parse_live_changes_since_request(&raw) {
             Ok((request, base_live_sequence)) => {
                 state.live_overlay.note_changes_reader(device.device_id, true);
-                serve_live_changes_since(&state, scope, vehicle_id, request, base_live_sequence).await
+                state
+                    .store_response(move |state| {
+                        serve_live_changes_since(&state, scope, vehicle_id, request, base_live_sequence)
+                    })
+                    .await
             }
             Err(error) => request_error_response(error),
         };
@@ -584,7 +608,11 @@ pub(super) async fn changes_since(
         return match parse_physical_changes_since_request(&raw) {
             Ok(request) => {
                 state.live_overlay.note_changes_reader(device.device_id, false);
-                serve_physical_changes_since_14(&state, scope, vehicle_id, request)
+                state
+                    .store_response(move |state| {
+                        serve_physical_changes_since_14(&state, scope, vehicle_id, request)
+                    })
+                    .await
             }
             Err(error) => request_error_response(error),
         };
@@ -634,7 +662,28 @@ pub(super) async fn changes_since(
             })
             .await
     } else {
-        serve_changes_since(&state, scope, vehicle_id, request)
+        state
+            .store_response(move |state| {
+                serve_changes_since(&state, scope, vehicle_id, request)
+            })
+            .await
+    }
+}
+
+/// The vehicle's public served head, or the answer to a request when there is
+/// none or it cannot be read.
+#[allow(clippy::result_large_err)] // an axum Response is the handler error by design
+fn control_head(
+    state: &AppState,
+    vehicle_id: Uuid,
+) -> Result<Arc<super::control_head::ControlHead>, Response> {
+    match state.control_heads.served(&state.store, vehicle_id) {
+        Ok(Some(head)) => Ok(head),
+        Ok(None) => Err(schema_range_unsupported()),
+        Err(error) => {
+            tracing::error!(%error, %vehicle_id, "cannot load admitted physical checkpoint");
+            Err(StatusCode::SERVICE_UNAVAILABLE.into_response())
+        }
     }
 }
 
@@ -1027,17 +1076,11 @@ fn serve_physical_changes_since(
     request: ChangesSinceRequest,
     signing: &ManifestSigning,
 ) -> Response {
-    let admission = match state
-        .store
-        .pending_physical_v3_control_admission_for_vehicle(vehicle_id)
-    {
-        Ok(Some(admission)) if crate::db::physical_v3_admission_is_public(&admission) => admission,
-        Ok(Some(_)) | Ok(None) => return schema_range_unsupported(),
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load admitted physical checkpoint");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
+    let head = match control_head(state, vehicle_id) {
+        Ok(head) => head,
+        Err(response) => return response,
     };
+    let admission = &head.admission;
     if request.base_receipt_id == admission.receipt_id
         && request.from_sequence == admission.head_sequence
     {
@@ -1089,7 +1132,7 @@ fn serve_physical_changes_since(
         scope,
         vehicle_id,
         &admission.receipt_id,
-        physical_offers(&admission),
+        physical_offers(admission),
     ) {
         return response;
     }
@@ -1124,7 +1167,13 @@ fn serve_physical_changes_since(
 /// The hub-sync-v1@1.5.0 bootstrap: the signed schema 2.2 manifest of the
 /// served head with `live_sequence` 0. A Hub that does not serve the overlay,
 /// or a vehicle with no public physical head, answers the empty 406.
-pub(super) fn bootstrap_manifest_live(state: &AppState, scope: VehicleScope, vehicle_id: Uuid) -> Response {
+pub(super) async fn bootstrap_manifest_live(state: &AppState, scope: VehicleScope, vehicle_id: Uuid) -> Response {
+    state
+        .store_response(move |state| live_bootstrap_manifest(&state, scope, vehicle_id))
+        .await
+}
+
+fn live_bootstrap_manifest(state: &AppState, scope: VehicleScope, vehicle_id: Uuid) -> Response {
     let (Some(signing), Some(_overlay)) = (state.manifest_signing.as_deref(), state.live_overlay.get()) else {
         return unavailable_bootstrap_manifest();
     };
@@ -1169,27 +1218,24 @@ pub(super) fn bootstrap_manifest_live(state: &AppState, scope: VehicleScope, veh
 /// the profile (`live_rules.base_resolution`) against the overlay's store, and
 /// answered with the next live changed set, a signed no-op, a signed rebase to
 /// the head that exists, or a failure. Nothing is built inside the request.
-async fn serve_live_changes_since(
+fn serve_live_changes_since(
     state: &AppState,
     scope: VehicleScope,
     vehicle_id: Uuid,
     request: PhysicalChangesSinceRequest,
     base_live_sequence: u64,
 ) -> Response {
-    use crate::runtime::live_overlay::{BaseQuery, LiveAnswer, head_identity};
+    use crate::runtime::live_overlay::{BaseQuery, LiveAnswer};
 
     let (Some(signing), Some(overlay)) = (state.manifest_signing.as_deref(), state.live_overlay.get()) else {
         // A Hub that does not serve the overlay does not know the member.
         return request_error_response(RequestValidationError::InvalidRequest);
     };
-    let admission = match state.store.pending_physical_v3_control_admission_for_vehicle(vehicle_id) {
-        Ok(Some(admission)) if crate::db::physical_v3_admission_is_public(&admission) => admission,
-        Ok(_) => return schema_range_unsupported(),
-        Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load the live physical head");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
+    let head = match control_head(state, vehicle_id) {
+        Ok(head) => head,
+        Err(response) => return response,
     };
+    let admission = &head.admission;
     if request.source.vehicle_id != vehicle_id
         || request.source.installation_id != admission.installation_id
         || request.source.account_id != admission.account_id
@@ -1198,36 +1244,27 @@ async fn serve_live_changes_since(
     {
         return unknown_base_receipt();
     }
-    let current = match head_identity(signing, &admission, &state.store) {
+    let current = match head.live_identity(signing, &state.store) {
         Ok(identity) => identity,
         Err(error) => {
             tracing::error!(%error, "cannot derive the live head identity");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
-    let answer = {
-        let overlay = overlay.clone();
-        let (request, current) = (request.clone(), current.clone());
-        tokio::task::spawn_blocking(move || {
-            overlay.resolve(&BaseQuery {
-                vehicle_id,
-                base_receipt_id: &request.base_receipt_id,
-                base_manifest_id: &request.base_manifest_id,
-                base_manifest_sha256: &request.base_manifest_sha256,
-                base_sequence: request.from_sequence,
-                base_live_sequence,
-                current: &current,
-            })
-        })
-        .await
-    };
-    let answer = match answer {
-        Ok(Ok(answer)) => answer,
-        Ok(Err(error)) => {
+    let answer = match overlay.resolve(&BaseQuery {
+        vehicle_id,
+        base_receipt_id: &request.base_receipt_id,
+        base_manifest_id: &request.base_manifest_id,
+        base_manifest_sha256: &request.base_manifest_sha256,
+        base_sequence: request.from_sequence,
+        base_live_sequence,
+        current,
+    }) {
+        Ok(answer) => answer,
+        Err(error) => {
             tracing::error!(%error, %vehicle_id, "cannot resolve the live base");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
     };
     match answer {
         LiveAnswer::Unrecorded => unknown_base_receipt(),
@@ -1286,7 +1323,7 @@ async fn serve_live_changes_since(
                 "schema_version": "2.2",
             });
             if let Err(response) =
-                require_head_bound_offers(state, scope, vehicle_id, &admission.receipt_id, physical_offers(&admission))
+                require_head_bound_offers(state, scope, vehicle_id, &admission.receipt_id, physical_offers(admission))
             {
                 return response;
             }
@@ -1332,17 +1369,11 @@ fn serve_physical_changes_since_14(
     let Some(signing) = state.manifest_signing.as_deref() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let admission = match state
-        .store
-        .pending_physical_v3_control_admission_for_vehicle(vehicle_id)
-    {
-        Ok(Some(admission)) if crate::db::physical_v3_admission_is_public(&admission) => admission,
-        Ok(_) => return schema_range_unsupported(),
-        Err(error) => {
-            tracing::error!(%error,%vehicle_id,"cannot load 1.4 physical head");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
+    let head = match control_head(state, vehicle_id) {
+        Ok(head) => head,
+        Err(response) => return response,
     };
+    let admission = &head.admission;
     if request.source.vehicle_id != vehicle_id
         || request.source.installation_id != admission.installation_id
         || request.source.account_id != admission.account_id
@@ -1351,24 +1382,24 @@ fn serve_physical_changes_since_14(
     {
         return unknown_base_receipt();
     }
-    let target_manifest_bytes = match signing.signed_physical_manifest_document(&admission) {
-        Ok(bytes) => bytes,
+    let target_sha = match head.manifest_sha256(signing) {
+        Ok(digest) => digest.to_owned(),
         Err(error) => {
             tracing::error!(%error,"cannot encode current signed physical manifest");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
-    let target_sha = Sha256Digest::of_bytes(&target_manifest_bytes).to_string();
-    let base = if request.base_receipt_id == admission.receipt_id
+    let retained;
+    let (base, base_sha) = if request.base_receipt_id == admission.receipt_id
         && request.from_sequence == admission.head_sequence
     {
-        admission.clone()
+        (admission, target_sha.clone())
     } else {
         let now_ms = match current_epoch_ms() {
             Ok(ms) => ms,
             Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         };
-        match state.store.retained_physical_v3_admission_for_receipt_at(
+        retained = match state.store.retained_physical_v3_admission_for_receipt_at(
             vehicle_id,
             &request.base_receipt_id,
             now_ms,
@@ -1382,16 +1413,15 @@ fn serve_physical_changes_since_14(
                 tracing::error!(%error,%vehicle_id,"cannot resolve 1.4 retained checkpoint");
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
+        };
+        match signing.signed_physical_manifest_document(&retained) {
+            Ok(bytes) => (&retained, Sha256Digest::of_bytes(&bytes).to_string()),
+            Err(error) => {
+                tracing::error!(%error,"cannot encode retained signed physical manifest");
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
         }
     };
-    let base_manifest_bytes = match signing.signed_physical_manifest_document(&base) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            tracing::error!(%error,"cannot encode retained signed physical manifest");
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-    };
-    let base_sha = Sha256Digest::of_bytes(&base_manifest_bytes).to_string();
     if request.base_manifest_id != base.snapshot_id.to_string()
         || request.base_manifest_sha256 != base_sha
         || base.installation_id != admission.installation_id
@@ -1488,7 +1518,7 @@ fn serve_physical_changes_since_14(
         scope,
         vehicle_id,
         &admission.receipt_id,
-        physical_offers(&admission),
+        physical_offers(admission),
     ) {
         return response;
     }
@@ -1589,7 +1619,7 @@ fn wire_chunk(pack: &crate::protocol::TransportPack) -> WireChunk {
 /// the body leaves. `Ok(false)` when that head is no longer the served one
 /// (nothing recorded; the caller selects again or refuses). A refused lease
 /// is a retryable 503 with no body; an unrestricted (loopback owner) scope
-/// has no device to lease to.
+/// has no device to lease to. Blocking: the write can wait for another writer.
 #[allow(clippy::result_large_err)] // an axum Response is the handler error by design
 pub(super) fn record_pack_offers(
     state: &AppState,
@@ -1600,6 +1630,14 @@ pub(super) fn record_pack_offers(
     offers: impl IntoIterator<Item = (Sha256Digest, crate::db::PackOfferKind)>,
 ) -> Result<bool, Response> {
     let VehicleScope::Device(device_id) = scope else {
+        // Without paired devices there is no lease, but a bundle must still
+        // follow the manifest that was delivered.
+        if !state.require_device_auth
+            && let Some(shape) = bootstrap
+            && let Ok(mut shapes) = state.local_bundle_shapes.lock()
+        {
+            shapes.insert(vehicle_id, shape);
+        }
         return Ok(true);
     };
     let offers = offers
@@ -1724,7 +1762,7 @@ pub(super) fn live_overlay_pack(
 /// The object a live offer lease of this device names (issues #98/#109), and
 /// whether it is a changed-set pack. An unrestricted scope holds no leases.
 #[allow(clippy::result_large_err)] // an axum Response is the handler error by design
-pub(super) fn offered_pack(
+pub(super) async fn offered_pack(
     state: &AppState,
     scope: VehicleScope,
     digest: Sha256Digest,
@@ -1733,12 +1771,21 @@ pub(super) fn offered_pack(
     let VehicleScope::Device(device_id) = scope else {
         return Ok(None);
     };
-    match state.store.offered_pack_for_digest_at(device_id, digest, now_ms) {
-        Ok(found) => Ok(found.map(|(pack, kind)| (pack, kind == crate::db::PackOfferKind::Delta))),
-        Err(error) => {
+    // Marking a lease that has run out writes, so this can wait for the lock.
+    let found = state
+        .run_blocking(&state.store_slots, move |state| {
+            state.store.offered_pack_for_digest_at(device_id, digest, now_ms)
+        })
+        .await;
+    match found {
+        Some(Ok(found)) => {
+            Ok(found.map(|(pack, kind)| (pack, kind == crate::db::PackOfferKind::Delta)))
+        }
+        Some(Err(error)) => {
             tracing::error!(%error, %digest, "cannot load an offered pack lease");
             Err(StatusCode::SERVICE_UNAVAILABLE.into_response())
         }
+        None => Err(StatusCode::SERVICE_UNAVAILABLE.into_response()),
     }
 }
 

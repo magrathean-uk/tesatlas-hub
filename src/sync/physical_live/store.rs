@@ -745,6 +745,23 @@ impl LiveStore {
         Ok(None)
     }
 
+    /// The digest and size of every pack the journal of the vehicle's active
+    /// head names.
+    pub(crate) fn journal_packs(&self, vehicle_id: Uuid) -> Result<Vec<(String, u64)>, LiveStoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT packs_json FROM live_journal WHERE vehicle_id = ?1
+              AND receipt_id = (SELECT receipt_id FROM live_heads WHERE live_heads.vehicle_id = live_journal.vehicle_id)",
+        )?;
+        let mut rows = statement.query(params![vehicle_id.to_string()])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let packs: Vec<(u32, String, u64, u64)> =
+                serde_json::from_str(&row.get::<_, String>(0)?).map_err(LiveStoreError::Json)?;
+            out.extend(packs.into_iter().map(|(_, digest, bytes, _)| (digest, bytes)));
+        }
+        Ok(out)
+    }
+
     /// Every pack digest the journal of any vehicle's active head still names.
     pub(crate) fn journal_pack_digests(&self) -> Result<BTreeSet<String>, LiveStoreError> {
         let mut statement = self.connection.prepare(

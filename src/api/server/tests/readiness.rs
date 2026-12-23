@@ -875,6 +875,22 @@ async fn fleet_unresolved_refresh_is_attention_not_service_failure() {
     assert!(view.detail.is_empty(), "no duplicate healthy detail");
 }
 
+/// The credential part is read with the service part, at most once a second: on
+/// a Mac it starts a process, and the route needs no bearer.
+#[tokio::test]
+async fn quick_readyz_requests_share_one_credential_read() {
+    let temporary = crate::private_tempdir().expect("temporary store");
+    let store = HubStore::initialize(temporary.path()).expect("store");
+    let (app, state) = readiness_app(&store, false, Some(CollectorMode::Legacy));
+    let (first, _, first_body) = ready_response(&app).await;
+    let (second, _, second_body) = ready_response(&app).await;
+    assert_eq!((first, first_body), (second, second_body));
+    assert_eq!(state.credential_reads.load(Ordering::SeqCst), 1);
+    drop_cache(&state);
+    ready_response(&app).await;
+    assert_eq!(state.credential_reads.load(Ordering::SeqCst), 2);
+}
+
 /// A history-only Hub with nothing imported is `ready` on the wire (the body
 /// keeps the closed hub-http-v1 shape) but says so in `x-teslatlas-history`;
 /// importing a vehicle flips it, and no other Hub sends the header.

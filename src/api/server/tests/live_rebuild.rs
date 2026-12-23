@@ -161,8 +161,13 @@ async fn a_running_rebuild_keeps_serving_the_published_head_to_paired_apps() {
 
 /// A paired 1.5 App against one published head with the live overlay bound.
 struct LiveApp {
-    _temp: tempfile::TempDir,
+    temp: tempfile::TempDir,
+    store: HubStore,
+    key: CursorKey,
+    bearer: String,
+    receipt_id: String,
     app: Router,
+    overlay: LiveOverlay,
     overlay_dir: std::path::PathBuf,
     vehicle_id: uuid::Uuid,
     request: Box<dyn Fn(u64) -> Request<Body> + Send>,
@@ -192,6 +197,7 @@ impl LiveApp {
         let source = serde_json::json!({"installation_id":binding.installation_id,"account_id":binding.account_id,
             "vehicle_id":vehicle_id,"generation":binding.generation,"selected_car_id":binding.selected_car_id});
         let (receipt_id, manifest_id, sequence) = (head.receipt_id.clone(), head.snapshot_id.to_string(), head.head_sequence);
+        let (phone, first_receipt) = (bearer.clone(), receipt_id.clone());
         let request = Box::new(move |base_live_sequence: u64| {
             let payload = serde_json::json!({
                 "source": source,
@@ -214,7 +220,18 @@ impl LiveApp {
         crate::runtime::live_overlay::install(overlay.clone());
         let bound = overlay.catch_up(&store, &key, vehicle_id, &NoRoutes, now).await.expect("catch-up");
         assert!(matches!(bound, CatchUp::Serving { steps: 0, live_sequence: 0 }), "{bound:?}");
-        Self { _temp: temp, app, overlay_dir, vehicle_id, request }
+        Self {
+            temp,
+            store,
+            key,
+            bearer: phone,
+            receipt_id: first_receipt,
+            app,
+            overlay,
+            overlay_dir,
+            vehicle_id,
+            request,
+        }
     }
 
     fn sql(&self, statement: &str) {
@@ -255,4 +272,74 @@ async fn an_unknown_rotation_reason_pauses_live_service() {
     let live = LiveApp::bound().await;
     live.sql("UPDATE live_heads SET rotation_reason = 'a_reason_from_a_later_build' WHERE vehicle_id = ?1");
     assert_eq!(live.status(0).await, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// A device that was handed a step's receipt just before a fold still fetches
+/// its pack: the fold empties the journal, not the grace. A restart ends every
+/// download, so the next start removes the file.
+#[tokio::test]
+async fn a_step_pack_stays_fetchable_after_the_fold_that_retired_it() {
+    let _turn = LIVE_SLOT_TURN.lock().await;
+    let _slot = UninstallLiveOverlay;
+    let live = LiveApp::bound().await;
+    let now = current_epoch_ms().expect("clock");
+    let update = crate::db::SyncMutation {
+        vehicle_id: live.vehicle_id,
+        revision: 1,
+        entity: "update".to_owned(),
+        entity_id: 901,
+        car_id: live.store.v2_projection_binding(live.vehicle_id).expect("binding").selected_car_id,
+        operation: "upsert".to_owned(),
+        payload_json: serde_json::json!({
+            "id": 901,
+            "car_id": live.store.v2_projection_binding(live.vehicle_id).expect("binding").selected_car_id,
+            "start_date_ms": now - 7_200_000, "end_date_ms": now - 3_600_000, "version": "2026.44",
+        })
+        .to_string(),
+    };
+    assert!(matches!(
+        live.overlay.apply_for_test(live.vehicle_id, &[update]),
+        crate::sync::physical_live::ApplyOutcome::Applied { .. }
+    ));
+    let published = live
+        .overlay
+        .catch_up(&live.store, &live.key, live.vehicle_id, &NoRoutes, now)
+        .await
+        .expect("catch-up");
+    assert!(matches!(published, CatchUp::Serving { steps: 1, live_sequence: 1 }), "{published:?}");
+    let step = live.app.clone().oneshot((live.request)(0)).await.unwrap();
+    assert_eq!(step.status(), StatusCode::OK);
+    let step = response_json(step).await;
+    let digest: Sha256Digest = step["chunks"][0]["pack"]["sha256"].as_str().unwrap().parse().unwrap();
+
+    // A rebuild publishes the next head, and the overlay folds onto it.
+    let gate = live.store.try_acquire_publication_gate().expect("gate");
+    let (_, candidate) = crate::sync::physical_fragments::tests::
+        public_admission_candidate_fixture_for_source_and_sequence(
+            &live.temp.path().join("next"), &live.store, &live.key, 1, "pausing", 2);
+    live.store
+        .rotate_pending_physical_v3_admission_at(&gate, candidate, now)
+        .expect("next head");
+    live.store
+        .activate_pending_physical_v3_rotation_at(&gate, live.vehicle_id, &live.receipt_id, now)
+        .expect("public head");
+    drop(gate);
+    let folded = live
+        .overlay
+        .catch_up(&live.store, &live.key, live.vehicle_id, &NoRoutes, now)
+        .await
+        .expect("catch-up");
+    assert!(matches!(folded, CatchUp::Serving { steps: 0, live_sequence: 0 }), "{folded:?}");
+
+    let fetch = pack_delivery::authorised_get(&pack_delivery::pack_path(digest), &live.bearer);
+    let pack = live.app.clone().oneshot(fetch).await.unwrap();
+    assert_eq!(pack.status(), StatusCode::OK, "the promised download can still finish");
+    let bytes = pack.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(Sha256Digest::of_bytes(&bytes), digest);
+
+    let file = live.overlay_dir.join("packs/sha256").join(format!("{digest}.sqlite.zst"));
+    assert!(file.exists());
+    let reopened = LiveOverlay::open(&live.overlay_dir).expect("overlay");
+    assert!(!file.exists());
+    assert!(reopened.pack(digest).expect("pack lookup").is_none());
 }

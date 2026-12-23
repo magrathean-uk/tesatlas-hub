@@ -675,6 +675,9 @@ fn open_output(staging: &Path, metadata: &[(&'static str, String)]) -> Result<(t
     let connection = Connection::open(sqlite.path())?;
     connection.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY;")?;
     connection.pragma_update(None, "max_page_count", (MAX_DECODED / 4096) as i64)?;
+    // One transaction for the whole pack: a commit for each row would cost far
+    // more than the row. `PackWriter::publish` ends it.
+    connection.execute_batch("BEGIN")?;
     connection.execute_batch(DELTA_SQL)?;
     for (key, value) in metadata {
         connection.execute("INSERT INTO delta_metadata(key,value) VALUES (?1,?2)", params![key, value])?;
@@ -729,10 +732,9 @@ impl<'a> PackWriter<'a> {
         self.connection
             .prepare_cached(&format!("INSERT INTO {} VALUES ({placeholders})", row.table))?
             .execute(params_from_iter(values.iter()))?;
-        self.connection.execute(
-            "INSERT INTO row_roles VALUES (?1, ?2, ?3)",
-            params![row.table, row.id, if changed { "changed" } else { "context" }],
-        )?;
+        self.connection
+            .prepare_cached("INSERT INTO row_roles VALUES (?1, ?2, ?3)")?
+            .execute(params![row.table, row.id, if changed { "changed" } else { "context" }])?;
         self.evidence_rows += 1;
         self.rotate_if_full()
     }
@@ -755,6 +757,7 @@ impl<'a> PackWriter<'a> {
         if decoded_bytes(&connection)? > MAX_DECODED {
             return Err(LiveStoreError::Pack("a live pack exceeds the decoded bound".into()));
         }
+        connection.execute_batch("COMMIT")?;
         drop(connection);
         let mut pack = publish_pack(sqlite.path(), &self.packs_dir, self.minimum_free_bytes)?;
         pack.ordinal = u32::try_from(self.done.0.len()).map_err(|_| LiveStoreError::Pack("too many packs".into()))?;

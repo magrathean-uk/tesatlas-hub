@@ -75,6 +75,9 @@ mod stable_chunks;
 #[path = "tests/receiver.rs"]
 mod receiver;
 
+#[path = "tests/request_isolation.rs"]
+mod request_isolation;
+
 #[path = "tests/lineage_manifest.rs"]
 mod lineage_manifest;
 

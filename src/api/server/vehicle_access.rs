@@ -55,6 +55,26 @@ impl AppState {
     }
 }
 
+/// [`require_authorized_device`] off the async runtime: a bearer whose stamp is
+/// due is stamped again, and that write can wait for another writer.
+pub(super) async fn authorized_device(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<PairedDeviceRecord, StatusCode> {
+    let bearer = match bearer_from_headers(headers) {
+        Some(bearer) if state.require_device_auth => zeroize::Zeroizing::new(bearer.to_owned()),
+        // No catalogue read: there is no bearer, or none is asked for.
+        _ => return require_authorized_device(state, headers),
+    };
+    let decision = state
+        .run_blocking(&state.device_check_slots, move |state| {
+            device_auth_from_store(state.store.authenticate_device(&bearer))
+        })
+        .await
+        .unwrap_or(DeviceAuthDecision::Unavailable);
+    device_auth_response(decision)
+}
+
 /// The one vehicle check of every vehicle-scoped route, run after the bearer
 /// and before the query is read: the vehicle exists, is visible at
 /// `visibility`, and is granted to the device. One read-only query, so a

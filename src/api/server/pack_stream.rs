@@ -301,12 +301,18 @@ pub(super) async fn read_verified_physical_pack(
     let mut bytes = Vec::with_capacity(capacity);
     let mut bounded = tokio::io::AsyncReadExt::take(file, expected_bytes + 1);
     tokio::io::AsyncReadExt::read_to_end(&mut bounded, &mut bytes).await?;
-    if bytes.len() != capacity || Sha256Digest::of_bytes(&bytes) != expected_digest {
+    // Hashing a whole pack would hold a runtime thread for as long as it takes.
+    let bytes = Bytes::from(bytes);
+    let hashed = bytes.clone();
+    let digest = tokio::task::spawn_blocking(move || Sha256Digest::of_bytes(&hashed))
+        .await
+        .map_err(std::io::Error::other)?;
+    if bytes.len() != capacity || digest != expected_digest {
         return Err(std::io::Error::other(
             "pack bytes do not match the catalogued digest",
         ));
     }
-    Ok(Bytes::from(bytes))
+    Ok(bytes)
 }
 
 fn range_not_satisfiable(complete_length: u64) -> Response {

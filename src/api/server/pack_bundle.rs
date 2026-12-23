@@ -32,8 +32,6 @@ const FRAME_HEADER_BYTES: usize = 4 + 8 + 32;
 pub(super) const BUNDLE_FRAMES_IN_FLIGHT: usize = 4;
 /// Stop producing frames after this long. The client resumes with `from_chunk`.
 const BUNDLE_MAX_DURATION: Duration = Duration::from_secs(30 * 60);
-/// How often the bearer and the grant are checked while the body is delivered.
-const BUNDLE_AUTHORIZATION_RECHECK: Duration = Duration::from_millis(250);
 
 /// Whether the request selected hub-sync-v1@1.6.0, exactly once.
 pub(super) fn selected_in(headers: &HeaderMap) -> bool {
@@ -97,16 +95,23 @@ enum HeadLookup {
 /// `manifest_id`. A superseded manifest is as unknown as one that never
 /// existed: the client asks for the current manifest again. The head is read
 /// through the shared cache, so a resumed bundle does not load it again.
+/// `local_shape` is the layout last delivered on a router without paired
+/// devices, which has no stored choice to read.
 fn resolve_head(
     store: &HubStore,
     cache: &PackServeCache,
     vehicle_id: Uuid,
     manifest_id: Uuid,
     device_id: Uuid,
+    local_shape: Option<crate::db::BundleShape>,
 ) -> HeadLookup {
     match cache.heads.served_head(store, vehicle_id) {
         Ok(crate::db::ServedHeadState::Served(head)) if head.snapshot_id == manifest_id => {
-            match store.device_bundle_shape(device_id, vehicle_id, manifest_id) {
+            let shape = match local_shape {
+                Some(shape) => Ok(Some(shape)),
+                None => store.device_bundle_shape(device_id, vehicle_id, manifest_id),
+            };
+            match shape {
                 Ok(Some(crate::db::BundleShape::HeadBound)) => {}
                 Ok(Some(crate::db::BundleShape::Stable)) => {
                     return stable_chunks(store, vehicle_id, manifest_id);
@@ -227,7 +232,7 @@ pub(super) async fn pack_bundle(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    let device = match require_authorized_device(&state, &headers) {
+    let device = match authorized_device(&state, &headers).await {
         Ok(device) => device,
         Err(status) => return device_auth_reject(status),
     };
@@ -248,8 +253,13 @@ pub(super) async fn pack_bundle(
     let store = Arc::clone(&state.store);
     let cache = Arc::clone(&state.pack_cache);
     let device_id = device.device_id;
+    let local_shape = state
+        .local_bundle_shapes
+        .lock()
+        .ok()
+        .and_then(|shapes| shapes.get(&vehicle_id).copied());
     let lookup = tokio::task::spawn_blocking(move || {
-        resolve_head(&store, &cache, vehicle_id, query.manifest_id, device_id)
+        resolve_head(&store, &cache, vehicle_id, query.manifest_id, device_id, local_shape)
     })
     .await
     .unwrap_or(HeadLookup::Unavailable);
@@ -360,7 +370,7 @@ fn bundle_body(
             let (mut receiver, authorization, mut checked) = state?;
             let item = receiver.recv().await?;
             if let Some(access) = authorization.as_ref()
-                && checked.is_none_or(|at| at.elapsed() >= BUNDLE_AUTHORIZATION_RECHECK)
+                && checked.is_none_or(|at| at.elapsed() >= PACK_AUTHORIZATION_RECHECK)
             {
                 let access = Arc::clone(access);
                 let allowed = tokio::task::spawn_blocking(move || access.allows_delivery())

@@ -156,8 +156,11 @@ refuses the control-level `--vehicle-id` flag. The terminal output names the sco
 from the provider have control and invisible formatting characters replaced
 with `?`). The invitation link and QR never carry
 it, and a vehicle added to the Hub later is never granted to an existing
-device. A device with no grant sees no vehicle: every vehicle route answers it
-as it answers an unknown vehicle, and `GET /v1/vehicles` is empty.
+device. No command changes the vehicles of a device that is already paired: to
+withdraw one or add another, use `control revoke-device` and pair the device
+again with the `--vehicle` flags you want. A device with no grant sees no
+vehicle: every vehicle route answers it as it answers an unknown vehicle, and
+`GET /v1/vehicles` is empty.
 
 ## Legal and source
 

@@ -587,12 +587,31 @@ enum Recheck {
     Allowed,
     Unauthorized,
     NotGranted,
+    /// The catalogue could not be read, so neither refusal is known.
+    Unavailable,
+}
+
+impl Recheck {
+    /// The answer that ends the wait, `None` while it may go on.
+    fn refusal(self) -> Option<Response> {
+        match self {
+            Self::Allowed => None,
+            Self::Unauthorized => Some(unauthorized()),
+            Self::NotGranted => Some(vehicle_not_found()),
+            Self::Unavailable => Some(answer(StatusCode::SERVICE_UNAVAILABLE)),
+        }
+    }
 }
 
 impl WaitAuthorization {
     fn check(&self) -> Recheck {
-        let Ok(Some(device)) = self.store.authenticate_device(&self.bearer) else {
-            return Recheck::Unauthorized;
+        let device = match self.store.authenticate_device(&self.bearer) {
+            Ok(Some(device)) => device,
+            Ok(None) => return Recheck::Unauthorized,
+            Err(error) => {
+                tracing::warn!(%error, "cannot check the bearer of an open wait");
+                return Recheck::Unavailable;
+            }
         };
         match self.store.vehicle_accessible(
             VehicleScope::Device(device.device_id),
@@ -600,17 +619,22 @@ impl WaitAuthorization {
             VehicleVisibility::Active,
         ) {
             Ok(true) => Recheck::Allowed,
-            _ => Recheck::NotGranted,
+            Ok(false) => Recheck::NotGranted,
+            Err(error) => {
+                tracing::warn!(%error, "cannot check the vehicle grant of an open wait");
+                Recheck::Unavailable
+            }
         }
     }
 }
 
 /// One recheck of an open wait's bearer and grant, one at a time across all
-/// waiters. A failed read refuses: a held wait never answers on a guess.
+/// waiters. A failed read ends the wait as unavailable: a held wait never
+/// answers on a guess, and never tells a paired device that it is refused.
 async fn recheck_access(live: &LiveWait, access: &Arc<WaitAuthorization>) -> Recheck {
     let access = Arc::clone(access);
-    let Ok(_turn) = live.rechecks.acquire().await else { return Recheck::Unauthorized };
-    tokio::task::spawn_blocking(move || access.check()).await.unwrap_or(Recheck::Unauthorized)
+    let Ok(_turn) = live.rechecks.acquire().await else { return Recheck::Unavailable };
+    tokio::task::spawn_blocking(move || access.check()).await.unwrap_or(Recheck::Unavailable)
 }
 
 fn news(state: LiveState) -> Response {
@@ -627,7 +651,7 @@ pub(super) async fn wait(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    let device = match require_authorized_device(&state, &headers) {
+    let device = match authorized_device(&state, &headers).await {
         Ok(device) => device,
         Err(status) => return device_auth_reject(status),
     };
@@ -695,12 +719,10 @@ pub(super) async fn wait(
         if current.live_sequence != query.after_live_sequence
             || query.after_head_sequence.is_some_and(|head| head != current.head_sequence)
         {
-            if let Some(access) = authorization.as_ref() {
-                match recheck_access(&live, access).await {
-                    Recheck::Allowed => {}
-                    Recheck::Unauthorized => return unauthorized(),
-                    Recheck::NotGranted => return vehicle_not_found(),
-                }
+            if let Some(access) = authorization.as_ref()
+                && let Some(refusal) = recheck_access(&live, access).await.refusal()
+            {
+                return refusal;
             }
             return news(current);
         }
@@ -720,12 +742,10 @@ pub(super) async fn wait(
             // Published while the wait was held: the bearer and the grant are
             // read again first, so a device revoked (or a grant removed) since
             // the last periodic recheck learns nothing new.
-            if let Some(access) = authorization.as_ref() {
-                match recheck_access(&live, access).await {
-                    Recheck::Allowed => {}
-                    Recheck::Unauthorized => break unauthorized(),
-                    Recheck::NotGranted => break vehicle_not_found(),
-                }
+            if let Some(access) = authorization.as_ref()
+                && let Some(refusal) = recheck_access(&live, access).await.refusal()
+            {
+                break refusal;
             }
             break news(current);
         }
@@ -738,12 +758,10 @@ pub(super) async fn wait(
             _ = &mut replaced => break answer(StatusCode::CONFLICT),
             () = &mut deadline => break answer(StatusCode::NO_CONTENT),
             _ = recheck.tick() => {
-                if let Some(access) = authorization.as_ref() {
-                    match recheck_access(&live, access).await {
-                        Recheck::Allowed => {}
-                        Recheck::Unauthorized => break unauthorized(),
-                        Recheck::NotGranted => break vehicle_not_found(),
-                    }
+                if let Some(access) = authorization.as_ref()
+                    && let Some(refusal) = recheck_access(&live, access).await.refusal()
+                {
+                    break refusal;
                 }
             }
         }

@@ -371,6 +371,7 @@ async fn pack_stream_stops_when_its_bearer_loses_access() {
                 .expect("authentication")
                 .is_none()
         );
+        tokio::time::sleep(PACK_AUTHORIZATION_RECHECK).await;
         let next = body.frame().await;
         assert!(
             matches!(next, None | Some(Err(_))),

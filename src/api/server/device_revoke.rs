@@ -24,13 +24,14 @@ pub(super) async fn revoke_device(
     if !state.require_device_auth {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let device = match require_authorized_device(&state, request.headers()) {
+    let (parts, body) = request.into_parts();
+    let device = match authorized_device(&state, &parts.headers).await {
         Ok(device) => device,
         Err(status) => return device_auth_reject(status),
     };
     // A body over the one-byte limit is an error, not a partial read.
     if !matches!(
-        axum::body::to_bytes(request.into_body(), 1).await,
+        axum::body::to_bytes(body, 1).await,
         Ok(body) if body.is_empty()
     ) {
         return StatusCode::BAD_REQUEST.into_response();
@@ -38,7 +39,11 @@ pub(super) async fn revoke_device(
     let Ok(now_ms) = current_epoch_ms() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    revocation_response(state.store.revoke_device_at(device.device_id, now_ms))
+    state
+        .store_response(move |state| {
+            revocation_response(state.store.revoke_device_at(device.device_id, now_ms))
+        })
+        .await
 }
 
 /// The answer to a revocation attempt: `204` with `Cache-Control: no-store`, the
