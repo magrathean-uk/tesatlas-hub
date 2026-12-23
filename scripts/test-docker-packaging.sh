@@ -72,6 +72,7 @@ locked = json.loads(Path("packaging/docker/base-images.json").read_text(encoding
 assert locked["schema_version"] == 1
 assert locked["claim_scope"].startswith("linux/arm64 only")
 expected = {
+    "roots": "buildpack-deps",
     "builder": "rust",
     "runtime": "debian",
 }
@@ -86,18 +87,25 @@ for stage, image in expected.items():
 
 runtime_diff_ids = locked["images"]["runtime"]["linux_arm64_rootfs_diff_ids"]
 assert runtime_diff_ids == [
-    "sha256:8227a1264c7ff2f8bd125b585e62c1cec77dd2099c985c33e08d34292d06144f"
+    "sha256:5de7abcf0b931c66a9dd4d75fc69ae8b34866bcb2adf1e550e9a12a3bd156879"
 ]
 
 from_lines = [line for line in dockerfile.splitlines() if line.startswith("FROM ")]
-assert len(from_lines) == 2
-assert all(re.fullmatch(r"FROM [^ ]+@sha256:[0-9a-f]{64} AS (builder|runtime)", line) for line in from_lines)
-assert not re.search(r"\b(apt|apt-get|apk|dnf|yum|curl|wget)\b", dockerfile)
+assert len(from_lines) == 3
+assert all(re.fullmatch(r"FROM [^ ]+@sha256:[0-9a-f]{64} AS (roots|builder|runtime)", line) for line in from_lines)
+# An image tag may name a tool; no build step may fetch anything.
+build_steps = "\n".join(line for line in dockerfile.splitlines() if line not in from_lines)
+assert not re.search(r"\b(apt|apt-get|apk|dnf|yum|curl|wget)\b", build_steps)
+assert "COPY --from=roots /etc/ssl/certs/ca-certificates.crt ./ca-certificates.crt" in dockerfile
 fixture_path = Path("fixtures/source-corpus/v1/updates-lossless-selected-car.sql")
 assert hashlib.sha256(fixture_path.read_bytes()).hexdigest() == "3feb7d26022665e9996843bbf62b2352257d24a0019605e184528598da76dbd9"
 delivery = Path("src/sync/updates_delivery.rs").read_text(encoding="utf-8")
 assert 'include_bytes!("../../fixtures/source-corpus/v1/updates-lossless-selected-car.sql")' in delivery
 PY
+
+# The images whose files ship must be recent when a commit is released.
+python3 -m unittest scripts/test_check_base_image_age.py
+python3 scripts/check-base-image-age.py --epoch "$(git show -s --format=%ct HEAD)"
 
 # Recreate only the builder-stage COPY inputs and compile the production binary.
 # This catches release-time include_bytes/include_str dependencies that are
@@ -214,6 +222,7 @@ grep -F 'docker image save --output "$raw_archive" "$cohort_tag"' scripts/build-
 test "$(grep -nE 'remove_owned_cohort|canonicalize-docker-archive.py' scripts/build-container-image.sh \
     | tail -n 2 | sed -n '1s/:.*//p')" -lt \
     "$(grep -n 'canonicalize-docker-archive.py' scripts/build-container-image.sh | cut -d: -f1)"
+grep -F 'check-base-image-age.py' scripts/build-container-image.sh >/dev/null
 grep -F 'atomic_publish_noreplace(parent_descriptor, temporary_name, output_name)' \
     scripts/canonicalize-docker-archive.py >/dev/null
 grep -F 'LayerSources' scripts/canonicalize-docker-archive.py >/dev/null

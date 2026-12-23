@@ -8,15 +8,14 @@ authors:
     affiliation: "MAGRATHEAN UK LTD"
     email: "contact@magrathean.uk"
 abstract: >-
-  A self-hosted, multi-vehicle Tesla telemetry collector and local sync hub
-  with macOS and Debian packaging sources.
+  A self-hosted vehicle telemetry collector and local sync hub for one or more
+  vehicles, with macOS, Debian and Docker packaging sources.
 repository-code: "https://github.com/magrathean-uk/tesatlas-hub"
-url: "https://teslatlas.eu"
+url: "https://magrathean.uk/solutions/tesatlas/"
 license: "AGPL-3.0-only"
 keywords:
   - self-hosted
-  - telemetry
-  - Tesla
+  - vehicle telemetry
   - Rust
   - macOS
   - Debian

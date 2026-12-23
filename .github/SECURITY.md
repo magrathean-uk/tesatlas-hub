@@ -11,16 +11,21 @@ identify a released version, a source commit, or the current `main` branch.
 
 ## Report privately
 
-Email [contact@magrathean.uk](mailto:contact@magrathean.uk) with the subject
-`SECURITY`. Do not use public issues for vulnerability reports.
+Use one of these two routes:
+
+- press **Report a vulnerability** on the repository's
+  [Security tab](https://github.com/magrathean-uk/tesatlas-hub/security); or
+- email <contact@magrathean.uk> with the subject `SECURITY: tesatlas-hub`.
+
+Do not open a public issue, discussion or pull request for a suspected
+vulnerability.
 
 Include the affected version or commit, platform and deployment topology,
 reproduction steps, impact, preconditions, and redacted evidence. Do not send
 credentials, private keys, VINs, precise locations, travel history, database
 dumps, backups, pairing material, or other personal data.
 
-The repository has no verified public statement of a response-time commitment,
-bounty, or private GitHub advisory configuration. This policy makes none.
+This policy makes no response-time commitment and offers no bounty.
 
 ## Security boundaries
 

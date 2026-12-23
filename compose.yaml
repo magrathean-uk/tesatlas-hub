@@ -147,10 +147,11 @@ services:
     restart: "no"
 
 volumes:
+  # Another name selects another volume: a restored backup goes into a new one.
   hub-data:
-    name: tesatlas-hub-data
+    name: ${TESATLAS_HUB_DATA_VOLUME:-tesatlas-hub-data}
   hub-history-data:
-    name: tesatlas-hub-history-data
+    name: ${TESATLAS_HUB_HISTORY_DATA_VOLUME:-tesatlas-hub-history-data}
 
 networks:
   # The Hub's own network. Peers that read the API join it by name.

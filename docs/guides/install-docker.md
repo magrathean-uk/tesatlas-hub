@@ -12,12 +12,14 @@ data volume:
   role and serves it read-only. See [History-only Hub for a
   recorder](#history-only-hub-for-a-recorder).
 
-Both official base-image tags are bound to immutable multi-platform index
+The three official base-image tags are bound to immutable multi-platform index
 digests in the Dockerfile. Their resolved index identities and Linux ARM64
 child manifests are recorded in `packaging/docker/base-images.json`. The
 runtime stage does not contact a package repository: it copies the public CA
-root bundle from the digest-pinned Rust builder and uses the Hub binary itself
-for the private TLS health probe.
+root bundle from the digest-pinned `buildpack-deps` image and uses the Hub
+binary itself for the private TLS health probe. The digests are fixed, so new CA
+roots and Debian fixes arrive only with a [refresh](#refresh-the-base-images)
+of the source and a rebuild.
 
 ## What is proven
 
@@ -31,7 +33,11 @@ from source on 7 December 2026 at the commit named in each receipt:
 | Linux ARM64, native (Debian 13 guest on Apple silicon, rootful) | Engine 26.1.5 (Debian `docker.io`), Compose v2.27.1, Buildx 0.13.1 (Debian `docker-buildx`) | image builds in about four minutes on 4 vCPU; core Hub `healthy`, restart count 0; history-only Hub imports one car over a plain and over a verified-TLS (`sslmode=verify-full`, private CA) connection and serves it to another machine; restart, `down`/`up` and a guest reboot keep data. See [ARM64](#arm64) |
 | Linux ARM64, emulated (qemu-user on an amd64 host) | Engine 26.1.4, Compose v2.27.1, Buildx 0.13.1 | image builds; core Hub `healthy`, restart count 0; history-only Hub imports and serves one car. Not native hardware, see [ARM64](#arm64) |
 
-Not run: rootless Docker, Docker Desktop, macvlan on a real LAN, a phone.
+These runs used the base images pinned before 23 December 2026. A build with
+the present ones has not been recorded yet.
+
+Not run: rootless Docker, Docker Desktop, macvlan on a real LAN, a phone, and
+[backup, upgrade and rollback](#back-up-upgrade-and-go-back).
 
 The reproducible archive wrapper below stays Linux ARM64 only; it validates the
 ARM64 base-image digests. The Compose route is not limited by it.
@@ -41,6 +47,23 @@ ARM64 base-image digests. The Compose route is not limited by it.
 - Docker Engine 26 or later and Compose **v2.27.1** (`docker compose version`).
   Do not mix this with Compose v5, which needs Buildx 0.17 or later; the Buildx
   pinned for the archive wrapper is 0.13.1. Docker Desktop is not tested.
+- **On Docker 26 or 27, block direct routing first.** Publishing a port on
+  `127.0.0.1` keeps other machines out only on Docker 28 or later, which drops
+  traffic that another machine routes straight to a container's bridge address.
+  On Docker 26 and 27 a machine on your network that routes the bridge subnet
+  through this host can reach port 8443 of either Hub. The paired-device bearer
+  and pairing secret still guard `/v1`, but health, discovery and pairing-claim
+  requests are answered. Upgrade Docker, or block that route with a
+  `DOCKER-USER` firewall rule before you start a Hub. The subnet of the
+  history-only Hub is `10.213.77.0/24` unless you change it. Docker chooses the
+  core Hub's when Compose first runs it, which in
+  [Build and start](#build-and-start) is before `docker compose up`. This prints
+  it:
+
+  ```sh
+  docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' tesatlas-hub_default
+  ```
+
 - On Debian 13 (amd64 or arm64) the engine and Buildx come from the distribution
   and Compose from its release page. Debian's own `docker-compose` package is
   2.26.1: both Compose files render with it, but the runs above used 2.27.1.
@@ -231,14 +254,9 @@ already exist). Consequences:
   connects there and accepts the certificate only if its SHA-256 equals
   `tlsPin` (a Mac read a Debian guest at `192.168.64.2:9443` this way). A browser
   or phone cannot, for the reason above.
-- Docker 28 or later drops traffic that another machine routes straight to a
-  container's bridge address, so on those versions the default exposes nothing
-  beyond the host. Docker 26 and 27 do not: a machine on your network that
-  routes `10.213.77.0/24` through this host can reach the Hub's port 8443
-  directly, even with `TESATLAS_HUB_HISTORY_PUBLISH_IP` set to `127.0.0.1`. `/v1`
-  still needs the bearer token and pairing secret, so this is not an open
-  listener, but on Docker 26 or 27 either upgrade Docker or block that route
-  with a `DOCKER-USER` firewall rule before you start this profile.
+- On Docker 28 or later the default exposes nothing beyond the host. On Docker
+  26 and 27 another machine can still route to `10.213.77.0/24`: see
+  [Requirements](#requirements) before you start this profile.
 
 **Steps.** Compose reads the whole file for every command, so export the build
 variables from [Build and start](#build-and-start) (`TESATLAS_HUB_SOURCE_COMMIT`
@@ -316,7 +334,8 @@ and cannot reach this listener. It proves the service is alive; `/readyz` over
 HTTPS reports serving state. The Hub refreshes on start, then follows its 15 second probe and 6 hour full comparison (see [History refresh](configuration.md#history-refresh-of-a-history-only-hub)).
 Restarting it, or `docker compose --profile history down` and `up`, keeps the
 data and every pairing: the volume `tesatlas-hub-history-data` is only removed by
-an explicit `docker volume rm`.
+an explicit `docker volume rm`. Before you rebuild the image, make a backup
+([Back up, upgrade and go back](#back-up-upgrade-and-go-back)).
 
 Read the API from a peer on the Hub's network (`tesatlas-hub-api`), pinning the
 certificate's SHA-256 that `lan-tls` printed as `tlsPin` (it is also in every
@@ -410,6 +429,174 @@ on a loaded 32-vCPU host with the host's qemu binfmt handlers); then
 Rootless Docker and a bare-metal ARM64 board are not covered. Use the archive
 wrapper below when you need reproducible ARM64 evidence.
 
+## Back up, upgrade and go back
+
+An upgrade can migrate the stored data, and an older image refuses migrated
+data. The way back is the old image together with a backup made before the
+upgrade, so keep both. These commands follow the source; the whole sequence has
+not yet been run in a container. Try your backup in a new volume before you
+depend on it.
+
+Run everything from the repository root, in one shell that has the three
+variables from [Build and start](#build-and-start) exported. Both services use
+the image `tesatlas-hub:local`, so if you run both, back up both before you
+build. For the core Hub set:
+
+```sh
+role=core service=hub volume_setting=TESATLAS_HUB_DATA_VOLUME
+dc() { docker compose "$@"; }
+```
+
+For the history-only Hub set these instead:
+
+```sh
+role=history service=hub-history volume_setting=TESATLAS_HUB_HISTORY_DATA_VOLUME
+dc() { docker compose --profile history "$@"; }
+```
+
+For either, define the command that runs the Hub with the backup folder mounted:
+
+```sh
+hub() {
+  dc run --rm --no-deps -v /srv/tesatlas-hub-backups:/backup "$service" \
+    --config /etc/tesatlas-hub/config.toml "$@"
+}
+```
+
+### Back up
+
+Give the present image a second tag, named after its source commit. A rebuild
+moves `tesatlas-hub:local` to the new image, and the second tag keeps the old
+one:
+
+```sh
+old_commit=$(docker image inspect \
+  -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' tesatlas-hub:local)
+docker tag tesatlas-hub:local "tesatlas-hub:$old_commit"
+echo "old image: tesatlas-hub:$old_commit"
+```
+
+Make a backup folder on the host that belongs to the container user. Its host
+id is measured, as in [Who owns the mounted files](#who-owns-the-mounted-files):
+
+```sh
+owner=$(./packaging/docker/check-host-files.sh "$role" |
+  sed -n 's/^container user 10001:10001 is host \([0-9]*:[0-9]*\) .*/\1/p')
+sudo install -d -o "${owner%:*}" -g "${owner#*:}" -m 0700 /srv/tesatlas-hub-backups
+```
+
+If the core Hub has a collection window open, close it, and repeat the second
+command until it reports `closed`:
+
+```sh
+dc exec "$service" tesatlas-hub --config /etc/tesatlas-hub/config.toml window close
+dc exec "$service" tesatlas-hub --config /etc/tesatlas-hub/config.toml window status
+```
+
+Then stop the Hub, back up and verify. Each command asks for the recovery
+password, which has at least 12 characters:
+
+```sh
+dc stop "$service"
+hub backup --destination /backup
+backup_file=$(sudo ls -t /srv/tesatlas-hub-backups | grep '\.tlbk$' | head -n 1)
+echo "backup: $backup_file"
+hub verify-backup --source "/backup/$backup_file"
+```
+
+Run `dc start "$service"` if you wanted only a backup. Copy the file to another
+disk as well. The backup holds the history and the catalogue, not the vehicle
+sign-in, the pairings or your host files, so also keep a private copy of
+`config.toml` and `tls/` (history-only Hub: `secrets/`). [Backup and
+recovery](../operations/backup-and-recovery.md) lists what a backup leaves out.
+
+### Upgrade
+
+With the Hub stopped and the backup verified, bring in the new source:
+
+```sh
+git fetch origin main
+git switch --detach origin/main
+```
+
+Repeat the commands in [Build and start](#build-and-start) from
+`export TESATLAS_HUB_SOURCE_COMMIT` to the `source` readback, which includes
+`docker compose build hub`. Then migrate the data and start the Hub:
+
+```sh
+./packaging/docker/check-host-files.sh "$role" --apply
+hub bootstrap
+dc up -d "$service"
+dc exec "$service" tesatlas-hub --config /etc/tesatlas-hub/config.toml status
+```
+
+`bootstrap` opens the existing store and migrates it. If it fails, do not start
+the service. Check the car, the latest drive and the latest charge in `status`.
+Keep the old image and the backup until you are sure.
+
+### Go back to the old image
+
+In a new shell, first repeat the definitions above and set `old_commit` and
+`backup_file` to the values you noted. Put the old image back under the name that
+Compose uses, and let it read the data. It refuses newer data and changes
+nothing:
+
+```sh
+dc stop "$service"
+docker tag "tesatlas-hub:$old_commit" tesatlas-hub:local
+hub status
+```
+
+If `status` prints its report, run `dc up -d "$service"`: the upgrade did not
+migrate the data. If it is refused, for example with `unsupported hub schema
+version`, restore the backup as below. Restore it as well when the old image is
+older than source commit `81431078`, for the reason in [Upgrade and
+rollback](../releases/upgrade.md#going-back-to-a-build-older-than-commit-81431078-at-the-same-schema).
+
+### Restore into a new volume
+
+The restored data goes into a new volume, so the present one stays as it is.
+Compose reads the volume's name from `.env`, which Git ignores. Leave that line
+in place for as long as you use the restored data: without it Compose returns to
+the earlier volume.
+
+```sh
+dc stop "$service"
+restored_volume=tesatlas-hub-$role-restored-$(date +%Y%m%d)
+printf '%s=%s\n' "$volume_setting" "$restored_volume" >> .env
+./packaging/docker/prepare-volumes.sh "$role"
+hub restore-data --source "/backup/$backup_file" \
+  --destination /var/lib/tesatlas-hub/restored
+dc run --rm --no-deps --entrypoint /bin/sh "$service" -c \
+  'cd /var/lib/tesatlas-hub && mv restored/* . && rmdir restored'
+```
+
+A history-only Hub that serves its bridge address keeps its certificate in the
+old volume. Copy it over (name the volume that was in use before, if it was not
+the default one):
+
+```sh
+docker run --rm --network none --user 10001:10001 \
+  -v tesatlas-hub-history-data:/old:ro -v "$restored_volume:/new" \
+  --entrypoint /bin/cp tesatlas-hub:local -a /old/tls /new/tls
+```
+
+Then start the Hub on the restored data:
+
+```sh
+hub bootstrap
+dc up -d "$service"
+dc exec "$service" tesatlas-hub --config /etc/tesatlas-hub/config.toml status
+```
+
+Compare the car, the latest drive and the latest charge with what you expect.
+Pair every client again, and sign a collecting Hub in to its vehicle account
+again. Never run the old and the restored data at the same time with one
+sign-in. When the restored Hub is right, the earlier volume can go:
+`docker volume rm tesatlas-hub-data` (history-only Hub:
+`tesatlas-hub-history-data`) deletes it for good. Removing containers deletes no
+data.
+
 ## Create a reproducibility-candidate local image archive
 
 Run the artifact builder from a tracked-clean checkout whose exact `HEAD` is
@@ -477,9 +664,10 @@ Source readback, Compose health/security/persistence and the remaining upgrade,
 rollback, backup/restore, failed-candidate and removal gates still need retained
 runtime evidence.
 
-The core Hub's published port defaults to `127.0.0.1:8443`. Change the explicit
-host bind only when the certificate, `public_url`, firewall and trusted hostname
-agree.
+The core Hub's published port defaults to `127.0.0.1:8443`. On Docker 26 and 27
+that alone does not keep out a machine that routes to the bridge subnet: see
+[Requirements](#requirements). Change the explicit host bind only when the
+certificate, `public_url`, firewall and trusted hostname agree.
 
 `/healthz` reports that the process responds. `/readyz` reports the service's
 actual serving conditions and may remain unavailable while setup or collection
@@ -493,19 +681,30 @@ bounds the response, and requires `status=ok` plus the same Hub product version.
 It never disables TLS or hostname verification and does not require curl or a
 shell.
 
-Stop the service before commands that take the exclusive data-store lock:
+Stop the service before a command that takes the exclusive data-store lock, such
+as `backup` or `restore-data`. The commands are in
+[Back up, upgrade and go back](#back-up-upgrade-and-go-back).
+
+## Refresh the base images
+
+`scripts/build-container-image.sh` and `scripts/test-docker-packaging.sh` refuse a commit whose
+runtime or CA-roots image is more than 60 days older than the commit. To
+refresh them, look up the current index digest of each tag, then the manifest
+digest, configuration digest, creation time and layers of its Linux ARM64 child:
 
 ```sh
-docker compose stop hub
-docker compose run --rm hub --config /etc/tesatlas-hub/config.toml verify-backup --source /backup/generation
-docker compose start hub
+docker buildx imagetools inspect buildpack-deps:trixie-curl
+docker buildx imagetools inspect debian:13-slim
+docker buildx imagetools inspect --raw buildpack-deps@<arm64 manifest digest>
+docker buildx imagetools inspect --format '{{json .Image}}' \
+  buildpack-deps@<arm64 manifest digest>
 ```
 
-Use Hub's supported `backup`, `verify-backup`, `restore-data`,
-`export-recovery-credentials`, and `restore-recovery-credentials` commands.
-Restore data into a new volume, keep the original volume until verification,
-and re-pair clients after a data restore. Removing containers is not data
-deletion; removing the named volume is destructive.
+Change the `FROM` lines in `Dockerfile`, every field of the image in
+`packaging/docker/base-images.json` with `resolved_at`, and the runtime layer
+digest in `scripts/test-docker-packaging.sh` together. The `rust` image changes
+only with the pinned Rust release; it compiles the Hub and none of its own files
+reach the runtime image.
 
 ## Retain runtime evidence before cleanup
 

@@ -1,18 +1,16 @@
 # Tesatlas Hub
 
-<!-- impeccable:product-schema 1 -->
-
 ## Platform
 
 macOS
 
 ## Users
 
-The primary user runs a private Tesla telemetry Hub on their own Mac and needs to understand its health, manage connected vehicles, inspect activity, and recover from problems without becoming a service operator.
+The primary user runs a private vehicle telemetry Hub on their own Mac and needs to understand its health, manage connected vehicles, inspect activity, and recover from problems without becoming a service operator.
 
 ## Product Purpose
 
-Tesatlas Hub collects and stores the user's Tesla telemetry locally, exposes it to trusted companion products, and gives the owner a clear native control surface for setup, status, diagnostics, logs, import, and recovery.
+Tesatlas Hub collects and stores the user's vehicle telemetry locally, exposes it to trusted companion products, and gives the owner a clear native control surface for setup, status, diagnostics, logs, import, and recovery.
 
 ## Positioning
 

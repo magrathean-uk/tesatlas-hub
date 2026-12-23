@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../docs/assets/tesatlas-hub-icon.png" width="96" height="96" alt="">
+  <img src="icon.png" width="96" height="96" alt="">
 </p>
 
 <h1 align="center">Tesatlas Hub</h1>

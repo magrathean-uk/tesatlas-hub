@@ -205,6 +205,8 @@ mkdir -m 700 "$source_root"
 git archive --format=tar "$source_commit" | tar -xf - -C "$source_root"
 python3 "$source_root/scripts/normalize-tree-mtimes.py" \
     --root "$source_root" --epoch "$source_date_epoch" >/dev/null
+python3 "$source_root/scripts/check-base-image-age.py" \
+    --lock "$source_root/packaging/docker/base-images.json" --epoch "$source_date_epoch"
 
 server_version=$(docker info --format '{{.ServerVersion}}')
 case "$server_version" in
