@@ -66,14 +66,8 @@ FORBIDDEN_TOOL_ROOTS = {
 FORBIDDEN_TOOL_FILES = {"GROK.md"}
 ALLOWED_ROOT_MARKDOWN = {"AGENTS.md", "NEXT-RELEASE-URLS.md"}
 MAX_RUST_SOURCE_LINES = 3_000
-LEGACY_DOCUMENT_PREFIXES = (
-    "protocol/docs/development/archive/",
-    "sdk-typescript/docs/development/archive/",
-    "home-assistant/docs/development/archive/",
-)
 # Programme documents, not part of any release: not checked as repository content.
 EXCLUDED_PREFIX = "workspace/"
-LEGACY_PLAN_POINTER = "docs/development/PLAN.md"
 LEGACY_RUST_LINE_LIMITS = {"src/api/server/tests.rs": 3_200}
 DOC_NAME_RE = re.compile(r"^[a-z0-9]+(?:[.-][a-z0-9]+)*\.md$")
 RUST_NAME_RE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*\.rs$")
@@ -153,14 +147,10 @@ def local_target(raw: str) -> str | None:
     return value.split("#", 1)[0] or None
 
 
-def is_legacy_document(relative: str) -> bool:
-    return relative.startswith(LEGACY_DOCUMENT_PREFIXES)
-
-
 def verify_links(repo: Path, paths: set[str]) -> list[str]:
     directories = tracked_directories(paths)
     errors: list[str] = []
-    for relative in sorted(path for path in paths if path.endswith(".md") and not is_legacy_document(path)):
+    for relative in sorted(path for path in paths if path.endswith(".md")):
         source = regular_file(repo, relative)
         try:
             text = source.read_text(encoding="utf-8", errors="strict")
@@ -285,11 +275,8 @@ def verify(repo: Path, source_paths: set[str] | None = None) -> None:
                 f"Rust source exceeds {line_limit} lines: {relative} ({line_count})"
             )
     for relative in sorted(
-        path for path in paths if path.startswith("docs/") and path.endswith(".md") and not is_legacy_document(path)
+        path for path in paths if path.startswith("docs/") and path.endswith(".md")
     ):
-        if relative == LEGACY_PLAN_POINTER:
-            regular_file(repo, relative)
-            continue
         parts = PurePosixPath(relative).parts
         if len(parts) == 2 and relative != "docs/index.md":
             errors.append(f"uncategorised documentation path: {relative}")

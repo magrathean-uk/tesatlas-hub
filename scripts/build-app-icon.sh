@@ -14,7 +14,6 @@ command -v iconutil >/dev/null 2>&1 || {
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 source_iconset="$root/macos/TesatlasHubApp/Artwork/AppIcon.iconset"
 app_icon="$root/macos/TesatlasHubApp/TesatlasHubApp/Resources/AppIcon.icns"
-documentation_icon="$root/docs/assets/tesatlas-hub-icon.png"
 
 [ -d "$source_iconset" ] && [ ! -L "$source_iconset" ] || {
     echo 'build-app-icon: canonical iconset is missing or unsafe' >&2
@@ -36,6 +35,5 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/tesatlas-app-icon.XXXXXX")
 trap 'find "$stage" -depth -delete 2>/dev/null || true' EXIT HUP INT TERM
 iconutil -c icns -o "$stage/AppIcon.icns" "$source_iconset"
 install -m 0644 "$stage/AppIcon.icns" "$app_icon"
-install -m 0644 "$source_iconset/icon_512x512.png" "$documentation_icon"
 
 echo 'build-app-icon: PASS'

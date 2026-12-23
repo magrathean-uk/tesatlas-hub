@@ -95,7 +95,7 @@ add clippy . "cargo clippy --locked --all-targets -- -D warnings"
 add compute-tests . "cargo test --locked -p tesatlas-compute"
 add protocol-check protocol "tools/check"
 add sdk-protocol sdk-typescript "npm run protocol:check"
-add sdk-typecheck sdk-typescript "npm run typecheck"
+add sdk-typecheck sdk-typescript "npm run build && npm run typecheck"
 add sdk-tests sdk-typescript "npm test"
 if [ "$mode" = full ]; then
     add cargo-test . "cargo test --locked"

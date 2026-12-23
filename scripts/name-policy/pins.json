@@ -11,7 +11,7 @@
     },
     {
       "path": "docs/assets/tesatlas-hub-icon.png",
-      "sha256": "c91b1c9d47791be8835b2fea2dc256c2836372fd0f7c2d73b3e46c9f3fb76225"
+      "sha256": "899bd02bc616b636a1e728b362eb26e5af6e13ec55bcf07c07f39d3c32de55a2"
     },
     {
       "path": "docs/legal/changelog.md",
@@ -98,38 +98,6 @@
     {
       "path": "macos/TesatlasHubApp/TesatlasHubApp/Resources/AppIcon.icns",
       "sha256": "fda5f0d9a7fd2d81ef0afd1ef5a2d757e19237ac3ad37b6089f81479bf6ebe6a"
-    },
-    {
-      "path": "protocol/docs/development/archive/2026-08-30-foundation.md",
-      "sha256": "838774c8ee43fc61f681959e0c3d2dfa843bf5f822c819321d59ec4a355f8dcd"
-    },
-    {
-      "path": "protocol/docs/development/archive/2026-09-08-goal-checkpoint.json",
-      "sha256": "4360dac167971274656c5ddc05d81d8ea4278574871946b594b93dc33bcccc69"
-    },
-    {
-      "path": "protocol/docs/development/archive/2026-09-08-working-product-plan.md",
-      "sha256": "ce0494789e0bf8a2fd50a8428e0ecdc7948dca210700161060f487686ba72b12"
-    },
-    {
-      "path": "protocol/docs/development/archive/2026-09-08/docs/plans/2026-08-30-foundation.md",
-      "sha256": "8191c5c6600a5c13dcce64f7eb6100d5958d5245ebff28faa8ddc335adfa0941"
-    },
-    {
-      "path": "protocol/docs/development/archive/2026-09-08/docs/superpowers/plans/2026-09-08-goal-checkpoint.json",
-      "sha256": "309036906afc2e8102cd51279aaf13c9acd8abaefa1b2b0d15e79e86af3e640e"
-    },
-    {
-      "path": "protocol/docs/development/archive/2026-09-08/docs/superpowers/plans/2026-09-08-working-product-plan.md",
-      "sha256": "7b3319a7b8d523149a9185c529d59266ac3d1f1f9bd2385bc385ee2f780764de"
-    },
-    {
-      "path": "protocol/docs/development/archive/PLAN.md",
-      "sha256": "4da565cf51c65c9caca8e89dce218398b09d2adeb0ccb5ebef69f1d426bd5f2c"
-    },
-    {
-      "path": "protocol/docs/development/archive/README.md",
-      "sha256": "6711fe306537c214ccb16bdc43742b079849de9306868a3fad1eb829b23370a1"
     },
     {
       "path": "protocol/profiles/hub-http-v1/1.2.0/SHA256SUMS",
@@ -344,66 +312,6 @@
       "sha256": "b23c756eb53fb07d965b418a9cb52fc3662e1bfdbdf075b8f5aed9e920278d2d"
     },
     {
-      "path": "sdk-typescript/docs/development/archive/2026-08-30-sdk-foundation-design.md",
-      "sha256": "632841d20452d27a2517e946f6a5bb41ee385bac3069dc09a05a1ab968d5e671"
-    },
-    {
-      "path": "sdk-typescript/docs/development/archive/2026-08-30-sdk-foundation.md",
-      "sha256": "dd96dfed10fd2caaed94a8fc83da05508aca03d3de730f45d7d29f2aa2bb0258"
-    },
-    {
-      "path": "sdk-typescript/docs/development/archive/2026-08-31-protocol-client-reconciliation-design.md",
-      "sha256": "8ed54c5714e6d8aea9e0de75bda9dc647e1852b975c51e133cb7892ecfafa5e4"
-    },
-    {
-      "path": "sdk-typescript/docs/development/archive/2026-08-31-protocol-client-reconciliation.md",
-      "sha256": "494ca6cd1a8ac273056cb5309ec5cf7a50d78ce2da22dcccfe9ca4fdb60261f2"
-    },
-    {
-      "path": "sdk-typescript/docs/development/archive/2026-09-08-working-product-plan.md",
-      "sha256": "3aafb2eb7eba050c16b5f7cf550518a12cc7169c6d509be1ef2208879824dc17"
-    },
-    {
-      "path": "sdk-typescript/docs/development/archive/2026-09-08/docs/plans/2026-08-30-foundation.md",
-      "sha256": "84554bba27e3dac2936d77cdd3a1d6310f6c8692198d02b2f7cec0fb8c87721f"
-    },
-    {
-      "path": "sdk-typescript/docs/development/archive/2026-09-08/docs/superpowers/plans/2026-08-30-sdk-foundation.md",
-      "sha256": "65a80638defa2aa3600edb9378aa2c84cc29a8dba015da182fdc6057a6a3b4ba"
-    },
-    {
-      "path": "sdk-typescript/docs/development/archive/2026-09-08/docs/superpowers/plans/2026-08-31-protocol-client-reconciliation.md",
-      "sha256": "dea101ef21b992ee0969facf6b70f94524c417e6f7120d024f37e28bca90ea3d"
-    },
-    {
-      "path": "sdk-typescript/docs/development/archive/2026-09-08/docs/superpowers/plans/2026-09-08-goal-checkpoint.json",
-      "sha256": "aba682354d07fc711ab03da120a9239c395f4cbe35dc19649530d25da1f7f15e"
-    },
-    {
-      "path": "sdk-typescript/docs/development/archive/2026-09-08/docs/superpowers/plans/2026-09-08-working-product-plan.md",
-      "sha256": "e35a270e723919ac2d78ff849fb280a7c40dff9f826f36a2b4a78feb46064d0a"
-    },
-    {
-      "path": "sdk-typescript/docs/development/archive/2026-09-12-browser-sequential-control-preparation.md",
-      "sha256": "ad74cc7dbb02a9f45325de66d1d81fc83a707558720f9e3026af19d64f76e9b9"
-    },
-    {
-      "path": "sdk-typescript/docs/development/archive/README.md",
-      "sha256": "6711fe306537c214ccb16bdc43742b079849de9306868a3fad1eb829b23370a1"
-    },
-    {
-      "path": "sdk-typescript/docs/development/archive/acceptance.md",
-      "sha256": "5a0ba864f386caea3f9811bc1c3a88848aa521b27cb8af04b953a08cb14176c6"
-    },
-    {
-      "path": "sdk-typescript/docs/development/archive/d1-component-manifest-handoff-2026-09-09.json",
-      "sha256": "a9f7c4ebc12f0cfd4b8d0c087abb011f2a5d980d70e61fd9eb20cb6a2252c7e3"
-    },
-    {
-      "path": "sdk-typescript/docs/development/archive/task-4-report.md",
-      "sha256": "c494b82b912bd976733c2e09457f1c15307a6dfc24ad7cae3ad422e4077b6cca"
-    },
-    {
       "path": "tests/fixtures/catalogue-floor.sqlite",
       "sha256": "501963bdeedd40be029bfeabbf62e543c6909bb262a44ce509494abdd3d68b9f"
     },
@@ -430,10 +338,6 @@
     {
       "path": "tests/fixtures/recovery-flags-7.bin",
       "sha256": "d4ca21803b574af61cc22fa55a7b4d1ef0c1e2c7ede90f71c80a01449bcc543e"
-    },
-    {
-      "path": "home-assistant/docs/development/archive/d1-debian13-arm64-container-selection-receipt-2026-09-09.json",
-      "sha256": "2f7b2b933f1f970fad49786530286fe3dadd463d3b063c4a6ffa50327e4f2be2"
     }
   ]
 }
