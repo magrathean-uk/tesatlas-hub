@@ -62,9 +62,10 @@ terrain, pack-contract, and delta cases.
 | `protocol/` | [Protocol](../../protocol/README.md) | Apache-2.0 | Wire contract |
 | `sdk-typescript/` | [TypeScript client](../../sdk-typescript/README.md) | Apache-2.0 | Client for the Hub API |
 | `home-assistant/` | [Home Assistant integration](../../home-assistant/README.md) | Apache-2.0 | Parked, kept working |
-| `edge/` | [Edge](../../edge/README.md) | AGPL-3.0-only | Retired, source preserved, not built or tested by the hub gates |
-| `sdk-swift/` | [Swift SDK](../../sdk-swift/README.md) | Apache-2.0 | Retired, source preserved, not built or tested by the hub gates |
-| `viewer/` | [Viewer](../../viewer/README.md) | Apache-2.0 | Retired, source preserved, not built or tested by the hub gates |
+
+Three retired packages, `edge/`, `sdk-swift/` and `viewer/`, and the development archive
+left the tree in December 2026. Commit `47a47458e9bd` is the last one on `main` that holds them:
+`git show 47a47458e9bd:edge/README.md` reads a file from it.
 
 ## Distribution
 

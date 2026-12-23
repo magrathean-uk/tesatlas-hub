@@ -12,7 +12,7 @@ exclude = ["/workspace/"]
 
 [workspace]
 members = ["compute"]
-exclude = ["edge", "workspace"]
+exclude = ["workspace"]
 
 [lib]
 name = "tesatlas_hub"

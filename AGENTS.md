@@ -12,12 +12,11 @@ The Hub is a Rust service with a native macOS control app. It reads an existing 
 | `compute/` | The map kernel shared with the App |
 | `sdk-typescript/` | The Node client for the Hub's read API |
 | `home-assistant/` | A read-only integration, parked, which must keep working |
-| `edge/`, `sdk-swift/`, `viewer/` | Retired. Outside the Hub's build checks |
 | `packaging/`, `scripts/` | Debian, Docker and Mac packaging, and the repository checks |
-| `docs/` | Guides, operations, architecture and release notes. `docs/development/archive` is a record: never edit it or run anything from it |
+| `docs/` | Guides, operations, architecture and release notes. `docs/development/v7` holds design records |
 | `workspace/` | The programme's plans, decisions and shared documents; start with `workspace/README.md`. Not part of any build, check, package or release |
 
-`docs/architecture/source-layout.md` maps the crates and modules. `compute`, `edge`, `home-assistant`, `protocol`, `sdk-swift`, `sdk-typescript` and `viewer` have their own `AGENTS.md`, which adds to this file.
+`docs/architecture/source-layout.md` maps the crates and modules. `compute`, `home-assistant`, `protocol` and `sdk-typescript` have their own `AGENTS.md`, which adds to this file.
 
 ## Commands
 
@@ -61,7 +60,7 @@ Run them from the repository root unless a row says otherwise. `docs/guides/buil
 - Commits, pushes, tags, releases, signing, publication and any change to an installed service.
 - Hosted workflows. They stay off, and checks run locally.
 - Legal and governance files: `LICENSE`, `NOTICE`, `docs/legal/`, `docs/governance/`, contributor terms, and copyright and attribution lines. The layout check compares ten of them with `docs/legal/owner-controlled-files.sha256`. The others, such as `docs/legal/privacy.md`, need approval just the same, although no check fails when they change.
-- Removing a retired package or anything under `docs/development`. Some of it exists only here.
+- Removing a package or a design record under `docs/development`.
 
 ## Decisions and state
 

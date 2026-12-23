@@ -5,13 +5,11 @@
   "heavy": false,
   "buildDirs": [
     "target",
-    "sdk-typescript/dist",
-    "viewer/dist"
+    "sdk-typescript/dist"
   ],
   "depDirs": [
     "protocol/.venv",
     "sdk-typescript/node_modules",
-    "home-assistant/.venv",
-    "viewer/node_modules"
+    "home-assistant/.venv"
   ]
 }

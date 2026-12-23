@@ -67,14 +67,9 @@ FORBIDDEN_TOOL_FILES = {"GROK.md"}
 ALLOWED_ROOT_MARKDOWN = {"AGENTS.md", "NEXT-RELEASE-URLS.md"}
 MAX_RUST_SOURCE_LINES = 3_000
 LEGACY_DOCUMENT_PREFIXES = (
-    "docs/development/archive/",
-    "docs/superpowers/",
     "protocol/docs/development/archive/",
     "sdk-typescript/docs/development/archive/",
-    "edge/docs/development/archive/",
-    "edge/docs/reference/product-versioning.md",
     "home-assistant/docs/development/archive/",
-    "sdk-swift/docs/development/archive/",
 )
 # Programme documents, not part of any release: not checked as repository content.
 EXCLUDED_PREFIX = "workspace/"
