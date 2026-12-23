@@ -1,2 +1,0 @@
-# Hub batch 84 (day, no builds): PREP-M01-T04 round 2, re-run the V2 re-base analysis on V1 round-3.
---task PREP-M01-T04 --role sol --account claude-1 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/PREP-M01-T04.md --inplace --tags size:M,hard --max-turns 200 --timeout 10800

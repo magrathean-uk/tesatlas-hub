@@ -1,2 +1,0 @@
-# Hub batch 118: APPLY-DEC071 (Sonnet on claude-1).
---task APPLY-DEC071 --role terra --account claude-1 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/APPLY-DEC071.md --inplace --tags size:M --max-turns 150 --timeout 5400

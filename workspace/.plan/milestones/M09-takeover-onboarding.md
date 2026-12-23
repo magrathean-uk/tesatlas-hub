@@ -5,7 +5,9 @@ weight: 12
 status: planned
 ---
 # M09 takeover-onboarding
-Scope added by G on 16 November 2026 (DEC-172): a user migrating from TeslaMate has the Hub take over TeslaMate's Tesla login as part of the migration, and a new user is offered Fleet and Legacy, each with a sign-in. Design: `.plan/work/PLAN-TOKEN-ONBOARDING/design.md` (surveys beside it); task ids there (T-A0 to T-B7) map to M09-T01 to M09-T14 in order.
+> **Historical milestone.** The status columns are out of date. The last check of what was finished is the [open list](../work/PLAN-AUDIT/open.md): its section 3 names tasks that are merged but still read "todo" or "unmerged" here. The [reconciliation of 15 December](../release-reconciliation-20261215.md#programme-decisions-and-earlier-schedules) decides what is kept and what is held, and the [plan](../master-plan.md) sets the work. Raw logs were not kept. Some cited receipts, designs and reviews are private. Where a cited file is missing, the commit, the counts and the task's `result.md` are the record. A new check cites a short committed receipt with its command, commit and counts, not a log.
+
+Suspended by the December contract ([decisions](../DECISIONS.md#no-longer-in-force)). Scope added by G on 16 November 2026 (DEC-172): a user migrating from TeslaMate has the Hub take over TeslaMate's Tesla login as part of the migration, and a new user is offered Fleet and Legacy, each with a sign-in. Design: `.plan/work/PLAN-TOKEN-ONBOARDING/design.md` (surveys beside it); task ids there (T-A0 to T-B7) map to M09-T01 to M09-T14 in order.
 
 ## Goal
 The takeover works end to end on a TeslaMate database without opening TeslaMate's source, the token guard admits only that one new origin, and Fleet polling with the user's own Tesla developer application can be signed in from the Mac app beside Legacy.

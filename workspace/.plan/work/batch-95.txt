@@ -1,2 +1,0 @@
-# Hub batch 95: REV-TOOL-PC, review the runner changes (Opus on claude-5).
---task REV-TOOL-PC --role sol --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-TOOL-PC.md --inplace --tags size:L,review,hard --max-turns 250 --timeout 10800

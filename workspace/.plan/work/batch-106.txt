@@ -1,2 +1,0 @@
-# Hub batch 106: CLS-V2 round 2 (Opus on claude-5).
---task CLS-V2 --role sol --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CLS-V2.md --inplace --tags size:L,hard --max-turns 250 --timeout 14400

@@ -1,2 +1,0 @@
-# Hub batch 86 (V1 round 12: renewal-denial timeout, DEC-048; network on; nice 12; day rules until 23:00).
---task M01-T02 --role codex --account codex2 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T02.md --inplace --tags size:L,cross-cutting,hard --timeout 25200

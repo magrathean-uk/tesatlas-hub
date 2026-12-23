@@ -1,2 +1,0 @@
-# Hub night 01a (8 November): M00-T02 rung-1 retry only; T03 and the quick gate follow after the App heavy items (orchestrator night order for throughput).
---task M00-T02 --role luna --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M00-T02.md --inplace --tags size:M --account claude-2 --timeout 7200 --max-turns 40 --budget 3

@@ -5,6 +5,8 @@ weight: 9
 status: planned
 ---
 # M08 beta-acceptance
+> **Historical milestone.** The status columns are out of date. The last check of what was finished is the [open list](../work/PLAN-AUDIT/open.md): its section 3 names tasks that are merged but still read "todo" or "unmerged" here. The [reconciliation of 15 December](../release-reconciliation-20261215.md#programme-decisions-and-earlier-schedules) decides what is kept and what is held, and the [plan](../master-plan.md) sets the work. Raw logs were not kept. Some cited receipts, designs and reviews are private. Where a cited file is missing, the commit, the counts and the task's `result.md` are the record. A new check cites a short committed receipt with its command, commit and counts, not a log.
+
 > 17 November 2026 (DEC-191, DEC-190): there is no beta phase. This milestone is the acceptance of version 1.0, the fully working Hub. Wherever it says "beta", read "1.0"; the clauses that need TeslaMate collecting beside the Hub are superseded, because the two cannot share the car's live stream. File and task names are left as they are.
 The release gate for the Hub beta beside TeslaMate on the owner's Mac and the macOS 13 guest. Nothing here publishes, tags or pushes; those stay with G. Delivers the App plan's H3 (T04); 100 percent also needs the App plan's phone acceptance (external item).
 
@@ -65,7 +67,7 @@ At one beta commit every repository gate passes; the beta runs in G-approved win
 | M08-T34 | One backup settings test depends on timing and fails when the Mac is busy | terra | S | size:S | done: on main at 2032c019, pushed 18 Nov 08:09 GMT (fixed test 10 of 10 under full CPU load, old test failed 1 of 10) |
 | M08-T35 | Address lookup off by default everywhere; the onboarding offers to turn it on (DEC-246) | sol | M | size:M | todo |
 | M08-T36 | The Mac app shows no vehicle actions (DEC-246) | terra | S | size:S | todo |
-| M08-T37 | The command line sends Legacy vehicle actions with a confirm inside an open window (DEC-246; lifts DEC-194 for the CLI) | sol | M | size:M, tier-A | todo |
+| M08-T37 | The command line sends Legacy vehicle actions with a confirm inside an open window (DEC-246; lifts DEC-194 for the CLI) | sol | M | size:M, tier-A | merged (`0129efa7`), then withdrawn by the December contract: no vehicle action is sent ([decisions](../DECISIONS.md#no-longer-in-force)). Do not rebuild |
 | M08-T38 | Review finding #19: stream frames survive a crash without a full sync per frame (DEC-246) | sol | M | size:M | todo |
 | M08-T39 | Review finding #39: the restart gap never tombstones real Hub rows (DEC-246) | sol | M | size:M | todo |
 | M08-T40 | Review finding #44: a fine-to-coarse odometer fall loses no distance on mixed drives (DEC-246) | sol | M | size:M | todo |

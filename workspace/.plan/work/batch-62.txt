@@ -1,3 +1,0 @@
-# Hub batch 62 (day, light): M07-T03 r3 (codex), REV-M07-T06 r2 (codex).
---task M07-T03 --role codex --repo /Users/owner/dev/source/teslatlas-service/teslatlas-home-assistant --branch --slug served-profile --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M07-T03.md --tags size:M,cross-cutting --timeout 7200
---task REV-M07-T06 --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M07-T06.md --inplace --tags size:M,review --timeout 5400

@@ -1,4 +1,0 @@
-# Hub batch 77 (day, no builds): M05-T06 pre-cleared comparison reviews (DEC-044), Codex lens on codex2 and Opus lens on claude-1.
---task REV-M05-R5B-X --role codex --account codex2 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M05-CMP.md --readonly --sha eefa1b1 --tags size:L,review,hard --timeout 14400
---task REV-M05-R912-X --role codex --account codex2 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M05-CMP.md --readonly --sha eefa1b1 --tags size:M,review --timeout 10800
---task REV-M05-R5B-O --role sol --account claude-1 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M05-CMP.md --readonly --sha eefa1b1 --tags size:L,review,hard --timeout 14400

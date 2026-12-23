@@ -1,2 +1,0 @@
-# Hub batch 11: M00-T17 round 2 (pre-child failures release the lock)
---task M00-T17 --role terra --template terra-implement --branch --slug lock-spawn-release --tags size:S --timeout 3600 --var TITLE="Make the lock wrapper release the lock when its command cannot start" --var MILESTONE=/Users/owner/dev/source/teslatlas-service/.plan/milestones/M00-foundation.md --var FILES="scripts/dev/with-heavy-build-lock.sh scripts/dev/test-with-heavy-build-lock.sh" --var REVIEW=.plan/work/M00-T17/review-r1.md

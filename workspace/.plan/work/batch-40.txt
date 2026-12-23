@@ -1,2 +1,0 @@
-# Hub batch 40: second and last review of M01-T05 (Codex; rounds 5 and 6 were Claude).
---task REV-M01-T05 --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M01-T05-r2.md --readonly --repo /Users/owner/dev/source/teslatlas-service/hub --sha task/M01-T05-admit-ekms --tags review --timeout 2400

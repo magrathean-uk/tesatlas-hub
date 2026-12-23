@@ -1,2 +1,0 @@
-# Hub batch 38: other-family (Claude) review of the M01-T05 admission commit.
---task REV-M01-T05 --role sol --account claude-1 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M01-T05.md --readonly --repo /Users/owner/dev/source/teslatlas-service/hub --sha task/M01-T05-admit-ekms --tags review --timeout 2400

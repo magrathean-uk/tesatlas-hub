@@ -1,2 +1,0 @@
-# Hub batch 48 (day-safe, read-only): CHK-M05-T02 independent check of the five M05 sheets (claude-5 pinned; its quota resets 09:00).
---task CHK-M05-T02 --role sol --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CHK-M05-T02.md --inplace --tags size:M --timeout 7200

@@ -1,2 +1,0 @@
-# Hub batch 63 (day, read-only): REV-M07-T03 round 2 (sol, last round).
---task REV-M07-T03 --role sol --repo /Users/owner/dev/source/teslatlas-service/teslatlas-home-assistant --readonly --sha ecd5318 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M07-T03.md --tags size:S,review --timeout 5400

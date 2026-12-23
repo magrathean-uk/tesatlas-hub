@@ -1,10 +1,10 @@
 # Contributing to the workspace
 
-Choose the affected product before making a change. Each checkout has its own contribution and licensing rules. This root holds shared guidance and development helpers. It accepts no pull requests.
+Choose the affected product before making a change. Each product has its own contribution and licensing rules. This folder holds shared guidance, plans and development helpers. It is part of the Hub repository, whose own [contribution guide](../.github/CONTRIBUTING.md) applies to a pull request.
 
 ## Work locally
 
-Read [AGENTS.md](AGENTS.md), the [handover](.plan/STATE.md), the relevant [plan](.plan/master-plan.md) section and the product’s own instructions. Confirm the checkout in the [environment guide](docs/development/ENVIRONMENT.md). Preserve existing work. Start with focused checks, then cover the acceptance conditions for the change.
+Read [AGENTS.md](AGENTS.md), the [handover](.plan/STATE.md), the [decisions](.plan/DECISIONS.md), the relevant [plan](.plan/master-plan.md) section and the product’s own instructions. Confirm the checkout in the [environment guide](docs/development/ENVIRONMENT.md). Preserve existing work. Start with focused checks, then cover the acceptance conditions for the change.
 
 ## Make the result reviewable
 

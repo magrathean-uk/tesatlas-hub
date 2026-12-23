@@ -1,5 +1,0 @@
-# Hub batch 58 (day, light; cargo at merge): M07-T03 HA (codex), M07-T04 SDK (codex), M07-T05 invalidation (codex sol), M07-T06 H1 contract (sol). Disjoint files.
---task M07-T03 --role codex --repo /Users/owner/dev/source/teslatlas-service/teslatlas-home-assistant --branch --slug served-profile --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M07-T03.md --tags size:M,cross-cutting --timeout 7200
---task M07-T04 --role terra --repo /Users/owner/dev/source/teslatlas-service/hub --branch --slug sdk-served-profiles --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M07-T04.md --tags size:S --timeout 5400
---task M07-T05 --role codex --repo /Users/owner/dev/source/teslatlas-service/hub --branch --slug prepared-invalidation --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M07-T05.md --tags size:M,cross-cutting --timeout 10800
---task M07-T06 --role sol --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M07-T06.md --inplace --tags size:S --timeout 5400

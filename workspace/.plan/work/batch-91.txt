@@ -1,2 +1,0 @@
-# Hub batch 91: CLS-V2, classify the V2 writer logs (DEC-051), Opus on claude-4.
---task CLS-V2 --role sol --account claude-4 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CLS-V2.md --inplace --tags size:L,hard --max-turns 250 --timeout 14400

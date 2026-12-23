@@ -1,2 +1,0 @@
-# Hub batch 18: M00-T18 Codex launcher shim (fixes DEC-006 (6): symlinked writable roots). Workspace repo.
---task M00-T18 --role terra --template terra-implement --branch --slug codex-shim --tags size:S --timeout 1800 --var TITLE="Resolve symlinked writable roots for Codex workers" --var MILESTONE=/Users/owner/dev/source/teslatlas-service/.plan/milestones/M00-foundation.md --var FILES="scripts/dev/codex-shim/codex scripts/dev/codex-shim/codex2 scripts/dev/test-codex-shim.sh"

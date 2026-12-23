@@ -1,2 +1,0 @@
-# Hub batch 65 (day, no builds): CLS-V1 classification of the V1 fence-audit hits and merge into the dispositions (DEC-019, DEC-030).
---task CLS-V1 --role terra --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CLS-V1.md --inplace --tags size:M --timeout 7200

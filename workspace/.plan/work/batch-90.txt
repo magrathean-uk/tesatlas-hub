@@ -1,2 +1,0 @@
-# Hub batch 90 (DEC-050, any time): M07-T07 journey 6 on a lab Hub (H2), on claude-1.
---task M07-T07 --role terra --account claude-1 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M07-T07.md --inplace --tags size:M,gate --timeout 10800

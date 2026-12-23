@@ -1,2 +1,0 @@
-# Hub batch 64 (day, read-only): REV-M07-T05 round 2 (sol, last round).
---task REV-M07-T05 --role sol --repo /Users/owner/dev/source/teslatlas-service/hub --readonly --sha 7ef26be --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M07-T05.md --tags size:M,review --timeout 5400

@@ -1,6 +1,0 @@
-{
-  "checked_at": "2026-09-10T03:30:20.577676+00:00",
-  "finding": "Hub active indicator lacks new concrete evidence; status aged.",
-  "action": "Requested exact current operation/blocker without interrupting command or duplicating runtime.",
-  "notification": "Await actual response; no new confirmed failure or user action."
-}

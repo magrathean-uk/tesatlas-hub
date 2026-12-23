@@ -1,4 +1,6 @@
 # Retro
+
+> Dated record. Only M01 has a section of its own. The run ledger that its figures come from is private.
 <!-- Rolling lessons, pruned. luna-retro appends a section at each milestone end; the orchestrator prunes what no longer applies. -->
 
 ## Keep

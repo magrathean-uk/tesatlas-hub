@@ -5,6 +5,8 @@ weight: 12
 status: active
 ---
 # M02 token-guard
+> **Historical milestone.** The status columns are out of date. The last check of what was finished is the [open list](../work/PLAN-AUDIT/open.md): its section 3 names tasks that are merged but still read "todo" or "unmerged" here. The [reconciliation of 15 December](../release-reconciliation-20261215.md#programme-decisions-and-earlier-schedules) decides what is kept and what is held, and the [plan](../master-plan.md) sets the work. Raw logs were not kept. Some cited receipts, designs and reviews are private. Where a cited file is missing, the commit, the counts and the task's `result.md` are the record. A new check cites a short committed receipt with its command, commit and counts, not a log.
+
 G's rule (round 2, answer 4): the Hub uses only its own separate Tesla login; TeslaMate's token stays disabled for the whole plan; live collection happens only in short windows G approves in advance, each enforced in code with a written rollback; outside a window the Hub imports read-only from TeslaMate's database. No window opens before this milestone's guard is implemented, tested and independently reviewed.
 
 ## Goal

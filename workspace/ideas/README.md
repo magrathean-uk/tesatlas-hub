@@ -1,7 +1,8 @@
 # Teslatlas focused ideas
 
-> **Archive index.** Since 2026-08-14 these plans/cards are historical and
-> non-dispatchable. Active development is main-only; see
+> **Archive index.** Items 1 to 11 are plans and cards of August 2026 and earlier.
+> Since 2026-08-14 they are historical and non-dispatchable, whatever a card says
+> about its own state. Item 12 is newer research. Active development is main-only; see
 > [programme plan](../docs/development/MASTER_PLAN.md).
 
 These research cards are retained as historical source material.
@@ -32,6 +33,19 @@ These research cards are retained as historical source material.
 11. [M0.7 Fleet validation bootstrap](M0_7_FLEET_VALIDATION_BOOTSTRAP.md) —
     controller-only exact-command admission needed before app cards can run
     their own Swift gates under the scheduler.
+12. [Hub ideas from the source project's Rust roadmap](HUB_IDEAS_SOURCE_RUST_ROADMAP.md):
+    research of 18 October 2026, asked for by the owner. It ranks 15 ideas and
+    lists six follow-ups. It assigns no work:
+
+    | Part | Status on 23 December 2026 |
+    | --- | --- |
+    | Ideas 1 to 15 | No decision to adopt or refuse any of them is recorded here |
+    | Follow-up 2, `write-back charge-cost` | Removed on 19 October (`f19224d5`) |
+    | Follow-up 3, rename the generic test handlers | Done in the same commit. The other renaming in this point was not checked |
+    | Follow-ups 1, 4, 5 and 6 | No outcome is recorded here. The rule in point 5 is now in [AGENTS.md](../AGENTS.md) |
+
+The cards in [requests](requests/README.md) are retired too, and so are the
+recovery goal in `APP_IOS_RECOVERY_GOAL.md` and `M0_7`'s "Current environment".
 
 The branch, candidate and scheduler instructions in these cards describe former
 work. They grant no current execution authority. Use the existing main checkouts

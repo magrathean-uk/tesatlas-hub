@@ -1,4 +1,0 @@
-# Hub night batch 01 (23:00-07:00 GMT), strictly serial: M00-T02 rung-1 retry (checks at the current head), M00-T03 full suite, then one real gate quick run.
---task M00-T02 --role luna --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M00-T02.md --inplace --tags size:M --account claude-2 --timeout 7200 --max-turns 40 --budget 3
---task M00-T03 --role luna --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M00-T03.md --inplace --tags size:M --account claude-2 --timeout 18000 --max-turns 30 --budget 3
---task GATE-hub-quick --role luna --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/GATE-hub-quick.md --inplace --tags size:M --account claude-2 --timeout 7200 --max-turns 30 --budget 3

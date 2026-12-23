@@ -1,2 +1,0 @@
-# Hub batch 100: CLS-V1 round 7 (r13), Sonnet on claude-5.
---task CLS-V1 --role terra --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/CLS-V1.md --inplace --tags size:S --max-turns 120 --timeout 5400

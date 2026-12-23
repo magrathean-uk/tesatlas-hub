@@ -1,2 +1,0 @@
-# Hub batch 57 (day, read-only): REV-M07-T02 Tier A review by the other family (Opus).
---task REV-M07-T02 --role sol --repo /Users/owner/dev/source/teslatlas-service/hub --readonly --sha edfaa05 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/REV-M07-T02.md --tags size:S,review --timeout 5400

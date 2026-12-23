@@ -1,2 +1,0 @@
-# Hub batch 52 (day-safe, no builds): M05-T02 round 4, final pass of 23 bounded sheet edits on Codex sol, DEC-034.
---task M05-T02 --role codex --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M05-T02.md --inplace --tags size:M,cross-cutting --timeout 7200

@@ -1,4 +1,6 @@
-> **15 December 2026 · Measurement record.** Retain the I1–I12 metrics and read-outs. The [roadmap](master-plan.md) and [dispositions](release-reconciliation-20261215.md) replace the execution schedule below. No jobs or automation are authorised by this record.
+> **15 December 2026 · Measurement record.** Retain the I1–I12 metrics. The [plan](master-plan.md) and [dispositions](release-reconciliation-20261215.md) replace the execution schedule below. No jobs or automation are authorised by this record.
+>
+> **This folder holds no read-out, so do not count a target as met.** Two items have merged work in this repository: I9, a replay corpus in `tests/fixtures/replay` (`963a40ba`), and the cause of I11, an upgrade that rebuilt the history (`083dcbf6`). For every item, the baselines of 9 December are the last values given here. A later review starts with new baselines.
 
 # Continual improvement plan (9 December 2026)
 

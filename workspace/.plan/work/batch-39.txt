@@ -1,2 +1,0 @@
-# Hub batch 39: M01-T05 round 6 (DEC-023 name-policy entries; Claude writer).
---task M01-T05 --role terra --account claude-5 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T05.md --repo /Users/owner/dev/source/teslatlas-service/hub --branch --slug admit-ekms --tags size:M,cross-cutting --timeout 3600

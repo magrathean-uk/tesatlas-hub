@@ -1,2 +1,0 @@
-# Hub batch 79 (V1 round 11: DEC-045 review rulings; network on; nice 12; day rules until 23:00). Start only after the DEC-044 upstream copies are deleted.
---task M01-T02 --role codex --account codex2 --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M01-T02.md --inplace --tags size:L,cross-cutting,hard --timeout 25200

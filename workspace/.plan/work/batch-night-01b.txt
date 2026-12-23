@@ -1,3 +1,0 @@
-# Hub night 01b (8 November): M00-T03 full suite, then GATE-hub-quick, after the App T12 merge and the T15 compile check.
---task M00-T03 --role luna --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/M00-T03.md --inplace --tags size:M --account claude-2 --timeout 18000 --max-turns 30 --budget 3
---task GATE-hub-quick --role luna --brief /Users/owner/dev/source/teslatlas-service/.plan/work/briefs/GATE-hub-quick.md --inplace --tags size:M --account claude-2 --timeout 7200 --max-turns 30 --budget 3
