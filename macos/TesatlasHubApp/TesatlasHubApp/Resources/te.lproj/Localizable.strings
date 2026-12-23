@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ తప్పనిసరిగా ఖాళీ కాని సంపూర్ణ పాత్ అయి ఉండాలి.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@లో సాపేక్ష పాత్ భాగాలు ఉండకూడదు.";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@ విలువ fixture, standalone లేదా edge అయి ఉండాలి.";
-"hub.DevelopmentHubRuntime.172.102" = "అభివృద్ధి లాగ్ డైరెక్టరీని సురక్షితంగా తెరవలేము: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "చరిత్రకే పరిమితమైన నియంత్రణ ఫైల్ సురక్షితం కాదు లేదా అందుబాటులో లేదు.";
 "hub.DevelopmentHubRuntime.182.103" = "సిద్ధం చేసే సమయంలో అభివృద్ధి లాగ్ డైరెక్టరీ మారింది: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "అభివృద్ధి లాగ్‌ను సురక్షితంగా తెరవలేము: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "PostgreSQL మూలంలో postgres లేదా postgresql స్కీమ్, హోస్ట్, డేటాబేస్ పేరు ఉండాలి.";
 "hub.HubController.1869.659" = "PostgreSQL మూలంలో పాస్‌వర్డ్ ఉండకూడదు. పాస్‌వర్డ్ ఫైల్ ఫీల్డ్‌ను ఉపయోగించండి.";
 "hub.HubController.1966.689" = "Fleet సెటప్ విఫలమైంది: %1$@. Hub కాన్ఫిగరేషన్ పునరుద్ధరణ కూడా విఫలమైంది: %2$@.";
-"hub.HubController.2051.701" = "Tesla సెటప్ విఫలమైంది: %1$@. Hub కాన్ఫిగరేషన్ పునరుద్ధరణ కూడా విఫలమైంది: %2$@.";
-"hub.HubController.2096.708" = "Fleet ప్రవేశ వివరాలు అసంపూర్ణంగా ఉన్నాయి లేదా చెల్లవు.";
-"hub.HubController.2107.714" = "Fleet ప్రవేశ వివరాలను ఎన్‌కోడ్ చేయలేకపోయాం.";
-"hub.HubController.2200.747" = "Tesla సెటప్ విఫలమైంది: %1$@. Hub కాన్ఫిగరేషన్ పునరుద్ధరణ కూడా విఫలమైంది: %2$@.";
-"hub.HubController.2268.756" = "%1$@: %2$@. Hub కాన్ఫిగరేషన్ పునరుద్ధరణ కూడా విఫలమైంది: %3$@.";
-"hub.HubController.2282.759" = "%1$@: %2$@. Hub పునఃప్రారంభం కూడా విఫలమైంది: %3$@.";
-"hub.HubController.2292.760" = "Tesla సెటప్ విఫలమైంది";
 "hub.HubController.2341.768" = "Tesla లాగిన్ ప్రవేశ వివరాలను ఎన్‌కోడ్ చేయలేకపోయాం.";
 "hub.HubController.2346.772" = "Tesla వాహన ID సానుకూల సంఖ్య అయి ఉండాలి.";
-"hub.HubController.2374.779" = "Tesla ప్రొవైడర్ మార్పు ఫలితాన్ని ధృవీకరించాలి. Hub ఆగి ఉంది; మళ్లీ ప్రయత్నించే ముందు నిర్ధారణలు నడపండి. %1$@";
 "hub.HubController.2385.784" = "మూల అనువర్తనంలో Teslaకు మళ్లీ సైన్ ఇన్ చేసి, ఆపై దిగుమతిని మళ్లీ ప్రయత్నించండి.";
 "hub.HubController.2389.785" = "మూల అనువర్తనం దిగుమతి విఫలమైంది; దిగుమతిని మళ్లీ ప్రయత్నించండి.";
 "hub.HubController.2457.838" = "Hubను ప్రారంభించే ముందు మూల అనువర్తనం హ్యాండోవర్‌ను పూర్తి చేయండి.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "ఇటీవలి కార్యాచరణ";
 "hub.HubDashboardView.192.1369" = "డేటా ఫోల్డర్";
 "hub.HubDashboardView.20.1339" = "వాహన డేటా సేకరణకు సిద్ధమవుతోంది.";
-"hub.HubDashboardView.201.1372" = "మీ డేటా ఈ Macలోనే ఉంటుంది.";
 "hub.HubDashboardView.21.1340" = "ప్రస్తుత పనిని పూర్తి చేసి సురక్షితంగా ఆగుతోంది.";
 "hub.HubDashboardView.22.1341" = "నేపథ్య సేవ పునఃప్రారంభమవుతోంది.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "ఈ Macలోని ఇటీవలి Hub ఈవెంట్‌లు.";
 "hub.HubNavigationBar.349.1479" = "కార్యాచరణలో వెతకండి";
 "hub.HubNavigationBar.354.1480" = "లాగ్‌లు తెరవండి…";
-"hub.HubNavigationBar.378.1483" = "ఇటీవలి";
 "hub.HubNavigationBar.385.1485" = "లాగ్‌లలో సున్నితమైన విలువలను తొలగించి చూపిస్తారు.";
 "hub.HubNavigationBar.418.1488" = "ఇటీవలి కార్యాచరణ లేదు";
 "hub.HubNavigationBar.418.1489" = "సరిపోలే ఈవెంట్‌లు లేవు";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "నిల్వ చేసిన టెలిమెట్రీ ప్రస్తుతమా, కాష్‌లోదా లేదా తెలియనిదా";
 "hub.HubVehicleViews.31.1623" = "Hub Fleet Telemetry ద్వారా కనెక్ట్ అయినప్పుడు వాహన ఆదేశాలు అందుబాటులో ఉంటాయి.";
 "hub.HubVehicleViews.376.1673" = "కాన్ఫిగర్ చేసిన వాహనాలు లేవు";
-"hub.HubVehicleViews.410.1679" = "ఆదేశాలు పంపే ముందు ఎల్లప్పుడూ మీ నిర్ధారణ కోరబడుతుంది.";
 "hub.HubVehicleViews.469.1683" = "మీరు కాన్ఫిగర్ చేసిన వాహనాలు.";
 "hub.HubVehicleViews.500.1685" = "వాహనాలను ఇక్కడ చూడడానికి Tesla ఖాతాను కనెక్ట్ చేసి Hubను ప్రారంభించండి.";
 "hub.HubVehicleViews.access_group" = "ప్రవేశ నియంత్రణ";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "అన్ని ఫీల్డ్‌లను పూరించండి";
 "hub.ImportSheetController.149.1710" = "మూలం, కారు ID, పాస్‌వర్డ్ ఫైల్ తప్పనిసరి.";
 "hub.ImportSheetController.156.1711" = "మూల అనువర్తనం వెర్షన్‌ను నిర్ధారించండి";
-"hub.ImportSheetController.17.1690" = "ఈ డేటాబేస్ మూల అనువర్తనం 4.5.0 లేదా కొత్త వెర్షన్‌కు చెందినదని నేను నిర్ధారిస్తున్నాను";
 "hub.ImportSheetController.26.1691" = "చరిత్రను దిగుమతి చేయండి";
-"hub.ImportSheetController.49.1693" = "మూల PostgreSQL డేటాబేస్ నుంచి Tesatlas Hubలోకి డేటాను కాపీ చేయండి.";
 "hub.ImportSheetController.64.1694" = "PostgreSQL మూలం";
 "hub.ImportSheetController.65.1695" = "కారు ID";
 "hub.ImportSheetController.69.1697" = "పాస్‌వర్డ్ ఫైల్";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Hub సెటప్ జరుగుతోంది";
 "hub.OnboardingWindowController.1251.2035" = "లాగ్‌లను చూడండి";
 "hub.OnboardingWindowController.1323.2037" = "కనెక్ట్ అవుతోంది…";
-"hub.OnboardingWindowController.1324.2038" = "మూల అనువర్తనానికి సురక్షితంగా కనెక్ట్ అవుతోంది";
 "hub.OnboardingWindowController.1354.2041" = "ప్రారంభించండి";
-"hub.OnboardingWindowController.1355.2042" = "Fleetను సెటప్ చేయండి";
 "hub.OnboardingWindowController.1359.2044" = "చరిత్రను దిగుమతి చేయండి";
 "hub.OnboardingWindowController.1359.2045" = "స్నాప్‌షాట్‌ను తనిఖీ చేయండి";
 "hub.OnboardingWindowController.1362.2046" = "డేటాను దిగుమతి చేయండి";
 "hub.OnboardingWindowController.1362.2047" = "సర్వర్‌కు కనెక్ట్ చేయండి";
-"hub.OnboardingWindowController.1471.2059" = "Fleet క్లయింట్ ID, టోకెన్, ప్రాంతం, గడువు ఫీల్డ్‌లన్నీ పూరించండి.";
 "hub.OnboardingWindowController.1631.2105" = "మూల అనువర్తనం సర్వర్, SSH వినియోగదారు, పోర్ట్ నమోదు చేయండి.";
 "hub.OnboardingWindowController.168.1852" = "కొనసాగించండి";
 "hub.OnboardingWindowController.1691.2113" = "స్కీమా తనిఖీ ద్వారా మూల అనువర్తనం విడుదలను నిర్ధారించలేరు. నడుస్తున్న సర్వర్ 4.5.0 లేదా ఆ తర్వాతి విడుదలను ఉపయోగిస్తోందని నిర్ధారించి, ఆపై కొనసాగించండి.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "SSH కీని ఎంచుకోండి";
 "hub.OnboardingWindowController.1981.2148" = "కీని ఎంచుకోండి";
 "hub.OnboardingWindowController.200.1857" = "స్థానిక PostgreSQL స్నాప్‌షాట్‌ను ఉపయోగించండి (చరిత్ర మాత్రమే)";
-"hub.OnboardingWindowController.203.1858" = "ఈ సర్వర్ మూల అనువర్తనం 4.5.0 లేదా కొత్త వెర్షన్‌ను నడుపుతోందని నేను నిర్ధారిస్తున్నాను";
 "hub.OnboardingWindowController.252.1859" = "మునుపటి దిగుమతి పూర్తికాలేదు. మూల అనువర్తనాన్ని తనిఖీ చేసి దిగుమతిని మళ్లీ నడపండి.";
 "hub.OnboardingWindowController.292.1862" = "దిగుమతికి సిద్ధంగా ఉంది.";
 "hub.OnboardingWindowController.298.1866" = "మూల అనువర్తనం కనెక్షన్ విఫలమైంది";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "ఉత్తర అమెరికా, ఆసియా పసిఫిక్";
 "hub.OnboardingWindowController.441.1895" = "SSH కీ";
 "hub.OnboardingWindowController.446.1897" = "మూల డేటాబేస్ చదవడానికి ఈ వినియోగదారుకు sudo అవసరం";
-"hub.OnboardingWindowController.474.1900" = "యాక్సెస్ టోకెన్";
 "hub.OnboardingWindowController.475.1901" = "పాస్‌వర్డ్ లేని స్థానిక PostgreSQL URL";
 "hub.OnboardingWindowController.477.1903" = "యజమాని మాత్రమే ప్రాప్యత చేయగల PostgreSQL పాస్‌వర్డ్ ఫైల్";
-"hub.OnboardingWindowController.481.1904" = "రిఫ్రెష్ టోకెన్";
 "hub.OnboardingWindowController.482.1905" = "Tesla అప్లికేషన్ క్లయింట్ ID";
 "hub.OnboardingWindowController.486.1909" = "ఐచ్ఛికం — SSH ఏజెంట్ లేదా డిఫాల్ట్ కీలను ఉపయోగిస్తుంది";
 "hub.OnboardingWindowController.487.1910" = "SSH పాస్‌వర్డ్";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Tesatlas Hubకు స్వాగతం";
 "hub.OnboardingWindowController.589.1918" = "ఎలా ప్రారంభించాలనుకుంటున్నారు?";
 "hub.OnboardingWindowController.590.1919" = "Hub ఎలా కనెక్ట్ కావాలో ఎంచుకోండి";
-"hub.OnboardingWindowController.591.1920" = "Fleet Telemetryను సెటప్ చేయండి";
 "hub.OnboardingWindowController.592.1921" = "Teslaతో సైన్ ఇన్ చేయండి";
 "hub.OnboardingWindowController.593.1922" = "చరిత్రను దిగుమతి చేయండి…";
 "hub.OnboardingWindowController.594.1923" = "మీ Hubను తనిఖీ చేస్తోంది";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "మీ సొంత Tesla టెలిమెట్రీ సేకరణ సేవ; ఈ Macలో ప్రైవేట్‌గా నడుస్తుంది.";
 "hub.OnboardingWindowController.604.1927" = "కొత్త Hubను సెటప్ చేయండి లేదా మూల అనువర్తనం నుంచి మీ చరిత్రను తీసుకురండి.";
 "hub.OnboardingWindowController.606.1928" = "ప్రారంభించడానికి మీ Tesla యజమాని ఖాతాతో సైన్ ఇన్ చేయండి.";
-"hub.OnboardingWindowController.608.1929" = "Tesla Fleet అప్లికేషన్‌ను సృష్టించి, దాని ప్రవేశ వివరాలను క్రింద అతికించండి.";
 "hub.OnboardingWindowController.612.1931" = "వాహన చరిత్రను దిగుమతి చేయడానికి మీ మూల అనువర్తనం సర్వర్‌కు కనెక్ట్ చేయండి.";
 "hub.OnboardingWindowController.614.1932" = "అన్నీ సరిగ్గా అమర్చబడ్డాయో తనిఖీ చేస్తోంది.";
 "hub.OnboardingWindowController.617.1933" = "మీ మూల అనువర్తనం చరిత్ర Hubలోకి దిగుమతి చేయబడింది.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "కొత్త ఇన్‌స్టాలేషన్";
 "hub.OnboardingWindowController.737.1953" = "కొత్త డేటాబేస్‌తో ప్రారంభించండి.";
 "hub.OnboardingWindowController.741.1955" = "మీ ప్రస్తుత వాహన చరిత్రను తీసుకురండి.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "యజమాని సైన్ ఇన్";
 "hub.OnboardingWindowController.753.1959" = "Teslaతో సైన్ ఇన్ చేయండి. Hub తన సొంత లాగిన్‌ను ఉంచుకుంటుంది.";
-"hub.OnboardingWindowController.760.1960" = "Tesla Fleet యాప్‌ను సృష్టించండి";
 "hub.OnboardingWindowController.771.1964" = "క్లయింట్ ID";
-"hub.OnboardingWindowController.774.1967" = "గడువు";
-"hub.OnboardingWindowController.776.1968" = "ప్రవేశ వివరాలు ఈ Macలో ఎన్‌క్రిప్ట్ చేయబడతాయి";
 "hub.OnboardingWindowController.790.1972" = "సైన్ ఇన్ ఇంకా అందుబాటులో లేదు: ఈ Hubలో Owner API సైన్ ఇన్ విలువలు లేవు. ఏదీ మార్చబడలేదు.";
 "hub.OnboardingWindowController.822.1978" = "పోర్ట్";
 "hub.OnboardingWindowController.832.1980" = "SSH వినియోగదారు";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "చైనా";
 "hub.OnboardingWindowController.password_label" = "పాస్‌వర్డ్";
 "hub.OnboardingWindowController.region_label" = "ప్రాంతం";
-"hub.OnboardingWindowController.seconds_unit" = "సెకన్లు";
 "hub.OnboardingWindowController.server_label" = "సర్వర్";
 "hub.ServiceDetailsWindowController.104.2180" = "సేవ వివరాలు";
 "hub.ServiceDetailsWindowController.105.2181" = "స్థానిక Hub సేవను పరిశీలించి నిర్వహించండి.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla అసంపూర్ణ లాగిన్ కాల్‌బ్యాక్‌ను తిరిగి ఇచ్చింది.";
 "hub.TeslaAuthWindowController.34.2239" = "Tesla లాగిన్ స్థితి సరిపోలలేదు. లాగిన్‌ను మళ్లీ ప్రారంభించండి.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla చెల్లని ఖాతా జారీదారును తిరిగి ఇచ్చింది.";
-"hub.TeslaAuthWindowController.358.html_progress" = "సురక్షిత Tesla లాగిన్ పూర్తవుతోంది…";
 "hub.SourceServerImporter.34.2284" = "కోడ్: %1$@";
 "hub.SourceServerImporter.428.2461" = "మూల అనువర్తనం సర్వర్ అసంపూర్ణ సెటప్ వివరాలు ఇచ్చింది.";
 "hub.SourceServerImporter.691.2530" = "సర్వర్ వివరాలను తనిఖీ చేయండి";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "సేకరణ హక్కు కోల్పోయింది";
 
-"hub.collection.fleet" = "నిలిపివేయబడింది: Fleet చర్యలు ఏవీ అందుబాటులో లేవు";
 
 "hub.collection.signInUnavailable" = "ఈ Hub లో సైన్ ఇన్ అందుబాటులో లేదు";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "మీరు సైన్ ఇన్ అయ్యారు, కానీ Hub మీ కార్లను కనుగొనే ముందే సేకరణ విండో మూసివేయబడింది. ఒక విండోను తెరిచి, ఆపై మళ్లీ కార్లను కనుగొనండి.";
 
-"hub.signIn.discovery.providerParked" = "మీరు సైన్ ఇన్ అయ్యారు, కానీ ఈ Hub మరొక ప్రొవైడర్‌తో సేకరిస్తుంది, కాబట్టి ఈ సైన్ ఇన్‌తో కార్లను కనుగొనలేదు.";
 
 "hub.signIn.discovery.settingsInvalid" = "మీరు సైన్ ఇన్ అయ్యారు, కానీ ఈ Hub యొక్క Owner API చిరునామా Tesla ది కాదు, కాబట్టి Hub మీ కార్లను అడగలేదు. చిరునామాను సరిచేసి, ఆపై మళ్లీ Teslaతో సైన్ ఇన్ చేయండి.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Tesla సైన్ ఇన్ సేకరణ విండో తెరిచి ఉన్నప్పుడు మాత్రమే తెరుచుకుంటుంది. ఈ విండోను మూసివేసినా Hub నడుస్తూనే ఉంటుంది.";
 "hub.signIn.pageSubtitle" = "సేకరణ విండో తెరిచి ఉన్నప్పుడు Teslaతో సైన్ ఇన్ చేయండి.";
 "hub.signIn.privacy" = "మీ Tesla పాస్‌వర్డ్ Teslaకు మాత్రమే వెళ్తుంది. Hub తన స్వంత లాగిన్‌ను ఉంచుకుంటుంది, అది ఈ Macలో ఎన్‌క్రిప్ట్ చేయబడి ఉంటుంది.";
-"hub.signIn.fleetDetail" = "Tesla అధికారిక స్ట్రీమింగ్ API, మీ స్వంత Fleet API యాప్‌తో.";
 "hub.signIn.done" = "పూర్తయింది";
 
 "hub.signIn.windowFaulted" = "Hub యొక్క సేకరణ విండో తెరవడానికి ముందు కొత్త ట్రస్ట్ పత్రం అవసరం, కాబట్టి Tesla సైన్-ఇన్ అందుబాటులో లేదు. ఏదీ మార్చబడలేదు.";

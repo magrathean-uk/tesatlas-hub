@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ காலியாக இல்லாத முழுமையான (absolute) பாதையாக இருக்க வேண்டும்.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@-இல் சார்புப் பாதைக் கூறுகள் இருக்கக்கூடாது.";
 "hub.DevelopmentHubRuntime.128.101" = "மேம்பாட்டு பயன்முறை %1$@ ஆக இருக்க வேண்டும்: fixture, standalone அல்லது edge.";
-"hub.DevelopmentHubRuntime.172.102" = "மேம்பாட்டு பதிவுக் கோப்பகத்தைப் பாதுகாப்பாகத் திறக்க முடியவில்லை: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "வரலாறு-மட்டும் கட்டுப்பாட்டுக் கோப்பு பாதுகாப்பற்றதாக உள்ளது அல்லது கிடைக்கவில்லை.";
 "hub.DevelopmentHubRuntime.182.103" = "தயாரிப்பின்போது மேம்பாட்டு பதிவுக் கோப்பகம் மாறிவிட்டது: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "மேம்பாட்டு பதிவுக் கோப்பைப் பாதுகாப்பாகத் திறக்க முடியவில்லை: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "PostgreSQL மூலத்தில் “postgres” அல்லது “postgresql” scheme, host மற்றும் database name இருக்க வேண்டும்.";
 "hub.HubController.1869.659" = "PostgreSQL மூலத்தில் கடவுச்சொல்லைச் சேர்க்கக்கூடாது. கடவுச்சொல் கோப்பு புலத்தைப் பயன்படுத்தவும்.";
 "hub.HubController.1966.689" = "Fleet அமைவு தோல்வியடைந்தது: %1$@. Hub உள்ளமைவை மீட்டெடுப்பதும் தோல்வியடைந்தது: %2$@";
-"hub.HubController.2051.701" = "Fleet அமைவு தோல்வியடைந்தது: %1$@. Hub மீண்டும் தொடங்குவதும் தோல்வியடைந்தது: %2$@";
-"hub.HubController.2096.708" = "Fleet அணுகல் சான்றுகள் முழுமையற்றவை அல்லது செல்லாதவை.";
-"hub.HubController.2107.714" = "Fleet அணுகல் சான்றுகளை குறியீடாக்க முடியவில்லை.";
-"hub.HubController.2200.747" = "Tesla அமைவு தோல்வியடைந்தது: %1$@. Hub உள்ளமைவை மீட்டெடுப்பதும் தோல்வியடைந்தது: %2$@";
-"hub.HubController.2268.756" = "%1$@: %2$@. Hub உள்ளமைவை மீட்டெடுப்பதும் தோல்வியடைந்தது: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@. Hub-ஐ மீண்டும் தொடங்குவதும் தோல்வியடைந்தது: %3$@";
-"hub.HubController.2292.760" = "Tesla அமைவு தோல்வியடைந்தது";
 "hub.HubController.2341.768" = "Tesla உள்நுழைவு விவரங்களைக் குறியீடாக்க முடியவில்லை.";
 "hub.HubController.2346.772" = "Tesla வாகன ID நேர்மறை எண்ணாக இருக்க வேண்டும்.";
-"hub.HubController.2374.779" = "Tesla வழங்குநரை மாற்றியதன் முடிவைச் சரிபார்க்க வேண்டும். Hub நிறுத்தப்பட்டே உள்ளது; மீண்டும் முயற்சிப்பதற்கு முன் கண்டறிதலை இயக்கவும். %1$@";
 "hub.HubController.2385.784" = "மூலப் பயன்பாட்டில் Tesla கணக்கில் மீண்டும் உள்நுழைந்து, பின்னர் இறக்குமதியை மீண்டும் முயற்சிக்கவும்.";
 "hub.HubController.2389.785" = "மூலப் பயன்பாடு இறக்குமதி தோல்வியடைந்தது; இறக்குமதியை மீண்டும் முயற்சிக்கவும்.";
 "hub.HubController.2457.838" = "Hub-ஐத் தொடங்குவதற்கு முன் மூலப் பயன்பாடு ஒப்படைப்பை முடிக்கவும்.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "சமீபத்திய செயல்பாடு";
 "hub.HubDashboardView.192.1369" = "தரவு கோப்புறை";
 "hub.HubDashboardView.20.1339" = "வாகனத் தரவு சேகரிப்புக்குத் தயாராகிறது.";
-"hub.HubDashboardView.201.1372" = "உங்கள் தரவு இந்த Mac-இலேயே இருக்கும்.";
 "hub.HubDashboardView.21.1340" = "நடப்பு பணியை முடித்து பாதுகாப்பாக நிறுத்துகிறது.";
 "hub.HubDashboardView.22.1341" = "பின்னணி சேவையை மீண்டும் தொடங்குகிறது.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "இந்த Mac-இல் Hub-இன் சமீபத்திய நிகழ்வுகள்.";
 "hub.HubNavigationBar.349.1479" = "செயல்பாட்டில் தேடு";
 "hub.HubNavigationBar.354.1480" = "பதிவுகளைத் திற…";
-"hub.HubNavigationBar.378.1483" = "சமீபத்தியவை";
 "hub.HubNavigationBar.385.1485" = "பதிவுகளில் ரகசிய மதிப்புகள் மறைக்கப்படுகின்றன.";
 "hub.HubNavigationBar.418.1488" = "சமீபத்திய செயல்பாடு இல்லை";
 "hub.HubNavigationBar.418.1489" = "பொருந்தும் நிகழ்வுகள் இல்லை";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "சேமித்த வாகனத் தரவு தற்போதையதா, கேஷில் உள்ளதா, அல்லது தெரியாததா என்பதைக் காட்டுகிறது";
 "hub.HubVehicleViews.31.1623" = "Fleet Telemetry வழியாக Hub இணைக்கப்படும்போது வாகனக் கட்டளைகள் கிடைக்கும்.";
 "hub.HubVehicleViews.376.1673" = "உள்ளமைக்கப்பட்ட வாகனங்கள் இல்லை";
-"hub.HubVehicleViews.410.1679" = "அனுப்புவதற்கு முன் ஒவ்வொரு கட்டளைக்கும் எப்போதும் உறுதிப்படுத்தல் கேட்கப்படும்.";
 "hub.HubVehicleViews.469.1683" = "நீங்கள் உள்ளமைத்த வாகனங்கள்.";
 "hub.HubVehicleViews.500.1685" = "இங்கே வாகனங்களைப் பார்க்க Tesla கணக்கை இணைத்து Hub-ஐத் தொடங்கவும்.";
 "hub.HubVehicleViews.access_group" = "அணுகல்";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "அனைத்து புலங்களையும் நிரப்பவும்";
 "hub.ImportSheetController.149.1710" = "மூலம், கார் ID, கடவுச்சொல் கோப்பு ஆகியவை தேவை.";
 "hub.ImportSheetController.156.1711" = "மூலப் பயன்பாடு பதிப்பை உறுதிப்படுத்தவும்";
-"hub.ImportSheetController.17.1690" = "இந்தத் தரவுத்தளம் மூலப் பயன்பாடு 4.5.0 அல்லது அதற்குப் புதிய பதிப்பைச் சேர்ந்தது என்பதை உறுதிப்படுத்துகிறேன்";
 "hub.ImportSheetController.26.1691" = "வரலாற்றை இறக்குமதி செய்";
-"hub.ImportSheetController.49.1693" = "மூல PostgreSQL தரவுத்தளத்திலிருந்து Tesatlas Hub-க்கு தரவை நகலெடுக்கவும்.";
 "hub.ImportSheetController.64.1694" = "PostgreSQL மூலம்";
 "hub.ImportSheetController.65.1695" = "கார் ID";
 "hub.ImportSheetController.69.1697" = "கடவுச்சொல் கோப்பு";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Hub அமைவு நடைபெறுகிறது";
 "hub.OnboardingWindowController.1251.2035" = "பதிவுகளைக் காண்க";
 "hub.OnboardingWindowController.1323.2037" = "இணைக்கிறது…";
-"hub.OnboardingWindowController.1324.2038" = "மூலப் பயன்பாட்டுடன் பாதுகாப்பாக இணைக்கிறது";
 "hub.OnboardingWindowController.1354.2041" = "தொடங்குவோம்";
-"hub.OnboardingWindowController.1355.2042" = "Fleet-ஐ அமை";
 "hub.OnboardingWindowController.1359.2044" = "வரலாற்றை இறக்குமதி செய்";
 "hub.OnboardingWindowController.1359.2045" = "Snapshot-ஐச் சரிபார்";
 "hub.OnboardingWindowController.1362.2046" = "தரவை இறக்குமதி செய்";
 "hub.OnboardingWindowController.1362.2047" = "சேவையகத்துடன் இணை";
-"hub.OnboardingWindowController.1471.2059" = "Fleet client ID, token, region, expiry புலங்கள் அனைத்தையும் நிரப்பவும்.";
 "hub.OnboardingWindowController.1631.2105" = "மூலப் பயன்பாடு சேவையகம், SSH பயனர், போர்ட் ஆகியவற்றை உள்ளிடவும்.";
 "hub.OnboardingWindowController.168.1852" = "தொடர்";
 "hub.OnboardingWindowController.1691.2113" = "ஸ்கீமா சரிபார்ப்பால் மூலப் பயன்பாட்டின் வெளியீட்டை உறுதிப்படுத்த முடியாது. இயங்கும் சேவையகம் 4.5.0 அல்லது அதற்குப் பிந்தைய வெளியீட்டைப் பயன்படுத்துகிறது என்பதை உறுதிப்படுத்தி, பின்னர் தொடரவும்.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "SSH விசையைத் தேர்ந்தெடு";
 "hub.OnboardingWindowController.1981.2148" = "விசையைத் தேர்ந்தெடு";
 "hub.OnboardingWindowController.200.1857" = "உள்ளூர் PostgreSQL snapshot-ஐப் பயன்படுத்து (வரலாறு மட்டும்)";
-"hub.OnboardingWindowController.203.1858" = "இந்தச் சேவையகம் மூலப் பயன்பாடு 4.5.0 அல்லது அதற்குப் புதிய பதிப்பை இயக்குகிறது என்பதை உறுதிப்படுத்துகிறேன்";
 "hub.OnboardingWindowController.252.1859" = "முந்தைய இறக்குமதி முடிவடையவில்லை. மூலப் பயன்பாட்டைச் சரிபார்த்து இறக்குமதியை மீண்டும் இயக்கவும்.";
 "hub.OnboardingWindowController.292.1862" = "இறக்குமதி செய்யத் தயார்.";
 "hub.OnboardingWindowController.298.1866" = "மூலப் பயன்பாடு இணைப்பு தோல்வியடைந்தது";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "வட அமெரிக்கா மற்றும் ஆசியா பசிபிக்";
 "hub.OnboardingWindowController.441.1895" = "SSH விசை";
 "hub.OnboardingWindowController.446.1897" = "மூலத் தரவுத்தளத்தைப் படிக்க இந்தப் பயனருக்கு sudo தேவை";
-"hub.OnboardingWindowController.474.1900" = "அணுகல் டோக்கன்";
 "hub.OnboardingWindowController.475.1901" = "கடவுச்சொல் இல்லாத உள்ளூர் PostgreSQL URL";
 "hub.OnboardingWindowController.477.1903" = "உரிமையாளர் மட்டுமே அணுகக்கூடிய PostgreSQL கடவுச்சொல் கோப்பு";
-"hub.OnboardingWindowController.481.1904" = "புதுப்பிப்பு டோக்கன்";
 "hub.OnboardingWindowController.482.1905" = "Tesla செயலி client ID";
 "hub.OnboardingWindowController.486.1909" = "விருப்பத் தேர்வு — SSH agent அல்லது இயல்புநிலை விசைகளைப் பயன்படுத்தும்";
 "hub.OnboardingWindowController.487.1910" = "SSH கடவுச்சொல்";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Tesatlas Hub-க்கு வரவேற்கிறோம்";
 "hub.OnboardingWindowController.589.1918" = "எப்படித் தொடங்க விரும்புகிறீர்கள்?";
 "hub.OnboardingWindowController.590.1919" = "Hub எவ்வாறு இணைக்க வேண்டும் என்பதைத் தேர்ந்தெடுக்கவும்";
-"hub.OnboardingWindowController.591.1920" = "Fleet Telemetry-ஐ அமை";
 "hub.OnboardingWindowController.592.1921" = "Tesla-வில் உள்நுழை";
 "hub.OnboardingWindowController.593.1922" = "வரலாற்றை இறக்குமதி செய்…";
 "hub.OnboardingWindowController.594.1923" = "உங்கள் Hub-ஐச் சரிபார்க்கிறது";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "இந்த Mac-இல் தனிப்பட்ட முறையில் இயங்கும் உங்களுக்கான Tesla டெலிமெட்ரி சேகரிப்பி.";
 "hub.OnboardingWindowController.604.1927" = "புதிய Hub-ஐ அமைக்கவும் அல்லது மூலப் பயன்பாட்டிலிருந்து உங்கள் வரலாற்றைக் கொண்டு வரவும்.";
 "hub.OnboardingWindowController.606.1928" = "தொடங்க உங்கள் Tesla உரிமையாளர் கணக்கில் உள்நுழையவும்.";
-"hub.OnboardingWindowController.608.1929" = "Tesla Fleet செயலியை உருவாக்கி, அதன் அணுகல் சான்றுகளை கீழே உள்ளிடவும்.";
 "hub.OnboardingWindowController.612.1931" = "வாகன வரலாற்றை இறக்குமதி செய்ய உங்கள் மூலப் பயன்பாடு சேவையகத்துடன் இணைக்கவும்.";
 "hub.OnboardingWindowController.614.1932" = "எல்லாம் சரியாக இணைக்கப்பட்டுள்ளதா என்பதை உறுதிப்படுத்துகிறது.";
 "hub.OnboardingWindowController.617.1933" = "உங்கள் மூலப் பயன்பாடு வரலாறு Hub-க்கு இறக்குமதி செய்யப்பட்டது.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "புதிய நிறுவல்";
 "hub.OnboardingWindowController.737.1953" = "புதிய தரவுத்தளத்துடன் தொடங்கவும்.";
 "hub.OnboardingWindowController.741.1955" = "உங்கள் ஏற்கனவே உள்ள வாகன வரலாற்றைக் கொண்டு வாருங்கள்.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "உரிமையாளர் உள்நுழைவு";
 "hub.OnboardingWindowController.753.1959" = "Tesla-வில் உள்நுழையவும். Hub தனக்கான உள்நுழைவை வைத்திருக்கும்.";
-"hub.OnboardingWindowController.760.1960" = "Tesla Fleet செயலியை உருவாக்கு";
 "hub.OnboardingWindowController.771.1964" = "Client ID";
-"hub.OnboardingWindowController.774.1967" = "காலாவதியாகும் வரை";
-"hub.OnboardingWindowController.776.1968" = "அணுகல் விவரங்கள் இந்த Mac-இல் குறியாக்கம் செய்யப்பட்டுள்ளன";
 "hub.OnboardingWindowController.790.1972" = "உள்நுழைவு இன்னும் கிடைக்கவில்லை: இந்த Hub-இல் Owner API உள்நுழைவு மதிப்புகள் இல்லை. எதுவும் மாற்றப்படவில்லை.";
 "hub.OnboardingWindowController.822.1978" = "போர்ட்";
 "hub.OnboardingWindowController.832.1980" = "SSH பயனர்";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "சீனா";
 "hub.OnboardingWindowController.password_label" = "கடவுச்சொல்";
 "hub.OnboardingWindowController.region_label" = "பிராந்தியம்";
-"hub.OnboardingWindowController.seconds_unit" = "விநாடிகள்";
 "hub.OnboardingWindowController.server_label" = "சேவையகம்";
 "hub.ServiceDetailsWindowController.104.2180" = "சேவை விவரங்கள்";
 "hub.ServiceDetailsWindowController.105.2181" = "உள்ளூர் Hub சேவையை ஆய்வு செய்து நிர்வகிக்கவும்.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla முழுமையற்ற உள்நுழைவு callback-ஐத் திருப்பி அனுப்பியது.";
 "hub.TeslaAuthWindowController.34.2239" = "Tesla உள்நுழைவு நிலை பொருந்தவில்லை. மீண்டும் உள்நுழைவைத் தொடங்கவும்.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla தவறான கணக்கு வழங்குநரைத் திருப்பி அனுப்பியது.";
-"hub.TeslaAuthWindowController.358.html_progress" = "பாதுகாப்பான Tesla உள்நுழைவை நிறைவு செய்கிறது…";
 "hub.SourceServerImporter.34.2284" = "குறியீடு: %1$@";
 "hub.SourceServerImporter.428.2461" = "மூலப் பயன்பாடு சேவையகம் முழுமையற்ற அமைவு விவரங்களைத் திருப்பி அனுப்பியது.";
 "hub.SourceServerImporter.691.2530" = "சேவையக விவரங்களைச் சரிபார்க்கவும்";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "சேகரிப்பு உரிமை இழக்கப்பட்டது";
 
-"hub.collection.fleet" = "நிறுத்திவைக்கப்பட்டது: Fleet செயல் எதுவும் கிடைக்கவில்லை";
 
 "hub.collection.signInUnavailable" = "இந்த Hub-இல் உள்நுழைவு கிடைக்கவில்லை";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "நீங்கள் உள்நுழைந்துள்ளீர்கள், ஆனால் Hub உங்கள் கார்களைக் கண்டறியும் முன்பே சேகரிப்பு சாளரம் மூடப்பட்டது. ஒரு சாளரத்தைத் திறந்து, பிறகு மீண்டும் கார்களைத் தேடவும்.";
 
-"hub.signIn.discovery.providerParked" = "நீங்கள் உள்நுழைந்துள்ளீர்கள், ஆனால் இந்த Hub வேறொரு வழங்குநர் மூலம் தரவைச் சேகரிக்கிறது, எனவே இந்த உள்நுழைவு மூலம் கார்களைத் தேட முடியாது.";
 
 "hub.signIn.discovery.settingsInvalid" = "நீங்கள் உள்நுழைந்துள்ளீர்கள், ஆனால் இந்த Hub-இன் Owner API முகவரி Tesla-வுடையது அல்ல, எனவே Hub உங்கள் கார்களைக் கேட்கவில்லை. முகவரியைத் திருத்தி, பிறகு Tesla மூலம் மீண்டும் உள்நுழையவும்.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Tesla உள்நுழைவு சேகரிப்பு சாளரம் திறந்திருக்கும்போது மட்டுமே திறக்கும். இந்தச் சாளரத்தை மூடினாலும் Hub தொடர்ந்து இயங்கும்.";
 "hub.signIn.pageSubtitle" = "சேகரிப்பு சாளரம் திறந்திருக்கும்போது Tesla-வில் உள்நுழையவும்.";
 "hub.signIn.privacy" = "உங்கள் Tesla கடவுச்சொல் Tesla-வுக்கு மட்டுமே செல்லும். Hub தனது சொந்த உள்நுழைவை வைத்திருக்கிறது, அது இந்த Mac-இல் குறியாக்கம் செய்யப்பட்டுள்ளது.";
-"hub.signIn.fleetDetail" = "Tesla-வின் அதிகாரப்பூர்வ ஸ்ட்ரீமிங் API, உங்கள் சொந்த Fleet API ஆப்ஸுடன்.";
 "hub.signIn.done" = "முடிந்தது";
 
 "hub.signIn.windowFaulted" = "Hub இன் சேகரிப்பு சாளரம் திறப்பதற்கு முன் புதிய நம்பிக்கை ஆவணம் தேவை, எனவே Tesla உள்நுழைவு கிடைக்கவில்லை. எதுவும் மாற்றப்படவில்லை.";

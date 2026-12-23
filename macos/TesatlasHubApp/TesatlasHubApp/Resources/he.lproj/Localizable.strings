@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "הערך של %1$@ חייב להיות נתיב מוחלט שאינו ריק.";
 "hub.DevelopmentHubRuntime.119.100" = "הערך של %1$@ אינו יכול לכלול רכיבי נתיב יחסיים.";
 "hub.DevelopmentHubRuntime.128.101" = "הערך של %1$@ חייב להיות fixture, standalone או edge.";
-"hub.DevelopmentHubRuntime.172.102" = "לא ניתן לפתוח בבטחה את תיקיית יומן הפיתוח: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "קובץ הבקרה שמיועד להיסטוריה בלבד אינו בטוח או אינו זמין.";
 "hub.DevelopmentHubRuntime.182.103" = "תיקיית יומן הפיתוח השתנתה במהלך ההכנה: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "לא ניתן לפתוח בבטחה את יומן הפיתוח: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "מקור PostgreSQL חייב לכלול סכמת postgres או postgresql, מארח ושם מסד נתונים.";
 "hub.HubController.1869.659" = "אסור לכלול סיסמה במקור PostgreSQL. השתמשו בשדה של קובץ הסיסמה.";
 "hub.HubController.1966.689" = "הגדרת Fleet נכשלה: %1$@. גם שחזור תצורת ה-Hub נכשל: %2$@";
-"hub.HubController.2051.701" = "הגדרת Fleet נכשלה: %1$@. גם הפעלה מחדש של ה-Hub נכשלה: %2$@";
-"hub.HubController.2096.708" = "פרטי ההתחברות של Fleet חסרים או אינם תקינים.";
-"hub.HubController.2107.714" = "לא ניתן לקודד את פרטי ההתחברות של Fleet.";
-"hub.HubController.2200.747" = "הגדרת Tesla נכשלה: %1$@. גם שחזור תצורת ה-Hub נכשל: %2$@";
-"hub.HubController.2268.756" = "%1$@: %2$@. גם שחזור תצורת ה-Hub נכשל: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@. גם הפעלה מחדש של ה-Hub נכשלה: %3$@";
-"hub.HubController.2292.760" = "הגדרת Tesla נכשלה";
 "hub.HubController.2341.768" = "לא ניתן לקודד את פרטי ההתחברות של Tesla.";
 "hub.HubController.2346.772" = "מזהה הרכב של Tesla חייב להיות חיובי.";
-"hub.HubController.2374.779" = "יש לאמת את תוצאת המעבר לספק Tesla. שירות ה-Hub נשאר עצור; הריצו אבחון לפני ניסיון נוסף. %1$@";
 "hub.HubController.2385.784" = "התחברו שוב ל-Tesla דרך יישום המקור ואז נסו לייבא שוב.";
 "hub.HubController.2389.785" = "ייבוא מיישום המקור נכשל; נסו לייבא שוב.";
 "hub.HubController.2457.838" = "השלימו את תהליך העברת האחריות מיישום המקור לפני הפעלת ה-Hub.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "פעילות אחרונה";
 "hub.HubDashboardView.192.1369" = "תיקיית הנתונים";
 "hub.HubDashboardView.20.1339" = "מתכונן לאיסוף נתוני הרכב.";
-"hub.HubDashboardView.201.1372" = "הנתונים שלכם נשארים ב-Mac הזה.";
 "hub.HubDashboardView.21.1340" = "מסיים את העבודה הנוכחית ועוצר בבטחה.";
 "hub.HubDashboardView.22.1341" = "מפעיל מחדש את שירות הרקע.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "אירועים אחרונים ב-Mac הזה.";
 "hub.HubNavigationBar.349.1479" = "חיפוש בפעילות";
 "hub.HubNavigationBar.354.1480" = "פתחו את היומנים…";
-"hub.HubNavigationBar.378.1483" = "פעילות אחרונה";
 "hub.HubNavigationBar.385.1485" = "ערכים רגישים מוסתרים ביומנים.";
 "hub.HubNavigationBar.418.1488" = "אין פעילות אחרונה";
 "hub.HubNavigationBar.418.1489" = "לא נמצאו אירועים תואמים";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "מציין אם נתוני הטלמטריה השמורים עדכניים, שמורים במטמון או שמצבם אינו ידוע";
 "hub.HubVehicleViews.31.1623" = "פקודות לרכב זמינות כשה-Hub מתחבר באמצעות Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "אין כלי רכב מוגדרים";
-"hub.HubVehicleViews.410.1679" = "היישום תמיד מבקש אישור לפני שליחת פקודות.";
 "hub.HubVehicleViews.469.1683" = "כלי הרכב שהגדרתם.";
 "hub.HubVehicleViews.500.1685" = "חברו חשבון Tesla והפעילו את ה-Hub כדי לראות כאן את כלי הרכב.";
 "hub.HubVehicleViews.access_group" = "גישה";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "יש למלא את כל השדות";
 "hub.ImportSheetController.149.1710" = "נדרשים מקור, מזהה רכב וקובץ סיסמה.";
 "hub.ImportSheetController.156.1711" = "אישור גרסת יישום המקור";
-"hub.ImportSheetController.17.1690" = "אני מאשר שמסד הנתונים הזה שייך ליישום המקור בגרסה 4.5.0 ומעלה";
 "hub.ImportSheetController.26.1691" = "ייבוא היסטוריה";
-"hub.ImportSheetController.49.1693" = "העתיקו נתונים ממסד נתוני המקור מסוג PostgreSQL אל Tesatlas Hub.";
 "hub.ImportSheetController.64.1694" = "מקור PostgreSQL";
 "hub.ImportSheetController.65.1695" = "מזהה רכב";
 "hub.ImportSheetController.69.1697" = "קובץ סיסמה";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "הגדרת ה-Hub מתבצעת";
 "hub.OnboardingWindowController.1251.2035" = "הצגת היומנים";
 "hub.OnboardingWindowController.1323.2037" = "מתחבר…";
-"hub.OnboardingWindowController.1324.2038" = "מתחבר באופן מאובטח ליישום המקור";
 "hub.OnboardingWindowController.1354.2041" = "תחילת העבודה";
-"hub.OnboardingWindowController.1355.2042" = "הגדרת Fleet";
 "hub.OnboardingWindowController.1359.2044" = "ייבוא היסטוריה";
 "hub.OnboardingWindowController.1359.2045" = "בדיקת תמונת מצב";
 "hub.OnboardingWindowController.1362.2046" = "ייבוא נתונים";
 "hub.OnboardingWindowController.1362.2047" = "חיבור לשרת";
-"hub.OnboardingWindowController.1471.2059" = "מלאו את השדות של מזהה הלקוח, האסימון, האזור ותאריך התפוגה של Fleet.";
 "hub.OnboardingWindowController.1631.2105" = "הזינו את שרת יישום המקור, משתמש SSH ואת היציאה.";
 "hub.OnboardingWindowController.168.1852" = "המשך";
 "hub.OnboardingWindowController.1691.2113" = "בדיקת סכימה אינה יכולה לקבוע את גרסת יישום המקור. אשרו שהשרת מריץ את יישום המקור בגרסה 4.5.0 ומעלה, ואז המשיכו.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "בחירת מפתח SSH";
 "hub.OnboardingWindowController.1981.2148" = "בחירת מפתח";
 "hub.OnboardingWindowController.200.1857" = "השתמשו בתמונת מצב מקומית של PostgreSQL (היסטוריה בלבד)";
-"hub.OnboardingWindowController.203.1858" = "אני מאשר שהשרת הזה מריץ את יישום המקור בגרסה 4.5.0 ומעלה";
 "hub.OnboardingWindowController.252.1859" = "הייבוא הקודם לא הושלם. בדקו את יישום המקור והפעילו שוב את הייבוא.";
 "hub.OnboardingWindowController.292.1862" = "מוכן לייבוא.";
 "hub.OnboardingWindowController.298.1866" = "החיבור ליישום המקור נכשל";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "צפון אמריקה ואסיה והאוקיינוס השקט";
 "hub.OnboardingWindowController.441.1895" = "מפתח SSH";
 "hub.OnboardingWindowController.446.1897" = "נדרש sudo למשתמש הזה כדי לקרוא את מסד נתוני המקור";
-"hub.OnboardingWindowController.474.1900" = "אסימון גישה";
 "hub.OnboardingWindowController.475.1901" = "כתובת URL מקומית ל-PostgreSQL ללא סיסמה";
 "hub.OnboardingWindowController.477.1903" = "קובץ סיסמה ל-PostgreSQL שהגישה אליו מוגבלת לבעלים בלבד";
-"hub.OnboardingWindowController.481.1904" = "אסימון רענון";
 "hub.OnboardingWindowController.482.1905" = "מזהה לקוח של יישום Tesla";
 "hub.OnboardingWindowController.486.1909" = "אופציונלי — משתמש בסוכן SSH או במפתחות ברירת המחדל";
 "hub.OnboardingWindowController.487.1910" = "סיסמת SSH";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "ברוכים הבאים ל-Tesatlas Hub";
 "hub.OnboardingWindowController.589.1918" = "איך תרצו להתחיל?";
 "hub.OnboardingWindowController.590.1919" = "בחרו כיצד ה-Hub יתחבר";
-"hub.OnboardingWindowController.591.1920" = "הגדירו את Fleet Telemetry";
 "hub.OnboardingWindowController.592.1921" = "התחברות ל-Tesla";
 "hub.OnboardingWindowController.593.1922" = "ייבוא היסטוריה…";
 "hub.OnboardingWindowController.594.1923" = "בודקים את ה-Hub";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "אוסף נתוני טלמטריה של Tesla שפועל באופן פרטי ב-Mac הזה.";
 "hub.OnboardingWindowController.604.1927" = "הגדירו Hub חדש או העבירו אליו את ההיסטוריה שלכם מיישום המקור.";
 "hub.OnboardingWindowController.606.1928" = "כדי להתחיל, התחברו עם חשבון הבעלים שלכם ב-Tesla.";
-"hub.OnboardingWindowController.608.1929" = "צרו יישום Tesla Fleet והדביקו את פרטי ההתחברות שלו למטה.";
 "hub.OnboardingWindowController.612.1931" = "התחברו לשרת יישום המקור כדי לייבא את היסטוריית הרכב שלו.";
 "hub.OnboardingWindowController.614.1932" = "מוודא שכל החלקים מוגדרים כראוי.";
 "hub.OnboardingWindowController.617.1933" = "היסטוריית הרכב שלכם יובאה אל ה-Hub.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "התקנה חדשה";
 "hub.OnboardingWindowController.737.1953" = "התחילו עם מסד נתונים חדש.";
 "hub.OnboardingWindowController.741.1955" = "העבירו את היסטוריית הרכב הקיימת שלכם.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "התחברות הבעלים";
 "hub.OnboardingWindowController.753.1959" = "התחברו ל-Tesla. Hub שומר על ההתחברות שלו.";
-"hub.OnboardingWindowController.760.1960" = "צרו יישום Tesla Fleet";
 "hub.OnboardingWindowController.771.1964" = "מזהה לקוח";
-"hub.OnboardingWindowController.774.1967" = "תוקף";
-"hub.OnboardingWindowController.776.1968" = "פרטי ההתחברות מוצפנים ב-Mac הזה";
 "hub.OnboardingWindowController.790.1972" = "ההתחברות עדיין אינה זמינה: ל-Hub זה אין ערכי התחברות של Owner API. דבר לא שונה.";
 "hub.OnboardingWindowController.822.1978" = "יציאה";
 "hub.OnboardingWindowController.832.1980" = "משתמש SSH";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "סין";
 "hub.OnboardingWindowController.password_label" = "סיסמה";
 "hub.OnboardingWindowController.region_label" = "אזור";
-"hub.OnboardingWindowController.seconds_unit" = "שניות";
 "hub.OnboardingWindowController.server_label" = "שרת";
 "hub.ServiceDetailsWindowController.104.2180" = "פרטי השירות";
 "hub.ServiceDetailsWindowController.105.2181" = "בדקו ונהלו את שירות ה-Hub המקומי.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla החזירה פרטי callback חלקיים להתחברות.";
 "hub.TeslaAuthWindowController.34.2239" = "מצב ההתחברות ל-Tesla אינו תואם. התחילו את ההתחברות מחדש.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla החזירה מנפיק חשבון לא תקין.";
-"hub.TeslaAuthWindowController.358.html_progress" = "מסיים התחברות מאובטחת ל-Tesla…";
 "hub.SourceServerImporter.34.2284" = "קוד: %1$@";
 "hub.SourceServerImporter.428.2461" = "שרת יישום המקור החזיר פרטי הגדרה חלקיים.";
 "hub.SourceServerImporter.691.2530" = "בדקו את פרטי השרת";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "הזכות לאיסוף אבדה";
 
-"hub.collection.fleet" = "מושהה: אין פעולת Fleet זמינה";
 
 "hub.collection.signInUnavailable" = "כניסה אינה זמינה ב-Hub הזה";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "התחברתם, אך חלון האיסוף נסגר לפני שה-Hub הצליח למצוא את הרכבים שלכם. פתחו חלון ואז נסו שוב למצוא רכבים.";
 
-"hub.signIn.discovery.providerParked" = "התחברתם, אך ה-Hub הזה אוסף נתונים עם ספק אחר, ולכן אינו יכול למצוא רכבים באמצעות ההתחברות הזו.";
 
 "hub.signIn.discovery.settingsInvalid" = "התחברתם, אך כתובת ה-Owner API של ה-Hub הזה אינה כתובת של Tesla, ולכן ה-Hub לא ביקש את הרכבים שלכם. תקנו את הכתובת ואז התחברו שוב באמצעות Tesla.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "ההתחברות ל-Tesla נפתחת רק בזמן חלון איסוף. סגירת החלון הזה משאירה את Hub פועל.";
 "hub.signIn.pageSubtitle" = "התחברו ל-Tesla כשחלון איסוף פתוח.";
 "hub.signIn.privacy" = "סיסמת Tesla שלכם נשלחת רק ל-Tesla. Hub שומר התחברות משלו, מוצפנת ב-Mac הזה.";
-"hub.signIn.fleetDetail" = "ממשק הזרמת הנתונים הרשמי של Tesla, עם אפליקציית Fleet API משלכם.";
 "hub.signIn.done" = "סיום";
 
 "hub.signIn.windowFaulted" = "חלון האיסוף של Hub זקוק למסמך אמון חדש לפני שיוכל להיפתח, ולכן כניסה ל-Tesla אינה זמינה. לא שונה דבר.";

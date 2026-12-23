@@ -17,7 +17,9 @@ struct HubNavigationActions {
     let importSource: () -> Void
     let connectTesla: () -> Void
     let accountMenu: () -> NSMenu
-    let appearance: () -> Void
+    /// The appearance Settings shows, and the switch that writes another one.
+    var appearanceMode: () -> HubAppearanceMode = { .system }
+    var setAppearance: (HubAppearanceMode) -> Void = { _ in }
     /// DEC-246: the address-lookup answer Settings shows, `nil` to hide the row, and
     /// the switch that writes a new answer.
     var addressLookupPreference: () -> HubAddressLookupPreference? = { nil }
@@ -139,7 +141,7 @@ final class HubNavigationBar: NSView {
             let selected = items[index].section == selectedSection
             button.hubStyle = selected ? .navigationSelected : .flat
             button.updateHubAppearance()
-            button.setAccessibilityValue(selected ? "Selected" : "")
+            button.setAccessibilityValue(selected ? HubL10n.text("hub.HubNavigationBar.selected", fallback: "Selected") : "")
         }
     }
 
@@ -325,6 +327,7 @@ private func hubGroupedCard(_ rows: [NSView]) -> NSView {
 
 class HubCompactPageView: HubSurfaceView {
     let content = NSStackView()
+    private let document = HubFlippedSurfaceView(fill: .background)
     private var contentBottomConstraint: NSLayoutConstraint!
 
     init(header: NSView) {
@@ -335,22 +338,42 @@ class HubCompactPageView: HubSurfaceView {
         content.translatesAutoresizingMaskIntoConstraints = false
         content.addArrangedSubview(header)
         header.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
-        addSubview(content)
-        contentBottomConstraint = content.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor,
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(content)
+        let scroll = NSScrollView()
+        scroll.identifier = NSUserInterfaceItemIdentifier("hub.page.scroll")
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.documentView = document
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scroll)
+        contentBottomConstraint = content.bottomAnchor.constraint(lessThanOrEqualTo: document.bottomAnchor,
                                                                    constant: -HubMetrics.pageInset)
+        // The document is as tall as the page, and taller only when its content needs it.
+        let pageHeight = document.heightAnchor.constraint(equalTo: scroll.contentView.heightAnchor)
+        pageHeight.priority = .defaultLow
         NSLayoutConstraint.activate([
-            content.centerXAnchor.constraint(equalTo: centerXAnchor),
-            content.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: HubMetrics.pageInset),
-            content.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -HubMetrics.pageInset),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            document.heightAnchor.constraint(greaterThanOrEqualTo: scroll.contentView.heightAnchor),
+            pageHeight,
+            content.centerXAnchor.constraint(equalTo: document.centerXAnchor),
+            content.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor, constant: HubMetrics.pageInset),
+            content.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor, constant: -HubMetrics.pageInset),
             content.widthAnchor.constraint(equalToConstant: HubMetrics.contentWidth),
-            content.topAnchor.constraint(equalTo: topAnchor, constant: HubMetrics.pageTopInset),
+            content.topAnchor.constraint(equalTo: document.topAnchor, constant: HubMetrics.pageTopInset),
             contentBottomConstraint
         ])
     }
 
     func pinContentToBottom() {
         contentBottomConstraint.isActive = false
-        contentBottomConstraint = content.bottomAnchor.constraint(equalTo: bottomAnchor,
+        contentBottomConstraint = content.bottomAnchor.constraint(equalTo: document.bottomAnchor,
                                                                    constant: -HubMetrics.pageInset)
         contentBottomConstraint.isActive = true
     }
@@ -491,6 +514,7 @@ final class HubSettingsView: HubCompactPageView {
     private var serviceRow: HubPageRowView!
     private var importRow: HubPageRowView!
     private var addressLookupRow: HubPageRowView!
+    private var appearanceRow: HubPageRowView!
 
     init(actions: HubNavigationActions) {
         self.actions = actions
@@ -522,10 +546,11 @@ final class HubSettingsView: HubCompactPageView {
                                          detail: HubL10n.text("hub.HubNavigationBar.473.1510", fallback: "Check system status and logs."),
                                          target: self, action: #selector(diagnosticsPressed))
         addSection(title: HubL10n.text("hub.HubNavigationBar.475.1511", fallback: "This Mac"), view: hubGroupedCard([serviceRow, diagnostics]))
-        let appearance = HubPageRowView(symbol: "circle.lefthalf.filled", title: HubL10n.text("hub.HubNavigationBar.appearance_label", fallback: "Appearance"),
-                                        detail: "",
-                                        target: self, action: #selector(appearancePressed))
-        addSection(view: hubGroupedCard([appearance]))
+        appearanceRow = HubPageRowView(symbol: "circle.lefthalf.filled", title: HubL10n.text("hub.HubNavigationBar.appearance_label", fallback: "Appearance"),
+                                       detail: "",
+                                       target: self, action: #selector(appearancePressed(_:)))
+        appearanceRow.identifier = NSUserInterfaceItemIdentifier("hub.settings.appearance")
+        addSection(view: hubGroupedCard([appearanceRow]))
         let about = HubPageRowView(symbol: "info.circle", title: HubL10n.text("hub.AppDelegate.44.5", fallback: "About Tesatlas Hub"),
                                    detail: HubL10n.format("hub.HubNavigationBar.481.1516", fallback: "Version %1$@", arguments: [String(describing: HubRelease.bundledVersion)]),
                                    target: self, action: #selector(aboutPressed))
@@ -556,7 +581,8 @@ final class HubSettingsView: HubCompactPageView {
             addressLookupRow.setDetail(Self.addressLookupDetail(provider: lookup.provider))
             addressLookupRow.value = addressLookupValue(choice, pending: lookup.appliesAfterRestart)
         }
-        serviceRow.value = snapshot.checkingStatus ? "Checking Hub" : snapshot.statusTitle
+        appearanceRow.value = actions.appearanceMode().title
+        serviceRow.value = snapshot.checkingStatus ? HubL10n.text("hub.overview.checking", fallback: "Checking Hub") : snapshot.statusTitle
         serviceRow.tone = snapshot.checkingStatus || snapshot.betweenWindows != nil ? .neutral
             : snapshot.needsCollectionAttention ? .danger
             : snapshot.health == .running ? .success
@@ -608,7 +634,29 @@ final class HubSettingsView: HubCompactPageView {
     @objc private func addressLookupOnChosen() { actions.setAddressLookup(true) }
     @objc private func diagnosticsPressed() { actions.diagnostics() }
     @objc private func servicePressed() { actions.serviceDetails() }
-    @objc private func appearancePressed() { actions.appearance() }
+    @objc private func appearancePressed(_ sender: NSButton) {
+        appearanceMenu().popUp(positioning: nil, at: NSPoint(x: sender.bounds.minX, y: sender.bounds.maxY), in: sender)
+    }
+    /// System, Light and Dark; the current choice is ticked.
+    func appearanceMenu() -> NSMenu {
+        let current = actions.appearanceMode()
+        let menu = NSMenu(title: HubL10n.text("hub.HubNavigationBar.appearance_label", fallback: "Appearance"))
+        for mode in HubAppearanceMode.allCases {
+            let item = NSMenuItem(title: mode.title, action: #selector(appearanceChosen(_:)), keyEquivalent: "")
+            item.representedObject = mode.rawValue
+            item.state = mode == current ? .on : .off
+            item.target = self
+            menu.addItem(item)
+        }
+        return menu
+    }
+    @objc private func appearanceChosen(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? String,
+              let mode = HubAppearanceMode(rawValue: value) else { return }
+        actions.setAppearance(mode)
+        // Read back: a refused write leaves the earlier choice in place.
+        appearanceRow.value = actions.appearanceMode().title
+    }
     @objc private func aboutPressed() { NSApp.orderFrontStandardAboutPanel(nil) }
 
     @available(*, unavailable)

@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "Muuttujan %1$@ arvon on oltava ei-tyhjä absoluuttinen polku.";
 "hub.DevelopmentHubRuntime.119.100" = "Muuttujan %1$@ arvo ei saa sisältää suhteellisia polkukomponentteja.";
 "hub.DevelopmentHubRuntime.128.101" = "Muuttujan %1$@ arvon on oltava fixture, standalone tai edge.";
-"hub.DevelopmentHubRuntime.172.102" = "Kehityslokin hakemistoa ei voi avata turvallisesti: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "Vain historiatietoja koskeva ohjaustiedosto ei ole turvallinen tai käytettävissä.";
 "hub.DevelopmentHubRuntime.182.103" = "Kehityslokin hakemisto muuttui valmistelun aikana: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "Kehityslokia ei voi avata turvallisesti: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "PostgreSQL-yhteysosoitteessa on oltava postgres- tai postgresql-URI-skeema, palvelin ja tietokannan nimi.";
 "hub.HubController.1869.659" = "PostgreSQL-yhteysosoite ei saa sisältää salasanaa. Valitse salasanatiedosto sille varatusta kentästä.";
 "hub.HubController.1966.689" = "Fleet-määritys epäonnistui: %1$@. Myös Hubin määrityksen palautus epäonnistui: %2$@";
-"hub.HubController.2051.701" = "Fleet-määritys epäonnistui: %1$@. Myös Hubin uudelleenkäynnistys epäonnistui: %2$@";
-"hub.HubController.2096.708" = "Fleet-käyttöoikeustiedot puuttuvat tai ovat virheelliset.";
-"hub.HubController.2107.714" = "Fleet-käyttöoikeustietoja ei voitu koodata.";
-"hub.HubController.2200.747" = "Tesla-määritys epäonnistui: %1$@. Myös Hubin määrityksen palautus epäonnistui: %2$@";
-"hub.HubController.2268.756" = "%1$@: %2$@. Myös Hubin määrityksen palautus epäonnistui: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@. Myös Hubin uudelleenkäynnistys epäonnistui: %3$@";
-"hub.HubController.2292.760" = "Tesla-määritys epäonnistui";
 "hub.HubController.2341.768" = "Tesla-kirjautumistietoja ei voitu koodata.";
 "hub.HubController.2346.772" = "Tesla-ajoneuvon tunnuksen on oltava positiivinen kokonaisluku.";
-"hub.HubController.2374.779" = "Tesla-palveluntarjoajan vaihdon tulos on tarkistettava. Hub pysyy pysäytettynä; suorita diagnostiikka ennen uutta yritystä. %1$@";
 "hub.HubController.2385.784" = "Kirjaudu uudelleen Teslaan lähdesovelluksen kautta ja yritä sitten tuontia uudelleen.";
 "hub.HubController.2389.785" = "Lähdesovelluksen tuonti epäonnistui; yritä tuontia uudelleen.";
 "hub.HubController.2457.838" = "Viimeistele lähdesovelluksen siirron luovutus ennen Hubin käynnistämistä.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "Viimeaikainen toiminta";
 "hub.HubDashboardView.192.1369" = "Datakansio";
 "hub.HubDashboardView.20.1339" = "Ajoneuvotietojen keruuta valmistellaan.";
-"hub.HubDashboardView.201.1372" = "Tietosi pysyvät tässä Macissa.";
 "hub.HubDashboardView.21.1340" = "Viimeistellään käynnissä oleva työ ja pysäytetään turvallisesti.";
 "hub.HubDashboardView.22.1341" = "Taustapalvelu käynnistetään uudelleen.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "Viimeaikaiset Hub-tapahtumat tällä Macilla.";
 "hub.HubNavigationBar.349.1479" = "Hae tapahtumia";
 "hub.HubNavigationBar.354.1480" = "Avaa lokit…";
-"hub.HubNavigationBar.378.1483" = "Viimeisimmät";
 "hub.HubNavigationBar.385.1485" = "Lokeista peitetään arkaluonteiset arvot.";
 "hub.HubNavigationBar.418.1488" = "Ei viimeaikaista toimintaa";
 "hub.HubNavigationBar.418.1489" = "Tapahtumia ei löytynyt";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "Tallennettujen telemetriatietojen tila: ajantasainen, välimuistissa tai tuntematon.";
 "hub.HubVehicleViews.31.1623" = "Ajoneuvokomennot ovat käytettävissä, kun Hub muodostaa yhteyden Fleet Telemetry -palveluun.";
 "hub.HubVehicleViews.376.1673" = "Ajoneuvoja ei ole määritetty";
-"hub.HubVehicleViews.410.1679" = "Komennot vaativat aina vahvistuksen ennen lähettämistä.";
 "hub.HubVehicleViews.469.1683" = "Määrittämäsi ajoneuvot.";
 "hub.HubVehicleViews.500.1685" = "Yhdistä Tesla-tili ja käynnistä Hub, jotta ajoneuvot näkyvät täällä.";
 "hub.HubVehicleViews.access_group" = "Ovien lukitus";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "Täytä kaikki kentät";
 "hub.ImportSheetController.149.1710" = "Lähde, auton tunnus ja salasanatiedosto ovat pakollisia.";
 "hub.ImportSheetController.156.1711" = "Vahvista lähdesovelluksen versio";
-"hub.ImportSheetController.17.1690" = "Vahvistan, että tämä tietokanta kuuluu lähdesovelluksen versioon 4.5.0 tai uudempaan";
 "hub.ImportSheetController.26.1691" = "Tuo historia";
-"hub.ImportSheetController.49.1693" = "Kopioi tiedot PostgreSQL-lähdetietokannasta Tesatlas Hubiin.";
 "hub.ImportSheetController.64.1694" = "PostgreSQL-lähde";
 "hub.ImportSheetController.65.1695" = "Auton tunnus";
 "hub.ImportSheetController.69.1697" = "Salasanatiedosto";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Hubin määritys on käynnissä";
 "hub.OnboardingWindowController.1251.2035" = "Näytä lokit";
 "hub.OnboardingWindowController.1323.2037" = "Yhdistetään…";
-"hub.OnboardingWindowController.1324.2038" = "Muodostetaan suojattua yhteyttä lähdesovellukseen";
 "hub.OnboardingWindowController.1354.2041" = "Aloita";
-"hub.OnboardingWindowController.1355.2042" = "Määritä Fleet";
 "hub.OnboardingWindowController.1359.2044" = "Tuo historiatiedot";
 "hub.OnboardingWindowController.1359.2045" = "Tarkista tilannevedos";
 "hub.OnboardingWindowController.1362.2046" = "Tuo tiedot";
 "hub.OnboardingWindowController.1362.2047" = "Yhdistä palvelimeen";
-"hub.OnboardingWindowController.1471.2059" = "Täytä Fleet-asiakastunnuksen, tokenin, alueen ja voimassaolon päättymisajan kentät.";
 "hub.OnboardingWindowController.1631.2105" = "Anna lähdesovelluksen palvelin, SSH-käyttäjä ja portti.";
 "hub.OnboardingWindowController.168.1852" = "Jatka";
 "hub.OnboardingWindowController.1691.2113" = "Skeeman tarkistus ei voi osoittaa lähdesovelluksen versiota. Vahvista, että käynnissä oleva palvelin käyttää versiota 4.5.0 tai uudempaa, ja jatka.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "Valitse SSH-avain";
 "hub.OnboardingWindowController.1981.2148" = "Valitse avain";
 "hub.OnboardingWindowController.200.1857" = "Käytä paikallista PostgreSQL-tilannevedosta (vain historiatietoja varten)";
-"hub.OnboardingWindowController.203.1858" = "Vahvistan, että tämä palvelin käyttää lähdesovelluksen versiota 4.5.0 tai uudempaa";
 "hub.OnboardingWindowController.252.1859" = "Edellinen tuonti jäi kesken. Tarkista lähdesovellus ja suorita tuonti uudelleen.";
 "hub.OnboardingWindowController.292.1862" = "Valmis tuontia varten.";
 "hub.OnboardingWindowController.298.1866" = "Lähdesovelluksen yhteys epäonnistui";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "Pohjois-Amerikka ja Aasian ja Tyynenmeren alue";
 "hub.OnboardingWindowController.441.1895" = "SSH-avain";
 "hub.OnboardingWindowController.446.1897" = "Tämä käyttäjä tarvitsee sudo-oikeuden lähdesovelluksen tietokannan lukemiseen";
-"hub.OnboardingWindowController.474.1900" = "Käyttöoikeustoken";
 "hub.OnboardingWindowController.475.1901" = "Paikallinen PostgreSQL-yhteysosoite ilman salasanaa";
 "hub.OnboardingWindowController.477.1903" = "PostgreSQL-salasanatiedosto, johon vain omistajalla on käyttöoikeus";
-"hub.OnboardingWindowController.481.1904" = "Päivitystoken";
 "hub.OnboardingWindowController.482.1905" = "Tesla-sovelluksen asiakastunnus";
 "hub.OnboardingWindowController.486.1909" = "Valinnainen — käyttää SSH-agenttia tai oletusavaimia";
 "hub.OnboardingWindowController.487.1910" = "SSH-salasana";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Tervetuloa Tesatlas Hubiin";
 "hub.OnboardingWindowController.589.1918" = "Miten haluat aloittaa?";
 "hub.OnboardingWindowController.590.1919" = "Valitse, miten Hub muodostaa yhteyden";
-"hub.OnboardingWindowController.591.1920" = "Määritä Fleet Telemetry";
 "hub.OnboardingWindowController.592.1921" = "Kirjaudu sisään Teslan kautta";
 "hub.OnboardingWindowController.593.1922" = "Tuo historia…";
 "hub.OnboardingWindowController.594.1923" = "Tarkistetaan Hubin toimintaa";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "Oma Tesla-telemetriakeräimesi toimii yksityisesti tässä Macissa.";
 "hub.OnboardingWindowController.604.1927" = "Määritä uusi Hub tai siirrä historiatiedot lähdesovelluksesta.";
 "hub.OnboardingWindowController.606.1928" = "Aloita kirjautumalla sisään Tesla-omistajan tililläsi.";
-"hub.OnboardingWindowController.608.1929" = "Luo Tesla Fleet -sovellus ja liitä sen käyttöoikeustiedot alle.";
 "hub.OnboardingWindowController.612.1931" = "Muodosta yhteys lähdesovelluksen palvelimeen tuodaksesi sen ajoneuvohistorian.";
 "hub.OnboardingWindowController.614.1932" = "Tarkistetaan, että kaikki on määritetty oikein.";
 "hub.OnboardingWindowController.617.1933" = "Lähdesovelluksen historiatiedot on tuotu Hubiin.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "Uusi asennus";
 "hub.OnboardingWindowController.737.1953" = "Aloita uudella tietokannalla.";
 "hub.OnboardingWindowController.741.1955" = "Siirrä aiempi ajoneuvohistoriasi.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "Omistajan kirjautuminen";
 "hub.OnboardingWindowController.753.1959" = "Kirjaudu sisään Teslan kautta. Hub säilyttää oman kirjautumisensa.";
-"hub.OnboardingWindowController.760.1960" = "Luo Tesla Fleet -sovellus";
 "hub.OnboardingWindowController.771.1964" = "Asiakastunnus";
-"hub.OnboardingWindowController.774.1967" = "Vanhenee";
-"hub.OnboardingWindowController.776.1968" = "Käyttöoikeustiedot salataan tässä Macissa";
 "hub.OnboardingWindowController.790.1972" = "Kirjautuminen ei ole vielä käytettävissä: tällä Hubilla ei ole Owner API -kirjautumisarvoja. Mitään ei muutettu.";
 "hub.OnboardingWindowController.822.1978" = "Portti";
 "hub.OnboardingWindowController.832.1980" = "SSH-käyttäjä";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "Kiina";
 "hub.OnboardingWindowController.password_label" = "Salasana";
 "hub.OnboardingWindowController.region_label" = "Alue";
-"hub.OnboardingWindowController.seconds_unit" = "sekuntia";
 "hub.OnboardingWindowController.server_label" = "Palvelin";
 "hub.ServiceDetailsWindowController.104.2180" = "Palvelun tiedot";
 "hub.ServiceDetailsWindowController.105.2181" = "Tarkastele ja hallinnoi paikallista Hub-palvelua.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Teslan kirjautumispaluu sisälsi puutteelliset tiedot.";
 "hub.TeslaAuthWindowController.34.2239" = "Teslan kirjautumistilan tunniste ei täsmännyt. Aloita kirjautuminen uudelleen.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla palautti virheelliset tilin myöntäjätiedot.";
-"hub.TeslaAuthWindowController.358.html_progress" = "Viimeistellään suojattua Tesla-kirjautumista…";
 "hub.SourceServerImporter.34.2284" = "Koodi: %1$@";
 "hub.SourceServerImporter.428.2461" = "Lähdesovelluksen palvelin palautti puutteelliset määritystiedot.";
 "hub.SourceServerImporter.691.2530" = "Tarkista palvelimen tiedot";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "keruuvaraus menetettiin";
 
-"hub.collection.fleet" = "Pysäytetty: Fleet-toimintoja ei ole käytettävissä";
 
 "hub.collection.signInUnavailable" = "Kirjautuminen ei ole käytettävissä tässä Hubissa";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "Olet kirjautunut sisään, mutta keruuikkuna sulkeutui ennen kuin Hub ehti löytää autosi. Avaa ikkuna ja yritä sitten etsiä autot uudelleen.";
 
-"hub.signIn.discovery.providerParked" = "Olet kirjautunut sisään, mutta tämä Hub kerää tietoja toisen palveluntarjoajan kautta, joten se ei voi etsiä autoja tällä kirjautumisella.";
 
 "hub.signIn.discovery.settingsInvalid" = "Olet kirjautunut sisään, mutta tämän Hubin Owner API -osoite ei ole Teslan, joten Hub ei pyytänyt autojasi. Korjaa osoite ja kirjaudu sitten sisään Teslan kautta uudelleen.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Teslan kirjautuminen avautuu vain keruuikkunan ollessa auki. Tämän ikkunan sulkeminen jättää Hubin käyntiin.";
 "hub.signIn.pageSubtitle" = "Kirjaudu sisään Teslan kautta, kun keruuikkuna on auki.";
 "hub.signIn.privacy" = "Tesla-salasanasi menee vain Teslalle. Hub pitää oman kirjautumisensa salattuna tässä Macissa.";
-"hub.signIn.fleetDetail" = "Teslan virallinen suoratoistorajapinta omalla Fleet API -sovelluksellasi.";
 "hub.signIn.done" = "Valmis";
 
 "hub.signIn.windowFaulted" = "Hubin keruuikkuna tarvitsee uuden luottamusasiakirjan ennen kuin se voi avautua, joten Teslan kirjautuminen ei ole käytettävissä. Mitään ei muutettu.";

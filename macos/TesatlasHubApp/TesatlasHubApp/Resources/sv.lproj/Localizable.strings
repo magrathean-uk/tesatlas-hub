@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ får inte vara tom och måste vara en absolut sökväg.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@ får inte innehålla relativa sökvägskomponenter.";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@ måste vara fixture, standalone eller edge.";
-"hub.DevelopmentHubRuntime.172.102" = "Utvecklingsloggens mapp kunde inte öppnas på ett säkert sätt: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "Kontrollfilen för historikläget är osäker eller inte tillgänglig.";
 "hub.DevelopmentHubRuntime.182.103" = "Utvecklingsloggens mapp ändrades under förberedelsen: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "Utvecklingsloggen kunde inte öppnas på ett säkert sätt: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "PostgreSQL-källan måste innehålla schemat postgres eller postgresql, en värd och ett databasnamn.";
 "hub.HubController.1869.659" = "PostgreSQL-källan får inte innehålla ett lösenord. Använd fältet för lösenordsfilen.";
 "hub.HubController.1966.689" = "Konfigurationen av Fleet misslyckades: %1$@ Återställningen av Hub-konfigurationen misslyckades också: %2$@";
-"hub.HubController.2051.701" = "Konfigurationen av Fleet misslyckades: %1$@ Omstarten av Hub misslyckades också: %2$@";
-"hub.HubController.2096.708" = "Fleet-autentiseringsuppgifterna är ofullständiga eller ogiltiga.";
-"hub.HubController.2107.714" = "Det gick inte att koda Fleet-autentiseringsuppgifterna.";
-"hub.HubController.2200.747" = "Tesla-konfigurationen misslyckades: %1$@ Återställningen av Hub-konfigurationen misslyckades också: %2$@";
-"hub.HubController.2268.756" = "%1$@: %2$@ Återställningen av Hub-konfigurationen misslyckades också: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@ Omstarten av Hub misslyckades också: %3$@";
-"hub.HubController.2292.760" = "Tesla-konfigurationen misslyckades";
 "hub.HubController.2341.768" = "Det gick inte att koda Tesla-inloggningsuppgifterna.";
 "hub.HubController.2346.772" = "Tesla-fordonets ID måste vara positivt.";
-"hub.HubController.2374.779" = "Resultatet av bytet av Tesla-anslutningsmetod måste verifieras. Hub-tjänsten förblir stoppad. Kör diagnostik innan du försöker igen. %1$@";
 "hub.HubController.2385.784" = "Logga in på Tesla igen i källprogrammet och försök sedan importera igen.";
 "hub.HubController.2389.785" = "Källprogramimporten misslyckades. Försök importera igen.";
 "hub.HubController.2457.838" = "Slutför källprogramöverlämningen innan du startar Hub.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "Senaste aktiviteten";
 "hub.HubDashboardView.192.1369" = "Datamapp";
 "hub.HubDashboardView.20.1339" = "Förbereder insamling av fordonsdata.";
-"hub.HubDashboardView.201.1372" = "Dina data stannar på den här Macen.";
 "hub.HubDashboardView.21.1340" = "Slutför pågående arbete och stoppar Hub säkert.";
 "hub.HubDashboardView.22.1341" = "Startar om bakgrundstjänsten.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "Senaste Hub-händelserna på den här Macen.";
 "hub.HubNavigationBar.349.1479" = "Sök bland aktiviteter";
 "hub.HubNavigationBar.354.1480" = "Öppna loggar…";
-"hub.HubNavigationBar.378.1483" = "Senaste";
 "hub.HubNavigationBar.385.1485" = "Känsliga värden maskeras i loggarna.";
 "hub.HubNavigationBar.418.1488" = "Ingen aktivitet nyligen";
 "hub.HubNavigationBar.418.1489" = "Inga matchande händelser";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "Om lagrad telemetri är aktuell, cachelagrad eller okänd";
 "hub.HubVehicleViews.31.1623" = "Fordonskommandon är tillgängliga när Hub ansluter via Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Inga konfigurerade fordon";
-"hub.HubVehicleViews.410.1679" = "Kommandon kräver alltid bekräftelse innan de skickas.";
 "hub.HubVehicleViews.469.1683" = "Dina konfigurerade fordon.";
 "hub.HubVehicleViews.500.1685" = "Anslut ett Tesla-konto och starta Hub för att se fordon här.";
 "hub.HubVehicleViews.access_group" = "Åtkomst";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "Fyll i alla fält";
 "hub.ImportSheetController.149.1710" = "Källa, bil-ID och lösenordsfil krävs.";
 "hub.ImportSheetController.156.1711" = "Bekräfta källprogramversion";
-"hub.ImportSheetController.17.1690" = "Jag bekräftar att den här databasen tillhör version 4.5.0 eller senare av källprogrammet";
 "hub.ImportSheetController.26.1691" = "Importera historik";
-"hub.ImportSheetController.49.1693" = "Kopiera data från PostgreSQL-källdatabasen till Tesatlas Hub.";
 "hub.ImportSheetController.64.1694" = "PostgreSQL-källa";
 "hub.ImportSheetController.65.1695" = "Bil-ID";
 "hub.ImportSheetController.69.1697" = "Lösenordsfil";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Hub-konfigurationen pågår";
 "hub.OnboardingWindowController.1251.2035" = "Visa loggar";
 "hub.OnboardingWindowController.1323.2037" = "Ansluter…";
-"hub.OnboardingWindowController.1324.2038" = "Ansluter säkert till källprogrammet";
 "hub.OnboardingWindowController.1354.2041" = "Kom igång";
-"hub.OnboardingWindowController.1355.2042" = "Konfigurera Fleet";
 "hub.OnboardingWindowController.1359.2044" = "Importera historik";
 "hub.OnboardingWindowController.1359.2045" = "Kontrollera ögonblicksbilden";
 "hub.OnboardingWindowController.1362.2046" = "Importera data";
 "hub.OnboardingWindowController.1362.2047" = "Anslut till servern";
-"hub.OnboardingWindowController.1471.2059" = "Fyll i alla fält för Fleet-klient-ID, token, region och utgångstid.";
 "hub.OnboardingWindowController.1631.2105" = "Ange källprogramservern, SSH-användaren och porten.";
 "hub.OnboardingWindowController.168.1852" = "Fortsätt";
 "hub.OnboardingWindowController.1691.2113" = "En schemakontroll kan inte fastställa källprogrammets version. Bekräfta att servern som körs använder version 4.5.0 eller senare och fortsätt sedan.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "Välj SSH-nyckel";
 "hub.OnboardingWindowController.1981.2148" = "Välj nyckel";
 "hub.OnboardingWindowController.200.1857" = "Använd en lokal PostgreSQL-ögonblicksbild (endast historik)";
-"hub.OnboardingWindowController.203.1858" = "Jag bekräftar att den här servern kör källprogrammet 4.5.0 eller senare";
 "hub.OnboardingWindowController.252.1859" = "Den föregående importen slutfördes inte. Kontrollera källprogrammet och kör importen igen.";
 "hub.OnboardingWindowController.292.1862" = "Redo att importera.";
 "hub.OnboardingWindowController.298.1866" = "Anslutningen till källprogrammet misslyckades";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "Nordamerika och Asien-Stillahavsområdet";
 "hub.OnboardingWindowController.441.1895" = "SSH-nyckel";
 "hub.OnboardingWindowController.446.1897" = "Den här användaren behöver sudo för att läsa källdatabasen";
-"hub.OnboardingWindowController.474.1900" = "Åtkomsttoken";
 "hub.OnboardingWindowController.475.1901" = "Lokal PostgreSQL-URL utan lösenord";
 "hub.OnboardingWindowController.477.1903" = "PostgreSQL-lösenordsfil med behörighet endast för ägaren";
-"hub.OnboardingWindowController.481.1904" = "Förnyelsetoken";
 "hub.OnboardingWindowController.482.1905" = "Tesla-appens klient-ID";
 "hub.OnboardingWindowController.486.1909" = "Valfritt — använder SSH-agenten eller standardnycklarna";
 "hub.OnboardingWindowController.487.1910" = "SSH-lösenord";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Välkommen till Tesatlas Hub";
 "hub.OnboardingWindowController.589.1918" = "Hur vill du börja?";
 "hub.OnboardingWindowController.590.1919" = "Välj hur Hub ska ansluta";
-"hub.OnboardingWindowController.591.1920" = "Konfigurera Fleet Telemetry";
 "hub.OnboardingWindowController.592.1921" = "Logga in med Tesla";
 "hub.OnboardingWindowController.593.1922" = "Importera historik…";
 "hub.OnboardingWindowController.594.1923" = "Kontrollerar Hub";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "Din egen datainsamlare för Tesla-telemetri körs privat på den här Macen.";
 "hub.OnboardingWindowController.604.1927" = "Konfigurera en ny Hub eller för över historiken från källprogrammet.";
 "hub.OnboardingWindowController.606.1928" = "Logga in med ditt Tesla-ägarkonto för att komma igång.";
-"hub.OnboardingWindowController.608.1929" = "Skapa en Tesla Fleet-app och klistra sedan in autentiseringsuppgifterna nedan.";
 "hub.OnboardingWindowController.612.1931" = "Anslut till källprogramservern för att importera dess fordonshistorik.";
 "hub.OnboardingWindowController.614.1932" = "Kontrollerar att allt är korrekt konfigurerat.";
 "hub.OnboardingWindowController.617.1933" = "Källprogramhistoriken har importerats till Hub.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "Ny installation";
 "hub.OnboardingWindowController.737.1953" = "Börja med en ny databas.";
 "hub.OnboardingWindowController.741.1955" = "Ta med din befintliga fordonshistorik.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "Ägarinloggning";
 "hub.OnboardingWindowController.753.1959" = "Logga in med Tesla. Hub behåller sin egen inloggning.";
-"hub.OnboardingWindowController.760.1960" = "Skapa en Tesla Fleet-app";
 "hub.OnboardingWindowController.771.1964" = "Klient-ID";
-"hub.OnboardingWindowController.774.1967" = "Löper ut om";
-"hub.OnboardingWindowController.776.1968" = "Autentiseringsuppgifter krypteras på den här Macen";
 "hub.OnboardingWindowController.790.1972" = "Inloggning är inte tillgänglig än: den här Hub har inga inloggningsvärden för Owner API. Ingenting ändrades.";
 "hub.OnboardingWindowController.822.1978" = "Port";
 "hub.OnboardingWindowController.832.1980" = "SSH-användare";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "Kina";
 "hub.OnboardingWindowController.password_label" = "Lösenord";
 "hub.OnboardingWindowController.region_label" = "Region";
-"hub.OnboardingWindowController.seconds_unit" = "sekunder";
 "hub.OnboardingWindowController.server_label" = "Server";
 "hub.ServiceDetailsWindowController.104.2180" = "Tjänstedetaljer";
 "hub.ServiceDetailsWindowController.105.2181" = "Granska och hantera den lokala Hub-tjänsten.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla returnerade en ofullständig återkoppling efter inloggningen.";
 "hub.TeslaAuthWindowController.34.2239" = "Inloggningstillståndet från Tesla stämde inte. Starta inloggningen igen.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla returnerade en ogiltig utfärdare för kontot.";
-"hub.TeslaAuthWindowController.358.html_progress" = "Slutför säker Tesla-inloggning…";
 "hub.SourceServerImporter.34.2284" = "Kod: %1$@";
 "hub.SourceServerImporter.428.2461" = "Källprogramservern returnerade ofullständiga konfigurationsuppgifter.";
 "hub.SourceServerImporter.691.2530" = "Kontrollera serveruppgifterna";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "insamlingsanspråket förlorades";
 
-"hub.collection.fleet" = "Parkerad: ingen Fleet-åtgärd är tillgänglig";
 
 "hub.collection.signInUnavailable" = "Inloggning är inte tillgänglig på den här Hubben";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "Du är inloggad, men insamlingsfönstret stängdes innan Hubben hann hitta dina bilar. Öppna ett fönster och försök sedan hitta bilar igen.";
 
-"hub.signIn.discovery.providerParked" = "Du är inloggad, men den här Hubben samlar in via en annan leverantör och kan därför inte hitta bilar med den här inloggningen.";
 
 "hub.signIn.discovery.settingsInvalid" = "Du är inloggad, men Owner API-adressen för den här Hubben är inte Teslas, så Hubben bad inte om dina bilar. Rätta adressen och logga sedan in med Tesla igen.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Inloggning hos Tesla öppnas bara medan ett insamlingsfönster är öppet. Om du stänger det här fönstret fortsätter Hub att köras.";
 "hub.signIn.pageSubtitle" = "Logga in med Tesla medan ett insamlingsfönster är öppet.";
 "hub.signIn.privacy" = "Ditt Tesla-lösenord går bara till Tesla. Hub har sin egen inloggning, krypterad på den här Macen.";
-"hub.signIn.fleetDetail" = "Teslas officiella strömnings-API, med din egen Fleet API-app.";
 "hub.signIn.done" = "Klart";
 
 "hub.signIn.windowFaulted" = "Hubs insamlingsfönster behöver ett nytt förtroendedokument innan det kan öppnas, så Tesla-inloggning är inte tillgänglig. Inget har ändrats.";

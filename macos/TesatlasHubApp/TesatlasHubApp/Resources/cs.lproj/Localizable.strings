@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ musí být neprázdná absolutní cesta.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@ nesmí obsahovat relativní části cesty.";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@ musí mít jednu z hodnot fixture, standalone nebo edge.";
-"hub.DevelopmentHubRuntime.172.102" = "Adresář vývojových protokolů nelze bezpečně otevřít: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "Řídicí soubor režimu pouze pro historii není bezpečný nebo není dostupný.";
 "hub.DevelopmentHubRuntime.182.103" = "Adresář vývojových protokolů se během přípravy změnil: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "Vývojový protokol nelze bezpečně otevřít: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "Zdroj PostgreSQL musí obsahovat schéma postgres nebo postgresql, hostitele a název databáze.";
 "hub.HubController.1869.659" = "Zdroj PostgreSQL nesmí obsahovat heslo. Použijte pole pro soubor s heslem.";
 "hub.HubController.1966.689" = "Nastavení Tesla Fleet selhalo: %1$@. Obnovení konfigurace Hubu také selhalo: %2$@";
-"hub.HubController.2051.701" = "Nastavení Tesla Fleet selhalo: %1$@. Restart Hubu také selhal: %2$@";
-"hub.HubController.2096.708" = "Přihlašovací údaje k Tesla Fleet jsou neúplné nebo neplatné.";
-"hub.HubController.2107.714" = "Přihlašovací údaje k Tesla Fleet se nepodařilo zakódovat.";
-"hub.HubController.2200.747" = "Nastavení Tesly selhalo: %1$@. Obnovení konfigurace Hubu také selhalo: %2$@";
-"hub.HubController.2268.756" = "%1$@: %2$@. Obnovení konfigurace Hubu také selhalo: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@. Restart Hubu také selhal: %3$@";
-"hub.HubController.2292.760" = "Nastavení Tesly selhalo";
 "hub.HubController.2341.768" = "Přihlašovací údaje k účtu Tesla se nepodařilo zakódovat.";
 "hub.HubController.2346.772" = "ID vozidla Tesla musí být kladné číslo.";
-"hub.HubController.2374.779" = "Výsledek přepnutí poskytovatele Tesla je třeba ověřit. Hub zůstává zastavený; před opakováním spusťte diagnostiku. %1$@";
 "hub.HubController.2385.784" = "Znovu se přihlaste k Tesle ve zdrojové aplikaci a potom import spusťte znovu.";
 "hub.HubController.2389.785" = "Import ze zdrojové aplikace selhal; spusťte jej znovu.";
 "hub.HubController.2457.838" = "Než spustíte Hub, dokončete předání zdrojové aplikace.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "Nedávná aktivita";
 "hub.HubDashboardView.192.1369" = "Složka s daty";
 "hub.HubDashboardView.20.1339" = "Připravuje se sběr dat z vozidla.";
-"hub.HubDashboardView.201.1372" = "Vaše data zůstávají na tomto Macu.";
 "hub.HubDashboardView.21.1340" = "Dokončuje se probíhající práce a služba se bezpečně zastavuje.";
 "hub.HubDashboardView.22.1341" = "Restartuje se služba na pozadí.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "Nedávné události Hubu na tomto Macu.";
 "hub.HubNavigationBar.349.1479" = "Hledat v aktivitě";
 "hub.HubNavigationBar.354.1480" = "Otevřít protokoly…";
-"hub.HubNavigationBar.378.1483" = "Nedávné";
 "hub.HubNavigationBar.385.1485" = "Citlivé hodnoty jsou v protokolech skryté.";
 "hub.HubNavigationBar.418.1488" = "Žádná nedávná aktivita";
 "hub.HubNavigationBar.418.1489" = "Žádné odpovídající události";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "Zda jsou uložená telemetrická data aktuální, uložená v mezipaměti, nebo neznámá";
 "hub.HubVehicleViews.31.1623" = "Příkazy pro vozidlo jsou dostupné, když se Hub připojí přes Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Žádná nakonfigurovaná vozidla";
-"hub.HubVehicleViews.410.1679" = "Před odesláním každého příkazu se vždy zobrazí žádost o potvrzení.";
 "hub.HubVehicleViews.469.1683" = "Vaše nakonfigurovaná vozidla.";
 "hub.HubVehicleViews.500.1685" = "Připojte účet Tesla a spusťte Hub, aby se zde zobrazila vozidla.";
 "hub.HubVehicleViews.access_group" = "Přístup";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "Vyplňte všechna pole.";
 "hub.ImportSheetController.149.1710" = "Je nutné zadat zdroj, ID vozidla a soubor s heslem.";
 "hub.ImportSheetController.156.1711" = "Potvrďte verzi zdrojové aplikace";
-"hub.ImportSheetController.17.1690" = "Potvrzuji, že tato databáze patří k verzi zdrojové aplikace 4.5.0 nebo novější.";
 "hub.ImportSheetController.26.1691" = "Importovat historii";
-"hub.ImportSheetController.49.1693" = "Zkopírujte data ze zdrojové databáze PostgreSQL do Tesatlas Hub.";
 "hub.ImportSheetController.64.1694" = "Zdroj PostgreSQL";
 "hub.ImportSheetController.65.1695" = "ID vozidla";
 "hub.ImportSheetController.69.1697" = "Soubor s heslem";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Probíhá nastavování Hubu";
 "hub.OnboardingWindowController.1251.2035" = "Zobrazit protokoly";
 "hub.OnboardingWindowController.1323.2037" = "Připojování…";
-"hub.OnboardingWindowController.1324.2038" = "Zabezpečené připojování k zdrojové aplikaci";
 "hub.OnboardingWindowController.1354.2041" = "Začít";
-"hub.OnboardingWindowController.1355.2042" = "Nastavit Tesla Fleet";
 "hub.OnboardingWindowController.1359.2044" = "Importovat historii";
 "hub.OnboardingWindowController.1359.2045" = "Zkontrolovat snímek databáze";
 "hub.OnboardingWindowController.1362.2046" = "Importovat data";
 "hub.OnboardingWindowController.1362.2047" = "Připojit k serveru";
-"hub.OnboardingWindowController.1471.2059" = "Vyplňte ID klienta Fleet, token, oblast a dobu platnosti.";
 "hub.OnboardingWindowController.1631.2105" = "Zadejte server zdrojové aplikace, uživatele SSH a port.";
 "hub.OnboardingWindowController.168.1852" = "Pokračovat";
 "hub.OnboardingWindowController.1691.2113" = "Kontrola schématu nedokáže určit verzi zdrojové aplikace. Potvrďte, že na serveru běží zdrojová aplikace verze 4.5.0 nebo novější, a potom pokračujte.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "Vyberte klíč SSH";
 "hub.OnboardingWindowController.1981.2148" = "Vybrat klíč";
 "hub.OnboardingWindowController.200.1857" = "Použít místní snímek PostgreSQL (pouze historie)";
-"hub.OnboardingWindowController.203.1858" = "Potvrzuji, že na tomto serveru běží zdrojová aplikace verze 4.5.0 nebo novější.";
 "hub.OnboardingWindowController.252.1859" = "Předchozí import nebyl dokončen. Zkontrolujte zdrojovou aplikaci a spusťte import znovu.";
 "hub.OnboardingWindowController.292.1862" = "Připraveno k importu.";
 "hub.OnboardingWindowController.298.1866" = "Připojení k zdrojové aplikaci selhalo";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "Severní Amerika a Asie a Tichomoří";
 "hub.OnboardingWindowController.441.1895" = "Klíč SSH";
 "hub.OnboardingWindowController.446.1897" = "Tento uživatel potřebuje oprávnění sudo ke čtení zdrojové databáze.";
-"hub.OnboardingWindowController.474.1900" = "Přístupový token";
 "hub.OnboardingWindowController.475.1901" = "Místní URL PostgreSQL bez hesla";
 "hub.OnboardingWindowController.477.1903" = "Soubor s heslem PostgreSQL přístupný pouze vlastníkovi";
-"hub.OnboardingWindowController.481.1904" = "Obnovovací token";
 "hub.OnboardingWindowController.482.1905" = "ID klientské aplikace Tesla";
 "hub.OnboardingWindowController.486.1909" = "Volitelné — použije se agent SSH nebo výchozí klíče";
 "hub.OnboardingWindowController.487.1910" = "Heslo SSH";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Vítejte v Tesatlas Hub";
 "hub.OnboardingWindowController.589.1918" = "Jak chcete začít?";
 "hub.OnboardingWindowController.590.1919" = "Vyberte, jak se Hub připojí";
-"hub.OnboardingWindowController.591.1920" = "Nastavit Fleet Telemetry";
 "hub.OnboardingWindowController.592.1921" = "Přihlásit se k Tesle";
 "hub.OnboardingWindowController.593.1922" = "Importovat historii…";
 "hub.OnboardingWindowController.594.1923" = "Kontrola Hubu";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "Váš vlastní Hub pro sběr telemetrie Tesla, který běží soukromě na tomto Macu.";
 "hub.OnboardingWindowController.604.1927" = "Nastavte nový Hub nebo do něj přeneste historii ze zdrojové aplikace.";
 "hub.OnboardingWindowController.606.1928" = "Začněte přihlášením k účtu majitele Tesly.";
-"hub.OnboardingWindowController.608.1929" = "Vytvořte aplikaci Tesla Fleet a níže vložte její přihlašovací údaje.";
 "hub.OnboardingWindowController.612.1931" = "Připojte se k serveru zdrojové aplikace a importujte historii vozidla.";
 "hub.OnboardingWindowController.614.1932" = "Ověřujeme, že je vše správně propojeno.";
 "hub.OnboardingWindowController.617.1933" = "Vaše historie zdrojové aplikace byla importována do Hubu.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "Nová instalace";
 "hub.OnboardingWindowController.737.1953" = "Začněte s prázdnou databází.";
 "hub.OnboardingWindowController.741.1955" = "Přeneste svou stávající historii vozidla.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "Přihlášení majitele";
 "hub.OnboardingWindowController.753.1959" = "Přihlaste se k Tesle. Hub si ponechává vlastní přihlášení.";
-"hub.OnboardingWindowController.760.1960" = "Vytvořit aplikaci Tesla Fleet";
 "hub.OnboardingWindowController.771.1964" = "ID klienta";
-"hub.OnboardingWindowController.774.1967" = "Platnost";
-"hub.OnboardingWindowController.776.1968" = "Přihlašovací údaje jsou na tomto Macu šifrovány";
 "hub.OnboardingWindowController.790.1972" = "Přihlášení zatím není k dispozici: tento Hub nemá přihlašovací hodnoty pro Owner API. Nic se nezměnilo.";
 "hub.OnboardingWindowController.822.1978" = "Port";
 "hub.OnboardingWindowController.832.1980" = "Uživatel SSH";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "Čína";
 "hub.OnboardingWindowController.password_label" = "Heslo";
 "hub.OnboardingWindowController.region_label" = "Oblast";
-"hub.OnboardingWindowController.seconds_unit" = "s";
 "hub.OnboardingWindowController.server_label" = "Server";
 "hub.ServiceDetailsWindowController.104.2180" = "Podrobnosti služby";
 "hub.ServiceDetailsWindowController.105.2181" = "Prohlédněte si místní službu Hub a spravujte ji.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla vrátila neúplnou přihlašovací odpověď.";
 "hub.TeslaAuthWindowController.34.2239" = "Stav přihlášení k Tesle se neshoduje. Spusťte přihlášení znovu.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla vrátila neplatného vydavatele účtu.";
-"hub.TeslaAuthWindowController.358.html_progress" = "Dokončování zabezpečeného přihlášení k Tesle…";
 "hub.SourceServerImporter.34.2284" = "Kód: %1$@";
 "hub.SourceServerImporter.428.2461" = "Server zdrojové aplikace vrátil neúplné údaje pro nastavení.";
 "hub.SourceServerImporter.691.2530" = "Zkontrolujte údaje o serveru";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "nárok na sběr byl ztracen";
 
-"hub.collection.fleet" = "Pozastaveno: není dostupná žádná akce Fleet";
 
 "hub.collection.signInUnavailable" = "Přihlášení není na tomto Hubu dostupné";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "Jste přihlášeni, ale okno sběru se zavřelo dříve, než Hub stihl najít vaše auta. Otevřete okno a poté zkuste auta vyhledat znovu.";
 
-"hub.signIn.discovery.providerParked" = "Jste přihlášeni, ale tento Hub sbírá data přes jiného poskytovatele, takže s tímto přihlášením nemůže auta vyhledat.";
 
 "hub.signIn.discovery.settingsInvalid" = "Jste přihlášeni, ale adresa Owner API tohoto Hubu není adresa Tesly, proto Hub vaše auta nevyžádal. Opravte adresu a poté se znovu přihlaste k Tesle.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Přihlášení k Tesle se otevře jen během okna sběru. Zavřením tohoto okna Hub zůstane spuštěný.";
 "hub.signIn.pageSubtitle" = "Přihlaste se k Tesle, dokud je otevřené okno sběru.";
 "hub.signIn.privacy" = "Vaše heslo k Tesle jde jen Tesle. Hub si ponechává vlastní přihlášení, šifrované na tomto Macu.";
-"hub.signIn.fleetDetail" = "Oficiální streamovací API společnosti Tesla s vaší vlastní aplikací Fleet API.";
 "hub.signIn.done" = "Hotovo";
 
 "hub.signIn.windowFaulted" = "Sběrné okno Hubu potřebuje před otevřením nový dokument důvěry, proto přihlášení k Tesle není k dispozici. Nic se nezměnilo.";

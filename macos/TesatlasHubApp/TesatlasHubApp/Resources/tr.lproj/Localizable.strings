@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ boş olmayan mutlak bir yol olmalıdır.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@ göreli yol bileşenleri içermemelidir.";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@ fixture, standalone veya edge olmalıdır.";
-"hub.DevelopmentHubRuntime.172.102" = "Geliştirme günlüğü dizini güvenli biçimde açılamıyor: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "Yalnızca geçmiş modunu denetleyen kontrol dosyası güvenli değil veya erişilemiyor.";
 "hub.DevelopmentHubRuntime.182.103" = "Hazırlık sırasında geliştirme günlüğü dizini değişti: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "Geliştirme günlüğü güvenli biçimde açılamıyor: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "PostgreSQL kaynağında postgres veya postgresql URL şeması, sunucu adı ve veritabanı adı bulunmalıdır.";
 "hub.HubController.1869.659" = "PostgreSQL kaynağında parola bulunmamalıdır. Parola dosyası alanını kullanın.";
 "hub.HubController.1966.689" = "Fleet kurulumu başarısız oldu: %1$@. Hub yapılandırmasının kurtarılması da başarısız oldu: %2$@";
-"hub.HubController.2051.701" = "Fleet kurulumu başarısız oldu: %1$@. Hub yeniden başlatılamadı: %2$@";
-"hub.HubController.2096.708" = "Fleet kimlik bilgileri eksik veya geçersiz.";
-"hub.HubController.2107.714" = "Fleet kimlik bilgileri kodlanamadı.";
-"hub.HubController.2200.747" = "Tesla kurulumu başarısız oldu: %1$@. Hub yapılandırmasının kurtarılması da başarısız oldu: %2$@";
-"hub.HubController.2268.756" = "%1$@ başarısız oldu: %2$@. Hub yapılandırmasının kurtarılması da başarısız oldu: %3$@";
-"hub.HubController.2282.759" = "%1$@ başarısız oldu: %2$@. Hub yeniden başlatılamadı: %3$@";
-"hub.HubController.2292.760" = "Tesla kurulumu başarısız oldu";
 "hub.HubController.2341.768" = "Tesla oturum açma bilgileri kodlanamadı.";
 "hub.HubController.2346.772" = "Tesla araç kimliği pozitif olmalıdır.";
-"hub.HubController.2374.779" = "Tesla sağlayıcı değişikliğinin sonucu doğrulanmalı. Hub durdurulmuş durumda kalıyor; yeniden denemeden önce tanılamayı çalıştırın. %1$@";
 "hub.HubController.2385.784" = "Kaynak uygulamada Tesla'ya yeniden giriş yapın, ardından içe aktarmayı yeniden deneyin.";
 "hub.HubController.2389.785" = "Kaynak uygulamadan içe aktarma başarısız oldu; içe aktarmayı yeniden deneyin.";
 "hub.HubController.2457.838" = "Hub'ı başlatmadan önce kaynak uygulama devrini tamamlayın.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "Son etkinlik";
 "hub.HubDashboardView.192.1369" = "Veri Klasörü";
 "hub.HubDashboardView.20.1339" = "Araç verisi toplama hazırlanıyor.";
-"hub.HubDashboardView.201.1372" = "Verileriniz bu Mac'te kalır.";
 "hub.HubDashboardView.21.1340" = "Geçerli işler tamamlanıyor ve Hub güvenli biçimde durduruluyor.";
 "hub.HubDashboardView.22.1341" = "Arka plan hizmeti yeniden başlatılıyor.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "Bu Mac'teki son Hub etkinlikleri.";
 "hub.HubNavigationBar.349.1479" = "Etkinlikte Ara";
 "hub.HubNavigationBar.354.1480" = "Günlükleri Aç…";
-"hub.HubNavigationBar.378.1483" = "Son";
 "hub.HubNavigationBar.385.1485" = "Günlüklerde hassas değerler gizlenir.";
 "hub.HubNavigationBar.418.1488" = "Yakın zamanda etkinlik yok";
 "hub.HubNavigationBar.418.1489" = "Eşleşen etkinlik yok";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "Kaydedilen telemetrinin güncel mi, önbelleğe alınmış mı yoksa bilinmiyor mu olduğunu gösterir.";
 "hub.HubVehicleViews.31.1623" = "Hub Fleet Telemetry üzerinden bağlandığında araç komutları kullanılabilir.";
 "hub.HubVehicleViews.376.1673" = "Yapılandırılmış araç yok";
-"hub.HubVehicleViews.410.1679" = "Komutlar gönderilmeden önce her zaman onay ister.";
 "hub.HubVehicleViews.469.1683" = "Yapılandırdığınız araçlar.";
 "hub.HubVehicleViews.500.1685" = "Araçları burada görmek için bir Tesla hesabı bağlayın ve Hub'ı başlatın.";
 "hub.HubVehicleViews.access_group" = "Erişim";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "Tüm alanları doldurun";
 "hub.ImportSheetController.149.1710" = "Kaynak, araç kimliği ve parola dosyası gereklidir.";
 "hub.ImportSheetController.156.1711" = "Kaynak uygulama sürümünü onaylayın";
-"hub.ImportSheetController.17.1690" = "Bu veritabanının kaynak uygulamanın 4.5.0 veya daha yeni bir sürümüne ait olduğunu onaylıyorum";
 "hub.ImportSheetController.26.1691" = "Geçmişi İçe Aktar";
-"hub.ImportSheetController.49.1693" = "Kaynak PostgreSQL veritabanındaki verileri Tesatlas Hub'a kopyalayın.";
 "hub.ImportSheetController.64.1694" = "PostgreSQL kaynağı";
 "hub.ImportSheetController.65.1695" = "Araç Kimliği";
 "hub.ImportSheetController.69.1697" = "Parola dosyası";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Hub kurulumu sürüyor";
 "hub.OnboardingWindowController.1251.2035" = "Günlükleri Görüntüle";
 "hub.OnboardingWindowController.1323.2037" = "Bağlanıyor…";
-"hub.OnboardingWindowController.1324.2038" = "Kaynak uygulamaya güvenli bağlantı kuruluyor";
 "hub.OnboardingWindowController.1354.2041" = "Başlayın";
-"hub.OnboardingWindowController.1355.2042" = "Fleet API'yi Kur";
 "hub.OnboardingWindowController.1359.2044" = "Geçmişi İçe Aktar";
 "hub.OnboardingWindowController.1359.2045" = "Veritabanı Anlık Görüntüsünü Denetle";
 "hub.OnboardingWindowController.1362.2046" = "Verileri İçe Aktar";
 "hub.OnboardingWindowController.1362.2047" = "Sunucuya Bağlan";
-"hub.OnboardingWindowController.1471.2059" = "Fleet istemci kimliği, belirteç, bölge ve son kullanma alanlarını doldurun.";
 "hub.OnboardingWindowController.1631.2105" = "Kaynak uygulama sunucusunu, SSH kullanıcısını ve bağlantı noktasını girin.";
 "hub.OnboardingWindowController.168.1852" = "Devam Et";
 "hub.OnboardingWindowController.1691.2113" = "Şema denetimi kaynak uygulamanın sürümünü belirleyemez. Devam etmeden önce sunucuda kaynak uygulamanın 4.5.0 veya daha yeni bir sürümünün çalıştığını doğrulayın.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "SSH Anahtarı Seç";
 "hub.OnboardingWindowController.1981.2148" = "Anahtarı Seç";
 "hub.OnboardingWindowController.200.1857" = "Yerel bir PostgreSQL anlık görüntüsü kullan (yalnızca geçmiş)";
-"hub.OnboardingWindowController.203.1858" = "Bu sunucuda kaynak uygulamanın 4.5.0 veya daha yeni bir sürümünün çalıştığını onaylıyorum";
 "hub.OnboardingWindowController.252.1859" = "Önceki içe aktarma tamamlanmadı. Kaynak uygulamayı denetleyip içe aktarmayı yeniden çalıştırın.";
 "hub.OnboardingWindowController.292.1862" = "İçe aktarmaya hazır.";
 "hub.OnboardingWindowController.298.1866" = "Kaynak uygulama bağlantısı başarısız oldu";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "Kuzey Amerika ve Asya Pasifik";
 "hub.OnboardingWindowController.441.1895" = "SSH anahtarı";
 "hub.OnboardingWindowController.446.1897" = "Bu kullanıcının kaynak veritabanını okumak için sudo kullanması gerekiyor.";
-"hub.OnboardingWindowController.474.1900" = "Erişim belirteci";
 "hub.OnboardingWindowController.475.1901" = "Parola içermeyen yerel PostgreSQL URL'si";
 "hub.OnboardingWindowController.477.1903" = "Yalnızca sahibinin erişebildiği PostgreSQL parola dosyası";
-"hub.OnboardingWindowController.481.1904" = "Yenileme belirteci";
 "hub.OnboardingWindowController.482.1905" = "Tesla uygulama istemci kimliği";
 "hub.OnboardingWindowController.486.1909" = "İsteğe bağlı — SSH aracısını veya varsayılan anahtarları kullanır";
 "hub.OnboardingWindowController.487.1910" = "SSH parolası";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Tesatlas Hub'a Hoş Geldiniz";
 "hub.OnboardingWindowController.589.1918" = "Nasıl başlamak istersiniz?";
 "hub.OnboardingWindowController.590.1919" = "Hub'ın nasıl bağlanacağını seçin";
-"hub.OnboardingWindowController.591.1920" = "Fleet Telemetry'yi Ayarlayın";
 "hub.OnboardingWindowController.592.1921" = "Tesla ile Oturum Aç";
 "hub.OnboardingWindowController.593.1922" = "Geçmişi İçe Aktar…";
 "hub.OnboardingWindowController.594.1923" = "Hub'ınız Denetleniyor";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "Bu Mac'te size özel çalışan Tesla telemetri toplayıcınız.";
 "hub.OnboardingWindowController.604.1927" = "Yeni bir Hub kurun veya kaynak uygulama geçmişinizi aktarın.";
 "hub.OnboardingWindowController.606.1928" = "Başlamak için Tesla sahibi hesabınızla oturum açın.";
-"hub.OnboardingWindowController.608.1929" = "Bir Tesla Fleet uygulaması oluşturun, ardından kimlik bilgilerini aşağıya yapıştırın.";
 "hub.OnboardingWindowController.612.1931" = "Araç geçmişini içe aktarmak için kaynak uygulama sunucunuza bağlanın.";
 "hub.OnboardingWindowController.614.1932" = "Her şeyin doğru yapılandırıldığını denetliyoruz.";
 "hub.OnboardingWindowController.617.1933" = "Kaynak uygulama geçmişiniz Hub'a aktarıldı.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "Yeni kurulum";
 "hub.OnboardingWindowController.737.1953" = "Yeni bir veritabanıyla başlayın.";
 "hub.OnboardingWindowController.741.1955" = "Mevcut araç geçmişinizi aktarın.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "Sahip Girişi";
 "hub.OnboardingWindowController.753.1959" = "Tesla’da oturum açın. Hub kendi oturum açma bilgilerini korur.";
-"hub.OnboardingWindowController.760.1960" = "Tesla Fleet Uygulaması Oluştur";
 "hub.OnboardingWindowController.771.1964" = "İstemci Kimliği";
-"hub.OnboardingWindowController.774.1967" = "Sona Erme Süresi";
-"hub.OnboardingWindowController.776.1968" = "Kimlik bilgileri bu Mac'te şifrelenir";
 "hub.OnboardingWindowController.790.1972" = "Oturum açma henüz kullanılamıyor: bu Hub’da Owner API oturum açma değerleri yok. Hiçbir şey değiştirilmedi.";
 "hub.OnboardingWindowController.822.1978" = "Bağlantı noktası";
 "hub.OnboardingWindowController.832.1980" = "SSH kullanıcısı";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "Çin";
 "hub.OnboardingWindowController.password_label" = "Parola";
 "hub.OnboardingWindowController.region_label" = "Bölge";
-"hub.OnboardingWindowController.seconds_unit" = "saniye";
 "hub.OnboardingWindowController.server_label" = "Sunucu";
 "hub.ServiceDetailsWindowController.104.2180" = "Hizmet ayrıntıları";
 "hub.ServiceDetailsWindowController.105.2181" = "Yerel Hub hizmetini inceleyin ve yönetin.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla eksik bir oturum açma geri çağrısı döndürdü.";
 "hub.TeslaAuthWindowController.34.2239" = "Tesla oturum açma durumu eşleşmedi. Oturum açma işlemini yeniden başlatın.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla geçersiz bir hesap sağlayıcısı bilgisi döndürdü.";
-"hub.TeslaAuthWindowController.358.html_progress" = "Güvenli Tesla oturumu tamamlanıyor…";
 "hub.SourceServerImporter.34.2284" = "Kod: %1$@";
 "hub.SourceServerImporter.428.2461" = "Kaynak uygulama sunucusu eksik kurulum bilgileri döndürdü.";
 "hub.SourceServerImporter.691.2530" = "Sunucu ayrıntılarını denetleyin";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "toplama hakkı kaybedildi";
 
-"hub.collection.fleet" = "Askıda: kullanılabilir Fleet eylemi yok";
 
 "hub.collection.signInUnavailable" = "Bu Hub'da oturum açma kullanılamıyor";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "Oturum açtınız, ancak toplama penceresi, Hub araçlarınızı bulamadan önce kapandı. Bir pencere açın, ardından araçları yeniden bulmayı deneyin.";
 
-"hub.signIn.discovery.providerParked" = "Oturum açtınız, ancak bu Hub başka bir sağlayıcıyla veri topluyor, bu yüzden bu oturumla araçları bulamaz.";
 
 "hub.signIn.discovery.settingsInvalid" = "Oturum açtınız, ancak bu Hub'ın Owner API adresi Tesla'ya ait değil, bu yüzden Hub araçlarınızı istemedi. Adresi düzeltin, ardından Tesla ile yeniden oturum açın.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Tesla ile oturum açma yalnızca bir toplama penceresi açıkken kullanılabilir. Bu pencereyi kapatmak Hub’ı çalışır durumda bırakır.";
 "hub.signIn.pageSubtitle" = "Bir toplama penceresi açıkken Tesla’da oturum açın.";
 "hub.signIn.privacy" = "Tesla parolanız yalnızca Tesla’ya gider. Hub kendi oturum açma bilgisini bu Mac’te şifrelenmiş olarak tutar.";
-"hub.signIn.fleetDetail" = "Tesla’nın resmî akış API’si, kendi Fleet API uygulamanızla.";
 "hub.signIn.done" = "Bitti";
 
 "hub.signIn.windowFaulted" = "Hub'ın toplama penceresinin açılabilmesi için yeni bir güven belgesine ihtiyacı var, bu yüzden Tesla girişi kullanılamıyor. Hiçbir şey değiştirilmedi.";

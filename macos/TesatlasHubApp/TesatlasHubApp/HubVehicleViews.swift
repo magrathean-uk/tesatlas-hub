@@ -327,7 +327,7 @@ final class HubVehiclesView: HubSurfaceView {
         selector.target = self
         selector.action = #selector(selectionChanged)
         selector.controlSize = .large
-        selector.setAccessibilityLabel("Selected vehicle")
+        selector.setAccessibilityLabel(HubL10n.text("hub.vehicles.selected", fallback: "Selected vehicle"))
         selector.widthAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
         let header = NSStackView(views: [tile, copy, NSView(), selector])
         header.alignment = .centerY
@@ -388,7 +388,7 @@ final class HubVehiclesView: HubSurfaceView {
             selectedVehicleID = snapshot.controlVehicleID ?? vehicles.first?.id
         }
         statusUnavailable = snapshot.statusUnavailable
-        countLabel.stringValue = vehicles.isEmpty && statusUnavailable ? "Vehicle status unavailable" : vehicles.isEmpty
+        countLabel.stringValue = vehicles.isEmpty && statusUnavailable ? Self.statusUnavailableTitle : vehicles.isEmpty
             ? HubL10n.text("hub.HubVehicleViews.376.1673", fallback: "No configured vehicles")
             : HubL10n.text("hub.HubVehicleViews.469.1683", fallback: "Your configured vehicles.")
         selector.removeAllItems()
@@ -401,6 +401,10 @@ final class HubVehiclesView: HubSurfaceView {
         // can still be selected here.
         selector.isEnabled = (enabled || provider != .fleet) && vehicles.count > 1
         updateDetail()
+    }
+
+    static var statusUnavailableTitle: String {
+        HubL10n.text("hub.vehicles.statusUnavailable", fallback: "Vehicle status unavailable")
     }
 
     func selectVehicle(id: UUID) {
@@ -422,8 +426,8 @@ final class HubVehiclesView: HubSurfaceView {
         let selected = vehicles.first { $0.id == selectedVehicleID }
         detailCard.apply(vehicle: selected, allVehicles: selected.map { [$0] } ?? [],
                          provider: provider, enabled: commandsEnabled,
-                         emptyTitle: statusUnavailable ? "Vehicle status unavailable" : HubL10n.text("hub.HubDashboardView.430.1384", fallback: "No vehicles yet"),
-                         emptyStatus: statusUnavailable ? "Hub has not returned a status report. Existing stored data has not been removed." : HubL10n.text("hub.HubVehicleViews.500.1685", fallback: "Connect a Tesla account and start Hub to see vehicles here."))
+                         emptyTitle: statusUnavailable ? Self.statusUnavailableTitle : HubL10n.text("hub.HubDashboardView.430.1384", fallback: "No vehicles yet"),
+                         emptyStatus: statusUnavailable ? HubL10n.text("hub.vehicles.statusUnavailableDetail", fallback: "Hub has not returned a status report. Existing stored data has not been removed.") : HubL10n.text("hub.HubVehicleViews.500.1685", fallback: "Connect a Tesla account and start Hub to see vehicles here."))
     }
 
     @available(*, unavailable)

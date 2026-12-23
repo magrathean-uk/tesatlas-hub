@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ verður að vera algild slóð og má ekki vera tóm.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@ má ekki innihalda afstæða slóðarhluta.";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@ verður að vera fixture, standalone eða edge.";
-"hub.DevelopmentHubRuntime.172.102" = "Ekki er hægt að opna annálamöppu þróunarútgáfunnar á öruggan hátt: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "Stýrifærsla fyrir ferilsöfnun eingöngu er óörugg eða ekki tiltæk.";
 "hub.DevelopmentHubRuntime.182.103" = "Mappa þróunarannála breyttist við undirbúning: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "Ekki er hægt að opna þróunarannálinn á öruggan hátt: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "PostgreSQL-gagnagjafi verður að innihalda slóðarskemuna postgres eða postgresql, hýsil og heiti gagnagrunns.";
 "hub.HubController.1869.659" = "PostgreSQL-gagnagjafinn má ekki innihalda lykilorð. Notaðu reitinn fyrir lykilorðaskrá.";
 "hub.HubController.1966.689" = "Uppsetning Fleet mistókst: %1$@. Einnig mistókst að endurheimta stillingar Hub: %2$@";
-"hub.HubController.2051.701" = "Uppsetning Fleet mistókst: %1$@. Einnig mistókst að endurræsa Hub: %2$@";
-"hub.HubController.2096.708" = "Fleet-aðgangsupplýsingar eru ófullnægjandi eða ógildar.";
-"hub.HubController.2107.714" = "Ekki tókst að kóða Fleet-aðgangsupplýsingar.";
-"hub.HubController.2200.747" = "Uppsetning Tesla mistókst: %1$@. Einnig mistókst að endurheimta stillingar Hub: %2$@";
-"hub.HubController.2268.756" = "%1$@: %2$@. Einnig mistókst að endurheimta stillingar Hub: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@. Einnig mistókst að endurræsa Hub: %3$@";
-"hub.HubController.2292.760" = "Uppsetning Tesla mistókst";
 "hub.HubController.2341.768" = "Ekki tókst að kóða Tesla-innskráningarupplýsingar.";
 "hub.HubController.2346.772" = "Tesla-auðkenni ökutækis verður að vera jákvætt.";
-"hub.HubController.2374.779" = "Staðfesta þarf niðurstöðu skipta um Tesla-gagnaveitu. Hub er áfram stöðvaður; keyrðu greiningu áður en þú reynir aftur. %1$@";
 "hub.HubController.2385.784" = "Skráðu þig aftur inn á Tesla í upprunaforritinu og reyndu síðan innflutninginn aftur.";
 "hub.HubController.2389.785" = "Innflutningur úr upprunaforritinu mistókst; reyndu innflutninginn aftur.";
 "hub.HubController.2457.838" = "Ljúktu afhendingu frá upprunaforritinu áður en þú ræsir Hub.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "Nýleg virkni";
 "hub.HubDashboardView.192.1369" = "Gagnamappa";
 "hub.HubDashboardView.20.1339" = "Undirbý gagnasöfnun frá ökutækjum.";
-"hub.HubDashboardView.201.1372" = "Gögnin þín eru áfram á þessum Mac.";
 "hub.HubDashboardView.21.1340" = "Lýkur núverandi vinnu og stöðvast á öruggan hátt.";
 "hub.HubDashboardView.22.1341" = "Endurræsi bakgrunnsþjónustuna.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "Nýlegir Hub-atburðir á þessum Mac.";
 "hub.HubNavigationBar.349.1479" = "Leita í virkni";
 "hub.HubNavigationBar.354.1480" = "Opna annála…";
-"hub.HubNavigationBar.378.1483" = "Nýlegt";
 "hub.HubNavigationBar.385.1485" = "Viðkvæm gildi eru afmáð úr annálum.";
 "hub.HubNavigationBar.418.1488" = "Engin nýleg virkni";
 "hub.HubNavigationBar.418.1489" = "Engir samsvarandi atburðir";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "Hvort vistuð fjarmæligögn eru núverandi, úr skyndiminni eða óþekkt";
 "hub.HubVehicleViews.31.1623" = "Skipanir fyrir ökutæki eru tiltækar þegar Hub tengist í gegnum Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Engin ökutæki eru stillt";
-"hub.HubVehicleViews.410.1679" = "Alltaf er beðið um staðfestingu áður en skipanir eru sendar.";
 "hub.HubVehicleViews.469.1683" = "Ökutæki sem þú hefur stillt.";
 "hub.HubVehicleViews.500.1685" = "Tengdu Tesla-reikning og ræstu Hub til að sjá ökutæki hér.";
 "hub.HubVehicleViews.access_group" = "Aðgangur";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "Fylltu út alla reiti";
 "hub.ImportSheetController.149.1710" = "Gagnagjafi, auðkenni bíls og lykilorðaskrá eru nauðsynleg.";
 "hub.ImportSheetController.156.1711" = "Staðfestu útgáfu upprunaforritsins";
-"hub.ImportSheetController.17.1690" = "Ég staðfesti að þessi gagnagrunnur sé úr útgáfu 4.5.0 eða nýrri af upprunaforritinu.";
 "hub.ImportSheetController.26.1691" = "Flytja inn feril";
-"hub.ImportSheetController.49.1693" = "Afritaðu gögn úr PostgreSQL-upprunagagnagrunninum yfir í Tesatlas Hub.";
 "hub.ImportSheetController.64.1694" = "PostgreSQL-gagnagjafi";
 "hub.ImportSheetController.65.1695" = "Auðkenni bíls";
 "hub.ImportSheetController.69.1697" = "Lykilorðaskrá";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Uppsetning Hub í gangi";
 "hub.OnboardingWindowController.1251.2035" = "Skoða annála";
 "hub.OnboardingWindowController.1323.2037" = "Tengist…";
-"hub.OnboardingWindowController.1324.2038" = "Tengist upprunaforritinu á öruggan hátt";
 "hub.OnboardingWindowController.1354.2041" = "Hefjast handa";
-"hub.OnboardingWindowController.1355.2042" = "Setja Fleet upp";
 "hub.OnboardingWindowController.1359.2044" = "Flytja inn feril";
 "hub.OnboardingWindowController.1359.2045" = "Athuga skyndimynd";
 "hub.OnboardingWindowController.1362.2046" = "Flytja inn gögn";
 "hub.OnboardingWindowController.1362.2047" = "Tengjast þjóninum";
-"hub.OnboardingWindowController.1471.2059" = "Fylltu út reitina fyrir Fleet-viðskiptavinaauðkenni, aðgangslykil, svæði og gildistíma.";
 "hub.OnboardingWindowController.1631.2105" = "Sláðu inn upprunaþjón, SSH-notanda og gátt.";
 "hub.OnboardingWindowController.168.1852" = "Halda áfram";
 "hub.OnboardingWindowController.1691.2113" = "Skemaskoðun getur ekki staðfest útgáfu upprunaforritsins. Staðfestu að keyrandi þjónn noti útgáfu 4.5.0 eða nýrri og haltu svo áfram.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "Velja SSH-lykil";
 "hub.OnboardingWindowController.1981.2148" = "Velja lykil";
 "hub.OnboardingWindowController.200.1857" = "Nota staðbundna PostgreSQL-skyndimynd (aðeins ferill)";
-"hub.OnboardingWindowController.203.1858" = "Ég staðfesti að upprunaforritið 4.5.0 eða nýrra keyri á þessum þjóni";
 "hub.OnboardingWindowController.252.1859" = "Fyrri innflutningi lauk ekki. Athugaðu upprunaforritið og reyndu innflutninginn aftur.";
 "hub.OnboardingWindowController.292.1862" = "Tilbúið til innflutnings.";
 "hub.OnboardingWindowController.298.1866" = "Tenging við upprunaforritið mistókst";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "Norður-Ameríka og Asíu-Kyrrahafssvæðið";
 "hub.OnboardingWindowController.441.1895" = "SSH-lykill";
 "hub.OnboardingWindowController.446.1897" = "Þessi notandi þarf sudo-heimild til að lesa upprunagagnagrunninn.";
-"hub.OnboardingWindowController.474.1900" = "Aðgangslykill";
 "hub.OnboardingWindowController.475.1901" = "Lykilorðslaus staðbundin PostgreSQL-slóð";
 "hub.OnboardingWindowController.477.1903" = "Lykilorðaskrá PostgreSQL sem aðeins eigandinn hefur aðgang að";
-"hub.OnboardingWindowController.481.1904" = "Endurnýjunarlykill";
 "hub.OnboardingWindowController.482.1905" = "Auðkenni Tesla-forrits (client ID)";
 "hub.OnboardingWindowController.486.1909" = "Valfrjálst — notar SSH-agent eða sjálfgefna lykla";
 "hub.OnboardingWindowController.487.1910" = "SSH-lykilorð";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Velkomin í Tesatlas Hub";
 "hub.OnboardingWindowController.589.1918" = "Hvernig viltu byrja?";
 "hub.OnboardingWindowController.590.1919" = "Veldu hvernig Hub tengist";
-"hub.OnboardingWindowController.591.1920" = "Setja Fleet Telemetry upp";
 "hub.OnboardingWindowController.592.1921" = "Skrá inn hjá Tesla";
 "hub.OnboardingWindowController.593.1922" = "Flytja inn feril…";
 "hub.OnboardingWindowController.594.1923" = "Athuga stöðu Hub";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "Þinn eigin Tesla-gagnasafnari fyrir fjarmælingar, sem keyrir staðbundið á þessum Mac.";
 "hub.OnboardingWindowController.604.1927" = "Settu upp nýjan Hub eða færðu ferilinn þinn úr upprunaforritinu.";
 "hub.OnboardingWindowController.606.1928" = "Skráðu þig inn með Tesla-eigandareikningnum þínum til að byrja.";
-"hub.OnboardingWindowController.608.1929" = "Búðu til Tesla Fleet-forrit og límdu síðan aðgangsupplýsingar þess hér að neðan.";
 "hub.OnboardingWindowController.612.1931" = "Tengstu upprunaþjóninum þínum til að flytja inn feril ökutækisins.";
 "hub.OnboardingWindowController.614.1932" = "Athuga hvort allt sé rétt tengt.";
 "hub.OnboardingWindowController.617.1933" = "Ferill upprunaforritsins hefur verið fluttur inn í Hub.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "Ný uppsetning";
 "hub.OnboardingWindowController.737.1953" = "Byrjaðu með nýjum gagnagrunni.";
 "hub.OnboardingWindowController.741.1955" = "Flytja inn fyrirliggjandi feril ökutækisins.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "Innskráning eiganda";
 "hub.OnboardingWindowController.753.1959" = "Skráðu þig inn hjá Tesla. Hub heldur sinni eigin innskráningu.";
-"hub.OnboardingWindowController.760.1960" = "Búa til Tesla Fleet-forrit";
 "hub.OnboardingWindowController.771.1964" = "Client ID";
-"hub.OnboardingWindowController.774.1967" = "Rennur út eftir";
-"hub.OnboardingWindowController.776.1968" = "Aðgangsupplýsingar eru dulkóðaðar á þessum Mac";
 "hub.OnboardingWindowController.790.1972" = "Innskráning er ekki tiltæk enn: þessi Hub er ekki með innskráningargildi fyrir Owner API. Engu var breytt.";
 "hub.OnboardingWindowController.822.1978" = "Gátt";
 "hub.OnboardingWindowController.832.1980" = "SSH-notandi";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "Kína";
 "hub.OnboardingWindowController.password_label" = "Lykilorð";
 "hub.OnboardingWindowController.region_label" = "Svæði";
-"hub.OnboardingWindowController.seconds_unit" = "sekúndur";
 "hub.OnboardingWindowController.server_label" = "Þjónn";
 "hub.ServiceDetailsWindowController.104.2180" = "Upplýsingar um þjónustu";
 "hub.ServiceDetailsWindowController.105.2181" = "Skoða og hafa umsjón með staðbundnu Hub-þjónustunni.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla skilaði ófullnægjandi innskráningarsvari.";
 "hub.TeslaAuthWindowController.34.2239" = "Staðfesting Tesla-innskráningar stóðst ekki. Byrjaðu innskráningu aftur.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla skilaði ógildum útgefanda reiknings.";
-"hub.TeslaAuthWindowController.358.html_progress" = "Lýk öruggri innskráningu hjá Tesla…";
 "hub.SourceServerImporter.34.2284" = "Kóði: %1$@";
 "hub.SourceServerImporter.428.2461" = "Upprunaþjónn skilaði ófullnægjandi uppsetningarupplýsingum.";
 "hub.SourceServerImporter.691.2530" = "Athugaðu upplýsingar um þjóninn";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "söfnunarkröfu glatað";
 
-"hub.collection.fleet" = "Í bið: engin Fleet-aðgerð er tiltæk";
 
 "hub.collection.signInUnavailable" = "Innskráning er ekki tiltæk á þessu Hub";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "Innskráningin tókst, en söfnunarglugginn lokaðist áður en Hub gat fundið bílana þína. Opnaðu glugga og reyndu svo aftur að finna bíla.";
 
-"hub.signIn.discovery.providerParked" = "Innskráningin tókst, en þetta Hub safnar gögnum með öðrum þjónustuaðila og getur því ekki fundið bíla með þessari innskráningu.";
 
 "hub.signIn.discovery.settingsInvalid" = "Innskráningin tókst, en Owner API-vistfang þessa Hub er ekki vistfang Tesla, svo Hub bað ekki um bílana þína. Lagfærðu vistfangið og skráðu þig svo aftur inn með Tesla.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Innskráning hjá Tesla opnast aðeins meðan söfnunargluggi er opinn. Ef þú lokar þessum glugga heldur Hub áfram að keyra.";
 "hub.signIn.pageSubtitle" = "Skráðu þig inn hjá Tesla á meðan söfnunargluggi er opinn.";
 "hub.signIn.privacy" = "Tesla-lykilorðið þitt fer aðeins til Tesla. Hub heldur eigin innskráningu, dulkóðaðri á þessum Mac.";
-"hub.signIn.fleetDetail" = "Opinbert streymisviðmót Tesla með þínu eigin Fleet API-forriti.";
 "hub.signIn.done" = "Lokið";
 
 "hub.signIn.windowFaulted" = "Söfnunargluggi Hub þarf nýtt traustskjal áður en hann getur opnast, svo innskráning hjá Tesla er ekki í boði. Engu var breytt.";

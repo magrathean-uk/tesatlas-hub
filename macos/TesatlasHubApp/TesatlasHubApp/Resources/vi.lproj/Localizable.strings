@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ phải là đường dẫn tuyệt đối và không được để trống.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@ không được chứa các thành phần đường dẫn tương đối.";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@ phải có giá trị fixture, standalone hoặc edge.";
-"hub.DevelopmentHubRuntime.172.102" = "Không thể mở an toàn thư mục nhật ký phát triển: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "Tệp điều khiển chế độ chỉ dành cho lịch sử không an toàn hoặc không khả dụng.";
 "hub.DevelopmentHubRuntime.182.103" = "Thư mục nhật ký phát triển đã thay đổi trong khi chuẩn bị: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "Không thể mở an toàn nhật ký phát triển: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "Nguồn PostgreSQL phải có phần scheme là postgres hoặc postgresql, cùng máy chủ và tên cơ sở dữ liệu.";
 "hub.HubController.1869.659" = "Nguồn PostgreSQL không được chứa mật khẩu. Hãy dùng trường tệp mật khẩu.";
 "hub.HubController.1966.689" = "Thiết lập Fleet không thành công: %1$@. Khôi phục cấu hình Hub cũng không thành công: %2$@.";
-"hub.HubController.2051.701" = "Thiết lập Fleet không thành công: %1$@. Khởi động lại Hub cũng không thành công: %2$@.";
-"hub.HubController.2096.708" = "Thông tin xác thực Fleet chưa đầy đủ hoặc không hợp lệ.";
-"hub.HubController.2107.714" = "Không thể chuyển thông tin xác thực Fleet sang định dạng JSON.";
-"hub.HubController.2200.747" = "Thiết lập Tesla không thành công: %1$@. Khôi phục cấu hình Hub cũng không thành công: %2$@.";
-"hub.HubController.2268.756" = "%1$@: %2$@. Khôi phục cấu hình Hub cũng không thành công: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@. Khởi động lại Hub cũng không thành công: %3$@";
-"hub.HubController.2292.760" = "Thiết lập Tesla không thành công";
 "hub.HubController.2341.768" = "Không thể chuyển thông tin xác thực đăng nhập Tesla sang định dạng JSON.";
 "hub.HubController.2346.772" = "Mã xe Tesla phải là số dương.";
-"hub.HubController.2374.779" = "Kết quả chuyển đổi nhà cung cấp Tesla cần được xác minh. Hub vẫn dừng; hãy chạy chẩn đoán trước khi thử lại. %1$@";
 "hub.HubController.2385.784" = "Đăng nhập lại tài khoản Tesla trong ứng dụng nguồn, rồi thử nhập dữ liệu lại.";
 "hub.HubController.2389.785" = "Nhập dữ liệu từ ứng dụng nguồn không thành công; hãy thử lại.";
 "hub.HubController.2457.838" = "Hoàn tất việc bàn giao ứng dụng nguồn trước khi khởi động Hub.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "Hoạt động gần đây";
 "hub.HubDashboardView.192.1369" = "Thư mục dữ liệu";
 "hub.HubDashboardView.20.1339" = "Đang chuẩn bị thu thập dữ liệu xe.";
-"hub.HubDashboardView.201.1372" = "Dữ liệu của bạn vẫn ở trên máy Mac này.";
 "hub.HubDashboardView.21.1340" = "Đang hoàn tất công việc hiện tại và dừng an toàn.";
 "hub.HubDashboardView.22.1341" = "Đang khởi động lại dịch vụ chạy nền.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "Sự kiện Hub gần đây trên máy Mac này.";
 "hub.HubNavigationBar.349.1479" = "Tìm kiếm hoạt động";
 "hub.HubNavigationBar.354.1480" = "Mở Nhật ký…";
-"hub.HubNavigationBar.378.1483" = "Gần đây";
 "hub.HubNavigationBar.385.1485" = "Các giá trị nhạy cảm được lược bỏ khỏi nhật ký.";
 "hub.HubNavigationBar.418.1488" = "Không có hoạt động gần đây";
 "hub.HubNavigationBar.418.1489" = "Không có sự kiện khớp";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "Dữ liệu đo từ xa đã lưu đang hiện tại, được lưu trong bộ nhớ đệm hay không rõ.";
 "hub.HubVehicleViews.31.1623" = "Có thể gửi lệnh cho xe khi Hub kết nối thông qua Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Chưa có xe nào được cấu hình";
-"hub.HubVehicleViews.410.1679" = "Lệnh luôn yêu cầu xác nhận trước khi gửi.";
 "hub.HubVehicleViews.469.1683" = "Các xe đã cấu hình của bạn.";
 "hub.HubVehicleViews.500.1685" = "Kết nối tài khoản Tesla và khởi động Hub để xem xe tại đây.";
 "hub.HubVehicleViews.access_group" = "Truy cập";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "Hãy điền đầy đủ các trường.";
 "hub.ImportSheetController.149.1710" = "Cần có nguồn, ID xe và tệp mật khẩu.";
 "hub.ImportSheetController.156.1711" = "Xác nhận phiên bản ứng dụng nguồn";
-"hub.ImportSheetController.17.1690" = "Tôi xác nhận cơ sở dữ liệu này thuộc về ứng dụng nguồn phiên bản 4.5.0 trở lên.";
 "hub.ImportSheetController.26.1691" = "Nhập lịch sử";
-"hub.ImportSheetController.49.1693" = "Sao chép dữ liệu từ cơ sở dữ liệu PostgreSQL nguồn vào Tesatlas Hub.";
 "hub.ImportSheetController.64.1694" = "Nguồn PostgreSQL";
 "hub.ImportSheetController.65.1695" = "ID xe";
 "hub.ImportSheetController.69.1697" = "Tệp mật khẩu";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Hub đang được thiết lập";
 "hub.OnboardingWindowController.1251.2035" = "Xem nhật ký";
 "hub.OnboardingWindowController.1323.2037" = "Đang kết nối…";
-"hub.OnboardingWindowController.1324.2038" = "Đang kết nối an toàn với ứng dụng nguồn";
 "hub.OnboardingWindowController.1354.2041" = "Bắt đầu";
-"hub.OnboardingWindowController.1355.2042" = "Thiết lập Fleet";
 "hub.OnboardingWindowController.1359.2044" = "Nhập lịch sử";
 "hub.OnboardingWindowController.1359.2045" = "Kiểm tra ảnh chụp cơ sở dữ liệu";
 "hub.OnboardingWindowController.1362.2046" = "Nhập dữ liệu";
 "hub.OnboardingWindowController.1362.2047" = "Kết nối máy chủ";
-"hub.OnboardingWindowController.1471.2059" = "Hãy điền đầy đủ ID máy khách Fleet, token, vùng và thời hạn hết hạn.";
 "hub.OnboardingWindowController.1631.2105" = "Nhập máy chủ ứng dụng nguồn, tên người dùng SSH và cổng.";
 "hub.OnboardingWindowController.168.1852" = "Tiếp tục";
 "hub.OnboardingWindowController.1691.2113" = "Việc kiểm tra lược đồ không thể xác định bản phát hành của ứng dụng nguồn. Hãy xác nhận máy chủ đang chạy bản phát hành 4.5.0 trở lên rồi tiếp tục.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "Chọn khóa SSH";
 "hub.OnboardingWindowController.1981.2148" = "Chọn khóa";
 "hub.OnboardingWindowController.200.1857" = "Dùng bản chụp PostgreSQL cục bộ (chỉ lịch sử)";
-"hub.OnboardingWindowController.203.1858" = "Tôi xác nhận máy chủ này đang chạy ứng dụng nguồn phiên bản 4.5.0 trở lên";
 "hub.OnboardingWindowController.252.1859" = "Lần nhập trước chưa hoàn tất. Hãy kiểm tra ứng dụng nguồn rồi chạy nhập lại.";
 "hub.OnboardingWindowController.292.1862" = "Sẵn sàng nhập.";
 "hub.OnboardingWindowController.298.1866" = "Kết nối ứng dụng nguồn không thành công";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "Bắc Mỹ và châu Á - Thái Bình Dương";
 "hub.OnboardingWindowController.441.1895" = "Khóa SSH";
 "hub.OnboardingWindowController.446.1897" = "Tài khoản này cần quyền sudo để đọc cơ sở dữ liệu nguồn";
-"hub.OnboardingWindowController.474.1900" = "Mã truy cập";
 "hub.OnboardingWindowController.475.1901" = "URL PostgreSQL cục bộ không có mật khẩu";
 "hub.OnboardingWindowController.477.1903" = "Tệp mật khẩu PostgreSQL chỉ chủ sở hữu mới có quyền truy cập";
-"hub.OnboardingWindowController.481.1904" = "Mã làm mới";
 "hub.OnboardingWindowController.482.1905" = "Client ID của ứng dụng Tesla";
 "hub.OnboardingWindowController.486.1909" = "Không bắt buộc — dùng SSH agent hoặc khóa mặc định";
 "hub.OnboardingWindowController.487.1910" = "Mật khẩu SSH";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Chào mừng bạn đến với Tesatlas Hub";
 "hub.OnboardingWindowController.589.1918" = "Bạn muốn bắt đầu như thế nào?";
 "hub.OnboardingWindowController.590.1919" = "Chọn cách Hub kết nối";
-"hub.OnboardingWindowController.591.1920" = "Thiết lập Fleet Telemetry";
 "hub.OnboardingWindowController.592.1921" = "Đăng nhập bằng Tesla";
 "hub.OnboardingWindowController.593.1922" = "Nhập lịch sử…";
 "hub.OnboardingWindowController.594.1923" = "Đang kiểm tra Hub của bạn";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "Bộ thu thập dữ liệu đo từ xa Tesla của riêng bạn, chạy riêng tư trên máy Mac này.";
 "hub.OnboardingWindowController.604.1927" = "Thiết lập Hub mới hoặc chuyển lịch sử từ ứng dụng nguồn sang.";
 "hub.OnboardingWindowController.606.1928" = "Để bắt đầu, hãy đăng nhập bằng tài khoản chủ xe Tesla của bạn.";
-"hub.OnboardingWindowController.608.1929" = "Tạo ứng dụng Tesla Fleet rồi dán thông tin xác thực vào bên dưới.";
 "hub.OnboardingWindowController.612.1931" = "Kết nối với máy chủ ứng dụng nguồn để nhập lịch sử xe.";
 "hub.OnboardingWindowController.614.1932" = "Đang kiểm tra để bảo đảm mọi thứ được kết nối đúng cách.";
 "hub.OnboardingWindowController.617.1933" = "Lịch sử xe của bạn đã được nhập vào Hub.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "Cài đặt mới";
 "hub.OnboardingWindowController.737.1953" = "Bắt đầu với cơ sở dữ liệu mới.";
 "hub.OnboardingWindowController.741.1955" = "Chuyển lịch sử xe hiện có của bạn sang.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "Đăng nhập chủ xe";
 "hub.OnboardingWindowController.753.1959" = "Hãy đăng nhập bằng Tesla. Hub giữ đăng nhập riêng của mình.";
-"hub.OnboardingWindowController.760.1960" = "Tạo ứng dụng Tesla Fleet";
 "hub.OnboardingWindowController.771.1964" = "Client ID";
-"hub.OnboardingWindowController.774.1967" = "Hết hạn sau";
-"hub.OnboardingWindowController.776.1968" = "Thông tin xác thực được mã hóa trên máy Mac này";
 "hub.OnboardingWindowController.790.1972" = "Chưa thể đăng nhập: Hub này không có giá trị đăng nhập Owner API. Không có gì bị thay đổi.";
 "hub.OnboardingWindowController.822.1978" = "Cổng";
 "hub.OnboardingWindowController.832.1980" = "Tên người dùng SSH";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "Trung Quốc";
 "hub.OnboardingWindowController.password_label" = "Mật khẩu";
 "hub.OnboardingWindowController.region_label" = "Khu vực";
-"hub.OnboardingWindowController.seconds_unit" = "giây";
 "hub.OnboardingWindowController.server_label" = "Máy chủ";
 "hub.ServiceDetailsWindowController.104.2180" = "Chi tiết dịch vụ";
 "hub.ServiceDetailsWindowController.105.2181" = "Kiểm tra và quản lý dịch vụ Hub cục bộ.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla trả về lệnh gọi lại đăng nhập chưa đầy đủ.";
 "hub.TeslaAuthWindowController.34.2239" = "Trạng thái đăng nhập Tesla không khớp. Hãy bắt đầu lại quá trình đăng nhập.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla trả về thông tin nhà phát hành tài khoản không hợp lệ.";
-"hub.TeslaAuthWindowController.358.html_progress" = "Đang hoàn tất đăng nhập Tesla an toàn…";
 "hub.SourceServerImporter.34.2284" = "Mã: %1$@";
 "hub.SourceServerImporter.428.2461" = "Máy chủ ứng dụng nguồn trả về thông tin thiết lập chưa đầy đủ.";
 "hub.SourceServerImporter.691.2530" = "Kiểm tra thông tin máy chủ";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "mất quyền thu thập";
 
-"hub.collection.fleet" = "Tạm dừng: không có thao tác Fleet nào khả dụng";
 
 "hub.collection.signInUnavailable" = "Đăng nhập không khả dụng trên Hub này";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "Bạn đã đăng nhập, nhưng cửa sổ thu thập đã đóng trước khi Hub tìm được xe của bạn. Hãy mở một cửa sổ, rồi thử tìm xe lại.";
 
-"hub.signIn.discovery.providerParked" = "Bạn đã đăng nhập, nhưng Hub này thu thập bằng nhà cung cấp khác nên không thể tìm xe bằng lần đăng nhập này.";
 
 "hub.signIn.discovery.settingsInvalid" = "Bạn đã đăng nhập, nhưng địa chỉ Owner API của Hub này không phải của Tesla nên Hub chưa yêu cầu danh sách xe của bạn. Hãy sửa địa chỉ, rồi đăng nhập lại bằng Tesla.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Đăng nhập Tesla chỉ mở trong lúc có cửa sổ thu thập. Đóng cửa sổ này thì Hub vẫn tiếp tục chạy.";
 "hub.signIn.pageSubtitle" = "Hãy đăng nhập bằng Tesla khi cửa sổ thu thập đang mở.";
 "hub.signIn.privacy" = "Mật khẩu Tesla của bạn chỉ được gửi đến Tesla. Hub giữ thông tin đăng nhập riêng, được mã hóa trên máy Mac này.";
-"hub.signIn.fleetDetail" = "API truyền phát chính thức của Tesla, với ứng dụng Fleet API của riêng bạn.";
 "hub.signIn.done" = "Xong";
 
 "hub.signIn.windowFaulted" = "Cửa sổ thu thập của Hub cần một tài liệu tin cậy mới trước khi mở được, nên không thể đăng nhập Tesla. Không có gì bị thay đổi.";

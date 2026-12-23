@@ -145,8 +145,9 @@ struct HubDataRemovalTargets: Equatable {
             Root(id: "D1", parent: "Application Support", name: "Tesatlas Hub", kind: .folder),
             Root(id: "D2", parent: "Logs", name: "Tesatlas Hub", kind: .folder),
             Root(id: "D3", parent: "Caches", name: identifier, kind: .folder),
-            // The service's own cache folder: the terrain tiles.
-            Root(id: "D3", parent: "Caches", name: "TesatlasHub", kind: .folder),
+            // The service's own cache folder: the terrain tiles. It has an id of its own, so
+            // that the report names it beside the app's cache.
+            Root(id: "D9", parent: "Caches", name: "TesatlasHub", kind: .folder),
             Root(id: "D4", parent: "HTTPStorages", name: identifier, kind: .folder),
             Root(id: "D4", parent: "HTTPStorages", name: identifier + ".binarycookies", kind: .file),
             Root(id: "D5", parent: "WebKit", name: identifier, kind: .folder),
@@ -701,6 +702,7 @@ final class HubDataRemover: HubDataRemoving {
         suspendAppLog()
         remove("D2")
         remove("D3")
+        remove("D9")
         remove("D4")
         remove("D5")
         remove("D6")

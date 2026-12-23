@@ -68,6 +68,33 @@ final class HubDiagnosticsPresentationTests: XCTestCase {
         ])
     }
 
+    func testMetadataAndLogsAreCountedNeitherAsPassedNorAsChecks() {
+        let failing = """
+        == support metadata ==
+        App: 1.0
+
+        == doctor — Hub database, tokens, TLS, collector (failed) ==
+        no database
+
+        == preflight — selected provider credentials (failed) ==
+        missing credentials
+
+        == status — vehicles and credential presence (failed) ==
+        no status
+
+        == recent logs ==
+        No Hub logs are available yet.
+        """
+        let rows = HubDiagnosticsPresentation.rows(from: failing)
+        XCTAssertEqual(rows.map(\.outcome), [.informational, .failed, .failed, .failed, .informational])
+        XCTAssertEqual(HubDiagnosticsPresentation.tally(rows).passed, 0)
+        XCTAssertEqual(HubDiagnosticsPresentation.tally(rows).checks, 3)
+
+        let passing = HubDiagnosticsPresentation.rows(from: failing.replacingOccurrences(of: " (failed)", with: ""))
+        XCTAssertEqual(HubDiagnosticsPresentation.tally(passing).passed, 3)
+        XCTAssertEqual(HubDiagnosticsPresentation.tally(passing).checks, 3)
+    }
+
     func testRecentLogsSkipsItsReadDurationBeforeSelectingDetail() {
         let report = """
         == recent logs ==
@@ -76,7 +103,7 @@ final class HubDiagnosticsPresentationTests: XCTestCase {
         """
 
         XCTAssertEqual(HubDiagnosticsPresentation.rows(from: report), [
-            HubDiagnosticRow(title: "Recent logs", detail: "[INFO] Hub collection resumed", outcome: .passed)
+            HubDiagnosticRow(title: "Recent logs", detail: "[INFO] Hub collection resumed", outcome: .informational)
         ])
     }
 

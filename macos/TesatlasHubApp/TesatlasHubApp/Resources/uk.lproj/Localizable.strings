@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "Значення %1$@ має бути абсолютним шляхом і не може бути порожнім.";
 "hub.DevelopmentHubRuntime.119.100" = "Шлях %1$@ не має містити відносних компонентів.";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@ має бути fixture, standalone або edge.";
-"hub.DevelopmentHubRuntime.172.102" = "Не вдалося безпечно відкрити каталог журналу розробки: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "Файл керування режимом «лише історія» небезпечний або недоступний.";
 "hub.DevelopmentHubRuntime.182.103" = "Каталог журналу розробки змінився під час підготовки: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "Не вдалося безпечно відкрити журнал розробки: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "Джерело PostgreSQL має містити схему URI postgres або postgresql, адресу вузла та назву бази даних.";
 "hub.HubController.1869.659" = "Рядок джерела PostgreSQL не має містити пароль. Укажіть його у полі файла пароля.";
 "hub.HubController.1966.689" = "Не вдалося налаштувати Fleet: %1$@. Не вдалося також відновити конфігурацію Hub: %2$@.";
-"hub.HubController.2051.701" = "Не вдалося налаштувати Fleet: %1$@. Не вдалося також перезапустити Hub: %2$@.";
-"hub.HubController.2096.708" = "Облікові дані Tesla Fleet неповні або недійсні.";
-"hub.HubController.2107.714" = "Не вдалося закодувати облікові дані Fleet.";
-"hub.HubController.2200.747" = "Не вдалося налаштувати Tesla: %1$@. Не вдалося також відновити конфігурацію Hub: %2$@";
-"hub.HubController.2268.756" = "%1$@: %2$@. Не вдалося також відновити конфігурацію Hub: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@. Не вдалося також перезапустити Hub: %3$@";
-"hub.HubController.2292.760" = "Не вдалося налаштувати Tesla";
 "hub.HubController.2341.768" = "Не вдалося закодувати облікові дані для входу в Tesla.";
 "hub.HubController.2346.772" = "Ідентифікатор автомобіля Tesla має бути додатним числом.";
-"hub.HubController.2374.779" = "Потрібно перевірити результат зміни постачальника Tesla. Hub залишається зупиненим; запустіть діагностику, перш ніж повторювати спробу. %1$@";
 "hub.HubController.2385.784" = "Повторно увійдіть у Tesla у вихідній програмі, а потім повторіть імпорт.";
 "hub.HubController.2389.785" = "Не вдалося імпортувати дані з вихідної програми. Повторіть імпорт.";
 "hub.HubController.2457.838" = "Завершіть передавання керування з вихідної програми перед запуском Hub.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "Остання активність";
 "hub.HubDashboardView.192.1369" = "Папка даних";
 "hub.HubDashboardView.20.1339" = "Підготовка до збору даних автомобіля.";
-"hub.HubDashboardView.201.1372" = "Ваші дані залишаються на цьому Mac.";
 "hub.HubDashboardView.21.1340" = "Завершення поточних операцій і безпечне зупинення.";
 "hub.HubDashboardView.22.1341" = "Перезапуск фонової служби.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "Останні події Hub на цьому Mac.";
 "hub.HubNavigationBar.349.1479" = "Пошук в активності";
 "hub.HubNavigationBar.354.1480" = "Відкрити журнали…";
-"hub.HubNavigationBar.378.1483" = "Останні";
 "hub.HubNavigationBar.385.1485" = "Чутливі значення в журналах приховано.";
 "hub.HubNavigationBar.418.1488" = "Нещодавньої активності немає";
 "hub.HubNavigationBar.418.1489" = "Відповідних подій немає";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "Чи є збережена телеметрія актуальною, кешованою чи невідомою";
 "hub.HubVehicleViews.31.1623" = "Команди автомобіля доступні, коли Hub підключається через Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Немає налаштованих автомобілів";
-"hub.HubVehicleViews.410.1679" = "Перед надсиланням команди завжди потрібно підтвердити дію.";
 "hub.HubVehicleViews.469.1683" = "Ваші налаштовані автомобілі.";
 "hub.HubVehicleViews.500.1685" = "Підключіть обліковий запис Tesla й запустіть Hub, щоб побачити тут автомобілі.";
 "hub.HubVehicleViews.access_group" = "Доступ";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "Заповніть усі поля";
 "hub.ImportSheetController.149.1710" = "Потрібні джерело, ID автомобіля та файл пароля.";
 "hub.ImportSheetController.156.1711" = "Підтвердіть версію вихідної програми";
-"hub.ImportSheetController.17.1690" = "Підтверджую, що ця база даних належить вихідній програмі версії 4.5.0 або новішої";
 "hub.ImportSheetController.26.1691" = "Імпортувати історію";
-"hub.ImportSheetController.49.1693" = "Копіюйте дані з вихідної бази PostgreSQL до Tesatlas Hub.";
 "hub.ImportSheetController.64.1694" = "Джерело PostgreSQL";
 "hub.ImportSheetController.65.1695" = "ID автомобіля";
 "hub.ImportSheetController.69.1697" = "Файл пароля";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Налаштування Hub триває";
 "hub.OnboardingWindowController.1251.2035" = "Переглянути журнали";
 "hub.OnboardingWindowController.1323.2037" = "Підключення…";
-"hub.OnboardingWindowController.1324.2038" = "Безпечне підключення до вихідної програми";
 "hub.OnboardingWindowController.1354.2041" = "Почати";
-"hub.OnboardingWindowController.1355.2042" = "Налаштувати Fleet";
 "hub.OnboardingWindowController.1359.2044" = "Імпортувати історію";
 "hub.OnboardingWindowController.1359.2045" = "Перевірити знімок даних";
 "hub.OnboardingWindowController.1362.2046" = "Імпортувати дані";
 "hub.OnboardingWindowController.1362.2047" = "Підключитися до сервера";
-"hub.OnboardingWindowController.1471.2059" = "Заповніть поля ідентифікатора клієнта Fleet, токена, регіону та строку дії.";
 "hub.OnboardingWindowController.1631.2105" = "Введіть адресу сервера вихідної програми, ім’я користувача SSH і порт.";
 "hub.OnboardingWindowController.168.1852" = "Продовжити";
 "hub.OnboardingWindowController.1691.2113" = "Перевірка схеми не дає змоги визначити версію вихідної програми. Підтвердьте, що на сервері запущено вихідну програму версії 4.5.0 або новішої, а потім продовжте.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "Вибрати ключ SSH";
 "hub.OnboardingWindowController.1981.2148" = "Вибрати ключ";
 "hub.OnboardingWindowController.200.1857" = "Використовувати локальний знімок PostgreSQL (лише історія)";
-"hub.OnboardingWindowController.203.1858" = "Підтверджую, що на цьому сервері запущено вихідну програму версії 4.5.0 або новішої";
 "hub.OnboardingWindowController.252.1859" = "Попередній імпорт не завершився. Перевірте вихідну програму й запустіть імпорт знову.";
 "hub.OnboardingWindowController.292.1862" = "Готово до імпорту.";
 "hub.OnboardingWindowController.298.1866" = "Не вдалося підключитися до вихідної програми";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "Північна Америка й Азійсько-Тихоокеанський регіон";
 "hub.OnboardingWindowController.441.1895" = "Ключ SSH";
 "hub.OnboardingWindowController.446.1897" = "Цьому користувачеві потрібен sudo, щоб читати вихідну базу даних.";
-"hub.OnboardingWindowController.474.1900" = "Токен доступу";
 "hub.OnboardingWindowController.475.1901" = "Локальний URL PostgreSQL без пароля";
 "hub.OnboardingWindowController.477.1903" = "Файл пароля PostgreSQL із доступом лише власнику";
-"hub.OnboardingWindowController.481.1904" = "Токен оновлення";
 "hub.OnboardingWindowController.482.1905" = "Ідентифікатор клієнта застосунку Tesla";
 "hub.OnboardingWindowController.486.1909" = "Необов’язково — використовується агент SSH або ключі за замовчуванням";
 "hub.OnboardingWindowController.487.1910" = "Пароль SSH";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Вітаємо в Tesatlas Hub";
 "hub.OnboardingWindowController.589.1918" = "З чого почнемо?";
 "hub.OnboardingWindowController.590.1919" = "Виберіть спосіб підключення Hub";
-"hub.OnboardingWindowController.591.1920" = "Налаштувати Fleet Telemetry";
 "hub.OnboardingWindowController.592.1921" = "Увійти через Tesla";
 "hub.OnboardingWindowController.593.1922" = "Імпортувати історію…";
 "hub.OnboardingWindowController.594.1923" = "Перевірка Hub";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "Ваш власний збирач телеметрії Tesla, що приватно працює на цьому Mac.";
 "hub.OnboardingWindowController.604.1927" = "Налаштуйте новий Hub або перенесіть до нього історію з вихідної програми.";
 "hub.OnboardingWindowController.606.1928" = "Щоб почати, увійдіть в обліковий запис власника Tesla.";
-"hub.OnboardingWindowController.608.1929" = "Створіть застосунок Tesla Fleet, а потім вставте нижче його облікові дані.";
 "hub.OnboardingWindowController.612.1931" = "Підключіться до сервера вихідної програми, щоб імпортувати історію автомобіля.";
 "hub.OnboardingWindowController.614.1932" = "Перевіряємо, чи все налаштовано правильно.";
 "hub.OnboardingWindowController.617.1933" = "Історію вашого автомобіля імпортовано до Hub.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "Нове встановлення";
 "hub.OnboardingWindowController.737.1953" = "Почніть із нової бази даних.";
 "hub.OnboardingWindowController.741.1955" = "Перенесіть наявну історію автомобіля.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "Вхід власника";
 "hub.OnboardingWindowController.753.1959" = "Увійдіть через Tesla. Hub зберігає власний вхід.";
-"hub.OnboardingWindowController.760.1960" = "Створити застосунок Tesla Fleet";
 "hub.OnboardingWindowController.771.1964" = "Ідентифікатор клієнта";
-"hub.OnboardingWindowController.774.1967" = "Строк дії";
-"hub.OnboardingWindowController.776.1968" = "Облікові дані зашифровано на цьому Mac";
 "hub.OnboardingWindowController.790.1972" = "Вхід поки недоступний: у цьому Hub немає значень для входу через Owner API. Нічого не змінено.";
 "hub.OnboardingWindowController.822.1978" = "Порт";
 "hub.OnboardingWindowController.832.1980" = "Користувач SSH";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "Китай";
 "hub.OnboardingWindowController.password_label" = "Пароль";
 "hub.OnboardingWindowController.region_label" = "Регіон";
-"hub.OnboardingWindowController.seconds_unit" = "секунд";
 "hub.OnboardingWindowController.server_label" = "Сервер";
 "hub.ServiceDetailsWindowController.104.2180" = "Відомості про службу";
 "hub.ServiceDetailsWindowController.105.2181" = "Переглядайте й керуйте локальною службою Hub.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla повернула неповні дані зворотного виклику входу.";
 "hub.TeslaAuthWindowController.34.2239" = "Стан входу в Tesla не збігся. Почніть вхід знову.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla повернула недійсне значення видавця облікового запису.";
-"hub.TeslaAuthWindowController.358.html_progress" = "Завершення захищеного входу в Tesla…";
 "hub.SourceServerImporter.34.2284" = "Код: %1$@";
 "hub.SourceServerImporter.428.2461" = "Сервер вихідної програми повернув неповні дані налаштування.";
 "hub.SourceServerImporter.691.2530" = "Перевірте дані сервера";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "право на збір втрачено";
 
-"hub.collection.fleet" = "Призупинено: дії Fleet недоступні";
 
 "hub.collection.signInUnavailable" = "Вхід недоступний у цьому Hub";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "Ви увійшли, але вікно збору даних закрилося, перш ніж Hub встиг знайти ваші автомобілі. Відкрийте вікно, а потім повторіть пошук автомобілів.";
 
-"hub.signIn.discovery.providerParked" = "Ви увійшли, але цей Hub збирає дані через іншого провайдера, тому не може знайти автомобілі за допомогою цього входу.";
 
 "hub.signIn.discovery.settingsInvalid" = "Ви увійшли, але адреса Owner API цього Hub не належить Tesla, тому Hub не запитував ваші автомобілі. Виправте адресу, а потім увійдіть через Tesla знову.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Вхід у Tesla відкривається лише під час вікна збору даних. Якщо закрити це вікно, Hub продовжить працювати.";
 "hub.signIn.pageSubtitle" = "Увійдіть через Tesla, поки відкрито вікно збору даних.";
 "hub.signIn.privacy" = "Пароль Tesla передається лише Tesla. Hub зберігає власний вхід, зашифрований на цьому Mac.";
-"hub.signIn.fleetDetail" = "Офіційний потоковий API Tesla з вашим власним застосунком Fleet API.";
 "hub.signIn.done" = "Готово";
 
 "hub.signIn.windowFaulted" = "Вікну збору даних Hub потрібен новий документ довіри, перш ніж воно зможе відкритися, тому вхід у Tesla недоступний. Нічого не змінено.";

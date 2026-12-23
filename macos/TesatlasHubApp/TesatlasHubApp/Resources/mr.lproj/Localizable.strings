@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ हा रिकामा नसलेला निरपेक्ष मार्ग असणे आवश्यक आहे.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@ मध्ये सापेक्ष मार्गाचे घटक नसावेत.";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@ हा fixture, standalone किंवा edge असणे आवश्यक आहे.";
-"hub.DevelopmentHubRuntime.172.102" = "विकास नोंदींची निर्देशिका सुरक्षितपणे उघडता आली नाही: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "इतिहासापुरती नियंत्रण फाइल असुरक्षित आहे किंवा उपलब्ध नाही.";
 "hub.DevelopmentHubRuntime.182.103" = "तयारीदरम्यान विकास नोंदींची निर्देशिका बदलली: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "विकास नोंद सुरक्षितपणे उघडता आली नाही: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "PostgreSQL स्रोतामध्ये postgres किंवा postgresql स्कीम, होस्ट आणि डेटाबेसचे नाव असणे आवश्यक आहे.";
 "hub.HubController.1869.659" = "PostgreSQL स्रोतामध्ये पासवर्ड ठेवू नका. पासवर्ड फाइलचे फील्ड वापरा.";
 "hub.HubController.1966.689" = "Fleet सेटअप अयशस्वी झाले: %1$@. Hub कॉन्फिगरेशन पुनर्प्राप्तीही अयशस्वी झाली: %2$@";
-"hub.HubController.2051.701" = "Fleet सेटअप अयशस्वी झाले: %1$@. Hub पुन्हा सुरू करतानाही त्रुटी आली: %2$@";
-"hub.HubController.2096.708" = "Fleet प्रवेश तपशील अपूर्ण किंवा अवैध आहेत.";
-"hub.HubController.2107.714" = "Fleet प्रवेश तपशील एन्कोड करता आले नाहीत.";
-"hub.HubController.2200.747" = "Tesla सेटअप अयशस्वी झाले: %1$@. Hub कॉन्फिगरेशन पुनर्प्राप्तीही अयशस्वी झाली: %2$@";
-"hub.HubController.2268.756" = "%1$@: %2$@. Hub कॉन्फिगरेशन पुनर्प्राप्तीही अयशस्वी झाली: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@. Hub पुन्हा सुरू करतानाही त्रुटी आली: %3$@";
-"hub.HubController.2292.760" = "Tesla सेटअप अयशस्वी झाले";
 "hub.HubController.2341.768" = "Tesla लॉगिन प्रवेश तपशील एन्कोड करता आले नाहीत.";
 "hub.HubController.2346.772" = "Tesla वाहन ID धन असणे आवश्यक आहे.";
-"hub.HubController.2374.779" = "Tesla प्रदाता बदलल्याचा परिणाम पडताळणे आवश्यक आहे. Hub थांबलेलाच आहे; पुन्हा प्रयत्न करण्यापूर्वी निदान चालवा. %1$@";
 "hub.HubController.2385.784" = "स्रोत अनुप्रयोगात Tesla मध्ये पुन्हा साइन इन करा, मग आयात पुन्हा करा.";
 "hub.HubController.2389.785" = "स्रोत अनुप्रयोग आयात अयशस्वी झाली; आयात पुन्हा करा.";
 "hub.HubController.2457.838" = "Hub सुरू करण्यापूर्वी स्रोत अनुप्रयोग हस्तांतरण पूर्ण करा.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "अलीकडील क्रियाकलाप";
 "hub.HubDashboardView.192.1369" = "डेटा फोल्डर";
 "hub.HubDashboardView.20.1339" = "वाहनांचा डेटा संकलित करण्याची तयारी करत आहे.";
-"hub.HubDashboardView.201.1372" = "तुमचा डेटा या Mac वरच राहतो.";
 "hub.HubDashboardView.21.1340" = "सध्याचे काम पूर्ण करून सुरक्षितपणे थांबत आहे.";
 "hub.HubDashboardView.22.1341" = "पार्श्वभूमी सेवा पुन्हा सुरू करत आहे.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "या Mac वरील Hub च्या अलीकडील घटना.";
 "hub.HubNavigationBar.349.1479" = "क्रियाकलाप शोधा";
 "hub.HubNavigationBar.354.1480" = "नोंदी उघडा…";
-"hub.HubNavigationBar.378.1483" = "अलीकडील";
 "hub.HubNavigationBar.385.1485" = "नोंदींमधून संवेदनशील मूल्ये लपवली जातात.";
 "hub.HubNavigationBar.418.1488" = "अलीकडील क्रियाकलाप नाहीत";
 "hub.HubNavigationBar.418.1489" = "जुळणाऱ्या घटना नाहीत";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "साठवलेल्या टेलीमेट्रीची स्थिती सध्याची, कॅश केलेली की अज्ञात आहे";
 "hub.HubVehicleViews.31.1623" = "Hub Fleet Telemetry द्वारे जोडलेला असताना वाहन आदेश उपलब्ध असतात.";
 "hub.HubVehicleViews.376.1673" = "कॉन्फिगर केलेली वाहने नाहीत";
-"hub.HubVehicleViews.410.1679" = "आदेश पाठवण्यापूर्वी नेहमी पुष्टी मागितली जाते.";
 "hub.HubVehicleViews.469.1683" = "तुमची कॉन्फिगर केलेली वाहने.";
 "hub.HubVehicleViews.500.1685" = "येथे वाहने पाहण्यासाठी Tesla खाते जोडा आणि Hub सुरू करा.";
 "hub.HubVehicleViews.access_group" = "प्रवेश";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "सर्व फील्ड भरा";
 "hub.ImportSheetController.149.1710" = "स्रोत, कार ID आणि पासवर्ड फाइल आवश्यक आहेत.";
 "hub.ImportSheetController.156.1711" = "स्रोत अनुप्रयोग आवृत्तीची पुष्टी करा";
-"hub.ImportSheetController.17.1690" = "हा डेटाबेस स्रोत अनुप्रयोग 4.5.0 किंवा त्यानंतरच्या आवृत्तीचा आहे याची मी पुष्टी करतो.";
 "hub.ImportSheetController.26.1691" = "इतिहास आयात करा";
-"hub.ImportSheetController.49.1693" = "स्रोत डेटाबेसमधून डेटा Tesatlas Hub मध्ये कॉपी करा.";
 "hub.ImportSheetController.64.1694" = "PostgreSQL स्रोत";
 "hub.ImportSheetController.65.1695" = "कार ID";
 "hub.ImportSheetController.69.1697" = "पासवर्ड फाइल";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Hub सेटअप सुरू आहे";
 "hub.OnboardingWindowController.1251.2035" = "नोंदी पाहा";
 "hub.OnboardingWindowController.1323.2037" = "जोडणी होत आहे…";
-"hub.OnboardingWindowController.1324.2038" = "स्रोत अनुप्रयोगाशी सुरक्षित जोडणी होत आहे";
 "hub.OnboardingWindowController.1354.2041" = "सुरू करा";
-"hub.OnboardingWindowController.1355.2042" = "Fleet सेट अप करा";
 "hub.OnboardingWindowController.1359.2044" = "इतिहास आयात करा";
 "hub.OnboardingWindowController.1359.2045" = "स्नॅपशॉट तपासा";
 "hub.OnboardingWindowController.1362.2046" = "डेटा आयात करा";
 "hub.OnboardingWindowController.1362.2047" = "सर्व्हरशी जोडा";
-"hub.OnboardingWindowController.1471.2059" = "Fleet client ID, टोकन, प्रदेश आणि कालबाह्यता फील्ड पूर्ण करा.";
 "hub.OnboardingWindowController.1631.2105" = "स्रोत अनुप्रयोग सर्व्हर, SSH वापरकर्ता आणि पोर्ट द्या.";
 "hub.OnboardingWindowController.168.1852" = "पुढे चला";
 "hub.OnboardingWindowController.1691.2113" = "स्कीमा तपासणीवरून स्रोत अनुप्रयोगाची आवृत्ती निश्चित करता येत नाही. चालू सर्व्हर 4.5.0 किंवा त्यानंतरची आवृत्ती चालवत असल्याची पुष्टी करा, मग पुढे चला.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "SSH की निवडा";
 "hub.OnboardingWindowController.1981.2148" = "की निवडा";
 "hub.OnboardingWindowController.200.1857" = "स्थानिक PostgreSQL स्नॅपशॉट वापरा (फक्त इतिहास)";
-"hub.OnboardingWindowController.203.1858" = "हा सर्व्हर स्रोत अनुप्रयोग 4.5.0 किंवा त्यानंतरची आवृत्ती चालवतो, याची मी पुष्टी करतो.";
 "hub.OnboardingWindowController.252.1859" = "मागील आयात पूर्ण झाली नाही. स्रोत अनुप्रयोग तपासा आणि आयात पुन्हा चालवा.";
 "hub.OnboardingWindowController.292.1862" = "आयात करण्यास तयार.";
 "hub.OnboardingWindowController.298.1866" = "स्रोत अनुप्रयोगाशी जोडणी अयशस्वी झाली";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "उत्तर अमेरिका आणि आशिया-पॅसिफिक";
 "hub.OnboardingWindowController.441.1895" = "SSH की";
 "hub.OnboardingWindowController.446.1897" = "स्रोत डेटाबेस वाचण्यासाठी या वापरकर्त्याला sudo आवश्यक आहे";
-"hub.OnboardingWindowController.474.1900" = "Access token";
 "hub.OnboardingWindowController.475.1901" = "पासवर्ड नसलेला स्थानिक PostgreSQL URL";
 "hub.OnboardingWindowController.477.1903" = "फक्त मालकाला प्रवेश असलेली PostgreSQL पासवर्ड फाइल";
-"hub.OnboardingWindowController.481.1904" = "Refresh token";
 "hub.OnboardingWindowController.482.1905" = "Tesla अ‍ॅप्लिकेशन client ID";
 "hub.OnboardingWindowController.486.1909" = "ऐच्छिक — रिकामे ठेवल्यास SSH agent किंवा डीफॉल्ट की वापरल्या जातील";
 "hub.OnboardingWindowController.487.1910" = "SSH पासवर्ड";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Tesatlas Hub मध्ये आपले स्वागत आहे";
 "hub.OnboardingWindowController.589.1918" = "तुम्हाला कसे सुरू करायचे आहे?";
 "hub.OnboardingWindowController.590.1919" = "Hub कसा जोडायचा ते निवडा";
-"hub.OnboardingWindowController.591.1920" = "Fleet Telemetry सेट अप करा";
 "hub.OnboardingWindowController.592.1921" = "Tesla मध्ये साइन इन करा";
 "hub.OnboardingWindowController.593.1922" = "इतिहास आयात करा…";
 "hub.OnboardingWindowController.594.1923" = "तुमचा Hub तपासत आहे";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "तुमचा स्वतःचा Tesla टेलीमेट्री संग्राहक, या Mac वर खाजगीपणे चालतो.";
 "hub.OnboardingWindowController.604.1927" = "नवीन Hub सेट अप करा किंवा स्रोत अनुप्रयोगातून तुमचा इतिहास आणा.";
 "hub.OnboardingWindowController.606.1928" = "सुरू करण्यासाठी तुमच्या Tesla मालक खात्याने साइन इन करा.";
-"hub.OnboardingWindowController.608.1929" = "Tesla Fleet अ‍ॅप्लिकेशन तयार करा, मग त्याचे प्रवेश तपशील खाली पेस्ट करा.";
 "hub.OnboardingWindowController.612.1931" = "वाहनांचा इतिहास आयात करण्यासाठी तुमच्या स्रोत अनुप्रयोग सर्व्हरशी जोडा.";
 "hub.OnboardingWindowController.614.1932" = "सर्व जोडण्या योग्यरीत्या कार्यरत आहेत याची खात्री करत आहे.";
 "hub.OnboardingWindowController.617.1933" = "तुमचा स्रोत अनुप्रयोग इतिहास Hub मध्ये आयात केला आहे.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "नवीन स्थापना";
 "hub.OnboardingWindowController.737.1953" = "नवीन डेटाबेसने सुरुवात करा.";
 "hub.OnboardingWindowController.741.1955" = "तुमचा विद्यमान वाहन इतिहास आणा.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "मालक साइन-इन";
 "hub.OnboardingWindowController.753.1959" = "Tesla मध्ये साइन इन करा. Hub स्वतःचे लॉगिन ठेवतो.";
-"hub.OnboardingWindowController.760.1960" = "Tesla Fleet अ‍ॅप तयार करा";
 "hub.OnboardingWindowController.771.1964" = "Client ID";
-"hub.OnboardingWindowController.774.1967" = "कालबाह्य होण्यास";
-"hub.OnboardingWindowController.776.1968" = "प्रवेश तपशील या Mac वर एन्क्रिप्ट केले जातात";
 "hub.OnboardingWindowController.790.1972" = "साइन इन अद्याप उपलब्ध नाही: या Hub मध्ये Owner API साइन-इन मूल्ये नाहीत. काहीही बदलले नाही.";
 "hub.OnboardingWindowController.822.1978" = "पोर्ट";
 "hub.OnboardingWindowController.832.1980" = "SSH वापरकर्ता";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "चीन";
 "hub.OnboardingWindowController.password_label" = "पासवर्ड";
 "hub.OnboardingWindowController.region_label" = "प्रदेश";
-"hub.OnboardingWindowController.seconds_unit" = "सेकंद";
 "hub.OnboardingWindowController.server_label" = "सर्व्हर";
 "hub.ServiceDetailsWindowController.104.2180" = "सेवा तपशील";
 "hub.ServiceDetailsWindowController.105.2181" = "स्थानिक Hub सेवाची तपासणी करा आणि ती व्यवस्थापित करा.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla कडून अपूर्ण लॉगिन कॉलबॅक मिळाला.";
 "hub.TeslaAuthWindowController.34.2239" = "Tesla लॉगिन स्थिती जुळली नाही. लॉगिन पुन्हा सुरू करा.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla कडून अवैध खाते issuer मिळाला.";
-"hub.TeslaAuthWindowController.358.html_progress" = "सुरक्षित Tesla लॉगिन पूर्ण करत आहे…";
 "hub.SourceServerImporter.34.2284" = "कोड: %1$@";
 "hub.SourceServerImporter.428.2461" = "स्रोत अनुप्रयोग सर्व्हरकडून अपूर्ण सेटअप तपशील मिळाले.";
 "hub.SourceServerImporter.691.2530" = "सर्व्हरचे तपशील तपासा";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "संकलन हक्क गमावला";
 
-"hub.collection.fleet" = "थांबवले: कोणतीही Fleet क्रिया उपलब्ध नाही";
 
 "hub.collection.signInUnavailable" = "या Hub वर साइन इन उपलब्ध नाही";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "तुम्ही साइन इन केले आहे, परंतु Hub ला तुमच्या कार सापडण्यापूर्वी संकलन विंडो बंद झाली. एक विंडो उघडा, मग पुन्हा कार शोधा.";
 
-"hub.signIn.discovery.providerParked" = "तुम्ही साइन इन केले आहे, परंतु हा Hub दुसऱ्या प्रदात्याद्वारे संकलन करतो, त्यामुळे या साइन इनने कार शोधू शकत नाही.";
 
 "hub.signIn.discovery.settingsInvalid" = "तुम्ही साइन इन केले आहे, परंतु या Hub चा Owner API पत्ता Tesla चा नाही, म्हणून Hub ने तुमच्या कार मागितल्या नाहीत. पत्ता दुरुस्त करा, मग पुन्हा Tesla मध्ये साइन इन करा.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Tesla साइन इन फक्त संकलन विंडो उघडी असतानाच उघडते. ही विंडो बंद केल्यास Hub चालू राहते.";
 "hub.signIn.pageSubtitle" = "संकलन विंडो उघडी असताना Tesla मध्ये साइन इन करा.";
 "hub.signIn.privacy" = "तुमचा Tesla पासवर्ड फक्त Tesla कडे जातो. Hub स्वतःचे लॉगिन ठेवते, जे या Mac वर एन्क्रिप्ट केलेले असते.";
-"hub.signIn.fleetDetail" = "Tesla चे अधिकृत स्ट्रीमिंग API, तुमच्या स्वतःच्या Fleet API अ‍ॅपसह.";
 "hub.signIn.done" = "पूर्ण";
 
 "hub.signIn.windowFaulted" = "Hub च्या संकलन विंडोला उघडण्यापूर्वी नवीन विश्वास दस्तऐवज हवा आहे, त्यामुळे Tesla साइन-इन उपलब्ध नाही. काहीही बदललेले नाही.";

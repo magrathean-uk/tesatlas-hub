@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@에는 비어 있지 않은 절대 경로를 지정해야 합니다.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@에는 상대 경로 구성 요소가 포함되면 안 됩니다.";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@은 fixture, standalone 또는 edge여야 합니다.";
-"hub.DevelopmentHubRuntime.172.102" = "개발 로그 디렉터리를 안전하게 열 수 없습니다: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "기록 전용 제어 파일이 안전하지 않거나 사용할 수 없습니다.";
 "hub.DevelopmentHubRuntime.182.103" = "준비 중 개발 로그 디렉터리가 변경되었습니다: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "개발 로그를 안전하게 열 수 없습니다: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "PostgreSQL 소스에는 postgres 또는 postgresql 스킴, 호스트 및 데이터베이스 이름이 있어야 합니다.";
 "hub.HubController.1869.659" = "PostgreSQL 소스에 암호를 포함하면 안 됩니다. 암호 파일 필드를 사용하세요.";
 "hub.HubController.1966.689" = "Fleet 설정에 실패했습니다: %1$@. Hub 설정 복구에도 실패했습니다: %2$@";
-"hub.HubController.2051.701" = "Fleet 설정에 실패했습니다: %1$@. Hub를 다시 시작하지 못했습니다: %2$@";
-"hub.HubController.2096.708" = "Fleet 자격 증명이 불완전하거나 유효하지 않습니다.";
-"hub.HubController.2107.714" = "Fleet 자격 증명을 인코딩하지 못했습니다.";
-"hub.HubController.2200.747" = "Tesla 설정에 실패했습니다: %1$@. Hub 설정 복구에도 실패했습니다: %2$@";
-"hub.HubController.2268.756" = "%1$@: %2$@. Hub 설정 복구에도 실패했습니다: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@. Hub 재시작에도 실패했습니다: %3$@";
-"hub.HubController.2292.760" = "Tesla 설정 실패";
 "hub.HubController.2341.768" = "Tesla 로그인 자격 증명을 인코딩하지 못했습니다.";
 "hub.HubController.2346.772" = "Tesla 차량 ID는 양수여야 합니다.";
-"hub.HubController.2374.779" = "Tesla provider 전환 결과를 확인해야 합니다. Hub는 중지된 상태로 유지됩니다. 다시 시도하기 전에 진단을 실행하세요. %1$@";
 "hub.HubController.2385.784" = "원본 애플리케이션에서 Tesla에 다시 로그인한 뒤 가져오기를 다시 시도하세요.";
 "hub.HubController.2389.785" = "원본 애플리케이션 가져오기에 실패했습니다. 가져오기를 다시 시도하세요.";
 "hub.HubController.2457.838" = "Hub를 시작하기 전에 원본 애플리케이션 인계 절차를 완료하세요.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "최근 활동";
 "hub.HubDashboardView.192.1369" = "데이터 폴더";
 "hub.HubDashboardView.20.1339" = "차량 데이터 수집을 준비 중입니다.";
-"hub.HubDashboardView.201.1372" = "데이터는 이 Mac에 계속 저장됩니다.";
 "hub.HubDashboardView.21.1340" = "현재 작업을 마무리하고 안전하게 중지하는 중입니다.";
 "hub.HubDashboardView.22.1341" = "백그라운드 서비스를 다시 시작하는 중입니다.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "이 Mac의 최근 Hub 이벤트";
 "hub.HubNavigationBar.349.1479" = "활동 검색";
 "hub.HubNavigationBar.354.1480" = "로그 열기…";
-"hub.HubNavigationBar.378.1483" = "최근";
 "hub.HubNavigationBar.385.1485" = "민감한 값은 로그에서 가려집니다.";
 "hub.HubNavigationBar.418.1488" = "최근 활동이 없습니다";
 "hub.HubNavigationBar.418.1489" = "일치하는 이벤트가 없습니다";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "저장된 텔레메트리가 최신인지, 캐시된 값인지 또는 알 수 없는 상태인지 표시합니다.";
 "hub.HubVehicleViews.31.1623" = "Hub가 Fleet Telemetry를 통해 연결되면 차량 명령을 사용할 수 있습니다.";
 "hub.HubVehicleViews.376.1673" = "설정된 차량이 없습니다";
-"hub.HubVehicleViews.410.1679" = "명령을 보내기 전에 항상 확인을 요청합니다.";
 "hub.HubVehicleViews.469.1683" = "설정된 차량입니다.";
 "hub.HubVehicleViews.500.1685" = "여기에서 차량을 보려면 Tesla 계정을 연결하고 Hub를 시작하세요.";
 "hub.HubVehicleViews.access_group" = "출입";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "모든 항목을 입력하세요";
 "hub.ImportSheetController.149.1710" = "소스, 차량 ID, 암호 파일이 필요합니다.";
 "hub.ImportSheetController.156.1711" = "원본 애플리케이션 버전 확인";
-"hub.ImportSheetController.17.1690" = "이 데이터베이스가 원본 애플리케이션 4.5.0 이상에 속함을 확인합니다";
 "hub.ImportSheetController.26.1691" = "기록 가져오기";
-"hub.ImportSheetController.49.1693" = "원본 PostgreSQL 데이터베이스의 데이터를 Tesatlas Hub로 복사합니다.";
 "hub.ImportSheetController.64.1694" = "PostgreSQL 소스";
 "hub.ImportSheetController.65.1695" = "차량 ID";
 "hub.ImportSheetController.69.1697" = "암호 파일";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Hub 설정이 진행 중입니다";
 "hub.OnboardingWindowController.1251.2035" = "로그 보기";
 "hub.OnboardingWindowController.1323.2037" = "연결 중…";
-"hub.OnboardingWindowController.1324.2038" = "원본 애플리케이션에 보안 연결 중";
 "hub.OnboardingWindowController.1354.2041" = "시작하기";
-"hub.OnboardingWindowController.1355.2042" = "Fleet 설정";
 "hub.OnboardingWindowController.1359.2044" = "기록 가져오기";
 "hub.OnboardingWindowController.1359.2045" = "스냅샷 확인";
 "hub.OnboardingWindowController.1362.2046" = "데이터 가져오기";
 "hub.OnboardingWindowController.1362.2047" = "서버에 연결";
-"hub.OnboardingWindowController.1471.2059" = "Fleet 클라이언트 ID, 토큰, 리전 및 만료일을 모두 입력하세요.";
 "hub.OnboardingWindowController.1631.2105" = "원본 애플리케이션 서버, SSH 사용자 및 포트를 입력하세요.";
 "hub.OnboardingWindowController.168.1852" = "계속";
 "hub.OnboardingWindowController.1691.2113" = "스키마 검사만으로는 원본 애플리케이션의 릴리스를 확인할 수 없습니다. 실행 중인 서버가 릴리스 4.5.0 이상인지 확인한 뒤 계속하세요.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "SSH 키 선택";
 "hub.OnboardingWindowController.1981.2148" = "키 선택";
 "hub.OnboardingWindowController.200.1857" = "로컬 PostgreSQL 스냅샷 사용(기록 전용)";
-"hub.OnboardingWindowController.203.1858" = "이 서버에서 원본 애플리케이션 4.5.0 이상이 실행 중임을 확인합니다";
 "hub.OnboardingWindowController.252.1859" = "이전 가져오기가 완료되지 않았습니다. 원본 애플리케이션을 확인하고 가져오기를 다시 실행하세요.";
 "hub.OnboardingWindowController.292.1862" = "가져올 준비가 되었습니다.";
 "hub.OnboardingWindowController.298.1866" = "원본 애플리케이션 연결 실패";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "북미 및 아시아 태평양";
 "hub.OnboardingWindowController.441.1895" = "SSH 키";
 "hub.OnboardingWindowController.446.1897" = "원본 데이터베이스를 읽으려면 이 사용자에게 sudo 권한이 필요합니다";
-"hub.OnboardingWindowController.474.1900" = "액세스 토큰";
 "hub.OnboardingWindowController.475.1901" = "비밀번호를 포함하지 않는 로컬 PostgreSQL URL";
 "hub.OnboardingWindowController.477.1903" = "소유자만 접근할 수 있는 PostgreSQL 암호 파일";
-"hub.OnboardingWindowController.481.1904" = "새로 고침 토큰";
 "hub.OnboardingWindowController.482.1905" = "Tesla 애플리케이션 클라이언트 ID";
 "hub.OnboardingWindowController.486.1909" = "선택 사항 — SSH 에이전트 또는 기본 키를 사용합니다";
 "hub.OnboardingWindowController.487.1910" = "SSH 암호";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Tesatlas Hub에 오신 것을 환영합니다";
 "hub.OnboardingWindowController.589.1918" = "어떻게 시작하시겠습니까?";
 "hub.OnboardingWindowController.590.1919" = "Hub의 연결 방식을 선택하세요";
-"hub.OnboardingWindowController.591.1920" = "Fleet Telemetry 설정";
 "hub.OnboardingWindowController.592.1921" = "Tesla로 로그인";
 "hub.OnboardingWindowController.593.1922" = "기록 가져오기…";
 "hub.OnboardingWindowController.594.1923" = "Hub 확인 중";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "이 Mac에서 비공개로 실행되는 개인용 Tesla 텔레메트리 수집기입니다.";
 "hub.OnboardingWindowController.604.1927" = "새 Hub를 설정하거나 원본 애플리케이션의 기록을 가져오세요.";
 "hub.OnboardingWindowController.606.1928" = "시작하려면 Tesla 소유자 계정으로 로그인하세요.";
-"hub.OnboardingWindowController.608.1929" = "Tesla Fleet 애플리케이션을 만든 다음 자격 증명을 아래에 붙여넣으세요.";
 "hub.OnboardingWindowController.612.1931" = "차량 기록을 가져오려면 원본 애플리케이션 서버에 연결하세요.";
 "hub.OnboardingWindowController.614.1932" = "모든 항목이 올바르게 연결되었는지 확인하는 중입니다.";
 "hub.OnboardingWindowController.617.1933" = "차량 기록을 Hub로 가져왔습니다.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "새로 설치";
 "hub.OnboardingWindowController.737.1953" = "새 데이터베이스로 시작합니다.";
 "hub.OnboardingWindowController.741.1955" = "기존 차량 기록을 가져옵니다.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "소유자 로그인";
 "hub.OnboardingWindowController.753.1959" = "Tesla로 로그인하세요. Hub는 자체 로그인을 유지합니다.";
-"hub.OnboardingWindowController.760.1960" = "Tesla Fleet 앱 만들기";
 "hub.OnboardingWindowController.771.1964" = "클라이언트 ID";
-"hub.OnboardingWindowController.774.1967" = "만료 기간";
-"hub.OnboardingWindowController.776.1968" = "자격 증명은 이 Mac에서 암호화됩니다";
 "hub.OnboardingWindowController.790.1972" = "아직 로그인할 수 없습니다. 이 Hub에는 Owner API 로그인 값이 없습니다. 변경된 내용은 없습니다.";
 "hub.OnboardingWindowController.822.1978" = "포트";
 "hub.OnboardingWindowController.832.1980" = "SSH 사용자";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "중국";
 "hub.OnboardingWindowController.password_label" = "암호";
 "hub.OnboardingWindowController.region_label" = "리전";
-"hub.OnboardingWindowController.seconds_unit" = "초";
 "hub.OnboardingWindowController.server_label" = "서버";
 "hub.ServiceDetailsWindowController.104.2180" = "서비스 세부 정보";
 "hub.ServiceDetailsWindowController.105.2181" = "로컬 Hub 서비스를 확인하고 관리합니다.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla가 불완전한 로그인 콜백을 반환했습니다.";
 "hub.TeslaAuthWindowController.34.2239" = "Tesla 로그인 상태가 일치하지 않습니다. 다시 로그인을 시작하세요.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla가 유효하지 않은 계정 발급자를 반환했습니다.";
-"hub.TeslaAuthWindowController.358.html_progress" = "보안 Tesla 로그인 마무리 중…";
 "hub.SourceServerImporter.34.2284" = "코드: %1$@";
 "hub.SourceServerImporter.428.2461" = "원본 애플리케이션 서버에서 불완전한 설정 정보를 반환했습니다.";
 "hub.SourceServerImporter.691.2530" = "서버 정보 확인";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "수집 권한을 잃음";
 
-"hub.collection.fleet" = "보류됨: 사용할 수 있는 Fleet 작업이 없습니다";
 
 "hub.collection.signInUnavailable" = "이 Hub에서는 로그인을 사용할 수 없습니다";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "로그인했지만 Hub가 차량을 찾기 전에 수집 창이 닫혔습니다. 창을 연 다음 차량 찾기를 다시 시도하세요.";
 
-"hub.signIn.discovery.providerParked" = "로그인했지만 이 Hub는 다른 제공자로 수집하므로 이 로그인으로는 차량을 찾을 수 없습니다.";
 
 "hub.signIn.discovery.settingsInvalid" = "로그인했지만 이 Hub의 Owner API 주소가 Tesla의 주소가 아니므로 Hub가 차량을 요청하지 않았습니다. 주소를 바로잡은 다음 Tesla로 다시 로그인하세요.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Tesla 로그인은 수집 창이 열려 있는 동안에만 열립니다. 이 창을 닫아도 Hub는 계속 실행됩니다.";
 "hub.signIn.pageSubtitle" = "수집 창이 열려 있는 동안 Tesla로 로그인하세요.";
 "hub.signIn.privacy" = "Tesla 비밀번호는 Tesla로만 전달됩니다. Hub는 자체 로그인을 유지하며, 이 Mac에서 암호화됩니다.";
-"hub.signIn.fleetDetail" = "Tesla의 공식 스트리밍 API이며, 직접 만든 Fleet API 앱을 사용합니다.";
 "hub.signIn.done" = "완료";
 
 "hub.signIn.windowFaulted" = "Hub의 수집 창은 열리기 전에 새 신뢰 문서가 필요하므로 Tesla 로그인을 사용할 수 없습니다. 변경된 것은 없습니다.";

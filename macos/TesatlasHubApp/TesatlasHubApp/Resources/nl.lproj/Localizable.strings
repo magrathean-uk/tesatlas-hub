@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ moet een niet-leeg absoluut pad zijn.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@ mag geen relatieve padonderdelen bevatten.";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@ moet fixture, standalone of edge zijn.";
-"hub.DevelopmentHubRuntime.172.102" = "De map met ontwikkellogboeken kan niet veilig worden geopend: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "Het controlebestand voor uitsluitend geschiedenis is onveilig of niet beschikbaar.";
 "hub.DevelopmentHubRuntime.182.103" = "De map met ontwikkellogboeken is tijdens de voorbereiding gewijzigd: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "Het ontwikkellogboek kan niet veilig worden geopend: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "De PostgreSQL-bron moet een URL met het schema postgres of postgresql, een host en een databasenaam bevatten.";
 "hub.HubController.1869.659" = "De PostgreSQL-bron mag geen wachtwoord bevatten. Gebruik het veld voor het wachtwoordbestand.";
 "hub.HubController.1966.689" = "De configuratie van Fleet is mislukt: %1$@ Het herstel van de Hub-configuratie is ook mislukt: %2$@";
-"hub.HubController.2051.701" = "De configuratie van Fleet is mislukt: %1$@ Het opnieuw starten van de Hub is ook mislukt: %2$@";
-"hub.HubController.2096.708" = "De Fleet-toegangsgegevens zijn onvolledig of ongeldig.";
-"hub.HubController.2107.714" = "De Fleet-toegangsgegevens konden niet worden gecodeerd.";
-"hub.HubController.2200.747" = "De Tesla-configuratie is mislukt: %1$@ Het herstel van de Hub-configuratie is ook mislukt: %2$@";
-"hub.HubController.2268.756" = "%1$@: %2$@ Ook het herstel van de Hub-configuratie is mislukt: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@ Ook het opnieuw starten van de Hub is mislukt: %3$@";
-"hub.HubController.2292.760" = "Tesla-configuratie mislukt";
 "hub.HubController.2341.768" = "De Tesla-inloggegevens konden niet worden gecodeerd.";
 "hub.HubController.2346.772" = "De Tesla-voertuig-ID moet positief zijn.";
-"hub.HubController.2374.779" = "De uitkomst van het wisselen van Tesla-provider moet worden gecontroleerd. De Hub blijft gestopt; voer diagnostiek uit voordat je het opnieuw probeert. %1$@";
 "hub.HubController.2385.784" = "Meld je opnieuw aan bij Tesla in de bronapplicatie en probeer de import daarna opnieuw.";
 "hub.HubController.2389.785" = "De bronapplicatie-import is mislukt. Probeer de import opnieuw.";
 "hub.HubController.2457.838" = "Rond de bronapplicatie-overdracht af voordat je de Hub start.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "Recente activiteit";
 "hub.HubDashboardView.192.1369" = "Gegevensmap";
 "hub.HubDashboardView.20.1339" = "De gegevensverzameling van voertuigen wordt voorbereid.";
-"hub.HubDashboardView.201.1372" = "Je gegevens blijven op deze Mac.";
 "hub.HubDashboardView.21.1340" = "De huidige werkzaamheden worden afgerond; de Hub wordt veilig gestopt.";
 "hub.HubDashboardView.22.1341" = "De achtergrondservice wordt opnieuw gestart.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "Recente Hub-gebeurtenissen op deze Mac.";
 "hub.HubNavigationBar.349.1479" = "Zoek in activiteit";
 "hub.HubNavigationBar.354.1480" = "Logboeken openen…";
-"hub.HubNavigationBar.378.1483" = "Recent";
 "hub.HubNavigationBar.385.1485" = "Gevoelige waarden worden uit logboeken afgeschermd.";
 "hub.HubNavigationBar.418.1488" = "Geen recente activiteit";
 "hub.HubNavigationBar.418.1489" = "Geen overeenkomende gebeurtenissen";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "Geeft aan of opgeslagen telemetrie actueel, uit de cache of onbekend is.";
 "hub.HubVehicleViews.31.1623" = "Voertuigopdrachten zijn beschikbaar wanneer de Hub via Fleet Telemetry is verbonden.";
 "hub.HubVehicleViews.376.1673" = "Geen voertuigen geconfigureerd";
-"hub.HubVehicleViews.410.1679" = "Voor het verzenden van opdrachten wordt altijd om bevestiging gevraagd.";
 "hub.HubVehicleViews.469.1683" = "Je geconfigureerde voertuigen.";
 "hub.HubVehicleViews.500.1685" = "Verbind een Tesla-account en start de Hub om hier voertuigen te zien.";
 "hub.HubVehicleViews.access_group" = "Toegang";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "Vul alle velden in.";
 "hub.ImportSheetController.149.1710" = "Bron, auto-ID en wachtwoordbestand zijn verplicht.";
 "hub.ImportSheetController.156.1711" = "Bevestig de bronapplicatie-versie";
-"hub.ImportSheetController.17.1690" = "Ik bevestig dat deze database afkomstig is van versie 4.5.0 of nieuwer van de bronapplicatie.";
 "hub.ImportSheetController.26.1691" = "Geschiedenis importeren";
-"hub.ImportSheetController.49.1693" = "Kopieer gegevens uit de PostgreSQL-brondatabase naar Tesatlas Hub.";
 "hub.ImportSheetController.64.1694" = "PostgreSQL-bron";
 "hub.ImportSheetController.65.1695" = "Auto-ID";
 "hub.ImportSheetController.69.1697" = "Wachtwoordbestand";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "De Hub wordt ingesteld.";
 "hub.OnboardingWindowController.1251.2035" = "Logboeken bekijken";
 "hub.OnboardingWindowController.1323.2037" = "Verbinden…";
-"hub.OnboardingWindowController.1324.2038" = "Bezig met veilig verbinden met de bronapplicatie";
 "hub.OnboardingWindowController.1354.2041" = "Aan de slag";
-"hub.OnboardingWindowController.1355.2042" = "Fleet instellen";
 "hub.OnboardingWindowController.1359.2044" = "Geschiedenis importeren";
 "hub.OnboardingWindowController.1359.2045" = "Snapshot controleren";
 "hub.OnboardingWindowController.1362.2046" = "Gegevens importeren";
 "hub.OnboardingWindowController.1362.2047" = "Verbinding maken met de server";
-"hub.OnboardingWindowController.1471.2059" = "Vul de velden voor Fleet-client-ID, token, regio en vervaldatum in.";
 "hub.OnboardingWindowController.1631.2105" = "Voer de bronapplicatie-server, SSH-gebruiker en poort in.";
 "hub.OnboardingWindowController.168.1852" = "Doorgaan";
 "hub.OnboardingWindowController.1691.2113" = "Een schemacontrole kan niet vaststellen welke versie van de bronapplicatie wordt gebruikt. Bevestig dat de actieve server versie 4.5.0 of nieuwer gebruikt en ga daarna verder.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "SSH-sleutel kiezen";
 "hub.OnboardingWindowController.1981.2148" = "Sleutel kiezen";
 "hub.OnboardingWindowController.200.1857" = "Lokale PostgreSQL-snapshot gebruiken (alleen geschiedenis)";
-"hub.OnboardingWindowController.203.1858" = "Ik bevestig dat op deze server versie 4.5.0 of nieuwer van de bronapplicatie draait.";
 "hub.OnboardingWindowController.252.1859" = "De vorige import is niet voltooid. Controleer de bronapplicatie en voer de import opnieuw uit.";
 "hub.OnboardingWindowController.292.1862" = "Klaar om te importeren.";
 "hub.OnboardingWindowController.298.1866" = "Verbinding met de bronapplicatie mislukt";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "Noord-Amerika en Azië-Pacific";
 "hub.OnboardingWindowController.441.1895" = "SSH-sleutel";
 "hub.OnboardingWindowController.446.1897" = "Deze gebruiker heeft sudo nodig om de brondatabase te lezen.";
-"hub.OnboardingWindowController.474.1900" = "Toegangstoken";
 "hub.OnboardingWindowController.475.1901" = "Lokale PostgreSQL-URL zonder wachtwoord";
 "hub.OnboardingWindowController.477.1903" = "PostgreSQL-wachtwoordbestand, alleen toegankelijk voor de eigenaar";
-"hub.OnboardingWindowController.481.1904" = "Vernieuwingstoken";
 "hub.OnboardingWindowController.482.1905" = "Client-ID van de Tesla-app";
 "hub.OnboardingWindowController.486.1909" = "Optioneel — gebruikt de SSH-agent of standaardsleutels";
 "hub.OnboardingWindowController.487.1910" = "SSH-wachtwoord";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Welkom bij Tesatlas Hub";
 "hub.OnboardingWindowController.589.1918" = "Hoe wil je beginnen?";
 "hub.OnboardingWindowController.590.1919" = "Kies hoe de Hub verbinding maakt";
-"hub.OnboardingWindowController.591.1920" = "Fleet Telemetry instellen";
 "hub.OnboardingWindowController.592.1921" = "Aanmelden bij Tesla";
 "hub.OnboardingWindowController.593.1922" = "Geschiedenis importeren…";
 "hub.OnboardingWindowController.594.1923" = "Je Hub controleren";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "Je eigen Tesla-telemetrieverzamelaar draait privé op deze Mac.";
 "hub.OnboardingWindowController.604.1927" = "Stel een nieuwe Hub in of importeer je geschiedenis vanuit de bronapplicatie.";
 "hub.OnboardingWindowController.606.1928" = "Meld je om te beginnen aan met je Tesla-eigenaarsaccount.";
-"hub.OnboardingWindowController.608.1929" = "Maak een Tesla Fleet-app aan en plak de bijbehorende toegangsgegevens hieronder.";
 "hub.OnboardingWindowController.612.1931" = "Verbind met je bronapplicatie-server om de voertuiggeschiedenis te importeren.";
 "hub.OnboardingWindowController.614.1932" = "Controleren of alles goed is ingesteld.";
 "hub.OnboardingWindowController.617.1933" = "Je bronapplicatie-geschiedenis is geïmporteerd in de Hub.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "Nieuwe installatie";
 "hub.OnboardingWindowController.737.1953" = "Begin met een nieuwe database.";
 "hub.OnboardingWindowController.741.1955" = "Importeer je bestaande voertuiggeschiedenis.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "Aanmelden als eigenaar";
 "hub.OnboardingWindowController.753.1959" = "Meld je aan bij Tesla. Hub houdt zijn eigen aanmelding.";
-"hub.OnboardingWindowController.760.1960" = "Tesla Fleet-app aanmaken";
 "hub.OnboardingWindowController.771.1964" = "Client-ID";
-"hub.OnboardingWindowController.774.1967" = "Verloopt over";
-"hub.OnboardingWindowController.776.1968" = "Toegangsgegevens zijn versleuteld op deze Mac";
 "hub.OnboardingWindowController.790.1972" = "Aanmelden is nog niet beschikbaar: deze Hub heeft geen aanmeldwaarden voor de Owner API. Er is niets gewijzigd.";
 "hub.OnboardingWindowController.822.1978" = "Poort";
 "hub.OnboardingWindowController.832.1980" = "SSH-gebruiker";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "China";
 "hub.OnboardingWindowController.password_label" = "Wachtwoord";
 "hub.OnboardingWindowController.region_label" = "Regio";
-"hub.OnboardingWindowController.seconds_unit" = "seconden";
 "hub.OnboardingWindowController.server_label" = "Server";
 "hub.ServiceDetailsWindowController.104.2180" = "Servicegegevens";
 "hub.ServiceDetailsWindowController.105.2181" = "Bekijk en beheer de lokale Hub-service.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla heeft een onvolledige aanmeldcallback teruggestuurd.";
 "hub.TeslaAuthWindowController.34.2239" = "De Tesla-aanmeldstatus komt niet overeen. Start het aanmelden opnieuw.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla heeft een ongeldige URL van de accountuitgever teruggestuurd.";
-"hub.TeslaAuthWindowController.358.html_progress" = "Beveiligd aanmelden bij Tesla wordt afgerond…";
 "hub.SourceServerImporter.34.2284" = "Code: %1$@";
 "hub.SourceServerImporter.428.2461" = "De bronapplicatie-server heeft onvolledige installatiegegevens teruggestuurd.";
 "hub.SourceServerImporter.691.2530" = "Controleer de servergegevens";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "verzamelclaim kwijt";
 
-"hub.collection.fleet" = "Geparkeerd: geen Fleet-actie beschikbaar";
 
 "hub.collection.signInUnavailable" = "Inloggen niet beschikbaar op deze Hub";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "Je bent aangemeld, maar het verzamelvenster is gesloten voordat de Hub je auto’s kon vinden. Open een venster en probeer de auto’s daarna opnieuw te zoeken.";
 
-"hub.signIn.discovery.providerParked" = "Je bent aangemeld, maar deze Hub verzamelt gegevens via een andere provider en kan met deze aanmelding dus geen auto’s zoeken.";
 
 "hub.signIn.discovery.settingsInvalid" = "Je bent aangemeld, maar het Owner API-adres van deze Hub is niet dat van Tesla, dus de Hub heeft je auto’s niet opgevraagd. Corrigeer het adres en meld je daarna opnieuw aan bij Tesla.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Aanmelden bij Tesla kan alleen tijdens een verzamelvenster. Als je dit venster sluit, blijft Hub draaien.";
 "hub.signIn.pageSubtitle" = "Meld je aan bij Tesla terwijl een verzamelvenster open is.";
 "hub.signIn.privacy" = "Je Tesla-wachtwoord gaat alleen naar Tesla. Hub bewaart een eigen login, versleuteld op deze Mac.";
-"hub.signIn.fleetDetail" = "De officiële streaming-API van Tesla, met je eigen Fleet API-app.";
 "hub.signIn.done" = "Gereed";
 
 "hub.signIn.windowFaulted" = "Het verzamelvenster van de Hub heeft een nieuw vertrouwensdocument nodig voordat het kan openen, dus inloggen bij Tesla is niet beschikbaar. Er is niets gewijzigd.";

@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "Για το %1$@ απαιτείται μη κενή απόλυτη διαδρομή.";
 "hub.DevelopmentHubRuntime.119.100" = "Η τιμή %1$@ δεν πρέπει να περιέχει σχετικά τμήματα διαδρομής.";
 "hub.DevelopmentHubRuntime.128.101" = "Η τιμή %1$@ πρέπει να είναι fixture, standalone ή edge.";
-"hub.DevelopmentHubRuntime.172.102" = "Δεν ήταν δυνατή η ασφαλής πρόσβαση στον κατάλογο αρχείων καταγραφής ανάπτυξης: %1$@.";
 "hub.DevelopmentHubRuntime.18.82" = "Το αρχείο ελέγχου λειτουργίας μόνο για ιστορικό είναι μη ασφαλές ή μη διαθέσιμο.";
 "hub.DevelopmentHubRuntime.182.103" = "Ο κατάλογος αρχείων καταγραφής ανάπτυξης άλλαξε κατά την προετοιμασία: %1$@.";
 "hub.DevelopmentHubRuntime.202.106" = "Δεν ήταν δυνατή η ασφαλής πρόσβαση στο αρχείο καταγραφής ανάπτυξης: %1$@.";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "Η πηγή PostgreSQL πρέπει να περιλαμβάνει σχήμα URI postgres ή postgresql, όνομα κεντρικού υπολογιστή και όνομα βάσης δεδομένων.";
 "hub.HubController.1869.659" = "Η πηγή PostgreSQL δεν πρέπει να περιέχει κωδικό πρόσβασης. Χρησιμοποιήστε το πεδίο αρχείου κωδικού πρόσβασης.";
 "hub.HubController.1966.689" = "Η ρύθμιση Fleet απέτυχε: %1$@. Απέτυχε επίσης η ανάκτηση της διαμόρφωσης του Hub: %2$@.";
-"hub.HubController.2051.701" = "Η ρύθμιση Fleet απέτυχε: %1$@. Απέτυχε επίσης η επανεκκίνηση του Hub: %2$@.";
-"hub.HubController.2096.708" = "Τα διαπιστευτήρια Fleet είναι ελλιπή ή μη έγκυρα.";
-"hub.HubController.2107.714" = "Δεν ήταν δυνατή η κωδικοποίηση των διαπιστευτηρίων Fleet.";
-"hub.HubController.2200.747" = "Η ρύθμιση Tesla απέτυχε: %1$@. Απέτυχε επίσης η ανάκτηση της διαμόρφωσης του Hub: %2$@.";
-"hub.HubController.2268.756" = "%1$@: %2$@. Απέτυχε επίσης η ανάκτηση της διαμόρφωσης του Hub: %3$@.";
-"hub.HubController.2282.759" = "%1$@: %2$@. Απέτυχε επίσης η επανεκκίνηση του Hub: %3$@.";
-"hub.HubController.2292.760" = "Η ρύθμιση Tesla απέτυχε";
 "hub.HubController.2341.768" = "Δεν ήταν δυνατή η κωδικοποίηση των διαπιστευτηρίων σύνδεσης Tesla.";
 "hub.HubController.2346.772" = "Το ID οχήματος Tesla πρέπει να είναι θετικός αριθμός.";
-"hub.HubController.2374.779" = "Το αποτέλεσμα της αλλαγής παρόχου Tesla χρειάζεται επαλήθευση. Το Hub παραμένει σταματημένο· εκτελέστε τα διαγνωστικά πριν δοκιμάσετε ξανά. %1$@";
 "hub.HubController.2385.784" = "Συνδεθείτε ξανά στο Tesla μέσω της εφαρμογής προέλευσης και, στη συνέχεια, δοκιμάστε ξανά την εισαγωγή.";
 "hub.HubController.2389.785" = "Η εισαγωγή από την εφαρμογή προέλευσης απέτυχε· δοκιμάστε ξανά την εισαγωγή.";
 "hub.HubController.2457.838" = "Ολοκληρώστε τη διαδικασία μετάβασης της εφαρμογής προέλευσης πριν από την εκκίνηση του Hub.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "Πρόσφατη δραστηριότητα";
 "hub.HubDashboardView.192.1369" = "Φάκελος δεδομένων";
 "hub.HubDashboardView.20.1339" = "Προετοιμασία συλλογής δεδομένων οχήματος.";
-"hub.HubDashboardView.201.1372" = "Τα δεδομένα σας παραμένουν σε αυτό το Mac.";
 "hub.HubDashboardView.21.1340" = "Ολοκλήρωση της τρέχουσας εργασίας και ασφαλής διακοπή.";
 "hub.HubDashboardView.22.1341" = "Επανεκκίνηση της υπηρεσίας παρασκηνίου.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "Πρόσφατα συμβάντα του Hub σε αυτό το Mac.";
 "hub.HubNavigationBar.349.1479" = "Αναζήτηση δραστηριότητας";
 "hub.HubNavigationBar.354.1480" = "Άνοιγμα αρχείων καταγραφής…";
-"hub.HubNavigationBar.378.1483" = "Πρόσφατα";
 "hub.HubNavigationBar.385.1485" = "Οι ευαίσθητες τιμές αποκρύπτονται από τα αρχεία καταγραφής.";
 "hub.HubNavigationBar.418.1488" = "Δεν υπάρχει πρόσφατη δραστηριότητα";
 "hub.HubNavigationBar.418.1489" = "Δεν υπάρχουν συμβάντα που να ταιριάζουν";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "Αν τα αποθηκευμένα δεδομένα τηλεμετρίας είναι τρέχοντα, αποθηκευμένα στην κρυφή μνήμη ή άγνωστα";
 "hub.HubVehicleViews.31.1623" = "Οι εντολές οχήματος είναι διαθέσιμες όταν το Hub συνδέεται μέσω Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Δεν έχουν ρυθμιστεί οχήματα";
-"hub.HubVehicleViews.410.1679" = "Ζητείται πάντα επιβεβαίωση πριν από την αποστολή εντολών.";
 "hub.HubVehicleViews.469.1683" = "Τα οχήματα που έχετε ρυθμίσει.";
 "hub.HubVehicleViews.500.1685" = "Συνδέστε έναν λογαριασμό Tesla και ξεκινήστε το Hub για να δείτε εδώ τα οχήματα.";
 "hub.HubVehicleViews.access_group" = "Πρόσβαση";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "Συμπληρώστε όλα τα πεδία";
 "hub.ImportSheetController.149.1710" = "Απαιτούνται η πηγή, το ID αυτοκινήτου και το αρχείο κωδικού πρόσβασης.";
 "hub.ImportSheetController.156.1711" = "Επιβεβαίωση έκδοσης της εφαρμογής προέλευσης";
-"hub.ImportSheetController.17.1690" = "Επιβεβαιώνω ότι αυτή η βάση δεδομένων ανήκει στην εφαρμογή προέλευσης έκδοσης 4.5.0 ή νεότερης";
 "hub.ImportSheetController.26.1691" = "Εισαγωγή ιστορικού";
-"hub.ImportSheetController.49.1693" = "Αντιγράψτε δεδομένα από τη βάση δεδομένων προέλευσης PostgreSQL στο Tesatlas Hub.";
 "hub.ImportSheetController.64.1694" = "Πηγή PostgreSQL";
 "hub.ImportSheetController.65.1695" = "ID αυτοκινήτου";
 "hub.ImportSheetController.69.1697" = "Αρχείο κωδικού πρόσβασης";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Η ρύθμιση του Hub βρίσκεται σε εξέλιξη";
 "hub.OnboardingWindowController.1251.2035" = "Προβολή αρχείων καταγραφής";
 "hub.OnboardingWindowController.1323.2037" = "Σύνδεση…";
-"hub.OnboardingWindowController.1324.2038" = "Ασφαλής σύνδεση με την εφαρμογή προέλευσης";
 "hub.OnboardingWindowController.1354.2041" = "Ξεκινήστε";
-"hub.OnboardingWindowController.1355.2042" = "Ρύθμιση Fleet";
 "hub.OnboardingWindowController.1359.2044" = "Εισαγωγή ιστορικού";
 "hub.OnboardingWindowController.1359.2045" = "Έλεγχος στιγμιότυπου";
 "hub.OnboardingWindowController.1362.2046" = "Εισαγωγή δεδομένων";
 "hub.OnboardingWindowController.1362.2047" = "Σύνδεση με διακομιστή";
-"hub.OnboardingWindowController.1471.2059" = "Συμπληρώστε τα πεδία Fleet για το αναγνωριστικό πελάτη, το διακριτικό, την περιοχή και τη λήξη ισχύος.";
 "hub.OnboardingWindowController.1631.2105" = "Εισαγάγετε τον διακομιστή της εφαρμογής προέλευσης, τον χρήστη SSH και τη θύρα.";
 "hub.OnboardingWindowController.168.1852" = "Συνέχεια";
 "hub.OnboardingWindowController.1691.2113" = "Ο έλεγχος σχήματος δεν μπορεί να προσδιορίσει την έκδοση της εφαρμογής προέλευσης. Επιβεβαιώστε ότι στον διακομιστή εκτελείται η εφαρμογή προέλευσης στην έκδοση 4.5.0 ή νεότερη και συνεχίστε.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "Επιλογή κλειδιού SSH";
 "hub.OnboardingWindowController.1981.2148" = "Επιλογή κλειδιού";
 "hub.OnboardingWindowController.200.1857" = "Χρήση τοπικού στιγμιότυπου PostgreSQL (μόνο ιστορικό)";
-"hub.OnboardingWindowController.203.1858" = "Επιβεβαιώνω ότι αυτός ο διακομιστής εκτελεί την εφαρμογή προέλευσης στην έκδοση 4.5.0 ή νεότερη.";
 "hub.OnboardingWindowController.252.1859" = "Η προηγούμενη εισαγωγή δεν ολοκληρώθηκε. Ελέγξτε την εφαρμογή προέλευσης και εκτελέστε ξανά την εισαγωγή.";
 "hub.OnboardingWindowController.292.1862" = "Έτοιμο για εισαγωγή.";
 "hub.OnboardingWindowController.298.1866" = "Απέτυχε η σύνδεση με την εφαρμογή προέλευσης";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "Βόρεια Αμερική και Ασία-Ειρηνικός";
 "hub.OnboardingWindowController.441.1895" = "Κλειδί SSH";
 "hub.OnboardingWindowController.446.1897" = "Αυτός ο χρήστης χρειάζεται sudo για να διαβάσει τη βάση δεδομένων προέλευσης";
-"hub.OnboardingWindowController.474.1900" = "Διακριτικό πρόσβασης";
 "hub.OnboardingWindowController.475.1901" = "Τοπικό URL PostgreSQL χωρίς κωδικό πρόσβασης";
 "hub.OnboardingWindowController.477.1903" = "Αρχείο κωδικού πρόσβασης PostgreSQL προσβάσιμο μόνο από τον κάτοχο";
-"hub.OnboardingWindowController.481.1904" = "Διακριτικό ανανέωσης";
 "hub.OnboardingWindowController.482.1905" = "Αναγνωριστικό πελάτη εφαρμογής Tesla";
 "hub.OnboardingWindowController.486.1909" = "Προαιρετικό — χρησιμοποιεί τον παράγοντα SSH ή τα προεπιλεγμένα κλειδιά";
 "hub.OnboardingWindowController.487.1910" = "Κωδικός πρόσβασης SSH";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Καλώς ορίσατε στο Tesatlas Hub";
 "hub.OnboardingWindowController.589.1918" = "Πώς θέλετε να ξεκινήσετε;";
 "hub.OnboardingWindowController.590.1919" = "Επιλέξτε πώς θα συνδέεται το Hub";
-"hub.OnboardingWindowController.591.1920" = "Ρύθμιση Fleet Telemetry";
 "hub.OnboardingWindowController.592.1921" = "Σύνδεση στην Tesla";
 "hub.OnboardingWindowController.593.1922" = "Εισαγωγή ιστορικού…";
 "hub.OnboardingWindowController.594.1923" = "Έλεγχος του Hub";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "Ο δικός σας συλλέκτης τηλεμετρίας Tesla, που εκτελείται ιδιωτικά σε αυτό το Mac.";
 "hub.OnboardingWindowController.604.1927" = "Ρυθμίστε ένα νέο Hub ή μεταφέρετε το ιστορικό σας από την εφαρμογή προέλευσης.";
 "hub.OnboardingWindowController.606.1928" = "Για να ξεκινήσετε, συνδεθείτε με τον λογαριασμό ιδιοκτήτη σας στην Tesla.";
-"hub.OnboardingWindowController.608.1929" = "Δημιουργήστε μια εφαρμογή Tesla Fleet και, στη συνέχεια, επικολλήστε παρακάτω τα διαπιστευτήριά της.";
 "hub.OnboardingWindowController.612.1931" = "Συνδεθείτε με τον διακομιστή της εφαρμογής προέλευσης για να εισαγάγετε το ιστορικό των οχημάτων της.";
 "hub.OnboardingWindowController.614.1932" = "Βεβαιωνόμαστε ότι όλα έχουν συνδεθεί σωστά.";
 "hub.OnboardingWindowController.617.1933" = "Το ιστορικό της εφαρμογής προέλευσης έχει εισαχθεί στο Hub.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "Νέα εγκατάσταση";
 "hub.OnboardingWindowController.737.1953" = "Ξεκινήστε με μια νέα βάση δεδομένων.";
 "hub.OnboardingWindowController.741.1955" = "Μεταφέρετε το υπάρχον ιστορικό οχημάτων σας.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "Σύνδεση ιδιοκτήτη";
 "hub.OnboardingWindowController.753.1959" = "Συνδεθείτε στην Tesla. Το Hub διατηρεί τη δική του σύνδεση.";
-"hub.OnboardingWindowController.760.1960" = "Δημιουργία εφαρμογής Tesla Fleet";
 "hub.OnboardingWindowController.771.1964" = "Αναγνωριστικό πελάτη";
-"hub.OnboardingWindowController.774.1967" = "Λήγει σε";
-"hub.OnboardingWindowController.776.1968" = "Τα διαπιστευτήρια κρυπτογραφούνται σε αυτό το Mac";
 "hub.OnboardingWindowController.790.1972" = "Η σύνδεση δεν είναι ακόμη διαθέσιμη: αυτό το Hub δεν έχει τιμές σύνδεσης για το Owner API. Δεν άλλαξε τίποτα.";
 "hub.OnboardingWindowController.822.1978" = "Θύρα";
 "hub.OnboardingWindowController.832.1980" = "Χρήστης SSH";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "Κίνα";
 "hub.OnboardingWindowController.password_label" = "Κωδικός πρόσβασης";
 "hub.OnboardingWindowController.region_label" = "Περιοχή";
-"hub.OnboardingWindowController.seconds_unit" = "δευτερόλεπτα";
 "hub.OnboardingWindowController.server_label" = "Διακομιστής";
 "hub.ServiceDetailsWindowController.104.2180" = "Λεπτομέρειες υπηρεσίας";
 "hub.ServiceDetailsWindowController.105.2181" = "Ελέγξτε και διαχειριστείτε την τοπική υπηρεσία Hub.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Η Tesla επέστρεψε ελλιπή στοιχεία επιστροφής από τη σύνδεση.";
 "hub.TeslaAuthWindowController.34.2239" = "Η κατάσταση σύνδεσης Tesla δεν ταίριαζε. Ξεκινήστε ξανά τη σύνδεση.";
 "hub.TeslaAuthWindowController.35.2240" = "Η Tesla επέστρεψε μη έγκυρο εκδότη λογαριασμού.";
-"hub.TeslaAuthWindowController.358.html_progress" = "Ολοκλήρωση ασφαλούς σύνδεσης Tesla…";
 "hub.SourceServerImporter.34.2284" = "Κωδικός: %1$@";
 "hub.SourceServerImporter.428.2461" = "Ο διακομιστής της εφαρμογής προέλευσης επέστρεψε ελλιπή στοιχεία ρύθμισης.";
 "hub.SourceServerImporter.691.2530" = "Ελέγξτε τα στοιχεία διακομιστή";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "χάθηκε η αξίωση συλλογής";
 
-"hub.collection.fleet" = "Σε παύση: δεν υπάρχει διαθέσιμη ενέργεια Fleet";
 
 "hub.collection.signInUnavailable" = "Η σύνδεση δεν είναι διαθέσιμη σε αυτό το Hub";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "Έχετε συνδεθεί, αλλά το παράθυρο συλλογής έκλεισε πριν το Hub προλάβει να βρει τα αυτοκίνητά σας. Ανοίξτε ένα παράθυρο και δοκιμάστε ξανά την εύρεση αυτοκινήτων.";
 
-"hub.signIn.discovery.providerParked" = "Έχετε συνδεθεί, αλλά αυτό το Hub συλλέγει δεδομένα με άλλον πάροχο, επομένως δεν μπορεί να βρει αυτοκίνητα με αυτή τη σύνδεση.";
 
 "hub.signIn.discovery.settingsInvalid" = "Έχετε συνδεθεί, αλλά η διεύθυνση Owner API αυτού του Hub δεν είναι της Tesla, γι' αυτό το Hub δεν ζήτησε τα αυτοκίνητά σας. Διορθώστε τη διεύθυνση και συνδεθείτε ξανά στην Tesla.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Η σύνδεση στην Tesla ανοίγει μόνο κατά τη διάρκεια ενός παραθύρου συλλογής. Αν κλείσετε αυτό το παράθυρο, το Hub συνεχίζει να λειτουργεί.";
 "hub.signIn.pageSubtitle" = "Συνδεθείτε στην Tesla ενώ είναι ανοιχτό ένα παράθυρο συλλογής.";
 "hub.signIn.privacy" = "Ο κωδικός σας Tesla πηγαίνει μόνο στην Tesla. Το Hub διατηρεί τη δική του σύνδεση, κρυπτογραφημένη σε αυτό το Mac.";
-"hub.signIn.fleetDetail" = "Το επίσημο API συνεχούς ροής της Tesla, με τη δική σας εφαρμογή Fleet API.";
 "hub.signIn.done" = "Τέλος";
 
 "hub.signIn.windowFaulted" = "Το παράθυρο συλλογής του Hub χρειάζεται νέο έγγραφο εμπιστοσύνης για να ανοίξει, επομένως η σύνδεση στην Tesla δεν είναι διαθέσιμη. Δεν άλλαξε τίποτα.";

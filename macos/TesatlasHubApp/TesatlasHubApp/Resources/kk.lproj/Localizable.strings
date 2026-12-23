@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ бос емес абсолютті жол болуы керек.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@ ішінде салыстырмалы жол құрамдастары болмауы керек.";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@ мәні fixture, standalone немесе edge болуы керек.";
-"hub.DevelopmentHubRuntime.172.102" = "Әзірлеу журналының қалтасын қауіпсіз ашу мүмкін болмады: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "Тек тарихқа арналған басқару файлы қауіпсіз емес немесе қолжетімсіз.";
 "hub.DevelopmentHubRuntime.182.103" = "Дайындау кезінде әзірлеу журналының қалтасы өзгеріп кетті: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "Әзірлеу журналын қауіпсіз ашу мүмкін болмады: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "PostgreSQL дереккөзінде postgres немесе postgresql URI схемасы, хост және дерекқор атауы болуы керек.";
 "hub.HubController.1869.659" = "PostgreSQL дереккөзінде құпиясөз болмауы керек. Құпиясөз файлы өрісін пайдаланыңыз.";
 "hub.HubController.1966.689" = "Fleet баптауы сәтсіз аяқталды: %1$@ Hub конфигурациясын қалпына келтіру де сәтсіз аяқталды: %2$@";
-"hub.HubController.2051.701" = "Fleet баптауы сәтсіз аяқталды: %1$@ Hub-ты қайта іске қосу да сәтсіз аяқталды: %2$@";
-"hub.HubController.2096.708" = "Fleet тіркелгі деректері толық емес немесе жарамсыз.";
-"hub.HubController.2107.714" = "Fleet тіркелгі деректерін кодтау мүмкін болмады.";
-"hub.HubController.2200.747" = "Tesla баптауы сәтсіз аяқталды: %1$@ Hub конфигурациясын қалпына келтіру де сәтсіз аяқталды: %2$@";
-"hub.HubController.2268.756" = "%1$@: %2$@ Hub конфигурациясын қалпына келтіру де сәтсіз аяқталды: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@ Hub-ты қайта іске қосу да сәтсіз аяқталды: %3$@";
-"hub.HubController.2292.760" = "Tesla баптауы сәтсіз аяқталды";
 "hub.HubController.2341.768" = "Tesla жүйесіне кіру тіркелгі деректерін кодтау мүмкін болмады.";
 "hub.HubController.2346.772" = "Tesla көлік ID-і оң сан болуы керек.";
-"hub.HubController.2374.779" = "Tesla провайдерін ауыстыру нәтижесін тексеру қажет. Hub тоқтатылған күйде қалады; қайталаудан бұрын диагностиканы іске қосыңыз. %1$@";
 "hub.HubController.2385.784" = "Бастапқы қолданба жүйесінде Tesla тіркелгісіне қайта кіріп, импортты қайталаңыз.";
 "hub.HubController.2389.785" = "Бастапқы қолданбадан импорттау сәтсіз аяқталды; импортты қайталаңыз.";
 "hub.HubController.2457.838" = "Hub-ты іске қоспас бұрын бастапқы қолданбадан басқаруды тапсыруды аяқтаңыз.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "Соңғы әрекеттер";
 "hub.HubDashboardView.192.1369" = "Деректер қалтасы";
 "hub.HubDashboardView.20.1339" = "Көлік деректерін жинау дайындалып жатыр.";
-"hub.HubDashboardView.201.1372" = "Деректеріңіз осы Mac-та қалады.";
 "hub.HubDashboardView.21.1340" = "Ағымдағы жұмыс аяқталып, қауіпсіз тоқтатылып жатыр.";
 "hub.HubDashboardView.22.1341" = "Фондық қызмет қайта іске қосылып жатыр.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "Осы Mac компьютеріндегі Hub-тің соңғы оқиғалары.";
 "hub.HubNavigationBar.349.1479" = "Әрекеттерден іздеу";
 "hub.HubNavigationBar.354.1480" = "Журналдарды ашу…";
-"hub.HubNavigationBar.378.1483" = "Соңғы";
 "hub.HubNavigationBar.385.1485" = "Құпия мәндер журналдарда бүркемеленеді.";
 "hub.HubNavigationBar.418.1488" = "Жақында әрекет болған жоқ";
 "hub.HubNavigationBar.418.1489" = "Сәйкес оқиғалар табылмады";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "Сақталған телеметрияның жаңартылғанын, кэштелгенін немесе белгісіз екенін көрсетеді";
 "hub.HubVehicleViews.31.1623" = "Hub Fleet Telemetry арқылы қосылғанда көлік пәрмендері қолжетімді болады.";
 "hub.HubVehicleViews.376.1673" = "Бапталған көлік жоқ";
-"hub.HubVehicleViews.410.1679" = "Пәрмендер жіберілмес бұрын әрқашан растау сұралады.";
 "hub.HubVehicleViews.469.1683" = "Бапталған көліктеріңіз.";
 "hub.HubVehicleViews.500.1685" = "Көліктерді осы жерден көру үшін Tesla тіркелгісін қосып, Hub-ті іске қосыңыз.";
 "hub.HubVehicleViews.access_group" = "Есіктерді басқару";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "Барлық өрісті толтырыңыз";
 "hub.ImportSheetController.149.1710" = "Дереккөз, көлік ID-і және құпиясөз файлы қажет.";
 "hub.ImportSheetController.156.1711" = "Бастапқы қолданба нұсқасын растаңыз";
-"hub.ImportSheetController.17.1690" = "Бұл дерекқор бастапқы қолданбаның 4.5.0 немесе одан жаңарақ нұсқасына тиесілі екенін растаймын";
 "hub.ImportSheetController.26.1691" = "Тарихты импорттау";
-"hub.ImportSheetController.49.1693" = "Бастапқы PostgreSQL дерекқорындағы деректерді Tesatlas Hub-ке көшіріңіз.";
 "hub.ImportSheetController.64.1694" = "PostgreSQL дереккөзі";
 "hub.ImportSheetController.65.1695" = "Көлік ID-і";
 "hub.ImportSheetController.69.1697" = "Құпиясөз файлы";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Hub бапталып жатыр";
 "hub.OnboardingWindowController.1251.2035" = "Журналдарды көру";
 "hub.OnboardingWindowController.1323.2037" = "Қосылуда…";
-"hub.OnboardingWindowController.1324.2038" = "Бастапқы қолданбаға қауіпсіз қосылуда";
 "hub.OnboardingWindowController.1354.2041" = "Бастау";
-"hub.OnboardingWindowController.1355.2042" = "Fleet баптау";
 "hub.OnboardingWindowController.1359.2044" = "Тарихты импорттау";
 "hub.OnboardingWindowController.1359.2045" = "Snapshot-ты тексеру";
 "hub.OnboardingWindowController.1362.2046" = "Деректерді импорттау";
 "hub.OnboardingWindowController.1362.2047" = "Серверге қосылу";
-"hub.OnboardingWindowController.1471.2059" = "Fleet клиентінің ID-ін, токенді, аймақты және жарамдылық мерзімін толтырыңыз.";
 "hub.OnboardingWindowController.1631.2105" = "Бастапқы қолданба серверін, SSH пайдаланушысын және портты енгізіңіз.";
 "hub.OnboardingWindowController.168.1852" = "Жалғастыру";
 "hub.OnboardingWindowController.1691.2113" = "Схеманы тексеру бастапқы қолданбаның шығарылымын анықтай алмайды. Серверде бастапқы қолданбаның 4.5.0 немесе одан жаңарақ нұсқасы жұмыс істеп тұрғанын растаңыз, содан кейін жалғастырыңыз.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "SSH кілтін таңдау";
 "hub.OnboardingWindowController.1981.2148" = "Кілтті таңдау";
 "hub.OnboardingWindowController.200.1857" = "Жергілікті PostgreSQL snapshot-ын пайдалану (тек тарих)";
-"hub.OnboardingWindowController.203.1858" = "Бұл серверде бастапқы қолданбаның 4.5.0 немесе одан жаңарақ нұсқасы жұмыс істейтінін растаймын";
 "hub.OnboardingWindowController.252.1859" = "Алдыңғы импорт аяқталмады. Бастапқы қолданбаны тексеріп, импортты қайта іске қосыңыз.";
 "hub.OnboardingWindowController.292.1862" = "Импорттауға дайын.";
 "hub.OnboardingWindowController.298.1866" = "Бастапқы қолданбаға қосылу сәтсіз аяқталды";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "Солтүстік Америка және Азия-Тынық мұхиты аймағы";
 "hub.OnboardingWindowController.441.1895" = "SSH кілті";
 "hub.OnboardingWindowController.446.1897" = "Бұл пайдаланушыға бастапқы дерекқорды оқу үшін sudo қажет";
-"hub.OnboardingWindowController.474.1900" = "Қатынау токені";
 "hub.OnboardingWindowController.475.1901" = "Құпиясөзсіз жергілікті PostgreSQL URL мекенжайы";
 "hub.OnboardingWindowController.477.1903" = "Тек иесі оқи алатын PostgreSQL құпиясөз файлы";
-"hub.OnboardingWindowController.481.1904" = "Жаңарту токені";
 "hub.OnboardingWindowController.482.1905" = "Tesla қолданбасының клиент ID-і";
 "hub.OnboardingWindowController.486.1909" = "Міндетті емес — SSH агентін немесе әдепкі кілттерді пайдаланады";
 "hub.OnboardingWindowController.487.1910" = "SSH құпиясөзі";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Tesatlas Hub-ке қош келдіңіз";
 "hub.OnboardingWindowController.589.1918" = "Қалай бастағыңыз келеді?";
 "hub.OnboardingWindowController.590.1919" = "Hub қалай қосылатынын таңдаңыз";
-"hub.OnboardingWindowController.591.1920" = "Fleet Telemetry қызметін баптау";
 "hub.OnboardingWindowController.592.1921" = "Tesla тіркелгісімен кіру";
 "hub.OnboardingWindowController.593.1922" = "Тарихты импорттау…";
 "hub.OnboardingWindowController.594.1923" = "Hub тексерілуде";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "Осы Mac-та жеке іске қосылатын Tesla телеметрия жинағышыңыз.";
 "hub.OnboardingWindowController.604.1927" = "Жаңа Hub баптаңыз немесе бастапқы қолданбадағы тарихыңызды көшіріңіз.";
 "hub.OnboardingWindowController.606.1928" = "Бастау үшін Tesla иесінің тіркелгісімен кіріңіз.";
-"hub.OnboardingWindowController.608.1929" = "Tesla Fleet қолданбасын жасап, тіркелгі деректерін төмендегі өрістерге қойыңыз.";
 "hub.OnboardingWindowController.612.1931" = "Көлік тарихын импорттау үшін бастапқы қолданба серверіне қосылыңыз.";
 "hub.OnboardingWindowController.614.1932" = "Барлығының дұрыс қосылғанын тексеру.";
 "hub.OnboardingWindowController.617.1933" = "Бастапқы қолданба тарихы Hub-ке импортталды.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "Жаңа орнату";
 "hub.OnboardingWindowController.737.1953" = "Жаңа дерекқормен бастаңыз.";
 "hub.OnboardingWindowController.741.1955" = "Бар көлік тарихыңызды көшіріп әкеліңіз.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "Иесі ретінде кіру";
 "hub.OnboardingWindowController.753.1959" = "Tesla тіркелгісімен кіріңіз. Hub өз кіру деректерін өзі сақтайды.";
-"hub.OnboardingWindowController.760.1960" = "Tesla Fleet қолданбасын жасау";
 "hub.OnboardingWindowController.771.1964" = "Клиент ID-і";
-"hub.OnboardingWindowController.774.1967" = "Жарамдылық мерзімі";
-"hub.OnboardingWindowController.776.1968" = "Тіркелгі деректері осы Mac-та шифрланады";
 "hub.OnboardingWindowController.790.1972" = "Кіру әлі қолжетімді емес: бұл Hub-та Owner API кіру мәндері жоқ. Ештеңе өзгертілген жоқ.";
 "hub.OnboardingWindowController.822.1978" = "Порт";
 "hub.OnboardingWindowController.832.1980" = "SSH пайдаланушысы";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "Қытай";
 "hub.OnboardingWindowController.password_label" = "Құпиясөз";
 "hub.OnboardingWindowController.region_label" = "Аймақ";
-"hub.OnboardingWindowController.seconds_unit" = "секунд";
 "hub.OnboardingWindowController.server_label" = "Сервер";
 "hub.ServiceDetailsWindowController.104.2180" = "Қызмет мәліметтері";
 "hub.ServiceDetailsWindowController.105.2181" = "Жергілікті Hub қызметін қарап, басқарыңыз.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla жүйесінен толық емес кері шақыру келді.";
 "hub.TeslaAuthWindowController.34.2239" = "Tesla кіру күйі сәйкес келмеді. Кіруді қайта бастаңыз.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla жүйесі тіркелгінің жарамсыз эмитентін қайтарды.";
-"hub.TeslaAuthWindowController.358.html_progress" = "Қауіпсіз Tesla жүйесіне кіру аяқталуда…";
 "hub.SourceServerImporter.34.2284" = "Код: %1$@";
 "hub.SourceServerImporter.428.2461" = "Бастапқы қолданба сервері баптауға қажетті толық мәліметті қайтармады.";
 "hub.SourceServerImporter.691.2530" = "Сервер мәліметтерін тексеріңіз";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "жинау құқығы жоғалды";
 
-"hub.collection.fleet" = "Тоқтатылған: Fleet әрекеттері қолжетімді емес";
 
 "hub.collection.signInUnavailable" = "Бұл Hub-та кіру қолжетімді емес";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "Сіз кірдіңіз, бірақ Hub көліктеріңізді таба алмай тұрып, деректерді жинау терезесі жабылды. Терезені ашып, көліктерді қайта іздеп көріңіз.";
 
-"hub.signIn.discovery.providerParked" = "Сіз кірдіңіз, бірақ бұл Hub деректерді басқа провайдер арқылы жинайды, сондықтан осы кіру арқылы көліктерді іздей алмайды.";
 
 "hub.signIn.discovery.settingsInvalid" = "Сіз кірдіңіз, бірақ бұл Hub үшін Owner API мекенжайы Tesla мекенжайы емес, сондықтан Hub көліктеріңізді сұраған жоқ. Мекенжайды түзетіп, Tesla арқылы қайта кіріңіз.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Tesla тіркелгісімен кіру тек жинау терезесі ашық кезде ғана қолжетімді. Осы терезені жапқанда Hub жұмысын жалғастырады.";
 "hub.signIn.pageSubtitle" = "Жинау терезесі ашық кезде Tesla тіркелгісімен кіріңіз.";
 "hub.signIn.privacy" = "Tesla құпиясөзіңіз тек Tesla-ға жіберіледі. Hub өз кіру деректерін осы Mac-та шифрлап сақтайды.";
-"hub.signIn.fleetDetail" = "Tesla-ның ресми ағындық API-і, өзіңіздің Fleet API қолданбаңызбен.";
 "hub.signIn.done" = "Дайын";
 
 "hub.signIn.windowFaulted" = "Hub-тың жинау терезесі ашылу алдында жаңа сенім құжатын қажет етеді, сондықтан Tesla-ға кіру қолжетімсіз. Ешнәрсе өзгертілмеді.";

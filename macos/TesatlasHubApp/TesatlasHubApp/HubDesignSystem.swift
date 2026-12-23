@@ -821,10 +821,18 @@ enum HubSheetStyle {
     }
 }
 
-enum HubAppearanceMode: String, Equatable {
+enum HubAppearanceMode: String, Equatable, CaseIterable {
     case system
     case light
     case dark
+
+    var title: String {
+        switch self {
+        case .system: return HubL10n.text("hub.settings.appearance.system", fallback: "System")
+        case .light: return HubL10n.text("hub.settings.appearance.light", fallback: "Light")
+        case .dark: return HubL10n.text("hub.settings.appearance.dark", fallback: "Dark")
+        }
+    }
 }
 
 struct HubAppearancePreference {
@@ -842,11 +850,9 @@ struct HubAppearancePreference {
         mode = stored.flatMap(HubAppearanceMode.init(rawValue:)) ?? .system
     }
 
-    @discardableResult
-    mutating func toggle(currentIsDark: Bool) -> HubAppearanceMode {
-        mode = currentIsDark ? .light : .dark
-        store(mode.rawValue)
-        return mode
+    mutating func set(_ newMode: HubAppearanceMode) {
+        mode = newMode
+        store(newMode.rawValue)
     }
 
     func apply(to window: NSWindow) {

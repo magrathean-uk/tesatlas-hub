@@ -164,7 +164,7 @@ final class ServiceDetailsWindowController: NSWindowController, NSWindowDelegate
     private static func baseDetails(for snapshot: HubSnapshot) -> [HubServiceDetail] {
         [
             .init(label: HubL10n.text("hub.ServiceDetailsWindowController.113.2182", fallback: "Version"), value: HubL10n.format("hub.HubDashboardView.279.1374", fallback: "Tesatlas Hub %1$@", arguments: [String(describing: snapshot.version)])),
-            .init(label: HubL10n.text("hub.ServiceDetailsWindowController.114.2184", fallback: "Service"), value: snapshot.checkingStatus ? "Checking Hub" : (snapshot.health == .running && snapshot.betweenWindows == nil ? HubL10n.text("hub.ServiceDetailsWindowController.114.2185", fallback: "Active") : snapshot.service)),
+            .init(label: HubL10n.text("hub.ServiceDetailsWindowController.114.2184", fallback: "Service"), value: snapshot.checkingStatus ? HubL10n.text("hub.overview.checking", fallback: "Checking Hub") : (snapshot.health == .running && snapshot.betweenWindows == nil ? HubL10n.text("hub.ServiceDetailsWindowController.114.2185", fallback: "Active") : snapshot.service)),
             .init(label: HubL10n.text("hub.ServiceDetailsWindowController.115.2186", fallback: "Provider"), value: snapshot.provider?.displayName ?? HubL10n.text("hub.HubController.393.343", fallback: "Not configured")),
             .init(label: HubL10n.text("hub.HubController.1162.479", fallback: "Tesla account"), value: snapshot.accountDisplay),
             .init(label: HubL10n.text("hub.DiagnosticsWindowController.374.248", fallback: "Database"), value: snapshot.database),
@@ -280,7 +280,7 @@ final class ServiceDetailsWindowController: NSWindowController, NSWindowDelegate
         pendingSurface.layer?.cornerRadius = HubMetrics.controlRadius
         pendingProgress.style = .spinning
         pendingProgress.controlSize = .small
-        pendingProgress.setAccessibilityLabel("Service operation progress")
+        pendingProgress.setAccessibilityLabel(HubL10n.text("hub.service.progress", fallback: "Service operation progress"))
         pendingTitle.font = HubTypography.emphasis
         pendingTitle.textColor = HubPalette.foreground
         pendingDetail.font = HubTypography.caption
@@ -488,7 +488,7 @@ final class ServiceDetailsWindowController: NSWindowController, NSWindowDelegate
             restartButton.isHidden = true
         }
         startStopButton.setAccessibilityHelp(lifecycleDetail.stringValue)
-        restartButton.setAccessibilityHelp("Restart the background Hub service.")
+        restartButton.setAccessibilityHelp(HubL10n.text("hub.service.restart_help", fallback: "Restart the background Hub service."))
         updateMutationButtons()
     }
 
@@ -510,7 +510,7 @@ final class ServiceDetailsWindowController: NSWindowController, NSWindowDelegate
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = HubL10n.text("hub.service.delete.explain_title", fallback: "Delete Tesatlas Hub and all its data?")
-        alert.informativeText = HubL10n.text("hub.service.delete.explain_detail", fallback: "Tesatlas Hub stops, its background service is removed, and it no longer starts at login. Then the Hub's database, configuration, sign-in details and logs are permanently deleted from this Mac, together with the app's own settings and caches.\n\nBackups and exports saved outside the Hub folder are not touched. If the Hub folder holds a backup, an export or a link to another location, nothing is deleted and the app tells you why.\n\nThe app itself stays. Move it to the Trash afterwards.")
+        alert.informativeText = HubL10n.text("hub.service.delete.explain_detail", fallback: "Tesatlas Hub stops, its background service is removed, and it no longer starts at login. Then the Hub's database, configuration, sign-in details and logs are permanently deleted from this Mac, together with the app's own settings and caches.\n\nBackups and exports saved outside the Hub folder are not touched. Recovery passwords you saved for backups stay in your login keychain, because those backups cannot be opened without them. If the Hub folder holds a backup, an export or a link to another location, nothing is deleted and the app tells you why.\n\nThe app itself stays. Move it to the Trash afterwards.")
         alert.addButton(withTitle: HubL10n.text("hub.ImportSheetController.112.1706", fallback: "Cancel"))
         alert.addButton(withTitle: HubL10n.text("hub.service.delete.continue", fallback: "Continue…"))
         alert.buttons[0].keyEquivalent = "\r"

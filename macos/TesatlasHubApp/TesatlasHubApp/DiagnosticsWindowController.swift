@@ -104,7 +104,7 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
 
         statusDetail.font = .systemFont(ofSize: 12.5)
         statusDetail.textColor = HubPalette.mutedForeground
-        statusDetail.setAccessibilityLabel("Diagnostics status")
+        statusDetail.setAccessibilityLabel(HubL10n.text("hub.diagnostics.status_label", fallback: "Diagnostics status"))
         leadLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
         leadLabel.textColor = HubPalette.danger
         leadLabel.isSelectable = true
@@ -205,8 +205,9 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
             latestReport = rows.map { "== \($0.title) ==\n\($0.detail)" }
                 .joined(separator: "\n\n")
             rawTextView.string = latestReport ?? ""
-            statusDetail.stringValue = HubL10n.plural("hub.DiagnosticsWindowController.182.223", first: rows.count,
-                                                       count: rows.count, one: "%1$d of %2$d check passed.",
+            let tally = HubDiagnosticsPresentation.tally(rows)
+            statusDetail.stringValue = HubL10n.plural("hub.DiagnosticsWindowController.182.223", first: tally.passed,
+                                                       count: tally.checks, one: "%1$d of %2$d check passed.",
                                                        other: "%1$d of %2$d checks passed.")
             render(rows: rows)
             showRunAgainTitle()
@@ -239,45 +240,49 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
         rawDisclosure.title = HubL10n.text("hub.DiagnosticsWindowController.20.203", fallback: "Show raw redacted report")
         rawScroll.isHidden = true
         statusDetail.stringValue = HubL10n.text("hub.DiagnosticsWindowController.210.227", fallback: "Running checks…")
-        statusDetail.setAccessibilityValue("Running checks")
-        HubAccessibility.announce("Diagnostics started.", from: embeddedPage ?? statusDetail)
+        statusDetail.setAccessibilityValue(statusDetail.stringValue)
+        HubAccessibility.announce(statusDetail.stringValue, from: embeddedPage ?? statusDetail)
         render(rows: [])
         controller.runFullDiagnostics { [weak self] report in
-            guard let self else { return }
-            DispatchQueue.main.async {
-                self.operationInProgress = false
-                self.onOperationStateChanged(false)
-                self.window?.standardWindowButton(.closeButton)?.isEnabled = true
+            // A full report can hold more than a megabyte of logs: redacting it on the main
+            // queue would stop the app from responding.
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let safeReport = Self.shareableReport(report)
-                self.latestReport = safeReport
-                self.rawTextView.string = safeReport
-                self.showRunAgainTitle()
-                let rows = HubDiagnosticsPresentation.rows(from: safeReport)
-                self.render(rows: rows)
-                let lead = HubDiagnosticsPresentation.leadSummary(rows: rows, ranAt: Date(), now: Date())
-                self.leadLabel.stringValue = lead ?? ""
-                self.leadLabel.isHidden = lead == nil
-                let passed = rows.filter { $0.outcome == .passed }.count
-                self.statusDetail.stringValue = rows.isEmpty
-                    ? HubL10n.text("hub.DiagnosticsWindowController.227.230", fallback: "No structured checks were returned.")
-                    : HubL10n.plural("hub.DiagnosticsWindowController.182.223", first: passed,
-                                     count: rows.count, one: "%1$d of %2$d check passed.",
-                                     other: "%1$d of %2$d checks passed.")
-                self.statusDetail.setAccessibilityValue(self.statusDetail.stringValue)
-                HubAccessibility.announce(self.statusDetail.stringValue,
-                                          from: self.embeddedPage ?? self.statusDetail)
-                self.updateRunAvailability()
-                self.copyButton.isEnabled = !safeReport.isEmpty
-                self.saveButton.isEnabled = !safeReport.isEmpty
+                DispatchQueue.main.async { [weak self] in self?.finishRun(safeReport) }
             }
         }
+    }
+
+    private func finishRun(_ safeReport: String) {
+        operationInProgress = false
+        onOperationStateChanged(false)
+        window?.standardWindowButton(.closeButton)?.isEnabled = true
+        latestReport = safeReport
+        rawTextView.string = safeReport
+        showRunAgainTitle()
+        let rows = HubDiagnosticsPresentation.rows(from: safeReport)
+        render(rows: rows)
+        let lead = HubDiagnosticsPresentation.leadSummary(rows: rows, ranAt: Date(), now: Date())
+        leadLabel.stringValue = lead ?? ""
+        leadLabel.isHidden = lead == nil
+        let tally = HubDiagnosticsPresentation.tally(rows)
+        statusDetail.stringValue = tally.checks == 0
+            ? HubL10n.text("hub.DiagnosticsWindowController.227.230", fallback: "No structured checks were returned.")
+            : HubL10n.plural("hub.DiagnosticsWindowController.182.223", first: tally.passed,
+                             count: tally.checks, one: "%1$d of %2$d check passed.",
+                             other: "%1$d of %2$d checks passed.")
+        statusDetail.setAccessibilityValue(statusDetail.stringValue)
+        HubAccessibility.announce(statusDetail.stringValue, from: embeddedPage ?? statusDetail)
+        updateRunAvailability()
+        copyButton.isEnabled = !safeReport.isEmpty
+        saveButton.isEnabled = !safeReport.isEmpty
     }
 
     private func showRunAgainTitle() {
         runButton.title = HubL10n.text("hub.DiagnosticsWindowController.21.204", fallback: "Run Again")
     }
 
-    static func shareableReport(_ report: String) -> String {
+    nonisolated static func shareableReport(_ report: String) -> String {
         HubShareRedactor.redact(report)
     }
 
@@ -327,13 +332,17 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
     private func diagnosticRow(for row: HubDiagnosticRow) -> NSView {
         let view = NSView()
         view.identifier = NSUserInterfaceItemIdentifier("hub.diagnostics.row")
-        let icon = NSImageView(image: NSImage(
-            systemSymbolName: row.outcome == .failed ? "xmark.circle" : "checkmark.circle",
-            accessibilityDescription: nil
-        ) ?? NSImage())
+        let symbol: String
+        let tint: NSColor
+        switch row.outcome {
+        case .passed: symbol = "checkmark.circle"; tint = HubPalette.success
+        case .failed: symbol = "xmark.circle"; tint = HubPalette.danger
+        case .informational: symbol = "info.circle"; tint = HubPalette.mutedForeground
+        }
+        let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
         icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 16, weight: .medium)
         icon.imageScaling = .scaleProportionallyDown
-        icon.contentTintColor = row.outcome == .failed ? HubPalette.danger : HubPalette.success
+        icon.contentTintColor = tint
         icon.widthAnchor.constraint(equalToConstant: HubMetrics.rowIconWell).isActive = true
         icon.heightAnchor.constraint(equalToConstant: HubMetrics.rowIconWell).isActive = true
         let title = NSTextField(labelWithString: row.title)
@@ -433,7 +442,7 @@ final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
         .init(title: HubL10n.text("hub.DiagnosticsWindowController.374.248", fallback: "Database"), detail: HubL10n.text("hub.DiagnosticsWindowController.374.249", fallback: "Integrity check passed"), outcome: .passed),
         .init(title: HubL10n.text("hub.DiagnosticsWindowController.375.250", fallback: "Credentials"), detail: HubL10n.text("hub.DiagnosticsWindowController.375.251", fallback: "Fleet token valid"), outcome: .passed),
         .init(title: HubL10n.text("hub.DiagnosticsWindowController.376.252", fallback: "Connection"), detail: HubL10n.text("hub.DiagnosticsWindowController.376.253", fallback: "Reached Tesla Fleet endpoint"), outcome: .passed),
-        .init(title: HubL10n.text("hub.DiagnosticsWindowController.377.254", fallback: "Recent logs"), detail: HubL10n.text("hub.DiagnosticsWindowController.377.255", fallback: "No errors in the last hour"), outcome: .passed)
+        .init(title: HubL10n.text("hub.DiagnosticsWindowController.377.254", fallback: "Recent logs"), detail: HubL10n.text("hub.DiagnosticsWindowController.377.255", fallback: "No errors in the last hour"), outcome: .informational)
     ]
 }
 

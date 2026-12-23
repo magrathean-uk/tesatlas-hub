@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ mesti berupa laluan mutlak yang tidak kosong.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@ tidak boleh mengandungi komponen laluan relatif.";
 "hub.DevelopmentHubRuntime.128.101" = "Nilai %1$@ mesti fixture, standalone atau edge.";
-"hub.DevelopmentHubRuntime.172.102" = "Direktori log pembangunan tidak dapat dibuka dengan selamat: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "Fail kawalan khusus sejarah sahaja tidak selamat atau tidak tersedia.";
 "hub.DevelopmentHubRuntime.182.103" = "Direktori log pembangunan berubah semasa persediaan: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "Log pembangunan tidak dapat dibuka dengan selamat: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "Sumber PostgreSQL mesti menyertakan skema postgres atau postgresql, hos dan nama pangkalan data.";
 "hub.HubController.1869.659" = "Sumber PostgreSQL tidak boleh mengandungi kata laluan. Gunakan medan fail kata laluan.";
 "hub.HubController.1966.689" = "Persediaan Fleet gagal: %1$@. Pemulihan konfigurasi Hub juga gagal: %2$@";
-"hub.HubController.2051.701" = "Persediaan Fleet gagal: %1$@. Hub juga gagal dimulakan semula: %2$@";
-"hub.HubController.2096.708" = "Kredensial Fleet tidak lengkap atau tidak sah.";
-"hub.HubController.2107.714" = "Kredensial Fleet tidak dapat dikodkan.";
-"hub.HubController.2200.747" = "Persediaan Tesla gagal: %1$@. Pemulihan konfigurasi Hub juga gagal: %2$@";
-"hub.HubController.2268.756" = "%1$@: %2$@. Pemulihan konfigurasi Hub juga gagal: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@. Hub juga gagal dimulakan semula: %3$@";
-"hub.HubController.2292.760" = "Persediaan Tesla gagal";
 "hub.HubController.2341.768" = "Kredensial log masuk Tesla tidak dapat dikodkan.";
 "hub.HubController.2346.772" = "ID kenderaan Tesla mesti positif.";
-"hub.HubController.2374.779" = "Hasil pertukaran penyedia Tesla perlu disahkan. Hub kekal dihentikan; jalankan diagnostik sebelum mencuba lagi. %1$@";
 "hub.HubController.2385.784" = "Log masuk ke Tesla sekali lagi dalam aplikasi sumber, kemudian cuba import semula.";
 "hub.HubController.2389.785" = "Import aplikasi sumber gagal; cuba import semula.";
 "hub.HubController.2457.838" = "Selesaikan serahan aplikasi sumber sebelum memulakan Hub.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "Aktiviti terkini";
 "hub.HubDashboardView.192.1369" = "Folder Data";
 "hub.HubDashboardView.20.1339" = "Menyediakan pengumpulan data kenderaan.";
-"hub.HubDashboardView.201.1372" = "Data anda kekal pada Mac ini.";
 "hub.HubDashboardView.21.1340" = "Menyelesaikan kerja semasa sebelum menghentikan Hub dengan selamat.";
 "hub.HubDashboardView.22.1341" = "Memulakan semula perkhidmatan latar belakang.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "Peristiwa Hub terkini pada Mac ini.";
 "hub.HubNavigationBar.349.1479" = "Cari aktiviti";
 "hub.HubNavigationBar.354.1480" = "Buka Log…";
-"hub.HubNavigationBar.378.1483" = "Terkini";
 "hub.HubNavigationBar.385.1485" = "Nilai sensitif disamarkan dalam log.";
 "hub.HubNavigationBar.418.1488" = "Tiada aktiviti terkini";
 "hub.HubNavigationBar.418.1489" = "Tiada peristiwa yang sepadan";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "Menunjukkan sama ada telemetri yang disimpan ialah data semasa, data dalam cache atau tidak diketahui";
 "hub.HubVehicleViews.31.1623" = "Arahan kenderaan tersedia apabila Hub bersambung melalui Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Tiada kenderaan dikonfigurasi";
-"hub.HubVehicleViews.410.1679" = "Arahan sentiasa memerlukan pengesahan sebelum dihantar.";
 "hub.HubVehicleViews.469.1683" = "Kenderaan yang telah anda konfigurasikan.";
 "hub.HubVehicleViews.500.1685" = "Sambungkan akaun Tesla dan mulakan Hub untuk melihat kenderaan di sini.";
 "hub.HubVehicleViews.access_group" = "Akses";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "Lengkapkan semua medan";
 "hub.ImportSheetController.149.1710" = "Sumber, ID kereta dan fail kata laluan diperlukan.";
 "hub.ImportSheetController.156.1711" = "Sahkan versi aplikasi sumber";
-"hub.ImportSheetController.17.1690" = "Saya mengesahkan bahawa pangkalan data ini milik aplikasi sumber versi 4.5.0 atau lebih baharu";
 "hub.ImportSheetController.26.1691" = "Import sejarah";
-"hub.ImportSheetController.49.1693" = "Salin data daripada pangkalan data PostgreSQL sumber ke Tesatlas Hub.";
 "hub.ImportSheetController.64.1694" = "Sumber PostgreSQL";
 "hub.ImportSheetController.65.1695" = "ID kereta";
 "hub.ImportSheetController.69.1697" = "Fail kata laluan";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Persediaan Hub sedang berjalan";
 "hub.OnboardingWindowController.1251.2035" = "Lihat Log";
 "hub.OnboardingWindowController.1323.2037" = "Menyambung…";
-"hub.OnboardingWindowController.1324.2038" = "Menyambung dengan selamat ke aplikasi sumber";
 "hub.OnboardingWindowController.1354.2041" = "Mulakan";
-"hub.OnboardingWindowController.1355.2042" = "Sediakan Fleet";
 "hub.OnboardingWindowController.1359.2044" = "Import Sejarah";
 "hub.OnboardingWindowController.1359.2045" = "Semak Snapshot";
 "hub.OnboardingWindowController.1362.2046" = "Import Data";
 "hub.OnboardingWindowController.1362.2047" = "Sambung ke Pelayan";
-"hub.OnboardingWindowController.1471.2059" = "Lengkapkan medan ID klien Fleet, token, rantau dan tarikh luput.";
 "hub.OnboardingWindowController.1631.2105" = "Masukkan pelayan aplikasi sumber, pengguna SSH dan port.";
 "hub.OnboardingWindowController.168.1852" = "Teruskan";
 "hub.OnboardingWindowController.1691.2113" = "Semakan skema tidak dapat menentukan keluaran aplikasi sumber. Sahkan bahawa pelayan yang sedang berjalan menggunakan keluaran 4.5.0 atau lebih baharu, kemudian teruskan.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "Pilih Kunci SSH";
 "hub.OnboardingWindowController.1981.2148" = "Pilih Kunci";
 "hub.OnboardingWindowController.200.1857" = "Gunakan snapshot PostgreSQL setempat (sejarah sahaja)";
-"hub.OnboardingWindowController.203.1858" = "Saya mengesahkan bahawa pelayan ini menjalankan aplikasi sumber versi 4.5.0 atau lebih baharu";
 "hub.OnboardingWindowController.252.1859" = "Import terdahulu tidak selesai. Semak aplikasi sumber dan jalankan import sekali lagi.";
 "hub.OnboardingWindowController.292.1862" = "Sedia untuk diimport.";
 "hub.OnboardingWindowController.298.1866" = "Sambungan aplikasi sumber gagal";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "Amerika Utara dan Asia Pasifik";
 "hub.OnboardingWindowController.441.1895" = "Kunci SSH";
 "hub.OnboardingWindowController.446.1897" = "Pengguna ini memerlukan sudo untuk membaca pangkalan data sumber";
-"hub.OnboardingWindowController.474.1900" = "Token akses";
 "hub.OnboardingWindowController.475.1901" = "URL PostgreSQL setempat tanpa kata laluan";
 "hub.OnboardingWindowController.477.1903" = "Fail kata laluan PostgreSQL yang hanya boleh diakses pemilik";
-"hub.OnboardingWindowController.481.1904" = "Token muat semula";
 "hub.OnboardingWindowController.482.1905" = "ID klien aplikasi Tesla";
 "hub.OnboardingWindowController.486.1909" = "Pilihan — menggunakan ejen SSH atau kunci lalai";
 "hub.OnboardingWindowController.487.1910" = "Kata laluan SSH";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Selamat datang ke Tesatlas Hub";
 "hub.OnboardingWindowController.589.1918" = "Bagaimanakah anda mahu bermula?";
 "hub.OnboardingWindowController.590.1919" = "Pilih cara Hub bersambung";
-"hub.OnboardingWindowController.591.1920" = "Sediakan Fleet Telemetry";
 "hub.OnboardingWindowController.592.1921" = "Log masuk dengan Tesla";
 "hub.OnboardingWindowController.593.1922" = "Import sejarah…";
 "hub.OnboardingWindowController.594.1923" = "Menyemak Hub anda";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "Pengumpul telemetri Tesla milik anda sendiri, berjalan secara peribadi pada Mac ini.";
 "hub.OnboardingWindowController.604.1927" = "Sediakan Hub baharu atau pindahkan sejarah anda daripada aplikasi sumber.";
 "hub.OnboardingWindowController.606.1928" = "Untuk bermula, log masuk dengan akaun pemilik Tesla anda.";
-"hub.OnboardingWindowController.608.1929" = "Cipta aplikasi Tesla Fleet, kemudian tampal kredensialnya di bawah.";
 "hub.OnboardingWindowController.612.1931" = "Sambung ke pelayan aplikasi sumber untuk mengimport sejarah kenderaannya.";
 "hub.OnboardingWindowController.614.1932" = "Memastikan semuanya dikonfigurasikan dengan betul.";
 "hub.OnboardingWindowController.617.1933" = "Sejarah kenderaan anda telah diimport ke Hub.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "Pemasangan baharu";
 "hub.OnboardingWindowController.737.1953" = "Mulakan dengan pangkalan data baharu.";
 "hub.OnboardingWindowController.741.1955" = "Pindahkan sejarah kenderaan sedia ada.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "Log masuk pemilik";
 "hub.OnboardingWindowController.753.1959" = "Log masuk ke Tesla. Hub mengekalkan log masuk sendiri.";
-"hub.OnboardingWindowController.760.1960" = "Cipta Aplikasi Tesla Fleet";
 "hub.OnboardingWindowController.771.1964" = "ID Klien";
-"hub.OnboardingWindowController.774.1967" = "Tamat tempoh dalam";
-"hub.OnboardingWindowController.776.1968" = "Kredensial disulitkan pada Mac ini";
 "hub.OnboardingWindowController.790.1972" = "Log masuk belum tersedia: Hub ini tiada nilai log masuk Owner API. Tiada apa-apa yang diubah.";
 "hub.OnboardingWindowController.822.1978" = "Port";
 "hub.OnboardingWindowController.832.1980" = "Pengguna SSH";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "China";
 "hub.OnboardingWindowController.password_label" = "Kata Laluan";
 "hub.OnboardingWindowController.region_label" = "Rantau";
-"hub.OnboardingWindowController.seconds_unit" = "saat";
 "hub.OnboardingWindowController.server_label" = "Pelayan";
 "hub.ServiceDetailsWindowController.104.2180" = "Butiran Perkhidmatan";
 "hub.ServiceDetailsWindowController.105.2181" = "Periksa dan urus perkhidmatan Hub setempat.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla memulangkan callback log masuk yang tidak lengkap.";
 "hub.TeslaAuthWindowController.34.2239" = "Nilai state log masuk Tesla tidak sepadan. Mulakan log masuk sekali lagi.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla memulangkan issuer akaun yang tidak sah.";
-"hub.TeslaAuthWindowController.358.html_progress" = "Menyelesaikan log masuk Tesla yang selamat…";
 "hub.SourceServerImporter.34.2284" = "Kod: %1$@";
 "hub.SourceServerImporter.428.2461" = "Pelayan aplikasi sumber memulangkan butiran persediaan yang tidak lengkap.";
 "hub.SourceServerImporter.691.2530" = "Semak butiran pelayan";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "tuntutan pengumpulan hilang";
 
-"hub.collection.fleet" = "Digantung: tiada tindakan Fleet tersedia";
 
 "hub.collection.signInUnavailable" = "Log masuk tidak tersedia pada Hub ini";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "Anda telah log masuk, tetapi tetingkap pengumpulan ditutup sebelum Hub dapat mencari kereta anda. Buka tetingkap, kemudian cuba cari kereta semula.";
 
-"hub.signIn.discovery.providerParked" = "Anda telah log masuk, tetapi Hub ini mengumpul data dengan penyedia lain, jadi ia tidak dapat mencari kereta dengan log masuk ini.";
 
 "hub.signIn.discovery.settingsInvalid" = "Anda telah log masuk, tetapi alamat Owner API Hub ini bukan milik Tesla, jadi Hub tidak meminta kereta anda. Betulkan alamat itu, kemudian log masuk semula dengan Tesla.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Log masuk Tesla hanya dibuka semasa tetingkap pengumpulan. Menutup tetingkap ini membiarkan Hub terus berjalan.";
 "hub.signIn.pageSubtitle" = "Log masuk ke Tesla semasa tetingkap pengumpulan dibuka.";
 "hub.signIn.privacy" = "Kata laluan Tesla anda hanya dihantar kepada Tesla. Hub menyimpan log masuknya sendiri, disulitkan pada Mac ini.";
-"hub.signIn.fleetDetail" = "API penstriman rasmi Tesla, dengan aplikasi Fleet API anda sendiri.";
 "hub.signIn.done" = "Selesai";
 
 "hub.signIn.windowFaulted" = "Tetingkap pengumpulan Hub memerlukan dokumen kepercayaan baharu sebelum boleh dibuka, jadi log masuk Tesla tidak tersedia. Tiada apa-apa yang diubah.";

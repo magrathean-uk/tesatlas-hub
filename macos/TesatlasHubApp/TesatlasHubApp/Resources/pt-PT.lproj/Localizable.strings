@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ tem de ser um caminho absoluto não vazio.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@ não pode conter componentes de caminho relativos.";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@ tem de ser fixture, standalone ou edge.";
-"hub.DevelopmentHubRuntime.172.102" = "Não foi possível abrir em segurança o diretório dos registos de desenvolvimento: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "O ficheiro de controlo exclusivo do histórico não é seguro ou está indisponível.";
 "hub.DevelopmentHubRuntime.182.103" = "O diretório dos registos de desenvolvimento foi alterado durante a preparação: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "Não foi possível abrir em segurança o registo de desenvolvimento: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "A origem PostgreSQL tem de incluir o esquema postgres ou postgresql, o host e o nome da base de dados.";
 "hub.HubController.1869.659" = "A origem PostgreSQL não pode conter uma palavra-passe. Utiliza o campo do ficheiro de palavra-passe.";
 "hub.HubController.1966.689" = "A configuração da API Tesla Fleet falhou: %1$@. A recuperação da configuração do Hub também falhou: %2$@";
-"hub.HubController.2051.701" = "A configuração da API Tesla Fleet falhou: %1$@. O reinício do Hub também falhou: %2$@";
-"hub.HubController.2096.708" = "As credenciais da API Tesla Fleet estão incompletas ou são inválidas.";
-"hub.HubController.2107.714" = "Não foi possível codificar as credenciais da API Tesla Fleet.";
-"hub.HubController.2200.747" = "A configuração da conta Tesla falhou: %1$@. A recuperação da configuração do Hub também falhou: %2$@.";
-"hub.HubController.2268.756" = "%1$@: %2$@. A recuperação da configuração do Hub também falhou: %3$@.";
-"hub.HubController.2282.759" = "%1$@: %2$@. O reinício do Hub também falhou: %3$@.";
-"hub.HubController.2292.760" = "Falha ao configurar a conta Tesla";
 "hub.HubController.2341.768" = "Não foi possível codificar as credenciais de início de sessão da Tesla.";
 "hub.HubController.2346.772" = "O ID do veículo Tesla tem de ser um número positivo.";
-"hub.HubController.2374.779" = "O resultado da mudança do método de autenticação Tesla precisa de ser verificado. O Hub continua parado; executa os diagnósticos antes de voltares a tentar. %1$@";
 "hub.HubController.2385.784" = "Inicia sessão novamente na Tesla na aplicação de origem e volta a tentar a importação.";
 "hub.HubController.2389.785" = "A importação da aplicação de origem falhou; volta a tentar.";
 "hub.HubController.2457.838" = "Conclui a passagem da aplicação de origem para o Hub antes de iniciares o Hub.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "Atividade recente";
 "hub.HubDashboardView.192.1369" = "Pasta de dados";
 "hub.HubDashboardView.20.1339" = "A preparar a recolha de dados do veículo.";
-"hub.HubDashboardView.201.1372" = "Os teus dados permanecem neste Mac.";
 "hub.HubDashboardView.21.1340" = "A concluir o trabalho atual e a parar o serviço em segurança.";
 "hub.HubDashboardView.22.1341" = "A reiniciar o serviço em segundo plano.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "Eventos recentes do Hub neste Mac.";
 "hub.HubNavigationBar.349.1479" = "Pesquisar atividade";
 "hub.HubNavigationBar.354.1480" = "Abrir registos…";
-"hub.HubNavigationBar.378.1483" = "Recentes";
 "hub.HubNavigationBar.385.1485" = "Os valores sensíveis são ocultados nos registos.";
 "hub.HubNavigationBar.418.1488" = "Sem atividade recente";
 "hub.HubNavigationBar.418.1489" = "Nenhum evento correspondente";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "Indica se a telemetria guardada está atual, em cache ou é desconhecida.";
 "hub.HubVehicleViews.31.1623" = "Os comandos do veículo estão disponíveis quando o Hub se liga através da Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Não há veículos configurados";
-"hub.HubVehicleViews.410.1679" = "É sempre pedida confirmação antes de enviar os comandos.";
 "hub.HubVehicleViews.469.1683" = "Os teus veículos configurados.";
 "hub.HubVehicleViews.500.1685" = "Liga uma conta Tesla e inicia o Hub para veres os veículos aqui.";
 "hub.HubVehicleViews.access_group" = "Acesso";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "Preenche todos os campos.";
 "hub.ImportSheetController.149.1710" = "Tens de indicar a origem, o ID do automóvel e o ficheiro de palavra-passe.";
 "hub.ImportSheetController.156.1711" = "Confirmar versão da aplicação de origem";
-"hub.ImportSheetController.17.1690" = "Confirmo que esta base de dados pertence à aplicação de origem 4.5.0 ou posterior";
 "hub.ImportSheetController.26.1691" = "Importar histórico";
-"hub.ImportSheetController.49.1693" = "Copia dados de uma base de dados PostgreSQL da aplicação de origem para o Tesatlas Hub.";
 "hub.ImportSheetController.64.1694" = "Origem PostgreSQL";
 "hub.ImportSheetController.65.1695" = "ID do automóvel";
 "hub.ImportSheetController.69.1697" = "Ficheiro de palavra-passe";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "A configuração do Hub está em curso";
 "hub.OnboardingWindowController.1251.2035" = "Ver registos";
 "hub.OnboardingWindowController.1323.2037" = "A ligar…";
-"hub.OnboardingWindowController.1324.2038" = "A estabelecer uma ligação segura à aplicação de origem";
 "hub.OnboardingWindowController.1354.2041" = "Começar";
-"hub.OnboardingWindowController.1355.2042" = "Configurar a API Tesla Fleet";
 "hub.OnboardingWindowController.1359.2044" = "Importar histórico";
 "hub.OnboardingWindowController.1359.2045" = "Verificar cópia instantânea";
 "hub.OnboardingWindowController.1362.2046" = "Importar dados";
 "hub.OnboardingWindowController.1362.2047" = "Ligar ao servidor";
-"hub.OnboardingWindowController.1471.2059" = "Preenche os campos de ID do cliente, token, região e prazo de validade da API Tesla Fleet.";
 "hub.OnboardingWindowController.1631.2105" = "Introduz o servidor da aplicação de origem, o utilizador SSH e a porta.";
 "hub.OnboardingWindowController.168.1852" = "Continuar";
 "hub.OnboardingWindowController.1691.2113" = "A verificação do esquema não permite determinar a versão da aplicação de origem. Confirma que o servidor em execução usa a versão 4.5.0 ou posterior e, em seguida, continua.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "Selecionar chave SSH";
 "hub.OnboardingWindowController.1981.2148" = "Selecionar chave";
 "hub.OnboardingWindowController.200.1857" = "Usar uma cópia instantânea local do PostgreSQL (apenas para o histórico)";
-"hub.OnboardingWindowController.203.1858" = "Confirmo que este servidor executa a aplicação de origem 4.5.0 ou posterior";
 "hub.OnboardingWindowController.252.1859" = "A importação anterior não foi concluída. Verifica a aplicação de origem e volta a executar a importação.";
 "hub.OnboardingWindowController.292.1862" = "Pronto para importar.";
 "hub.OnboardingWindowController.298.1866" = "Falha na ligação à aplicação de origem";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "América do Norte e Ásia-Pacífico";
 "hub.OnboardingWindowController.441.1895" = "Chave SSH";
 "hub.OnboardingWindowController.446.1897" = "Este utilizador precisa de sudo para ler a base de dados da aplicação de origem.";
-"hub.OnboardingWindowController.474.1900" = "Token de acesso";
 "hub.OnboardingWindowController.475.1901" = "URL PostgreSQL local sem palavra-passe";
 "hub.OnboardingWindowController.477.1903" = "Ficheiro de palavra-passe do PostgreSQL acessível apenas pelo proprietário";
-"hub.OnboardingWindowController.481.1904" = "Token de atualização";
 "hub.OnboardingWindowController.482.1905" = "ID de cliente da aplicação Tesla";
 "hub.OnboardingWindowController.486.1909" = "Opcional — utiliza o agente SSH ou as chaves predefinidas";
 "hub.OnboardingWindowController.487.1910" = "Palavra-passe SSH";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Bem-vindo ao Tesatlas Hub";
 "hub.OnboardingWindowController.589.1918" = "Como queres começar?";
 "hub.OnboardingWindowController.590.1919" = "Escolhe como o Hub se liga à Tesla.";
-"hub.OnboardingWindowController.591.1920" = "Configurar a Fleet Telemetry";
 "hub.OnboardingWindowController.592.1921" = "Iniciar sessão com a Tesla";
 "hub.OnboardingWindowController.593.1922" = "Migrar da aplicação de origem";
 "hub.OnboardingWindowController.594.1923" = "A verificar o Hub";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "O teu próprio coletor de telemetria Tesla, a funcionar de forma privada neste Mac.";
 "hub.OnboardingWindowController.604.1927" = "Configura um Hub novo ou transfere o teu histórico da aplicação de origem.";
 "hub.OnboardingWindowController.606.1928" = "Para começar, inicia sessão com a tua conta de proprietário da Tesla.";
-"hub.OnboardingWindowController.608.1929" = "Cria uma aplicação Tesla Fleet e, em seguida, cola abaixo as respetivas credenciais.";
 "hub.OnboardingWindowController.612.1931" = "Liga-te ao servidor da aplicação de origem para importares o histórico dos veículos.";
 "hub.OnboardingWindowController.614.1932" = "A confirmar que tudo está configurado corretamente.";
 "hub.OnboardingWindowController.617.1933" = "O histórico da aplicação de origem foi importado para o Hub.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "Nova instalação";
 "hub.OnboardingWindowController.737.1953" = "Começa com uma base de dados nova.";
 "hub.OnboardingWindowController.741.1955" = "Transfere o histórico existente do veículo.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "Início de sessão do proprietário";
 "hub.OnboardingWindowController.753.1959" = "Inicia sessão na Tesla. O Hub mantém o seu próprio início de sessão.";
-"hub.OnboardingWindowController.760.1960" = "Criar aplicação Tesla Fleet";
 "hub.OnboardingWindowController.771.1964" = "ID do cliente";
-"hub.OnboardingWindowController.774.1967" = "Expira em";
-"hub.OnboardingWindowController.776.1968" = "As credenciais são encriptadas neste Mac";
 "hub.OnboardingWindowController.790.1972" = "O início de sessão ainda não está disponível: este Hub não tem valores de início de sessão da Owner API. Nada foi alterado.";
 "hub.OnboardingWindowController.822.1978" = "Porta";
 "hub.OnboardingWindowController.832.1980" = "Utilizador SSH";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "China";
 "hub.OnboardingWindowController.password_label" = "Palavra-passe";
 "hub.OnboardingWindowController.region_label" = "Região";
-"hub.OnboardingWindowController.seconds_unit" = "segundos";
 "hub.OnboardingWindowController.server_label" = "Servidor";
 "hub.ServiceDetailsWindowController.104.2180" = "Detalhes do serviço";
 "hub.ServiceDetailsWindowController.105.2181" = "Consulta e gere o serviço local do Hub.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "A Tesla devolveu dados incompletos no retorno de chamada do início de sessão.";
 "hub.TeslaAuthWindowController.34.2239" = "O estado do início de sessão na Tesla não corresponde. Volta a iniciar sessão.";
 "hub.TeslaAuthWindowController.35.2240" = "A Tesla devolveu um emissor de conta inválido.";
-"hub.TeslaAuthWindowController.358.html_progress" = "A concluir o início de sessão seguro na Tesla…";
 "hub.SourceServerImporter.34.2284" = "Código: %1$@";
 "hub.SourceServerImporter.428.2461" = "O servidor da aplicação de origem devolveu dados de configuração incompletos.";
 "hub.SourceServerImporter.691.2530" = "Verifica os detalhes do servidor";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "reivindicação de recolha perdida";
 
-"hub.collection.fleet" = "Em pausa: nenhuma ação do Fleet disponível";
 
 "hub.collection.signInUnavailable" = "Início de sessão indisponível neste Hub";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "Iniciou sessão, mas a janela de recolha foi fechada antes de o Hub encontrar os seus carros. Abra uma janela e tente encontrar os carros novamente.";
 
-"hub.signIn.discovery.providerParked" = "Iniciou sessão, mas este Hub recolhe dados com outro fornecedor, por isso não consegue encontrar carros com este início de sessão.";
 
 "hub.signIn.discovery.settingsInvalid" = "Iniciou sessão, mas o endereço da Owner API deste Hub não é o da Tesla, por isso o Hub não pediu os seus carros. Corrija o endereço e inicie sessão novamente com a Tesla.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "O início de sessão na Tesla só abre durante uma janela de recolha. Fechar esta janela mantém o Hub em execução.";
 "hub.signIn.pageSubtitle" = "Inicia sessão na Tesla enquanto uma janela de recolha estiver aberta.";
 "hub.signIn.privacy" = "A tua palavra-passe da Tesla vai apenas para a Tesla. O Hub mantém um início de sessão próprio, encriptado neste Mac.";
-"hub.signIn.fleetDetail" = "API oficial de transmissão contínua da Tesla, com a tua própria aplicação da API Fleet.";
 "hub.signIn.done" = "Concluir";
 
 "hub.signIn.windowFaulted" = "A janela de recolha do Hub precisa de um novo documento de confiança antes de poder abrir, pelo que o início de sessão na Tesla não está disponível. Não foi alterado nada.";

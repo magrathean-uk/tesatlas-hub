@@ -169,20 +169,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         if initialRefreshPending {
             firstFrame.checkingStatus = true
             firstFrame.health = .degraded
-            firstFrame.service = "Checking Hub · status unavailable"
+            firstFrame.service = HubL10n.text("hub.overview.checkingService", fallback: "Checking Hub · status unavailable")
             if firstFrame.accountState == .connected || firstFrame.accountState == .historyOnly {
-                firstFrame.account = "Last known: \(firstFrame.account)"
+                firstFrame.account = Self.lastKnown(firstFrame.account)
             } else {
-                firstFrame.account = "Status unavailable"
+                firstFrame.account = Self.statusUnavailableText
                 firstFrame.accountState = .unknown
             }
             firstFrame.database = firstFrame.databaseState == .healthy
-                ? "Last known: \(firstFrame.database)" : "Status unavailable"
+                ? Self.lastKnown(firstFrame.database) : Self.statusUnavailableText
             firstFrame.databaseState = .unknown
             firstFrame.controlVehicleID = nil
             if firstFrame.controlVehicles.isEmpty {
-                firstFrame.vehicleName = "Vehicle status unavailable"
-                firstFrame.vehicle = "Waiting for the initial Hub status report."
+                firstFrame.vehicleName = HubVehiclesView.statusUnavailableTitle
+                firstFrame.vehicle = HubL10n.text("hub.overview.checkingSubtitle", fallback: "Waiting for the initial Hub status report.")
             }
         }
         applySnapshotPresentation(firstFrame)
@@ -216,6 +216,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         lifecycleObservation = controller.observeLifecycle { [weak self] _ in
             self?.lifecycleChanged()
         }
+    }
+
+    private static func lastKnown(_ value: String) -> String {
+        HubL10n.format("hub.overview.lastKnown", fallback: "Last known: %1$@", arguments: [value])
+    }
+
+    private static var statusUnavailableText: String {
+        HubL10n.text("hub.overview.statusUnavailable", fallback: "Status unavailable")
     }
 
     /// Whether the controller's lifecycle owner is free: the only authority that admits a
@@ -358,7 +366,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             importSource: { [weak self] in self?.importPressed() },
             connectTesla: { [weak self] in self?.connectTeslaPressed() },
             accountMenu: { [weak self] in self?.teslaAccountMenu() ?? NSMenu() },
-            appearance: { [weak self] in self?.appearancePressed() },
+            appearanceMode: { [weak self] in self?.appearancePreference.mode ?? .system },
+            setAppearance: { [weak self] mode in self?.setAppearance(mode) },
             addressLookupPreference: { [weak controller] in controller?.addressLookupPreference },
             setAddressLookup: { [weak self] enabled in self?.setAddressLookup(enabled) }
         )
@@ -968,9 +977,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                                 transition: transition,
                                 token: token,
                                 announceCompletion: false)
-        let action = transition == .stopping || transition == .removing || transition == .deleting ? "stop" : "start"
+        let action = transition == .stopping || transition == .removing || transition == .deleting
+            ? HubL10n.text("hub.operation.stop", fallback: "stop")
+            : HubL10n.text("hub.operation.start", fallback: "start")
         let error = HubActionError.commandFailed(
-            HubL10n.format("hub.MainWindowController.849.1824", fallback: "Hub did not finish the %1$@ operation. Its current status is shown; open diagnostics for details.", arguments: [String(describing: action)])
+            HubL10n.format("hub.MainWindowController.849.1824", fallback: "Hub did not finish the %1$@ operation. Its current status is shown; open diagnostics for details.", arguments: [action])
         )
         HubAccessibility.announce(error.localizedDescription, from: embeddedDetailView ?? pageContainer)
         showError(error)
@@ -1148,11 +1159,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     func toggleSidebar() {}
 
-    @objc private func appearancePressed() {
-        let isDark = window?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    private func setAppearance(_ mode: HubAppearanceMode) {
         // The write is admitted by the lifecycle owner, serialised with a Delete's barrier.
         let admitted = controller.performPreferenceWrite {
-            _ = appearancePreference.toggle(currentIsDark: isDark)
+            appearancePreference.set(mode)
         }
         guard admitted else { HubUIPresentation.playRefusalSound(); return }
         if let window {
@@ -1758,8 +1768,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             let joined = details.map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 }.joined(separator: "; ")
             text += "\n\n" + HubL10n.format("hub.service.delete.final_details", fallback: "Details: %1$@.", arguments: [joined])
         }
+        // The Hub has no command that removes these, and a backup kept elsewhere still needs one.
+        text += "\n\n" + HubL10n.text("hub.service.delete.final_passwords", fallback: "Any recovery passwords you saved for backups are still in your login keychain, because a backup kept elsewhere cannot be opened without its password. When you no longer need those backups, open Keychain Access, search for hub.backup and delete the items it finds.")
         if olderInstallerPresent {
-            text += "\n\n" + HubL10n.text("hub.service.delete.final_older", fallback: "Files from an older installer remain in /Library/Application Support/Teslatlas Hub. Removing them needs an administrator; the install guide explains how.") // rename:keep
+            text += "\n\n" + HubL10n.format("hub.service.delete.final_older", fallback: "Files from an older installer remain in %1$@. Removing them needs an administrator; the install guide explains how.", arguments: ["/Library/Application Support/Teslatlas Hub"]) // rename:keep
         }
         if report.warnings.contains(HubDataRemovalReport.finalEnableFailedWarning) {
             text += "\n\n" + HubL10n.text("hub.service.delete.final_enable", fallback: "macOS still lists the background service as turned off. This is harmless and clears the next time the Hub is set up.")

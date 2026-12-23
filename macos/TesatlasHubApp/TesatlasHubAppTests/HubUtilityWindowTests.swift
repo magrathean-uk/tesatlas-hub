@@ -148,7 +148,7 @@ final class HubUtilityWindowTests: XCTestCase {
 
     func testNavigationHonorsDisabledState() {
         let actions = HubNavigationActions(select: { _ in }, diagnostics: {}, logs: {}, serviceDetails: {},
-            importSource: {}, connectTesla: {}, accountMenu: { NSMenu() }, appearance: {})
+            importSource: {}, connectTesla: {}, accountMenu: { NSMenu() })
         let navigation = HubNavigationBar(actions: actions)
         navigation.apply(snapshot: .previewRunning, enabled: false)
         XCTAssertTrue(descendants(navigation).compactMap { $0 as? NSButton }.allSatisfy { !$0.isEnabled })
@@ -413,9 +413,8 @@ final class HubUtilityWindowTests: XCTestCase {
         XCTAssertTrue(scroll.hasVerticalScroller)
         XCTAssertFalse(scroll.hasHorizontalScroller)
         XCTAssertGreaterThan(document.frame.height, scroll.contentSize.height * 2)
-        let initial = scroll.contentView.bounds.origin.y
-        document.scrollToEndOfDocument(nil)
-        XCTAssertGreaterThan(scroll.contentView.bounds.origin.y, initial)
+        // The newest entries are last, so the page opens there.
+        XCTAssertGreaterThan(scroll.contentView.bounds.origin.y, 0)
         XCTAssertGreaterThanOrEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY - 2)
         let oldWidth = document.frame.width
         window.setContentSize(NSSize(width: 780, height: 480))
@@ -426,9 +425,41 @@ final class HubUtilityWindowTests: XCTestCase {
         XCTAssertTrue(document.string.contains("Record 500:"))
     }
 
+    func testLogRefreshWorksOffTheMainThreadAndEndsWithTheServiceLog() throws {
+        let home = HubTestScratch.fixtureRoot("LogRefresh")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let folder = home.appendingPathComponent("Library/Logs/Tesatlas Hub", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "Newest service line\n".write(to: folder.appendingPathComponent("hub.err.log"), atomically: true, encoding: .utf8)
+        let appLog = ThreadRecordingAppLog()
+        let logs = LogsWindowController(controller: HubController(homeDirectory: home, serviceInstalledOverride: false),
+                                        appLog: appLog)
+        defer { logs.close() }
+
+        spinUntil { logs.textViewForTesting.string.contains("== Hub service logs ==") }
+
+        XCTAssertEqual(appLog.readsOnMainThread, [false], "one read, and none of it on the main thread")
+        XCTAssertTrue(logs.textViewForTesting.string.hasSuffix("  Newest service line"), logs.textViewForTesting.string)
+        XCTAssertTrue(logs.textViewForTesting.usesFindBar)
+        XCTAssertTrue(logs.secondaryActionsMenu.items.contains { $0.title == "Find…" && $0.isEnabled })
+    }
+
     private func descendants(_ view: NSView?) -> [NSView] {
         guard let view else { return [] }
         return [view] + view.subviews.flatMap { descendants($0) }
+    }
+}
+
+private final class ThreadRecordingAppLog: HubAppLogging {
+    private let lock = NSLock()
+    private var reads: [Bool] = []
+    var readsOnMainThread: [Bool] { lock.lock(); defer { lock.unlock() }; return reads }
+
+    func record(_ name: String, category: String, level: String, fields: [String: String]) {}
+    func recentText(maximumBytes: Int) -> String {
+        lock.lock(); defer { lock.unlock() }
+        reads.append(Thread.isMainThread)
+        return "An app line\n"
     }
 }
 

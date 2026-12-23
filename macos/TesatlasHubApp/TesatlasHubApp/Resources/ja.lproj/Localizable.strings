@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@は空でない絶対パスである必要があります。";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@に相対パスの構成要素を含めることはできません。";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@はfixture、standalone、edgeのいずれかである必要があります。";
-"hub.DevelopmentHubRuntime.172.102" = "開発ログディレクトリを安全に開けませんでした：%1$@";
 "hub.DevelopmentHubRuntime.18.82" = "履歴専用の制御ファイルが安全でないか、利用できません。";
 "hub.DevelopmentHubRuntime.182.103" = "準備中に開発ログディレクトリが変更されました：%1$@";
 "hub.DevelopmentHubRuntime.202.106" = "開発ログを安全に開けませんでした：%1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "PostgreSQLソースには、postgresまたはpostgresqlのスキーム、ホスト、データベース名が必要です。";
 "hub.HubController.1869.659" = "PostgreSQLソースにパスワードを含めないでください。パスワードファイル欄を使用してください。";
 "hub.HubController.1966.689" = "Fleetの設定に失敗しました：%1$@ Hub設定の復旧にも失敗しました：%2$@";
-"hub.HubController.2051.701" = "Fleetの設定に失敗しました：%1$@ Hubの再起動にも失敗しました：%2$@";
-"hub.HubController.2096.708" = "Fleet認証情報が不足しているか、無効です。";
-"hub.HubController.2107.714" = "Fleet認証情報をエンコードできませんでした。";
-"hub.HubController.2200.747" = "Teslaの設定に失敗しました：%1$@ Hub設定の復旧にも失敗しました：%2$@";
-"hub.HubController.2268.756" = "%1$@：%2$@ Hub設定の復旧にも失敗しました：%3$@";
-"hub.HubController.2282.759" = "%1$@：%2$@ Hubの再起動にも失敗しました：%3$@";
-"hub.HubController.2292.760" = "Teslaの設定に失敗しました";
 "hub.HubController.2341.768" = "Teslaログイン認証情報をエンコードできませんでした。";
 "hub.HubController.2346.772" = "Tesla車両IDは正の数である必要があります。";
-"hub.HubController.2374.779" = "Teslaのプロバイダー切り替え結果は未確認です。Hubは停止したままです。再試行する前に診断を実行してください。%1$@";
 "hub.HubController.2385.784" = "移行元アプリケーションでTeslaに再度サインインしてから、インポートを再試行してください。";
 "hub.HubController.2389.785" = "移行元アプリケーションのインポートに失敗しました。インポートを再試行してください。";
 "hub.HubController.2457.838" = "Hubを起動する前に、移行元アプリケーションの引き継ぎを完了してください。";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "最近のアクティビティ";
 "hub.HubDashboardView.192.1369" = "データフォルダ";
 "hub.HubDashboardView.20.1339" = "車両データの収集を準備しています。";
-"hub.HubDashboardView.201.1372" = "データはこのMac内にとどまります。";
 "hub.HubDashboardView.21.1340" = "現在の処理を完了して、安全に停止しています。";
 "hub.HubDashboardView.22.1341" = "バックグラウンドサービスを再起動しています。";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "このMac上のHubの最近のイベント。";
 "hub.HubNavigationBar.349.1479" = "アクティビティを検索";
 "hub.HubNavigationBar.354.1480" = "ログを開く…";
-"hub.HubNavigationBar.378.1483" = "最近";
 "hub.HubNavigationBar.385.1485" = "機微な値はログから伏せられています。";
 "hub.HubNavigationBar.418.1488" = "最近のアクティビティはありません";
 "hub.HubNavigationBar.418.1489" = "一致するイベントはありません";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "保存済みテレメトリが最新、キャッシュ済み、または不明のいずれかを示します";
 "hub.HubVehicleViews.31.1623" = "HubがFleet Telemetry経由で接続している場合に車両コマンドを利用できます。";
 "hub.HubVehicleViews.376.1673" = "設定済みの車両はありません";
-"hub.HubVehicleViews.410.1679" = "コマンドは送信前に必ず確認を求めます。";
 "hub.HubVehicleViews.469.1683" = "設定済みの車両";
 "hub.HubVehicleViews.500.1685" = "ここに車両を表示するには、Teslaアカウントを接続してHubを起動してください。";
 "hub.HubVehicleViews.access_group" = "アクセス";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "すべての項目を入力してください";
 "hub.ImportSheetController.149.1710" = "ソース、車両ID、パスワードファイルが必要です。";
 "hub.ImportSheetController.156.1711" = "移行元アプリケーションのバージョンを確認";
-"hub.ImportSheetController.17.1690" = "このデータベースが移行元アプリケーション 4.5.0以降のものであることを確認します";
 "hub.ImportSheetController.26.1691" = "履歴をインポート";
-"hub.ImportSheetController.49.1693" = "移行元のPostgreSQLデータベースからTesatlas Hubにデータをコピーします。";
 "hub.ImportSheetController.64.1694" = "PostgreSQLソース";
 "hub.ImportSheetController.65.1695" = "車両ID";
 "hub.ImportSheetController.69.1697" = "パスワードファイル";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Hubのセットアップを実行中です";
 "hub.OnboardingWindowController.1251.2035" = "ログを表示";
 "hub.OnboardingWindowController.1323.2037" = "接続中…";
-"hub.OnboardingWindowController.1324.2038" = "移行元アプリケーションに安全に接続しています";
 "hub.OnboardingWindowController.1354.2041" = "開始";
-"hub.OnboardingWindowController.1355.2042" = "Fleetをセットアップ";
 "hub.OnboardingWindowController.1359.2044" = "履歴をインポート";
 "hub.OnboardingWindowController.1359.2045" = "スナップショットを確認";
 "hub.OnboardingWindowController.1362.2046" = "データをインポート";
 "hub.OnboardingWindowController.1362.2047" = "サーバーに接続";
-"hub.OnboardingWindowController.1471.2059" = "FleetのクライアントID、トークン、リージョン、有効期限をすべて入力してください。";
 "hub.OnboardingWindowController.1631.2105" = "移行元アプリケーションのサーバー、SSHユーザー、ポートを入力してください。";
 "hub.OnboardingWindowController.168.1852" = "続ける";
 "hub.OnboardingWindowController.1691.2113" = "スキーマの確認だけでは、移行元アプリケーションのリリースを特定できません。実行中のサーバーがリリース4.5.0以降であることを確認してから、続けてください。";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "SSHキーを選択";
 "hub.OnboardingWindowController.1981.2148" = "キーを選択";
 "hub.OnboardingWindowController.200.1857" = "ローカルPostgreSQLスナップショットを使用（履歴専用）";
-"hub.OnboardingWindowController.203.1858" = "このサーバーで移行元アプリケーション 4.5.0以降が実行されていることを確認します";
 "hub.OnboardingWindowController.252.1859" = "前回のインポートは完了しませんでした。移行元アプリケーションを確認して、インポートをもう一度実行してください。";
 "hub.OnboardingWindowController.292.1862" = "インポートの準備ができました。";
 "hub.OnboardingWindowController.298.1866" = "移行元アプリケーションへの接続に失敗しました";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "北米・アジア太平洋";
 "hub.OnboardingWindowController.441.1895" = "SSHキー";
 "hub.OnboardingWindowController.446.1897" = "このユーザーには移行元データベースの読み取りにsudoが必要です";
-"hub.OnboardingWindowController.474.1900" = "アクセストークン";
 "hub.OnboardingWindowController.475.1901" = "パスワードを含めないローカルPostgreSQL URL";
 "hub.OnboardingWindowController.477.1903" = "所有者のみがアクセスできるPostgreSQLパスワードファイル";
-"hub.OnboardingWindowController.481.1904" = "リフレッシュトークン";
 "hub.OnboardingWindowController.482.1905" = "TeslaアプリケーションのクライアントID";
 "hub.OnboardingWindowController.486.1909" = "省略可 — SSHエージェントまたはデフォルトのキーを使用";
 "hub.OnboardingWindowController.487.1910" = "SSHパスワード";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Tesatlas Hubへようこそ";
 "hub.OnboardingWindowController.589.1918" = "どの方法で開始しますか？";
 "hub.OnboardingWindowController.590.1919" = "Hubの接続方法を選択";
-"hub.OnboardingWindowController.591.1920" = "Fleet Telemetryをセットアップ";
 "hub.OnboardingWindowController.592.1921" = "Teslaでサインイン";
 "hub.OnboardingWindowController.593.1922" = "履歴をインポート…";
 "hub.OnboardingWindowController.594.1923" = "Hubを確認中";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "このMac上で非公開に稼働する、あなた専用のTeslaテレメトリー収集サービスです。";
 "hub.OnboardingWindowController.604.1927" = "新しいHubをセットアップするか、移行元アプリケーションから履歴を移行してください。";
 "hub.OnboardingWindowController.606.1928" = "はじめに、Teslaのオーナーアカウントでサインインしてください。";
-"hub.OnboardingWindowController.608.1929" = "Tesla Fleetアプリケーションを作成し、その認証情報を下に貼り付けてください。";
 "hub.OnboardingWindowController.612.1931" = "車両履歴をインポートするには、移行元アプリケーションのサーバーに接続してください。";
 "hub.OnboardingWindowController.614.1932" = "すべてが正しく設定されていることを確認しています。";
 "hub.OnboardingWindowController.617.1933" = "車両履歴がHubにインポートされました。";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "新規インストール";
 "hub.OnboardingWindowController.737.1953" = "新しいデータベースで開始します。";
 "hub.OnboardingWindowController.741.1955" = "既存の車両履歴を移行します。";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "オーナーとしてサインイン";
 "hub.OnboardingWindowController.753.1959" = "Teslaでサインインしてください。Hubは独自のログインを保持します。";
-"hub.OnboardingWindowController.760.1960" = "Tesla Fleetアプリを作成";
 "hub.OnboardingWindowController.771.1964" = "クライアントID";
-"hub.OnboardingWindowController.774.1967" = "有効期限";
-"hub.OnboardingWindowController.776.1968" = "認証情報はこのMac上で暗号化されます";
 "hub.OnboardingWindowController.790.1972" = "サインインはまだ利用できません。このHubにはOwner APIのサインイン値がありません。何も変更されていません。";
 "hub.OnboardingWindowController.822.1978" = "ポート";
 "hub.OnboardingWindowController.832.1980" = "SSHユーザー";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "中国";
 "hub.OnboardingWindowController.password_label" = "パスワード";
 "hub.OnboardingWindowController.region_label" = "リージョン";
-"hub.OnboardingWindowController.seconds_unit" = "秒";
 "hub.OnboardingWindowController.server_label" = "サーバー";
 "hub.ServiceDetailsWindowController.104.2180" = "サービスの詳細";
 "hub.ServiceDetailsWindowController.105.2181" = "ローカルHubサービスの状態を確認し、管理します。";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Teslaから返されたログインコールバックが不完全です。";
 "hub.TeslaAuthWindowController.34.2239" = "Teslaログインのstateが一致しません。ログインをやり直してください。";
 "hub.TeslaAuthWindowController.35.2240" = "Teslaから無効な発行者情報が返されました。";
-"hub.TeslaAuthWindowController.358.html_progress" = "Teslaの安全なログインを完了しています…";
 "hub.SourceServerImporter.34.2284" = "コード：%1$@";
 "hub.SourceServerImporter.428.2461" = "移行元アプリケーションのサーバーから不完全なセットアップ情報が返されました。";
 "hub.SourceServerImporter.691.2530" = "サーバーの詳細を確認してください";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "収集の権利を失った";
 
-"hub.collection.fleet" = "保留中: 利用できるFleet操作はありません";
 
 "hub.collection.signInUnavailable" = "このHubではサインインを利用できません";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "サインインしましたが、Hubが車を見つける前にデータ収集ウィンドウが閉じました。ウィンドウを開いてから、もう一度車を検索してください。";
 
-"hub.signIn.discovery.providerParked" = "サインインしましたが、このHubは別のプロバイダで収集しているため、このサインインでは車を検索できません。";
 
 "hub.signIn.discovery.settingsInvalid" = "サインインしましたが、このHubのOwner APIのアドレスがTeslaのものではないため、Hubは車を要求しませんでした。アドレスを修正してから、Teslaでもう一度サインインしてください。";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Teslaサインインは、データ収集ウィンドウが開いている間だけ利用できます。このウィンドウを閉じても、Hubは実行され続けます。";
 "hub.signIn.pageSubtitle" = "データ収集ウィンドウが開いている間に、Teslaでサインインしてください。";
 "hub.signIn.privacy" = "TeslaのパスワードはTeslaにのみ送信されます。Hubは独自のログインを保持し、このMac上で暗号化します。";
-"hub.signIn.fleetDetail" = "Teslaの公式ストリーミングAPIです。ご自身のFleet APIアプリを使用します。";
 "hub.signIn.done" = "完了";
 
 "hub.signIn.windowFaulted" = "Hubのデータ収集ウィンドウは、開く前に新しい信頼ドキュメントが必要なため、Teslaサインインは利用できません。何も変更されていません。";

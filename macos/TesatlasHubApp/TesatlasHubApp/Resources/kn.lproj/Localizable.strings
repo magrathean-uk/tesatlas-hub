@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ ಖಾಲಿಯಲ್ಲದ ಸಂಪೂರ್ಣ ಪಥವಾಗಿರಬೇಕು.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@ ಸಾಪೇಕ್ಷ ಪಥದ ಭಾಗಗಳನ್ನು ಹೊಂದಿರಬಾರದು.";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@ fixture, standalone ಅಥವಾ edge ಆಗಿರಬೇಕು.";
-"hub.DevelopmentHubRuntime.172.102" = "ಅಭಿವೃದ್ಧಿ ಲಾಗ್ ಡೈರೆಕ್ಟರಿಯನ್ನು ಸುರಕ್ಷಿತವಾಗಿ ತೆರೆಯಲಾಗಲಿಲ್ಲ: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "ಇತಿಹಾಸ-ಮಾತ್ರ ನಿಯಂತ್ರಣ ಕಡತ ಸುರಕ್ಷಿತವಲ್ಲ ಅಥವಾ ಲಭ್ಯವಿಲ್ಲ.";
 "hub.DevelopmentHubRuntime.182.103" = "ಸಿದ್ಧಪಡಿಸುವಾಗ ಅಭಿವೃದ್ಧಿ ಲಾಗ್ ಡೈರೆಕ್ಟರಿ ಬದಲಾಗಿದೆ: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "ಅಭಿವೃದ್ಧಿ ಲಾಗ್ ಅನ್ನು ಸುರಕ್ಷಿತವಾಗಿ ತೆರೆಯಲಾಗಲಿಲ್ಲ: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "PostgreSQL ಮೂಲದಲ್ಲಿ postgres ಅಥವಾ postgresql ಸ್ಕೀಮ್, ಹೋಸ್ಟ್ ಮತ್ತು ಡೇಟಾಬೇಸ್ ಹೆಸರು ಇರಬೇಕು.";
 "hub.HubController.1869.659" = "PostgreSQL ಮೂಲದಲ್ಲಿ ಪಾಸ್‌ವರ್ಡ್ ಇರಬಾರದು. ಪಾಸ್‌ವರ್ಡ್ ಕಡತ ಕ್ಷೇತ್ರವನ್ನು ಬಳಸಿ.";
 "hub.HubController.1966.689" = "Fleet ಸೆಟಪ್ ವಿಫಲವಾಗಿದೆ: %1$@. Hub ಸಂರಚನೆಯನ್ನು ಮರುಪಡೆಯುವುದೂ ವಿಫಲವಾಗಿದೆ: %2$@";
-"hub.HubController.2051.701" = "Fleet ಸೆಟಪ್ ವಿಫಲವಾಗಿದೆ: %1$@. Hub ಅನ್ನು ಮರುಪ್ರಾರಂಭಿಸುವುದೂ ವಿಫಲವಾಗಿದೆ: %2$@";
-"hub.HubController.2096.708" = "Fleet ರುಜುವಾತುಗಳು ಅಪೂರ್ಣವಾಗಿವೆ ಅಥವಾ ಅಮಾನ್ಯವಾಗಿವೆ.";
-"hub.HubController.2107.714" = "Fleet ರುಜುವಾತುಗಳನ್ನು ಎನ್‌ಕೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.";
-"hub.HubController.2200.747" = "Tesla ಸೆಟಪ್ ವಿಫಲವಾಗಿದೆ: %1$@. Hub ಸಂರಚನೆಯನ್ನು ಮರುಪಡೆಯುವುದೂ ವಿಫಲವಾಗಿದೆ: %2$@";
-"hub.HubController.2268.756" = "%1$@ ವಿಫಲವಾಗಿದೆ: %2$@. Hub ಸಂರಚನೆಯನ್ನು ಮರುಪಡೆಯುವುದೂ ವಿಫಲವಾಗಿದೆ: %3$@";
-"hub.HubController.2282.759" = "%1$@ ವಿಫಲವಾಗಿದೆ: %2$@. Hub ಅನ್ನು ಮರುಪ್ರಾರಂಭಿಸುವುದೂ ವಿಫಲವಾಗಿದೆ: %3$@";
-"hub.HubController.2292.760" = "Tesla ಸೆಟಪ್ ವಿಫಲವಾಗಿದೆ";
 "hub.HubController.2341.768" = "Tesla ಲಾಗಿನ್ ರುಜುವಾತುಗಳನ್ನು ಎನ್‌ಕೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.";
 "hub.HubController.2346.772" = "Tesla ವಾಹನ ID ಧನಾತ್ಮಕವಾಗಿರಬೇಕು.";
-"hub.HubController.2374.779" = "Tesla provider ಬದಲಾವಣೆಯ ಫಲಿತಾಂಶವನ್ನು ದೃಢಪಡಿಸಬೇಕು. Hub ನಿಂತ ಸ್ಥಿತಿಯಲ್ಲಿದೆ; ಮತ್ತೆ ಪ್ರಯತ್ನಿಸುವ ಮೊದಲು ಡಯಾಗ್ನೋಸ್ಟಿಕ್ಸ್ ಚಲಾಯಿಸಿ. %1$@";
 "hub.HubController.2385.784" = "ಮೂಲ ಅಪ್ಲಿಕೇಶನ್‌ನಲ್ಲಿ Tesla ಗೆ ಮತ್ತೆ ಸೈನ್ ಇನ್ ಮಾಡಿ, ನಂತರ ಆಮದು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.";
 "hub.HubController.2389.785" = "ಮೂಲ ಅಪ್ಲಿಕೇಶನ್ ಆಮದು ವಿಫಲವಾಗಿದೆ; ಆಮದು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.";
 "hub.HubController.2457.838" = "Hub ಪ್ರಾರಂಭಿಸುವ ಮೊದಲು ಮೂಲ ಅಪ್ಲಿಕೇಶನ್ ಹಸ್ತಾಂತರವನ್ನು ಪೂರ್ಣಗೊಳಿಸಿ.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "ಇತ್ತೀಚಿನ ಚಟುವಟಿಕೆ";
 "hub.HubDashboardView.192.1369" = "ಡೇಟಾ ಫೋಲ್ಡರ್";
 "hub.HubDashboardView.20.1339" = "ವಾಹನದ ಡೇಟಾ ಸಂಗ್ರಹಣೆಯನ್ನು ಸಿದ್ಧಪಡಿಸಲಾಗುತ್ತಿದೆ.";
-"hub.HubDashboardView.201.1372" = "ನಿಮ್ಮ ಡೇಟಾ ಈ Mac‌ನಲ್ಲೇ ಉಳಿಯುತ್ತದೆ.";
 "hub.HubDashboardView.21.1340" = "ಪ್ರಸ್ತುತ ಕೆಲಸವನ್ನು ಮುಗಿಸಿ ಸುರಕ್ಷಿತವಾಗಿ ನಿಲ್ಲಿಸಲಾಗುತ್ತಿದೆ.";
 "hub.HubDashboardView.22.1341" = "ಹಿನ್ನೆಲೆ ಸೇವೆಯನ್ನು ಮರುಪ್ರಾರಂಭಿಸಲಾಗುತ್ತಿದೆ.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub ಆವೃತ್ತಿ %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "ಈ Mac‌ನಲ್ಲಿನ ಇತ್ತೀಚಿನ Hub ಘಟನೆಗಳು.";
 "hub.HubNavigationBar.349.1479" = "ಚಟುವಟಿಕೆಯಲ್ಲಿ ಹುಡುಕಿ";
 "hub.HubNavigationBar.354.1480" = "ಲಾಗ್‌ಗಳನ್ನು ತೆರೆಯಿರಿ…";
-"hub.HubNavigationBar.378.1483" = "ಇತ್ತೀಚಿನವು";
 "hub.HubNavigationBar.385.1485" = "ಲಾಗ್‌ಗಳಲ್ಲಿ ಸಂವೇದನಶೀಲ ಮೌಲ್ಯಗಳನ್ನು ಮರೆಮಾಡಲಾಗುತ್ತದೆ.";
 "hub.HubNavigationBar.418.1488" = "ಇತ್ತೀಚಿನ ಚಟುವಟಿಕೆಯಿಲ್ಲ";
 "hub.HubNavigationBar.418.1489" = "ಹೊಂದುವ ಘಟನೆಗಳಿಲ್ಲ";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "ಸಂಗ್ರಹಿಸಿದ ಟೆಲಿಮೆಟ್ರಿ ಪ್ರಸ್ತುತದ್ದೇ, ಕ್ಯಾಶ್‌ನಲ್ಲಿದೆಯೇ ಅಥವಾ ಅಪರಿಚಿತವೇ ಎಂಬುದನ್ನು ತೋರಿಸುತ್ತದೆ";
 "hub.HubVehicleViews.31.1623" = "Hub Fleet Telemetry ಮೂಲಕ ಸಂಪರ್ಕಿಸಿದಾಗ ವಾಹನ ಆಜ್ಞೆಗಳು ಲಭ್ಯವಿರುತ್ತವೆ.";
 "hub.HubVehicleViews.376.1673" = "ಸಂರಚಿಸಿದ ವಾಹನಗಳಿಲ್ಲ";
-"hub.HubVehicleViews.410.1679" = "ಆಜ್ಞೆಗಳನ್ನು ಕಳುಹಿಸುವ ಮೊದಲು ಯಾವಾಗಲೂ ದೃಢೀಕರಣ ಕೇಳಲಾಗುತ್ತದೆ.";
 "hub.HubVehicleViews.469.1683" = "ನೀವು ಸಂರಚಿಸಿದ ವಾಹನಗಳು.";
 "hub.HubVehicleViews.500.1685" = "ವಾಹನಗಳನ್ನು ನೋಡಲು Tesla ಖಾತೆಯನ್ನು ಸಂಪರ್ಕಿಸಿ ಮತ್ತು Hub ಪ್ರಾರಂಭಿಸಿ.";
 "hub.HubVehicleViews.access_group" = "ಪ್ರವೇಶ";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "ಎಲ್ಲ ಕ್ಷೇತ್ರಗಳನ್ನು ಪೂರ್ಣಗೊಳಿಸಿ";
 "hub.ImportSheetController.149.1710" = "ಮೂಲ, ಕಾರ್ ID ಮತ್ತು ಪಾಸ್‌ವರ್ಡ್ ಕಡತ ಅಗತ್ಯ.";
 "hub.ImportSheetController.156.1711" = "ಮೂಲ ಅಪ್ಲಿಕೇಶನ್ ಆವೃತ್ತಿಯನ್ನು ದೃಢೀಕರಿಸಿ";
-"hub.ImportSheetController.17.1690" = "ಈ ಡೇಟಾಬೇಸ್ ಮೂಲ ಅಪ್ಲಿಕೇಶನ್ 4.5.0 ಅಥವಾ ನಂತರದದ್ದೆಂದು ನಾನು ದೃಢೀಕರಿಸುತ್ತೇನೆ";
 "hub.ImportSheetController.26.1691" = "ಇತಿಹಾಸವನ್ನು ಆಮದುಮಾಡಿ";
-"hub.ImportSheetController.49.1693" = "ಮೂಲ PostgreSQL ಡೇಟಾಬೇಸ್‌ನಿಂದ Tesatlas Hubಗೆ ಡೇಟಾವನ್ನು ನಕಲಿಸಿ.";
 "hub.ImportSheetController.64.1694" = "PostgreSQL ಮೂಲ";
 "hub.ImportSheetController.65.1695" = "ಕಾರ್ ID";
 "hub.ImportSheetController.69.1697" = "ಪಾಸ್‌ವರ್ಡ್ ಕಡತ";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Hub ಸೆಟಪ್ ನಡೆಯುತ್ತಿದೆ";
 "hub.OnboardingWindowController.1251.2035" = "ಲಾಗ್‌ಗಳನ್ನು ವೀಕ್ಷಿಸಿ";
 "hub.OnboardingWindowController.1323.2037" = "ಸಂಪರ್ಕಿಸಲಾಗುತ್ತಿದೆ…";
-"hub.OnboardingWindowController.1324.2038" = "ಮೂಲ ಅಪ್ಲಿಕೇಶನ್‌ಗೆ ಸುರಕ್ಷಿತವಾಗಿ ಸಂಪರ್ಕಿಸಲಾಗುತ್ತಿದೆ";
 "hub.OnboardingWindowController.1354.2041" = "ಪ್ರಾರಂಭಿಸಿ";
-"hub.OnboardingWindowController.1355.2042" = "Fleet ಸೆಟಪ್ ಮಾಡಿ";
 "hub.OnboardingWindowController.1359.2044" = "ಇತಿಹಾಸ ಆಮದುಮಾಡಿ";
 "hub.OnboardingWindowController.1359.2045" = "ಡೇಟಾಬೇಸ್ ಪ್ರತಿಯನ್ನು ಪರಿಶೀಲಿಸಿ";
 "hub.OnboardingWindowController.1362.2046" = "ಡೇಟಾ ಆಮದುಮಾಡಿ";
 "hub.OnboardingWindowController.1362.2047" = "ಸರ್ವರ್‌ಗೆ ಸಂಪರ್ಕಿಸಿ";
-"hub.OnboardingWindowController.1471.2059" = "Fleet ಕ್ಲೈಂಟ್ ID, ಟೋಕನ್, ಪ್ರದೇಶ ಮತ್ತು ಮುಕ್ತಾಯದ ವಿವರಗಳನ್ನು ಪೂರ್ಣಗೊಳಿಸಿ.";
 "hub.OnboardingWindowController.1631.2105" = "ಮೂಲ ಅಪ್ಲಿಕೇಶನ್ ಸರ್ವರ್, SSH ಬಳಕೆದಾರ ಮತ್ತು ಪೋರ್ಟ್ ನಮೂದಿಸಿ.";
 "hub.OnboardingWindowController.168.1852" = "ಮುಂದುವರಿಸಿ";
 "hub.OnboardingWindowController.1691.2113" = "ಸ್ಕೀಮಾ ಪರಿಶೀಲನೆಯಿಂದ ಮೂಲ ಅಪ್ಲಿಕೇಶನ್‌ನ ಆವೃತ್ತಿಯನ್ನು ನಿರ್ಧರಿಸಲಾಗುವುದಿಲ್ಲ. ಚಲಿಸುತ್ತಿರುವ ಸರ್ವರ್ 4.5.0 ಅಥವಾ ನಂತರದ ಆವೃತ್ತಿಯನ್ನು ಬಳಸುತ್ತಿದೆ ಎಂದು ದೃಢೀಕರಿಸಿ, ನಂತರ ಮುಂದುವರಿಸಿ.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "SSH ಕೀ ಆಯ್ಕೆಮಾಡಿ";
 "hub.OnboardingWindowController.1981.2148" = "ಕೀ ಆಯ್ಕೆಮಾಡಿ";
 "hub.OnboardingWindowController.200.1857" = "ಸ್ಥಳೀಯ PostgreSQL ಸ್ನ್ಯಾಪ್‌ಶಾಟ್ ಬಳಸಿ (ಇತಿಹಾಸ ಮಾತ್ರ)";
-"hub.OnboardingWindowController.203.1858" = "ಈ ಸರ್ವರ್ ಮೂಲ ಅಪ್ಲಿಕೇಶನ್ 4.5.0 ಅಥವಾ ನಂತರದ ಆವೃತ್ತಿಯಲ್ಲಿ ಚಲಿಸುತ್ತಿದೆ ಎಂದು ದೃಢೀಕರಿಸುತ್ತೇನೆ";
 "hub.OnboardingWindowController.252.1859" = "ಹಿಂದಿನ ಆಮದು ಪೂರ್ಣಗೊಂಡಿಲ್ಲ. ಮೂಲ ಅಪ್ಲಿಕೇಶನ್ ಪರಿಶೀಲಿಸಿ ಮತ್ತೆ ಆಮದು ಚಲಾಯಿಸಿ.";
 "hub.OnboardingWindowController.292.1862" = "ಆಮದು ಮಾಡಲು ಸಿದ್ಧವಾಗಿದೆ.";
 "hub.OnboardingWindowController.298.1866" = "ಮೂಲ ಅಪ್ಲಿಕೇಶನ್ ಸಂಪರ್ಕ ವಿಫಲವಾಗಿದೆ";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "ಉತ್ತರ ಅಮೆರಿಕಾ ಮತ್ತು ಏಷ್ಯಾ-ಪೆಸಿಫಿಕ್";
 "hub.OnboardingWindowController.441.1895" = "SSH ಕೀ";
 "hub.OnboardingWindowController.446.1897" = "ಮೂಲ ಡೇಟಾಬೇಸ್ ಓದಲು ಈ ಬಳಕೆದಾರರಿಗೆ sudo ಅಗತ್ಯವಿದೆ";
-"hub.OnboardingWindowController.474.1900" = "ಪ್ರವೇಶ ಟೋಕನ್";
 "hub.OnboardingWindowController.475.1901" = "ಪಾಸ್‌ವರ್ಡ್ ಇಲ್ಲದ ಸ್ಥಳೀಯ PostgreSQL URL";
 "hub.OnboardingWindowController.477.1903" = "ಮಾಲೀಕರಿಗೆ ಮಾತ್ರ ಪ್ರವೇಶವಿರುವ PostgreSQL ಪಾಸ್‌ವರ್ಡ್ ಕಡತ";
-"hub.OnboardingWindowController.481.1904" = "ರಿಫ್ರೆಶ್ ಟೋಕನ್";
 "hub.OnboardingWindowController.482.1905" = "Tesla ಅಪ್ಲಿಕೇಶನ್ ಕ್ಲೈಂಟ್ ID";
 "hub.OnboardingWindowController.486.1909" = "ಐಚ್ಛಿಕ — SSH ಏಜೆಂಟ್ ಅಥವಾ ಡೀಫಾಲ್ಟ್ ಕೀಗಳನ್ನು ಬಳಸುತ್ತದೆ";
 "hub.OnboardingWindowController.487.1910" = "SSH ಪಾಸ್‌ವರ್ಡ್";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Tesatlas Hubಗೆ ಸುಸ್ವಾಗತ";
 "hub.OnboardingWindowController.589.1918" = "ನೀವು ಹೇಗೆ ಪ್ರಾರಂಭಿಸಲು ಬಯಸುತ್ತೀರಿ?";
 "hub.OnboardingWindowController.590.1919" = "Hub ಹೇಗೆ ಸಂಪರ್ಕಿಸಬೇಕೆಂದು ಆಯ್ಕೆಮಾಡಿ";
-"hub.OnboardingWindowController.591.1920" = "Fleet Telemetry ಸೆಟಪ್ ಮಾಡಿ";
 "hub.OnboardingWindowController.592.1921" = "Tesla ಮೂಲಕ ಸೈನ್ ಇನ್ ಮಾಡಿ";
 "hub.OnboardingWindowController.593.1922" = "ಇತಿಹಾಸವನ್ನು ಆಮದುಮಾಡಿ…";
 "hub.OnboardingWindowController.594.1923" = "ನಿಮ್ಮ Hub ಪರಿಶೀಲಿಸಲಾಗುತ್ತಿದೆ";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "ನಿಮ್ಮದೇ Tesla ಟೆಲಿಮೆಟ್ರಿ ಸಂಗ್ರಾಹಕ; ಈ Mac‌ನಲ್ಲಿ ಖಾಸಗಿಯಾಗಿ ಚಲಿಸುತ್ತದೆ.";
 "hub.OnboardingWindowController.604.1927" = "ಹೊಸ Hub ಸೆಟಪ್ ಮಾಡಿ ಅಥವಾ ಮೂಲ ಅಪ್ಲಿಕೇಶನ್‌ನಿಂದ ನಿಮ್ಮ ಇತಿಹಾಸವನ್ನು ವರ್ಗಾಯಿಸಿ.";
 "hub.OnboardingWindowController.606.1928" = "ಪ್ರಾರಂಭಿಸಲು ನಿಮ್ಮ Tesla ಮಾಲೀಕರ ಖಾತೆಯೊಂದಿಗೆ ಸೈನ್ ಇನ್ ಮಾಡಿ.";
-"hub.OnboardingWindowController.608.1929" = "Tesla Fleet ಅಪ್ಲಿಕೇಶನ್ ರಚಿಸಿ, ನಂತರ ಅದರ ರುಜುವಾತುಗಳನ್ನು ಕೆಳಗೆ ಅಂಟಿಸಿ.";
 "hub.OnboardingWindowController.612.1931" = "ವಾಹನದ ಇತಿಹಾಸ ಆಮದುಮಾಡಲು ನಿಮ್ಮ ಮೂಲ ಅಪ್ಲಿಕೇಶನ್ ಸರ್ವರ್‌ಗೆ ಸಂಪರ್ಕಿಸಿ.";
 "hub.OnboardingWindowController.614.1932" = "ಎಲ್ಲವೂ ಸರಿಯಾಗಿ ಹೊಂದಿಸಲಾಗಿದೆಯೇ ಖಚಿತಪಡಿಸಲಾಗುತ್ತಿದೆ.";
 "hub.OnboardingWindowController.617.1933" = "ನಿಮ್ಮ ಮೂಲ ಅಪ್ಲಿಕೇಶನ್ ಇತಿಹಾಸವನ್ನು Hubಗೆ ಆಮದುಮಾಡಲಾಗಿದೆ.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "ಹೊಸ ಸ್ಥಾಪನೆ";
 "hub.OnboardingWindowController.737.1953" = "ಹೊಸ ಡೇಟಾಬೇಸ್‌ನಿಂದ ಪ್ರಾರಂಭಿಸಿ.";
 "hub.OnboardingWindowController.741.1955" = "ನಿಮ್ಮ ಈಗಿರುವ ವಾಹನದ ಇತಿಹಾಸವನ್ನು ವರ್ಗಾಯಿಸಿ.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "ಮಾಲೀಕರ ಸೈನ್ ಇನ್";
 "hub.OnboardingWindowController.753.1959" = "Tesla ಮೂಲಕ ಸೈನ್ ಇನ್ ಮಾಡಿ. Hub ತನ್ನದೇ ಆದ ಲಾಗಿನ್ ಅನ್ನು ಉಳಿಸಿಕೊಳ್ಳುತ್ತದೆ.";
-"hub.OnboardingWindowController.760.1960" = "Tesla Fleet ಆ್ಯಪ್ ರಚಿಸಿ";
 "hub.OnboardingWindowController.771.1964" = "ಕ್ಲೈಂಟ್ ID";
-"hub.OnboardingWindowController.774.1967" = "ಅವಧಿ ಮುಗಿಯುವುದು";
-"hub.OnboardingWindowController.776.1968" = "ರುಜುವಾತುಗಳನ್ನು ಈ Mac‌ನಲ್ಲಿ ಎನ್‌ಕ್ರಿಪ್ಟ್ ಮಾಡಲಾಗಿದೆ";
 "hub.OnboardingWindowController.790.1972" = "ಸೈನ್ ಇನ್ ಇನ್ನೂ ಲಭ್ಯವಿಲ್ಲ: ಈ Hub ನಲ್ಲಿ Owner API ಸೈನ್ ಇನ್ ಮೌಲ್ಯಗಳಿಲ್ಲ. ಏನನ್ನೂ ಬದಲಾಯಿಸಿಲ್ಲ.";
 "hub.OnboardingWindowController.822.1978" = "ಪೋರ್ಟ್";
 "hub.OnboardingWindowController.832.1980" = "SSH ಬಳಕೆದಾರ";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "ಚೀನಾ";
 "hub.OnboardingWindowController.password_label" = "ಪಾಸ್‌ವರ್ಡ್";
 "hub.OnboardingWindowController.region_label" = "ಪ್ರದೇಶ";
-"hub.OnboardingWindowController.seconds_unit" = "ಸೆಕೆಂಡುಗಳು";
 "hub.OnboardingWindowController.server_label" = "ಸರ್ವರ್";
 "hub.ServiceDetailsWindowController.104.2180" = "ಸೇವೆಯ ವಿವರಗಳು";
 "hub.ServiceDetailsWindowController.105.2181" = "ಸ್ಥಳೀಯ Hub ಸೇವೆಯನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತು ನಿರ್ವಹಿಸಿ.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla ಅಪೂರ್ಣ ಲಾಗಿನ್ callback ಹಿಂತಿರುಗಿಸಿದೆ.";
 "hub.TeslaAuthWindowController.34.2239" = "Tesla ಸೈನ್-ಇನ್ ಸ್ಥಿತಿ ಹೊಂದಿಕೆಯಾಗಲಿಲ್ಲ. ಮತ್ತೆ ಸೈನ್ ಇನ್ ಪ್ರಾರಂಭಿಸಿ.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla ಅಮಾನ್ಯ ಖಾತೆ issuer ಅನ್ನು ಹಿಂತಿರುಗಿಸಿದೆ.";
-"hub.TeslaAuthWindowController.358.html_progress" = "ಸುರಕ್ಷಿತ Tesla ಸೈನ್-ಇನ್ ಪೂರ್ಣಗೊಳಿಸಲಾಗುತ್ತಿದೆ…";
 "hub.SourceServerImporter.34.2284" = "ಕೋಡ್: %1$@";
 "hub.SourceServerImporter.428.2461" = "ಮೂಲ ಅಪ್ಲಿಕೇಶನ್ ಸರ್ವರ್ ಅಪೂರ್ಣ ಸೆಟಪ್ ವಿವರಗಳನ್ನು ಹಿಂತಿರುಗಿಸಿದೆ.";
 "hub.SourceServerImporter.691.2530" = "ಸರ್ವರ್ ವಿವರಗಳನ್ನು ಪರಿಶೀಲಿಸಿ";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "ಸಂಗ್ರಹ ಹಕ್ಕು ಕಳೆದುಹೋಯಿತು";
 
-"hub.collection.fleet" = "ತಡೆಹಿಡಿಯಲಾಗಿದೆ: ಯಾವುದೇ Fleet ಕ್ರಿಯೆ ಲಭ್ಯವಿಲ್ಲ";
 
 "hub.collection.signInUnavailable" = "ಈ Hub ನಲ್ಲಿ ಸೈನ್ ಇನ್ ಲಭ್ಯವಿಲ್ಲ";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "ನೀವು ಸೈನ್ ಇನ್ ಆಗಿದ್ದೀರಿ, ಆದರೆ Hub ನಿಮ್ಮ ಕಾರುಗಳನ್ನು ಹುಡುಕುವ ಮೊದಲೇ ಸಂಗ್ರಹ ವಿಂಡೋ ಮುಚ್ಚಿಹೋಯಿತು. ವಿಂಡೋ ತೆರೆಯಿರಿ, ನಂತರ ಮತ್ತೆ ಕಾರುಗಳನ್ನು ಹುಡುಕಿ.";
 
-"hub.signIn.discovery.providerParked" = "ನೀವು ಸೈನ್ ಇನ್ ಆಗಿದ್ದೀರಿ, ಆದರೆ ಈ Hub ಬೇರೆ ಪೂರೈಕೆದಾರರ ಮೂಲಕ ಡೇಟಾ ಸಂಗ್ರಹಿಸುತ್ತದೆ, ಆದ್ದರಿಂದ ಈ ಸೈನ್ ಇನ್ ಮೂಲಕ ಕಾರುಗಳನ್ನು ಹುಡುಕಲು ಸಾಧ್ಯವಿಲ್ಲ.";
 
 "hub.signIn.discovery.settingsInvalid" = "ನೀವು ಸೈನ್ ಇನ್ ಆಗಿದ್ದೀರಿ, ಆದರೆ ಈ Hub ನ Owner API ವಿಳಾಸ Tesla ದ್ದಲ್ಲ, ಆದ್ದರಿಂದ Hub ನಿಮ್ಮ ಕಾರುಗಳನ್ನು ಕೇಳಲಿಲ್ಲ. ವಿಳಾಸವನ್ನು ಸರಿಪಡಿಸಿ, ನಂತರ ಮತ್ತೆ Tesla ಮೂಲಕ ಸೈನ್ ಇನ್ ಮಾಡಿ.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Tesla ಸೈನ್ ಇನ್ ಸಂಗ್ರಹ ವಿಂಡೋ ತೆರೆದಿರುವಾಗ ಮಾತ್ರ ತೆರೆಯುತ್ತದೆ. ಈ ವಿಂಡೋವನ್ನು ಮುಚ್ಚಿದರೂ Hub ಚಾಲನೆಯಲ್ಲಿರುತ್ತದೆ.";
 "hub.signIn.pageSubtitle" = "ಸಂಗ್ರಹ ವಿಂಡೋ ತೆರೆದಿರುವಾಗ Tesla ಮೂಲಕ ಸೈನ್ ಇನ್ ಮಾಡಿ.";
 "hub.signIn.privacy" = "ನಿಮ್ಮ Tesla ಪಾಸ್‌ವರ್ಡ್ Tesla ಗೆ ಮಾತ್ರ ಹೋಗುತ್ತದೆ. Hub ತನ್ನದೇ ಲಾಗಿನ್ ಅನ್ನು ಇಟ್ಟುಕೊಳ್ಳುತ್ತದೆ, ಅದು ಈ Mac-ನಲ್ಲಿ ಎನ್‌ಕ್ರಿಪ್ಟ್ ಆಗಿದೆ.";
-"hub.signIn.fleetDetail" = "Tesla ಅಧಿಕೃತ ಸ್ಟ್ರೀಮಿಂಗ್ API, ನಿಮ್ಮದೇ Fleet API ಆ್ಯಪ್‌ನೊಂದಿಗೆ.";
 "hub.signIn.done" = "ಮುಗಿದಿದೆ";
 
 "hub.signIn.windowFaulted" = "Hub ನ ಸಂಗ್ರಹಣಾ ವಿಂಡೋ ತೆರೆಯುವ ಮೊದಲು ಹೊಸ ಟ್ರಸ್ಟ್ ದಾಖಲೆ ಅಗತ್ಯವಿದೆ, ಆದ್ದರಿಂದ Tesla ಸೈನ್ ಇನ್ ಲಭ್ಯವಿಲ್ಲ. ಯಾವುದನ್ನೂ ಬದಲಾಯಿಸಿಲ್ಲ.";

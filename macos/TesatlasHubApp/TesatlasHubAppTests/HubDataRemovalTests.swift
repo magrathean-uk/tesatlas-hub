@@ -115,6 +115,8 @@ final class HubDataRemovalTests: XCTestCase {
             XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), folder.lastPathComponent)
         }
         XCTAssertTrue(report.kept.isEmpty, "\(report.kept)")
+        XCTAssertEqual(report.deleted, ["D1", "D2", "D3", "D9", "D4", "D5", "D6", "D7", "D8"],
+                       "the terrain cache is reported beside the app's cache")
     }
 
     func testAConfiguredCacheOutsideTheHubFoldersIsNamedAndNeverDeleted() throws {
@@ -143,6 +145,17 @@ final class HubDataRemovalTests: XCTestCase {
         XCTAssertEqual(alert.messageText, "Tesatlas Hub has been deleted")
         XCTAssertTrue(alert.informativeText.contains("elsewhere/tiles"), alert.informativeText)
         XCTAssertFalse(alert.informativeText.contains("Delete them in Finder"), alert.informativeText)
+    }
+
+    func testTheDeletionSaysThatBackupPasswordsStayInTheKeychain() {
+        let before = ServiceDetailsWindowController.deleteHubAndDataExplanation().informativeText
+        XCTAssertTrue(before.contains("Recovery passwords you saved for backups stay in your login keychain"), before)
+        let kept = HubDataRemovalReport(deleted: [], kept: [HubDataRemovalKept(path: "~/x", reason: "is a link")])
+        for report in [HubDataRemovalReport(), kept] {
+            let after = MainWindowController.deleteFinalMessage(report: report, olderInstallerPresent: false).informativeText
+            XCTAssertTrue(after.contains("still in your login keychain"), after)
+            XCTAssertTrue(after.contains("search for hub.backup"), after)
+        }
     }
 
     func testAConfiguredCacheBesideTheHomeIsNamedByItsRealPath() throws {
@@ -174,7 +187,7 @@ final class HubDataRemovalTests: XCTestCase {
         var lookup = HubAddressLookupPreference(enabled: true, appliesAfterRestart: false, provider: "first.example")
         let settings = HubSettingsView(actions: HubNavigationActions(
             select: { _ in }, diagnostics: {}, logs: {}, serviceDetails: {}, importSource: {},
-            connectTesla: {}, accountMenu: { NSMenu() }, appearance: {},
+            connectTesla: {}, accountMenu: { NSMenu() },
             addressLookupPreference: { lookup }))
         func row(_ view: NSView) -> NSView? {
             if view.identifier?.rawValue == "hub.settings.address-lookup" { return view }

@@ -27,7 +27,7 @@ final class HubLayoutIntegrityTests: XCTestCase {
     func testNavigationSymbolsStayInsideSelectedPills() {
         let actions = HubNavigationActions(select: { _ in }, diagnostics: {}, logs: {},
                                            serviceDetails: {}, importSource: {}, connectTesla: {},
-                                           accountMenu: { NSMenu() }, appearance: {})
+                                           accountMenu: { NSMenu() })
         let navigation = HubNavigationBar(actions: actions)
         navigation.frame = NSRect(x: 0, y: 0, width: 492, height: 36)
         navigation.layoutSubtreeIfNeeded()
@@ -154,6 +154,35 @@ final class HubLayoutIntegrityTests: XCTestCase {
         scroll.reflectScrolledClipView(scroll.contentView)
         let footerFrame = footer.convert(footer.bounds, to: document)
         XCTAssertTrue(scroll.documentVisibleRect.intersects(footerFrame))
+    }
+
+    func testActivityAtActualMinimumKeepsFiftyEventsReachableByScrolling() throws {
+        let page = HubActivityView(actions: HubNavigationActions(
+            select: { _ in }, diagnostics: {}, logs: {}, serviceDetails: {}, importSource: {},
+            connectTesla: {}, accountMenu: { NSMenu() }))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 590),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = page
+        let events = (1...HubSessionActivityStore.sessionLimit).map {
+            HubActivity(message: "Event \($0)", age: "just now", color: .systemGreen)
+        }
+        page.apply(snapshot: .previewRunning, activity: events)
+        page.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(page.frame.size, NSSize(width: 820, height: 590), "the events do not force the window taller")
+        let scroll = try XCTUnwrap(descendants(page).compactMap { $0 as? NSScrollView }.first {
+            $0.identifier?.rawValue == "hub.page.scroll"
+        })
+        let document = try XCTUnwrap(scroll.documentView)
+        XCTAssertEqual(scroll.contentView.bounds.origin.y, 0, "the page opens at its heading")
+        XCTAssertGreaterThan(document.frame.height, scroll.contentView.bounds.height)
+        let last = try XCTUnwrap(descendants(page).compactMap { $0 as? NSTextField }
+            .first { $0.stringValue == "Event \(HubSessionActivityStore.sessionLimit)" })
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: document.bounds.maxY - scroll.contentView.bounds.height))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        XCTAssertTrue(scroll.documentVisibleRect.contains(last.convert(last.bounds, to: document)))
     }
 
     private func assertContained(_ button: HubActionButton, file: StaticString = #filePath, line: UInt = #line) {

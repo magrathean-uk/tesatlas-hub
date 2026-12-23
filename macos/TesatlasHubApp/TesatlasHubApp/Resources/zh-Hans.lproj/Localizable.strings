@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ 必须是非空的绝对路径。";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@ 中不得包含相对路径组件。";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@ 必须是 fixture、standalone 或 edge。";
-"hub.DevelopmentHubRuntime.172.102" = "无法安全打开开发日志目录：%1$@";
 "hub.DevelopmentHubRuntime.18.82" = "仅历史记录模式的控制文件不安全或不可用。";
 "hub.DevelopmentHubRuntime.182.103" = "准备期间开发日志目录发生变化：%1$@";
 "hub.DevelopmentHubRuntime.202.106" = "无法安全打开开发日志：%1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "PostgreSQL 数据源必须包含 postgres 或 postgresql 协议前缀、主机和数据库名称。";
 "hub.HubController.1869.659" = "PostgreSQL 数据源中不得包含密码。请使用密码文件字段。";
 "hub.HubController.1966.689" = "Fleet 设置失败：%1$@；Hub 配置恢复也失败：%2$@";
-"hub.HubController.2051.701" = "Fleet 设置失败：%1$@；Hub 重启也失败：%2$@";
-"hub.HubController.2096.708" = "Fleet 凭据不完整或无效。";
-"hub.HubController.2107.714" = "无法编码 Fleet 凭据。";
-"hub.HubController.2200.747" = "Tesla 设置失败：%1$@；Hub 配置恢复也失败：%2$@";
-"hub.HubController.2268.756" = "%1$@：%2$@；Hub 配置恢复也失败：%3$@";
-"hub.HubController.2282.759" = "%1$@：%2$@；Hub 重启也失败：%3$@";
-"hub.HubController.2292.760" = "Tesla 设置失败";
 "hub.HubController.2341.768" = "无法编码 Tesla 登录凭据。";
 "hub.HubController.2346.772" = "Tesla 车辆 ID 必须为正数。";
-"hub.HubController.2374.779" = "Tesla 数据提供方切换结果需要核实。Hub 仍保持停止状态；重试前请先运行诊断。%1$@";
 "hub.HubController.2385.784" = "请在源应用程序中重新登录 Tesla，然后重试导入。";
 "hub.HubController.2389.785" = "源应用程序导入失败；请重试导入。";
 "hub.HubController.2457.838" = "启动 Hub 前，请先完成源应用程序交接。";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "近期活动";
 "hub.HubDashboardView.192.1369" = "数据文件夹";
 "hub.HubDashboardView.20.1339" = "正在准备车辆数据采集。";
-"hub.HubDashboardView.201.1372" = "您的数据会保留在此 Mac 上。";
 "hub.HubDashboardView.21.1340" = "正在完成当前工作并安全停止。";
 "hub.HubDashboardView.22.1341" = "正在重启后台服务。";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "此 Mac 上的 Hub 最近事件。";
 "hub.HubNavigationBar.349.1479" = "搜索活动";
 "hub.HubNavigationBar.354.1480" = "打开日志…";
-"hub.HubNavigationBar.378.1483" = "最近";
 "hub.HubNavigationBar.385.1485" = "日志会对敏感值进行脱敏处理。";
 "hub.HubNavigationBar.418.1488" = "暂无最近活动";
 "hub.HubNavigationBar.418.1489" = "没有匹配的事件";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "查看已存储的遥测数据是最新数据、缓存数据还是未知状态";
 "hub.HubVehicleViews.31.1623" = "只有在 Hub 通过 Fleet Telemetry 连接时，才能使用车辆命令。";
 "hub.HubVehicleViews.376.1673" = "未配置车辆";
-"hub.HubVehicleViews.410.1679" = "发送命令前始终会要求确认。";
 "hub.HubVehicleViews.469.1683" = "您配置的车辆。";
 "hub.HubVehicleViews.500.1685" = "连接 Tesla 账号并启动 Hub 后，即可在此查看车辆。";
 "hub.HubVehicleViews.access_group" = "车门锁";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "请填写所有字段";
 "hub.ImportSheetController.149.1710" = "来源、车辆 ID 和密码文件均为必填项。";
 "hub.ImportSheetController.156.1711" = "确认源应用程序版本";
-"hub.ImportSheetController.17.1690" = "我确认此数据库属于源应用程序 4.5.0 或更高版本";
 "hub.ImportSheetController.26.1691" = "导入历史记录";
-"hub.ImportSheetController.49.1693" = "将源 PostgreSQL 数据库中的数据复制到 Tesatlas Hub。";
 "hub.ImportSheetController.64.1694" = "PostgreSQL 来源";
 "hub.ImportSheetController.65.1695" = "车辆 ID";
 "hub.ImportSheetController.69.1697" = "密码文件";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Hub 正在设置";
 "hub.OnboardingWindowController.1251.2035" = "查看日志";
 "hub.OnboardingWindowController.1323.2037" = "正在连接…";
-"hub.OnboardingWindowController.1324.2038" = "正在安全连接到源应用程序";
 "hub.OnboardingWindowController.1354.2041" = "开始使用";
-"hub.OnboardingWindowController.1355.2042" = "设置 Fleet";
 "hub.OnboardingWindowController.1359.2044" = "导入历史记录";
 "hub.OnboardingWindowController.1359.2045" = "检查数据库快照";
 "hub.OnboardingWindowController.1362.2046" = "导入数据";
 "hub.OnboardingWindowController.1362.2047" = "连接到服务器";
-"hub.OnboardingWindowController.1471.2059" = "请填写 Fleet 客户端 ID、令牌、区域和到期时间字段。";
 "hub.OnboardingWindowController.1631.2105" = "请输入源应用程序服务器、SSH 用户和端口。";
 "hub.OnboardingWindowController.168.1852" = "继续";
 "hub.OnboardingWindowController.1691.2113" = "架构检查无法确定源应用程序的版本。请确认正在运行的服务器为 4.5.0 或更新版本，然后继续。";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "选择 SSH 密钥";
 "hub.OnboardingWindowController.1981.2148" = "选择密钥";
 "hub.OnboardingWindowController.200.1857" = "使用本地 PostgreSQL 快照（仅历史记录）";
-"hub.OnboardingWindowController.203.1858" = "我确认此服务器运行的是源应用程序 4.5.0 或更高版本";
 "hub.OnboardingWindowController.252.1859" = "上次导入未完成。请检查源应用程序，然后重新运行导入。";
 "hub.OnboardingWindowController.292.1862" = "已准备好导入。";
 "hub.OnboardingWindowController.298.1866" = "源应用程序连接失败";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "北美和亚太地区";
 "hub.OnboardingWindowController.441.1895" = "SSH 密钥";
 "hub.OnboardingWindowController.446.1897" = "此用户需要 sudo 权限才能读取源数据库";
-"hub.OnboardingWindowController.474.1900" = "访问令牌";
 "hub.OnboardingWindowController.475.1901" = "不含密码的本地 PostgreSQL URL";
 "hub.OnboardingWindowController.477.1903" = "仅所有者可访问的 PostgreSQL 密码文件";
-"hub.OnboardingWindowController.481.1904" = "刷新令牌";
 "hub.OnboardingWindowController.482.1905" = "Tesla 应用客户端 ID";
 "hub.OnboardingWindowController.486.1909" = "可选 — 使用 SSH agent 或默认密钥";
 "hub.OnboardingWindowController.487.1910" = "SSH 密码";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "欢迎使用 Tesatlas Hub";
 "hub.OnboardingWindowController.589.1918" = "您想如何开始？";
 "hub.OnboardingWindowController.590.1919" = "选择 Hub 的连接方式";
-"hub.OnboardingWindowController.591.1920" = "设置 Fleet Telemetry";
 "hub.OnboardingWindowController.592.1921" = "使用 Tesla 登录";
 "hub.OnboardingWindowController.593.1922" = "导入历史记录…";
 "hub.OnboardingWindowController.594.1923" = "正在检查 Hub";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "在此 Mac 上私密运行的专属 Tesla 遥测采集器。";
 "hub.OnboardingWindowController.604.1927" = "全新设置 Hub，或从源应用程序导入现有历史记录。";
 "hub.OnboardingWindowController.606.1928" = "请先使用 Tesla 车主账户登录。";
-"hub.OnboardingWindowController.608.1929" = "创建 Tesla Fleet 应用，然后在下方粘贴其凭据。";
 "hub.OnboardingWindowController.612.1931" = "连接到源应用程序服务器以导入其中的车辆历史记录。";
 "hub.OnboardingWindowController.614.1932" = "正在检查各项配置是否正确连接。";
 "hub.OnboardingWindowController.617.1933" = "您的车辆历史记录已导入 Hub。";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "全新安装";
 "hub.OnboardingWindowController.737.1953" = "从全新的数据库开始。";
 "hub.OnboardingWindowController.741.1955" = "导入现有车辆历史记录。";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "车主登录";
 "hub.OnboardingWindowController.753.1959" = "请使用 Tesla 登录。Hub 保留自己的登录。";
-"hub.OnboardingWindowController.760.1960" = "创建 Tesla Fleet 应用";
 "hub.OnboardingWindowController.771.1964" = "客户端 ID";
-"hub.OnboardingWindowController.774.1967" = "有效期";
-"hub.OnboardingWindowController.776.1968" = "凭据已在此 Mac 上加密";
 "hub.OnboardingWindowController.790.1972" = "暂时无法登录：此 Hub 没有 Owner API 登录值。未更改任何内容。";
 "hub.OnboardingWindowController.822.1978" = "端口";
 "hub.OnboardingWindowController.832.1980" = "SSH 用户";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "中国";
 "hub.OnboardingWindowController.password_label" = "密码";
 "hub.OnboardingWindowController.region_label" = "区域";
-"hub.OnboardingWindowController.seconds_unit" = "秒";
 "hub.OnboardingWindowController.server_label" = "服务器";
 "hub.ServiceDetailsWindowController.104.2180" = "服务详情";
 "hub.ServiceDetailsWindowController.105.2181" = "查看并管理本机 Hub 服务。";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla 返回的登录回调信息不完整。";
 "hub.TeslaAuthWindowController.34.2239" = "Tesla 登录状态不匹配。请重新开始登录。";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla 返回的账户签发方无效。";
-"hub.TeslaAuthWindowController.358.html_progress" = "正在完成安全的 Tesla 登录…";
 "hub.SourceServerImporter.34.2284" = "代码：%1$@";
 "hub.SourceServerImporter.428.2461" = "源应用程序服务器返回的设置详情不完整。";
 "hub.SourceServerImporter.691.2530" = "检查服务器详情";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "采集权益已丢失";
 
-"hub.collection.fleet" = "已暂停：没有可用的 Fleet 操作";
 
 "hub.collection.signInUnavailable" = "此 Hub 上无法登录";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "已登录，但采集窗口在 Hub 找到车辆之前就关闭了。请打开窗口，然后重新查找车辆。";
 
-"hub.signIn.discovery.providerParked" = "已登录，但此 Hub 使用其他提供方进行收集，因此无法通过此次登录查找车辆。";
 
 "hub.signIn.discovery.settingsInvalid" = "已登录，但此 Hub 的 Owner API 地址不是 Tesla 的，因此 Hub 未请求车辆列表。请更正地址，然后再次使用 Tesla 登录。";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "仅在采集窗口打开期间才可使用 Tesla 登录。关闭此窗口后，Hub 会继续运行。";
 "hub.signIn.pageSubtitle" = "请在采集窗口打开时使用 Tesla 登录。";
 "hub.signIn.privacy" = "你的 Tesla 密码只会发送给 Tesla。Hub 保留自己的登录信息，并在此 Mac 上加密。";
-"hub.signIn.fleetDetail" = "Tesla 官方的流式 API，使用你自己的 Fleet API 应用。";
 "hub.signIn.done" = "完成";
 
 "hub.signIn.windowFaulted" = "Hub 的收集窗口需要新的信任文件才能打开，因此无法使用 Tesla 登录。未更改任何内容。";

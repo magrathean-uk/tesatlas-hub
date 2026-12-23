@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ skal være en ikke-tom absolut sti.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@ må ikke indeholde relative stikomponenter.";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@ skal være fixture, standalone eller edge.";
-"hub.DevelopmentHubRuntime.172.102" = "Mappen med udviklingslogfiler kan ikke åbnes sikkert: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "Kontrolfilen til tilstanden \"kun historik\" er usikker eller utilgængelig.";
 "hub.DevelopmentHubRuntime.182.103" = "Mappen med udviklingslogfiler blev ændret under klargøringen: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "Udviklingsloggen kan ikke åbnes sikkert: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "PostgreSQL-kilden skal indeholde skemaet postgres eller postgresql, en vært og et databasenavn.";
 "hub.HubController.1869.659" = "PostgreSQL-kilden må ikke indeholde en adgangskode. Brug feltet til adgangskodefilen.";
 "hub.HubController.1966.689" = "Fleet-opsætningen mislykkedes: %1$@ Gendannelse af Hub-konfigurationen mislykkedes også: %2$@";
-"hub.HubController.2051.701" = "Fleet-opsætningen mislykkedes: %1$@ Genstart af Hub mislykkedes også: %2$@";
-"hub.HubController.2096.708" = "Fleet-adgangsoplysningerne er ufuldstændige eller ugyldige.";
-"hub.HubController.2107.714" = "Fleet-adgangsoplysningerne kunne ikke kodes.";
-"hub.HubController.2200.747" = "Tesla-opsætningen mislykkedes: %1$@ Gendannelse af Hub-konfigurationen mislykkedes også: %2$@";
-"hub.HubController.2268.756" = "%1$@: %2$@ Gendannelse af Hub-konfigurationen mislykkedes også: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@ Genstart af Hub mislykkedes også: %3$@";
-"hub.HubController.2292.760" = "Tesla-opsætningen mislykkedes";
 "hub.HubController.2341.768" = "Tesla-loginoplysningerne kunne ikke kodes.";
 "hub.HubController.2346.772" = "Tesla-køretøjets ID skal være positivt.";
-"hub.HubController.2374.779" = "Resultatet af skiftet af Tesla-udbyder skal verificeres. Hub forbliver stoppet; kør diagnostik, før du prøver igen. %1$@";
 "hub.HubController.2385.784" = "Log ind på Tesla igen i kildeprogrammet, og prøv derefter importen igen.";
 "hub.HubController.2389.785" = "Kildeprogramimporten mislykkedes; prøv at importere igen.";
 "hub.HubController.2457.838" = "Fuldfør overdragelsen fra kildeprogrammet, før du starter Hub.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "Seneste aktivitet";
 "hub.HubDashboardView.192.1369" = "Datamappe";
 "hub.HubDashboardView.20.1339" = "Forbereder indsamling af køretøjsdata.";
-"hub.HubDashboardView.201.1372" = "Dine data bliver på denne Mac.";
 "hub.HubDashboardView.21.1340" = "Afslutter igangværende arbejde og standser sikkert.";
 "hub.HubDashboardView.22.1341" = "Genstarter baggrundstjenesten.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "Seneste Hub-hændelser på denne Mac.";
 "hub.HubNavigationBar.349.1479" = "Søg i aktivitet";
 "hub.HubNavigationBar.354.1480" = "Åbn logfiler…";
-"hub.HubNavigationBar.378.1483" = "Seneste";
 "hub.HubNavigationBar.385.1485" = "Følsomme værdier fjernes fra logfilerne.";
 "hub.HubNavigationBar.418.1488" = "Ingen nylig aktivitet";
 "hub.HubNavigationBar.418.1489" = "Ingen matchende hændelser";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "Om gemt telemetri er aktuel, cachelagret eller ukendt";
 "hub.HubVehicleViews.31.1623" = "Køretøjskommandoer er tilgængelige, når Hub opretter forbindelse via Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Ingen konfigurerede køretøjer";
-"hub.HubVehicleViews.410.1679" = "Kommandoer beder altid om bekræftelse, før de sendes.";
 "hub.HubVehicleViews.469.1683" = "Dine konfigurerede køretøjer.";
 "hub.HubVehicleViews.500.1685" = "Opret forbindelse til en Tesla-konto, og start Hub for at se køretøjer her.";
 "hub.HubVehicleViews.access_group" = "Adgang";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "Udfyld alle felter";
 "hub.ImportSheetController.149.1710" = "Kilde, bil-id og adgangskodefil er påkrævet.";
 "hub.ImportSheetController.156.1711" = "Bekræft kildeprogramversion";
-"hub.ImportSheetController.17.1690" = "Jeg bekræfter, at denne database tilhører version 4.5.0 eller nyere af kildeprogrammet";
 "hub.ImportSheetController.26.1691" = "Importer historik";
-"hub.ImportSheetController.49.1693" = "Kopiér data fra PostgreSQL-kildedatabasen til Tesatlas Hub.";
 "hub.ImportSheetController.64.1694" = "PostgreSQL-kilde";
 "hub.ImportSheetController.65.1695" = "Bil-id";
 "hub.ImportSheetController.69.1697" = "Adgangskodefil";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Hub-opsætning er i gang";
 "hub.OnboardingWindowController.1251.2035" = "Vis logfiler";
 "hub.OnboardingWindowController.1323.2037" = "Opretter forbindelse…";
-"hub.OnboardingWindowController.1324.2038" = "Opretter sikker forbindelse til kildeprogrammet";
 "hub.OnboardingWindowController.1354.2041" = "Kom i gang";
-"hub.OnboardingWindowController.1355.2042" = "Konfigurer Fleet API";
 "hub.OnboardingWindowController.1359.2044" = "Importer historik";
 "hub.OnboardingWindowController.1359.2045" = "Kontrollér PostgreSQL-snapshot";
 "hub.OnboardingWindowController.1362.2046" = "Importer data";
 "hub.OnboardingWindowController.1362.2047" = "Opret forbindelse til server";
-"hub.OnboardingWindowController.1471.2059" = "Udfyld felterne for Fleet-klient-id, token, region og udløb.";
 "hub.OnboardingWindowController.1631.2105" = "Angiv kildeprogramserveren, SSH-brugeren og porten.";
 "hub.OnboardingWindowController.168.1852" = "Fortsæt";
 "hub.OnboardingWindowController.1691.2113" = "Et skematjek kan ikke fastslå kildeprogrammets version. Bekræft, at den kørende server bruger version 4.5.0 eller nyere, og fortsæt derefter.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "Vælg SSH-nøgle";
 "hub.OnboardingWindowController.1981.2148" = "Vælg nøgle";
 "hub.OnboardingWindowController.200.1857" = "Brug et lokalt PostgreSQL-snapshot (kun historik)";
-"hub.OnboardingWindowController.203.1858" = "Jeg bekræfter, at denne server kører kildeprogrammet 4.5.0 eller nyere";
 "hub.OnboardingWindowController.252.1859" = "Den forrige import blev ikke fuldført. Kontrollér kildeprogrammet, og kør importen igen.";
 "hub.OnboardingWindowController.292.1862" = "Klar til import.";
 "hub.OnboardingWindowController.298.1866" = "Forbindelsen til kildeprogrammet mislykkedes";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "Nordamerika og Asien-Stillehavsområdet";
 "hub.OnboardingWindowController.441.1895" = "SSH-nøgle";
 "hub.OnboardingWindowController.446.1897" = "Denne bruger skal have sudo-rettigheder for at læse kildedatabasen.";
-"hub.OnboardingWindowController.474.1900" = "Adgangstoken";
 "hub.OnboardingWindowController.475.1901" = "Lokal PostgreSQL-URL uden adgangskode";
 "hub.OnboardingWindowController.477.1903" = "PostgreSQL-adgangskodefil, kun tilgængelig for ejeren";
-"hub.OnboardingWindowController.481.1904" = "Fornyelsestoken";
 "hub.OnboardingWindowController.482.1905" = "Klient-id for Tesla-applikationen";
 "hub.OnboardingWindowController.486.1909" = "Valgfrit — bruger SSH-agenten eller standardnøgler";
 "hub.OnboardingWindowController.487.1910" = "SSH-adgangskode";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Velkommen til Tesatlas Hub";
 "hub.OnboardingWindowController.589.1918" = "Hvordan vil du starte?";
 "hub.OnboardingWindowController.590.1919" = "Vælg, hvordan Hub opretter forbindelse";
-"hub.OnboardingWindowController.591.1920" = "Konfigurer Fleet Telemetry";
 "hub.OnboardingWindowController.592.1921" = "Log ind med Tesla";
 "hub.OnboardingWindowController.593.1922" = "Importer historik…";
 "hub.OnboardingWindowController.594.1923" = "Kontrollerer Hub";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "Din egen Tesla-telemetriindsamler, der kører privat på denne Mac.";
 "hub.OnboardingWindowController.604.1927" = "Konfigurer en ny Hub, eller overfør din historik fra kildeprogrammet.";
 "hub.OnboardingWindowController.606.1928" = "Log ind med din Tesla-ejerkonto for at komme i gang.";
-"hub.OnboardingWindowController.608.1929" = "Opret en Tesla Fleet-app, og indsæt dens adgangsoplysninger nedenfor.";
 "hub.OnboardingWindowController.612.1931" = "Opret forbindelse til din kildeprogramserver for at importere dens køretøjshistorik.";
 "hub.OnboardingWindowController.614.1932" = "Kontrollerer, at alt er forbundet korrekt.";
 "hub.OnboardingWindowController.617.1933" = "Din kildeprogramhistorik er importeret til Hub.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "Ny installation";
 "hub.OnboardingWindowController.737.1953" = "Start med en ny database.";
 "hub.OnboardingWindowController.741.1955" = "Overfør din eksisterende køretøjshistorik.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "Ejerlogin";
 "hub.OnboardingWindowController.753.1959" = "Log ind med Tesla. Hub beholder sit eget login.";
-"hub.OnboardingWindowController.760.1960" = "Opret Tesla Fleet-app";
 "hub.OnboardingWindowController.771.1964" = "Klient-id";
-"hub.OnboardingWindowController.774.1967" = "Udløber om";
-"hub.OnboardingWindowController.776.1968" = "Adgangsoplysninger krypteres på denne Mac";
 "hub.OnboardingWindowController.790.1972" = "Login er ikke tilgængeligt endnu: denne Hub har ingen Owner API-loginværdier. Intet blev ændret.";
 "hub.OnboardingWindowController.822.1978" = "Port";
 "hub.OnboardingWindowController.832.1980" = "SSH-bruger";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "Kina";
 "hub.OnboardingWindowController.password_label" = "Adgangskode";
 "hub.OnboardingWindowController.region_label" = "Region";
-"hub.OnboardingWindowController.seconds_unit" = "sekunder";
 "hub.OnboardingWindowController.server_label" = "Server";
 "hub.ServiceDetailsWindowController.104.2180" = "Tjenesteoplysninger";
 "hub.ServiceDetailsWindowController.105.2181" = "Undersøg og administrer den lokale Hub-tjeneste.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla returnerede et ufuldstændigt login-callback.";
 "hub.TeslaAuthWindowController.34.2239" = "Tilstanden for Tesla-login stemte ikke. Start login igen.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla returnerede en ugyldig konto-udsteder.";
-"hub.TeslaAuthWindowController.358.html_progress" = "Afslutter Tesla-login sikkert…";
 "hub.SourceServerImporter.34.2284" = "Kode: %1$@";
 "hub.SourceServerImporter.428.2461" = "Kildeprogramserveren returnerede ufuldstændige opsætningsoplysninger.";
 "hub.SourceServerImporter.691.2530" = "Kontrollér serveroplysningerne";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "indsamlingskrav mistet";
 
-"hub.collection.fleet" = "Parkeret: ingen Fleet-handling er tilgængelig";
 
 "hub.collection.signInUnavailable" = "Login er ikke tilgængeligt på denne Hub";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "Du er logget ind, men indsamlingsvinduet lukkede, før Hubben kunne finde dine biler. Åbn et vindue, og prøv derefter at finde biler igen.";
 
-"hub.signIn.discovery.providerParked" = "Du er logget ind, men denne Hub indsamler via en anden udbyder, så den kan ikke finde biler med dette login.";
 
 "hub.signIn.discovery.settingsInvalid" = "Du er logget ind, men Owner API-adressen for denne Hub er ikke Teslas, så Hubben bad ikke om dine biler. Ret adressen, og log derefter ind med Tesla igen.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Login med Tesla åbner kun, mens et indsamlingsvindue er åbent. Hvis du lukker dette vindue, kører Hub videre.";
 "hub.signIn.pageSubtitle" = "Log ind med Tesla, mens et indsamlingsvindue er åbent.";
 "hub.signIn.privacy" = "Din Tesla-adgangskode går kun til Tesla. Hub har sit eget login, krypteret på denne Mac.";
-"hub.signIn.fleetDetail" = "Teslas officielle streaming-API med din egen Fleet API-app.";
 "hub.signIn.done" = "Færdig";
 
 "hub.signIn.windowFaulted" = "Hubs indsamlingsvindue har brug for et nyt tillidsdokument, før det kan åbne, så Tesla-login er ikke tilgængeligt. Der er ikke ændret noget.";

@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "Valoarea %1$@ trebuie să fie o cale absolută negoală.";
 "hub.DevelopmentHubRuntime.119.100" = "Valoarea %1$@ nu trebuie să conțină componente relative de cale.";
 "hub.DevelopmentHubRuntime.128.101" = "Valoarea %1$@ trebuie să fie „fixture”, „standalone” sau „edge”.";
-"hub.DevelopmentHubRuntime.172.102" = "Directorul jurnalelor de dezvoltare nu poate fi deschis în siguranță: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "Fișierul de control pentru modul „doar istoric” nu este sigur sau nu este disponibil.";
 "hub.DevelopmentHubRuntime.182.103" = "Directorul jurnalelor de dezvoltare s-a schimbat în timpul pregătirii: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "Jurnalul de dezvoltare nu poate fi deschis în siguranță: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "Sursa PostgreSQL trebuie să includă schema „postgres” sau „postgresql”, gazda și numele bazei de date.";
 "hub.HubController.1869.659" = "Sursa PostgreSQL nu trebuie să conțină o parolă. Folosește câmpul fișierului de parole.";
 "hub.HubController.1966.689" = "Configurarea Fleet a eșuat: %1$@ Recuperarea configurației Hub-ului a eșuat și ea: %2$@";
-"hub.HubController.2051.701" = "Configurarea Fleet a eșuat: %1$@ Repornirea Hub-ului a eșuat și ea: %2$@";
-"hub.HubController.2096.708" = "Datele de autentificare Fleet sunt incomplete sau nevalide.";
-"hub.HubController.2107.714" = "Nu s-au putut codifica datele de autentificare Fleet.";
-"hub.HubController.2200.747" = "Configurarea Tesla a eșuat: %1$@ Recuperarea configurației Hub-ului a eșuat și ea: %2$@";
-"hub.HubController.2268.756" = "%1$@: %2$@ Recuperarea configurației Hub-ului a eșuat și ea: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@ Repornirea Hub-ului a eșuat și ea: %3$@";
-"hub.HubController.2292.760" = "Configurarea Tesla a eșuat";
 "hub.HubController.2341.768" = "Nu s-au putut codifica datele de autentificare pentru contul Tesla.";
 "hub.HubController.2346.772" = "ID-ul vehiculului Tesla trebuie să fie pozitiv.";
-"hub.HubController.2374.779" = "Rezultatul schimbării furnizorului Tesla trebuie verificat. Hub-ul rămâne oprit; rulează diagnosticele înainte de a reîncerca. %1$@";
 "hub.HubController.2385.784" = "Autentifică-te din nou în Tesla prin aplicația sursă, apoi încearcă din nou importul.";
 "hub.HubController.2389.785" = "Importul din aplicația sursă a eșuat; încearcă din nou importul.";
 "hub.HubController.2457.838" = "Finalizează predarea de la aplicația sursă înainte de a porni Hub-ul.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "Activitate recentă";
 "hub.HubDashboardView.192.1369" = "Dosar cu date";
 "hub.HubDashboardView.20.1339" = "Se pregătește colectarea datelor vehiculului.";
-"hub.HubDashboardView.201.1372" = "Datele tale rămân pe acest Mac.";
 "hub.HubDashboardView.21.1340" = "Se finalizează lucrările curente și se oprește în siguranță.";
 "hub.HubDashboardView.22.1341" = "Se repornește serviciul de fundal.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "Evenimentele recente ale Hub-ului pe acest Mac.";
 "hub.HubNavigationBar.349.1479" = "Caută în activitate";
 "hub.HubNavigationBar.354.1480" = "Deschide Jurnale…";
-"hub.HubNavigationBar.378.1483" = "Recente";
 "hub.HubNavigationBar.385.1485" = "Valorile sensibile sunt mascate în jurnale.";
 "hub.HubNavigationBar.418.1488" = "Nicio activitate recentă";
 "hub.HubNavigationBar.418.1489" = "Nu există evenimente corespunzătoare.";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "Indică dacă telemetria stocată este actuală, memorată în cache sau necunoscută.";
 "hub.HubVehicleViews.31.1623" = "Comenzile pentru vehicul sunt disponibile când Hub se conectează prin Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Niciun vehicul configurat";
-"hub.HubVehicleViews.410.1679" = "Pentru fiecare comandă, ți se cere confirmarea înainte ca aceasta să fie trimisă.";
 "hub.HubVehicleViews.469.1683" = "Vehiculele pe care le-ai configurat.";
 "hub.HubVehicleViews.500.1685" = "Conectează un cont Tesla și pornește Hub pentru a vedea vehiculele aici.";
 "hub.HubVehicleViews.access_group" = "Acces";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "Completează toate câmpurile";
 "hub.ImportSheetController.149.1710" = "Sunt necesare sursa, ID-ul vehiculului și fișierul cu parola.";
 "hub.ImportSheetController.156.1711" = "Confirmă versiunea aplicației sursă";
-"hub.ImportSheetController.17.1690" = "Confirm că această bază de date aparține versiunii 4.5.0 sau unei versiuni mai noi a aplicației sursă";
 "hub.ImportSheetController.26.1691" = "Importă istoricul";
-"hub.ImportSheetController.49.1693" = "Copiază date dintr-o bază de date PostgreSQL a aplicației sursă în Tesatlas Hub.";
 "hub.ImportSheetController.64.1694" = "Sursă PostgreSQL";
 "hub.ImportSheetController.65.1695" = "ID-ul vehiculului";
 "hub.ImportSheetController.69.1697" = "Fișierul cu parola";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Configurarea Hub-ului este în curs";
 "hub.OnboardingWindowController.1251.2035" = "Vezi jurnalele";
 "hub.OnboardingWindowController.1323.2037" = "Se conectează…";
-"hub.OnboardingWindowController.1324.2038" = "Se conectează în siguranță la aplicația sursă";
 "hub.OnboardingWindowController.1354.2041" = "Începe";
-"hub.OnboardingWindowController.1355.2042" = "Configurează Fleet";
 "hub.OnboardingWindowController.1359.2044" = "Importă istoricul";
 "hub.OnboardingWindowController.1359.2045" = "Verifică instantaneul";
 "hub.OnboardingWindowController.1362.2046" = "Importă datele";
 "hub.OnboardingWindowController.1362.2047" = "Conectează-te la server";
-"hub.OnboardingWindowController.1471.2059" = "Completează câmpurile pentru ID-ul clientului Fleet, token, regiune și expirare.";
 "hub.OnboardingWindowController.1631.2105" = "Introdu serverul aplicației sursă, utilizatorul SSH și portul.";
 "hub.OnboardingWindowController.168.1852" = "Continuă";
 "hub.OnboardingWindowController.1691.2113" = "Verificarea schemei nu poate stabili versiunea aplicației sursă. Confirmă că serverul care rulează utilizează versiunea 4.5.0 sau una ulterioară, apoi continuă.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "Alege cheia SSH";
 "hub.OnboardingWindowController.1981.2148" = "Alege cheia";
 "hub.OnboardingWindowController.200.1857" = "Folosește un instantaneu PostgreSQL local (doar pentru istoric)";
-"hub.OnboardingWindowController.203.1858" = "Confirm că pe acest server rulează aplicația sursă 4.5.0 sau o versiune mai nouă";
 "hub.OnboardingWindowController.252.1859" = "Importul anterior nu s-a încheiat. Verifică aplicația sursă și rulează din nou importul.";
 "hub.OnboardingWindowController.292.1862" = "Gata pentru import.";
 "hub.OnboardingWindowController.298.1866" = "Conectarea la aplicația sursă a eșuat";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "America de Nord și Asia-Pacific";
 "hub.OnboardingWindowController.441.1895" = "Cheie SSH";
 "hub.OnboardingWindowController.446.1897" = "Acest utilizator are nevoie de sudo pentru a citi baza de date sursă";
-"hub.OnboardingWindowController.474.1900" = "Token de acces";
 "hub.OnboardingWindowController.475.1901" = "Adresă URL PostgreSQL locală fără parolă";
 "hub.OnboardingWindowController.477.1903" = "Fișier cu parola PostgreSQL, cu acces doar pentru proprietar";
-"hub.OnboardingWindowController.481.1904" = "Token de reîmprospătare";
 "hub.OnboardingWindowController.482.1905" = "ID-ul de client al aplicației Tesla";
 "hub.OnboardingWindowController.486.1909" = "Opțional — folosește agentul SSH sau cheile implicite";
 "hub.OnboardingWindowController.487.1910" = "Parola SSH";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Bun venit în Tesatlas Hub";
 "hub.OnboardingWindowController.589.1918" = "Cum dorești să începi?";
 "hub.OnboardingWindowController.590.1919" = "Alege cum se conectează Hub";
-"hub.OnboardingWindowController.591.1920" = "Configurează Fleet Telemetry";
 "hub.OnboardingWindowController.592.1921" = "Autentifică-te cu Tesla";
 "hub.OnboardingWindowController.593.1922" = "Migrează din aplicația sursă";
 "hub.OnboardingWindowController.594.1923" = "Se verifică Hub-ul";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "Colectorul tău de telemetrie Tesla, care rulează în mod privat pe acest Mac.";
 "hub.OnboardingWindowController.604.1927" = "Configurează un Hub nou sau transferă aici istoricul din aplicația sursă.";
 "hub.OnboardingWindowController.606.1928" = "Pentru a începe, autentifică-te cu contul tău de proprietar Tesla.";
-"hub.OnboardingWindowController.608.1929" = "Creează o aplicație Tesla Fleet, apoi lipește mai jos datele de autentificare.";
 "hub.OnboardingWindowController.612.1931" = "Conectează-te la serverul aplicației sursă pentru a importa istoricul vehiculelor.";
 "hub.OnboardingWindowController.614.1932" = "Se verifică dacă toate componentele sunt conectate corect.";
 "hub.OnboardingWindowController.617.1933" = "Istoricul aplicației sursă a fost importat în Hub.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "Instalare nouă";
 "hub.OnboardingWindowController.737.1953" = "Începe cu o bază de date nouă.";
 "hub.OnboardingWindowController.741.1955" = "Transferă-ți istoricul existent al vehiculelor.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "Autentificare proprietar";
 "hub.OnboardingWindowController.753.1959" = "Autentifică-te cu Tesla. Hub își păstrează propria autentificare.";
-"hub.OnboardingWindowController.760.1960" = "Creează aplicația Tesla Fleet";
 "hub.OnboardingWindowController.771.1964" = "ID client";
-"hub.OnboardingWindowController.774.1967" = "Expiră în";
-"hub.OnboardingWindowController.776.1968" = "Datele de autentificare sunt criptate pe acest Mac";
 "hub.OnboardingWindowController.790.1972" = "Autentificarea nu este încă disponibilă: acest Hub nu are valori de autentificare pentru Owner API. Nu s-a modificat nimic.";
 "hub.OnboardingWindowController.822.1978" = "Port";
 "hub.OnboardingWindowController.832.1980" = "Utilizator SSH";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "China";
 "hub.OnboardingWindowController.password_label" = "Parolă";
 "hub.OnboardingWindowController.region_label" = "Regiune";
-"hub.OnboardingWindowController.seconds_unit" = "secunde";
 "hub.OnboardingWindowController.server_label" = "Server";
 "hub.ServiceDetailsWindowController.104.2180" = "Detalii despre serviciu";
 "hub.ServiceDetailsWindowController.105.2181" = "Verifică și gestionează serviciul Hub local.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla a returnat un răspuns incomplet la redirecționarea de autentificare.";
 "hub.TeslaAuthWindowController.34.2239" = "Starea autentificării Tesla nu corespunde. Începe din nou autentificarea.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla a returnat un emitent de cont nevalid.";
-"hub.TeslaAuthWindowController.358.html_progress" = "Se finalizează autentificarea securizată la Tesla…";
 "hub.SourceServerImporter.34.2284" = "Cod: %1$@";
 "hub.SourceServerImporter.428.2461" = "Serverul aplicației sursă a returnat detalii incomplete despre configurare.";
 "hub.SourceServerImporter.691.2530" = "Verifică detaliile serverului";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "dreptul de colectare a fost pierdut";
 
-"hub.collection.fleet" = "Suspendat: nicio acțiune Fleet nu este disponibilă";
 
 "hub.collection.signInUnavailable" = "Autentificarea nu este disponibilă pe acest Hub";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "Te-ai autentificat, dar fereastra de colectare s-a închis înainte ca Hub să-ți poată găsi mașinile. Deschide o fereastră, apoi încearcă din nou să găsești mașinile.";
 
-"hub.signIn.discovery.providerParked" = "Te-ai autentificat, dar acest Hub colectează date cu alt furnizor, deci nu poate găsi mașini cu această autentificare.";
 
 "hub.signIn.discovery.settingsInvalid" = "Te-ai autentificat, dar adresa Owner API a acestui Hub nu este cea a Tesla, deci Hub nu ți-a cerut mașinile. Corectează adresa, apoi autentifică-te din nou cu Tesla.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Autentificarea la Tesla se deschide doar în timpul unei ferestre de colectare. Dacă închizi această fereastră, Hub continuă să ruleze.";
 "hub.signIn.pageSubtitle" = "Autentifică-te cu Tesla cât timp este deschisă o fereastră de colectare.";
 "hub.signIn.privacy" = "Parola ta Tesla ajunge doar la Tesla. Hub își păstrează propria autentificare, criptată pe acest Mac.";
-"hub.signIn.fleetDetail" = "API-ul oficial de streaming al Tesla, cu propria ta aplicație Fleet API.";
 "hub.signIn.done" = "Gata";
 
 "hub.signIn.windowFaulted" = "Fereastra de colectare a Hub-ului are nevoie de un nou document de încredere înainte de a se putea deschide, deci autentificarea la Tesla nu este disponibilă. Nu s-a modificat nimic.";

@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ mora biti neprazna absolutna pot.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@ ne sme vsebovati relativnih delov poti.";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@ mora biti fixture, standalone ali edge.";
-"hub.DevelopmentHubRuntime.172.102" = "Razvojnega dnevniškega imenika ni mogoče varno odpreti: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "Kontrolna datoteka samo za zgodovino ni varna ali ni na voljo.";
 "hub.DevelopmentHubRuntime.182.103" = "Razvojni dnevniški imenik se je med pripravo spremenil: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "Razvojnega dnevnika ni mogoče varno odpreti: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "Vir PostgreSQL mora vključevati shemo postgres ali postgresql, gostitelja in ime podatkovne zbirke.";
 "hub.HubController.1869.659" = "Vir PostgreSQL ne sme vsebovati gesla. Uporabite polje za datoteko z geslom.";
 "hub.HubController.1966.689" = "Nastavitev Tesla Fleet ni uspela: %1$@. Obnovitev konfiguracije Hub prav tako ni uspela: %2$@";
-"hub.HubController.2051.701" = "Nastavitev Tesla Fleet ni uspela: %1$@. Ponovni zagon Huba prav tako ni uspel: %2$@";
-"hub.HubController.2096.708" = "Poverilnice Tesla Fleet so nepopolne ali neveljavne.";
-"hub.HubController.2107.714" = "Poverilnic Tesla Fleet ni bilo mogoče kodirati.";
-"hub.HubController.2200.747" = "Nastavitev Tesle ni uspela: %1$@. Obnovitev konfiguracije Hub prav tako ni uspela: %2$@";
-"hub.HubController.2268.756" = "%1$@: %2$@. Obnovitev konfiguracije Hub prav tako ni uspela: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@. Ponovni zagon Huba prav tako ni uspel: %3$@";
-"hub.HubController.2292.760" = "Nastavitev Tesle ni uspela";
 "hub.HubController.2341.768" = "Poverilnic za prijavo v Teslo ni bilo mogoče kodirati.";
 "hub.HubController.2346.772" = "ID vozila Tesla mora biti pozitiven.";
-"hub.HubController.2374.779" = "Izid zamenjave ponudnika Tesla je treba preveriti. Hub ostaja ustavljen; pred ponovnim poskusom zaženite diagnostiko. %1$@";
 "hub.HubController.2385.784" = "Znova se prijavite v Teslo v izvorni aplikaciji, nato ponovite uvoz.";
 "hub.HubController.2389.785" = "Uvoz iz izvorne aplikacije ni uspel; ponovite uvoz.";
 "hub.HubController.2457.838" = "Pred zagonom Huba dokončajte predajo izvorne aplikacije.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "Nedavna dejavnost";
 "hub.HubDashboardView.192.1369" = "Mapa s podatki";
 "hub.HubDashboardView.20.1339" = "Priprava zbiranja podatkov o vozilu.";
-"hub.HubDashboardView.201.1372" = "Vaši podatki ostanejo v tem Macu.";
 "hub.HubDashboardView.21.1340" = "Dokončujemo trenutno delo in varno ustavljamo storitev.";
 "hub.HubDashboardView.22.1341" = "Ponovno zaganjamo storitev v ozadju.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "Nedavni dogodki Huba v tem Macu.";
 "hub.HubNavigationBar.349.1479" = "Išči po dejavnosti";
 "hub.HubNavigationBar.354.1480" = "Odpri dnevnike…";
-"hub.HubNavigationBar.378.1483" = "Nedavno";
 "hub.HubNavigationBar.385.1485" = "V dnevnikih so občutljive vrednosti zakrite.";
 "hub.HubNavigationBar.418.1488" = "Nedavnih dejavnosti ni";
 "hub.HubNavigationBar.418.1489" = "Ni ujemajočih se dogodkov";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "Ali so shranjeni telemetrijski podatki aktualni, predpomnjeni ali neznani";
 "hub.HubVehicleViews.31.1623" = "Ukazi za vozilo so na voljo, kadar se Hub poveže prek Tesla Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Vozila niso konfigurirana";
-"hub.HubVehicleViews.410.1679" = "Pred pošiljanjem ukaza se vedno zahteva potrditev.";
 "hub.HubVehicleViews.469.1683" = "Vaša konfigurirana vozila.";
 "hub.HubVehicleViews.500.1685" = "Povežite račun Tesla in zaženite Hub, da se vozila prikažejo tukaj.";
 "hub.HubVehicleViews.access_group" = "Dostop";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "Izpolnite vsa polja";
 "hub.ImportSheetController.149.1710" = "Vir, ID vozila in datoteka z geslom so obvezni.";
 "hub.ImportSheetController.156.1711" = "Potrdite različico izvorne aplikacije";
-"hub.ImportSheetController.17.1690" = "Potrjujem, da ta podatkovna zbirka pripada različici izvorne aplikacije 4.5.0 ali novejši.";
 "hub.ImportSheetController.26.1691" = "Uvozi zgodovino";
-"hub.ImportSheetController.49.1693" = "Kopirajte podatke iz izvorne podatkovne zbirke PostgreSQL v Tesatlas Hub.";
 "hub.ImportSheetController.64.1694" = "Vir PostgreSQL";
 "hub.ImportSheetController.65.1695" = "ID vozila";
 "hub.ImportSheetController.69.1697" = "Datoteka z geslom";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Nastavitev Huba poteka";
 "hub.OnboardingWindowController.1251.2035" = "Prikaži dnevnike";
 "hub.OnboardingWindowController.1323.2037" = "Povezovanje…";
-"hub.OnboardingWindowController.1324.2038" = "Varna povezava z izvorno aplikacijo";
 "hub.OnboardingWindowController.1354.2041" = "Začnite";
-"hub.OnboardingWindowController.1355.2042" = "Nastavi Tesla Fleet";
 "hub.OnboardingWindowController.1359.2044" = "Uvozi zgodovino";
 "hub.OnboardingWindowController.1359.2045" = "Preveri posnetek";
 "hub.OnboardingWindowController.1362.2046" = "Uvozi podatke";
 "hub.OnboardingWindowController.1362.2047" = "Povežite se s strežnikom";
-"hub.OnboardingWindowController.1471.2059" = "Izpolnite polja za ID odjemalca Tesla Fleet, žeton, regijo in datum poteka veljavnosti.";
 "hub.OnboardingWindowController.1631.2105" = "Vnesite strežnik izvorne aplikacije, uporabnika SSH in vrata.";
 "hub.OnboardingWindowController.168.1852" = "Nadaljujte";
 "hub.OnboardingWindowController.1691.2113" = "Preverjanje sheme ne more določiti različice izvorne aplikacije. Potrdite, da na strežniku deluje izvorna aplikacija različice 4.5.0 ali novejše, nato nadaljujte.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "Izberite ključ SSH";
 "hub.OnboardingWindowController.1981.2148" = "Izberite ključ";
 "hub.OnboardingWindowController.200.1857" = "Uporabi lokalni posnetek PostgreSQL (samo zgodovina)";
-"hub.OnboardingWindowController.203.1858" = "Potrjujem, da na tem strežniku deluje izvorna aplikacija različice 4.5.0 ali novejše.";
 "hub.OnboardingWindowController.252.1859" = "Prejšnji uvoz se ni dokončal. Preverite izvorno aplikacijo in znova zaženite uvoz.";
 "hub.OnboardingWindowController.292.1862" = "Pripravljeno za uvoz.";
 "hub.OnboardingWindowController.298.1866" = "Povezava z izvorno aplikacijo ni uspela";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "Severna Amerika in Azija-Pacifik";
 "hub.OnboardingWindowController.441.1895" = "Ključ SSH";
 "hub.OnboardingWindowController.446.1897" = "Ta uporabnik potrebuje pravice sudo za branje izvorne podatkovne zbirke.";
-"hub.OnboardingWindowController.474.1900" = "Žeton za dostop";
 "hub.OnboardingWindowController.475.1901" = "Lokalni URL PostgreSQL brez gesla";
 "hub.OnboardingWindowController.477.1903" = "Datoteka z geslom PostgreSQL, dostopna samo lastniku";
-"hub.OnboardingWindowController.481.1904" = "Žeton za osvežitev";
 "hub.OnboardingWindowController.482.1905" = "ID odjemalca Tesline aplikacije";
 "hub.OnboardingWindowController.486.1909" = "Izbirno — uporabi SSH-agent ali privzete ključe";
 "hub.OnboardingWindowController.487.1910" = "Geslo SSH";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Dobrodošli v Tesatlas Hub";
 "hub.OnboardingWindowController.589.1918" = "Kako želite začeti?";
 "hub.OnboardingWindowController.590.1919" = "Izberite način povezave Huba";
-"hub.OnboardingWindowController.591.1920" = "Nastavite Tesla Fleet Telemetry";
 "hub.OnboardingWindowController.592.1921" = "Prijava s Teslo";
 "hub.OnboardingWindowController.593.1922" = "Uvozi zgodovino…";
 "hub.OnboardingWindowController.594.1923" = "Preverjanje Huba";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "Vaš zbiralnik telemetrije Tesla, ki deluje zasebno v tem Macu.";
 "hub.OnboardingWindowController.604.1927" = "Nastavite nov Hub ali prenesite svojo zgodovino iz izvorne aplikacije.";
 "hub.OnboardingWindowController.606.1928" = "Za začetek se prijavite z lastniškim računom Tesla.";
-"hub.OnboardingWindowController.608.1929" = "Ustvarite aplikacijo Tesla Fleet in spodaj prilepite njene poverilnice.";
 "hub.OnboardingWindowController.612.1931" = "Povežite se s strežnikom izvorne aplikacije, da uvozite njegovo zgodovino vozil.";
 "hub.OnboardingWindowController.614.1932" = "Preverjamo, ali je vse pravilno povezano.";
 "hub.OnboardingWindowController.617.1933" = "Vaša zgodovina izvorne aplikacije je bila uvožena v Hub.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "Nova namestitev";
 "hub.OnboardingWindowController.737.1953" = "Začnite z novo podatkovno zbirko.";
 "hub.OnboardingWindowController.741.1955" = "Prenesite obstoječo zgodovino vozil.";
-"hub.OnboardingWindowController.748.1956" = "Tesla Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "Prijava lastnika";
 "hub.OnboardingWindowController.753.1959" = "Prijavite se s Teslo. Hub ohrani lastno prijavo.";
-"hub.OnboardingWindowController.760.1960" = "Ustvarite aplikacijo Tesla Fleet";
 "hub.OnboardingWindowController.771.1964" = "ID odjemalca";
-"hub.OnboardingWindowController.774.1967" = "Poteče čez";
-"hub.OnboardingWindowController.776.1968" = "Poverilnice so v tem Macu šifrirane";
 "hub.OnboardingWindowController.790.1972" = "Prijava še ni na voljo: ta Hub nima vrednosti za prijavo prek Owner API. Nič ni bilo spremenjeno.";
 "hub.OnboardingWindowController.822.1978" = "Vrata";
 "hub.OnboardingWindowController.832.1980" = "Uporabnik SSH";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "Kitajska";
 "hub.OnboardingWindowController.password_label" = "Geslo";
 "hub.OnboardingWindowController.region_label" = "Regija";
-"hub.OnboardingWindowController.seconds_unit" = "s";
 "hub.OnboardingWindowController.server_label" = "Strežnik";
 "hub.ServiceDetailsWindowController.104.2180" = "Podrobnosti storitve";
 "hub.ServiceDetailsWindowController.105.2181" = "Preglejte in upravljajte lokalno storitev Hub.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "Tesla je vrnila nepopoln odgovor ob zaključku prijave.";
 "hub.TeslaAuthWindowController.34.2239" = "Stanje prijave v Teslo se ni ujemalo. Začnite prijavo znova.";
 "hub.TeslaAuthWindowController.35.2240" = "Tesla je vrnila neveljavnega izdajatelja računa.";
-"hub.TeslaAuthWindowController.358.html_progress" = "Zaključevanje varne prijave v Teslo…";
 "hub.SourceServerImporter.34.2284" = "Koda: %1$@";
 "hub.SourceServerImporter.428.2461" = "Strežnik izvorne aplikacije je vrnil nepopolne podatke za nastavitev.";
 "hub.SourceServerImporter.691.2530" = "Preverite podatke strežnika";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "pravica do zbiranja izgubljena";
 
-"hub.collection.fleet" = "Zaustavljeno: nobeno dejanje Fleet ni na voljo";
 
 "hub.collection.signInUnavailable" = "Prijava na tem Hubu ni na voljo";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "Prijavljeni ste, vendar se je okno zbiranja zaprlo, preden je Hub lahko našel vaše avtomobile. Odprite okno in nato znova poskusite poiskati avtomobile.";
 
-"hub.signIn.discovery.providerParked" = "Prijavljeni ste, vendar ta Hub zbira podatke prek drugega ponudnika, zato s to prijavo ne more poiskati avtomobilov.";
 
 "hub.signIn.discovery.settingsInvalid" = "Prijavljeni ste, vendar naslov Owner API tega Huba ni Teslin, zato Hub ni zahteval vaših avtomobilov. Popravite naslov in se nato znova prijavite s Teslo.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Prijava s Teslo se odpre samo med oknom zbiranja. Če zaprete to okno, Hub še naprej deluje.";
 "hub.signIn.pageSubtitle" = "Prijavite se s Teslo, medtem ko je okno zbiranja odprto.";
 "hub.signIn.privacy" = "Vaše geslo za Teslo gre samo Tesli. Hub hrani svojo prijavo, šifrirano na tem Macu.";
-"hub.signIn.fleetDetail" = "Uradni pretočni API podjetja Tesla z vašo lastno aplikacijo Fleet API.";
 "hub.signIn.done" = "Končano";
 
 "hub.signIn.windowFaulted" = "Okno zbiranja Huba potrebuje nov dokument zaupanja, preden se lahko odpre, zato prijava v Teslo ni na voljo. Nič ni bilo spremenjeno.";

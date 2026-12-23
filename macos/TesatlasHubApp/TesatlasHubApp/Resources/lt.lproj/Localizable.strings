@@ -42,7 +42,6 @@
 "hub.DevelopmentHubRuntime.115.99" = "%1$@ turi būti absoliutus ir netuščias kelias.";
 "hub.DevelopmentHubRuntime.119.100" = "%1$@ neturi turėti santykinių kelio komponentų.";
 "hub.DevelopmentHubRuntime.128.101" = "%1$@ reikšmė turi būti fixture, standalone arba edge.";
-"hub.DevelopmentHubRuntime.172.102" = "Nepavyko saugiai atverti kūrimo žurnalų katalogo: %1$@";
 "hub.DevelopmentHubRuntime.18.82" = "Istorijai skirtas valdymo failas yra nesaugus arba nepasiekiamas.";
 "hub.DevelopmentHubRuntime.182.103" = "Ruošiant pasikeitė kūrimo žurnalų katalogas: %1$@";
 "hub.DevelopmentHubRuntime.202.106" = "Nepavyko saugiai atverti kūrimo žurnalo: %1$@";
@@ -138,16 +137,8 @@
 "hub.HubController.1865.658" = "PostgreSQL šaltinyje turi būti nurodyta postgres arba postgresql schema, pagrindinis kompiuteris ir duomenų bazės pavadinimas.";
 "hub.HubController.1869.659" = "PostgreSQL šaltinyje negalima nurodyti slaptažodžio. Naudokite slaptažodžio failo lauką.";
 "hub.HubController.1966.689" = "Nepavyko nustatyti Fleet: %1$@. Taip pat nepavyko atkurti Hub konfigūracijos: %2$@";
-"hub.HubController.2051.701" = "Nepavyko nustatyti Fleet: %1$@. Taip pat nepavyko paleisti Hub iš naujo: %2$@";
-"hub.HubController.2096.708" = "Fleet prisijungimo duomenys neužpildyti arba netinkami.";
-"hub.HubController.2107.714" = "Nepavyko užkoduoti Fleet prisijungimo duomenų.";
-"hub.HubController.2200.747" = "Nepavyko nustatyti „Tesla“: %1$@. Taip pat nepavyko atkurti Hub konfigūracijos: %2$@";
-"hub.HubController.2268.756" = "%1$@: %2$@ Taip pat nepavyko atkurti Hub konfigūracijos: %3$@";
-"hub.HubController.2282.759" = "%1$@: %2$@ Taip pat nepavyko paleisti Hub iš naujo: %3$@";
-"hub.HubController.2292.760" = "Nepavyko nustatyti „Tesla“.";
 "hub.HubController.2341.768" = "Nepavyko užkoduoti „Tesla“ prisijungimo duomenų.";
 "hub.HubController.2346.772" = "„Tesla“ transporto priemonės ID turi būti teigiamas.";
-"hub.HubController.2374.779" = "„Tesla“ teikėjo pakeitimo rezultatą reikia patikrinti. Hub lieka sustabdytas; prieš bandydami dar kartą paleiskite diagnostiką. %1$@";
 "hub.HubController.2385.784" = "Vėl prisijunkite prie „Tesla“ šaltinio programoje, tada bandykite importuoti dar kartą.";
 "hub.HubController.2389.785" = "Nepavyko importuoti iš šaltinio programos; bandykite importuoti dar kartą.";
 "hub.HubController.2457.838" = "Prieš paleisdami Hub užbaikite šaltinio programos perdavimą.";
@@ -250,7 +241,6 @@
 "hub.HubDashboardView.166.1366" = "Naujausia veikla";
 "hub.HubDashboardView.192.1369" = "Duomenų aplankas";
 "hub.HubDashboardView.20.1339" = "Ruošiamas transporto priemonės duomenų rinkimas.";
-"hub.HubDashboardView.201.1372" = "Jūsų duomenys lieka šiame Mac kompiuteryje.";
 "hub.HubDashboardView.21.1340" = "Užbaigiamas dabartinis darbas ir saugiai stabdoma.";
 "hub.HubDashboardView.22.1341" = "Paleidžiama iš naujo fone veikianti paslauga.";
 "hub.HubDashboardView.279.1374" = "Tesatlas Hub %1$@";
@@ -287,7 +277,6 @@
 "hub.HubNavigationBar.346.1478" = "Naujausi Hub įvykiai šiame Mac kompiuteryje.";
 "hub.HubNavigationBar.349.1479" = "Ieškoti veikloje";
 "hub.HubNavigationBar.354.1480" = "Atverti žurnalus…";
-"hub.HubNavigationBar.378.1483" = "Naujausi įvykiai";
 "hub.HubNavigationBar.385.1485" = "Slaptos reikšmės iš žurnalų pašalinamos.";
 "hub.HubNavigationBar.418.1488" = "Naujausios veiklos nėra";
 "hub.HubNavigationBar.418.1489" = "Atitinkančių įvykių nėra";
@@ -324,7 +313,6 @@
 "hub.HubVehicleViews.28.1622" = "Nurodo, ar išsaugota telemetrija yra aktuali, paimta iš talpyklos, ar jos būsena nežinoma.";
 "hub.HubVehicleViews.31.1623" = "Transporto priemonės komandos pasiekiamos, kai Hub jungiasi per Fleet Telemetry.";
 "hub.HubVehicleViews.376.1673" = "Nesukonfigūruota nė viena transporto priemonė";
-"hub.HubVehicleViews.410.1679" = "Prieš siunčiant komandą visada prašoma patvirtinimo.";
 "hub.HubVehicleViews.469.1683" = "Jūsų sukonfigūruotos transporto priemonės.";
 "hub.HubVehicleViews.500.1685" = "Prijunkite „Tesla“ paskyrą ir paleiskite Hub, kad čia matytumėte transporto priemones.";
 "hub.HubVehicleViews.access_group" = "Prieiga";
@@ -339,9 +327,7 @@
 "hub.ImportSheetController.148.1709" = "Užpildykite visus laukus";
 "hub.ImportSheetController.149.1710" = "Būtina nurodyti šaltinį, automobilio ID ir slaptažodžio failą.";
 "hub.ImportSheetController.156.1711" = "Patvirtinkite šaltinio programos versiją";
-"hub.ImportSheetController.17.1690" = "Patvirtinu, kad ši duomenų bazė priklauso šaltinio programos 4.5.0 arba naujesnei versijai";
 "hub.ImportSheetController.26.1691" = "Importuoti istoriją";
-"hub.ImportSheetController.49.1693" = "Nukopijuokite duomenis iš šaltinio PostgreSQL duomenų bazės į Tesatlas Hub.";
 "hub.ImportSheetController.64.1694" = "PostgreSQL šaltinis";
 "hub.ImportSheetController.65.1695" = "Automobilio ID";
 "hub.ImportSheetController.69.1697" = "Slaptažodžio failas";
@@ -401,14 +387,11 @@
 "hub.OnboardingWindowController.1250.2034" = "Hub sąranka veikia";
 "hub.OnboardingWindowController.1251.2035" = "Peržiūrėti žurnalus";
 "hub.OnboardingWindowController.1323.2037" = "Jungiamasi…";
-"hub.OnboardingWindowController.1324.2038" = "Saugiai jungiamasi prie šaltinio programos";
 "hub.OnboardingWindowController.1354.2041" = "Pradėti";
-"hub.OnboardingWindowController.1355.2042" = "Nustatyti Fleet";
 "hub.OnboardingWindowController.1359.2044" = "Importuoti istoriją";
 "hub.OnboardingWindowController.1359.2045" = "Patikrinti momentinę kopiją";
 "hub.OnboardingWindowController.1362.2046" = "Importuoti duomenis";
 "hub.OnboardingWindowController.1362.2047" = "Prisijungti prie serverio";
-"hub.OnboardingWindowController.1471.2059" = "Užpildykite Fleet kliento ID, prieigos rakto, regiono ir galiojimo pabaigos laukus.";
 "hub.OnboardingWindowController.1631.2105" = "Įveskite šaltinio programos serverį, SSH naudotoją ir prievadą.";
 "hub.OnboardingWindowController.168.1852" = "Tęsti";
 "hub.OnboardingWindowController.1691.2113" = "Schemos patikra negali nustatyti šaltinio programos versijos. Patvirtinkite, kad veikiančiame serveryje naudojama 4.5.0 arba naujesnė versija, tada tęskite.";
@@ -419,7 +402,6 @@
 "hub.OnboardingWindowController.1980.2147" = "Pasirinkti SSH raktą";
 "hub.OnboardingWindowController.1981.2148" = "Pasirinkti raktą";
 "hub.OnboardingWindowController.200.1857" = "Naudoti vietinę PostgreSQL kopiją (tik istorijai)";
-"hub.OnboardingWindowController.203.1858" = "Patvirtinu, kad šiame serveryje veikia šaltinio programos 4.5.0 arba naujesnė versija";
 "hub.OnboardingWindowController.252.1859" = "Ankstesnis importavimas nebuvo baigtas. Patikrinkite šaltinio programą ir paleiskite importavimą dar kartą.";
 "hub.OnboardingWindowController.292.1862" = "Paruošta importuoti.";
 "hub.OnboardingWindowController.298.1866" = "Nepavyko prisijungti prie šaltinio programos.";
@@ -430,10 +412,8 @@
 "hub.OnboardingWindowController.438.1893" = "Šiaurės Amerika ir Azijos bei Ramiojo vandenyno regionas";
 "hub.OnboardingWindowController.441.1895" = "SSH raktas";
 "hub.OnboardingWindowController.446.1897" = "Šiam naudotojui reikia sudo teisių, kad galėtų perskaityti šaltinio duomenų bazę";
-"hub.OnboardingWindowController.474.1900" = "Prieigos raktas";
 "hub.OnboardingWindowController.475.1901" = "Vietinis PostgreSQL URL be slaptažodžio";
 "hub.OnboardingWindowController.477.1903" = "PostgreSQL slaptažodžio failas, prieinamas tik savininkui";
-"hub.OnboardingWindowController.481.1904" = "Atnaujinimo prieigos raktas";
 "hub.OnboardingWindowController.482.1905" = "Tesla programos kliento ID";
 "hub.OnboardingWindowController.486.1909" = "Pasirenkama – naudojamas SSH agentas arba numatytieji raktai";
 "hub.OnboardingWindowController.487.1910" = "SSH slaptažodis";
@@ -442,7 +422,6 @@
 "hub.OnboardingWindowController.588.1917" = "Sveiki atvykę į Tesatlas Hub";
 "hub.OnboardingWindowController.589.1918" = "Kaip norėtumėte pradėti?";
 "hub.OnboardingWindowController.590.1919" = "Pasirinkite, kaip Hub jungiasi";
-"hub.OnboardingWindowController.591.1920" = "Sukonfigūruoti Fleet Telemetry";
 "hub.OnboardingWindowController.592.1921" = "Prisijungti prie „Tesla“";
 "hub.OnboardingWindowController.593.1922" = "Importuoti istoriją…";
 "hub.OnboardingWindowController.594.1923" = "Tikrinamas Hub";
@@ -451,7 +430,6 @@
 "hub.OnboardingWindowController.602.1926" = "Jūsų privatus „Tesla“ telemetrijos rinktuvas, veikiantis šiame Mac kompiuteryje.";
 "hub.OnboardingWindowController.604.1927" = "Nustatykite naują Hub arba perkelkite istoriją iš šaltinio programos.";
 "hub.OnboardingWindowController.606.1928" = "Norėdami pradėti, prisijunkite su savo „Tesla“ savininko paskyra.";
-"hub.OnboardingWindowController.608.1929" = "Sukurkite Tesla Fleet programą ir įklijuokite jos prisijungimo duomenis žemiau.";
 "hub.OnboardingWindowController.612.1931" = "Prisijunkite prie šaltinio programos serverio, kad importuotumėte transporto priemonių istoriją.";
 "hub.OnboardingWindowController.614.1932" = "Tikrinama, ar viskas tinkamai paruošta.";
 "hub.OnboardingWindowController.617.1933" = "Jūsų šaltinio programos istorija importuota į Hub.";
@@ -465,13 +443,9 @@
 "hub.OnboardingWindowController.736.1952" = "Naujas diegimas";
 "hub.OnboardingWindowController.737.1953" = "Pradėkite nuo naujos duomenų bazės.";
 "hub.OnboardingWindowController.741.1955" = "Perkelkite esamą transporto priemonės istoriją.";
-"hub.OnboardingWindowController.748.1956" = "Fleet Telemetry";
 "hub.OnboardingWindowController.752.1958" = "Savininko prisijungimas";
 "hub.OnboardingWindowController.753.1959" = "Prisijunkite prie „Tesla“. Hub išsaugo savo prisijungimą.";
-"hub.OnboardingWindowController.760.1960" = "Sukurti Tesla Fleet programą";
 "hub.OnboardingWindowController.771.1964" = "Kliento ID";
-"hub.OnboardingWindowController.774.1967" = "Galiojimo laikas";
-"hub.OnboardingWindowController.776.1968" = "Prisijungimo duomenys užšifruojami šiame Mac kompiuteryje";
 "hub.OnboardingWindowController.790.1972" = "Prisijungti dar negalima: šiame Hub nėra Owner API prisijungimo reikšmių. Niekas nebuvo pakeista.";
 "hub.OnboardingWindowController.822.1978" = "Prievadas";
 "hub.OnboardingWindowController.832.1980" = "SSH naudotojas";
@@ -488,7 +462,6 @@
 "hub.OnboardingWindowController.china_region" = "Kinija";
 "hub.OnboardingWindowController.password_label" = "Slaptažodis";
 "hub.OnboardingWindowController.region_label" = "Regionas";
-"hub.OnboardingWindowController.seconds_unit" = "sekundžių";
 "hub.OnboardingWindowController.server_label" = "Serveris";
 "hub.ServiceDetailsWindowController.104.2180" = "Paslaugos informacija";
 "hub.ServiceDetailsWindowController.105.2181" = "Peržiūrėkite ir tvarkykite vietinę Hub paslaugą.";
@@ -513,7 +486,6 @@
 "hub.TeslaAuthWindowController.33.2238" = "„Tesla“ grąžino neužbaigtą prisijungimo atsaką.";
 "hub.TeslaAuthWindowController.34.2239" = "„Tesla“ prisijungimo būsena nesutapo. Pradėkite prisijungimą iš naujo.";
 "hub.TeslaAuthWindowController.35.2240" = "„Tesla“ grąžino netinkamą paskyros išdavėją.";
-"hub.TeslaAuthWindowController.358.html_progress" = "Užbaigiamas saugus prisijungimas prie „Tesla“…";
 "hub.SourceServerImporter.34.2284" = "Kodas: %1$@";
 "hub.SourceServerImporter.428.2461" = "Šaltinio programos serveris pateikė ne visą sąrankos informaciją.";
 "hub.SourceServerImporter.691.2530" = "Patikrinkite serverio duomenis";
@@ -805,7 +777,6 @@
 
 "hub.collection.reasonClaimLost" = "rinkimo teisė prarasta";
 
-"hub.collection.fleet" = "Sustabdyta: jokių „Fleet“ veiksmų nėra";
 
 "hub.collection.signInUnavailable" = "Prisijungimas šiame „Hub“ nepasiekiamas";
 
@@ -837,7 +808,6 @@
 
 "hub.signIn.discovery.windowClosed" = "Prisijungėte, tačiau rinkimo langas užsidarė, kol „Hub“ dar nebuvo radęs jūsų automobilių. Atidarykite langą, tada dar kartą pabandykite rasti automobilius.";
 
-"hub.signIn.discovery.providerParked" = "Prisijungėte, tačiau šis „Hub“ duomenis renka per kitą teikėją, todėl su šiuo prisijungimu negali rasti automobilių.";
 
 "hub.signIn.discovery.settingsInvalid" = "Prisijungėte, tačiau šio „Hub“ Owner API adresas nėra „Tesla“ adresas, todėl „Hub“ neprašė jūsų automobilių. Pataisykite adresą, tada prisijunkite per „Tesla“ iš naujo.";
 
@@ -859,7 +829,6 @@
 "hub.signIn.idle.detail" = "Prisijungimas prie „Tesla“ atsidaro tik veikiant rinkimo langui. Uždarius šį langą, Hub toliau veikia.";
 "hub.signIn.pageSubtitle" = "Prisijunkite prie „Tesla“, kol atidarytas rinkimo langas.";
 "hub.signIn.privacy" = "Jūsų „Tesla“ slaptažodis siunčiamas tik „Tesla“. Hub saugo savo prisijungimą, užšifruotą šiame Mac kompiuteryje.";
-"hub.signIn.fleetDetail" = "Oficiali „Tesla“ srautinių duomenų API su jūsų pačių „Fleet API“ programa.";
 "hub.signIn.done" = "Atlikta";
 
 "hub.signIn.windowFaulted" = "Hub rinkimo langui prieš atsidarant reikia naujo pasitikėjimo dokumento, todėl prisijungti prie Tesla negalima. Nieko nepakeista.";
