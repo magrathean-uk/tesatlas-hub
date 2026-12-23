@@ -128,6 +128,9 @@ pub enum ConfigurationReason {
     TokenUrlInvalid,
     /// R7: Tesla mode with `token_url` set.
     TokenUrlNotAllowed,
+    /// Provider mode with a stored login that Tesla issued: its tokens would go
+    /// to a host that is not Tesla's.
+    TeslaLoginInProviderMode,
 }
 
 impl ConfigurationReason {
@@ -139,6 +142,7 @@ impl ConfigurationReason {
             Self::IssuerNotAllowed => "issuer_not_allowed",
             Self::TokenUrlInvalid => "token_url_invalid",
             Self::TokenUrlNotAllowed => "token_url_not_allowed",
+            Self::TeslaLoginInProviderMode => "tesla_login_in_provider_mode",
         }
     }
 }

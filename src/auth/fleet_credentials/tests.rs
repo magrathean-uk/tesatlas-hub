@@ -1307,6 +1307,94 @@ async fn p3bf2_the_reservation_and_a_late_denial_write_no_receipt_after_the_loss
     }
 }
 
+/// A store that fails while Tesla's answer is being written keeps the refreshed
+/// pair: the same exchange stores it once the store works, with no second request.
+#[tokio::test]
+async fn a_refreshed_pair_the_store_refused_is_stored_later_without_a_second_request() {
+    let (temporary, store) = due_fleet_store();
+    let mut manager =
+        FleetAuthManager::from_store(store.clone(), temporary.path()).expect("Fleet manager");
+    let auth = GatedAuth::start(std::time::Duration::from_secs(5)).await;
+
+    start_and_drop_the_caller(&mut manager, &auth).await;
+    store.open().expect("catalogue").execute_batch(
+        "CREATE TRIGGER fixture_pair_write_refusal BEFORE UPDATE ON credential_pairs
+         BEGIN SELECT RAISE(ABORT, 'fixture_store_failure'); END;",
+    ).expect("store fault");
+    auth.release.notify_one();
+    // The first attempt has failed by the time the exchange has had a moment.
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(900), manager.finish_exchange())
+            .await
+            .is_err(),
+        "the exchange still holds the refreshed pair"
+    );
+    assert!(manager.access_token().expose() == "fleet-old-access", "not used before it is stored");
+    store.open().expect("catalogue")
+        .execute_batch("DROP TRIGGER fixture_pair_write_refusal;")
+        .expect("store recovers");
+
+    manager.refresh_now(&auth.api, SystemTime::now()).await.expect("the pair is stored");
+    assert!(manager.access_token().expose().ends_with("fleet-next-access"));
+    assert_eq!(auth.posts(), 1, "the spent refresh token is not sent again");
+    let after = fleet_ledger(&store).expect("pair");
+    assert_eq!(after.generation, Some(manager.credential_generation()));
+    assert_eq!(after.attempts.len(), 1);
+    assert_eq!(after.attempts[0].1, "success");
+    auth.stop().await;
+}
+
+/// A vault that turned read-only cannot store the pair before the next start, so
+/// the exchange ends instead of trying for ever, and later calls answer at once.
+#[tokio::test]
+async fn a_refreshed_pair_for_a_read_only_vault_ends_the_exchange() {
+    let (temporary, store) = due_fleet_store();
+    let mut manager =
+        FleetAuthManager::from_store(store.clone(), temporary.path()).expect("Fleet manager");
+    let auth = GatedAuth::start(std::time::Duration::from_secs(5)).await;
+
+    start_and_drop_the_caller(&mut manager, &auth).await;
+    manager.vault.test_turn_read_only();
+    auth.release.notify_one();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), manager.finish_exchange())
+        .await
+        .expect("the exchange ends");
+    assert!(ended.is_err(), "{ended:?}");
+    assert!(matches!(
+        manager.refresh_now(&auth.api, SystemTime::now()).await,
+        Err(FleetCredentialError::RotationOutcomeUnknown)
+    ));
+    assert_eq!(auth.posts(), 1);
+    auth.stop().await;
+}
+
+/// A store that cannot reserve the refresh sent nothing, so the next attempt may
+/// refresh: only a spent or refused input ends the refreshes of a login.
+#[tokio::test]
+async fn a_store_failure_before_the_request_leaves_the_refresh_retryable() {
+    let (temporary, store) = due_fleet_store();
+    let mut manager =
+        FleetAuthManager::from_store(store.clone(), temporary.path()).expect("Fleet manager");
+    let auth = GatedAuth::start(std::time::Duration::from_secs(5)).await;
+    store.open().expect("catalogue").execute_batch(
+        "CREATE TRIGGER fixture_reservation_refusal BEFORE INSERT ON credential_refresh_attempts
+         BEGIN SELECT RAISE(ABORT, 'fixture_store_failure'); END;",
+    ).expect("store fault");
+
+    let refused = manager.refresh_now(&auth.api, SystemTime::now()).await;
+    assert!(matches!(refused, Err(FleetCredentialError::Store(_))), "{refused:?}");
+    assert_eq!(auth.posts(), 0, "nothing was sent");
+    store.open().expect("catalogue")
+        .execute_batch("DROP TRIGGER fixture_reservation_refusal;")
+        .expect("store recovers");
+
+    auth.release.notify_one();
+    manager.refresh_now(&auth.api, SystemTime::now()).await.expect("the next attempt refreshes");
+    assert_eq!(auth.posts(), 1);
+    assert!(manager.access_token().expose().ends_with("fleet-next-access"));
+    auth.stop().await;
+}
+
 type FleetSnapshot = (Vec<u8>,Vec<u8>,i64,i64,Option<Uuid>,String,String);
 /// Test-owned ciphertext observation, never used to hand credentials to a manager.
 fn fleet_snapshot(store: &HubStore) -> Result<Option<FleetSnapshot>,StoreError> {

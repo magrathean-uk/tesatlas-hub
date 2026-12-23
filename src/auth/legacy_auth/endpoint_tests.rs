@@ -217,8 +217,9 @@ fn t11_provider_mode_uses_the_token_url_verbatim_without_an_issuer_pin() {
     assert_eq!(endpoint_text(&auth), PROVIDER_TOKEN_URL);
     assert_eq!(auth.region(), StreamRegion::China);
 
-    // Provider mode takes a pinned Tesla token or an opaque one as well, and
-    // never reads its issuer for the endpoint.
+    // The endpoint choice alone never reads the token's issuer in provider mode.
+    // The manager refuses a login that Tesla issued before it gets here
+    // (`the_manager_sends_nothing_with_a_tesla_login_in_provider_mode`).
     for token in [jg(), jc(), OP.to_owned()] {
         let auth = load(&token, REFRESH, &config).unwrap();
         assert_eq!(endpoint_text(&auth), PROVIDER_TOKEN_URL);
@@ -568,6 +569,7 @@ fn r56_the_error_vocabulary_names_stops_and_waits() {
         E::InvalidIssuer,
         E::TokenUrlInvalid,
         E::TokenUrlNotAllowed,
+        E::TeslaLoginInProviderMode,
         E::InvalidAccessToken,
         E::InvalidRefreshToken,
         E::AccessTokenRejected,
@@ -692,6 +694,7 @@ fn r52_the_code_vocabularies_are_the_wire_codes() {
         ConfigurationReason::IssuerNotAllowed.code(),
         ConfigurationReason::TokenUrlInvalid.code(),
         ConfigurationReason::TokenUrlNotAllowed.code(),
+        ConfigurationReason::TeslaLoginInProviderMode.code(),
     ] {
         assert!((1..=64).contains(&code.len()));
         assert!(code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));

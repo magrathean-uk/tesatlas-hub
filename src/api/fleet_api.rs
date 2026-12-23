@@ -30,6 +30,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use self::egress::{PermitKind, Provider};
 use crate::{
     hub_pack::ProjectionCarSettings,
+    legacy_auth::AUTH_CONNECT_TIMEOUT,
     owner_api::{
         ProviderSecrets, StreamVehicleId, VEHICLE_DATA_ENDPOINTS, Vehicle, VehicleData, VehicleId,
         is_vehicle_in_service_body,
@@ -61,9 +62,9 @@ const FLEET_TELEMETRY_DELIVERY_POLICY: &str = "latest";
 const MIN_TOKEN_LIFETIME_SECONDS: u64 = 60;
 const MAX_TOKEN_LIFETIME_SECONDS: u64 = 365 * 24 * 60 * 60;
 /// The longest a Fleet token request may take, headers and body included (C3
-/// R47, Codex R06, B2 clarification 3). The effective timeout is the smaller of
-/// this and the configured request timeout. Vehicle and list requests keep the
-/// configured timeout. The collector's exchange settlement allowance is longer
+/// R47, Codex R06, B2 clarification 3). The configured request timeout does not
+/// shorten it: a token request that was sent and got no answer in time costs the
+/// owner a new sign-in. Vehicle and list requests keep the configured timeout. The collector's exchange settlement allowance is longer
 /// than this and shorter than the platform shutdown allowance.
 pub(crate) const FLEET_TOKEN_REQUEST_MAX_TIMEOUT: Duration = Duration::from_secs(60);
 const ACCEPT_JSON: HeaderValue = HeaderValue::from_static("application/json");
@@ -235,12 +236,21 @@ impl FleetAuthApi {
         region: FleetRegion,
         request_timeout: Duration,
     ) -> Result<Self, FleetApiConfigError> {
+        if request_timeout.is_zero() {
+            return Err(FleetApiConfigError::ZeroTimeout);
+        }
         let endpoint = Url::parse(region.auth_token_url()).expect("fixed Fleet auth URL");
-        Self::build(endpoint, request_timeout, false)
+        Self::build(
+            endpoint,
+            AUTH_CONNECT_TIMEOUT,
+            FLEET_TOKEN_REQUEST_MAX_TIMEOUT,
+            false,
+        )
     }
 
     fn build(
         endpoint: Url,
+        connect_timeout: Duration,
         request_timeout: Duration,
         allow_insecure_loopback: bool,
     ) -> Result<Self, FleetApiConfigError> {
@@ -266,7 +276,12 @@ impl FleetAuthApi {
         let client = Client::builder()
             .https_only(!allow_insecure_loopback)
             .redirect(Policy::none())
+            // As the Owner token client: a host that never completes the
+            // connection is told from one that got the request, and a stale
+            // pooled connection cannot fail after the body was sent.
+            .connect_timeout(connect_timeout)
             .timeout(request_timeout)
+            .pool_max_idle_per_host(0)
             .build()
             .map_err(|_| FleetApiConfigError::ClientBuild)?;
         Ok(Self {
@@ -339,7 +354,18 @@ impl FleetAuthApi {
         endpoint: Url,
         request_timeout: Duration,
     ) -> Result<Self, FleetApiConfigError> {
-        Self::build(endpoint, request_timeout, true)
+        Self::build(endpoint, AUTH_CONNECT_TIMEOUT, request_timeout, true)
+    }
+
+    /// [`Self::for_fake_http`] with the connect timeout given as well, so a test
+    /// can prove it in milliseconds.
+    #[cfg(test)]
+    pub(crate) fn for_fake_http_with_connect_timeout(
+        endpoint: Url,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<Self, FleetApiConfigError> {
+        Self::build(endpoint, connect_timeout, request_timeout, true)
     }
 
     /// A client whose requests never leave the process: `transport` answers each
@@ -349,7 +375,7 @@ impl FleetAuthApi {
         endpoint: Url,
         transport: in_process::InProcessTransport,
     ) -> Result<Self, FleetApiConfigError> {
-        let mut api = Self::build(endpoint, Duration::from_secs(5), true)?;
+        let mut api = Self::build(endpoint, AUTH_CONNECT_TIMEOUT, Duration::from_secs(5), true)?;
         api.in_process = Some(transport);
         Ok(api)
     }

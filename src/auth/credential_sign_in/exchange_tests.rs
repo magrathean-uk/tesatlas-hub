@@ -319,6 +319,28 @@ async fn owner_exchange_refuses_a_reused_code_locally() {
     assert_untouched(root.path(), &entry);
 }
 
+/// A vault that cannot store a login refuses before the code is spent and before
+/// any request, so the same code still signs in once the vault can.
+#[tokio::test]
+async fn owner_exchange_checks_the_vault_before_the_code_is_spent() {
+    use crate::auth::{credential_keys::CredentialKeyError, credential_vault::fixtures::wait_in_next_exclusion};
+    let root = crate::private_tempdir().expect("synthetic root");
+    let store = HubStore::initialize(root.path()).expect("store");
+    wait_in_next_exclusion(&root.path().join("secrets"), Box::new(|| Err(CredentialKeyError::BackupExclusionFailed)));
+    let entry = CredentialVaultEntry::for_test(open_fixture_vault(store.clone(), root.path()));
+    let stub = Stub::spawn(Reply::Pkce).await;
+    let window = TestWindow::open(600);
+    let _route = window.route(&stub.url);
+    let error = exchange(&entry, "code-vault-first", VERIFIER, OWNER_REDIRECT_URI, &stub).await.unwrap_err();
+    assert_eq!(error.code(), "secrets_backup_exclusion_failed");
+    assert_eq!(stub.accepted(), 0, "no connection opened");
+    assert_untouched(root.path(), &entry);
+
+    entry.vault().test_exclusion_check_due();
+    exchange(&entry, "code-vault-first", VERIFIER, OWNER_REDIRECT_URI, &stub).await.expect("the code was not spent");
+    assert_eq!(stub.accepted(), 1);
+}
+
 /// Acceptance 4: the log lines of a successful and a failed exchange carry
 /// no code, verifier or token.
 #[test]

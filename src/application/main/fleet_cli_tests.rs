@@ -103,6 +103,36 @@ fn every_fleet_refusal_code_is_reported_as_its_bare_contract_line() {
     assert_eq!(String::from_utf8(stderr).expect("UTF-8"), "tesatlas-hub: not a refusal\n");
 }
 
+/// An owner message that names a command names one the binary accepts: an option
+/// the parser refuses would leave the owner with no way to sign in.
+#[cfg(unix)]
+#[test]
+fn every_command_an_owner_message_names_is_one_the_parser_accepts() {
+    use tesatlas_hub::auth::credential_sign_in::credential_owner_message;
+    let punctuation = ['(', ')', ',', '.', ';', ':'];
+    let mut named = Vec::new();
+    for code in FLEET_REFUSAL_CODES {
+        let Some(text) = credential_owner_message(code, None, None, None) else { continue };
+        let words: Vec<&str> = text.split_whitespace().collect();
+        for (at, word) in words.iter().enumerate() {
+            if !matches!(word.trim_matches(punctuation), "setup" | "setup-fleet") { continue }
+            // The command, with the option or step that follows it.
+            let mut command = vec!["tesatlas-hub", word.trim_matches(punctuation)];
+            if !word.ends_with(punctuation)
+                && let Some(next) = words.get(at + 1).map(|next| next.trim_matches(punctuation))
+                && (next.starts_with("--") || next == "begin")
+            {
+                command.push(next);
+            }
+            assert!(Cli::try_parse_from(&command).is_ok(), "{code} names {command:?}");
+            named.push(command[1..].join(" "));
+        }
+    }
+    for command in ["setup", "setup-fleet begin", "setup-fleet"] {
+        assert!(named.iter().any(|found| found == command), "{command} is named");
+    }
+}
+
 /// DEC-246: every vehicle action parses to its Legacy action and carries
 /// whether `--confirm` was given.
 #[tokio::test]
