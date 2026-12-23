@@ -11,7 +11,7 @@ dependencies = []
 dev = [
     "homeassistant==2026.10.4",
     "pytest-homeassistant-custom-component==0.13.375",
-    "ruff==0.16.10",
+    "ruff==0.17.8",
 ]
 # The minimum Home Assistant declared in hacs.json, for the floor test run.
 floor = [
