@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+/// The most journal rows and payload bytes one compaction holds in memory. The
+/// range grows with every drive since the base, so a larger one is left to a
+/// fresh base, which is folded through a scratch file.
+const LIVE_COMPACTION_MAX_ROWS: i64 = 250_000;
+const LIVE_COMPACTION_MAX_PAYLOAD_BYTES: i64 = 64 * 1024 * 1024;
+
 impl HubStore {
     /// Supervised discovery may run when every configured vehicle is retired,
     /// but never without an existing durable collection lineage.
@@ -181,9 +187,25 @@ impl HubStore {
     /// Imported successors deliberately create no `sync_live_delta_spans`
     /// row. Therefore this walks backwards from the current head and stops at
     /// the first non-collector delta instead of ever guessing its contents.
+    ///
+    /// `None` also answers a suffix whose rows are more than a compaction may
+    /// hold in memory: the caller then asks for a fresh base.
     pub fn plan_live_delta_compaction(
         &self,
         vehicle_id: Uuid,
+    ) -> Result<Option<LiveDeltaCompactionPlan>, StoreError> {
+        self.plan_live_delta_compaction_within(
+            vehicle_id,
+            LIVE_COMPACTION_MAX_ROWS,
+            LIVE_COMPACTION_MAX_PAYLOAD_BYTES,
+        )
+    }
+
+    fn plan_live_delta_compaction_within(
+        &self,
+        vehicle_id: Uuid,
+        max_rows: i64,
+        max_payload_bytes: i64,
     ) -> Result<Option<LiveDeltaCompactionPlan>, StoreError> {
         if vehicle_id.is_nil() {
             return Err(StoreError::NilVehicleId);
@@ -333,6 +355,36 @@ impl HubStore {
         {
             return Err(StoreError::LineageCatalogConflict);
         }
+        // Measured in SQL, before any payload is loaded. A head that cannot
+        // take a fresh base has only this compaction left, whatever its size.
+        let (newest_rows, payload_bytes): (i64, i64) = connection
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(mutation.payload_json AS BLOB))), 0)
+                 FROM sync_mutations AS mutation
+                 WHERE mutation.vehicle_id = ?1
+                   AND mutation.revision BETWEEN ?2 AND ?3
+                   AND NOT EXISTS (
+                       SELECT 1 FROM sync_mutations AS newer
+                       WHERE newer.vehicle_id = mutation.vehicle_id
+                         AND newer.revision BETWEEN ?2 AND ?3
+                         AND newer.entity = mutation.entity
+                         AND newer.entity_id = mutation.entity_id
+                         AND newer.revision > mutation.revision
+                   )",
+                params![vehicle_key.as_str(), from_revision, to_revision],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(StoreError::LineageCatalog)?;
+        if (newest_rows > max_rows || payload_bytes > max_payload_bytes)
+            && !self.v2_lineage_rebase_refused(vehicle_id, head_digest)?
+        {
+            tracing::info!(
+                rows = newest_rows,
+                payload_bytes,
+                "a lineage suffix is too large to compact in memory; a fresh base replaces it"
+            );
+            return Ok(None);
+        }
         let mut mutation_statement = connection
             .prepare(
                 "SELECT mutation.revision, mutation.entity, mutation.entity_id,
@@ -431,20 +483,22 @@ impl HubStore {
         sequence: SequenceRange,
         parent_digest: Sha256Digest,
     ) -> Result<ProjectionDelta, StoreError> {
-        let mut final_mutations = HashMap::<(String, i64), SyncMutation>::new();
+        // References: the caller still holds the payloads, and a second copy
+        // would double the memory of a large suffix.
+        let mut final_mutations = HashMap::<(&str, i64), &SyncMutation>::new();
         for mutation in mutations {
             if mutation.vehicle_id != binding.vehicle_id {
                 return Err(StoreError::LineageCatalogConflict);
             }
-            let key = (mutation.entity.clone(), mutation.entity_id);
+            let key = (mutation.entity.as_str(), mutation.entity_id);
             match final_mutations.entry(key) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(mutation.clone());
+                    entry.insert(mutation);
                 }
                 std::collections::hash_map::Entry::Occupied(mut entry)
                     if mutation.revision > entry.get().revision =>
                 {
-                    entry.insert(mutation.clone());
+                    entry.insert(mutation);
                 }
                 std::collections::hash_map::Entry::Occupied(_) => {}
             }

@@ -861,6 +861,20 @@ fn protect(directory: &OwnedFd, path: &Path) -> Result<(), PrivateDirectoryError
     fchmod(directory, Mode::RWXU).map_err(|error| io_error(path, error))
 }
 
+/// Clear the ACL of an existing directory of the effective user, for a caller
+/// that admits the directory by its owner and mode alone: the catalogue's
+/// folders, once at each start. The directory is held while it is cleared and
+/// checked. Files already inside keep their entries, but no other user can
+/// reach them through a `0700` directory without an ACL.
+pub(crate) fn clear_owned_directory_acl(path: &Path) -> Result<(), PrivateDirectoryError> {
+    let directory =
+        open(path, directory_flags(), Mode::empty()).map_err(|error| io_error(path, error))?;
+    if facts_of(&directory, path)?.uid != rustix::process::geteuid().as_raw() {
+        return Err(PrivateDirectoryError::UntrustedOwner(path.to_path_buf()));
+    }
+    clear_extended_acl(&directory, path)
+}
+
 /// Remove every extended ACL entry of `directory`, inherited ones included,
 /// and check that none is left. A directory that still shows an entry is
 /// refused as writable by others.

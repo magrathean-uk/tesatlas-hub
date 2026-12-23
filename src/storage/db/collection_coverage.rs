@@ -776,7 +776,7 @@ pub fn end_always_on_recording(
             if deferred.contains(&vehicle) {
                 continue;
             }
-            match plan_vehicle_seal(&transaction, &vehicle, None)? {
+            match plan_vehicle_seal(&transaction, &vehicle)? {
                 VehicleSealPlan::Nothing => {
                     report.settled.insert(vehicle, mark);
                 }
@@ -1101,12 +1101,12 @@ enum VehicleSealPlan {
     Seal { since: i64, until: i64, complete: bool },
 }
 
-/// `now_ms` absent (the hand-back's closing seal): the seal ends just past
-/// the vehicle's newest row instead of at the clock.
+/// The seal ends just past the vehicle's newest row, never at the clock: an
+/// end written while the clock is ahead would hide every session that closes
+/// before the clock reaches it again.
 fn plan_vehicle_seal(
     transaction: &Transaction<'_>,
     vehicle: &str,
-    now_ms: Option<i64>,
 ) -> Result<VehicleSealPlan, CoverageError> {
     let Some(since) = vehicle_coverage_frontier(transaction, vehicle)? else {
         return Ok(VehicleSealPlan::Nothing);
@@ -1114,8 +1114,7 @@ fn plan_vehicle_seal(
     let Some(newest) = newest_closed_hub_moment(transaction, vehicle, since)? else {
         return Ok(VehicleSealPlan::Nothing);
     };
-    let past_newest = newest.saturating_add(1);
-    let target = now_ms.map_or(past_newest, |now| now.max(past_newest));
+    let target = newest.saturating_add(1);
     let until = vehicle_open_session_ms(transaction, vehicle)?.map_or(target, |open| open.min(target));
     if until <= since {
         return Ok(VehicleSealPlan::Deferred);
@@ -1133,9 +1132,9 @@ fn plan_vehicle_seal(
 /// coverage, so its planned 1.4 head is refused and the handback publication
 /// plans the next one with the new sessions in it.
 ///
-/// It closes no session and seals only clean instants: `until` is at least past
-/// the vehicle's newest materialised Hub-range row (a whole-second clock can
-/// not leave a closed session's last child outside) and never later than the
+/// It closes no session and seals only clean instants: `until` is just past the
+/// vehicle's newest materialised Hub-range row (so no closed session's last
+/// child is left outside) and never later than the
 /// start of a session the vehicle still holds open or pending, so every
 /// materialised row below the seal belongs to a closed session and an open
 /// one reaches a later seal whole. Each vehicle has its own row (its
@@ -1164,8 +1163,14 @@ pub fn seal_always_on_coverage(
                 report.settled.insert(vehicle.clone(), mark.clone());
                 continue;
             }
-            match plan_vehicle_seal(&snapshot, vehicle, Some(now_ms))? {
+            match plan_vehicle_seal(&snapshot, vehicle)? {
                 VehicleSealPlan::Nothing => {
+                    if vehicle_coverage_frontier(&snapshot, vehicle)?.is_some_and(|end| end > now_ms) {
+                        tracing::warn!(
+                            "always-on collection: the sealed coverage ends ahead of the clock; \
+                             sessions that close before that end wait for a later one"
+                        );
+                    }
                     report.settled.insert(vehicle.clone(), mark.clone());
                 }
                 VehicleSealPlan::Deferred => {}
@@ -1541,6 +1546,41 @@ mod always_on_recorder_tests {
         assert!(end_always_on_recording(&connection, ERA).unwrap().is_some());
         refuse_always_on_removals_in_transaction(&connection, &key, &removes_position)
             .expect("before the era, a handed-back store follows the window rules");
+    }
+
+    /// The first seal is written while the clock is five hours ahead. Once it
+    /// is corrected, the next closed drive is sealed without waiting for it.
+    #[test]
+    fn a_seal_made_with_the_clock_ahead_does_not_hide_the_next_drive() {
+        const MINUTE: i64 = 60_000;
+        let (_dir, store, _source, vehicle) = recording_store();
+        let connection = store.open().unwrap();
+        let drive = |offset: i64, start_ms: i64, end_ms: i64| {
+            connection
+                .execute(
+                    "INSERT INTO materialised_drives(vehicle_id, drive_id, car_id, drive_json)
+                     VALUES (?1, ?2, 1, ?3)",
+                    params![
+                        vehicle.to_string(),
+                        hub_ids::HUB_ID_BASE + offset,
+                        format!("{{\"start_date_ms\": {start_ms}, \"end_date_ms\": {end_ms}}}")
+                    ],
+                )
+                .unwrap();
+        };
+        let ends = |report: &AlwaysOnSealReport| {
+            report.sealed.iter().map(|seal| seal.until_ms).collect::<Vec<_>>()
+        };
+
+        drive(10, ERA + 10 * MINUTE, ERA + 20 * MINUTE);
+        let first =
+            seal_always_on_coverage(&connection, ERA + 300 * MINUTE, &Default::default()).unwrap();
+        assert_eq!(ends(&first), vec![ERA + 20 * MINUTE + 1]);
+
+        drive(11, ERA + 30 * MINUTE, ERA + 40 * MINUTE);
+        let second =
+            seal_always_on_coverage(&connection, ERA + 45 * MINUTE, &first.settled).unwrap();
+        assert_eq!(ends(&second), vec![ERA + 40 * MINUTE + 1]);
     }
 
     #[test]

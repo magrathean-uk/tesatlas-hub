@@ -133,18 +133,30 @@ fn append_observation_in_transaction(
                     | crate::collection::source_db_current::SOURCE_DB_POSITION_RECORD_TYPE
             )
         });
+    // A discovery carries the Hub's own receipt time. A stored one that lies
+    // ahead of this receipt was written before the clock was set back: it says
+    // nothing about order, and must not hide what the car reports now.
+    let latest_ms = received_at_ms.saturating_add(crate::lifecycle::K_SKEW_MS);
+    let mut replaces_future_discovery = false;
     if let Some(record_type) = record_type
         && let Some(current) =
             current_observation_for_type(transaction, input.vehicle_id, record_type)?
-        && (current.observed_at_ms > input.observed_at_ms
-            || (current.observed_at_ms == input.observed_at_ms
-                && current.payload_sha256 == payload_sha256))
-        && !carries_newer_group(&input.payload, &current.payload)
     {
-        return Ok(AppendObservation {
-            observation: current,
-            inserted: false,
-        });
+        replaces_future_discovery =
+            matches!(record_type, "owner_api_discovery_v1" | "fleet_api_discovery_v1")
+                && input.observed_at_ms <= latest_ms
+                && current.observed_at_ms > latest_ms;
+        if !replaces_future_discovery
+            && (current.observed_at_ms > input.observed_at_ms
+                || (current.observed_at_ms == input.observed_at_ms
+                    && current.payload_sha256 == payload_sha256))
+            && !carries_newer_group(&input.payload, &current.payload)
+        {
+            return Ok(AppendObservation {
+                observation: current,
+                inserted: false,
+            });
+        }
     }
     let inserted = transaction
         .execute(
@@ -197,7 +209,8 @@ fn append_observation_in_transaction(
                         AND (excluded.observation_id > current_observations.observation_id
                              OR (current_observations.record_type IN (
                                     'owner_api_discovery_v1', 'fleet_api_discovery_v1')
-                                 AND excluded.payload_sha256 != current_observations.payload_sha256)))",
+                                 AND excluded.payload_sha256 != current_observations.payload_sha256)))
+                    OR ?9",
                 params![
                     observation.vehicle_id.to_string(),
                     record_type,
@@ -207,6 +220,7 @@ fn append_observation_in_transaction(
                     observation.received_at_ms,
                     observation.payload_sha256.as_bytes().as_slice(),
                     payload_json,
+                    replaces_future_discovery,
                 ],
             )
             .map_err(StoreError::AppendObservation)?;

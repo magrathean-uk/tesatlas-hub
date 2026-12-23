@@ -1849,6 +1849,56 @@ fn supervised_collector_restart_requires_new_owner_of_the_same_local_lock() {
     }
 }
 
+/// A crash left a lease that was written while the clock was ahead. It shows no
+/// running collector, and the Hub that holds the data folder replaces it at once.
+#[test]
+fn a_lease_dated_ahead_of_the_clock_is_stale_and_replaced_by_the_admitted_hub() {
+    use crate::hub_user_process::AdmittedUserHub;
+
+    const HOUR: i64 = 3_600_000;
+    let temporary = crate::private_tempdir().unwrap();
+    let dir = temporary.path();
+    let crashed = HubStore::initialize(dir).unwrap();
+    crashed.acquire_supervised_collector_lease(5 * HOUR).unwrap();
+    let store = HubStore::initialize(dir).unwrap();
+
+    let view = store.collector_readiness_view(&ReadinessContext::context_free(true, HOUR));
+    assert!(!view.running);
+    assert_eq!(
+        view.service.unwrap_err().code,
+        ReadinessReasonCode::CollectorStale
+    );
+    assert!(matches!(
+        store.acquire_supervised_collector_lease(HOUR),
+        Err(StoreError::SupervisedCollectorLeaseHeld)
+    ));
+
+    let owner = AdmittedUserHub::admit(dir).unwrap();
+    // One lease length ahead is an ordinary small correction: still held.
+    assert!(matches!(
+        store.acquire_admitted_collector_lease(
+            5 * HOUR - SUPERVISED_COLLECTOR_LEASE_MS,
+            Some(&owner)
+        ),
+        Err(StoreError::SupervisedCollectorLeaseHeld)
+    ));
+    store
+        .acquire_admitted_collector_lease(HOUR, Some(&owner))
+        .expect("the abandoned lease is replaced");
+    let status = store.supervised_collector_lease_status().unwrap().unwrap();
+    assert_eq!(status.heartbeat_at_ms, HOUR);
+    assert!(
+        store
+            .collector_readiness_view(&ReadinessContext::context_free(true, HOUR + 1))
+            .running
+    );
+    // A lease this process holds is not abandoned, whatever the clock does.
+    assert!(matches!(
+        store.acquire_admitted_collector_lease(1_000, Some(&owner)),
+        Err(StoreError::SupervisedCollectorLeaseHeld)
+    ));
+}
+
 #[test]
 fn import_state_compaction_reserves_both_files_on_one_volume() {
     use std::os::unix::fs::PermissionsExt as _;

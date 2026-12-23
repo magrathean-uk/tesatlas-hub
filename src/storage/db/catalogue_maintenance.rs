@@ -163,6 +163,78 @@ fn delete_expired_pack_retention_rows(
     forget_removed_pack_offers(transaction, packs_dir)
 }
 
+/// The most published journal rows one reclaim walks, and the rows of one of
+/// its transactions: a long backlog is worked off over several reclaims, and a
+/// collector's write waits for one small batch at a time.
+const SYNC_JOURNAL_PRUNE_ROWS: i64 = 100_000;
+const SYNC_JOURNAL_PRUNE_BATCH: i64 = 2_000;
+
+/// Remove the published journal rows that nothing reads again, and return how
+/// many. A compaction reads an unbroken revision range inside the live spans,
+/// so only rows below a vehicle's oldest live span go; a base swap or a retired
+/// lineage takes the spans away and so frees their rows. The newest row of each
+/// drive and charge stays: drive repair and the always-on coverage marks read
+/// it. The caller holds the publication gate, which also keeps this away from
+/// an import that compares the journal with its own read of it.
+fn prune_published_sync_mutations(
+    connection: &mut Connection,
+    batch_rows: i64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<u64, StoreError> {
+    let vehicles = connection
+        .prepare("SELECT vehicle_id FROM vehicles ORDER BY vehicle_id")
+        .map_err(StoreError::Query)?
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(StoreError::Query)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(StoreError::Query)?;
+    let mut removed = 0_u64;
+    let mut batches_left = SYNC_JOURNAL_PRUNE_ROWS / batch_rows.max(1);
+    for vehicle in vehicles {
+        let mut after = 0_i64;
+        while batches_left > 0 && !cancelled() {
+            batches_left -= 1;
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(StoreError::Begin)?;
+            let last: Option<i64> = transaction
+                .query_row(
+                    "SELECT MAX(revision) FROM (
+                         SELECT revision FROM sync_mutations
+                          WHERE vehicle_id = ?1 AND published = 1 AND revision > ?2
+                            AND revision < COALESCE(
+                                (SELECT MIN(from_revision) FROM sync_live_delta_spans
+                                  WHERE vehicle_id = ?1), 9223372036854775807)
+                          ORDER BY revision LIMIT ?3)",
+                    params![vehicle, after, batch_rows],
+                    |row| row.get(0),
+                )
+                .map_err(StoreError::LineageCatalog)?;
+            let Some(last) = last else {
+                break;
+            };
+            let deleted = transaction
+                .execute(
+                    "DELETE FROM sync_mutations
+                      WHERE vehicle_id = ?1 AND published = 1
+                        AND revision > ?2 AND revision <= ?3
+                        AND (entity NOT IN ('drive', 'charge') OR EXISTS (
+                            SELECT 1 FROM sync_mutations AS newer
+                             WHERE newer.vehicle_id = sync_mutations.vehicle_id
+                               AND newer.entity = sync_mutations.entity
+                               AND newer.entity_id = sync_mutations.entity_id
+                               AND newer.revision > sync_mutations.revision))",
+                    params![vehicle, after, last],
+                )
+                .map_err(StoreError::LineageCatalog)?;
+            transaction.commit().map_err(StoreError::LineageCatalog)?;
+            removed = removed.saturating_add(deleted as u64);
+            after = last;
+        }
+    }
+    Ok(removed)
+}
+
 /// One class of pack files in a storage census: how many files and bytes it
 /// holds, and how many of them no reference, download, recovery path or
 /// backup pin needs. Counts and sizes only, never a place or a name.
@@ -1013,7 +1085,9 @@ impl HubStore {
     /// the expired retention rows. It runs under the publication gate, never
     /// at start, and verifies no pack body: what it keeps is decided by the
     /// catalogue's references alone. Each removal stands on its own and the
-    /// rows go last, so a run that stops part way is finished by the next.
+    /// rows go last, so a run that stops part way is finished by the next. The
+    /// published journal rows no reader needs go with them, a bounded number
+    /// per run.
     pub fn reclaim_storage(&self) -> Result<StorageReclaimReport, StoreError> {
         self.reclaim_storage_at(retired_lineage_clock_ms()?)
     }
@@ -1094,6 +1168,11 @@ impl HubStore {
             now_ms.saturating_sub(RETIRED_LINEAGE_PACK_DELETE_GRACE_MS),
         )?;
         transaction.commit().map_err(StoreError::LineageCatalog)?;
+        let journal_rows =
+            prune_published_sync_mutations(&mut connection, SYNC_JOURNAL_PRUNE_BATCH, cancelled)?;
+        if journal_rows > 0 {
+            tracing::info!(journal_rows, "published sync journal rows removed");
+        }
         let after =
             storage_census_of(&connection, &self.reclaim_inventory(&connection, now_ms)?)?;
         Ok((StorageReclaimReport { before, reclaimed_files, reclaimed_bytes, after }, true))
