@@ -3,7 +3,7 @@
 set -eu
 
 usage() {
-    echo "usage: SOURCE_DATE_EPOCH=UNIX_SECONDS $0 --binary PATH --version VERSION --source-commit 40_HEX --output PATH --legal-bundle PATH [--architecture amd64|arm64] [--commit-count N] [--flavour NAME]" >&2
+    echo "usage: SOURCE_DATE_EPOCH=UNIX_SECONDS $0 --binary PATH --version VERSION --source-commit 40_HEX --output PATH|--output-dir DIRECTORY --legal-bundle PATH [--architecture amd64|arm64] [--commit-count N] [--flavour NAME]" >&2
     exit 64
 }
 
@@ -11,6 +11,7 @@ binary=
 version=
 source_commit=
 output=
+output_dir=
 architecture=
 legal_bundle=
 flavour=
@@ -21,6 +22,7 @@ while [ "$#" -gt 0 ]; do
         --version) [ "$#" -ge 2 ] || usage; version=$2; shift 2 ;;
         --source-commit) [ "$#" -ge 2 ] || usage; source_commit=$2; shift 2 ;;
         --output) [ "$#" -ge 2 ] || usage; output=$2; shift 2 ;;
+        --output-dir) [ "$#" -ge 2 ] || usage; output_dir=$2; shift 2 ;;
         --architecture) [ "$#" -ge 2 ] || usage; architecture=$2; shift 2 ;;
         --legal-bundle) [ "$#" -ge 2 ] || usage; legal_bundle=$2; shift 2 ;;
         --flavour) [ "$#" -ge 2 ] || usage; flavour=$2; shift 2 ;;
@@ -30,7 +32,8 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -n "$binary" ] && [ -n "$version" ] && [ -n "$source_commit" ] \
-    && [ -n "$output" ] && [ -n "$legal_bundle" ] || usage
+    && [ -n "$output$output_dir" ] && [ -n "$legal_bundle" ] || usage
+[ -z "$output" ] || [ -z "$output_dir" ] || usage
 source_date_epoch=${SOURCE_DATE_EPOCH-}
 case "$source_date_epoch" in
     ''|*[!0-9]*)
@@ -185,6 +188,9 @@ case "$version" in
     *-*) debian_version=${version%%-*}\~${version#*-}-1+$build_identity ;;
     *) debian_version=$version-1+$build_identity ;;
 esac
+# Named from the whole version, the package of one build never replaces the
+# file of another that is kept for a rollback.
+[ -z "$output_dir" ] || output="$output_dir/tesatlas-hub_${debian_version}_${architecture}.deb"
 elf_header_field() {
     elf_binary=$1
     elf_field=$2

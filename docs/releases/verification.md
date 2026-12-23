@@ -25,11 +25,10 @@ scripts/build-deb.sh \
   --version 2026.36.2 \
   --architecture "$(dpkg --print-architecture)" \
   --source-commit "$HUB_SOURCE_COMMIT" \
-  --output "dist/tesatlas-hub_2026.36.2_$(dpkg --print-architecture).deb"
-sha256sum "dist/tesatlas-hub_2026.36.2_$(dpkg --print-architecture).deb"
-dpkg-deb --field \
-  "dist/tesatlas-hub_2026.36.2_$(dpkg --print-architecture).deb" \
-  Package Version Architecture Depends
+  --output-dir "dist/$HUB_SOURCE_COMMIT"
+HUB_PACKAGE=$(ls "dist/$HUB_SOURCE_COMMIT"/tesatlas-hub_*.deb)
+sha256sum "$HUB_PACKAGE"
+dpkg-deb --field "$HUB_PACKAGE" Package Version Architecture Depends
 ```
 
 The Debian metadata must report package `tesatlas-hub`, version

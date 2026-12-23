@@ -9,6 +9,11 @@ checksums, signing status, and completed test record must agree. Public records
 must exclude private build paths, device identifiers, credentials, and backups.
 No GitHub Actions build or verification is part of this process.
 
+`scripts/gate.sh full` runs the source, packaging, Docker, legal and evidence
+checks and prints a line for each check it skips. Run a skipped check on a
+machine that can, or record it as not run. The other release tests and their
+prerequisites are in [Build from source](../guides/build-from-source.md#repository-checks).
+
 ## Historical v1.0.0 release gate
 
 The v1.0.0 release is complete when its source commit and annotated tag satisfy

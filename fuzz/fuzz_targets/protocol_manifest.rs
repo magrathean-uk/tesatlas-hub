@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Sync protocol JSON envelopes: `SyncManifest`, `LineageManifestV2`, `TransportPack`,
 //! `OpaqueCursor`, `Sha256Digest`.
 //!

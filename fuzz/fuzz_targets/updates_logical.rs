@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `teslatlas-updates-logical-row-v1` stream: `decode_updates_logical_stream` and
 //! `encode_updates_logical_stream`.
 //!

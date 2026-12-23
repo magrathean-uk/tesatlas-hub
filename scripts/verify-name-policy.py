@@ -197,6 +197,13 @@ def load_data(root):
     return dict(zip(('allow', 'pins', 'milestones'), values))
 
 
+def branch_point(root, branch):
+    try:
+        return git_bytes(root, 'merge-base', 'HEAD', branch).decode('ascii').strip()
+    except subprocess.CalledProcessError as error:
+        raise PolicyError('no common commit with ' + branch + ' in this checkout; fetch it (and the full history) first') from error
+
+
 def load_base(args):
     if args.base_dir:
         if args.base_dir.resolve() == args.repo.resolve():
@@ -209,7 +216,8 @@ def load_base(args):
         return load_data(args.base_dir), None
     if (args.files_from or args.candidate_manifest) and not args.base:
         raise PolicyError('mirror runs require --base-dir or --base')
-    base = args.base or 'HEAD'
+    # Against HEAD, growth that is already committed is compared with itself.
+    base = branch_point(args.repo, args.branch_base) if args.branch_base else args.base or 'HEAD'
     history = git_bytes(args.repo, 'log', '-1', '--format=%H', base, '--', SCRIPT_PATH).strip()
     if not history:
         return None, dict(kind='first introduction in reachable history', base=base)
@@ -451,6 +459,7 @@ def main(argv=None):
     bases = parser.add_mutually_exclusive_group()
     bases.add_argument('--base-dir', type=Path)
     bases.add_argument('--base')
+    bases.add_argument('--branch-base', metavar='BRANCH', help='compare with the commit where this branch left BRANCH')
     parser.add_argument('--count-only', action='append', default=[], metavar='PATH', help='explicit report-only count evidence; never a strict exemption')
     parser.add_argument('--strict', action='store_true')
     parser.add_argument('--report', action='store_true')

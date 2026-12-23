@@ -110,16 +110,13 @@ shipping architecture must therefore be checked before product adoption.
 
 ## Development
 
-From the workspace root:
+From the Hub repository root, whose `rust-toolchain.toml` selects Rust 1.98.1:
 
 ```sh
-scripts/dev/with-heavy-build-lock.sh \
-  scripts/dev/run.sh hub cargo test --locked -p tesatlas-compute --all-targets
+cargo test --locked -p tesatlas-compute --all-targets
 ```
 
-Cargo output stays in the Hub checkout's git-ignored `target/`, declared in
-`../.clean-development.json`; caches and scratch are routed by
-`~/dev/machine/env.zsh`.
+Cargo output stays in the Hub checkout's git-ignored `target/`.
 
 ## Licence
 

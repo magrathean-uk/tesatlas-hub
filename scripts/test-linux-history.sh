@@ -180,8 +180,23 @@ want_snapshot() { # EXPECTED_JSON SECONDS NAME: poll the paired API until it equ
     done
     yes_no "$name" '[ "$got" = "$expected" ]' "got $got"
 }
-journal_has() { # PATTERN SINCE_BOOT_OR_ALL: pattern in the unit's journal
-    g "sudo journalctl -u tesatlas-hub --no-pager -o cat | grep -q -E '$1'"
+journal_cursor() { # print the position after the unit's newest journal line
+    g 'sudo journalctl -u tesatlas-hub --no-pager -o cat -n 0 --show-cursor' | sed -n 's/^-- cursor: //p' | tr -d '\r'
+}
+journal_has() { # PATTERN [CURSOR]: pattern in the unit's journal, only after CURSOR when one is given
+    local after=
+    if [ "$#" -gt 1 ]; then
+        [ -n "$2" ] || return 1
+        after="--after-cursor='$2'"
+    fi
+    g "sudo journalctl -u tesatlas-hub --no-pager -o cat $after | grep -q -E '$1'"
+}
+journal_gets() { # PATTERN CURSOR SECONDS: wait for a line newer than CURSOR
+    local waited=0
+    until journal_has "$1" "$2"; do
+        [ "$waited" -lt "$3" ] || return 1
+        sleep 5; waited=$((waited + 5))
+    done
 }
 
 # db_compare LIVE RESTORED [TABLE,TABLE...]: print how two journey-probe "db" summaries differ (the
@@ -384,10 +399,11 @@ run_blocks check-verified "$install_guide" source-check; verified_rc=$?
 yes_no "source-check succeeds with sslmode=verify-full" '[ "$verified_rc" = 0 ]' "rc $verified_rc"
 run_blocks import-verified "$install_guide" import; import_verified_rc=$?
 yes_no "the verify-full import succeeds" '[ "$import_verified_rc" = 0 ] && grep -q "\"status\": *\"imported\"" "$OUT/import-verified.log"' "rc $import_verified_rc: $(tail -n 1 "$OUT/import-verified.log" | cut -c1-200)"
+before_tls_start=$(journal_cursor)   # the refreshes before the switch to TLS logged the same line
 g 'sudo systemctl start tesatlas-hub.service'
 yes_no "/readyz after the verified-TLS import" 'wait_ready "https://$guest_ip:8443/readyz" 300' "ready"
 want_snapshot "$expected_2" 120 "API after the verify-full import: the same IDs"
-yes_no "the saved source refreshes over verified TLS" 'journal_has "history refresh finished.*outcome=Current"' "journal"
+yes_no "the saved source refreshes over verified TLS" 'journal_gets "history refresh finished.*outcome=Current" "$before_tls_start" 180' "journal since the start with verify-full"
 
 # ---------------------------------------------------------------------------------------------
 step "encrypted backup, verify, restore to scratch"

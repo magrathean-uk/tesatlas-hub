@@ -4,7 +4,9 @@
 import base64
 import json
 import importlib.util
+import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -62,6 +64,25 @@ class GitHistoryTests(unittest.TestCase):
             (data / 'allow.json').write_text(json.dumps(allow))
             run(1, '--base', 'HEAD')
             run(0, '--base', 'HEAD', '--accept-growth', 'Synthetic explicit growth witness')
+
+            # The gate's own command must still see the growth once it is committed.
+            plain = {key: value for key, value in os.environ.items() if key != 'HUB_GATE_ACCEPT_GROWTH'}
+            dry = subprocess.run(['sh', str(ROOT / 'scripts/gate.sh'), '--dry-run', 'quick'],
+                check=True, capture_output=True, text=True, env=plain).stdout
+            prefix = 'would run name-policy: (cd . && nice -n 12 '
+            command = [shlex.split(line[len(prefix):-1]) for line in dry.splitlines() if line.startswith(prefix)]
+            self.assertEqual(len(command), 1, dry)
+            def gate_check():
+                result = subprocess.run(command[0], cwd=root, capture_output=True, text=True)
+                return result.returncode, result.stderr
+            self.assertEqual(gate_check()[0], 2, 'an unknown base branch must not pass')
+            git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+            git('add', '.')
+            git('commit', '-qm', 'Commit the synthetic growth')
+            run(0, '--base', 'HEAD')
+            code, errors = gate_check()
+            self.assertEqual(code, 1, errors)
+            self.assertIn('unapproved growth: new entry: synthetic-history', errors)
 
 
 if __name__ == '__main__':

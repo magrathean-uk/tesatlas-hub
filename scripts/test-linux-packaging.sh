@@ -1662,7 +1662,7 @@ build_version() {
         SOURCE_DATE_EPOCH=$build_epoch
         export SOURCE_DATE_EPOCH
         set -- --binary fake-binary --version 1.0.0 --source-commit "$build_commit" \
-            --architecture amd64 --output "$test_root/build-version.deb" \
+            --architecture amd64 --output-dir "$test_root/build-version" \
             --legal-bundle "$legal_bundle_base"
         [ -z "$build_count" ] || set -- "$@" --commit-count "$build_count"
         [ -z "$build_flavour" ] || set -- "$@" --flavour "$build_flavour"
@@ -1695,6 +1695,11 @@ version_a_sentry=$(build_version 700 "$commit_a" sentry) || fail 'sentry build w
     || fail "sentry build version is $version_a_sentry"
 [ "$version_a" = "$version_a_again" ] || fail 'one build identity gave two Debian versions'
 [ "$version_a" != "$version_b" ] || fail 'two builds share one Debian version'
+# A rollback needs the earlier package file, so the later build has its own name.
+for kept_version in "$version_a" "$version_b"; do
+    [ -f "$test_root/build-version/tesatlas-hub_${kept_version}_amd64.deb" ] \
+        || fail "no package file is named after build $kept_version"
+done
 [ "$version_a" != "$version_a_sentry" ] || fail 'a flavour build shares the stock version'
 # The version does not depend on the caller's clock.
 version_a_other_clock=$(build_version 700 "$commit_a" '' 1000) || fail 'build A at another epoch was refused'

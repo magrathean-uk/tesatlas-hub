@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Exercise the real gate loop with stub commands and a failed scratch write."""
+"""Exercise the real gate loop with stub commands: results, skips, kept logs and a failed scratch write."""
 
 import os
 from pathlib import Path
@@ -24,15 +24,24 @@ def main():
         tools = root / "scripts" / "dev"
         sdk = root / "hub" / "sdk-typescript"
         node = root / "toolchains" / "node-pinned" / "v1.2.3" / "bin"
-        for path in (scripts, tools, sdk, node, root / "hub" / "protocol"):
+        for path in (scripts, tools, sdk, node, root / "hub" / "protocol", root / "hub" / "home-assistant"):
             path.mkdir(parents=True)
         gate = scripts / "gate.sh"
         shutil.copyfile(Path(__file__).with_name("gate.sh"), gate)
         (sdk / ".node-version").write_text("1.2.3\n")
         (tools / "env.sh").write_text(":\n")
-        for path in (tools / "with-heavy-build-lock.sh", tools / "nice",
-                     tools / "uptime", node / "node", node / "npm"):
-            path.write_text("#!/bin/sh\nexit 0\n")
+        # `nice` stands for every check: the test suite reports counts, and one check can be made to fail.
+        stubs = {
+            tools / "with-heavy-build-lock.sh": "exit 0", tools / "uptime": "exit 0",
+            node / "node": "exit 0", node / "npm": "exit 0",
+            tools / "date": "echo 23",  # the full gate runs at night only
+            tools / "nice": """case "$*" in
+    *" cargo test --locked") echo 'test result: ok. 3 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out' ;;
+    *verify-own-code.py) echo 'first line of the output'; seq 40; exit "${STUB_OWN_CODE:-0}" ;;
+esac""",
+        }
+        for path, body in stubs.items():
+            path.write_text(f"#!/bin/sh\n{body}\n")
             path.chmod(0o700)
         env = {
             "HOME": folder,
@@ -42,9 +51,9 @@ def main():
             "PATH": f"{tools}:/usr/bin:/bin",
         }
 
-        def run(*args, fail=False):
+        def run(*args, fail=False, own_code="0"):
             return subprocess.run(
-                ["/bin/sh", str(gate), *args], env=env,
+                ["/bin/sh", str(gate), *args], env={**env, "STUB_OWN_CODE": own_code},
                 capture_output=True, text=True, timeout=20,
                 preexec_fn=no_regular_file_writes if fail else None,
             )
@@ -54,7 +63,30 @@ def main():
         assert dry.returncode == 0 and names
         normal = run("quick")
         assert normal.returncode == 0, normal.stderr
-        assert normal.stdout.splitlines() == [f"{name}: exit 0" for name in names]
+        assert normal.stdout.splitlines() == [f"{name}: exit 0" for name in names] + [
+            f"gate: {len(names)} passed, 0 failed, 0 skipped"], normal.stdout
+        assert not list(root.glob("hub-gate.*")), "a passing gate keeps no logs"
+
+        # Every check of the full list either runs or says why it does not.
+        planned = {}
+        for line in run("--dry-run", "full").stdout.splitlines():
+            _, verb, name, rest = line.split(" ", 3)
+            planned[name] = f"{name} exit 0" if verb == "run" else f"{name} skipped ({rest})"
+        planned["cargo-test:"] += " (3 passed, 0 failed, 2 ignored)"
+        full = run("full")
+        assert full.returncode == 0, full.stderr
+        assert full.stdout.splitlines()[:-1] == list(planned.values()), full.stdout
+        assert "history-postgres: skipped (needs the PostgreSQL server tools" in full.stdout
+
+        # A failed check keeps its complete output and names the file.
+        failing = run("quick", own_code="3")
+        assert failing.returncode == 1 and "own-code: exit 3" in failing.stdout, failing.stdout
+        (log,) = root.glob("hub-gate.*/*")
+        assert f"gate: complete output of own-code: {log}" in failing.stderr
+        assert log.read_text().startswith("first line of the output\n1\n")
+        assert "first line of the output" not in failing.stderr
+        shutil.rmtree(log.parent)
+
         broken = run("quick", fail=True)
         assert broken.returncode == 2, (broken.returncode, broken.stderr)
         assert "gate: cannot write check list" in broken.stderr

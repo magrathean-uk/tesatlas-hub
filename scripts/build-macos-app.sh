@@ -93,6 +93,12 @@ project_setting() {
         "$ROOT/macos/TesatlasHubApp/project.yml" | /usr/bin/head -n 1
 }
 
+# The CodeDirectory line of `codesign --display --verbose=2` names the flags,
+# for example flags=0x10000(runtime) or flags=0x10002(adhoc,runtime).
+signed_with_hardened_runtime() {
+    printf '%s\n' "$1" | /usr/bin/grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\(([a-z-]+,)*runtime(,[a-z-]+)*\)'
+}
+
 sign_service_binary() {
     service_binary=$1
     service_identity=${TESATLAS_HUB_SERVICE_SIGNING_IDENTITY:-$(project_setting TESATLAS_HUB_SERVICE_SIGNING_IDENTITY)}
@@ -102,14 +108,18 @@ sign_service_binary() {
         || die "the service signing settings are missing from project.yml"
     [ -f "$service_binary" ] && [ ! -L "$service_binary" ] \
         || die "the Hub service binary to sign is missing or unsafe"
-    /usr/bin/codesign --force --sign "$service_identity" --identifier "$service_identifier" \
-        --timestamp=none "$service_binary" >/dev/null \
+    # The hardened runtime, with no exception entitlement, keeps library-injection
+    # variables from loading another program's code into the item's owner.
+    /usr/bin/codesign --force --options runtime --sign "$service_identity" \
+        --identifier "$service_identifier" --timestamp=none "$service_binary" >/dev/null \
         || die "cannot sign the Hub service binary with $service_identity"
     service_signature=$(/usr/bin/codesign --display --verbose=2 "$service_binary" 2>&1) \
         || die "cannot read the Hub service signature"
     printf '%s\n' "$service_signature" | /usr/bin/grep -qx "Identifier=$service_identifier" \
         && printf '%s\n' "$service_signature" | /usr/bin/grep -qx "TeamIdentifier=$service_team" \
         || die "the Hub service binary is not signed by team $service_team as $service_identifier"
+    signed_with_hardened_runtime "$service_signature" \
+        || die "the Hub service signature lacks the hardened runtime"
     /usr/bin/codesign --verify --strict "$service_binary" \
         || die "the Hub service signature does not verify"
 }
@@ -157,7 +167,7 @@ case "$check_go_toolchain" in
 esac
 
 [ -n "${TESATLAS_DERIVED_DATA-}" ] && [ -n "${TESATLAS_LAB-}" ] \
-    || die "run through ../scripts/dev/run.sh hub so the app and Xcode staging go to the lab and routed DerivedData"
+    || die "set TESATLAS_LAB and TESATLAS_DERIVED_DATA to folders outside the checkout for the app and the Xcode staging"
 for output_root in "$TESATLAS_LAB" "$TESATLAS_DERIVED_DATA"; do
     resolved_root=$(/usr/bin/python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$output_root")
     case "$resolved_root" in
@@ -474,8 +484,12 @@ for evidence_bound_binary in \
     /usr/bin/codesign --verify --strict "$evidence_bound_binary" \
         || die "embedded release binary lacks its build-time ad-hoc signature"
 done
-/usr/bin/codesign --force --sign - --timestamp=none "$PRODUCT" >/dev/null
+/usr/bin/codesign --force --options runtime --sign - --timestamp=none "$PRODUCT" >/dev/null
 /usr/bin/codesign --verify --deep --strict "$PRODUCT"
+product_signature=$(/usr/bin/codesign --display --verbose=2 "$PRODUCT" 2>&1) \
+    || die "cannot read the app signature"
+signed_with_hardened_runtime "$product_signature" \
+    || die "the app signature lacks the hardened runtime"
 
 evidence_proxy_sha256=$(python3 -c \
     'import json,sys; print(json.load(open(sys.argv[1]))["subject"]["sha256"])' \

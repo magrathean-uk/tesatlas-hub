@@ -8,11 +8,17 @@ full platform matrix.
 
 The launcher imports the native-evidence helper from
 `protocol/conformance/hub_native_evidence.py` in this repository. Run Hub
-commands from the Hub root. Build the binary and harness using the existing
-workspace runner, or the standalone command below outside that workspace:
+commands from the Hub root. Build the binary and harness:
 
 ```sh
 cargo build --locked --bin tesatlas-hub --example interop_fixture --features interop-fixture
+```
+
+The fixture's own tests need the same feature, which `cargo test` leaves off:
+
+```sh
+cargo test --locked --features interop-fixture --test interop_fixture --example interop_fixture
+python3 -B tools/interop/test_fixture.py
 ```
 
 Create an owner-only (`0600`) JSON config in a private directory. Replace these

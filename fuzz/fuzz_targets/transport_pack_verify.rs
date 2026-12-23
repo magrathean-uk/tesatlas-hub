@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 //! `TransportPack::verify_reader`: streaming zstd + SHA-256 + SQLite header verification.
 //!
 //! Byte 0 is a selector, byte 1.. is the body.

@@ -5,6 +5,7 @@
   "heavy": false,
   "buildDirs": [
     "target",
+    "fuzz/target",
     "sdk-typescript/dist"
   ],
   "depDirs": [

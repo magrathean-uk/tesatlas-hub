@@ -1,34 +1,33 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Build every Hub fuzz target (libFuzzer + AddressSanitizer) into $FZ/bin and stage seeds, dictionaries
-# and the campaign table. Run on the Linux box (or inside the fuzz container) from a checkout of this repo:
+# and the campaign table. Run on Linux, or inside the container described by fuzz/Containerfile:
 #
-#   cd ~/dev/source/teslatlas/service-hub   # or the fuzz-campaign worktree
-#   ~/dev/records/hostman/bin/hostman-run fuzz-teslatlas -- bash fuzz/hostman-build.sh
+#   fuzz/build.sh
 #
 # Environment (all optional):
-#   FZ                  campaign directory, default /work/fuzz-teslatlas
+#   FZ                  campaign directory, default target/fuzz-campaign in this checkout
 #   RUSTUP_TOOLCHAIN    nightly to use, default $PINNED_NIGHTLY (nightly-2026-12-01, rustc 1.102.0-nightly 2026-11-30)
-#   HOSTMAN_JOBS        build parallelism on the box; half of it is used (minimum 1)
+#   FUZZ_JOBS           build parallelism, default half of the processors (minimum 1)
 #   CARGO_FUZZ          path of an existing cargo-fuzz binary (default: cargo-fuzz on PATH, else built into $FZ/tools)
 #
-# Architecture neutral: nothing here names x86; the host triple comes from rustc, so the same script
-# runs on aarch64 Linux inside the container described by fuzz/Containerfile (AIRR Isambard-AI).
+# Architecture neutral: nothing here names x86; the host triple comes from rustc.
 # Idempotent: re-running syncs the source again and rebuilds only what changed (build trees live in $FZ/build).
 set -euo pipefail
 
 PINNED_NIGHTLY=nightly-2026-12-01
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
-FZ=${FZ:-/work/fuzz-teslatlas}
+FZ=${FZ:-$REPO/target/fuzz-campaign}
 export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-$PINNED_NIGHTLY}
-JOBS=$(( ${HOSTMAN_JOBS:-8} / 2 ))
+JOBS=${FUZZ_JOBS:-$(( $(nproc) / 2 ))}
 [ "$JOBS" -ge 1 ] || JOBS=1
 export CARGO_BUILD_JOBS=$JOBS
-export PATH="/cache/cargo/bin:$FZ/tools/bin:$HOME/.cargo/bin:$PATH"
+export PATH="$FZ/tools/bin:$HOME/.cargo/bin:$PATH"
 
 mkdir -p "$FZ"/{repos/hub,build/hub,bin,seeds,dicts,corpus,crashes,tools,logs}
 
-# 1. Source copy outside the hostman sync dir (hostman-run overwrites its own src on every sync).
+# 1. Source copy, so the checkout may be read-only and stays free of build output.
 #    The fuzz crate path-depends on the Hub crate ("..") and the crate include_str!s from sibling
 #    folders (fixtures, docs, macos fixtures), so the whole repository is copied (about 65 MB).
 rsync -a --delete \

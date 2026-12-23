@@ -35,7 +35,16 @@ sshopts=(-i "$d/key" -p "$port" -o StrictHostKeyChecking=no -o UserKnownHostsFil
 
 # shellcheck disable=SC2029  # the remote command is meant to expand here
 guest_ssh() { ssh "${sshopts[@]}" debian@127.0.0.1 "$@"; }
-alive() { [ -f "$d/pid" ] && kill -0 "$(cat "$d/pid")" 2>/dev/null; }
+# The run folder outlives a host crash, and the recorded number can then belong to another process.
+# It is the guest only while that process is QEMU started with this folder's pid file.
+alive() {
+    local pid args
+    [ -f "$d/pid" ] || return 1
+    pid=$(cat "$d/pid")
+    [ -r "/proc/$pid/cmdline" ] || return 1
+    args=$(tr '\0' '\n' 2>/dev/null < "/proc/$pid/cmdline") || return 1
+    grep -q '^[^ ]*qemu-system-' <<< "${args%%$'\n'*}" && grep -Fqx -- "$d/pid" <<< "$args"
+}
 
 fetch_image() {
     mkdir -p "$CACHE"
@@ -134,8 +143,8 @@ status) if alive; then echo "$arch: up (qemu pid $(cat "$d/pid"), ssh 127.0.0.1:
 down)
     if alive; then
         pid=$(cat "$d/pid"); kill "$pid" 2>/dev/null || true
-        for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
-        kill -9 "$pid" 2>/dev/null || true
+        for _ in $(seq 20); do alive || break; sleep 0.5; done
+        if alive; then kill -9 "$pid" 2>/dev/null || true; fi
     fi
     rm -rf "$d"; echo "$arch: down, overlay and run dir deleted"
     ;;
