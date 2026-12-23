@@ -514,7 +514,10 @@
         "macos/TesatlasHubApp/TesatlasHubAppTests/Fixtures/import-history-argv.json",
         "macos/TesatlasHubApp/TesatlasHubAppTests/Fixtures/source-check-not-recognised.json",
         "macos/TesatlasHubApp/TesatlasHubAppTests/Fixtures/source-check-recognised.json",
-        "macos/TesatlasHubApp/TesatlasHubApp/HubSourceCheckResult.swift"
+        "macos/TesatlasHubApp/TesatlasHubApp/HubSourceCheckResult.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubConfigEditor.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubLocalNetwork.swift",
+        "macos/TesatlasHubApp/TesatlasHubApp/HubOwedRestart.swift"
       ],
       "globs": [
         "macos/TesatlasHubApp/TesatlasHubAppTests/*.swift"
@@ -596,6 +599,7 @@
         "docs/brand/product.md",
         "docs/guides/install-docker.md",
         "docs/maintainers/design-review-2026-09-21.md",
+        "rust-toolchain.toml",
         "macos/TesatlasHubApp/DEVELOPMENT.md",
         "macos/TesatlasHubApp/TesatlasHubApp/DevelopmentHubRuntime.swift",
         "packaging/docker/base-images.json",
@@ -773,8 +777,8 @@
         "fuzz/Containerfile",
         "fuzz/README.md",
         "fuzz/campaign.tsv",
-        "fuzz/hostman-build.sh",
-        "fuzz/hostman-smoke.sh",
+        "fuzz/build.sh",
+        "fuzz/smoke.sh",
         "fuzz/tools/gen_seeds.py"
       ],
       "globs": [
