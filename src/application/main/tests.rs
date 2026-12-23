@@ -2222,6 +2222,28 @@ impl Write for NeverWriter {
     }
 }
 
+/// One plain-text pairing request for every vehicle; a test that needs another
+/// value overrides that field alone.
+fn pairing_input<'a>(
+    label: &'a str,
+    certificate_path: &'a Path,
+    private_key_path: &'a Path,
+    created_at_ms: i64,
+) -> PairingCommandInput<'a> {
+    PairingCommandInput {
+        label,
+        expires_in_seconds: 900,
+        json: false,
+        qr: false,
+        qr_columns: usize::MAX,
+        public_url: "https://hub.example/",
+        certificate_path,
+        private_key_path,
+        created_at_ms,
+        scope: tesatlas_hub::db::PairingScope::AllVehicles,
+    }
+}
+
 #[tokio::test]
 async fn pairing_certificate_key_and_qr_failures_leave_no_invitation() {
     let temporary = tempfile::tempdir().expect("temporary root");
@@ -2233,18 +2255,7 @@ async fn pairing_certificate_key_and_qr_failures_leave_no_invitation() {
     let mut output = zeroize::Zeroizing::new(Vec::new());
     let certificate_error = execute_pairing_at(
         &store,
-        PairingCommandInput {
-            label: "test phone",
-            expires_in_seconds: 900,
-            json: false,
-            qr: false,
-            qr_columns: usize::MAX,
-            public_url: "https://hub.example/",
-            certificate_path: &missing,
-            private_key_path: &private_key,
-            created_at_ms: 1_000,
-            scope: tesatlas_hub::db::PairingScope::AllVehicles,
-        },
+        pairing_input("test phone", &missing, &private_key, 1_000),
         &mut *output,
     )
     .await
@@ -2265,18 +2276,7 @@ async fn pairing_certificate_key_and_qr_failures_leave_no_invitation() {
     write_private_test_file(&mismatched_key, second_key_pem.as_bytes());
     let mismatch_error = execute_pairing_at(
         &store,
-        PairingCommandInput {
-            label: "test phone",
-            expires_in_seconds: 900,
-            json: false,
-            qr: false,
-            qr_columns: usize::MAX,
-            public_url: "https://hub.example/",
-            certificate_path: &mismatched_certificate,
-            private_key_path: &mismatched_key,
-            created_at_ms: 1_000,
-            scope: tesatlas_hub::db::PairingScope::AllVehicles,
-        },
+        pairing_input("test phone", &mismatched_certificate, &mismatched_key, 1_000),
         &mut NeverWriter,
     )
     .await
@@ -2294,16 +2294,8 @@ async fn pairing_certificate_key_and_qr_failures_leave_no_invitation() {
         execute_pairing_at(
             &store,
             PairingCommandInput {
-                label: "test phone",
-                expires_in_seconds: 900,
-                json: false,
-                qr: false,
-                qr_columns: usize::MAX,
                 public_url: &oversized_endpoint,
-                certificate_path: &certificate,
-                private_key_path: &private_key,
-                created_at_ms: 1_000,
-                scope: tesatlas_hub::db::PairingScope::AllVehicles,
+                ..pairing_input("test phone", &certificate, &private_key, 1_000)
             },
             &mut *output,
         )
@@ -2325,16 +2317,8 @@ async fn pairing_flush_failure_revokes_and_success_persists_once() {
     let error = execute_pairing_at(
         &store,
         PairingCommandInput {
-            label: "broken writer",
-            expires_in_seconds: 900,
             json: true,
-            qr: false,
-            qr_columns: usize::MAX,
-            public_url: "https://hub.example/",
-            certificate_path: &certificate,
-            private_key_path: &private_key,
-            created_at_ms: 500,
-            scope: tesatlas_hub::db::PairingScope::AllVehicles,
+            ..pairing_input("broken writer", &certificate, &private_key, 500)
         },
         &mut write_failure,
     )
@@ -2352,16 +2336,8 @@ async fn pairing_flush_failure_revokes_and_success_persists_once() {
     let error = execute_pairing_at(
         &store,
         PairingCommandInput {
-            label: "broken terminal",
-            expires_in_seconds: 900,
             json: true,
-            qr: false,
-            qr_columns: usize::MAX,
-            public_url: "https://hub.example/",
-            certificate_path: &certificate,
-            private_key_path: &private_key,
-            created_at_ms: 1_000,
-            scope: tesatlas_hub::db::PairingScope::AllVehicles,
+            ..pairing_input("broken terminal", &certificate, &private_key, 1_000)
         },
         &mut broken,
     )
@@ -2379,16 +2355,8 @@ async fn pairing_flush_failure_revokes_and_success_persists_once() {
     execute_pairing_at(
         &store,
         PairingCommandInput {
-            label: "working terminal",
-            expires_in_seconds: 900,
             json: true,
-            qr: false,
-            qr_columns: usize::MAX,
-            public_url: "https://hub.example/",
-            certificate_path: &certificate,
-            private_key_path: &private_key,
-            created_at_ms: 2_000,
-            scope: tesatlas_hub::db::PairingScope::AllVehicles,
+            ..pairing_input("working terminal", &certificate, &private_key, 2_000)
         },
         &mut *output,
     )
