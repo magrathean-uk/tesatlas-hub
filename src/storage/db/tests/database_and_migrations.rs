@@ -1470,20 +1470,18 @@ fn import_state_compaction_refuses_without_room_and_changes_nothing() {
     interrupt_import_state_compaction_at(ImportStateCompactionStep::Committed);
     assert!(HubStore::initialize(temporary.path()).is_err());
     set_import_state_compaction_available_bytes(Some(0));
-    let refused = HubStore::initialize(temporary.path());
+    let started = HubStore::initialize(temporary.path());
     set_import_state_compaction_available_bytes(None);
-    match refused {
-        Err(StoreError::Migrate(rusqlite::Error::SqliteFailure(_, Some(message)))) => {
-            assert!(message.contains("the cut-over is kept"), "{test}: {message}");
-            assert!(!message.contains("nothing was changed"), "{test}: {message}");
-        }
-        other => panic!("{test}: expected a compaction budget refusal, got {other:?}"),
-    }
+    drop(started.expect("a step that only reclaims space never blocks the start"));
+    let waiting = import_state_raw_catalogue(temporary.path());
+    assert_eq!(schema_version(&waiting).expect("version"), SCHEMA_VERSION, "{test}");
+    assert!(import_state_owed(&waiting), "{test}: the compaction waits for room");
     assert_eq!(
-        import_state_raw_rows(&import_state_raw_catalogue(temporary.path())),
+        import_state_raw_rows(&waiting),
         raw,
         "{test}: rows kept while the compaction waits"
     );
+    drop(waiting);
     drop(HubStore::initialize(temporary.path()).expect("compact with room"));
     assert_import_state_v81(temporary.path(), &raw, test);
 }
@@ -1886,12 +1884,14 @@ fn import_state_compaction_reserves_both_files_on_one_volume() {
     };
     let before = version();
     set_import_state_compaction_available_bytes(Some(bytes));
-    let result = import_state_compaction_rung(&connection);
+    let result = compact_catalogue_after_import_state_rebuild(&connection);
+    let rung = import_state_compaction_rung(&connection);
     set_import_state_compaction_available_bytes(None);
     assert!(
-        matches!(result,Err(StoreError::Migrate(rusqlite::Error::SqliteFailure(e,_))) if e.code==rusqlite::ErrorCode::DiskFull),
+        matches!(&result,Err(StoreError::Migrate(rusqlite::Error::SqliteFailure(e,_))) if e.code==rusqlite::ErrorCode::DiskFull),
         "{result:?}"
     );
+    rung.expect("the shortfall is logged and the compaction stays owed");
     assert_eq!(version(), before);
     assert!(import_state_compaction_owed(&connection).unwrap());
 }

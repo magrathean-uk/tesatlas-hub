@@ -1120,6 +1120,85 @@ fn charge_review_upgrade_backfills_published_charges_offline() {
     );
 }
 
+/// A car whose packs were folded is done, also while another car's pack is
+/// missing: a charge a history refresh removed later, which its packs still
+/// hold, must not come back at the next start.
+#[test]
+fn charge_backfill_folds_a_car_once_while_another_car_is_owed() {
+    let fixture = fixture();
+    let vehicle = fixture.binding.vehicle_id;
+    let history = charge_history(
+        vec![
+            source_process(21, T, T + 10 * MINUTE),
+            source_process(22, T + HOUR, T + 2 * HOUR),
+        ],
+        vec![
+            source_sample(2101, 21, T),
+            source_sample(2201, 22, T + HOUR),
+        ],
+    );
+    import(&fixture, &history, T + 3 * HOUR);
+
+    let other = fixture
+        .store
+        .register_vehicle(&VehicleDescriptor::new(fixture.binding.account_id, "import-seam-other-car"), T)
+        .expect("other vehicle");
+    let binding = ProjectionBinding { vehicle_id: other.vehicle_id, ..fixture.binding.clone() };
+    let projected = project_vehicle(&base_history(), CAR).expect("other projection");
+    let sequence = fixture
+        .store
+        .reserve_next_full_snapshot_sequence(&fixture.gate, other.vehicle_id)
+        .expect("other sequence");
+    let request = ProjectionPackRequest {
+        pack_id: Uuid::new_v4(),
+        snapshot_id: Uuid::new_v4(),
+        ordinal: 0,
+        binding: binding.clone(),
+        sequence: SequenceRange { from_exclusive: sequence, to_inclusive: sequence },
+        snapshot: &projected.snapshot,
+    };
+    let writer = ProjectionPackWriter::new(fixture.store.packs_dir());
+    let pack = writer
+        .write_full_snapshot_with_states_and_updates(&request, &[], &[])
+        .expect("other pack");
+    let manifest = request
+        .signed_manifest_with_states_and_updates(&pack, &[], &[], &fixture.cursor_key)
+        .expect("other manifest");
+    fixture
+        .store
+        .finalize_import_snapshot_with_binding(&manifest, Sha256Digest::of_bytes(b"other-car"), &[], &binding)
+        .expect("other base");
+    std::fs::remove_file(writer.content_path(manifest.chunks[0].sha256)).expect("lose the other pack");
+
+    let connection = fixture.store.open().unwrap();
+    connection
+        .execute_batch(
+            "DELETE FROM materialised_charge_samples;
+         DELETE FROM materialised_charges;
+         DELETE FROM hub_metadata WHERE key = 'import_charge_history_backfill_v1';",
+        )
+        .expect("pre-upgrade read model");
+    drop(connection);
+    drop(fixture.gate);
+
+    let charges = |store: &HubStore| store_charges(store, vehicle).into_keys().collect::<Vec<_>>();
+    let upgraded = HubStore::initialize(fixture._temporary.path()).expect("start without the other pack");
+    assert_eq!(charges(&upgraded), [21, 22], "the healthy car is complete");
+    let connection = upgraded.open().unwrap();
+    connection
+        .execute_batch(
+            "DELETE FROM materialised_charge_samples WHERE charge_id = 22;
+         DELETE FROM materialised_charges WHERE charge_id = 22;",
+        )
+        .expect("the recorder deleted a charge");
+    drop(connection);
+    drop(upgraded);
+
+    let restarted = HubStore::initialize(fixture._temporary.path()).expect("second start");
+    assert_eq!(charges(&restarted), [21], "the deleted charge stays gone");
+    assert_eq!(store_samples(&restarted, vehicle).into_keys().collect::<Vec<_>>(), [2101]);
+}
+
 /// The source's charge 21 starts inside the window and crosses its end; the
 /// Hub's H1 is its part inside. The source's extent covers the Hub's, so it
 /// is stored once, as 21: H1 goes with a tombstone ahead of the packs, its

@@ -32,7 +32,7 @@ fn current_vehicle_status_fields(
             .activity_state
             .map(|state| state.as_str().to_owned()),
         battery_level: summary.battery_level,
-        // Status is a redacted diagnostic: a geofence label may be an address.
+        // A place label may be the owner's address, so status leaves it out.
         location_name: None,
         // Current observations are durable history. They prove cached telemetry,
         // not a live vehicle or provider connection.
@@ -50,14 +50,15 @@ fn current_vehicle_status_fields(
 /// service tier only; `collectionAttention` is the single owner-resolvable
 /// condition, `readinessDetail` the healthy-only detail, `collectorRunning` the
 /// lease witness, and `collectorCadenceError` appears only for an active invalid
-/// cadence. The redacted lease timing stays in `collector`.
+/// cadence. The redacted lease timing stays in `collector`. The car's name and
+/// the database path are for the owner and the Mac app; Tesla's own id of the
+/// car is not reported (`doctor` has it).
 fn build_status_report(
     store: &HubStore,
     config: &HubConfig,
     now_ms: i64,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let vehicles = store.published_vehicles()?;
-    let configured = store.configured_tesla_vehicles()?;
     let mut vehicle_summaries = Vec::with_capacity(vehicles.len());
     for vehicle in &vehicles {
         let binding = store.v2_projection_binding(vehicle.vehicle_id)?;
@@ -71,14 +72,10 @@ fn build_status_report(
                 config.collector.offline_drive_timeout_seconds,
             ),
         )?;
-        let tesla_eid = configured
-            .iter()
-            .find_map(|(vehicle_id, eid, _)| (*vehicle_id == vehicle.vehicle_id).then_some(*eid));
         vehicle_summaries.push(serde_json::json!({
             "vehicleId": vehicle.vehicle_id,
             "displayName": vehicle.display_name,
             "sourceCarId": binding.selected_car_id,
-            "teslaEid": tesla_eid,
             "latestObservationId": latest.as_ref().map_or(0, |observation| observation.observation_id),
             "latestObservedAtMs": latest.as_ref().map(|observation| observation.observed_at_ms),
             "latestReceivedAtMs": latest.as_ref().map(|observation| observation.received_at_ms),
@@ -858,90 +855,6 @@ struct HubServiceBackend {
     fleet_sign_in: tesatlas_hub::auth::credential_sign_in::FleetSignInSlot,
 }
 
-/// The collection interval the fresh-install setup sets (M02-T21, DEC-116):
-/// the `[collector] interval_seconds` value the configuration guide documents.
-#[cfg(unix)]
-const SUPPORTED_COLLECTION_INTERVAL_SECONDS: u64 = 300;
-
-/// Sets `[collector] interval_seconds` line by line, by the same rule as the
-/// Mac app's `settingCollectorInterval`, so every other line stays as written.
-#[cfg(unix)]
-fn setting_collector_interval(content: &str, seconds: u64) -> String {
-    fn uncommented(line: &str) -> &str {
-        line.split('#').next().unwrap_or_default().trim()
-    }
-    fn is_table_header(line: &str) -> bool {
-        let value = uncommented(line);
-        value.starts_with('[') && value.contains(']')
-    }
-    fn is_interval(line: &str) -> bool {
-        uncommented(line)
-            .split_once('=')
-            .is_some_and(|(key, _)| key.trim() == "interval_seconds")
-    }
-    let mut lines: Vec<String> = content.split('\n').map(str::to_owned).collect();
-    let setting = format!("interval_seconds = {seconds}");
-    if let Some(table) = lines.iter().position(|line| uncommented(line) == "[collector]") {
-        let end = lines[table + 1..]
-            .iter()
-            .position(|line| is_table_header(line))
-            .map_or(lines.len(), |offset| table + 1 + offset);
-        match lines[table + 1..end].iter().position(|line| is_interval(line)) {
-            Some(offset) => {
-                let line = &mut lines[table + 1 + offset];
-                let indentation: String = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-                *line = format!("{indentation}{setting}");
-            }
-            None => lines.insert(table + 1, setting),
-        }
-    } else {
-        if lines.last().is_some_and(|line| !line.is_empty()) {
-            lines.push(String::new());
-        }
-        lines.push("[collector]".to_owned());
-        lines.push(setting);
-    }
-    if content.ends_with('\n') && lines.last().is_some_and(|line| !line.is_empty()) {
-        lines.push(String::new());
-    }
-    lines.join("\n")
-}
-
-/// Writes the collection interval into the configuration file: the result is
-/// parsed as a Hub configuration before it replaces the file, written 0600
-/// through a synced temporary file beside it, and returned.
-#[cfg(unix)]
-fn write_collector_interval(
-    config_path: &Path,
-    seconds: u64,
-) -> Result<HubConfig, Box<dyn std::error::Error>> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let content = fs::read_to_string(config_path)?;
-    let updated = setting_collector_interval(&content, seconds);
-    let folder = config_path
-        .parent()
-        .filter(|folder| !folder.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let staged = folder.join(format!(".config.{}.tmp", uuid::Uuid::new_v4()));
-    let written = (|| -> Result<HubConfig, Box<dyn std::error::Error>> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&staged)?;
-        file.write_all(updated.as_bytes())?;
-        file.sync_all()?;
-        let config = HubConfig::load(&staged)?;
-        fs::rename(&staged, config_path)?;
-        fs::File::open(folder)?.sync_all()?;
-        Ok(config)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&staged);
-    }
-    written
-}
-
 #[cfg(unix)]
 impl HubServiceBackend {
     fn recovery_key(
@@ -967,7 +880,7 @@ impl HubServiceBackend {
         #[allow(unused_mut)]
         let mut config = if current.collector.interval_seconds == 0 {
             write_collector_interval(&self.config_path, SUPPORTED_COLLECTION_INTERVAL_SECONDS)
-                .map_err(|error| refusal(format!("the collection interval could not be written: {error}")))?
+                .map_err(|error| interval_write_refusal(&*error, SUPPORTED_COLLECTION_INTERVAL_SECONDS))?
         } else {
             current
         };
@@ -1210,17 +1123,14 @@ impl operator::authority::ServiceBackend for HubServiceBackend {
         match hub_awaits_fleet_setup(&current)
             .map_err(|error| OperatorRefusal::new("fleet_activation_unavailable", error.to_string()))?
         {
-            Some(FleetSetupPending::SignIn) => return Err(OperatorRefusal::new(
-                "fleet_sign_in_required",
-                "sign in with your Fleet application (setup-fleet begin, then setup-fleet) before collection is switched on",
-            )),
-            Some(FleetSetupPending::Vehicles) => return Err(OperatorRefusal::new(
-                "fleet_vehicles_required",
-                "no car is configured; find the cars (setup-fleet discover) before collection is switched on",
-            )),
-            Some(FleetSetupPending::Activation) | None => {}
+            Some(FleetSetupPending::SignIn) => fleet_activation_refusal(false, false),
+            Some(FleetSetupPending::Vehicles) => fleet_activation_refusal(true, false),
+            Some(FleetSetupPending::Activation) | None => None,
         }
+        .map_or(Ok(()), Err)?;
         }
+        #[cfg(not(target_os = "macos"))]
+        require_fleet_sign_in_and_car(&self.store, &self.data_dir)?;
         let seconds = self.complete_fresh_install()?;
         Ok(serde_json::json!({
             "status": "collection_activated",
@@ -2225,7 +2135,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(unix)]
     if let (Command::Serve, Some(admission)) = (&cli.command, admitted_user_hub.as_ref()) {
         if config.is_history_only() {
-            tesatlas_hub::platform::start_preflight::preflight_history_only(&config)?;
+            tesatlas_hub::platform::start_preflight::admit_history_only_serve(&config, admission)?;
         } else {
             tesatlas_hub::storage::setup_marker::check_catalogue_holding_lifetime_lock(&config.data_dir, admission)?;
         }
@@ -2960,7 +2870,7 @@ mod status_privacy_tests {
 
         let status = current_vehicle_status_fields(&store, vehicle.vehicle_id, 2_001, 600_000)
             .expect("diagnostic fields");
-        assert_eq!(status.location_name, None, "redacted status must not reveal the current address");
+        assert_eq!(status.location_name, None, "status must not reveal the current address");
         assert_eq!(status.battery_level, Some(81));
     }
 }

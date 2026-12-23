@@ -698,7 +698,9 @@ fn newer_data_refusal_names_the_backup_route() {
     assert!(message.contains("newer than this build"), "{message}");
     assert!(message.contains("restore a pre-upgrade backup"), "{message}");
     let older = StoreError::UnsupportedSchema(MIN_STORE_VERSION - 1).to_string();
-    assert!(older.contains("below minimum"), "{older}");
+    // The Debian package matches these words to put the older build back.
+    assert!(older.contains("is below minimum"), "{older}");
+    assert!(older.contains(OLDER_SCHEMA_STEPPING_STONE_COMMIT), "{older}");
 }
 
 // G2-4 M1-T9

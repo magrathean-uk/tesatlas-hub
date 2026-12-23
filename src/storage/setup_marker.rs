@@ -3,8 +3,9 @@
 //! "Set up before" (M02-T21, DEC-116): a durable marker outside the catalogue.
 //!
 //! `hub-setup.json` in the data folder records that this Hub was set up (the
-//! Hub's own login was stored, or the full serve admission passed) and the
-//! installation id of its catalogue. It lives outside `hub.sqlite`, so losing
+//! Hub's own login was stored, the full serve admission passed, or a
+//! history-only Hub imported or started with a vehicle) and the installation
+//! id of its catalogue. It lives outside `hub.sqlite`, so losing
 //! or emptying the catalogue cannot also lose the record that there was one.
 //! Every command that may create or initialise `hub.sqlite` checks it first:
 //! with a marker, the catalogue must exist, open read-only and hold the same

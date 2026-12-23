@@ -1592,6 +1592,7 @@ include!("db/import_finalization.rs");
 include!("db/lineage_verification.rs");
 include!("db/lineage_digest_cache.rs");
 include!("db/identity_and_audit.rs");
+include!("db/stream_unresolved.rs");
 include!("db/source_key_guards.rs");
 include!("db/device_credentials.rs");
 include!("db/device_grants.rs");

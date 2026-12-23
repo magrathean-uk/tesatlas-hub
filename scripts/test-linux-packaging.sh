@@ -1118,6 +1118,20 @@ for reason in collector_absent collector_auth_terminal; do
         || fail "the upgrade does not say what needs attention: $reason"
 done
 
+# A history pack is missing: the migrated Hub runs and serves the rest, so it is
+# not stopped, and the upgrade says what to do.
+begin_upgrade
+configure_upgrade HUB_STORED_SCHEMA=84 HUB_READY=0 HUB_MODE=always_on HUB_REASON=published_content_unservable \
+    || fail 'a missing history pack failed the upgrade'
+assert_file_is "$installed_binary" new-binary 'a missing history pack'
+grep -Fq ' init' "$hub_status_log" || fail 'an upgrade with a missing history pack did not migrate'
+if tail -n 1 "$systemctl_log" | grep -Fq 'stop tesatlas-hub.service'; then
+    fail 'a missing history pack left the Hub stopped'
+fi
+[ ! -e "$maintainer_state" ] || fail 'a missing history pack left the upgrade unfinished'
+grep -Fq 'a stored history pack is missing or damaged' "$test_root/upgrade-output" \
+    || fail 'the upgrade does not name the missing history pack'
+
 # The configuration is refused before the data is looked at: the old Hub comes
 # back, and the owner reads why.
 begin_upgrade

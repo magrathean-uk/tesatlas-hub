@@ -63,6 +63,7 @@ fn fleet_telemetry_listener_collides(bind: SocketAddr) -> bool {
     }
 }
 
+mod top_level_keys;
 mod history;
 pub use history::{
     HistoryConfig, MAX_HISTORY_INTEGRITY_SWEEP_MINUTES, MAX_HISTORY_PROBE_INTERVAL_SECONDS,
@@ -2459,23 +2460,6 @@ impl HubConfig {
         // An earlier table name is read as `[import_source]` (M05-T05).
         let renamed = renamed_deprecated_tables(source, diagnostics)?;
         let source = renamed.as_deref().unwrap_or(source);
-        let unknown_top_level = source.parse::<toml::Table>().ok().is_some_and(|root| {
-            root.keys().any(|key| {
-                !matches!(
-                    key.as_str(),
-                    "data_dir"
-                        | "bind"
-                        | "tls"
-                        | "collector"
-                        | "geocoder"
-                        | "import_source"
-                        | "terrain"
-                        | "http"
-                        | "pairing"
-                        | "backup"
-                )
-            })
-        });
         let mut config: Self = toml::from_str(source).map_err(|error| {
             // Rewriting a deprecated table can move fields, so its spans do
             // not identify positions in the user's file.
@@ -2483,7 +2467,7 @@ impl HubConfig {
                 source,
                 error.span().filter(|_| renamed.is_none()).map(|span| span.start),
             );
-            if unknown_top_level {
+            if top_level_keys::has_unknown_key(source) {
                 ConfigError::UnknownTopLevelField(location)
             } else {
                 ConfigError::Parse(location)

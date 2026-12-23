@@ -12,7 +12,14 @@ runuser -u tesatlas -- /usr/bin/tesatlas-hub \
   --config /etc/tesatlas-hub/config.toml doctor
 ```
 
-`status` is a bounded redacted summary. `doctor` validates database integrity,
+`status` is a bounded summary for you, not for publication. It leaves out place
+labels, credentials and Tesla's ID of the car, but it shows the name you gave the
+car (`displayName`), its `vehicleId` and `sourceCarId`, and the path of the
+database, which on a Mac contains your account name. The `doctor` report shows
+these too, with Tesla's ID (`teslaEid`) and any configured host name. Before you
+share either output, remove those fields, every path and every host name.
+
+`doctor` validates database integrity,
 credentials, TLS, collector readiness, and configuration. Neither command sends
 a vehicle action.
 

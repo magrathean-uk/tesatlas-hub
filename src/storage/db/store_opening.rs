@@ -10,12 +10,24 @@ fn admit_store_version(version: i32, maximum: i32) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// The last commit whose build migrates data of any older schema, up to
+/// `MIN_STORE_VERSION`. The next one removed those steps, and no tagged release
+/// has that schema, so the refusal names the commit.
+const OLDER_SCHEMA_STEPPING_STONE_COMMIT: &str = "01f9490a";
+
 fn unsupported_schema_message(version: i32) -> String {
     if version < MIN_STORE_VERSION {
         format!(
             "hub schema version {version} is below minimum {MIN_STORE_VERSION}; \
-             re-import from the source into a new store, or upgrade first with an \
-             earlier release that supports schema {MIN_STORE_VERSION}"
+             re-import from the source into a new store, or migrate a copy first with a build \
+             of source commit {OLDER_SCHEMA_STEPPING_STONE_COMMIT}, which brings older data to \
+             schema {MIN_STORE_VERSION} (docs/releases/upgrade.md)"
+        )
+    } else if version <= SCHEMA_VERSION {
+        format!(
+            "hub schema version {version} is a step of an unfinished upgrade to schema \
+             {SCHEMA_VERSION}: the data is complete, but it can be read only once the upgrade has \
+             finished; start this build again (or run init with the service stopped) to finish it"
         )
     } else {
         format!(

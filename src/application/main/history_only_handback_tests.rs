@@ -17,7 +17,7 @@ use tesatlas_hub::{
     hub_pack::ProjectionCarSettings,
     hub_user_process::AdmittedUserHub,
     legacy_owner_credentials::load_or_create_cursor_key,
-    platform::start_preflight::{preflight_history_only, start_preflight},
+    platform::start_preflight::{admit_history_only_serve, preflight_history_only, start_preflight},
     runtime::{
         broken_drive_repair::MaintenanceExclusion,
         history_refresh::{HistoryRefreshOutcome, HistoryRefreshSource},
@@ -249,4 +249,54 @@ async fn history_only_day_between_always_on_nights_keeps_the_login_and_refreshes
     assert!(recorder(&data).is_some(), "the store records again with the same login");
     drop(hub);
     assert_eq!(login_snapshot(&data), login, "no new take-over");
+}
+
+/// `restore-data` brings back the catalogue but not the set-up marker. The
+/// first history-only start records it, so that a catalogue lost later is
+/// refused with the advice to restore and never replaced by an empty one.
+#[test]
+fn a_restored_history_only_hub_refuses_to_start_once_its_catalogue_is_lost() {
+    let root = tempfile::tempdir().expect("root");
+    private_dir(root.path());
+    let data = root.path().join("data");
+    private_dir(&data);
+    let history_config = config(
+        root.path(),
+        "history.toml",
+        &data,
+        "[collector]\ninterval_seconds = 0\n\n[collector.legacy_auth]\nenabled = false\n\n[import_source]\nmode = \"history-only\"\n\n",
+    );
+    let marker = data.join(tesatlas_hub::storage::setup_marker::SETUP_MARKER_FILE);
+    let admission = AdmittedUserHub::admit(&data).expect("service admission");
+
+    // An empty history-only Hub is not set up yet.
+    let store = HubStore::initialize(&data).expect("store");
+    assert_eq!(admit_history_only_serve(&history_config, &admission).expect("the empty Hub starts"), 0);
+    assert!(!marker.exists(), "nothing to guard yet");
+
+    publish_history(
+        &store,
+        &load_or_create_cursor_key(&data).expect("cursor key"),
+        &SourceDbImportRequest {
+            new_import_source: false,
+            source_key: SOURCE_KEY.to_owned(),
+            scope: SourceDbImportScope::Selected(1),
+            imported_at_ms: 1_800_000_000_000,
+        },
+        &history(),
+    )
+    .expect("imported car");
+    drop(store);
+    assert!(!marker.exists(), "as after restore-data");
+    assert_eq!(admit_history_only_serve(&history_config, &admission).expect("the restored Hub starts"), 1);
+    assert!(marker.is_file(), "the start records that this Hub was set up");
+
+    for name in ["hub.sqlite", "hub.sqlite-wal", "hub.sqlite-shm"] {
+        let _ = fs::remove_file(data.join(name));
+    }
+    let refused = admit_history_only_serve(&history_config, &admission)
+        .expect_err("the catalogue is lost")
+        .to_string();
+    assert!(refused.contains("restore the data folder from a backup"), "{refused}");
+    assert!(!data.join("hub.sqlite").exists(), "nothing was created");
 }
