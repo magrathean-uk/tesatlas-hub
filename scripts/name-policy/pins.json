@@ -2,6 +2,10 @@
   "schema": "tesatlas.name-policy-pins/v1",
   "files": [
     {
+      "path": ".github/icon.png",
+      "sha256": "a78bccd494b968cb26950969b7d760eab5a8dbc90c84a56a6c84560d8a395e90"
+    },
+    {
       "path": "docs/assets/hub-dashboard.png",
       "sha256": "d53a25cfd6d5ebcd9451610e873f36739f20f7ca28198cbbb109717cd8b78f5f"
     },

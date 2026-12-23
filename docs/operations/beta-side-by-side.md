@@ -110,6 +110,9 @@ time.
    Before asking for a link the app confirms that the running Hub serves the configured
    identity (`tesatlas-hub serving-check`). If it still serves an older configuration,
    for example after a restart that failed, the app restarts it first.
+   (A history-only Hub refuses `--host`. For one, the app runs
+   `lan-tls --listen-ip` with a private IPv4 address of this Mac; see
+   [Pair your client](../guides/getting-started.md#pair-your-client).)
 4. The app shows a one-time pairing link with **Copy** and the time it expires
    (15 minutes). Copy it to the phone, for example with Universal Clipboard, and paste
    it in Tesatlas. The App pins the certificate named in the link.

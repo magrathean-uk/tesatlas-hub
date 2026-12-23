@@ -121,6 +121,12 @@ cars, choose one. Starting sets the polling interval (300 seconds if none was
 set) and Hub then polls inside an open window only. Nothing is polled before
 this step.
 
+On Linux, `setup-fleet activate` does this step. It refuses without a stored
+sign-in or a configured car. The Debian package and the container may not change
+their configuration file; there the command names the line to add
+(`interval_seconds = 300` in `[collector]`) and the restart that starts
+collection.
+
 If the Hub app or service stops part way, reopen the app: it reads the service
 state and continues from the step that is unfinished.
 
@@ -149,9 +155,12 @@ latest observation advances while a window is open and the car is awake.
 ## Revoke access
 
 Revoke the application from Tesla Account Security, then sign Hub out
-(`tesatlas-hub control sign-out`) to remove its stored credentials locally. The
-public key stays in Hub's secrets folder, because your domain still names it; it
-gives no access to a car.
+(`tesatlas-hub control sign-out`) to remove its stored credentials locally. With
+the Debian package, stop the service first and run the command as the service
+account; see
+[Sign out, or rotate the credential key](install-debian.md#sign-out-or-rotate-the-credential-key).
+The public key stays in Hub's secrets folder, because your domain still names it;
+it gives no access to a car.
 
 Official references:
 

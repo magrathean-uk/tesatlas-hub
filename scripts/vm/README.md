@@ -38,7 +38,7 @@ a little longer.
   `10.0.2.2` (that is how the journey test reaches the recorder container) and
   gets its own address `10.0.2.15`. SSH comes in through `127.0.0.1:2201` (amd64) or
   `:2202` (arm64) on the host (`VM_SSH_PORT` changes it).
-- Env: `VM_HOME`, `VM_CPUS` (4), `VM_MEM` MiB (4096), `VM_DISK` (64G; the Hub's first import needs about 29 GiB free), `BOOT_TIMEOUT` seconds (1200),
+- Env: `VM_HOME`, `VM_CPUS` (4), `VM_MEM` MiB (4096), `VM_DISK` (64G; the import needs about 1 GiB plus 2.5 KiB for each source row), `BOOT_TIMEOUT` seconds (1200),
   `CLOUD_URL`, `VM_REFRESH`.
 
 `journey-probe.py` is a standard-library helper that the journey test copies into

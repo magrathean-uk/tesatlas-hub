@@ -140,7 +140,11 @@ writes `bind` and `[tls]` into the configuration, which needs a configuration
 folder the Hub user can write; with `--identity-only` it writes only the
 identity and you copy the printed values into the configuration yourself.
 Running it again for the same address answers `existing` and changes nothing.
-Restart the Hub after any change.
+Restart the Hub after any change. On a Mac you need none of this by hand:
+**Pair a phone…** in the app picks a private IPv4 address of the Mac, runs the
+command and restarts the Hub, and renews the identity when the Mac no longer has
+that address. The other form, `lan-tls --host`, is for a Mac Hub set up with the
+owner sign-in and refuses a history-only Hub.
 
 To change the address, or to replace the certificate before it expires, run
 `lan-tls --listen-ip <address> --renew`. The new certificate has a new pin, so
@@ -332,8 +336,10 @@ full_rebuild_parallel_copy_lanes = 2  # default 2, from 1 to 8, never above the 
 - **Backups and repairs wait.** The rebuild holds the maintenance turn, so a
   scheduled backup or broken-drive repair waits for it to finish. The one that
   only brings the App's packs up to the JSON view gives way instead: a backup
-  that is waiting cancels it, and it runs again at once, as interrupted, after
-  the backup. A rebuild a refusal started is not cancelled: the backup logs that
+  that is waiting cancels it. The rebuild ends at its next step before it
+  commits, then the backup runs, and the rebuild runs again at once, as
+  interrupted, after it. A rebuild that has already committed counts as done and
+  is not repeated. A rebuild a refusal started is not cancelled: the backup logs that
   it is waiting, and `backup-status` shows `waitingFor: "rebuild"`.
 - **Status.** `status` adds `historyFreshness.rebuild` while a rebuild runs
   (`state` `rebuilding`, its `phase`, `completedRows`, `totalRows`, `startedMs`,
@@ -999,8 +1005,9 @@ Cached tiles remain local until removed under the operator's retention policy.
 command use the same scratch settings. `enabled` turns the schedule on,
 `destination` names an existing folder outside `data_dir`, `interval_hours`
 (1 to 8784, default 24) and `keep` (1 to 1000 generations, default 7) set the
-rhythm, and the recovery password's source (`password_source`,
-`password_file`) is described in
+rhythm (on a network share or a disk that ignores ownership no old backup is
+removed, whatever `keep` says), and the recovery password's source
+(`password_source`, `password_file`) is described in
 [Backup and recovery](../operations/backup-and-recovery.md#where-scheduled-encrypted-backups-read-the-recovery-password).
 Two optional keys control where a large catalogue is copied while a backup
 runs:

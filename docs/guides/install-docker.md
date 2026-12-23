@@ -284,7 +284,9 @@ Initialise the store and run the first import. The `migrate` command takes the
 store lock, so the history Hub must not be running; the `--source` URL carries no
 password, and `recorder-db` is the recorder's database host name on its network.
 For a recorder that offers TLS add `?sslmode=verify-full` and trust its CA first
-([Verified TLS to the recorder](#verified-tls-to-the-recorder)):
+([Verified TLS to the recorder](#verified-tls-to-the-recorder)). Without that
+option someone on the network could fake a refusal of TLS and obtain the reader
+password.
 
 ```sh
 docker compose --profile history run --rm --no-deps hub-history \

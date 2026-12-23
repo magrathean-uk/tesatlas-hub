@@ -149,9 +149,10 @@ and charge samples are added in the same physical form. A fresh 1.4 client
 therefore bootstraps exactly the sessions and children the Hub holds, and an
 existing client receives the seam's changes as one signed changed set (or a
 full-head rebase); an unchanged import publishes nothing. Hub rows carry no
-address or geofence reference, a Hub charge stands at the Hub position nearest
-its start, and a Hub charge sample without charger power, energy added or ideal
-range has no physical form and is left out.
+address reference; a Hub drive or charge names the source geofence its label
+stands for, and a geofence made in the Hub has no reference there; a Hub charge
+stands at the Hub position nearest its start, and a Hub charge sample without
+charger power, energy added or ideal range has no physical form and is left out.
 
 Only a head planned this way is served for such a vehicle: a head published
 before the Hub collected it, its packs and its changed sets are no longer
@@ -293,9 +294,8 @@ Authorization: Bearer ...
 - An empty `503` at any point means that the catalogue could not be read. It says
   nothing about the bearer or the vehicle: back off and wait again.
 - `409`, empty: another wait of the same device replaced this one. `503` with
-  `Retry-After: 5`: the Hub already holds 64 waiters of other devices. An empty
-  `503` without it: the vehicle's head could not be read for a first answer.
-  The first wait of a vehicle reads its head before it answers, so even an
+  `Retry-After: 5`: the Hub already holds 64 waiters of other devices.
+- The first wait of a vehicle reads its head before it answers, so even an
   immediate answer names the head the Hub serves.
 - `HEAD` checks the route, bearer and grant and answers `204` at once.
 
@@ -382,7 +382,11 @@ Responses use `Cache-Control: no-store` and a strong `ETag`. Send that value in
 cursor rules and caching headers as the drive list. The positions of a drive and
 the samples of a charge page the same way, with `limit` from `1` through
 `2048`; an unknown or unfinished parent answers `drive_not_found` or
-`charge_not_found` whatever the query says. The single-drive and single-charge
+`charge_not_found` whatever the query says. The positions of an imported drive
+that the Hub does not hold answer `503 service_unavailable`, never an empty page.
+The message tells the cases apart: the Hub still has to read them from its source,
+it reads none while it records all the time, or an import merged the drive with
+another one, which no later read changes. The single-drive and single-charge
 routes ignore any query string. The table above and the routers in
 `src/api/server.rs` are kept equal by the test `route_docs` (run
 `cargo test --locked --lib route_docs`): adding a route without a table row, or a row

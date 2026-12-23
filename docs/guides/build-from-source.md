@@ -24,6 +24,12 @@ Clippy, and rustup installs and selects it for every `cargo` command below this
 folder. The Rust source is not formatted with rustfmt: match the code around
 your change and do not reformat a file.
 
+On Linux the tests need `iproute2`, `acl`, a writable `/dev/shm` and unprivileged
+user namespaces. A test that misses one of them fails and names it. Set
+`TESATLAS_HUB_ALLOW_SKIPPED_TESTS=1` to accept a run without those checks, and say
+so in the report. A few tests also refuse a folder below a shared `/tmp`: set
+`TMPDIR` to a short path that only your account can write to.
+
 ### Repository checks
 
 `scripts/gate.sh --dry-run full` prints every check with its command and says

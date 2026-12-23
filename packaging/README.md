@@ -1,8 +1,9 @@
 # Linux packaging
 
 `scripts/build-deb.sh --output-dir DIRECTORY` builds
-`tesatlas-hub_<Debian version>_<arch>.deb` from a prebuilt binary. This folder holds what the package installs and runs: the systemd unit,
-the default configuration and the maintainer scripts.
+`tesatlas-hub_<Debian version>_<arch>.deb` from a prebuilt binary. This folder
+holds what the package installs and runs: the systemd unit, the default
+configuration and the maintainer scripts.
 
 ## Version scheme
 
@@ -78,8 +79,9 @@ Consequences:
      the stored one is lower does the package run the migration
      (`tesatlas-hub init`), and from then on the old program is never put back.
   4. A service that ran before is started. The same process must answer for
-     several seconds. A closed collection window or a sign-in that needs
-     attention does not fail the upgrade.
+     several seconds. A closed collection window, a sign-in that needs attention
+     or a stored history pack that is missing or damaged does not fail the
+     upgrade; the last two print a warning.
 
   A failure before the migration, or in an upgrade that needs none, puts the
   old files back. Otherwise the new program stays, stopped, and

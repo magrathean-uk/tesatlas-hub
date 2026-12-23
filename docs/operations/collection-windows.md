@@ -249,21 +249,22 @@ recorder handover before starting it again. Removing the mode key (or setting
 
 ## Issuer key custody
 
-- The issuer runs on the owner's Mac only. Its Ed25519 private key lives in
-  1Password and is read through `op-cached` at each issuance as a 0600 file
-  passed by path. It is never stored in a repository, the data directory, a
-  backup, the lab or the login keychain.
+- The issuer runs on the owner's Mac only. Its Ed25519 private key lives in a
+  password manager and is read at each issuance as a 0600 file passed by path. It
+  is never stored in a repository, the data directory, a backup, a build machine
+  or the login keychain.
 - Create the key pair and the issuer ledger once with
   `tesatlas-hub window issuer-init --key-out KEY --trust-out TRUST`. Store the
-  private key in 1Password, then discard the local copy. The trust document
-  (the public key, its id and the trust epoch) goes to each Hub with
+  private key in a password manager, then discard the local copy. The trust
+  document (the public key, its id and the trust epoch) goes to each Hub with
   `window trust`. `window issuer-trust --key-file KEY --trust-out TRUST` writes
   it again; add `--new-epoch` to start a new trust epoch.
-- The ledger is a hash-chained file in
-  `~/dev/machine/records/tesatlas/hub-evidence/window-issuer/` (directory mode
-  0700, internal drive). After each issuance the ledger head digest and
-  sequence are pinned in the login keychain; a ledger that neither matches nor
-  extends the pin refuses issuance, which detects a restored older ledger.
+- The ledger is a hash-chained file in a fixed private folder below the home
+  folder of the issuer's account (directory mode 0700, internal drive).
+  `src/collection/window/issuer.rs` defines the folder, and no option changes it.
+  After each issuance the ledger head digest and sequence are pinned in the login
+  keychain; a ledger that neither matches nor extends the pin refuses issuance,
+  which detects a restored older ledger.
 - Issuance holds one exclusive lock from the overlap check through signing and
   publication. A reservation entry is written and synced before signing; if
   publication fails, the reservation keeps blocking overlaps until it is voided
@@ -338,6 +339,12 @@ ledger's very first line, the ledger was never created. Repeat the command that
 creates it: `window trust` on the Hub, or `window issuer-init` with a new
 `--key-out` file on the issuer's Mac.
 
+The first trust, and any document that the active issuer did not endorse, ask the
+owner in a dialog. The dialog protects against a mistaken or foreign document. It
+does not protect against a hostile program that already runs as the Hub's user:
+such a program can rewrite both the stored issuer and its Keychain pin, and then
+have its own document accepted without the dialog.
+
 ## Issue a grant
 
 1. Agree the window with the owner and record the approval reference. Read the
@@ -345,8 +352,8 @@ creates it: `window trust` on the Hub, or `window issuer-init` with a new
 2. On the issuer Mac, run `tesatlas-hub window issue --key-file KEY
    --host-id HOST --starts-at START --expires-at EXPIRY --approver G
    --reason TEXT --approval-ref REF --out GRANT`. Times are UTC, as RFC 3339
-   (`2026-11-12T09:30:00Z`) or Unix seconds. The key is read from 1Password for
-   this run.
+   (`2026-11-12T09:30:00Z`) or Unix seconds. The key file is written from
+   the password manager for this run only.
 3. Copy the signed grant file to the Hub host (to a guest, over SSH).
 
 ## Open
@@ -464,7 +471,9 @@ time you want Hub to stop collecting.
 2. **Revoke Hub's own grant.** Hub's login belongs to Hub alone, so revoking
    does not touch any other application:
    - sign Hub out (`tesatlas-hub control sign-out`) to remove its stored
-     Tesla credential generations locally;
+     Tesla credential generations locally (with the Debian package, stop the
+     service first and run it as the service account, see
+     [Install on Debian](../guides/install-debian.md#sign-out-or-rotate-the-credential-key));
    - optionally revoke Hub's application from Tesla Account Security;
    - on the issuer Mac write a new-epoch trust document
      (`window issuer-trust --key-file KEY --trust-out TRUST --new-epoch`) and

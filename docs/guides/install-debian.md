@@ -154,6 +154,13 @@ unset SOURCE_PASSWORD
   need verified TLS. Loopback is not an exception: a recorder on the same
   machine is probed like any other.
 
+  Someone on the network could fake the answer "no TLS" and obtain the reader
+  password, so use this option only on a network you trust, and choose verified
+  TLS whenever the server has a certificate this machine trusts. Once the Hub has
+  used verified TLS with a recorder, it keeps requiring it: a refusal then shows as
+  `source_tls_declined` in `historyFreshness.reason`. If you turned TLS off on
+  purpose, import again with the URL without `sslmode`.
+
   **PostgreSQL from the Debian or Ubuntu packages starts with `ssl = on` and a
   self-signed "snakeoil" certificate**, so a recorder you installed from them
   does offer TLS, and this option fails at `source-check` with
@@ -508,7 +515,8 @@ identity, paired phones): follow
 
 **Stop here for a history-only install.** Leave the existing recorder running.
 Hub reads its database without taking over its login. A history-only Hub
-refuses `bootstrap`, `setup` and `pair`. Use `control pair` while it runs.
+refuses the sign-in and collection commands (`setup`, `setup-fleet`, `window open`).
+Pair a phone with `control pair` while it runs.
 
 For a separate collection-capable install, choose the
 [collection path](collection-paths.md) and agree which service owns refresh
@@ -534,7 +542,13 @@ hub window status --help
   for the authorisation flow and how to check the result before retrying.
 - For [Fleet polling](fleet-setup.md), use your own registered application.
   `hub setup-fleet begin` starts the sign-in flow. `hub setup-fleet`
-  completes the exchange. Activation is a separate step after consent.
+  completes the exchange with the `code` and the `state` from the address Tesla
+  redirects your browser to. Activation is a separate step after consent. The
+  packaged service may read its configuration but not change it, so
+  `hub setup-fleet activate` answers `collection_interval_unavailable` while
+  `interval_seconds` is 0. Set `interval_seconds = 300` in the `[collector]`
+  table of `/etc/tesatlas-hub/config.toml` as `root`, then run
+  `systemctl restart tesatlas-hub.service`; activation needs no second run.
   Neither a command proxy nor a telemetry receiver is required or supported.
 
 Keep sign-in material out of shell arguments, logs and command history.
@@ -554,7 +568,8 @@ systemctl start tesatlas-hub.service
 ```
 
 `sign-out` removes the stored Tesla login. Use `hub control rotate-credential-key`
-in its place to keep the login and protect it with a new key. Run as `root` itself, they refuse before they stop or change anything.
+in its place to keep the login and protect it with a new key. Any other account,
+`root` included, is refused before anything is stopped or changed.
 
 ## Paths and sandboxing
 

@@ -24,10 +24,19 @@ access to the private schema. The Hub checks those permissions using catalogue
 metadata before reading history. Hub verifies TLS when the source offers it.
 If PostgreSQL declines TLS, Hub permits a clear connection only when every
 resolved destination is loopback or on a private LAN. Public destinations and
-hostnames with any public DNS result require verified TLS. Add
-`?sslmode=verify-full` to the source URL to require verified TLS even on a
-private address. A failed certificate or TLS handshake never falls back to a
-clear connection. For a stock Docker Compose setup, see
+hostnames with any public DNS result require verified TLS. A failed certificate
+or TLS handshake never falls back to a clear connection.
+
+Someone on the home network could fake the refusal of TLS, obtain the reader
+password and read the history as it is transferred. Whenever the PostgreSQL
+server has a certificate this machine trusts, add `?sslmode=verify-full` to the
+source URL: Hub then requires verified TLS even on a private address. Hub logs a
+warning when it reads a source on the network in clear. Once a source has used
+verified TLS, the running Hub no longer accepts a refusal from it, and the
+source saved by the import keeps `verify-full` for later refreshes. If you turn
+TLS off on the server on purpose, import again with the URL without that option.
+
+For a stock Docker Compose setup, see
 [Get started](../guides/getting-started.md#prepare-the-postgresql-reader) for
 the private LAN port mapping and reader-role steps.
 
@@ -126,10 +135,13 @@ window without a restart.
 A running source application blocks the app's stop check. The Hub also checks database
 sessions before reading the token row: `source_still_running` means another
 client is connected, which can be a dashboard or another database tool even
-if the source application itself is stopped. Stop those clients and retry. Keep PostgreSQL
-running. `source_token_invalid` means the stored login is not a usable Tesla
-Owner login; sign in with Tesla in the Hub instead. Repeating take-over for
-the same login reports `already_taken_over` and writes nothing, including
+if the source application itself is stopped. Stop those clients and retry.
+`source_sessions_hidden` means that other sessions are connected which this
+database role may not look into, so Hub cannot tell whether the source
+application is stopped. Use the source application's own database role, or one
+with `pg_read_all_stats`. Keep PostgreSQL running. `source_token_invalid` means
+the stored login is not a usable Tesla Owner login; sign in with Tesla in the Hub
+instead. Repeating take-over for the same login reports `already_taken_over` and writes nothing, including
 when Hub has already refreshed that login. A different login in the owner
 slot is refused as `slot_occupied`; it is never overwritten. These refusals
 leave the existing login and the source database untouched.
@@ -313,6 +325,22 @@ policy is applied:
   views may normalise known model/trim labels and trim an update version for
   display; the physical source row remains available in the typed pack.
 
+### Out-of-range readings
+
+A recorder can hold a few impossible readings, and they do not stop an import.
+The physical import keeps every value as the source stored it. In the
+compatibility history:
+
+- a state of charge outside 0 to 100 and a negative or non-finite distance,
+  odometer, rated range, energy, charger power, voltage or current is left
+  empty. The same applies to the ideal range of a position or charge sample;
+- a position outside the valid coordinates, or at exactly 0, 0, is left out. A
+  drive or charge that begins or ends at such a position has no coordinates
+  there.
+
+The import report counts both, as `clearedReadings` and
+`skippedUnlocatedPositions`.
+
 ### Open sessions and deduplication
 
 Completed history and the open tail are first captured from one exported,
@@ -321,9 +349,14 @@ bounded open-tail read. Direct publication succeeds only when both reads are
 identical; movement, a changed parent, or new child rows aborts that import
 generation and requires a retry.
 
-When exactly one drive or charge is open, Hub seeds it and its children as
-provisional lifecycle state so later native collection can close it. If several
-stale drives or charges are open, Hub does not guess which parent is live. The
+When exactly one drive or charge is open and the recorder can still be writing
+it, Hub seeds it and its children as provisional lifecycle state so later native
+collection can close it. It counts as live when it has the highest source ID, no
+other drive or charge starts after it, and it starts at most seven days before
+the newest drive, charge, state or update. Any other open row was never closed:
+Hub does not show the car as driving or charging because of it, and keeps the
+positions of such a drive as unattached history. If several drives or charges
+are open, Hub does not guess which parent is live. The
 compatibility projection includes every closed state and the open state with
 the highest source ID for that car. The session reader uses the same ID,
 even if a clock correction puts its start time before another open row.
@@ -346,6 +379,13 @@ Revision 7 clears Hub terrain coverage when the source copy supplies
 a drive's totals. It also checks current geofences when undoing a drive
 repair after the original start fence disappears. The source rows and
 the stored repair evidence are unchanged.
+
+Revision 8 treats an open drive or charge the recorder never closed as old, as
+described above. It clears out-of-range readings ([below](#out-of-range-readings))
+in rows already imported. It also matches drives and charges of a minute or less,
+and a charge still open in the source, with the Hub's own copy from a collection
+window, so that they no longer appear twice. If the recorder never closed that
+charge, the Hub's charge takes the samples that only the recorder holds.
 
 The first refresh from another projection revision makes one
 full pass even if the source is unchanged. Allow space for the rebuild.

@@ -326,9 +326,13 @@ A backup of a schema below 78 needs an earlier build. The source tagged
 `v1.0.0` and `v2026.36.1` writes schema 57, so its backups are refused here. To
 use one, restore it with an earlier build that reads its schema and also
 supports schema 78, let that build upgrade the data, and make a new backup with
-it. No tagged release of this repository does both. Importing again from the
-recorder brings back the history that the recorder still holds, but not history
-that the Hub collected itself. Keep the old backup and the build that wrote it.
+it. No tagged release of this repository does both; a build of source commit
+`01f9490a` does, for backups of schema 52 and later (see
+[Data from before schema 78](../releases/upgrade.md#data-from-before-schema-78)).
+Data that an older Hub collected itself is still refused afterwards. Importing
+again from the recorder brings back the history that the recorder still holds, but
+not history that the Hub collected itself. Keep the old backup and the build that
+wrote it.
 
 ### Older plaintext directory backups
 
@@ -427,8 +431,9 @@ How each source behaves:
   service binary is signed with the same Apple Development identity (the team
   and identifier that `macos/TesatlasHubApp/project.yml` names);
   `scripts/build-macos-app.sh` signs the embedded binary that way, with the
-  identity `macos/TesatlasHubApp/project.yml` names. An unsigned or ad-hoc
-  signed build is refused (`backup_password_unavailable`) until the password
+  hardened runtime: macOS then ignores library-injection variables for this binary,
+  and another program cannot load its code into it to read the item. An unsigned or
+  ad-hoc signed build is refused (`backup_password_unavailable`) until the password
   is saved again from that build.
 - Linux and Docker (`password_source = "file"`): `backup.password_file` names
   an absolute path to a regular file the service account owns, mode 0600 or
@@ -748,6 +753,15 @@ binary and per-user configuration paths documented in
 [CLI reference](../guides/cli.md#platform-invocation). After an offline operation,
 restart only once the command has completed and the intended data and
 configuration have been checked.
+
+## Missing or damaged pack of the current PhysicalV3 head
+
+When a pack file of the current public head is missing, truncated or changed,
+the Hub logs the digest of the pack. The next import or window hand-back repairs
+this by itself. If the rows did not change, it builds the file again under the
+same name. If they did, it publishes a complete new head, and devices download
+that head in full. The damaged head is not kept as a retained predecessor, so
+backups work again from that moment. No catalogue row has to be edited.
 
 ## Interrupted PhysicalV3 publication
 

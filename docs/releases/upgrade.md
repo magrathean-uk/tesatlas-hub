@@ -56,7 +56,8 @@ printf '%s\n' "$BACKUP_PASSWORD" | hub verify-backup --source "$BACKUP_FILE"
 Keep `$BACKUP_FILE`, the password and the old package. A backup holds the history
 and the catalogue, not the configuration, the TLS identity, the saved source
 password file or paired phones (see [Backup and recovery](../operations/backup-and-recovery.md)).
-Then install the new package over the old one and check it:
+Put the new package in a folder of its own, so that the pattern below matches only
+that file, then install it over the old one and check it:
 
 <!-- journey: upgrade -->
 ```sh
@@ -298,15 +299,18 @@ for a build that qualifies. To go back to one of those, keep the earlier package
 stop nothing by hand, and run:
 
 ```sh
-apt install --allow-downgrades ./tesatlas-hub_<earlier-build>_"$(dpkg --print-architecture)".deb
+apt install --allow-downgrades ./tesatlas-hub_<earlier Debian version>_"$(dpkg --print-architecture)".deb
 ```
 
-(`dpkg -i` does the same.) The data folder is kept. The earlier build reads the
-data the later one wrote, including the stored refresh row, as long as the
-schema is the same. If the schema differs, the install is refused as described
-above and the data is untouched. To go back to a build older than
-`81431078`, do not install it over the newer data: restore the backup you made
-before upgrading, as in the next section.
+(`dpkg -i` does the same.) `scripts/build-deb.sh --output-dir` names each package
+after its full Debian version. For a file with another name,
+`dpkg-deb --field FILE.deb Version` prints the version.
+
+The data folder is kept. The earlier build reads the data the later one wrote,
+including the stored refresh row, as long as the schema is the same. If the
+schema differs, the install is refused as described above and the data is
+untouched. To go back to a build older than `81431078`, do not install it over the
+newer data: restore the backup you made before upgrading, as in the next section.
 
 ### Going back to a build older than commit 81431078 at the same schema
 
@@ -324,6 +328,12 @@ row unreadable. A change to the shape of an existing field is not covered. To go
 restore the backup you made before upgrading, as above, instead of installing
 the older package over the newer data. A backup taken by this build holds the
 same row and fails in the same way.
+
+## Docker
+
+For a Compose installation, follow
+[Back up, upgrade and go back](../guides/install-docker.md#back-up-upgrade-and-go-back):
+it keeps the old image, backs up to a host folder and restores into a new volume.
 
 ## Prepare
 

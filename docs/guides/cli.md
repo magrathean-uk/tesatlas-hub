@@ -31,6 +31,7 @@ appear in process arguments.
 | `setup` | Forward a Legacy authorisation code, PKCE verifier and redirect URI to the running service as bounded JSON on standard input. Token files are refused. |
 | `setup-fleet` | Set up Fleet polling with your own application. See `setup-fleet --help` for registration, sign-in, discovery and activation. |
 | `configure-fleet-telemetry` | Always refused. This release supports Fleet polling only. |
+| `lan-tls` | Make the TLS identity that phones pair with. `--host NAME.local` is for a Mac Hub set up with the owner sign-in and refuses a history-only Hub. `--listen-ip IPV4` is for a history-only Hub; see [Private LAN listener](configuration.md#private-lan-listener-for-a-history-only-hub). The Mac app runs the right one for you. |
 | `serve` | Run the HTTP service in the foreground. |
 | `service status\|start\|stop\|restart` | Control the installed Linux service; Linux only. |
 
@@ -38,11 +39,17 @@ On macOS, `control sign-out` disables the per-user agent, stops Hub and removes
 the persisted Tesla account credentials. It stays stopped across logins until
 **Start Hub** in the app enables it again.
 
+On macOS, `control rotate-credential-key` stops a running Hub, rotates the key and
+starts the Hub again, also when the rotation fails; its answer names the service
+`started` or `stopped`. On Linux, stop the service first, then run
+`control sign-out` or `control rotate-credential-key` as the service's own account.
+Any other account, root included, is refused before anything is stopped.
+
 ## Health and maintenance
 
 | Command | Purpose |
 |---|---|
-| `status` | Print redacted local state: service readiness (`ready`, `readinessReason`), the one `collectionAttention`, healthy `readinessDetail`, `collectorRunning`, the redacted lease timing and, only while a cadence rule is broken, `collectorCadenceError`. Current location labels are omitted. |
+| `status` | Print local state: service readiness (`ready`, `readinessReason`), the one `collectionAttention`, healthy `readinessDetail`, `collectorRunning`, the redacted lease timing and, only while a cadence rule is broken, `collectorCadenceError`. Current location labels, credentials and Tesla's ID of the car are omitted, but the car's name, its Hub IDs and the database path are shown: remove them before you share the output (see the [runbook](../operations/runbook.md#daily-health)). |
 | `doctor` | Check database, credentials, TLS, and collector readiness. Collection attention alone does not fail it; an independent integrity, credential, unresolved Legacy refresh, TLS, stale-lease or stream-recovery fault does. |
 | `collector retry\|resume <UUID>\|gaps acknowledge` | Ask the running collector to retry after a refusal, clear one car's collector pause, or mark alert gaps as seen. They record a request the collector applies within seconds; they are not `control pause` and `control resume`. Output shapes: [Collector](configuration.md#when-collection-stops-or-a-car-is-held). |
 | `preflight` | Confirm one configured vehicle can be served. |
@@ -57,6 +64,7 @@ the persisted Tesla account credentials. It stays stopped across logins until
 | `backup` | Create a data-only backup generation. |
 | `verify-backup` | Verify one immutable backup without mutation. |
 | `restore-data` | Restore data into a new directory without credentials. |
+| `generate-backup-password` | Print one new random recovery password for encrypted backups. The Hub saves it nowhere. |
 | `export-recovery-credentials` | Export keys into a separately encrypted recovery file. |
 | `restore-recovery-credentials` | Restore that key export into a matching data restore. |
 | `pair` | Create a short-lived (at most 24 hours), single-use device pairing invitation (stop the Hub first; use `control pair` while it runs). On a terminal it prints a QR of the link above the link itself. `--vehicle UUID` (repeatable) grants only those vehicles, `--all-vehicles` or no flag grants every vehicle active when the invitation is claimed. `--no-qr` prints the link only; `--qr` prints the QR even when output is piped. |

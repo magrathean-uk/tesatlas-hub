@@ -168,7 +168,10 @@ use the app-embedded binary as the signed-in user; see
 
 An intentional stop is a stable stopped state. It stops new collection, closes
 Tesla streaming, stops the HTTP listener, and waits only for the bounded
-shutdown grace period.
+shutdown grace period. If a token exchange with Tesla is running, the stop waits
+until the answer is stored, at most 65 seconds, because Tesla sends it only once.
+The service definitions allow at least 90 seconds; do not end the process by hand
+before that.
 It does not delete history.
 
 `control sign-out` stops the service and leaves it stopped.

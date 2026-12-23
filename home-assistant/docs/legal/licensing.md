@@ -8,7 +8,7 @@ Preserve existing copyright, licence and attribution notices when copying or red
 
 ## Protocol and third-party material
 
-The integration includes the checked Hub HTTP profile under `custom_components/tesatlas_hub/profile/hub-http-v1/1.0.0`. Its identifiers and checksums establish the protocol binding; they do not establish ownership of every contributor's work or replace applicable notices.
+The integration includes the checked Hub HTTP profile under `custom_components/tesatlas_hub/profile/hub-http-v1/1.3.0`. Its identifiers and checksums establish the protocol binding; they do not establish ownership of every contributor's work or replace applicable notices.
 
 The component manifest declares no additional runtime package requirements. Home Assistant and the developer tools are separate software with their own licences. [uv.lock](../../uv.lock) records the development dependency graph; it is not a third-party notice bundle. Retain the licences and notices required by the exact dependencies or assets included in any distribution.
 
