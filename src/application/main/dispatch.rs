@@ -486,13 +486,30 @@ fn encoded(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
+/// Reads a sign-in's standard input, which may be typed or pasted, and returns
+/// it with a fresh authenticated connection to send it on. `proof`, which
+/// showed that the service runs, is closed first: the service drops a request
+/// that has not arrived within its deadline from connection.
+#[cfg(unix)]
+fn read_sign_in_input(
+    proof: std::os::unix::net::UnixStream,
+    data: &Path,
+    input: impl Read,
+    verb: &str,
+) -> Result<(zeroize::Zeroizing<Vec<u8>>, std::os::unix::net::UnixStream), OperatorRefusal> {
+    drop(proof);
+    let bytes = read_bounded_migration_secret(input, SETUP_INPUT_MAX_BYTES)
+        .map_err(|_| setup_input_invalid(&format!("{verb} input is unreadable or larger than 4 KiB")))?;
+    Ok((bytes, operator::channel::connect(data)?))
+}
+
 /// Forwards one service verb to the running service (ruling R5). Only the
 /// configuration is read before the channel is connected and the service on
 /// it authenticated, so with no service running, or another program on the
 /// socket, the command is refused having read no secret path or standard
-/// input and opened no network connection; its input then travels on that
-/// same authenticated connection. It never takes the data-directory
-/// lifetime lock.
+/// input and opened no network connection. Its input then travels on that
+/// authenticated connection, or for a sign-in on a fresh one
+/// ([`read_sign_in_input`]). It never takes the data-directory lifetime lock.
 fn run_forwarded(config_path: &Path, command: &Command) -> Result<(), Box<dyn std::error::Error>> {
     // A `setup-fleet` verb reads the configuration as `figures` does: no
     // loader diagnostic on its streams, and a configuration fault is its
@@ -514,23 +531,23 @@ fn run_forwarded(config_path: &Path, command: &Command) -> Result<(), Box<dyn st
         return Err(history_only_refusal().into());
     }
     let data = config.data_dir.as_path();
-    let stream = operator::channel::connect(data)?;
+    let mut stream = operator::channel::connect(data)?;
     let request = match command {
         #[cfg(unix)]
         Command::Setup {
             vehicle_id,
             all_vehicles,
         } => {
-            let bytes = read_bounded_migration_secret(std::io::stdin(), SETUP_INPUT_MAX_BYTES)
-                .map_err(|_| setup_input_invalid("setup input is unreadable or larger than 4 KiB"))?;
+            let bytes;
+            (bytes, stream) = read_sign_in_input(stream, data, std::io::stdin(), "setup")?;
             OperatorRequest::Setup {
                 material: parse_setup_material(&bytes)?,
                 vehicle_id: *vehicle_id,
                 all_vehicles: *all_vehicles,
             }
         }
-        // The Fleet sign-in (M09-T09): standard input is read only now, on
-        // the authenticated connection, and checked as the service will read
+        // The Fleet sign-in (M09-T09): standard input is read only now, after
+        // the service was authenticated, and checked as the service will read
         // it (a token-named key is refused from the keys alone) before it is
         // forwarded.
         #[cfg(unix)]
@@ -582,8 +599,7 @@ fn run_forwarded(config_path: &Path, command: &Command) -> Result<(), Box<dyn st
                 }
                 _ => {}
             }
-            let bytes = read_bounded_migration_secret(std::io::stdin(), SETUP_INPUT_MAX_BYTES)
-                .map_err(|_| setup_input_invalid("setup-fleet input is unreadable or larger than 4 KiB"))?;
+            let (bytes, stream) = read_sign_in_input(stream, data, std::io::stdin(), "setup-fleet")?;
             let begin = matches!(step, Some(FleetSetupStep::Begin));
             let register = matches!(step, Some(FleetSetupStep::Register));
             if register {
@@ -2952,6 +2968,46 @@ mod observation_outcome_tests {
         let error = observation_outcome(Err(std::io::Error::other("collector failed")), Ok(None))
             .expect_err("an observation error still fails the command");
         assert!(error.to_string().contains("collector failed"), "{error}");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod sign_in_input_tests {
+    use super::*;
+
+    const DEADLINE: Duration = Duration::from_millis(500);
+
+    /// Synthetic input that arrives only after the service's request deadline.
+    struct Typed(&'static [u8]);
+
+    impl Read for Typed {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(DEADLINE * 3 / 2);
+            self.0.read(buffer)
+        }
+    }
+
+    struct Answers;
+
+    impl operator::channel::OperatorHandler for Answers {
+        fn handle(&self, _: OperatorRequest) -> Result<serde_json::Value, OperatorRefusal> {
+            Ok(serde_json::json!({"answered": true}))
+        }
+    }
+
+    #[test]
+    fn input_typed_past_the_request_deadline_still_reaches_the_service() {
+        let root = tempfile::tempdir().expect("synthetic Hub");
+        let _service = operator::channel::ChannelServer::bind_with_deadline(
+            root.path(), std::sync::Arc::new(Answers), DEADLINE,
+        ).expect("channel bound");
+        let proof = operator::channel::connect(root.path()).expect("the service runs");
+        let (bytes, stream) = read_sign_in_input(proof, root.path(), Typed(b"typed"), "setup")
+            .expect("input and a fresh connection");
+        assert_eq!(bytes.as_slice(), b"typed");
+        let answer = operator::channel::exchange(stream, &OperatorRequest::WindowStatus, FORWARD_TIMEOUT)
+            .expect("the service answers");
+        assert_eq!(answer["answered"], true);
     }
 }
 
