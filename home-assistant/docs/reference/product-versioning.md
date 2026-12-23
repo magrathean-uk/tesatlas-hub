@@ -12,6 +12,6 @@ Keep these version identities distinct:
 | Compose example | `2026.8.3` | Pinned isolated evaluation image |
 | Hub HTTP profile | `hub-http-v1@1.3.0` | Embedded protocol contract |
 
-[compatibility/hub.json](../../compatibility/hub.json) pins the exact bundled profile hash and points to the local verification receipt. Its `locally_verified` status covers synthetic HTTP fixtures and the locked Home Assistant suites. No Hub runtime version or source fingerprint is claimed as tested. A matching calendar version alone does not establish compatibility.
+[compatibility/hub.json](../../compatibility/hub.json) pins the exact bundled profile hash. Its `locally_verified` status means that the test suites in this folder check that profile with synthetic HTTP fixtures; run them to repeat the check. No Hub runtime version or source fingerprint is claimed as tested. A matching calendar version alone does not establish compatibility.
 
-The [development status record](../development/archive/STATUS.json) describes historical validation and removal of its runtime. It is not evidence that the latest source has passed installed testing. No HACS, production, real-data, replacement-upgrade or general platform-support claim follows from the version number.
+The latest source has no record of installed testing. No HACS, production, real-data, replacement-upgrade or general platform-support claim follows from the version number.

@@ -26,7 +26,7 @@ from custom_components.tesatlas_hub.credentials import (
 )
 from custom_components.tesatlas_hub.current_hub_client import (
     CurrentHubClient,
-    _telemetry_age,
+    _observed_at,
     tls_pin_bytes,
 )
 from custom_components.tesatlas_hub.models import HubEndpoint
@@ -138,14 +138,16 @@ def test_expired_issued_credential_has_a_distinct_recovery_error() -> None:
         )
 
 
-def test_epoch_and_telemetry_math_preserve_zero_null_and_skew_boundary() -> None:
+def test_epoch_and_observation_time_preserve_zero_null_and_skew_boundary() -> None:
     epoch = datetime(1970, 1, 1, tzinfo=UTC)
     assert epoch_milliseconds(epoch - timedelta(microseconds=1)) == -1
-    assert _telemetry_age(None, epoch) is None
-    assert _telemetry_age(0, epoch) == 0
-    assert _telemetry_age(-(2**63), epoch) == (2**63) // 1000
-    assert _telemetry_age(300_000, epoch) == 0
-    assert _telemetry_age(300_001, epoch) is None
+    assert _observed_at(None, epoch) is None
+    assert _observed_at(0, epoch) == epoch
+    assert _observed_at(-1, epoch) == epoch - timedelta(milliseconds=1)
+    assert _observed_at(300_000, epoch) == epoch + timedelta(minutes=5)
+    assert _observed_at(300_001, epoch) is None
+    # The wire permits times that a datetime cannot hold.
+    assert _observed_at(-(2**63), epoch) is None
 
 
 async def test_pair_rejects_dual_secret_keywords_before_dispatch() -> None:

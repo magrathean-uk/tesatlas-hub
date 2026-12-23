@@ -15,7 +15,7 @@
     "access_state": "locked",
     "software_version": "2026.20.6",
     "software_update_state": "current",
-    "telemetry_age_seconds": 0,
+    "observed_at": "2026-08-30T12:05:00Z",
     "data_quality": "complete"
   },
   "received_at": "2026-08-30T12:05:00Z"

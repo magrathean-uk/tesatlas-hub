@@ -51,7 +51,7 @@ def parse_vehicle(payload: dict[str, Any]) -> VehicleState:
         access_state=payload["access_state"],
         software_version=payload["software_version"],
         software_update_state=payload["software_update_state"],
-        telemetry_age_seconds=payload["telemetry_age_seconds"],
+        observed_at=datetime.fromisoformat(payload["observed_at"]),
         data_quality=payload["data_quality"],
         current_read_failed=payload.get("current_read_failed", False),
     )
@@ -123,6 +123,7 @@ class FixtureHubClient:
         self.event_cursors: list[str | None] = []
         self.snapshot_calls = 0
         self.rotation_calls = 0
+        self.revoke_calls = 0
         self.rotation_reason: str | None = None
         self.bearer_updates: list[tuple[str, int]] = []
         self.block_after_events = True
@@ -182,6 +183,10 @@ class FixtureHubClient:
             expires_at_ms=self.rotation_expires_at_ms,
             reason=self.rotation_reason,
         )
+
+    async def async_revoke(self) -> None:
+        """Record one revocation."""
+        self.revoke_calls += 1
 
     def set_bearer(self, access_token: str, expires_at_ms: int) -> None:
         """Record the durable credential chosen by the coordinator."""

@@ -14,9 +14,7 @@
     "query.current"
   ],
   "optional_capabilities": [
-    "query.drives"
-  ],
-  "test_receipt_paths": [
-    ".plan/work/M07-T03/evidence.md"
+    "query.drives",
+    "auth.revoke"
   ]
 }

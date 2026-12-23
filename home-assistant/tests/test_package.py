@@ -55,18 +55,6 @@ def test_package_has_no_command_or_service_surface() -> None:
     assert not forbidden.intersection(path.name for path in INTEGRATION.glob("*"))
 
 
-def test_embedded_retired_profile_matches_approved_bundle() -> None:
-    """Catch stale or partially copied public contract resources."""
-    profile = INTEGRATION / "profile" / "hub-http-v1" / "1.0.0"
-    sums = profile / "SHA256SUMS"
-    assert hashlib.sha256(sums.read_bytes()).hexdigest() == (
-        "b80d940e8edd15896c797f659dd76e08c8b2cf2229e8386d96342b1fa4c7d926"
-    )
-    for line in sums.read_text(encoding="utf-8").splitlines():
-        expected, relative = line.split("  ", maxsplit=1)
-        assert hashlib.sha256((profile / relative).read_bytes()).hexdigest() == expected
-
-
 def test_current_profile_client_and_compatibility_match_bundled_checksums() -> None:
     """Tie the advertised binding to every file in the served profile bundle."""
     compatibility = _load_json(ROOT / "compatibility" / "hub.json")
@@ -75,6 +63,10 @@ def test_current_profile_client_and_compatibility_match_bundled_checksums() -> N
     assert binding["revision"] == "1.3.0"
     assert f"{binding['id']}@{binding['revision']}" == PROFILE_ID
     profile = INTEGRATION / "profile" / binding["id"] / binding["revision"]
+    # A profile that the component does not speak must not ship with it.
+    assert [path.name for path in profile.parent.iterdir() if path.is_dir()] == [
+        binding["revision"]
+    ]
     sums = profile / "SHA256SUMS"
     assert (
         hashlib.sha256(sums.read_bytes()).hexdigest()

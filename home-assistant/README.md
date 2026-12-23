@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/magrathean-uk/magrathean-uk/main/assets/icons/tesatlas.png" width="96" height="96" alt="">
+  <img src="https://raw.githubusercontent.com/magrathean-uk/tesatlas-hub/main/docs/assets/tesatlas-hub-icon.png" width="96" height="96" alt="">
 </p>
 
 <h1 align="center">Tesatlas Home Assistant</h1>
@@ -19,13 +19,13 @@ Read-only vehicle sensors for Home Assistant, using the public Tesatlas Hub HTTP
 
 This checkout contains candidate version `2026.36.2`, bound to `hub-http-v1@1.3.0`. It has not been published through HACS. Do not install it on a production Home Assistant instance yet.
 
-The [compatibility record](compatibility/hub.json) records local synthetic HTTP and Home Assistant checks for the served 1.3.0 contract, not a live-Hub acceptance result. The later [development status](docs/development/archive/STATUS.json) records that the former runtime and external artifacts were removed. Historical results do not prove that a test installation is running or that this checkout works with a current real Hub. HA OS, real-data operation, replacement upgrades and broader platform acceptance are not established by that record.
+The [compatibility record](compatibility/hub.json) names the served 1.3.0 contract that the tests in this folder check with synthetic data. It is not a live-Hub acceptance result: it does not prove that this checkout works with a current real Hub, and it does not establish HA OS, real-data operation, replacement upgrades or broader platform acceptance.
 
 ## What it provides
 
 - Manual setup, invitation pairing, reauthentication and endpoint reconfiguration.
 - One polling coordinator per entry, with a 30-second interval, no overlapping refreshes and at most four current-state reads in flight.
-- Vehicle sensors for charge level, charging state, power and limit, range, odometer, activity, temperatures, lock state, software state and telemetry age.
+- Vehicle sensors for charge level, charging state, power and limit, range, odometer, activity, temperatures, lock state, software state and the time of the last telemetry.
 - Stable vehicle and entity identities, dynamic vehicle addition, and unavailable entities when a vehicle disappears.
 - Credential rotation and diagnostics that redact credentials, identities, endpoints and locations.
 
@@ -51,7 +51,11 @@ Use the entry's reauthentication flow with a fresh invitation when a credential 
 
 For an intentional certificate replacement, or to pin an existing unpinned entry, reconfigure with HTTPS and the Hub's lowercase 64-character certificate fingerprint. Verify and approve the displayed fingerprint, then enter a fresh invitation from the same Hub. The integration validates the new credential before updating the saved connection and preserves the entry identity. A connection failure during validation can retry the issued credential without claiming the invitation again; an expired or rejected replacement returns to fresh invitation entry.
 
-A temporary outage makes affected entities unavailable. An invalid answer for one vehicle affects only that vehicle, and a vehicle time more than five minutes in the future leaves only its telemetry age unknown. The integration retries with bounded backoff up to 300 seconds. Missing current-state values stay unknown. See [support](.github/SUPPORT.md) for setup and recovery checks.
+A temporary outage makes affected entities unavailable. An invalid answer for one vehicle affects only that vehicle, and a vehicle time more than five minutes in the future leaves only the time of its last telemetry unknown. The integration retries with bounded backoff up to 300 seconds. Missing current-state values stay unknown. See [support](.github/SUPPORT.md) for setup and recovery checks.
+
+When you remove the entry or pair it again, the integration asks the Hub to revoke the device that it no longer uses, so that a token in an old backup stops working. If the Hub is offline or does not confirm this, the log says so and the token stays valid until it expires: list the devices on the Hub with `tesatlas-hub control paired-devices` and end the old one with `tesatlas-hub control revoke-device <device id>`.
+
+The **Last telemetry** sensor replaces the former **Telemetry age** sensor, which wrote a new state at every poll. The old entity is removed when the integration starts, so change an automation or dashboard that uses it.
 
 Protect the whole Home Assistant configuration directory, including `core.config_entries`, as credential-bearing data. To roll back, stop Home Assistant and restore the matching configuration backup and component version before restarting. Older components may not understand a newer configuration schema.
 

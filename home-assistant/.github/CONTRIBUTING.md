@@ -24,10 +24,10 @@ Consider [Clean Development](https://github.com/magrathean-uk/clean-development)
 The documented product-owned format check is:
 
 ```sh
-uv run --locked ruff format --check custom_components tests/test_client.py tests/test_config_flow.py tests/test_coordinator.py tests/test_diagnostics.py tests/test_documentation.py tests/test_init.py tests/test_migration.py tests/test_models.py tests/test_package.py tests/test_sensor.py tests/helpers.py tests/conftest.py tests/integration/test_current_hub_client.py
+uv run --locked ruff format --check custom_components tests/test_client.py tests/test_config_flow.py tests/test_coordinator.py tests/test_diagnostics.py tests/test_documentation.py tests/test_init.py tests/test_migration.py tests/test_models.py tests/test_package.py tests/test_revocation.py tests/test_sensor.py tests/helpers.py tests/conftest.py tests/integration/test_current_hub_client.py
 ```
 
-The retained matrix harness has a separate historical format exception. This command does not establish full-tree formatting; do not reformat unrelated tooling as part of an integration change.
+This command does not establish full-tree formatting; do not reformat unrelated tooling as part of an integration change.
 
 ## Choose checks for the change
 
@@ -37,6 +37,7 @@ The retained matrix harness has a separate historical format exception. This com
 | HTTP validation, TLS or credential rotation | `tests/integration/test_current_hub_client.py`, `tests/test_coordinator.py` |
 | Entity values and dynamic vehicles | `tests/test_sensor.py`, `tests/test_models.py` |
 | Setup, unload or schema migration | `tests/test_init.py`, `tests/test_migration.py` |
+| Removal and device revocation | `tests/test_revocation.py` |
 | Redaction | `tests/test_diagnostics.py` |
 | Documentation and package layout | `tests/test_documentation.py`, `tests/test_package.py` |
 

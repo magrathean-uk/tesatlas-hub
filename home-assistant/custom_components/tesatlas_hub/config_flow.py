@@ -8,7 +8,12 @@ from datetime import UTC, datetime
 from typing import Any, override
 
 import voluptuous as vol
-from homeassistant.config_entries import SOURCE_REAUTH, ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+)
 from homeassistant.const import CONF_HOST
 from homeassistant.core import callback
 from homeassistant.helpers.selector import (
@@ -54,6 +59,7 @@ from .credentials import (
     validate_current_hub_credential,
 )
 from .models import HubEndpoint, HubInfo, PairingResult
+from .revocation import async_revoke_device
 
 
 def _endpoint_schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
@@ -295,6 +301,30 @@ class TesatlasHubConfigFlow(ConfigFlow, domain=DOMAIN):
             expires_at_ms=result.expires_at_ms,
         )
         return error if error is not None else self._issued_credential_error(result)
+
+    def _update_with_new_device(
+        self, entry: ConfigEntry, data_updates: dict[str, Any]
+    ) -> ConfigFlowResult:
+        """Save a validated new device, then revoke the one it replaces."""
+        replaced = dict(entry.data)
+        result = self.async_update_reload_and_abort(entry, data_updates=data_updates)
+        if (
+            CONF_ACCESS_TOKEN in replaced
+            and replaced[CONF_ACCESS_TOKEN] != data_updates[CONF_ACCESS_TOKEN]
+            and replaced.get(CONF_DEVICE_ID) != data_updates[CONF_DEVICE_ID]
+        ):
+            # The new connection has just proved its certificate and Hub identity;
+            # the saved one can be gone. An absent answer must not hold up the flow.
+            self.hass.async_create_task(
+                async_revoke_device(
+                    self.hass,
+                    replaced
+                    | data_updates
+                    | {CONF_ACCESS_TOKEN: replaced[CONF_ACCESS_TOKEN]},
+                ),
+                "tesatlas_hub revoke replaced device",
+            )
+        return result
 
     def _clear_replacement(self) -> None:
         self._replacement_endpoint = None
@@ -568,9 +598,9 @@ class TesatlasHubConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = error
             else:
                 self._pending_pairing_result = None
-                return self.async_update_reload_and_abort(
+                return self._update_with_new_device(
                     entry,
-                    data_updates={
+                    {
                         CONF_ACCESS_TOKEN: result.access_token,
                         CONF_DEVICE_ID: result.device_id,
                         CONF_TOKEN_EXPIRES_AT_MS: result.expires_at_ms,
@@ -810,7 +840,7 @@ class TesatlasHubConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_TOKEN_EXPIRES_AT_MS: result.expires_at_ms,
                 }
                 self._clear_replacement()
-                return self.async_update_reload_and_abort(entry, data_updates=updates)
+                return self._update_with_new_device(entry, updates)
         return self.async_show_form(
             step_id="reconfigure_validate", data_schema=VALIDATE_SCHEMA, errors=errors
         )

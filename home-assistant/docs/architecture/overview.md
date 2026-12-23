@@ -18,9 +18,11 @@ Keep HTTPS enabled. When TLS is selected, normal certificate and hostname valida
 
 Setup consumes pairing ID, secret and device name transiently. The config entry retains the endpoint, Hub and device identities, credential and expiry, but not invitation material. Candidate credentials are validated by an authenticated read before setup or reauthentication completes. The coordinator rotates credentials near expiry and stores the replacement before switching the active client to it.
 
+Removing the entry, or replacing its device through reauthentication or reconfiguration, revokes the device that is no longer used, because backups of the configuration can still hold its token. [revocation.py](../../custom_components/tesatlas_hub/revocation.py) does this only after the new credential is saved, over the connection that has just been validated, and only when the Hub has the expected identity and advertises `auth.revoke`. A 401 means that the device is already gone. Any other failure is logged and blocks neither the removal nor the new pairing.
+
 ## Entity lifecycle and diagnostics
 
-Vehicle IDs and sensor meanings form stable entity identities. New vehicles receive sensors; removed vehicles remain registered but unavailable. A missing current projection keeps the vehicle's values unknown. Numeric zero is preserved. Telemetry age uses `observed_at_ms`; a timestamp more than five minutes in the future is rejected.
+Vehicle IDs and sensor meanings form stable entity identities. New vehicles receive sensors; removed vehicles remain registered but unavailable. A missing current projection keeps the vehicle's values unknown. Numeric zero is preserved. The last telemetry time is `observed_at_ms`, so its state changes only when new telemetry arrives; a time more than five minutes in the future is shown as unknown.
 
 The sensor platform exposes only fields bound by the current profile. Legacy fixture models do not establish support for collector health, Fleet cost, backup age or data quality.
 

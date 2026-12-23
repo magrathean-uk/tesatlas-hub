@@ -31,9 +31,11 @@ from .client import (
     HubEndpointError,
     HubIdentityError,
     HubPairingError,
+    ProtocolContractUnavailable,
 )
 from .const import ROTATION_MAX_LIFETIME
 from .credentials import (
+    datetime_from_epoch_milliseconds,
     epoch_milliseconds,
     validate_access_token,
     validate_bearer,
@@ -54,6 +56,7 @@ _LOGGER = logging.getLogger(__name__)
 PROFILE_ID = "hub-http-v1@1.3.0"
 PROFILE_SHA256 = "28957c2dfcca9efeefc7d7fee230ef769ee3c73833e60e0b0769d93bcf8b7221"
 MAX_LIFETIME_REASON = ROTATION_MAX_LIFETIME
+REVOKE_CAPABILITY = "auth.revoke"
 MAX_RESPONSE_BYTES = 1_048_576
 MAX_CURRENT_READS = 4
 MAX_VEHICLES = 10_000
@@ -176,15 +179,17 @@ def _vehicle_summary(summary: Any) -> tuple[str, str]:
     return vehicle_id, display_name or "Tesla vehicle"
 
 
-def _telemetry_age(observed_at_ms: Any, now: datetime) -> int | None:
+def _observed_at(observed_at_ms: Any, now: datetime) -> datetime | None:
     if observed_at_ms is None:
         return None
     observed_at_ms = validate_epoch_milliseconds(observed_at_ms, "observed_at_ms")
-    age_ms = epoch_milliseconds(now) - observed_at_ms
-    if age_ms < -CLOCK_SKEW_SECONDS * 1000:
-        # Only the age is in doubt; the other values of this read are still good.
+    if observed_at_ms - epoch_milliseconds(now) > CLOCK_SKEW_SECONDS * 1000:
+        # Only the time is in doubt; the other values of this read are still good.
         return None
-    return max(0, age_ms // 1000)
+    try:
+        return datetime_from_epoch_milliseconds(observed_at_ms)
+    except OverflowError:
+        return None
 
 
 class CurrentHubClient:
@@ -252,6 +257,7 @@ class CurrentHubClient:
         authenticated: bool = False,
         pairing: bool = False,
         allow_not_found: bool = False,
+        no_content: bool = False,
         body: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         if authenticated and self._bearer_token is None:
@@ -283,6 +289,7 @@ class CurrentHubClient:
                     response,
                     pairing=pairing,
                     allow_not_found=allow_not_found,
+                    no_content=no_content,
                 )
         except HubAuthenticationError:
             raise
@@ -298,6 +305,7 @@ class CurrentHubClient:
         *,
         pairing: bool,
         allow_not_found: bool,
+        no_content: bool,
     ) -> dict[str, Any] | None:
         if 300 <= response.status < 400:
             raise HubEndpointError("Redirect responses are not accepted")
@@ -312,6 +320,10 @@ class CurrentHubClient:
             raise HubConnectionError(f"Tesatlas Hub returned HTTP {response.status}")
         if response.status < 200 or response.status >= 300:
             raise HubContractError(f"Unexpected Tesatlas Hub HTTP {response.status}")
+        if no_content:
+            if response.status != 204:
+                raise HubEndpointError("Tesatlas Hub did not confirm the request")
+            return None
         if (
             response.content_length is not None
             and response.content_length > MAX_RESPONSE_BYTES
@@ -540,6 +552,19 @@ class CurrentHubClient:
             reason=reason,
         )
 
+    async def async_revoke(self) -> None:
+        """Revoke the active device credential, so that no copy of it works."""
+        info = await self.async_probe()
+        if self._expected_hub_id is not None and info.hub_id != self._expected_hub_id:
+            raise HubIdentityError("Tesatlas Hub identity changed")
+        if REVOKE_CAPABILITY not in info.capabilities:
+            raise ProtocolContractUnavailable(
+                "Tesatlas Hub does not offer device revocation"
+            )
+        await self._async_json(
+            "POST", "/v1/device/revoke", authenticated=True, no_content=True
+        )
+
     def set_bearer(self, access_token: str, expires_at_ms: int) -> None:
         """Switch to a credential that Home Assistant has already persisted."""
         validate_bearer(
@@ -578,11 +603,12 @@ class CurrentHubClient:
             raise HubContractError("locked must be boolean or null")
         name = _optional_string(payload, "display_name") or name
         observed_at_ms = payload.get("observed_at_ms")
-        telemetry_age = _telemetry_age(observed_at_ms, self._now())
-        if telemetry_age is None and observed_at_ms is not None:
+        observed_at = _observed_at(observed_at_ms, self._now())
+        if observed_at is None and observed_at_ms is not None:
             self._warn_once(
-                "Tesatlas Hub reported a vehicle time in the future, so its telemetry "
-                "age is unknown. Check the clocks of the Hub and Home Assistant"
+                "Tesatlas Hub reported a vehicle time in the future or out of range, "
+                "so the time of its last telemetry is unknown. Check the clocks of "
+                "the Hub and Home Assistant"
             )
         return VehicleState(
             vehicle_id=vehicle_id,
@@ -601,7 +627,7 @@ class CurrentHubClient:
             else ("locked" if locked else "unlocked"),
             software_version=_optional_string(payload, "software_version"),
             software_update_state=_optional_string(payload, "software_update_status"),
-            telemetry_age_seconds=telemetry_age,
+            observed_at=observed_at,
         )
 
     async def async_close(self) -> None:

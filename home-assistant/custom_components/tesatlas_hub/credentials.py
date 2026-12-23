@@ -25,6 +25,11 @@ def epoch_milliseconds(now: datetime) -> int:
     return (now - _EPOCH) // _MILLISECOND
 
 
+def datetime_from_epoch_milliseconds(value: int) -> datetime:
+    """Convert a wire time exactly; raise OverflowError if a datetime cannot hold it."""
+    return _EPOCH + value * _MILLISECOND
+
+
 def validate_epoch_milliseconds(value: object, field_name: str) -> int:
     """Accept the full signed64 epoch-millisecond wire domain."""
     if isinstance(value, bool) or not isinstance(value, int):

@@ -451,7 +451,9 @@ async def test_snapshot_maps_current_fields_preserving_zero_null_and_no_sse(
     assert vehicle.charging_power_kw == 0.0
     assert vehicle.inside_temperature_c is None
     assert vehicle.access_state is None
-    assert vehicle.telemetry_age_seconds in {2, 3}
+    assert vehicle.observed_at == datetime.fromtimestamp(0, UTC) + timedelta(
+        milliseconds=observed_at_ms
+    )
     assert paths == [
         "/.well-known/teslatlas-hub",
         "/v1/vehicles",
@@ -816,7 +818,7 @@ async def test_unauthorized_vehicle_list_is_typed_authentication_failure(
         await client.async_snapshot()
 
 
-async def test_future_observation_outside_clock_skew_has_an_unknown_age(
+async def test_future_observation_outside_clock_skew_has_an_unknown_time(
     hass: HomeAssistant,
     aiohttp_server,
     caplog: pytest.LogCaptureFixture,
@@ -845,7 +847,7 @@ async def test_future_observation_outside_clock_skew_has_an_unknown_age(
 
     for _ in range(2):
         vehicle = (await client.async_snapshot()).vehicles[VEHICLE_ID]
-        assert vehicle.telemetry_age_seconds is None
+        assert vehicle.observed_at is None
         assert vehicle.state_of_charge == 0
         assert vehicle.current_read_failed is False
     assert caplog.text.count("vehicle time in the future") == 1
@@ -929,7 +931,7 @@ async def test_missing_current_observation_keeps_vehicle_with_unknown_values(
 
     snapshot = await client.async_snapshot()
     assert snapshot.vehicles[VEHICLE_ID].state_of_charge is None
-    assert snapshot.vehicles[VEHICLE_ID].telemetry_age_seconds is None
+    assert snapshot.vehicles[VEHICLE_ID].observed_at is None
     assert snapshot.vehicles[VEHICLE_ID].current_read_failed is False
 
 

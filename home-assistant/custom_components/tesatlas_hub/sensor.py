@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from math import isfinite
 from typing import Final, override
 
@@ -19,7 +20,6 @@ from homeassistant.const import (
     UnitOfLength,
     UnitOfPower,
     UnitOfTemperature,
-    UnitOfTime,
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
@@ -45,7 +45,7 @@ class HubSensorDescription(SensorEntityDescription):
 class VehicleSensorDescription(SensorEntityDescription):
     """Describe one vehicle-level sensor value."""
 
-    value_fn: Callable[[VehicleState], StateType]
+    value_fn: Callable[[VehicleState], StateType | datetime]
 
 
 HUB_SENSOR_DESCRIPTIONS: Final = ()
@@ -55,6 +55,7 @@ RETIRED_SENSOR_KEYS: Final = {
     "hub_fleet_cost",
     "hub_backup_age",
     "data_quality",
+    "telemetry_age",
 }
 
 VEHICLE_SENSOR_DESCRIPTIONS: Final = (
@@ -141,13 +142,12 @@ VEHICLE_SENSOR_DESCRIPTIONS: Final = (
         value_fn=lambda vehicle: vehicle.software_update_state,
     ),
     VehicleSensorDescription(
-        key="telemetry_age",
-        translation_key="telemetry_age",
-        device_class=SensorDeviceClass.DURATION,
-        native_unit_of_measurement=UnitOfTime.SECONDS,
-        state_class=SensorStateClass.MEASUREMENT,
+        # The time itself and not an age, which would be a new state at every poll.
+        key="last_telemetry",
+        translation_key="last_telemetry",
+        device_class=SensorDeviceClass.TIMESTAMP,
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda vehicle: vehicle.telemetry_age_seconds,
+        value_fn=lambda vehicle: vehicle.observed_at,
     ),
 )
 
@@ -217,7 +217,7 @@ class TesatlasVehicleSensor(TesatlasCoordinatorEntity, SensorEntity):
 
     @property
     @override
-    def native_value(self) -> StateType:
+    def native_value(self) -> StateType | datetime:
         """Return the latest immutable vehicle value."""
         vehicle = self.coordinator.data.vehicles.get(self._vehicle_id)
         if vehicle is None:

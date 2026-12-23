@@ -2,7 +2,7 @@
 
 [compose.yaml](../../compose.yaml) is a minimal Linux Container example. It pins `ghcr.io/home-assistant/home-assistant:2026.8.3`, persists `ha-config`, mounts the component read-only and allows 60 seconds for shutdown. It is intended for isolated evaluation of this candidate.
 
-The selected Debian 13 ARM64 lane has historical synthetic acceptance evidence, which is not a general support claim. The [later status record](../development/archive/STATUS.json) says the former runtime was removed. These instructions do not imply that it still exists.
+The example was written for the selected Debian 13 ARM64 lane. That is not a general support claim, and no acceptance record for a Container installation is kept here.
 
 ## Prepare an isolated installation
 
@@ -13,7 +13,7 @@ docker version
 docker compose version
 mkdir -p ha-config/custom_components
 test -f custom_components/tesatlas_hub/manifest.json
-test -f custom_components/tesatlas_hub/profile/hub-http-v1/1.0.0/profile.json
+test -f custom_components/tesatlas_hub/profile/hub-http-v1/1.3.0/profile.json
 docker compose config --quiet
 ```
 
@@ -32,7 +32,7 @@ SSL_CERT_FILE: /config/tesatlas-private/ca-bundle.pem
 REQUESTS_CA_BUNDLE: /config/tesatlas-private/ca-bundle.pem
 ```
 
-The recorded Home Assistant 2026.8.3 setup uses `REQUESTS_CA_BUNDLE` for its managed HTTP context. Setting only `SSL_CERT_FILE` for a command-line probe does not establish that Home Assistant trusts the Hub. Do not replace the host trust store or use a bundle that drops the public roots.
+Home Assistant 2026.8.3 uses `REQUESTS_CA_BUNDLE` for its managed HTTP context. Setting only `SSL_CERT_FILE` for a command-line probe does not establish that Home Assistant trusts the Hub. Do not replace the host trust store or use a bundle that drops the public roots.
 
 After reviewing the configuration:
 
@@ -74,6 +74,4 @@ To roll back, stop the service and restore the matching component and configurat
 
 Container installations are self-managed and do not include Home Assistant OS Supervisor apps. This integration does not create a native macOS service or provision a guest. A Mac may use a separately selected, operator-managed Home Assistant runtime; reachability alone is not pairing or lifecycle acceptance.
 
-The retained `tools/mac-consumer-forward` and `tools/mac-hub-forward` helpers belong to historical private runtime arrangements. They do not provision Home Assistant. Inspect their arguments and the current runtime ownership before using them; old defaults do not identify a currently available guest.
-
-The historical Container receipt covered pairing, scheduled refresh, outage recovery, reauthentication and lifecycle checks against synthetic data. Fresh acceptance must identify the exact component, image, Hub profile and runtime. It must not inherit claims from a deleted environment.
+An acceptance of a Container installation must identify the exact component, image, Hub profile and runtime.
