@@ -2281,8 +2281,8 @@ impl HubStore {
     /// the immutable pack. Callers retain immutable pack chunks before this call.
     /// All production V2 publishers must use this entry point; a later delta must
     /// never infer account, generation, or selected car from mutable local state.
-    /// Its producers publish the store's own materialised history (the
-    /// collector and terrain), which the seam guard does not refuse.
+    /// Its producer, the collector, publishes the store's own materialised
+    /// history, which the seam guard does not refuse.
     pub fn finalize_import_snapshot_with_binding(
         &self,
         manifest: &SyncManifest,

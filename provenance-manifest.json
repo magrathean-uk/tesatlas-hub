@@ -628,7 +628,6 @@
         "src/api/server/tests/server_limits.rs",
         "src/api/server/tests/stable_chunks.rs",
         "src/api/server/tests/vehicle_grants.rs",
-        "src/api/server/tests/request_isolation.rs",
         "src/collection/current_state/b3_c6_c1_tests.rs",
         "src/collection/current_state/http_serializers.rs",
         "src/collection/source_db_current.rs",

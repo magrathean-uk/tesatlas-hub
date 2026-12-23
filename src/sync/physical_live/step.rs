@@ -122,7 +122,8 @@ fn root_table(kind: &str) -> &'static str {
 pub(crate) enum PrepareOutcome {
     Nothing,
     Step(Box<PreparedLiveStep>),
-    NeedsRotation(RotationReason),
+    /// The overlay folds the live rows whatever the reason; tests check it.
+    NeedsRotation(#[allow(dead_code)] RotationReason),
 }
 
 type Key = (&'static str, i64);

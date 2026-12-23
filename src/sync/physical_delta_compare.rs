@@ -57,6 +57,7 @@ pub(crate) enum PhysicalCompareError {
 /// Drop closes and removes the private scratch database, including on error.
 pub(crate) struct PhysicalDeltaComparison {
     connection: Connection,
+    #[allow(dead_code)] // Held so that its drop removes the file; only tests read it.
     scratch: NamedTempFile,
 }
 

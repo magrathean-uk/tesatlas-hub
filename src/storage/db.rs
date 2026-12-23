@@ -454,11 +454,6 @@ pub(crate) struct StoreCounts {
 
 #[cfg(test)]
 impl StoreCounts {
-    /// Every connection this store opened, writable or read-only.
-    pub(crate) fn opens(self) -> usize {
-        self.writable_opens + self.read_only_opens
-    }
-
     /// Both registration implementations together.
     pub(crate) fn registration_calls(self) -> usize {
         self.source_registration_calls + self.vehicle_registration_calls
