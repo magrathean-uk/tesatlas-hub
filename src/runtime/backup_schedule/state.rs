@@ -38,6 +38,11 @@ pub struct ScheduleState {
     /// The refusal code of the latest attempt; absent when it succeeded.
     #[serde(default)]
     pub last_failure_code: Option<String>,
+    /// When the latest attempt failed, so a restart keeps the same retry
+    /// wait. Left out of the file unless a failure is current: an earlier
+    /// build refuses a field it does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failure_finished_ms: Option<i64>,
     /// Failed scheduled attempts since the last successful backup.
     #[serde(default)]
     pub consecutive_scheduled_failures: u32,
