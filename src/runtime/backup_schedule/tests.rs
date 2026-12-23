@@ -164,6 +164,137 @@ fn backup_schedule_a_failed_run_retries_after_the_retry_wait_and_keeps_its_code(
     assert_eq!(schedule.last().last_failure_code, None);
 }
 
+/// Moves its clock on by `takes_ms` during each run, then fails.
+struct SlowFailure {
+    clock: Arc<std::sync::atomic::AtomicI64>,
+    takes_ms: i64,
+}
+
+impl BackupRunner for SlowFailure {
+    fn run(&self, _job: &BackupJob) -> Result<Value, OperatorRefusal> {
+        self.clock.fetch_add(self.takes_ms, Ordering::SeqCst);
+        Err(OperatorRefusal::new(BACKUP_FAILED, "the destination went away"))
+    }
+}
+
+#[test]
+fn backup_schedule_a_run_that_fails_after_the_retry_wait_is_still_followed_by_a_pause() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = settings(true);
+    let started = s.startup_delay_ms;
+    let finished = started + s.retry_ms + HOUR;
+    let clock = Arc::new(std::sync::atomic::AtomicI64::new(started));
+    let runner = Arc::new(SlowFailure {
+        clock: Arc::clone(&clock),
+        takes_ms: finished - started,
+    });
+    let schedule = scheduler(s.clone(), runner, dir.path(), 0);
+    let outcome = schedule.shared.tick(started, &|| clock.load(Ordering::SeqCst));
+    assert!(matches!(outcome, Tick::Ran(Err(_))), "{outcome:?}");
+    assert_eq!(schedule.last().last_attempt_ms, Some(started));
+    let due = finished + s.retry_ms;
+    assert!(matches!(schedule.tick(finished), Tick::NotDue { wait_ms } if wait_ms == s.retry_ms));
+    drop(schedule);
+
+    // A restart keeps the same wait.
+    let script = Arc::new(Script::default());
+    let restarted = scheduler(s, script.clone(), dir.path(), finished);
+    assert!(matches!(restarted.tick(due - 1), Tick::NotDue { wait_ms: 1 }));
+    assert_eq!(script.count(), 0);
+    assert!(matches!(restarted.tick(due), Tick::Ran(Ok(()))));
+    // An earlier build refuses a field it does not know, so a healthy
+    // schedule writes none.
+    let text = fs::read_to_string(dir.path().join(state::STATE_FILE)).unwrap();
+    assert!(!text.contains("last_failure_finished_ms"), "{text}");
+}
+
+#[test]
+fn backup_schedule_a_clock_set_back_during_a_failed_run_keeps_the_retry_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = settings(true);
+    let (started, finished) = (27 * HOUR, 3 * HOUR);
+    let recorded = ScheduleState {
+        last_attempt_ms: Some(20 * HOUR),
+        last_success_ms: Some(20 * HOUR),
+        ..ScheduleState::default()
+    };
+    state::store(&dir.path().join(state::STATE_FILE), &recorded).unwrap();
+    let clock = Arc::new(std::sync::atomic::AtomicI64::new(started));
+    let runner = Arc::new(SlowFailure {
+        clock: Arc::clone(&clock),
+        takes_ms: finished - started,
+    });
+    let schedule = scheduler(s.clone(), runner, dir.path(), started);
+    let outcome = schedule.shared.tick(started, &|| clock.load(Ordering::SeqCst));
+    assert!(matches!(outcome, Tick::Ran(Err(_))), "{outcome:?}");
+    let due = finished + s.retry_ms;
+    assert_eq!(schedule.status_at(finished)["nextRunMs"], due);
+    assert!(matches!(schedule.tick(due - 1), Tick::NotDue { wait_ms: 1 }));
+    drop(schedule);
+
+    // A restart keeps the same wait.
+    let script = Arc::new(Script::default());
+    let restarted = scheduler(s, script.clone(), dir.path(), finished);
+    assert!(matches!(restarted.tick(due - 1), Tick::NotDue { wait_ms: 1 }));
+    assert_eq!(script.count(), 0);
+    assert!(matches!(restarted.tick(due), Tick::Ran(Ok(()))));
+}
+
+#[test]
+fn backup_schedule_a_manual_run_to_another_folder_leaves_a_failing_schedule_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = Arc::new(Script::default());
+    let s = settings(true);
+    let first = s.startup_delay_ms;
+    let schedule = scheduler(s.clone(), script.clone(), dir.path(), 0);
+    script.next(Err(OperatorRefusal::new(BACKUP_FAILED, "the destination is full")));
+    assert!(matches!(schedule.tick(first), Tick::Ran(Err(_))));
+    let failing = schedule.last();
+    let status = schedule.status_at(first);
+
+    let report = schedule
+        .run_now(Some(Path::new("/elsewhere")), None)
+        .expect("manual run to another folder");
+    assert_eq!(report["generation"], "generation-1");
+    assert_eq!(schedule.last(), failing);
+    assert_eq!(schedule.status_at(first), status);
+    script.next(Err(OperatorRefusal::new(BACKUP_CANCELLED, "cancelled")));
+    assert!(schedule.run_now(Some(Path::new("/elsewhere")), None).is_err());
+    assert_eq!(schedule.status_at(first), status);
+    assert!(matches!(schedule.tick(first + s.retry_ms), Tick::Ran(Ok(()))));
+
+    // The configured folder, when it is named, is still the schedule's own.
+    script.next(Ok(json!({"generation": "named"})));
+    schedule
+        .run_now(Some(Path::new("/backup/destination")), None)
+        .expect("manual run to the configured folder");
+    assert_eq!(schedule.last().last_generation.as_deref(), Some("named"));
+    let kept: Vec<_> = script.jobs.lock().unwrap().iter().map(|job| job.keep).collect();
+    assert_eq!(kept, [s.keep, None, None, s.keep, s.keep]);
+}
+
+#[test]
+fn backup_schedule_a_manual_run_that_names_the_configured_folder_in_another_way_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("disk/backups")).unwrap();
+    std::fs::create_dir(dir.path().join("disk/other")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("disk"), dir.path().join("link")).unwrap();
+    let script = Arc::new(Script::default());
+    let mut s = settings(true);
+    s.destination = Some(dir.path().join("disk/backups"));
+    let schedule = scheduler(s.clone(), script.clone(), dir.path(), 0);
+    schedule
+        .run_now(Some(&dir.path().join("link/backups")), None)
+        .expect("the configured folder under another name");
+    assert_eq!(schedule.last().last_generation.as_deref(), Some("generation-0"));
+    schedule
+        .run_now(Some(&dir.path().join("link/other")), None)
+        .expect("another folder");
+    assert_eq!(schedule.last().last_generation.as_deref(), Some("generation-0"));
+    let kept: Vec<_> = script.jobs.lock().unwrap().iter().map(|job| job.keep).collect();
+    assert_eq!(kept, [s.keep, None]);
+}
+
 #[test]
 fn backup_schedule_failure_run_counts_retries_and_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();

@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Help bij Tesatlas Hub";
 "hub.AppDelegate.227.53" = "Lokale Hub-ontwikkelconfiguratie is afgewezen.";
 "hub.AppDelegate.229.54" = "Sluit af";
-"hub.AppDelegate.332.71" = "In Overzicht zie je in één oogopslag de status van de Hub. Bij Voertuigen staan de status en opdrachten. Activiteit bundelt recente gebeurtenissen; Instellingen bevat verbindingen, diagnostiek, imports en servicedetails.";
+"hub.AppDelegate.332.71" = "In Overzicht zie je in één oogopslag de status van de Hub. Activiteit bundelt recente gebeurtenissen; Instellingen bevat verbindingen, diagnostiek, imports en servicedetails.";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "Licentie bekijken";
 "hub.AppDelegate.349.76" = "Bijbehorende broncode";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub is klaar";
 "hub.OnboardingWindowController.602.1926" = "Je eigen Tesla-telemetrieverzamelaar draait privé op deze Mac.";
 "hub.OnboardingWindowController.604.1927" = "Stel een nieuwe Hub in of importeer je geschiedenis vanuit de bronapplicatie.";
-"hub.OnboardingWindowController.606.1928" = "Meld je om te beginnen aan met je Tesla-eigenaarsaccount. Fleet Telemetry is beschikbaar als je dat liever gebruikt.";
+"hub.OnboardingWindowController.606.1928" = "Meld je om te beginnen aan met je Tesla-eigenaarsaccount.";
 "hub.OnboardingWindowController.608.1929" = "Maak een Tesla Fleet-app aan en plak de bijbehorende toegangsgegevens hieronder.";
 "hub.OnboardingWindowController.612.1931" = "Verbind met je bronapplicatie-server om de voertuiggeschiedenis te importeren.";
 "hub.OnboardingWindowController.614.1932" = "Controleren of alles goed is ingesteld.";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hub is niet gestart en het verwijderen van de onvoltooide start is mislukt: %1$@ Klik op ‘Verbinden met Tesla’ om het verwijderen af te ronden.";
 
 "hub.signIn.idle.title" = "Hub is ingesteld en draait op deze Mac";
-"hub.signIn.idle.detail" = "Aanmelden bij Tesla kan alleen tijdens een verzamelvenster en je krijgt een melding wanneer er een opent. Als je dit venster sluit, blijft Hub draaien.";
+"hub.signIn.idle.detail" = "Aanmelden bij Tesla kan alleen tijdens een verzamelvenster. Als je dit venster sluit, blijft Hub draaien.";
 "hub.signIn.pageSubtitle" = "Meld je aan bij Tesla terwijl een verzamelvenster open is.";
 "hub.signIn.privacy" = "Je Tesla-wachtwoord gaat alleen naar Tesla. Hub bewaart een eigen login, versleuteld op deze Mac.";
 "hub.signIn.fleetDetail" = "De officiële streaming-API van Tesla, met je eigen Fleet API-app.";

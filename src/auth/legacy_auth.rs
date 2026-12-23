@@ -37,12 +37,11 @@ use state::AuthStop;
 pub use vocabulary::{
     ConfigurationReason, LoadFailureState, RefusalReason, RetryReason, SignOutReason,
 };
-pub(crate) use wire::build_auth_client;
+pub(crate) use wire::{AUTH_CONNECT_TIMEOUT, build_auth_client};
 #[cfg(test)]
 pub(crate) use wire::{
-    AUTH_CONNECT_TIMEOUT, AUTH_TOTAL_TIMEOUT, AnswerBody, Exchange, HUB_USER_AGENT,
-    MAX_TOKEN_RESPONSE_BYTES, REFRESH_REQUEST_HEADERS, RawAnswer,
-    auth_client_builder_with_timeouts,
+    AUTH_TOTAL_TIMEOUT, AnswerBody, Exchange, HUB_USER_AGENT, MAX_TOKEN_RESPONSE_BYTES,
+    REFRESH_REQUEST_HEADERS, RawAnswer, auth_client_builder_with_timeouts,
 };
 
 // This exists only in libtest builds. The parent characterisation test starts
@@ -133,6 +132,9 @@ pub enum LegacyAuthError {
     /// R7: Tesla mode with `token_url` set.
     #[error("legacy auth token url is not allowed in this mode")]
     TokenUrlNotAllowed,
+    /// Provider mode with a stored login that Tesla issued.
+    #[error("the stored Tesla login is not sent to a provider; set collector.owner_api_base_url back to Tesla's address to collect with it")]
+    TeslaLoginInProviderMode,
     /// R45 row 8: the refresh token is dead.
     #[error("legacy refresh token was rejected")]
     RefreshTokenRejected,
@@ -184,6 +186,7 @@ impl LegacyAuthError {
             Self::InvalidIssuer => Some(ConfigurationReason::IssuerNotAllowed),
             Self::TokenUrlInvalid => Some(ConfigurationReason::TokenUrlInvalid),
             Self::TokenUrlNotAllowed => Some(ConfigurationReason::TokenUrlNotAllowed),
+            Self::TeslaLoginInProviderMode => Some(ConfigurationReason::TeslaLoginInProviderMode),
             _ => None,
         }
     }
@@ -735,6 +738,7 @@ mod n1_src_auth_legacy_auth_rs_display_tests {
                 LegacyAuthError::RegionRequired => (),
                 LegacyAuthError::TokenUrlInvalid => (),
                 LegacyAuthError::TokenUrlNotAllowed => (),
+                LegacyAuthError::TeslaLoginInProviderMode => (),
                 LegacyAuthError::RefreshTokenRejected => (),
                 LegacyAuthError::ClientRefused => (),
                 LegacyAuthError::OwnerApiRefused { .. } => (),
@@ -769,6 +773,7 @@ mod n1_src_auth_legacy_auth_rs_display_tests {
         check_legacy_auth_error(LegacyAuthError::RegionRequired);
         check_legacy_auth_error(LegacyAuthError::TokenUrlInvalid);
         check_legacy_auth_error(LegacyAuthError::TokenUrlNotAllowed);
+        check_legacy_auth_error(LegacyAuthError::TeslaLoginInProviderMode);
         check_legacy_auth_error(LegacyAuthError::RefreshTokenRejected);
         check_legacy_auth_error(LegacyAuthError::ClientRefused);
         check_legacy_auth_error(LegacyAuthError::OwnerApiRefused { reason: example() });

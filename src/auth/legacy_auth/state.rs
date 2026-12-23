@@ -182,12 +182,13 @@ const ALL_SIGN_OUT_REASONS: [SignOutReason; 7] = [
 
 const ALL_REFUSAL_REASONS: [RefusalReason; 2] = [RefusalReason::OwnerApi, RefusalReason::Client];
 
-const ALL_CONFIGURATION_REASONS: [ConfigurationReason; 5] = [
+const ALL_CONFIGURATION_REASONS: [ConfigurationReason; 6] = [
     ConfigurationReason::RegionConflict,
     ConfigurationReason::RegionRequired,
     ConfigurationReason::IssuerNotAllowed,
     ConfigurationReason::TokenUrlInvalid,
     ConfigurationReason::TokenUrlNotAllowed,
+    ConfigurationReason::TeslaLoginInProviderMode,
 ];
 
 impl StatusReason {

@@ -283,11 +283,11 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
     private let backButton = HubActionButton(title: HubL10n.text("hub.HubUtilityWindow.24.1603", fallback: "Back"), target: nil, action: nil)
     private let cancelButton = HubActionButton(title: HubL10n.text("hub.ImportSheetController.112.1706", fallback: "Cancel"), target: nil, action: nil)
     private let spinner = NSProgressIndicator()
-    private let migrationSpinner = NSProgressIndicator()
     private let migrationProgress = NSProgressIndicator()
     private let migrationProgressCaption = NSTextField(labelWithString: "")
     private var migrationProgressPhase: String?
     private let footerSpinner = NSProgressIndicator()
+    private let footerStatus = NSTextField(labelWithString: "")
     private var continueWidthConstraint: NSLayoutConstraint?
     private var continueHeightConstraint: NSLayoutConstraint?
     private var backWidthConstraint: NSLayoutConstraint?
@@ -387,6 +387,9 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
     private var lifecycleObservation: HubLifecycleAuthority.Observation?
     private var connectedMigrationIdentity: String?
     private let historyFirstRun: Bool
+    /// The window opened straight on the history form, with no page before it. Reached from
+    /// Welcome instead, the form offers Back and the switch to the server connection.
+    private var historyOpensDirectly: Bool
     private var onboardingContainer: HubOnboardingContainerView!
     private var onboardingToolbar: HubOnboardingToolbar?
     private var renderedStep: Int?
@@ -414,6 +417,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
             && (initialRoute == nil || initialRoute == .welcome)
             && controller.offersHistoryFirstRun
         self.historyFirstRun = historyFirstRun
+        self.historyOpensDirectly = historyFirstRun
         self.previewRoute = effectivePreviewRoute
         self.dismissalPolicy = dismissalPolicy
         self.closesWindowOnCancel = closesWindowOnCancel
@@ -660,6 +664,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
             return
         }
         state = HubFleetOnboarding.offered(Self.initialState(route: route))
+        historyOpensDirectly = false
         errorMessage = nil
         errorFromWindowCheck = false
         signInIdle = false
@@ -920,7 +925,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         case .fleet: return fleetPageTitle
         case .legacy: return HubL10n.text("hub.OnboardingWindowController.592.1921", fallback: "Sign in with Tesla")
         case .migration:
-            return historyFirstRun
+            return historyFirstRun && migrationUseLocalHistory.state == .on
                 ? HubL10n.text("hub.historySetup.heading", fallback: "Connect history")
                 : HubL10n.text("hub.OnboardingWindowController.593.1922", fallback: "Import History…")
         case .verify: return HubL10n.text("hub.OnboardingWindowController.594.1923", fallback: "Checking your Hub")
@@ -935,13 +940,13 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         case .choose:
             return HubL10n.text("hub.OnboardingWindowController.604.1927", fallback: "Set up a fresh Hub or bring your history over from the source application.")
         case .provider:
-            return HubL10n.text("hub.OnboardingWindowController.606.1928", fallback: "Sign in with your Tesla owner account to start. Fleet Telemetry is available if you prefer it.")
+            return HubL10n.text("hub.OnboardingWindowController.606.1928", fallback: "Sign in with your Tesla owner account to start.")
         case .fleet:
             return fleetPageSubtitle
         case .legacy:
             return HubL10n.text("hub.signIn.pageSubtitle", fallback: "Sign in with Tesla while a collection window is open.")
         case .migration:
-            return historyFirstRun
+            return historyFirstRun && migrationUseLocalHistory.state == .on
                 ? HubL10n.text("hub.historySetup.subtitle", fallback: "Keep your source recorder running. Connect to its PostgreSQL database with a read-only account.")
                 : HubL10n.text("hub.OnboardingWindowController.612.1931", fallback: "Connect to your source application server to import its vehicle history.")
         case .verify:
@@ -1132,7 +1137,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
     private func signInIdleNotice() -> NSView {
         noticeView(symbol: "checkmark.circle.fill", tone: .success,
                    title: HubL10n.text("hub.signIn.idle.title", fallback: "Hub is set up and running on this Mac"),
-                   message: HubL10n.text("hub.signIn.idle.detail", fallback: "Tesla sign-in opens only during a collection window, and you will be told when one opens. Closing this window leaves Hub running."),
+                   message: HubL10n.text("hub.signIn.idle.detail", fallback: "Tesla sign-in opens only during a collection window. Closing this window leaves Hub running."),
                    identifier: "onboarding.signin.idle")
     }
 
@@ -1316,7 +1321,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         let note = NSTextField(wrappingLabelWithString:
             HubL10n.text("hub.OnboardingWindowController.888.1990", fallback: "History only. Hub will not inspect or import Tesla credentials. Collection remains off. The database schema can be checked; the source application version remains unknown."))
         note.maximumNumberOfLines = 0
-        let introduction: [NSView] = historyFirstRun ? [] : [sourceImportIntroduction(), migrationUseLocalHistory]
+        let introduction: [NSView] = historyOpensDirectly ? [] : [sourceImportIntroduction(), migrationUseLocalHistory]
         let sourceLabel = historyFirstRun
             ? HubL10n.text("hub.historySetup.sourceLabel", fallback: "PostgreSQL URL")
             : HubL10n.text("hub.OnboardingWindowController.891.1991", fallback: "Local PostgreSQL source")
@@ -1337,6 +1342,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
             configureFlatButton(guide)
             content.append(guide)
         }
+        migrationVersionAcknowledgement.setAccessibilityLabel(localHistoryAcknowledgement)
         content.append(wrappingCheckbox(migrationVersionAcknowledgement, title: localHistoryAcknowledgement))
         let stack = NSStackView(views: content)
         stack.orientation = .vertical
@@ -1347,7 +1353,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
             stack.addArrangedSubview(sourceStatusRow(compatibility))
             addSourceGuidance(compatibility, to: stack)
         }
-        migrationKeyViews = (historyFirstRun ? [] : [migrationUseLocalHistory])
+        migrationKeyViews = (historyOpensDirectly ? [] : [migrationUseLocalHistory])
             + [migrationSource, migrationCarID, migrationPasswordFile, choosePassword, migrationVersionAcknowledgement]
         return withError(stack)
     }
@@ -1355,14 +1361,14 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
     private func connectedMigrationBody(_ session: SourceServerImportSession) -> NSView {
         migrationConnectButton = nil
         let host = migrationServer.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        var views: [NSView] = [sourceImportIntroduction(), migrationSuccessCard(host: host)]
+        var views: [NSView] = [sourceImportIntroduction(),
+                               migrationSuccessCard(host: host, readyToImport: compatibility?.mayImport == true)]
         if let version = session.sourceVersion {
             views.append(featureRow(HubL10n.format("hub.OnboardingWindowController.915.1997", fallback: "Source application %1$@", arguments: [String(describing: version)]), "info.circle", color: HubPalette.mutedForeground))
         }
-        views.append(wrappingCheckbox(
-            migrationVersionAcknowledgement,
-            title: HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.5.0 or later and will not be updated during the import.")
-        ))
+        let acknowledgement = HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.5.0 or later and will not be updated during the import.")
+        migrationVersionAcknowledgement.setAccessibilityLabel(acknowledgement)
+        views.append(wrappingCheckbox(migrationVersionAcknowledgement, title: acknowledgement))
         migrationKeyViews = [migrationVersionAcknowledgement]
 
         if busyOperation == .checkingCompatibility {
@@ -1375,6 +1381,14 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
             views.append(checking)
         } else if compatibility?.mayImport == true {
             views.append(featureRow(HubL10n.text("hub.OnboardingWindowController.292.1862", fallback: "Ready to import."), "checkmark.circle", color: HubPalette.success))
+        } else if let compatibility {
+            let refusal = NSStackView(views: [sourceStatusRow(compatibility)])
+            refusal.orientation = .vertical
+            refusal.alignment = .leading
+            refusal.spacing = 8
+            for view in refusal.arrangedSubviews { view.widthAnchor.constraint(equalTo: refusal.widthAnchor).isActive = true }
+            addSourceGuidance(compatibility, to: refusal)
+            views.append(refusal)
         }
         if compatibility?.mayImport == true {
             views.append(sourceStopRow())
@@ -1459,11 +1473,11 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         migrationConnectButton = nil
         migrationKeyViews = []
         var views: [NSView] = []
-        if busyOperation == .takingOver {
+        if let busyOperation, busyOperation == .takingOver || busyOperation == .checkingSourceStopped {
             spinner.style = .spinning
             spinner.controlSize = .small
             spinner.startAnimation(nil)
-            let running = NSStackView(views: [spinner, NSTextField(labelWithString: BusyOperation.takingOver.message)])
+            let running = NSStackView(views: [spinner, NSTextField(labelWithString: busyOperation.message)])
             running.spacing = 8
             running.alignment = .centerY
             views.append(running)
@@ -1521,7 +1535,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         migrationConnectButton = nil
         migrationKeyViews = [migrationVersionAcknowledgement]
         let stack = NSStackView(views: [
-            migrationSuccessCard(host: migrationServer.stringValue),
+            migrationSuccessCard(host: migrationServer.stringValue, readyToImport: true),
             wrappingCheckbox(
                 migrationVersionAcknowledgement,
                 title: HubL10n.text("hub.import.ackRelease", fallback: "I confirm that the source application is at release 4.5.0 or later and will not be updated during the import.")
@@ -1536,7 +1550,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         return stack
     }
 
-    private func migrationSuccessCard(host: String) -> NSView {
+    private func migrationSuccessCard(host: String, readyToImport: Bool) -> NSView {
         let icon = NSImageView(image: symbolImage("checkmark.circle", description: nil))
         icon.setAccessibilityElement(false)
         icon.image = icon.image?.withSymbolConfiguration(
@@ -1550,7 +1564,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         let detail = NSTextField(labelWithString: HubL10n.text("hub.OnboardingWindowController.985.2009", fallback: "Found a source database ready to import."))
         detail.font = HubTypography.body
         detail.textColor = HubPalette.mutedForeground
-        let copy = NSStackView(views: [title, detail])
+        let copy = NSStackView(views: readyToImport ? [title, detail] : [title])
         copy.orientation = .vertical
         copy.alignment = .leading
         copy.spacing = 2
@@ -1939,11 +1953,19 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         configureFlatButton(logs)
         logs.controlSize = .regular
         footerLogsButton = logs
+        footerStatus.identifier = NSUserInterfaceItemIdentifier("onboarding.footer-status")
+        footerStatus.font = HubTypography.body
+        footerStatus.textColor = HubPalette.mutedForeground
+        footerStatus.lineBreakMode = .byTruncatingTail
+        footerStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let status = NSStackView(views: [footerSpinner, footerStatus])
+        status.spacing = 8
+        status.alignment = .centerY
         let footer = NSView()
         let leading = NSStackView(views: [backButton, cancelButton])
         leading.spacing = 8
         leading.alignment = .centerY
-        for view in [leading, continueButton, logs] {
+        for view in [leading, continueButton, logs, status] {
             view.translatesAutoresizingMaskIntoConstraints = false
             footer.addSubview(view)
             view.centerYAnchor.constraint(equalTo: footer.centerYAnchor).isActive = true
@@ -1954,7 +1976,9 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
             continueButton.centerXAnchor.constraint(equalTo: footer.centerXAnchor),
             logs.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
             leading.trailingAnchor.constraint(lessThanOrEqualTo: continueButton.leadingAnchor, constant: -8),
-            logs.leadingAnchor.constraint(greaterThanOrEqualTo: continueButton.trailingAnchor, constant: 8)
+            logs.leadingAnchor.constraint(greaterThanOrEqualTo: continueButton.trailingAnchor, constant: 8),
+            status.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
+            status.leadingAnchor.constraint(greaterThanOrEqualTo: continueButton.trailingAnchor, constant: 8)
         ])
         return footer
     }
@@ -1963,6 +1987,15 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
     /// while this window is idle: the buttons that would start work wait for it.
     private var lifecycleHeldElsewhere: Bool {
         !busy && authWindow == nil && !controller.previewMode && !controller.lifecycleCapabilities.isIdle
+    }
+
+    /// The page body already has a progress row for the running operation.
+    private var pageShowsProgress: Bool {
+        switch busyOperation {
+        case .runningChecks, .checkingSourceStopped, .takingOver: return true
+        case .checkingCompatibility: return migrationSession != nil
+        default: return false
+        }
     }
 
     private func updateFooter() {
@@ -1974,7 +2007,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         cancelButton.isHidden = dismissalPolicy != .accountManagement || signInIdle
         cancelButton.isEnabled = !closeBlocked
         backButton.isHidden = state.route == .welcome
-            || (historyFirstRun && state.route == .migration)
+            || (historyOpensDirectly && state.route == .migration)
             || state.route == .finish
             || (state.route == .verify && state.path == .newInstallation)
             || importing
@@ -2017,22 +2050,22 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
             spinner.style = .spinning
             spinner.controlSize = .small
             spinner.startAnimation(nil)
-            footerSpinner.toolTip = busyMessage ?? HubL10n.text("hub.OnboardingWindowController.1250.2034", fallback: "Hub setup is working")
-            if focused {
+            let status = busyMessage ?? HubL10n.text("hub.OnboardingWindowController.1250.2034", fallback: "Hub setup is working")
+            footerStatus.toolTip = status
+            footerSpinner.toolTip = status
+            // While connecting, the button itself carries the text.
+            footerStatus.isHidden = focused || pageShowsProgress || busyOperation == .connecting
+            footerStatus.stringValue = footerStatus.isHidden ? "" : status
+            footerSpinner.isHidden = focused || pageShowsProgress
+            if footerSpinner.isHidden {
                 footerSpinner.stopAnimation(nil)
             } else {
                 footerSpinner.startAnimation(nil)
             }
-            if busyOperation == .connecting {
-                migrationSpinner.toolTip = HubL10n.text("hub.OnboardingWindowController.1324.2038", fallback: "Connecting securely to the source application")
-                migrationSpinner.startAnimation(nil)
-            } else {
-                migrationSpinner.stopAnimation(nil)
-            }
         } else {
             spinner.stopAnimation(nil)
-            migrationSpinner.stopAnimation(nil)
             footerSpinner.stopAnimation(nil)
+            footerStatus.isHidden = true
         }
         migrationConnectButton = state.route == .migration ? continueButton : nil
         migrationConnectButton?.isEnabled = continueButton.isEnabled
@@ -2109,7 +2142,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
     }
 
     @objc private func backPressed() {
-        guard !historyFirstRun || state.route != .migration else { return }
+        guard !historyOpensDirectly || state.route != .migration else { return }
         guard !interactionBlocked else {
             authWindow?.window?.makeKeyAndOrderFront(nil)
             return
@@ -2173,6 +2206,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         }
         switch state.route {
         case .welcome, .choose, .provider:
+            if state.route == .choose, state.path == .newInstallation, !discardUnusedHistoryProfile() { return }
             state.advance()
             errorMessage = nil
             render()
@@ -2480,7 +2514,25 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
             && migrationVersionAcknowledgement.state == .on
     }
 
+    /// Checking a PostgreSQL address on a fresh Mac saves the history-only profile. Any other
+    /// way to set up Hub must not start from it, because it keeps collection off.
+    private func discardUnusedHistoryProfile() -> Bool {
+        guard historyFirstRun else { return true }
+        do {
+            try controller.discardUnusedHistoryProfile()
+            return true
+        } catch {
+            showInlineError(error.localizedDescription)
+            return false
+        }
+    }
+
     @objc private func localHistorySelectionChanged() {
+        if migrationUseLocalHistory.state == .off, !discardUnusedHistoryProfile() {
+            migrationUseLocalHistory.state = .on
+            return
+        }
+        errorMessage = nil
         closeMigrationSession()
         compatibility = nil
         connectedMigrationIdentity = nil
@@ -2490,6 +2542,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
 
     private func checkLocalHistory() {
         guard localHistoryInputsValid else { return }
+        // The refusal of an earlier check says nothing about this one.
+        errorMessage = nil
         setBusy(true, operation: .checkingCompatibility)
         controller.checkSourceCompatibility(source: migrationSource.stringValue,
             carID: migrationCarID.stringValue, passwordFile: migrationPasswordFile.stringValue,

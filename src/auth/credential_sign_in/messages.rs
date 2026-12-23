@@ -3,7 +3,7 @@
 use super::super::credential_vault::{CredentialStoreError, SignInError};
 
 /// The one refusal text for every source-credential path (M02-T02).
-pub const SOURCE_CREDENTIAL_DISABLED_TEXT: &str = "Source credentials are disabled: apart from the one-time takeover of the migration source's login, the Hub does not import, store, use or refresh another application's sign-in, its tokens or its key, and no option or setting changes that. Sign in with the Hub's own login (in the app, or with setup --sign-in).";
+pub const SOURCE_CREDENTIAL_DISABLED_TEXT: &str = "Source credentials are disabled: apart from the one-time takeover of the migration source's login, the Hub does not import, store, use or refresh another application's sign-in, its tokens or its key, and no option or setting changes that. Sign in with the Hub's own login (in the app, or with the setup command, which reads the sign-in from standard input).";
 
 /// Fixed owner copy. Inputs that are not recognised codes are never echoed.
 pub fn credential_owner_message(
@@ -15,14 +15,14 @@ pub fn credential_owner_message(
     let text = match code {
         "keyring_missing" => "The Hub's credential key is missing. Sign in again to resume collection.",
         "keyring_unreadable" => "The Hub cannot read its credential key file.",
-        "keyring_unsafe" => "The Hub's credential key file is not private to this user. Fix it or sign in again.",
+        "keyring_unsafe" => "The Hub's credential key file (credential-keys, in the secrets folder inside the data folder) is not a private file of this user. Stop the Hub, move that file to another folder without deleting it, start the Hub and sign in again.",
         "data_dir_not_owned" => "The Hub's data folder, or a folder above it, belongs to another user. Give it to the user the Hub runs as (chown), or run the Hub as its owner.",
         "secrets_dir_not_owned" => "The Hub's secrets folder (secrets, inside the data folder) belongs to another user. Give it to the user the Hub runs as (chown), or run the Hub as its owner.",
         "data_dir_unsafe_mode" => "The Hub's data folder, or a folder above it, can be written by other users. Remove group and other write access (chmod go-w).",
         "secrets_dir_unsafe_mode" => "The Hub's secrets folder can be written by other users. Make it private to the Hub's user (chmod 700).",
         "data_dir_permission_denied" => "The Hub's user cannot open its data folder or a folder above it. Check who owns it and that the Hub's user can read, write and enter it.",
         "secrets_dir_permission_denied" => "The Hub's user cannot open or create its secrets folder (secrets, inside the data folder). Check who owns it and that the Hub's user can read, write and enter it.",
-        "keyring_invalid" => "The Hub's credential key file is damaged. Sign in again.",
+        "keyring_invalid" => "The Hub's credential key file (credential-keys, in the secrets folder inside the data folder) is damaged. Stop the Hub, move that file to another folder without deleting it, start the Hub and sign in again.",
         "keyring_newer" => "The credential key file was written by a newer Hub. Update the Hub.",
         "exposure_suspected" => "The credential key file was readable by others and has been made private. Rotate the credential key.",
         "unknown_key" => "The stored sign-in was saved under a different key (another Hub or an old backup). Sign in again.",
@@ -43,9 +43,9 @@ pub fn credential_owner_message(
             return Some(format!("Finishing the sign-in format update needs {} GB more free space on the data disk. Backups wait until then.", bytes.div_ceil(1_000_000_000)));
         }
         "source_credential_disabled" => SOURCE_CREDENTIAL_DISABLED_TEXT,
-        "unknown_origin" => "The stored sign-in was not made by the Hub's own login, so the Hub does not use it. Sign in with the Hub's own login (in the app, or with setup --sign-in).",
+        "unknown_origin" => "The stored sign-in was not made by the Hub's own login, so the Hub does not use it. Sign in with the Hub's own login (in the app, or with the setup command, which reads the sign-in from standard input).",
         "token_entry_requires_sign_in" => "Some sign-ins this Hub used before its last update cannot be recognised in every form, so it now stores new sign-ins only from its own login. Tokens entered by hand, provider refresh tokens and token imports are refused; sign in with the Hub's login instead.",
-        "fresh_sign_in_required" => "This Hub cannot confirm that this token was not used before its last update, so it stores new sign-ins only from its own login. Sign in with the Hub's login (in the app, or with setup --sign-in; setup-fleet --sign-in for the Fleet connection). With a provider, enter only the provider's access token.",
+        "fresh_sign_in_required" => "This Hub cannot confirm that this token was not used before its last update, so it stores new sign-ins only from its own login. Sign in with the Hub's login (in the app, or with the setup command, which reads the sign-in from standard input; for the Fleet connection, with setup-fleet begin and then setup-fleet).",
         "empty_access_token" => "The access token was empty, so nothing was stored.",
         "empty_refresh_token" => "The refresh token was empty, so nothing was stored.",
         "token_too_large" => "A token is larger than the Hub accepts, so nothing was stored.",
@@ -186,8 +186,12 @@ pub fn sign_in_input_error(error: super::SignInInputError, settings: bool) -> Cr
 pub struct SignInPreconditionError { pub class: &'static str, pub key: &'static str }
 impl std::fmt::Display for SignInPreconditionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: This connection uses a provider. Enter only the provider's access token for this mode.", self.key)
+        write!(f, "{}: {}", self.key, Self::TEXT)
     }
+}
+impl SignInPreconditionError {
+    /// The owner's text, without the key.
+    pub const TEXT: &'static str = "The Hub's Owner API address (collector.owner_api_base_url) is not Tesla's, and a Tesla login is never sent to another host, so nothing was sent or stored. Set that address back to Tesla's, or remove it, restart the Hub and sign in again.";
 }
 impl std::error::Error for SignInPreconditionError {}
 
@@ -195,14 +199,6 @@ pub fn owner_sign_in_precondition(mode: crate::config::CollectorMode) -> Result<
     if mode == crate::config::CollectorMode::Provider {
         Err(SignInPreconditionError { class: "configuration_precondition", key: "provider_mode_sign_in_unavailable" })
     } else { Ok(()) }
-}
-
-pub fn sign_in_status_precondition(status: &super::CredentialStatus) -> Result<(), CredentialCommandError> {
-    let code = if status.credential_store.durability == Some("unavailable") { Some("durability_unavailable") }
-        else if status.credential_store.secrets_backup_excluded == Some(false) { Some("secrets_backup_exclusion_failed") }
-        else if !matches!(status.credential_store.keyring, "ok" | "keyring_missing") { Some(status.credential_store.keyring) }
-        else { None };
-    match code { Some(code) => Err(CredentialCommandError::new(code)), None => Ok(()) }
 }
 
 pub fn diagnostic_admission_error(status: &super::CredentialStatus, fleet: bool) -> CredentialCommandError {

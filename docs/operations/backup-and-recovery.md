@@ -169,8 +169,16 @@ Before it writes anything, `backup` checks that the destination can hold the
 whole bundle, including each file's record and the encryption overhead, and
 that the Hub's data folder can hold the run's short-lived pack records. If the
 volume still fills during the run (another program took the space), the run
-fails with an error, removes its unfinished file and leaves the earlier
-generations and the Hub's data as they were. A run
+fails with an error and leaves the earlier generations and the Hub's data as
+they were. On a volume that enforces ownership it also removes its unfinished
+file. On a network share or a volume that ignores ownership the Hub removes
+nothing. There a failed run empties its own incomplete file where it still can,
+and the file stays under a name such as
+`.teslatlas-hub-backup-<generation>.partial`. A run that was killed, or that
+stopped with its archive complete but not yet published, leaves the file at
+its full size. The failure message of a service backup and the
+`rotationError` of the next successful report name these files. Delete them by
+hand while no backup runs. A run
 reports success only after it has read the published file back in full: on a
 volume that enforces ownership it must be the same file the run wrote,
 unchanged; on a network share or a volume that ignores ownership the file under
@@ -182,10 +190,31 @@ one is removed only after the newest and every other kept one are checked again
 just before the removal; if one of them has changed, nothing more is removed
 and the error says how many older generations had already gone.
 
-The data backup contains the catalogue, encrypted token row, pairing database,
-and all referenced immutable packs, including active or retained PhysicalV3,
-changed-set, and prepared-map packs. Pairing invitations and active device
-authority are removed.
+`backup.keep` applies to the configured `backup.destination` only. A
+`backup-now --destination` that names another folder removes no older backup
+there, and it does not count as a run of the schedule: the next run, the last
+good backup and the failures that `backup-status` shows stay as they were.
+
+Every generation is a complete archive, and an older one is removed only after
+the new one is published and read back. A folder that rotates therefore needs
+room for `keep` + 1 complete archives: eight with the default of 7, or about
+40 GB when one archive is 5 GB. The need that a run checks, and
+`spaceNeeds` reports, is for one archive. On a network share or a volume that
+ignores ownership nothing is removed, so the need keeps growing until you
+delete old backups yourself.
+
+Rotation keeps some files outside the keep count and names them in
+`rotationError`: files that do not open with the current recovery password
+(after a password change, the whole older set), files that cannot be opened as
+a backup, and backups dated after the newest one because a clock was wrong. The
+new backup is still good. An older backup within the keep count is not read
+again in full, so use `verify-backup` to check a copy you rely on.
+
+The data backup contains the catalogue and all referenced immutable packs,
+including active or retained PhysicalV3, changed-set, and prepared-map packs.
+It holds no vehicle account sign-in: the credential rows, with their encrypted
+tokens, are removed from the copy before it is written. Pairing invitations and
+active device authority are removed too.
 It excludes the source application decryption key, cursor-signing key, TLS identity,
 configuration, and service state. A restore does not need the excluded keys
 from the old host: it generates a new cursor-signing key itself (see
@@ -205,8 +234,9 @@ backup and restore use the same memory whether the Hub holds a few hundred
 packs or many thousands.
 
 Bundles made before this format list every file in their manifest. They still
-verify and restore unchanged; the manifest's format version tells the two
-apart. Such a bundle never held more than 4,096 files, and a listed manifest
+verify and restore when their data schema is one this build reads (see
+[Which backups this build restores](#which-backups-this-build-restores)); the
+manifest's format version tells the two apart. Such a bundle never held more than 4,096 files, and a listed manifest
 above that bound is refused.
 
 ### Scratch space for a large catalogue
@@ -250,13 +280,29 @@ stop the service and delete
 `/var/lib/tesatlas-hub/backup-scratch/teslatlas-hub-backup-scratch-*`.
 
 The archive format is the same on every platform: a backup made on Linux
-verifies and restores with any Hub that reads this format, and older backups
-still restore.
+verifies and restores with any Hub that reads this format and the backup's data
+schema.
+
+### Which backups this build restores
+
+This build restores backups of data schemas 78 to 85, encrypted or plaintext.
+`verify-backup` and `restore-data` refuse any other schema, and the error names
+the backup's schema and this range. A backup of a newer schema needs the newer
+build that wrote it.
+
+A backup of a schema below 78 needs an earlier build. The source tagged
+`v1.0.0` and `v2026.36.1` writes schema 57, so its backups are refused here. To
+use one, restore it with an earlier build that reads its schema and also
+supports schema 78, let that build upgrade the data, and make a new backup with
+it. No tagged release of this repository does both. Importing again from the
+recorder brings back the history that the recorder still holds, but not history
+that the Hub collected itself. Keep the old backup and the build that wrote it.
 
 ### Older plaintext directory backups
 
 Before encrypted backups, `backup` wrote a plaintext directory whose
-completion marker is an unkeyed digest, so it is not authenticated.
+completion marker is an unkeyed digest, so it is not authenticated. The schema
+range above applies to these directories too.
 `verify-backup` and `restore-data` refuse such a directory
 (`plaintext_directory_refused`) unless you name that format with
 `--plaintext-directory`; the flag is refused for an encrypted bundle. A new
@@ -540,12 +586,10 @@ runuser -u tesatlas -- /usr/bin/tesatlas-hub restore-data \
 
 Fleet request counts and reservations come from the backup, as the restore report explains in `fleetRequestCountsNotice`. A backup from earlier in the same UTC calendar month omits requests billed after it was made, so total spending can exceed the intended local monthly cap. A backup from before request counting was introduced contains no saved counts. Restore does not force a new cap stop. Before restarting Fleet polling, account for requests already billed when setting `monthly_cap_cents` for the rest of the month. Tesla's billing remains authoritative. A preserved collector lease is converted into a collection gap in the copied catalogue; the restored Hub's first collector start closes that gap.
 
-A restored Hub also has the sign-in as it was when the backup was made. If the original
-Hub renewed its token since, the copy still holds the earlier refresh token, which Tesla no
-longer accepts: the restored Hub's first renewal is rejected and it shows
-`collector_auth_terminal` (and `"ready": false`) until you sign in again (`setup` for the
-Owner API, `setup-fleet` for Fleet). That is expected after a restore from an older backup:
-sign in again before the readiness check below.
+A restored Hub has no vehicle account sign-in. No data backup holds one, and `restore-data`
+also removes any that an older backup still carried. If this Hub collects from the vehicle
+account, sign in again after every restore (`setup` for the Owner API, `setup-fleet` for
+Fleet), before the readiness check below. A history-only Hub has no such sign-in and needs none.
 
 Copy the packaged configuration to a separate recovery file. The shell's
 no-clobber option makes this fail if the recovery file already exists; the
@@ -641,7 +685,7 @@ sudo systemctl cat tesatlas-hub.service
 Confirm that `systemctl cat` shows both recovery overrides, then start the
 service and check its state, recent log, and Hub readiness. The final command
 must report `"ready": true` before recovery is treated as complete (after signing in again,
-if the backup is older than the last token renewal):
+if this Hub collects from the vehicle account):
 
 ```sh
 sudo systemctl start tesatlas-hub.service

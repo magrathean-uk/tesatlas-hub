@@ -23,6 +23,10 @@ mkdir -p "$maintainer_bin" "$elf_bin" "$systemd_dir"
 export TESATLAS_HUB_MAINTAINER_STATE_FILE="$maintainer_state"
 export TESATLAS_HUB_HEALTH_ATTEMPTS=2
 export TESATLAS_HUB_HEALTH_DELAY_SECONDS=0
+export TESATLAS_HUB_SETTLE_SECONDS=0
+# The Hub's earlier name, kept out of the real filesystem.
+export TESATLAS_HUB_FORMER_DATA_DIR="$test_root/former-data"
+export TESATLAS_HUB_FORMER_BINARY="$test_root/former-binary"
 export TESATLAS_HUB_HEALTH_TIMEOUT_SECONDS=1
 export TESATLAS_HUB_RUNUSER="$maintainer_bin/runuser"
 export TESATLAS_HUB_TIMEOUT="$maintainer_bin/timeout"
@@ -178,30 +182,52 @@ printf '%s\n' \
     'case "${4:-}" in mkdir|chmod) shift 3; PATH=$TEST_REAL_PATH; export PATH; exec "$@" ;; esac' \
     'printf "%s\\n" "$*" >> "$HUB_STATUS_LOG"' \
     'case " $* " in' \
-    '  *" bootstrap "*)' \
-    '    if [ "${HUB_HISTORY_ONLY:-0}" = 1 ]; then' \
-    '      echo "tesatlas-hub: history_only_hub: this Hub reads imported history" >&2; exit 1' \
-    '    fi' \
-    '    [ "${HUB_BOOTSTRAP_READY:-1}" = 1 ] || exit 1; : > "$HUB_SCHEMA_UPGRADED_FILE"; exit 0' \
+    '  *" source "*)' \
+    '    # The program of the package under test, or the one a rollback put back.' \
+    '    if grep -Fqx old-binary "$TESATLAS_HUB_BINARY"; then echo "https://hub.example/tree/older"' \
+    '    else echo "https://hub.example/tree/$HUB_PACKAGE_COMMIT"; fi' \
+    '    exit 0' \
+    '    ;;' \
+    '  *" config-data-directory "*)' \
+    '    [ "${HUB_CONFIG_REFUSED:-0}" = 1 ] || exit 0' \
+    '    echo "tesatlas-hub: synthetic refusal of public_url" >&2; exit 1' \
+    '    ;;' \
+    '  *" init "*)' \
+    '    [ "${HUB_MIGRATION_READY:-1}" = 1 ] || { echo "tesatlas-hub: synthetic full disk" >&2; exit 1; }' \
+    '    : > "$HUB_SCHEMA_UPGRADED_FILE"; exit 0' \
     '    ;;' \
     '  *" preflight "*)' \
-    '    if [ "${HUB_BOOTSTRAP_NEWER:-0}" = 1 ]; then' \
-    '      echo "tesatlas-hub: unsupported hub schema version 99: the data is newer than this build" >&2; exit 1' \
+    '    # Like the real Hub: an older supported schema passes, and every answer' \
+    '    # carries the versions, a history-only one on standard error.' \
+    '    stored=${HUB_STORED_SCHEMA:-85}' \
+    '    [ ! -f "$HUB_SCHEMA_UPGRADED_FILE" ] || stored=85' \
+    '    [ "${HUB_DATA_NEWER:-0}" != 1 ] || stored=99' \
+    '    versions="schema stored=$stored supported=85"' \
+    '    if [ "$stored" = 99 ]; then' \
+    '      echo "tesatlas-hub: unsupported hub schema version 99: the data is newer than this build ($versions)" >&2; exit 1' \
     '    fi' \
-    '    [ "${HUB_PREFLIGHT_READY:-1}" = 1 ] || exit 1' \
-    '    if [ "${HUB_SCHEMA_UPGRADE:-0}" = 1 ] && [ ! -f "$HUB_SCHEMA_UPGRADED_FILE" ]; then exit 1; fi' \
+    '    if [ "${HUB_PREFLIGHT_READY:-1}" != 1 ]; then' \
+    '      echo "tesatlas-hub: synthetic preflight refusal ($versions)" >&2; exit 1' \
+    '    fi' \
+    '    if [ "${HUB_HISTORY_ONLY:-0}" = 1 ]; then' \
+    '      echo "$versions" >&2; echo "{\"state\":\"history_only\",\"status\":\"ready\"}"; exit 0' \
+    '    fi' \
+    '    echo "{\"status\":\"ready\",\"storedSchemaVersion\":$stored,\"supportedSchemaVersion\":85,\"version\":\"1\"}"' \
     '    exit 0' \
     '    ;;' \
     '  *" doctor "*) [ "${HUB_DOCTOR_READY:-1}" = 1 ]; exit ;;' \
     'esac' \
+    '# Only a running Hub fills in the setting that status asks it for.' \
+    'answered="\"effectiveAddressLookupEnabled\":false,"' \
+    '[ "${HUB_PROCESS_SILENT:-0}" != 1 ] || answered=' \
     'if [ "${HUB_UNCONFIGURED:-0}" = 1 ]; then' \
-    '  printf "%s\n" "{\"ready\":false,\"vehicles\":[]}"' \
+    '  printf "%s\n" "{$answered\"ready\":false,\"vehicles\":[]}"' \
     '  exit 0' \
     'fi' \
     'if [ "${HUB_READY:-1}" = 1 ]; then' \
-    '  printf "%s\\n" "{\"ready\":true}"' \
+    '  printf "%s\n" "{$answered\"ready\":true}"' \
     'else' \
-    '  printf "%s\\n" "{\"ready\":false}"' \
+    '  printf "%s\n" "{\"collectionMode\":\"${HUB_MODE:-windows}\",$answered\"readinessReason\":\"${HUB_REASON:-catalogue_unavailable}\",\"ready\":false}"' \
     'fi' > "$maintainer_bin/runuser"
 chmod 0755 "$maintainer_bin/runuser"
 printf '%s\n' \
@@ -245,6 +271,11 @@ printf '%s\n' \
     'case "$1" in' \
     '  cat) [ "$present" = 1 ] ;;' \
     '  show)' \
+    '    if [ "$*" = "show -p MainPID --value $service_name" ]; then' \
+    '      # A Hub that exits and is started again has another process each time.' \
+    '      if [ "${SYSTEMCTL_PID_CHANGES:-0}" = 1 ]; then grep -c "" "$SYSTEMCTL_LOG"; else echo 4242; fi' \
+    '      exit 0' \
+    '    fi' \
     '    [ "${SYSTEMCTL_SHOW_FAIL:-0}" != 1 ] || exit 1' \
     '    [ "${SYSTEMCTL_SHOW_EMPTY:-0}" != 1 ] || exit 0' \
     '    if [ "$present" = 1 ]; then load=loaded; else load=not-found; fi' \
@@ -253,6 +284,7 @@ printf '%s\n' \
     '    printf "LoadState=%s\nActiveState=%s\nUnitFileState=%s\n" "$load" "$state" "$unitfile"' \
     '    ;;' \
     '  is-active)' \
+    '    if [ "${SYSTEMCTL_ACTIVE_AFTER_START:-0}" = 1 ]; then grep -Fqx "start $service_name" "$SYSTEMCTL_LOG"; exit; fi' \
     '    if [ "${SYSTEMCTL_FAIL_AFTER_START:-0}" = 1 ] && grep -Fq "start tesatlas-hub.service" "$SYSTEMCTL_LOG"; then exit 1; fi' \
     '    if [ "$active" = 1 ]; then state=active; else state=inactive; fi' \
     '    [ "${2:-}" = --quiet ] || echo "$state"' \
@@ -275,11 +307,13 @@ printf '%s\n' \
     'esac' > "$maintainer_bin/systemctl"
 chmod 0755 "$maintainer_bin/systemctl"
 
+HUB_PACKAGE_COMMIT=0123456789abcdef0123456789abcdef01234567
+export HUB_PACKAGE_COMMIT
 for script in preinst postinst prerm postrm; do
-    sed "s|/run/systemd/system|$systemd_dir|g" "$root/packaging/linux/$script" > "$test_root/$script"
+    sed -e "s|/run/systemd/system|$systemd_dir|g" -e "s|@SOURCE_COMMIT@|$HUB_PACKAGE_COMMIT|" "$root/packaging/linux/$script" > "$test_root/$script"
     chmod 0755 "$test_root/$script"
     # The same script on a host where systemd is not running.
-    sed "s|/run/systemd/system|$test_root/no-systemd|g" "$root/packaging/linux/$script" \
+    sed -e "s|/run/systemd/system|$test_root/no-systemd|g" -e "s|@SOURCE_COMMIT@|$HUB_PACKAGE_COMMIT|" "$root/packaging/linux/$script" \
         > "$test_root/offline-$script"
     chmod 0755 "$test_root/offline-$script"
 done
@@ -738,6 +772,18 @@ assert_old_hub_files 'health-check rollback of a Hub-only upgrade'
 [ ! -e "$maintainer_state" ] || fail 'rollback kept service state'
 [ ! -e "$upgrade_backup" ] || fail 'rollback kept the backup'
 require_log 'start tesatlas-hub.service'
+# dpkg still holds the new version as unpacked: finishing it now would record a
+# version whose program is not installed.
+: > "$systemctl_log"
+if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_READY=1 \
+    sh "$test_root/postinst" configure 2026.36.1 2> "$test_root/after-rollback-output"; then
+    fail 'configure after a rollback registered the new version over the old program'
+fi
+grep -Fq 'TESATLAS_PROGRAM_NOT_FROM_PACKAGE' "$test_root/after-rollback-output" \
+    || fail 'configure after a rollback does not say that the program is not the package one'
+assert_old_hub_files 'configure after a rollback'
+[ ! -s "$systemctl_log" ] || fail 'configure after a rollback touched the running old Hub'
 
 # A rollback whose copy fails is not a rollback: the backup and the state stay,
 # the failure is said, and nothing after the failed copy hides it.
@@ -846,11 +892,10 @@ printf '%s\n' \
     '[terrain]' \
     'enabled = false' > "$config_file"
 PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
-    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_SCHEMA_UPGRADE=1 HUB_READY=1 \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_STORED_SCHEMA=84 HUB_READY=1 \
     sh "$test_root/postinst" configure 1.0.0
-grep -Fq ' bootstrap' "$hub_status_log" || fail 'schema-changing upgrade did not run bounded bootstrap'
-grep -Fqx -- "-u tesatlas -- $installed_binary --config $config_file bootstrap" \
-    "$hub_status_log" || fail 'custom data_dir upgrade did not cross the bootstrap boundary'
+grep -Fqx -- "-u tesatlas -- $installed_binary --config $config_file init" \
+    "$hub_status_log" || fail 'schema-changing upgrade did not run the bounded migration'
 grep -Fqx migrated-binary "$installed_binary" || fail 'successful schema upgrade restored old binary'
 [ ! -e "$upgrade_backup" ] || fail 'successful schema upgrade retained old payload'
 
@@ -867,8 +912,9 @@ PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub
     SYSTEMCTL_ACTIVE=0 SYSTEMCTL_ENABLED=0 HUB_PREFLIGHT_READY=0 \
     HUB_UNCONFIGURED=1 HUB_DOCTOR_READY=1 \
     sh "$test_root/postinst" configure 1.0.0
-grep -Fq ' bootstrap' "$hub_status_log" \
-    || fail 'unconfigured upgrade did not run bounded bootstrap'
+if grep -Fq ' init' "$hub_status_log"; then
+    fail 'an upgrade that keeps the schema ran a migration'
+fi
 grep -Fq ' doctor' "$hub_status_log" \
     || fail 'unconfigured upgrade did not validate the catalogue'
 grep -Fqx unconfigured-binary "$installed_binary" \
@@ -903,15 +949,35 @@ PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
     sh "$test_root/preinst" upgrade 1.0.0
 printf '%s\n' migration-failed-binary > "$installed_binary"
 printf '%s\n' migration-failed-unit > "$installed_unit"
+rm -f "$schema_upgraded"
 if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
-    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_PREFLIGHT_READY=0 HUB_BOOTSTRAP_READY=0 \
-    sh "$test_root/postinst" configure 1.0.0; then
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_STORED_SCHEMA=84 HUB_MIGRATION_READY=0 \
+    sh "$test_root/postinst" configure 1.0.0 2> "$test_root/migration-failed-output"; then
     fail 'failed schema migration was accepted'
 fi
 grep -Fqx migration-failed-binary "$installed_binary" \
     || fail 'failed schema migration restored incompatible old binary'
 [ ! -e "$upgrade_backup" ] || fail 'failed schema migration retained old payload backup'
 require_log 'stop tesatlas-hub.service'
+grep -Fq 'synthetic full disk' "$test_root/migration-failed-output" \
+    || fail 'failed schema migration hides what the Hub printed'
+[ "$(cat "$maintainer_state")" = '1 1 1 0 0 0 0 0 0' ] \
+    || fail 'failed schema migration forgot that the Hub was running'
+# A newer package may replace the failed one, and still knows that the Hub ran.
+: > "$systemctl_log"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 SYSTEMCTL_ENABLED=1 \
+    sh "$test_root/preinst" upgrade 1.0.0 || fail 'preinst refused the state of a failed migration'
+[ "$(cat "$maintainer_state")" = '1 1 1 0 0 0 0 0 0' ] \
+    || fail 'preinst forgot that the Hub ran before the failed migration'
+find "$upgrade_backup" -depth -delete
+# The cause is cleared and dpkg finishes the package: the Hub, stopped by the
+# failure, runs again.
+: > "$systemctl_log"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
+    SYSTEMCTL_ACTIVE_AFTER_START=1 SYSTEMCTL_ENABLED=1 HUB_STORED_SCHEMA=84 HUB_READY=1 \
+    sh "$test_root/postinst" configure 1.0.0 || fail 'configure did not finish after the cause was cleared'
+require_log 'start tesatlas-hub.service'
+[ ! -e "$maintainer_state" ] || fail 'a finished retry kept the service state'
 
 # An older build over newer data: the message says the data is newer and names
 # the backup route, the service stays stopped, and nothing is started.
@@ -925,7 +991,7 @@ PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
 printf '%s\n' older-than-data-binary > "$installed_binary"
 printf '%s\n' older-than-data-unit > "$installed_unit"
 if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
-    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_PREFLIGHT_READY=0 HUB_BOOTSTRAP_NEWER=1 HUB_HISTORY_ONLY=1 \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_DATA_NEWER=1 HUB_HISTORY_ONLY=1 \
     sh "$test_root/postinst" configure 1.0.0 2> "$test_root/data-newer-output"; then
     fail 'an older build was accepted over newer data'
 fi
@@ -959,7 +1025,8 @@ if grep -Fqx 'start tesatlas-hub.service' "$systemctl_log"; then
 fi
 require_log 'stop tesatlas-hub.service'
 [ ! -e "$upgrade_backup" ] || fail 'older build over newer data retained a payload backup'
-[ ! -e "$maintainer_state" ] || fail 'older build over newer data retained service state'
+[ -f "$maintainer_state" ] || fail 'older build over newer data forgot that the Hub was running'
+rm -f "$maintainer_state"
 
 # Earlier Linux builds left a macOS-style Library folder holding only the host
 # claim lock in the data directory; the package removes that and nothing else.
@@ -1002,13 +1069,135 @@ PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
 printf '%s\n' unhealthy-binary > "$installed_binary"
 rm -f "$schema_upgraded"
 if PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
-    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_SCHEMA_UPGRADE=1 HUB_READY=0 \
+    SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 HUB_STORED_SCHEMA=84 HUB_READY=0 \
     sh "$test_root/postinst" configure 1.0.0; then
     fail 'active but unready Hub was accepted'
 fi
 grep -Fqx unhealthy-binary "$installed_binary" \
     || fail 'post-migration health failure restored incompatible old binary'
 [ ! -e "$upgrade_backup" ] || fail 'post-migration health failure retained old payload backup'
+rm -f "$maintainer_state"
+
+# begin_upgrade: a running Hub, prepared by preinst, with the new files unpacked.
+begin_upgrade() {
+    : > "$systemctl_log"
+    : > "$hub_status_log"
+    rm -f "$schema_upgraded" "$maintainer_state"
+    printf '%s\n' old-binary > "$installed_binary"
+    printf '%s\n' old-unit > "$installed_unit"
+    PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
+        sh "$test_root/preinst" upgrade 1.0.0
+    printf '%s\n' new-binary > "$installed_binary"
+    printf '%s\n' new-unit > "$installed_unit"
+}
+# configure_upgrade [VAR=VALUE...]: postinst with the output kept.
+configure_upgrade() {
+    env "$@" PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" HUB_STATUS_LOG="$hub_status_log" \
+        SYSTEMCTL_ACTIVE=1 SYSTEMCTL_ENABLED=1 \
+        sh "$test_root/postinst" configure 1.0.0 > "$test_root/upgrade-output" 2>&1
+}
+
+# A history-only Hub at an older schema passes preflight as well: the migration
+# still runs first, and an unready new Hub is not replaced by the old program.
+begin_upgrade
+if configure_upgrade HUB_HISTORY_ONLY=1 HUB_STORED_SCHEMA=83 HUB_READY=0; then
+    fail 'an unready history-only Hub was accepted after its migration'
+fi
+grep -Fq ' init' "$hub_status_log" || fail 'a history-only upgrade did not migrate the older schema'
+assert_file_is "$installed_binary" new-binary 'an old program was put over migrated history-only data'
+
+# The sign-in has ended or was never made: the Hub serves its history, so the
+# upgrade succeeds and says what needs attention.
+for reason in collector_absent collector_auth_terminal; do
+    begin_upgrade
+    configure_upgrade HUB_PREFLIGHT_READY=0 HUB_READY=0 HUB_MODE=always_on "HUB_REASON=$reason" \
+        || fail "a sign-in that needs attention failed the upgrade: $reason"
+    assert_file_is "$installed_binary" new-binary "a sign-in that needs attention rolled back: $reason"
+    require_log 'start tesatlas-hub.service'
+    grep -Fq 'synthetic preflight refusal' "$test_root/upgrade-output" \
+        || fail "the upgrade does not say what needs attention: $reason"
+done
+
+# The configuration is refused before the data is looked at: the old Hub comes
+# back, and the owner reads why.
+begin_upgrade
+if configure_upgrade HUB_CONFIG_REFUSED=1 HUB_STORED_SCHEMA=84; then
+    fail 'a refused configuration was accepted'
+fi
+assert_file_is "$installed_binary" old-binary 'a refused configuration'
+require_log 'start tesatlas-hub.service'
+grep -Fq 'synthetic refusal of public_url' "$test_root/upgrade-output" \
+    || fail 'a refused configuration hides the reason'
+if grep -Fq ' init' "$hub_status_log"; then
+    fail 'a refused configuration still migrated the data'
+fi
+
+# A schema that cannot be read: the new program stays, stopped, and a second
+# configure can finish.
+begin_upgrade
+if configure_upgrade HUB_PREFLIGHT_READY=0 HUB_STORED_SCHEMA=unknown; then
+    fail 'an unreadable schema was accepted'
+fi
+assert_file_is "$installed_binary" new-binary 'an unreadable schema'
+[ -f "$maintainer_state" ] || fail 'an unreadable schema dropped the service state'
+if grep -Fqx 'start tesatlas-hub.service' "$systemctl_log"; then
+    fail 'the Hub was started over data with an unreadable schema'
+fi
+
+# Between two collection windows no collector runs; that is a healthy Hub, also
+# when its last collector left its lease. In always-on collection the same answer
+# is not.
+for reason in collector_absent collector_stale; do
+    begin_upgrade
+    configure_upgrade HUB_READY=0 "HUB_REASON=$reason" HUB_MODE=windows \
+        || fail "an upgrade between two collection windows was refused: $reason"
+    assert_file_is "$installed_binary" new-binary "an upgrade between two collection windows: $reason"
+    begin_upgrade
+    if configure_upgrade HUB_READY=0 "HUB_REASON=$reason" HUB_MODE=always_on; then
+        fail "an always-on Hub without its collector was accepted: $reason"
+    fi
+    assert_file_is "$installed_binary" old-binary "an always-on Hub without its collector: $reason"
+done
+
+# An upgrade killed in its migration, then a package installed over it: the older
+# program never comes back, and the Hub that was running runs again.
+begin_upgrade
+: > "$upgrade_backup/forward-only"
+: > "$systemctl_log"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 SYSTEMCTL_ENABLED=1 \
+    sh "$test_root/preinst" upgrade 1.0.0 \
+    || fail 'a package could not replace an interrupted migration'
+[ "$(cat "$maintainer_state")" = '1 1 1 0 0 0 0 0 0' ] \
+    || fail 'an interrupted migration lost the service state'
+[ ! -e "$upgrade_backup/forward-only" ] || fail 'the interrupted backup was kept'
+assert_file_is "$upgrade_backup/tesatlas-hub" new-binary 'the program that began the migration'
+printf '%s\n' next-binary > "$installed_binary"
+configure_upgrade HUB_STORED_SCHEMA=83 \
+    || fail 'the package after an interrupted migration was not configured'
+assert_file_is "$installed_binary" next-binary 'a package after an interrupted migration'
+grep -Fq ' init' "$hub_status_log" || fail 'the interrupted migration was not finished'
+require_log 'start tesatlas-hub.service'
+
+# The stored data is ready, but the new process does not answer, or exits and is
+# started again: the old program comes back.
+for broken in HUB_PROCESS_SILENT=1 SYSTEMCTL_PID_CHANGES=1; do
+    begin_upgrade
+    if configure_upgrade HUB_HISTORY_ONLY=1 HUB_READY=1 "$broken"; then
+        fail "ready data hid a new Hub that does not serve: $broken"
+    fi
+    assert_file_is "$installed_binary" old-binary "a new Hub that does not serve: $broken"
+done
+rm -f "$maintainer_state"
+
+# A Hub under the earlier name is named and left alone.
+mkdir -p "$TESATLAS_HUB_FORMER_DATA_DIR"
+PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" SYSTEMCTL_ACTIVE=0 \
+    sh "$test_root/postinst" configure '' > "$test_root/former-name-output" 2>&1 \
+    || fail 'data under the earlier name failed the install'
+grep -Fq "$TESATLAS_HUB_FORMER_DATA_DIR" "$test_root/former-name-output" \
+    || fail 'data under the earlier name is not mentioned'
+[ -d "$TESATLAS_HUB_FORMER_DATA_DIR" ] || fail 'data under the earlier name was moved'
+rmdir "$TESATLAS_HUB_FORMER_DATA_DIR"
 
 : > "$systemctl_log"
 PATH="$maintainer_bin:$PATH" SYSTEMCTL_LOG="$systemctl_log" \
@@ -1255,6 +1444,7 @@ printf '%s\n' \
     '[ "$1" = --build ] && shift' \
     '[ -f "$1/DEBIAN/preinst" ]' \
     '[ -f "$1/DEBIAN/postrm" ]' \
+    'grep -Fqx "package_commit=$FAKE_HUB_SOURCE_COMMIT" "$1/DEBIAN/postinst"' \
     'cmp "$EXPECTED_LICENSE" "$1/usr/share/doc/tesatlas-hub/copyright"' \
     'cmp "$EXPECTED_NOTICE" "$1/usr/share/doc/tesatlas-hub/NOTICE"' \
     'cmp "$EXPECTED_THIRD_PARTY_NOTICES" "$1/usr/share/doc/tesatlas-hub/THIRD_PARTY_NOTICES.md"' \

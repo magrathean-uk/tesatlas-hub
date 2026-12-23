@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Tesatlas Hub ਮਦਦ";
 "hub.AppDelegate.227.53" = "ਸਥਾਨਕ Hub ਵਿਕਾਸ ਸੰਰਚਨਾ ਮਨਜ਼ੂਰ ਨਹੀਂ ਕੀਤੀ ਗਈ";
 "hub.AppDelegate.229.54" = "ਬੰਦ ਕਰੋ";
-"hub.AppDelegate.332.71" = "ਸੰਖੇਪ ਝਲਕ Hub ਦੀ ਸਿਹਤ ਤੁਰੰਤ ਦਿਖਾਉਂਦੀ ਹੈ। ਵਾਹਨ ਭਾਗ ਵਿੱਚ ਸਥਿਤੀ ਅਤੇ ਕਮਾਂਡਾਂ ਹਨ। ਸਰਗਰਮੀ ਵਿੱਚ ਹਾਲੀਆ ਘਟਨਾਵਾਂ ਇਕੱਠੀਆਂ ਹਨ, ਅਤੇ ਸੈਟਿੰਗਾਂ ਵਿੱਚ ਕਨੈਕਸ਼ਨ, ਡਾਇਗਨੌਸਟਿਕਸ, ਆਯਾਤ ਅਤੇ ਸੇਵਾ ਦੇ ਵੇਰਵੇ ਹਨ।";
+"hub.AppDelegate.332.71" = "ਸੰਖੇਪ ਝਲਕ Hub ਦੀ ਸਿਹਤ ਤੁਰੰਤ ਦਿਖਾਉਂਦੀ ਹੈ। ਸਰਗਰਮੀ ਵਿੱਚ ਹਾਲੀਆ ਘਟਨਾਵਾਂ ਇਕੱਠੀਆਂ ਹਨ, ਅਤੇ ਸੈਟਿੰਗਾਂ ਵਿੱਚ ਕਨੈਕਸ਼ਨ, ਡਾਇਗਨੌਸਟਿਕਸ, ਆਯਾਤ ਅਤੇ ਸੇਵਾ ਦੇ ਵੇਰਵੇ ਹਨ।";
 "hub.AppDelegate.344.73" = "Tesatlas Hub ਵਰਜਨ %1$@";
 "hub.AppDelegate.347.75" = "ਲਾਇਸੈਂਸ ਵੇਖੋ";
 "hub.AppDelegate.349.76" = "ਸੰਬੰਧਿਤ ਸਰੋਤ ਕੋਡ";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub ਤਿਆਰ ਹੈ";
 "hub.OnboardingWindowController.602.1926" = "ਤੁਹਾਡਾ ਆਪਣਾ Tesla ਟੈਲੀਮੈਟਰੀ ਕਲੈਕਟਰ, ਇਸ Mac ਉੱਤੇ ਨਿੱਜੀ ਤੌਰ ’ਤੇ ਚੱਲਦਾ ਹੈ।";
 "hub.OnboardingWindowController.604.1927" = "ਨਵਾਂ Hub ਸੈੱਟ ਅੱਪ ਕਰੋ ਜਾਂ ਸਰੋਤ ਐਪਲੀਕੇਸ਼ਨ ਤੋਂ ਆਪਣਾ ਇਤਿਹਾਸ ਲਿਆਓ।";
-"hub.OnboardingWindowController.606.1928" = "ਸ਼ੁਰੂ ਕਰਨ ਲਈ ਆਪਣੇ Tesla ਮਾਲਕ ਖਾਤੇ ਨਾਲ ਸਾਈਨ ਇਨ ਕਰੋ। ਜੇ ਤੁਸੀਂ ਚਾਹੋ ਤਾਂ Fleet Telemetry ਉਪਲਬਧ ਹੈ।";
+"hub.OnboardingWindowController.606.1928" = "ਸ਼ੁਰੂ ਕਰਨ ਲਈ ਆਪਣੇ Tesla ਮਾਲਕ ਖਾਤੇ ਨਾਲ ਸਾਈਨ ਇਨ ਕਰੋ।";
 "hub.OnboardingWindowController.608.1929" = "Tesla Fleet ਐਪਲੀਕੇਸ਼ਨ ਬਣਾਓ, ਫਿਰ ਇਸਦੇ ਪਹੁੰਚ-ਪ੍ਰਮਾਣ ਹੇਠਾਂ ਪੇਸਟ ਕਰੋ।";
 "hub.OnboardingWindowController.612.1931" = "ਵਾਹਨ ਇਤਿਹਾਸ ਆਯਾਤ ਕਰਨ ਲਈ ਆਪਣੇ ਸਰੋਤ ਐਪਲੀਕੇਸ਼ਨ ਸਰਵਰ ਨਾਲ ਕਨੈਕਟ ਕਰੋ।";
 "hub.OnboardingWindowController.614.1932" = "ਜਾਂਚ ਰਹੇ ਹਾਂ ਕਿ ਸਭ ਕੁਝ ਠੀਕ ਤਰ੍ਹਾਂ ਜੁੜਿਆ ਹੈ।";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hub ਸ਼ੁਰੂ ਨਹੀਂ ਹੋਇਆ, ਅਤੇ ਇਸਦੀ ਅਧੂਰੀ ਸ਼ੁਰੂਆਤ ਨੂੰ ਹਟਾਉਣਾ ਅਸਫਲ ਰਿਹਾ: %1$@ ਹਟਾਉਣਾ ਪੂਰਾ ਕਰਨ ਲਈ “Tesla ਕਨੈਕਟ ਕਰੋ” ਦਬਾਓ।";
 
 "hub.signIn.idle.title" = "Hub ਇਸ Mac ਉੱਤੇ ਸੈੱਟ ਅੱਪ ਹੋ ਗਿਆ ਹੈ ਅਤੇ ਚੱਲ ਰਿਹਾ ਹੈ";
-"hub.signIn.idle.detail" = "Tesla ਸਾਈਨ ਇਨ ਸਿਰਫ਼ ਇਕੱਤਰ ਕਰਨ ਵਾਲੀ ਵਿੰਡੋ ਖੁੱਲ੍ਹੀ ਹੋਣ ਦੌਰਾਨ ਹੀ ਖੁੱਲ੍ਹਦਾ ਹੈ, ਅਤੇ ਵਿੰਡੋ ਖੁੱਲ੍ਹਣ ਉੱਤੇ ਤੁਹਾਨੂੰ ਦੱਸਿਆ ਜਾਵੇਗਾ। ਇਸ ਵਿੰਡੋ ਨੂੰ ਬੰਦ ਕਰਨ ਨਾਲ Hub ਚੱਲਦਾ ਰਹਿੰਦਾ ਹੈ।";
+"hub.signIn.idle.detail" = "Tesla ਸਾਈਨ ਇਨ ਸਿਰਫ਼ ਇਕੱਤਰ ਕਰਨ ਵਾਲੀ ਵਿੰਡੋ ਖੁੱਲ੍ਹੀ ਹੋਣ ਦੌਰਾਨ ਹੀ ਖੁੱਲ੍ਹਦਾ ਹੈ। ਇਸ ਵਿੰਡੋ ਨੂੰ ਬੰਦ ਕਰਨ ਨਾਲ Hub ਚੱਲਦਾ ਰਹਿੰਦਾ ਹੈ।";
 "hub.signIn.pageSubtitle" = "ਇਕੱਤਰ ਕਰਨ ਵਾਲੀ ਵਿੰਡੋ ਖੁੱਲ੍ਹੀ ਹੋਣ ਦੌਰਾਨ Tesla ਨਾਲ ਸਾਈਨ ਇਨ ਕਰੋ।";
 "hub.signIn.privacy" = "ਤੁਹਾਡਾ Tesla ਪਾਸਵਰਡ ਸਿਰਫ਼ Tesla ਕੋਲ ਜਾਂਦਾ ਹੈ। Hub ਆਪਣਾ ਲੌਗਇਨ ਰੱਖਦਾ ਹੈ, ਜੋ ਇਸ Mac ਉੱਤੇ ਇਨਕ੍ਰਿਪਟ ਕੀਤਾ ਹੋਇਆ ਹੈ।";
 "hub.signIn.fleetDetail" = "Tesla ਦੀ ਅਧਿਕਾਰਤ streaming API, ਤੁਹਾਡੀ ਆਪਣੀ Fleet API ਐਪ ਨਾਲ।";

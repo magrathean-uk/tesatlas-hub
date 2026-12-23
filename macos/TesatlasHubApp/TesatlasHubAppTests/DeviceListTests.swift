@@ -359,15 +359,75 @@ final class DeviceListTests: XCTestCase {
         XCTAssertNil(plain.deviceList)
         XCTAssertFalse(labels(try XCTUnwrap(plain.window?.contentView)).contains("Paired devices"))
     }
+
+    func testAStartedServiceReadsBackupsAndDevicesAgainAndEndsThePendingRestart() throws {
+        let backend = FakeMaintenanceBackend()
+        backend.schedule = HubBackupSchedule(intervalHours: 24, keep: 7)
+        let details = ServiceDetailsWindowController(snapshot: .previewRunning,
+                                                     controller: HubController(environment: ["TESATLAS_HUB_UI_PREVIEW": "1"]),
+                                                     lifecycleActions: .init(start: {}, stop: {}, restart: {}),
+                                                     maintenance: backend)
+        defer { details.window?.close() }
+        details.reloadMaintenance()
+        let backups = try XCTUnwrap(details.backupSettings)
+        backups.keepStepper.integerValue = 9
+        backups.controlsChanged()
+        backups.saveButton.performClick(nil)
+        XCTAssertEqual(backups.scheduleState, .awaitingRestart)
+        let statusCalls = backend.statusCalls
+        let deviceListCalls = backend.deviceListCalls
+
+        details.serviceDidStart()
+        XCTAssertEqual(backups.scheduleState, .savedEffectUnknown, "the restart has happened")
+        XCTAssertEqual(backend.statusCalls, statusCalls + 1)
+        XCTAssertEqual(backend.deviceListCalls, deviceListCalls + 1)
+    }
+
+    func testAServiceStartDuringAScheduleSaveKeepsTheResultOfTheSave() {
+        let failure = HubActionError.commandFailed("fixture failure")
+        for saveFailure in [nil, failure] {
+            let backend = PairingSnapshotBackend()
+            backend.saveFailure = saveFailure
+            let view = BackupSettingsView(backend: backend)
+            view.reload()
+            var enabledDuringSave: Bool?
+            backend.duringSave = { [weak view] in
+                view?.serviceDidStart()
+                view?.reload()
+                enabledDuringSave = view?.saveButton.isEnabled
+            }
+            view.keepStepper.integerValue = 9
+            view.controlsChanged()
+            view.savePressed()
+
+            XCTAssertEqual(enabledDuringSave, false, "no second save while one runs")
+            XCTAssertTrue(view.saveButton.isEnabled)
+            if let saveFailure {
+                XCTAssertEqual(view.noteLabel.stringValue, saveFailure.localizedDescription)
+                XCTAssertTrue(view.hasPendingEdits, "a failed save keeps the edits")
+            } else {
+                XCTAssertEqual(view.scheduleState, .awaitingRestart)
+                XCTAssertEqual(view.settings.keep, 9)
+                XCTAssertFalse(view.hasPendingEdits)
+            }
+        }
+    }
 }
 
 private final class PairingSnapshotBackend: HubMaintenanceBackend {
     var dataDirectory: URL? { nil }
     var vehicleNames: [UUID: String] { [:] }
     var result: Result<HubPairingInvitation, Error> = .failure(HubMaintenanceError.unreadableReport)
+    /// Runs while a schedule save is under way, before its result is reported.
+    var duringSave: () -> Void = {}
+    var saveFailure: Error?
 
     func loadBackupSchedule() -> Result<HubBackupSchedule, Error> { .success(HubBackupSchedule()) }
-    func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?) -> Result<HubBackupSchedule, Error> { .success(schedule) }
+    func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?) -> Result<HubBackupSchedule, Error> {
+        duringSave()
+        if let saveFailure { return .failure(saveFailure) }
+        return .success(schedule)
+    }
     func readBackupStatus(completion: @escaping (Result<HubBackupStatus, Error>) -> Void) { completion(.success(HubBackupStatus())) }
     func backUpNow(completion: @escaping (HubBackupRunState) -> Void) {}
     func listPairedDevices(completion: @escaping (Result<[HubPairedDevice], Error>) -> Void) { completion(.success([])) }

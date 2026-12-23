@@ -71,6 +71,18 @@ fn secrets(root: &tempfile::TempDir) -> PrivateDirectory {
     open_validated(&root.path().join("secrets"), true).expect("test secrets directory")
 }
 
+/// Binds a socket at `path` through a short link to its folder: a socket
+/// address holds about a hundred bytes, less than a long `TMPDIR` can take.
+fn bind_socket(path: &Path) -> UnixListener {
+    let short = tempfile::Builder::new()
+        .prefix("c10-s-")
+        .tempdir_in("/tmp")
+        .expect("short folder for the link");
+    let folder = short.path().join("d");
+    symlink(path.parent().unwrap(), &folder).unwrap();
+    UnixListener::bind(folder.join(path.file_name().unwrap())).unwrap()
+}
+
 fn write_stable(directory: &PrivateDirectory) -> PathBuf {
     let path = directory.path().join(KEYRING_NAME);
     fs::write(&path, hex::decode(STABLE).unwrap()).unwrap();
@@ -702,7 +714,7 @@ fn ct093_entry_inspection() {
     }
     fs::create_dir(directory.path().join("directory")).unwrap();
     fifo(&directory.path().join("fifo"));
-    let _socket = UnixListener::bind(directory.path().join("socket")).unwrap();
+    let _socket = bind_socket(&directory.path().join("socket"));
     for name in ["directory", "fifo", "socket"] {
         let start = Instant::now();
         let (result, seam) = inspect_with(&directory, name, EntrySeam::default());
@@ -748,7 +760,7 @@ fn ct093_entry_inspection() {
                     match replacement {
                         "socket" => {
                             *callback_hold.borrow_mut() =
-                                Some(UnixListener::bind(&callback_path).unwrap())
+                                Some(bind_socket(&callback_path))
                         }
                         "symlink" => symlink(&target, &callback_path).unwrap(),
                         "fifo" => fifo(&callback_path),

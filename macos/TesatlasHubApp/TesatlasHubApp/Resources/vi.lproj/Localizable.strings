@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Trợ giúp về Tesatlas Hub";
 "hub.AppDelegate.227.53" = "Cấu hình phát triển cục bộ của Hub đã bị từ chối";
 "hub.AppDelegate.229.54" = "Thoát";
-"hub.AppDelegate.332.71" = "Tổng quan hiển thị nhanh tình trạng Hub. Mục Xe hiển thị trạng thái và các lệnh điều khiển. Mục Hoạt động tập hợp các sự kiện gần đây, còn Cài đặt gồm kết nối, chẩn đoán, nhập dữ liệu và chi tiết dịch vụ.";
+"hub.AppDelegate.332.71" = "Tổng quan hiển thị nhanh tình trạng Hub. Mục Hoạt động tập hợp các sự kiện gần đây, còn Cài đặt gồm kết nối, chẩn đoán, nhập dữ liệu và chi tiết dịch vụ.";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "Xem giấy phép";
 "hub.AppDelegate.349.76" = "Mã nguồn tương ứng";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub đã sẵn sàng";
 "hub.OnboardingWindowController.602.1926" = "Bộ thu thập dữ liệu đo từ xa Tesla của riêng bạn, chạy riêng tư trên máy Mac này.";
 "hub.OnboardingWindowController.604.1927" = "Thiết lập Hub mới hoặc chuyển lịch sử từ ứng dụng nguồn sang.";
-"hub.OnboardingWindowController.606.1928" = "Để bắt đầu, hãy đăng nhập bằng tài khoản chủ xe Tesla của bạn. Fleet Telemetry vẫn có sẵn nếu bạn muốn dùng.";
+"hub.OnboardingWindowController.606.1928" = "Để bắt đầu, hãy đăng nhập bằng tài khoản chủ xe Tesla của bạn.";
 "hub.OnboardingWindowController.608.1929" = "Tạo ứng dụng Tesla Fleet rồi dán thông tin xác thực vào bên dưới.";
 "hub.OnboardingWindowController.612.1931" = "Kết nối với máy chủ ứng dụng nguồn để nhập lịch sử xe.";
 "hub.OnboardingWindowController.614.1932" = "Đang kiểm tra để bảo đảm mọi thứ được kết nối đúng cách.";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hub không khởi động được và việc xóa lần khởi động chưa hoàn tất đã thất bại: %1$@ Nhấn “Kết nối Tesla” để hoàn tất việc xóa.";
 
 "hub.signIn.idle.title" = "Hub đã được thiết lập và đang chạy trên máy Mac này";
-"hub.signIn.idle.detail" = "Đăng nhập Tesla chỉ mở trong lúc có cửa sổ thu thập, và bạn sẽ được thông báo khi cửa sổ mở. Đóng cửa sổ này thì Hub vẫn tiếp tục chạy.";
+"hub.signIn.idle.detail" = "Đăng nhập Tesla chỉ mở trong lúc có cửa sổ thu thập. Đóng cửa sổ này thì Hub vẫn tiếp tục chạy.";
 "hub.signIn.pageSubtitle" = "Hãy đăng nhập bằng Tesla khi cửa sổ thu thập đang mở.";
 "hub.signIn.privacy" = "Mật khẩu Tesla của bạn chỉ được gửi đến Tesla. Hub giữ thông tin đăng nhập riêng, được mã hóa trên máy Mac này.";
 "hub.signIn.fleetDetail" = "API truyền phát chính thức của Tesla, với ứng dụng Fleet API của riêng bạn.";

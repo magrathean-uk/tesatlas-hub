@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import re
 from datetime import UTC, datetime
@@ -27,6 +28,7 @@ from .client import (
     HubAuthenticationError,
     HubConnectionError,
     HubContractError,
+    HubEndpointError,
     HubIdentityError,
     HubPairingError,
 )
@@ -47,12 +49,15 @@ from .models import (
     VehicleState,
 )
 
+_LOGGER = logging.getLogger(__name__)
+
 PROFILE_ID = "hub-http-v1@1.3.0"
 PROFILE_SHA256 = "28957c2dfcca9efeefc7d7fee230ef769ee3c73833e60e0b0769d93bcf8b7221"
 MAX_LIFETIME_REASON = ROTATION_MAX_LIFETIME
 MAX_RESPONSE_BYTES = 1_048_576
 MAX_CURRENT_READS = 4
 MAX_VEHICLES = 10_000
+MAX_HUB_VERSION_LENGTH = 64
 CLOCK_SKEW_SECONDS = 300
 REQUEST_TIMEOUT = ClientTimeout(total=10, connect=5, sock_read=8)
 READ_CHUNK_BYTES = 64 * 1024
@@ -165,8 +170,9 @@ def _vehicle_summary(summary: Any) -> tuple[str, str]:
         raise HubContractError("vehicle summary must be an object")
     vehicle_id = _uuid(summary.get("vehicle_id"), "vehicle_id")
     display_name = summary.get("display_name")
-    if display_name is not None and not isinstance(display_name, str):
-        raise HubContractError("display_name must be text or null")
+    if not isinstance(display_name, str):
+        # Only the name is unusable, so it must not fail the whole vehicle list.
+        display_name = None
     return vehicle_id, display_name or "Tesla vehicle"
 
 
@@ -176,7 +182,8 @@ def _telemetry_age(observed_at_ms: Any, now: datetime) -> int | None:
     observed_at_ms = validate_epoch_milliseconds(observed_at_ms, "observed_at_ms")
     age_ms = epoch_milliseconds(now) - observed_at_ms
     if age_ms < -CLOCK_SKEW_SECONDS * 1000:
-        raise HubContractError("observed_at_ms is too far in the future")
+        # Only the age is in doubt; the other values of this read are still good.
+        return None
     return max(0, age_ms // 1000)
 
 
@@ -209,6 +216,7 @@ class CurrentHubClient:
         self._snapshot_lock = asyncio.Lock()
         self._request_tasks: set[asyncio.Task[Any]] = set()
         self._snapshot_tasks: set[asyncio.Task[Any]] = set()
+        self._logged_warnings: set[str] = set()
         self._closed = False
         self._close_task: asyncio.Task[None] | None = None
 
@@ -225,6 +233,12 @@ class CurrentHubClient:
             ).rstrip("/")
         except ValueError as err:
             raise HubContractError("Invalid Tesatlas Hub endpoint") from err
+
+    def _warn_once(self, message: str) -> None:
+        """Log a lasting condition once instead of on every poll."""
+        if message not in self._logged_warnings:
+            self._logged_warnings.add(message)
+            _LOGGER.warning(message)
 
     def _ensure_open(self) -> None:
         if self._closed:
@@ -245,11 +259,9 @@ class CurrentHubClient:
         if authenticated:
             validate_access_token(self._bearer_token)
             if self._bearer_expires_at_ms is not None:
-                expiry = validate_epoch_milliseconds(
-                    self._bearer_expires_at_ms, "expires_at_ms"
-                )
-                if epoch_milliseconds(self._now()) >= expiry:
-                    raise HubAuthenticationError("The device credential has expired")
+                # A passed expiry does not stop the request: the Hub extends a
+                # bearer on use, so only its 401 proves that the bearer is dead.
+                validate_epoch_milliseconds(self._bearer_expires_at_ms, "expires_at_ms")
         self._ensure_open()
         headers = {"Accept": "application/json"}
         if authenticated:
@@ -288,7 +300,7 @@ class CurrentHubClient:
         allow_not_found: bool,
     ) -> dict[str, Any] | None:
         if 300 <= response.status < 400:
-            raise HubContractError("Redirect responses are not accepted")
+            raise HubEndpointError("Redirect responses are not accepted")
         if pairing and response.status in {400, 401, 404, 413, 415, 422}:
             raise HubPairingError("Tesatlas Hub rejected the pairing invitation")
         if response.status == 401:
@@ -313,7 +325,7 @@ class CurrentHubClient:
         raw = bytes(body)
         content_type = response.headers.get("Content-Type", "").split(";", 1)[0]
         if content_type.lower() != "application/json":
-            raise HubContractError("Tesatlas Hub response is not JSON")
+            raise HubEndpointError("Tesatlas Hub response is not JSON")
         try:
             payload = json.loads(
                 raw, parse_constant=_reject_json_constant, parse_float=Decimal
@@ -356,11 +368,17 @@ class CurrentHubClient:
         required = {"query.vehicles", "query.current"}
         if not required.issubset(capabilities):
             raise HubContractError("Hub lacks required current-state capabilities")
+        version = payload.get("version")
+        if not isinstance(version, str) or len(version) > MAX_HUB_VERSION_LENGTH:
+            # Diagnostics only, so an unusable value must not stop the reads.
+            version = None
         return HubInfo(
             hub_id=hub_id,
             name="Tesatlas Hub",
             protocol_version=PROFILE_ID,
             capabilities=frozenset(capabilities),
+            advertised_profile=payload.get("profile"),
+            hub_version=version,
         )
 
     async def async_snapshot(self) -> HubSnapshot:
@@ -393,6 +411,11 @@ class CurrentHubClient:
                     if vehicle_id in seen_vehicle_ids:
                         raise HubContractError("vehicles contains duplicate vehicle_id")
                     seen_vehicle_ids.add(vehicle_id)
+                    if not isinstance(summary.get("display_name"), (str, type(None))):
+                        self._warn_once(
+                            "Tesatlas Hub sent an invalid display_name in its "
+                            "vehicle list"
+                        )
                 observations: list[VehicleState] = []
                 for offset in range(0, len(vehicles), MAX_CURRENT_READS):
                     reads = [
@@ -401,7 +424,7 @@ class CurrentHubClient:
                     ]
                     try:
                         results = await asyncio.gather(*reads)
-                    except HubConnectionError:
+                    except (HubConnectionError, HubContractError):
                         results = await asyncio.gather(*reads, return_exceptions=True)
                     except BaseException:
                         for read in reads:
@@ -413,7 +436,16 @@ class CurrentHubClient:
                         results,
                         strict=True,
                     ):
-                        if isinstance(result, HubConnectionError):
+                        if isinstance(result, HubEndpointError):
+                            # Something else answers in place of the Hub, so this
+                            # says nothing about one vehicle.
+                            raise result
+                        if isinstance(result, (HubConnectionError, HubContractError)):
+                            if isinstance(result, HubContractError):
+                                self._warn_once(
+                                    "Tesatlas Hub sent an invalid current state for "
+                                    f"a vehicle: {result}"
+                                )
                             vehicle_id, name = _vehicle_summary(summary)
                             observations.append(
                                 VehicleState(
@@ -492,13 +524,11 @@ class CurrentHubClient:
         reason = payload.get("reason")
         if reason is not None:
             # The profile defines one terminal reason: the Hub issued nothing and
-            # returned the current bearer and expiry unchanged.
+            # returned the current bearer. Its expiry can be later than the saved
+            # one, because the Hub extends a bearer on use.
             if reason != MAX_LIFETIME_REASON:
                 raise HubContractError("Unsupported rotation reason")
-            if (
-                token != self._bearer_token
-                or expires_at_ms != self._bearer_expires_at_ms
-            ):
+            if token != self._bearer_token:
                 raise HubContractError(
                     "A max_lifetime rotation must return the current credential"
                 )
@@ -547,6 +577,13 @@ class CurrentHubClient:
         if locked is not None and not isinstance(locked, bool):
             raise HubContractError("locked must be boolean or null")
         name = _optional_string(payload, "display_name") or name
+        observed_at_ms = payload.get("observed_at_ms")
+        telemetry_age = _telemetry_age(observed_at_ms, self._now())
+        if telemetry_age is None and observed_at_ms is not None:
+            self._warn_once(
+                "Tesatlas Hub reported a vehicle time in the future, so its telemetry "
+                "age is unknown. Check the clocks of the Hub and Home Assistant"
+            )
         return VehicleState(
             vehicle_id=vehicle_id,
             name=name,
@@ -564,9 +601,7 @@ class CurrentHubClient:
             else ("locked" if locked else "unlocked"),
             software_version=_optional_string(payload, "software_version"),
             software_update_state=_optional_string(payload, "software_update_status"),
-            telemetry_age_seconds=_telemetry_age(
-                payload.get("observed_at_ms"), self._now()
-            ),
+            telemetry_age_seconds=telemetry_age,
         )
 
     async def async_close(self) -> None:

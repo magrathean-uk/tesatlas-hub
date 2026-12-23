@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Tesatlas Hub 說明";
 "hub.AppDelegate.227.53" = "本機 Hub 開發設定遭拒";
 "hub.AppDelegate.229.54" = "結束";
-"hub.AppDelegate.332.71" = "「總覽」可一覽 Hub 健康狀態；「車輛」頁面包含狀態與指令；「活動」頁面彙整近期事件；「設定」頁面包含連線、診斷、匯入及服務詳細資料。";
+"hub.AppDelegate.332.71" = "「總覽」可一覽 Hub 健康狀態；「活動」頁面彙整近期事件；「設定」頁面包含連線、診斷、匯入及服務詳細資料。";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "檢視授權條款";
 "hub.AppDelegate.349.76" = "對應原始碼";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub 已準備就緒";
 "hub.OnboardingWindowController.602.1926" = "在這部 Mac 上私下執行的專屬 Tesla 遙測資料收集器。";
 "hub.OnboardingWindowController.604.1927" = "設定全新的 Hub，或從來源應用程式搬移歷史資料。";
-"hub.OnboardingWindowController.606.1928" = "請先使用 Tesla 車主帳號登入。如果你偏好，也可使用 Fleet Telemetry。";
+"hub.OnboardingWindowController.606.1928" = "請先使用 Tesla 車主帳號登入。";
 "hub.OnboardingWindowController.608.1929" = "建立 Tesla Fleet 應用程式，然後在下方貼上其憑證。";
 "hub.OnboardingWindowController.612.1931" = "連線至來源應用程式伺服器以匯入其中的車輛歷史資料。";
 "hub.OnboardingWindowController.614.1932" = "確認所有項目都已正確設定。";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hub 未啟動，且移除其未完成的啟動失敗：%1$@ 請按「連線 Tesla」完成移除。";
 
 "hub.signIn.idle.title" = "Hub 已在這部 Mac 上設定完成並正在執行";
-"hub.signIn.idle.detail" = "僅在收集視窗開啟期間才能使用 Tesla 登入，視窗開啟時會通知你。關閉此視窗後，Hub 會繼續執行。";
+"hub.signIn.idle.detail" = "僅在收集視窗開啟期間才能使用 Tesla 登入。關閉此視窗後，Hub 會繼續執行。";
 "hub.signIn.pageSubtitle" = "請在收集視窗開啟時使用 Tesla 登入。";
 "hub.signIn.privacy" = "你的 Tesla 密碼只會傳送給 Tesla。Hub 保留自己的登入資訊，並在這部 Mac 上加密。";
 "hub.signIn.fleetDetail" = "Tesla 官方串流 API，使用你自己的 Fleet API App。";

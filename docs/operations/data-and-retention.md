@@ -17,6 +17,13 @@ security diagnostics.
 Raw processing rows are pruned after lifecycle projection. Hub is not designed
 as an unlimited raw provider archive.
 
+A published history writes a new set of packs. Hub keeps the replaced set for 24
+hours, so that a paired App can finish its download, and the running service
+deletes it about an hour later. Packs a current history, a download or a backup
+still needs stay. With the service stopped, `storage-census` prints how many files
+and bytes each kind of pack holds and how many could go, and
+`storage-census --reclaim` frees them at once.
+
 ## Not collected by default
 
 Hub does not require a Magrathean account, advertising identifier, analytics

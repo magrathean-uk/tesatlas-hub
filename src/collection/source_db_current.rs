@@ -7,7 +7,7 @@ use crate::{
     db::{HubStore, ObservationInput},
     runtime::development_event_log::{self, Event, Kind, Outcome},
     source_db_connection::ReadOnlySource,
-    source_db_reader::{SourceDbCurrentPosition, read_current_position},
+    source_db_reader::{SourceDbCurrentPosition, SourceDbReaderError, read_current_position},
 };
 use std::{
     fs::File,
@@ -120,21 +120,83 @@ fn password(path: &std::path::Path) -> Result<SourceDbPassword, ()> {
     SourceDbPassword::from_bytes(&bytes).map_err(|_| ())
 }
 
+/// Why a poll failed, as the log may name it: fixed words only, never an
+/// address, a user name or text the server chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PollError {
+    SourceUrl,
+    PasswordFile,
+    Connection,
+    Certificate,
+    TrustStore,
+    Login,
+    RolePrivileges,
+    Query,
+    CarIdentity,
+    Store,
+    Access,
+    Clock,
+    TimedOut,
+}
+
+impl PollError {
+    fn code(self) -> &'static str {
+        match self {
+            Self::SourceUrl => "source_url_invalid",
+            Self::PasswordFile => "password_file_unusable",
+            Self::Connection => "connection_failed",
+            Self::Certificate => "certificate_rejected",
+            Self::TrustStore => "trust_store_unavailable",
+            Self::Login => "login_refused",
+            Self::RolePrivileges => "role_privileges_refused",
+            Self::Query => "query_failed",
+            Self::CarIdentity => "car_mismatch",
+            Self::Store => "store_failed",
+            Self::Access => "hub_access_refused",
+            Self::Clock => "clock_invalid",
+            Self::TimedOut => "timed_out",
+        }
+    }
+
+    fn from_reader(error: &SourceDbReaderError) -> Self {
+        if error.is_tls_certificate_rejection() {
+            return Self::Certificate;
+        }
+        match error {
+            SourceDbReaderError::ConnectTimedOut
+            | SourceDbReaderError::SourceAddressesUnavailable
+            | SourceDbReaderError::SourceIo(_) => Self::Connection,
+            SourceDbReaderError::NativeTrustStoreUnavailable => Self::TrustStore,
+            SourceDbReaderError::PrivateSchemaUsageGranted
+            | SourceDbReaderError::SourceRoleWritable => Self::RolePrivileges,
+            SourceDbReaderError::Postgres(error) => match error.code() {
+                // SQLSTATE class 28: invalid authorisation.
+                Some(state) if state.code().starts_with("28") => Self::Login,
+                // SQLSTATE class 08: connection exception.
+                Some(state) if state.code().starts_with("08") => Self::Connection,
+                Some(_) => Self::Query,
+                None => Self::Connection,
+            },
+            _ => Self::Query,
+        }
+    }
+}
+
 async fn poll(
     store: &HubStore,
     config: &ImportSourceCurrentConfig,
     admission: &crate::hub_user_process::AdmittedUserHub,
-) -> Result<bool, ()> {
-    let source = ReadOnlySource::parse(&config.source_url).map_err(|_| ())?;
-    let password = password(&config.password_file)?;
+) -> Result<bool, PollError> {
+    let source = ReadOnlySource::parse(&config.source_url).map_err(|_| PollError::SourceUrl)?;
+    let password = password(&config.password_file).map_err(|()| PollError::PasswordFile)?;
     let Some(sample) = read_current_position(&source, &password, config.car_id)
         .await
-        .map_err(|_| ())?
+        .map_err(|error| PollError::from_reader(&error))?
     else {
         return Ok(false);
     };
     if sample.car_id != config.car_id {
-        return Err(());
+        return Err(PollError::CarIdentity);
     }
     let stable_key = if sample.eid > 0 {
         format!("eid:{}", sample.eid)
@@ -145,7 +207,7 @@ async fn poll(
                 .vin
                 .as_deref()
                 .filter(|vin| !vin.trim().is_empty())
-                .ok_or(())?
+                .ok_or(PollError::CarIdentity)?
         )
     };
     let source_id = store
@@ -155,25 +217,25 @@ async fn poll(
             &stable_key,
             sample.vin.as_deref(),
         )
-        .map_err(|_| ())?
-        .ok_or(())?;
+        .map_err(|_| PollError::Store)?
+        .ok_or(PollError::CarIdentity)?;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|_| ())?
+        .map_err(|_| PollError::Clock)?
         .as_millis()
         .try_into()
-        .map_err(|_| ())?;
+        .map_err(|_| PollError::Clock)?;
     let Some(payload) = observation(&sample, now_ms) else {
         // This sample can describe when the recorder last wrote even if it
         // is too old for, or supplies no fields to, the live current view.
         if sample.position_id > 0 && valid_source_time(&sample, now_ms) {
-            admission.assert_sensitive_access().map_err(|_| ())?;
+            admission.assert_sensitive_access().map_err(|_| PollError::Access)?;
             store.record_source_recorder_observation(config.vehicle_id, &config.source_key, sample.observed_at_ms)
-                .map_err(|_| ())?;
+                .map_err(|_| PollError::Store)?;
         }
         return Ok(false);
     };
-    admission.assert_sensitive_access().map_err(|_| ())?;
+    admission.assert_sensitive_access().map_err(|_| PollError::Access)?;
     store
         .record_source_db_current(
             &ObservationInput {
@@ -184,7 +246,7 @@ async fn poll(
             },
             now_ms,
         )
-        .map_err(|_| ())
+        .map_err(|_| PollError::Store)
 }
 
 #[cfg(unix)]
@@ -196,6 +258,7 @@ pub(crate) async fn run<F: std::future::Future<Output = ()>>(
 ) {
     tokio::pin!(shutdown);
     let mut failures = 0_u32;
+    let mut logged = None;
     let mut delay = Duration::ZERO;
     loop {
         tokio::select! { () = &mut shutdown => return, () = tokio::time::sleep(delay) => {} }
@@ -217,13 +280,24 @@ pub(crate) async fn run<F: std::future::Future<Output = ()>>(
         let started = std::time::Instant::now();
         let result = tokio::select! {
             () = &mut shutdown => return,
-            result = tokio::time::timeout(Duration::from_secs(15), poll(&store, &config, &admission)) => result.unwrap_or(Err(())),
+            result = tokio::time::timeout(Duration::from_secs(15), poll(&store, &config, &admission)) => result.unwrap_or(Err(PollError::TimedOut)),
         };
         let outcome = match result {
             Ok(true) => Outcome::Complete,
             Ok(false) => Outcome::NoOp,
-            Err(()) => Outcome::Failed,
+            Err(_) => Outcome::Failed,
         };
+        // Once per cause: the worker retries for as long as the Hub runs.
+        match result {
+            Err(error) if logged != Some(error) => {
+                tracing::warn!(code = error.code(), "current position read from the recorder failed; it will retry");
+                logged = Some(error);
+            }
+            Ok(_) if logged.take().is_some() => {
+                tracing::info!("current position read from the recorder works again");
+            }
+            _ => {}
+        }
         let mut event = Event::new(Kind::Current, outcome);
         event.duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
         event.rows = u64::from(matches!(result, Ok(true)));

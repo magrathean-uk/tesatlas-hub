@@ -705,6 +705,27 @@ fn ct018_failed_exclusion_vault() {
     unchanged(&vault, generation);
 }
 
+/// One failed check of the backup exclusion at start does not stop refreshes and
+/// sign-ins for the life of the process: a later write checks again.
+#[test]
+fn a_failed_backup_exclusion_is_checked_again_and_then_admits_writes() {
+    let (root, generation) = seeded();
+    let secrets = root.path().join("secrets");
+    let fail_once = || fixtures::wait_in_next_exclusion(&secrets, Box::new(|| Err(CredentialKeyError::BackupExclusionFailed)));
+    fail_once();
+    let vault = open_exclusion(root.path(), false);
+    assert!(matches!(vault.begin_refresh(OWNER, generation), Err(CredentialStoreError::BackupExclusionFailed)), "not checked again at once");
+    fail_once();
+    vault.test_exclusion_check_due();
+    assert!(matches!(vault.begin_refresh(OWNER, generation), Err(CredentialStoreError::BackupExclusionFailed)), "a check that fails again still refuses");
+    vault.test_exclusion_check_due();
+    let closed = || false;
+    assert!(vault.check_sign_in_writable(WriteAuthority::of(&closed)).is_err(), "a closed window refuses");
+    assert!(vault.lock().expect("state").exclusion_checked.is_none(), "and nothing was checked");
+    vault.begin_refresh(OWNER, generation).expect("a verified exclusion admits the refresh");
+    assert!(vault.lock().expect("state").exclusion_verified);
+}
+
 #[test]
 fn ct064_persist_before_use_seeded() {
     let (root, input) = seeded(); let vault = open(root.path());

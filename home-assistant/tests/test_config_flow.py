@@ -489,16 +489,17 @@ async def test_replacement_direct_steps_have_controlled_guards(hass, step) -> No
 
 
 @pytest.mark.parametrize(
-    "candidate",
+    ("candidate", "error"),
     [
-        {CONF_USE_TLS: False},
-        {CONF_TLS_PIN: ""},
-        {CONF_TLS_PIN: "d" * 63},
-        {CONF_TLS_PIN: "d " * 32},
+        ({CONF_USE_TLS: False}, "tls_required"),
+        ({CONF_HOST: "127.0.0.1", CONF_USE_TLS: False}, "pin_required"),
+        ({CONF_TLS_PIN: ""}, "pin_required"),
+        ({CONF_TLS_PIN: "d" * 63}, "pin_required"),
+        ({CONF_TLS_PIN: "d " * 32}, "pin_required"),
     ],
 )
 async def test_replacement_rejects_unpinned_or_noncanonical_channels(
-    hass, replacement_factory, candidate
+    hass, replacement_factory, candidate, error
 ) -> None:
     clients, calls, _controls = replacement_factory
     entry = _entry(hass)
@@ -512,7 +513,7 @@ async def test_replacement_rejects_unpinned_or_noncanonical_channels(
         result["flow_id"], REPLACEMENT_INPUT | candidate
     )
     assert result["step_id"] == "reconfigure_confirm"
-    assert result["errors"] == {"base": "invalid_contract"}
+    assert result["errors"] == {"base": error}
     assert dict(entry.data) == original
     _assert_replacement_clients(clients, calls, 0)
 
@@ -1037,6 +1038,52 @@ async def test_probe_failure_stays_on_manual_endpoint_form(
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "user"
     assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_user_flow_refuses_plain_http_off_loopback_before_any_request(
+    hass: HomeAssistant,
+    client_factory,
+) -> None:
+    """Catch an invitation being accepted for a clear-text network endpoint."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_HOST: "192.0.2.10", CONF_PORT: 8080, CONF_USE_TLS: False},
+    )
+    assert result["step_id"] == "user"
+    assert result["errors"] == {"base": "tls_required"}
+    client_factory.assert_not_called()
+
+
+async def test_reauth_of_plain_http_entry_asks_for_tls_before_an_invitation(
+    hass: HomeAssistant,
+    client_factory,
+) -> None:
+    """An old clear-text entry must not receive a fresh invitation."""
+    entry = _entry(hass)
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_USE_TLS: False, CONF_TLS_PIN: None}
+    )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_REAUTH, "entry_id": entry.entry_id},
+        data=entry.data,
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_tls"
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["step_id"] == "reauth_tls"
+    assert result["errors"] == {"base": "tls_required"}
+    client_factory.assert_not_called()
+
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_USE_TLS: True, CONF_TLS_PIN: "c" * 64}
+    )
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
 
 
 async def test_reauth_replaces_only_device_credential_metadata(

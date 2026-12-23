@@ -529,8 +529,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 return
             }
             self.applySnapshotPresentation(snapshot)
-            // A restart outside the app can complete between two status reads.
-            if self.selectedSection == .settings, self.embeddedDetailView == nil {
+            // A restart outside the app can complete between two status reads. Settings and the
+            // Overview footer both show the address lookup answer.
+            if self.selectedSection == .settings || self.selectedSection == .dashboard,
+               self.embeddedDetailView == nil {
                 self.reloadAddressLookupPreference()
             }
             let callback = self.onInitialRefresh
@@ -994,7 +996,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             !accountWorkflowActive && !serviceDetailsMutationPending
         )
         applySnapshotPresentation(snapshot)
-        if transition == .restarting || transition == .starting { reloadAddressLookupPreference() }
+        if transition == .restarting || transition == .starting {
+            reloadAddressLookupPreference()
+            if snapshot.health == .running { detailsWindow?.serviceDidStart() }
+        }
         if announceCompletion {
             HubAccessibility.announce(transition.completionAnnouncement,
                                       from: embeddedDetailView ?? pageContainer)
@@ -1341,17 +1346,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     /// Internal so the tests can reach the menu's actual items without popping it up.
     func teslaAccountMenu() -> NSMenu {
         let menu = NSMenu(title: HubL10n.text("hub.HubController.1162.479", fallback: "Tesla account"))
+        let importAvailable = HubImportRoute.route(for: lastPresentedSnapshot).isAvailable
         if lastPresentedSnapshot.accountState == .connected {
             if HubFleetOnboarding.isOffered {
                 menu.addItem(menuItem(HubL10n.text("hub.MainWindowController.1152.1840", fallback: "Use Fleet API"), action: #selector(useFleetPressed)))
             }
             menu.addItem(menuItem(HubL10n.text("hub.MainWindowController.1153.1841", fallback: "Use owner sign-in"), action: #selector(useLegacyPressed)))
-            menu.addItem(menuItem(HubL10n.text("hub.MainWindowController.1154.1842", fallback: "Import History…"), action: #selector(importHistoryPressed)))
+            if importAvailable {
+                menu.addItem(menuItem(HubL10n.text("hub.MainWindowController.1154.1842", fallback: "Import History…"), action: #selector(importPressed)))
+            }
             menu.addItem(.separator())
             menu.addItem(menuItem(HubL10n.text("hub.MainWindowController.1156.1843", fallback: "Disconnect Tesla…"), action: #selector(disconnectTeslaPressed)))
         } else {
             menu.addItem(menuItem(HubL10n.text("hub.MainWindowController.1158.1844", fallback: "Connect Tesla Account…"), action: #selector(connectTeslaPressed)))
-            menu.addItem(menuItem(HubL10n.text("hub.MainWindowController.1154.1842", fallback: "Import History…"), action: #selector(importHistoryPressed)))
+            if importAvailable {
+                menu.addItem(menuItem(HubL10n.text("hub.MainWindowController.1154.1842", fallback: "Import History…"), action: #selector(importPressed)))
+            }
         }
         return menu
     }
@@ -1368,8 +1378,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func useLegacyPressed() { showOnboarding(route: .legacy) }
-
-    @objc private func importHistoryPressed() { showOnboarding(route: .migration) }
 
     @objc private func disconnectTeslaPressed() {
         guard actionsAvailable, !vehicleControlPending else { HubUIPresentation.playRefusalSound(); return }
@@ -1742,6 +1750,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         if report.kept.contains(where: { $0.settings }) {
             // The preferences file belongs to the preferences service: never an item to delete by hand.
             text += "\n\n" + HubL10n.text("hub.service.delete.final_settings", fallback: "The app's saved settings could not be cleared and are still on this Mac.")
+        }
+        if !report.leftAlone.isEmpty {
+            text += "\n\n" + HubL10n.format("hub.service.delete.final_left_alone", fallback: "The terrain cache folder is outside the Hub's own folders and may hold other files, so it was not deleted: %1$@", arguments: [report.leftAlone.joined(separator: ", ")])
         }
         if !details.isEmpty {
             let joined = details.map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 }.joined(separator: "; ")

@@ -12,7 +12,7 @@ The primary user runs a private Tesla telemetry Hub on their own Mac and needs t
 
 ## Product Purpose
 
-Tesatlas Hub collects and stores the user's Tesla telemetry locally, exposes it to trusted companion products, and gives the owner a clear native control surface for setup, status, vehicle commands, diagnostics, logs, import, and recovery.
+Tesatlas Hub collects and stores the user's Tesla telemetry locally, exposes it to trusted companion products, and gives the owner a clear native control surface for setup, status, diagnostics, logs, import, and recovery.
 
 ## Positioning
 
@@ -24,7 +24,7 @@ Hub runs as a background service. The control app is opened for setup, quick hea
 
 ## Capabilities and Constraints
 
-- Preserve existing service lifecycle, account, import, vehicle-command, diagnostics, logs, recovery, and onboarding behaviour.
+- Preserve existing service lifecycle, account, import, diagnostics, logs, recovery, and onboarding behaviour.
 - Use native AppKit and remain compatible with the declared macOS 13 floor while adopting current macOS presentation through system components.
 - Never imply unavailable vehicle state or allow UI polish to weaken confirmation, privacy, trust, filesystem, or service safeguards.
 - The separate `app/` product is out of scope.

@@ -33,7 +33,7 @@ pub(crate) use buffers::{DecodedFileToken, decoded_file_token};
 pub use custody::{FileCustodyError, read_credential_file, read_credential_file_with_hooks};
 pub use entries::{CanonicalOwnerTokens, OwnerEntryKind, PreparedOwnerEntry, PreparedFleetEntry, persist_owner_entry, prepare_owner_entry, persist_fleet_entry, prepare_fleet_entry};
 pub use messages::{CredentialCommandError, SOURCE_CREDENTIAL_DISABLED_TEXT, credential_entry_error, credential_owner_message, source_credential_disabled};
-pub use messages::{SignInPreconditionError, owner_sign_in_precondition, sign_in_input_error, sign_in_service_pause_failed, sign_in_service_restart_failed, sign_in_status_precondition, sign_in_unavailable};
+pub use messages::{SignInPreconditionError, owner_sign_in_precondition, sign_in_input_error, sign_in_service_pause_failed, sign_in_service_restart_failed, sign_in_unavailable};
 pub use messages::diagnostic_admission_error;
 pub use status::{BlockedReasons, CredentialStatus, CredentialStoreStatus, SlotStatus, credential_status, credential_store_unhealthy};
 pub use control::{RotationResult, SignOutResult, rotate_credential_key, sign_out};

@@ -3559,6 +3559,7 @@ final class HubController {
     private var newestRefreshRequest: UInt64 = 0
     private let addressLookupCacheLock = NSLock()
     private var addressLookupCache: Bool?
+    private var addressLookupProviderCache = HubController.addressLookupProviderName
     private var addressLookupCacheGeneration: UInt64 = 0
 
     /// Stands for "build the production writer for `homeDirectory`" in the initializer
@@ -7919,17 +7920,26 @@ final class HubController {
                 collectorBlock += "interval_seconds = \(collectorIntervalSeconds)\n"
             }
         }
-        if historyOnly {
-            collectorBlock = """
+        if historyOnly { collectorBlock = Self.historyProfileCollectorBlock }
+        let content = newConfigContent(collectorBlock: collectorBlock)
+        let temporary = configFolder.appendingPathComponent(".config.\(UUID().uuidString).tmp")
+        try Data(content.utf8).write(to: temporary)
+        try manager.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: temporary.path)
+        do { try manager.moveItem(at: temporary, to: configPath) }
+        catch { try? manager.removeItem(at: temporary); throw error }
+    }
 
-            [collector.legacy_auth]
-            enabled = false
+    private static let historyProfileCollectorBlock = """
 
-            [import_source]
-            mode = "history-only"
-            """
-        }
-        let content = """
+        [collector.legacy_auth]
+        enabled = false
+
+        [import_source]
+        mode = "history-only"
+        """
+
+    private func newConfigContent(collectorBlock: String) -> String {
+        """
         data_dir = \(Self.tomlBasicString(dataDirectory.path))
         bind = "127.0.0.1:8080"
         \(collectorBlock)
@@ -7940,11 +7950,16 @@ final class HubController {
         [terrain]
         enabled = false
         """ + "\n"
-        let temporary = configFolder.appendingPathComponent(".config.\(UUID().uuidString).tmp")
-        try Data(content.utf8).write(to: temporary)
-        try manager.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: temporary.path)
-        do { try manager.moveItem(at: temporary, to: configPath) }
-        catch { try? manager.removeItem(at: temporary); throw error }
+    }
+
+    /// Removes the history-only profile that a compatibility check saved, so that another way to
+    /// set up Hub starts from the ordinary configuration. A profile the owner edited, or one that
+    /// already has data, is left as it is.
+    func discardUnusedHistoryProfile() throws {
+        guard !previewMode, developmentConfiguration == nil, !hasPendingMigrationHandover,
+              !FileManager.default.fileExists(atPath: dataDirectory.appendingPathComponent("hub.sqlite").path),
+              try readConfigIfPresent() == newConfigContent(collectorBlock: Self.historyProfileCollectorBlock) else { return }
+        try FileManager.default.removeItem(at: configPath)
     }
 
     /// The provider the onboarding and Settings name when they offer address lookup
@@ -7964,11 +7979,12 @@ final class HubController {
     }
 
     var addressLookupPreference: HubAddressLookupPreference? {
+        let provider = addressLookupCacheLock.withLock { addressLookupProviderCache }
         if let enabled = snapshot.effectiveAddressLookupEnabled {
-            return HubAddressLookupPreference(enabled: enabled, appliesAfterRestart: false)
+            return HubAddressLookupPreference(enabled: enabled, appliesAfterRestart: false, provider: provider)
         }
         return cachedAddressLookupEnabled.map {
-            HubAddressLookupPreference(enabled: $0, appliesAfterRestart: true)
+            HubAddressLookupPreference(enabled: $0, appliesAfterRestart: true, provider: provider)
         }
     }
 
@@ -7980,16 +7996,21 @@ final class HubController {
             addressLookupCacheGeneration &+= 1
             return addressLookupCacheGeneration
         }
-        let publish: @MainActor @Sendable (Bool?) -> Void = { [self] saved in
+        let publish: @MainActor @Sendable (Bool?, String?) -> Void = { [self] saved, provider in
             addressLookupCacheLock.withLock {
+                // The app never changes an endpoint that is already set.
+                if let provider { addressLookupProviderCache = provider }
                 // A newer read or a saved choice supersedes this result.
                 if addressLookupCacheGeneration == generation, let saved { addressLookupCache = saved }
             }
             onLoaded()
         }
         DispatchQueue.global(qos: .userInitiated).async {
-            let saved = try? Self.addressLookupEnabled(in: Self.readConfigIfPresent(at: path))
-            DispatchQueue.main.async { publish(saved) }
+            let saved = try? { () throws -> (enabled: Bool, provider: String) in
+                let content = try Self.readConfigIfPresent(at: path)
+                return (Self.addressLookupEnabled(in: content), Self.addressLookupProvider(in: content))
+            }()
+            DispatchQueue.main.async { publish(saved?.enabled, saved?.provider) }
         }
     }
 
@@ -8145,6 +8166,24 @@ final class HubController {
             return value[value.index(after: equals)...].trimmingCharacters(in: .whitespaces) == "true"
         }
         return false
+    }
+
+    /// Who receives the positions: the provider Hub offers, or the host of an endpoint the
+    /// owner set by hand.
+    static func addressLookupProvider(in content: String?) -> String {
+        var table: [String] = []
+        for line in (content ?? "").components(separatedBy: .newlines) {
+            if let header = try? tomlHeader(line) {
+                table = header.path
+            } else if let assignment = try? tomlAssignmentKey(line),
+                      table + assignment.key == ["geocoder", "endpoint"],
+                      let endpoint = HubDataRemover.decodeString(Substring(assignment.value.trimmingCharacters(in: .whitespaces))),
+                      let host = URL(string: endpoint)?.host,
+                      host != URL(string: addressLookupEndpoint)?.host {
+                return host
+            }
+        }
+        return addressLookupProviderName
     }
 
     /// Sets `enabled` in the `[geocoder]` table, adding the table when it is missing.

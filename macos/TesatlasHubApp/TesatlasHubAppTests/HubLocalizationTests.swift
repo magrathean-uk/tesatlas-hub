@@ -130,7 +130,11 @@ final class HubLocalizationTests: XCTestCase {
                     XCTAssertNotEqual(value, english[key], "\(language): \(key) is not English copied in")
                 }
             }
+            // Fleet has its own card, shown only where this release offers it.
+            XCTAssertFalse(try XCTUnwrap(strings[subtitle]).contains("Fleet"), "\(language): no offer of Fleet")
         }
+        XCTAssertFalse(try XCTUnwrap(english["hub.AppDelegate.332.71"]).contains("commands"),
+                       "Help promises no vehicle commands")
     }
 
     func testTheOwnerSignInNameIsTranslatedInEveryLocale() throws {
@@ -215,7 +219,7 @@ final class HubLocalizationTests: XCTestCase {
         let resources = try XCTUnwrap(Bundle.main.resourceURL)
         let expected = [
             "hub.signIn.idle.title": "Hub is set up and running on this Mac",
-            "hub.signIn.idle.detail": "Tesla sign-in opens only during a collection window, and you will be told when one opens. Closing this window leaves Hub running.",
+            "hub.signIn.idle.detail": "Tesla sign-in opens only during a collection window. Closing this window leaves Hub running.",
             "hub.signIn.pageSubtitle": "Sign in with Tesla while a collection window is open.",
             "hub.signIn.privacy": "Your Tesla password goes only to Tesla. Hub keeps its own login, encrypted on this Mac.",
             "hub.signIn.fleetDetail": "Tesla's official streaming API, with your own Fleet API app.",
