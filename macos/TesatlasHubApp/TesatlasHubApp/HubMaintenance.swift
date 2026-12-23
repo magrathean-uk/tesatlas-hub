@@ -192,18 +192,8 @@ final class HubServiceBackupPasswordStore: HubBackupPasswordStore {
         guard let executable = Bundle.main.url(forResource: "tesatlas-hub", withExtension: nil) else {
             return .failure(HubActionError.missingResource("tesatlas-hub"))
         }
-        final class Outcome: @unchecked Sendable {
-            var value: Result<String, Error> = .failure(HubMaintenanceError.unreadableReport)
-        }
-        let outcome = Outcome()
-        let done = DispatchSemaphore(value: 0)
-        HubProcessExecutor.run(executable: executable, arguments: arguments, stdin: standardInput,
-                               timeout: 30) { result in
-            outcome.value = result
-            done.signal()
-        }
-        done.wait()
-        return outcome.value
+        return HubProcessExecutor.runAndWait(executable: executable, arguments: arguments,
+                                             stdin: standardInput, timeout: 30)
     }
 
     static func validateConfigEdit(_ original: String, _ updated: String) throws {
@@ -577,6 +567,9 @@ final class HubControllerMaintenance: HubMaintenanceBackend {
         guard fileManager.fileExists(atPath: configPath.path) else { return .failure(HubMaintenanceError.configurationMissing) }
         do {
             let original = try String(contentsOf: configPath, encoding: .utf8)
+            // The schedule is edited as one `[backup]` table; the Hub checks the result below.
+            do { try HubConfigEditor.requireOwnTable(["backup"], in: original) }
+            catch { throw HubMaintenanceError.backupConfigEditRefused }
             let current = HubBackupSchedule(config: original)
             var saved = schedule
             saved.passwordNotice = nil

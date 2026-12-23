@@ -507,7 +507,9 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         } else if effectivePreviewRoute == "verify-loading" {
             busy = true
         } else if effectivePreviewRoute == "verify" {
+            #if DEBUG
             checks = HubController.previewOnboardingChecks
+            #endif
             verificationFinished = true
         }
         window.delegate = self
@@ -518,29 +520,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         updateWindowCloseAvailability()
         if let resumeMigrationHandoverPhase, resumeMigrationHandoverPhase != .importing,
            !controller.previewMode && !controller.pendingMigrationHandoverIsHistoryOnly {
-            setBusy(true, operation: .takingOver)
-            controller.reconcileSourceTakeover { [weak self] result in
-                guard let self else { return }
-                self.setBusy(false)
-                if case let .failure(error) = result { self.errorMessage = error.localizedDescription }
-                if (self.importedAwaitingTakeover || self.takeoverDeclined) && controller.sourceTakeoverStatus.hasLogin {
-                    do {
-                        if self.takeoverDeclined && controller.sourceTakeoverStatus == .otherLogin {
-                            try controller.completeImportedHistorySignIn()
-                            self.state.path = .newInstallation
-                        } else { try controller.advanceTakeoverPhase(to: .awaitingVerification) }
-                        self.takeoverDeclined = false
-                        self.closeMigrationSession()
-                        self.importedAwaitingTakeover = false
-                        self.state.route = .verify
-                        self.render()
-                        self.runVerification()
-                    } catch { self.showInlineError(error.localizedDescription) }
-                } else {
-                    self.render()
-                    if shouldAutoVerify { self.runVerification() }
-                }
-            }
+            resumeTakeover(thenVerify: shouldAutoVerify)
         } else if shouldAutoVerify {
             DispatchQueue.main.async { [weak self] in self?.runVerification() }
         }
@@ -549,6 +529,42 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         quitObservation = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.fleetApplicationWillTerminate() }
+    }
+
+    /// Reads where a reopened handover stands and goes on from there.
+    private func resumeTakeover(thenVerify shouldAutoVerify: Bool) {
+        setBusy(true, operation: .takingOver)
+        controller.reconcileSourceTakeover { [weak self] result in
+            guard let self else { return }
+            if case let .failure(error) = result,
+               case HubActionError.lifecycleRefused(.busy(.reconcile)) = error {
+                // Launch-time reconciliation is short and runs by itself: this waits for it
+                // instead of reporting a failure.
+                self.controller.lifecycle.whenIdle {
+                    DispatchQueue.main.async { [weak self] in self?.resumeTakeover(thenVerify: shouldAutoVerify) }
+                }
+                return
+            }
+            self.setBusy(false)
+            if case let .failure(error) = result { self.errorMessage = error.localizedDescription }
+            if (self.importedAwaitingTakeover || self.takeoverDeclined) && self.controller.sourceTakeoverStatus.hasLogin {
+                do {
+                    if self.takeoverDeclined && self.controller.sourceTakeoverStatus == .otherLogin {
+                        try self.controller.completeImportedHistorySignIn()
+                        self.state.path = .newInstallation
+                    } else { try self.controller.advanceTakeoverPhase(to: .awaitingVerification) }
+                    self.takeoverDeclined = false
+                    self.closeMigrationSession()
+                    self.importedAwaitingTakeover = false
+                    self.state.route = .verify
+                    self.render()
+                    self.runVerification()
+                } catch { self.showInlineError(error.localizedDescription) }
+            } else {
+                self.render()
+                if shouldAutoVerify { self.runVerification() }
+            }
+        }
     }
 
     private static func previewState(route: String?) -> HubOnboardingState? {

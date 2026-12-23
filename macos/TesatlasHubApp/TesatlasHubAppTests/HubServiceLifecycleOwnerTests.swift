@@ -674,7 +674,8 @@ extension HubServiceLifecycleTests {
         XCTAssertTrue(outcome.pendingQuiescence === quiescence, "the query's process may still run: \(outcome)")
         XCTAssertEqual(rig.launchctlEvents, ["print"], "an unknown state changes nothing")
 
-        // An ordinary failure of the query still changes nothing and holds nothing.
+        // An ordinary failure of the query still changes nothing and holds nothing, but it is
+        // reported: the loaded job may still run the older service file.
         let plain = LifecycleRig(loaded: true)
         plain.agent.change = .replaced
         plain.agent.installed = true
@@ -682,7 +683,7 @@ extension HubServiceLifecycleTests {
         var second: HubReconcileOutcome?
         plain.controller.reconcile(owner: plain.owner, ensure: { try plain.agent.ensureInstalled(requireConfig: false) }) { second = $0 }
         plain.scheduler.advance(by: 0)
-        guard case .completed? = second else { return XCTFail("an ordinary query failure completes: \(String(describing: second))") }
+        guard case .stateCheckFailed? = second else { return XCTFail("an ordinary query failure is reported: \(String(describing: second))") }
         XCTAssertNil(second?.pendingQuiescence)
     }
 

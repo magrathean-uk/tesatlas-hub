@@ -550,7 +550,7 @@ final class OnboardingWindowControllerTests: XCTestCase {
             XCTAssertEqual(completions, [.configured])
             let config = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml")
             let written = try String(contentsOf: config, encoding: .utf8)
-            XCTAssertEqual(HubController.addressLookupEnabled(in: written), ticked, written)
+            XCTAssertEqual(HubConfigEditor.addressLookupEnabled(in: written), ticked, written)
             XCTAssertEqual(written.contains("endpoint = \"https://nominatim.openstreetmap.org/\""), ticked, written)
             XCTAssertEqual(controller.addressLookupEnabled, ticked)
             let mode = try FileManager.default.attributesOfItem(atPath: config.path)[.posixPermissions] as? NSNumber

@@ -415,7 +415,7 @@ final class HubControllerTests: XCTestCase {
     }
 
     func testAddressLookupDefaultsToOffForMissingConfig() {
-        XCTAssertFalse(HubController.addressLookupEnabled(in: nil))
+        XCTAssertFalse(HubConfigEditor.addressLookupEnabled(in: nil))
     }
 
     @MainActor
@@ -553,12 +553,12 @@ final class HubControllerTests: XCTestCase {
             if case .success = result { XCTFail("the stop failure was lost") }
             failed.fulfill()
         }
-        XCTAssertEqual(service.arguments, [["service", "stop"]])
+        XCTAssertEqual(service.arguments, [["service", "pause"]])
         XCTAssertTrue(controller.addressLookupEnabled)
         service.complete(.failure(HubActionError.commandFailed("synthetic stop failure")))
         wait(for: [failed], timeout: 2)
         XCTAssertTrue(controller.addressLookupEnabled)
-        XCTAssertEqual(service.arguments, [["service", "stop"]])
+        XCTAssertEqual(service.arguments, [["service", "pause"]])
 
         let finished = expectation(description: "service started with address lookup off")
         controller.applyAddressLookup(false) { result in
@@ -572,7 +572,7 @@ final class HubControllerTests: XCTestCase {
             service.arguments.last == ["service", "start"]
         }, object: nil)], timeout: 2)
         XCTAssertFalse(controller.addressLookupEnabled, "the new process will read Off")
-        XCTAssertEqual(service.arguments, [["service", "stop"], ["service", "stop"], ["service", "start"]])
+        XCTAssertEqual(service.arguments, [["service", "pause"], ["service", "pause"], ["service", "start"]])
         service.loadState = .loaded
         service.complete(.success(""))
         wait(for: [finished], timeout: 2)
@@ -594,7 +594,7 @@ final class HubControllerTests: XCTestCase {
             if case .success = result { XCTFail("the start failure was lost") }
             interrupted.fulfill()
         }
-        XCTAssertEqual(service.arguments, [["service", "stop"]])
+        XCTAssertEqual(service.arguments, [["service", "pause"]])
         service.loadState = .unloaded
         service.complete(.success(""))
         service.complete(.failure(HubActionError.commandTimedOut))
@@ -607,7 +607,7 @@ final class HubControllerTests: XCTestCase {
             XCTAssertEqual(try? result.get(), true)
             retried.fulfill()
         }
-        XCTAssertEqual(service.arguments, [["service", "stop"], ["service", "start"], ["service", "start"]])
+        XCTAssertEqual(service.arguments, [["service", "pause"], ["service", "start"], ["service", "start"]])
         service.loadState = .loaded
         service.complete(.success(""))
         wait(for: [retried], timeout: 2)
@@ -625,7 +625,7 @@ final class HubControllerTests: XCTestCase {
     func testManualStartClearsPendingAddressLookupRestart() throws {
         let home = HubTestScratch.fixtureRoot("address-lookup-manual-start")
         defer { try? FileManager.default.removeItem(at: home) }
-        let record = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml.address-lookup-restart-pending")
+        let record = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/.service-restart-owed")
         let service = PendingServiceRunner(loadState: .loaded)
         let controller = HubController(commandRunner: CountingRunner(), serviceRunner: service,
                                        homeDirectory: home, serviceInstalledOverride: true)
@@ -657,14 +657,14 @@ final class HubControllerTests: XCTestCase {
             unchanged.fulfill()
         }
         wait(for: [unchanged], timeout: 2)
-        XCTAssertEqual(service.arguments, [["service", "stop"], ["service", "start"], ["service", "start"]])
+        XCTAssertEqual(service.arguments, [["service", "pause"], ["service", "start"], ["service", "start"]])
     }
 
     func testManualRestartClearsPendingAddressLookupRestart() throws {
         let home = HubTestScratch.fixtureRoot("address-lookup-manual-restart")
         defer { try? FileManager.default.removeItem(at: home) }
         let config = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml")
-        let record = config.appendingPathExtension("address-lookup-restart-pending")
+        let record = config.deletingLastPathComponent().appendingPathComponent(".service-restart-owed")
         let service = PendingServiceRunner(loadState: .loaded)
         let controller = HubController(commandRunner: CountingRunner(), serviceRunner: service,
                                        homeDirectory: home, serviceInstalledOverride: true)
@@ -684,7 +684,7 @@ final class HubControllerTests: XCTestCase {
             if case let .failure(error) = result { XCTFail("manual restart failed: \(error)") }
             restarted.fulfill()
         }
-        XCTAssertEqual(service.arguments, [["service", "stop"], ["service", "restart"]])
+        XCTAssertEqual(service.arguments, [["service", "pause"], ["service", "restart"]])
         service.complete(.success(""))
         wait(for: [restarted], timeout: 2)
         XCTAssertFalse(FileManager.default.fileExists(atPath: record.path))
@@ -695,7 +695,7 @@ final class HubControllerTests: XCTestCase {
         let home = HubTestScratch.fixtureRoot("address-lookup-failed-stop")
         defer { try? FileManager.default.removeItem(at: home) }
         let config = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml")
-        let record = config.appendingPathExtension("address-lookup-restart-pending")
+        let record = config.deletingLastPathComponent().appendingPathComponent(".service-restart-owed")
         let service = PendingServiceRunner(loadState: .loaded)
         let controller = HubController(commandRunner: CountingRunner(), serviceRunner: service,
                                        homeDirectory: home, serviceInstalledOverride: true)
@@ -706,14 +706,14 @@ final class HubControllerTests: XCTestCase {
             if case .success = result { XCTFail("the stop failure was lost") }
             failed.fulfill()
         }
-        XCTAssertEqual(service.arguments, [["service", "stop"]])
+        XCTAssertEqual(service.arguments, [["service", "pause"]])
         let recordBeforeFailure = try Data(contentsOf: record)
         service.complete(.failure(HubActionError.commandTimedOut))
         wait(for: [failed], timeout: 2)
         XCTAssertEqual(try Data(contentsOf: record), recordBeforeFailure)
         XCTAssertEqual(try Data(contentsOf: config), original)
         XCTAssertTrue(controller.addressLookupEnabled)
-        XCTAssertEqual(service.arguments, [["service", "stop"]])
+        XCTAssertEqual(service.arguments, [["service", "pause"]])
     }
 
     func testAddressLookupRecordWriteFailureAbortsBeforeStop() throws {
@@ -721,7 +721,7 @@ final class HubControllerTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: home) }
         let config = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml")
         let directory = config.deletingLastPathComponent()
-        let record = config.appendingPathExtension("address-lookup-restart-pending")
+        let record = config.deletingLastPathComponent().appendingPathComponent(".service-restart-owed")
         let service = PendingServiceRunner(loadState: .loaded)
         let controller = HubController(commandRunner: CountingRunner(), serviceRunner: service,
                                        homeDirectory: home, serviceInstalledOverride: true)
@@ -745,7 +745,7 @@ final class HubControllerTests: XCTestCase {
         let home = HubTestScratch.fixtureRoot("address-lookup-legacy-retry")
         defer { try? FileManager.default.removeItem(at: home) }
         let config = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml")
-        let record = config.appendingPathExtension("address-lookup-restart-pending")
+        let record = config.deletingLastPathComponent().appendingPathComponent(".service-restart-owed")
         let service = PendingServiceRunner(loadState: .unloaded)
         let controller = HubController(commandRunner: CountingRunner(), serviceRunner: service,
                                        homeDirectory: home, serviceInstalledOverride: true)
@@ -776,17 +776,17 @@ final class HubControllerTests: XCTestCase {
                           launchAgent: nil, dataRemover: nil,
                           homeDirectory: home, serviceInstalledOverride: true)
         }
-        let record = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml.address-lookup-restart-pending")
+        let record = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/.service-restart-owed")
         let original = controller()
         XCTAssertTrue(try original.setAddressLookup(true))
         let interrupted = expectation(description: "address lookup start was interrupted")
         var addressResult: Result<Bool, Error>?
         original.applyAddressLookup(false) { addressResult = $0; interrupted.fulfill() }
-        XCTAssertEqual(service.arguments, [["service", "stop"]])
+        XCTAssertEqual(service.arguments, [["service", "pause"]])
         service.loadState = .unloaded
         service.complete(.success(""))
         wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            service.arguments == [["service", "stop"], ["service", "start"]]
+            service.arguments == [["service", "pause"], ["service", "start"]]
         }, object: nil)], timeout: 2)
         service.complete(.failure(HubActionError.commandTimedOut))
         wait(for: [interrupted], timeout: 2)
@@ -810,7 +810,7 @@ final class HubControllerTests: XCTestCase {
             XCTAssertEqual(try? result.get(), false)
             unchanged.fulfill()
         }
-        XCTAssertEqual(service.arguments, [["service", "stop"], ["service", "start"], ["service", "stop"]])
+        XCTAssertEqual(service.arguments, [["service", "pause"], ["service", "start"], ["service", "stop"]])
         wait(for: [unchanged], timeout: 2)
         XCTAssertFalse(afterStop.addressLookupEnabled)
     }
@@ -835,15 +835,15 @@ final class HubControllerTests: XCTestCase {
         let item = try XCTUnwrap(dashboard.settingsPage.addressLookupMenu().items.last)
         XCTAssertEqual(item.state, .off)
         XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
-        XCTAssertEqual(service.arguments, [["service", "stop"]])
-        XCTAssertFalse(HubController.addressLookupEnabled(in: try configContents(in: home)))
+        XCTAssertEqual(service.arguments, [["service", "pause"]])
+        XCTAssertFalse(HubConfigEditor.addressLookupEnabled(in: try configContents(in: home)))
         service.loadState = .unloaded
         service.complete(.success(""))
         wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             service.arguments.last == ["service", "start"]
         }, object: nil)], timeout: 2)
         let started = try XCTUnwrap(bytesAtStart)
-        XCTAssertTrue(HubController.addressLookupEnabled(in: try XCTUnwrap(String(data: started, encoding: .utf8))))
+        XCTAssertTrue(HubConfigEditor.addressLookupEnabled(in: try XCTUnwrap(String(data: started, encoding: .utf8))))
         service.loadState = .loaded
         service.complete(.success(""))
         wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -872,7 +872,7 @@ final class HubControllerTests: XCTestCase {
         let item = try XCTUnwrap(dashboard.settingsPage.addressLookupMenu().items.first)
         XCTAssertEqual(item.state, .off)
         XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
-        XCTAssertEqual(service.arguments, [["service", "stop"]])
+        XCTAssertEqual(service.arguments, [["service", "pause"]])
         XCTAssertEqual(dashboard.settingsPage.addressLookupMenu().items.first?.state, .off)
         service.loadState = .unloaded
         service.complete(.success(""))
@@ -1555,6 +1555,27 @@ final class HubControllerTests: XCTestCase {
         wait(for: [done], timeout: 2)
         XCTAssertTrue(runner.commands.contains("doctor"))
         XCTAssertFalse(events.values.contains { $0.contains("service:start") })
+    }
+
+    func testRefreshAsksTheRunningServiceForItsVersionInsteadOfTheBundledProgram() {
+        // `status` runs the program in this app, so it always reports this app's version.
+        let status = "{\"status\":\"ok\",\"version\":\"\(HubRelease.bundledVersion)\",\"ready\":true}"
+        for (answer, mismatch) in [("2020.1.0", true), (HubRelease.bundledVersion, false), (nil, false)] as [(String?, Bool)] {
+            let controller = HubController(commandRunner: RecordingCommandRunner(result: .success(status)),
+                                           serviceRunner: ScriptedService(events: EventRecorder(), loadState: .loaded),
+                                           homeDirectory: HubTestScratch.fixtureRoot("service-version"),
+                                           serviceInstalledOverride: true,
+                                           serviceVersionReader: { _, completion in completion(answer) })
+            let refreshed = expectation(description: "status with \(answer ?? "no") service version")
+            controller.refresh { snapshot in
+                XCTAssertEqual(snapshot.serviceVersion, answer)
+                XCTAssertEqual(snapshot.diagnosticLines.contains { $0.hasPrefix("Version mismatch: service 2020.1.0") }, mismatch)
+                XCTAssertEqual(snapshot.diagnosticLines.contains { $0.hasPrefix("Service version: unknown") }, answer == nil)
+                XCTAssertEqual(snapshot.health, mismatch ? .degraded : .running)
+                refreshed.fulfill()
+            }
+            wait(for: [refreshed], timeout: 2)
+        }
     }
 
     func testRefreshPreservesStoppedStateAcrossVersionMismatch() {
@@ -2802,7 +2823,7 @@ final class HubControllerTests: XCTestCase {
         let config = try configContents(in: home)
         XCTAssertTrue(config.contains("provider = \"fleet\""))
         XCTAssertTrue(config.contains("interval_seconds = 0"))
-        XCTAssertEqual(HubController.collectorProvider(in: config), "fleet")
+        XCTAssertEqual(HubConfigEditor.collectorProvider(in: config), "fleet")
     }
 
     func testFreshMigrationInstallsCurrentServicePackageAfterSuccessfulCopy() throws {  // no install any more: the migration only copies; nothing starts before handover
@@ -4349,17 +4370,17 @@ final class HubControllerTests: XCTestCase {
                        "\"/Users/O'Brien\\\\folder\\nnext\"")
     }
 
-    func testOfflineDefaultsAreAddedWhenTablesOrKeysAreAbsent() {
+    func testOfflineDefaultsAreAddedWhenTablesOrKeysAreAbsent() throws {
         let minimal = "data_dir = \"/tmp/hub\"\n"
-        let updated = HubController.addOfflineDefaults(to: minimal)
+        let updated = try HubConfigEditor.addingOfflineDefaults(to: minimal)
         XCTAssertTrue(updated.contains("[geocoder]\nenabled = false"))
         XCTAssertTrue(updated.contains("[terrain]\nenabled = false"))
 
         let configured = minimal + "\n[geocoder] # retained\nenabled = true\n\n[terrain]\nenabled = true\n"
-        XCTAssertEqual(HubController.addOfflineDefaults(to: configured), configured)
+        XCTAssertEqual(try HubConfigEditor.addingOfflineDefaults(to: configured), configured)
 
         let missingKeys = minimal + "\n[geocoder] # retained\nurl = \"https://example.invalid\"\n\n[terrain]\n# enabled intentionally absent\ncache = true\n"
-        let completed = HubController.addOfflineDefaults(to: missingKeys)
+        let completed = try HubConfigEditor.addingOfflineDefaults(to: missingKeys)
         XCTAssertTrue(completed.contains("[geocoder] # retained\nenabled = false\nurl ="))
         XCTAssertTrue(completed.contains("[terrain]\nenabled = false\n# enabled intentionally absent"))
     }
@@ -4946,8 +4967,8 @@ final class HubControllerTests: XCTestCase {
         enabled = false
 
         """
-        let updated = try HubController.historyOnlyImportConfig(original)
-        XCTAssertEqual(HubController.collectorIntervalSeconds(in: updated), 0)
+        let updated = try HubConfigEditor.historyOnlyImport(original)
+        XCTAssertEqual(HubConfigEditor.collectorIntervalSeconds(in: updated), 0)
         XCTAssertTrue(updated.contains("[collector.legacy_auth]\nenabled = false\ntoken_url"))
         XCTAssertFalse(updated.contains("fixture.example"))
         XCTAssertFalse(updated.contains("4443"))
@@ -4956,11 +4977,11 @@ final class HubControllerTests: XCTestCase {
         XCTAssertTrue(updated.contains("[geocoder]\nenabled = false"))
         XCTAssertTrue(updated.contains("provider = \"legacy\""))
 
-        let bare = try HubController.historyOnlyImportConfig("data_dir = \"/tmp/hub\"\n")
+        let bare = try HubConfigEditor.historyOnlyImport("data_dir = \"/tmp/hub\"\n")
         XCTAssertEqual(bare, "data_dir = \"/tmp/hub\"\n\n[collector]\ninterval_seconds = 0\n\n[collector.legacy_auth]\nenabled = false\n")
 
         // Quoted and spaced headers are the same tables: no second definition is added.
-        let quoted = try HubController.historyOnlyImportConfig("""
+        let quoted = try HubConfigEditor.historyOnlyImport("""
         [ "collector" ]
         interval_seconds = 30
         [collector."legacy_auth"] # owner login
@@ -4971,7 +4992,7 @@ final class HubControllerTests: XCTestCase {
         enabled = false
         """)
         XCTAssertEqual(quoted, "[ \"collector\" ]\ninterval_seconds = 0\n[collector.\"legacy_auth\"] # owner login\nenabled = false\n[terrain]\nenabled = false\n")
-        let missingKeys = try HubController.historyOnlyImportConfig("[collector]\nprovider = \"legacy\"\n[collector.legacy_auth]\ntoken_url = \"u\"\n")
+        let missingKeys = try HubConfigEditor.historyOnlyImport("[collector]\nprovider = \"legacy\"\n[collector.legacy_auth]\ntoken_url = \"u\"\n")
         XCTAssertEqual(missingKeys, "[collector]\ninterval_seconds = 0\nprovider = \"legacy\"\n[collector.legacy_auth]\nenabled = false\ntoken_url = \"u\"\n")
     }
 
@@ -4987,7 +5008,7 @@ final class HubControllerTests: XCTestCase {
             "[collector.\"legacy\\u005fauth\"]\nenabled = true\n",
             "[collector\nenabled = true\n",
         ] {
-            XCTAssertThrowsError(try HubController.historyOnlyImportConfig(content), content)
+            XCTAssertThrowsError(try HubConfigEditor.historyOnlyImport(content), content)
         }
     }
 
@@ -5037,7 +5058,7 @@ final class HubControllerTests: XCTestCase {
         }
         XCTAssertFalse(migrate.contains("--preserve-existing-credentials"))
         let copy = try XCTUnwrap(importCopy)
-        XCTAssertEqual(HubController.collectorIntervalSeconds(in: copy), 0)
+        XCTAssertEqual(HubConfigEditor.collectorIntervalSeconds(in: copy), 0)
         XCTAssertTrue(copy.contains("[collector.legacy_auth]\nenabled = false"))
         XCTAssertEqual(liveDuringImport, original, "the Hub's own configuration is never edited")
         let record = try XCTUnwrap(recordDuringImport)
@@ -5450,6 +5471,47 @@ final class HubControllerTests: XCTestCase {
         XCTAssertEqual(existingEvents.values, ["lan-tls", "serving", "pair"])
         let quick = try XCTUnwrap(existing.arguments.first { $0.contains("serving-check") })
         XCTAssertEqual(Array(quick.suffix(2)), ["--wait-seconds", "5"])
+    }
+
+    func testPairAPhoneOnAHistoryOnlyHubServesOnePrivateAddress() throws {
+        let events = EventRecorder()
+        let runner = PairingRunner(events: events, link: Self.fixtureLink)
+        // The Hub's own rule for a history-only configuration.
+        runner.refusesHostName = true
+        let (controller, home) = try pairingController(runner, events: events)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let config = home.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml")
+        func write(_ rest: String) throws {
+            try "data_dir = \"/tmp/hub\"\n\(rest)\n[import_source]\nmode = \"history-only\"\n"
+                .write(to: config, atomically: true, encoding: .utf8)
+        }
+        func options() throws -> [String] {
+            let tls = try XCTUnwrap(runner.arguments.last { $0.contains("lan-tls") })
+            return Array(tls.drop { $0 != "lan-tls" }.dropFirst())
+        }
+        controller.localHostNameProvider = { nil }
+        controller.privateIPv4AddressesProvider = { ["192.168.1.20", "10.0.0.4"] }
+        try write("bind = \"127.0.0.1:8080\"")
+        XCTAssertEqual(try pair(controller).get().link, Self.fixtureLink)
+        XCTAssertEqual(try options(), ["--listen-ip", "192.168.1.20"])
+        XCTAssertEqual(events.values, ["lan-tls", "service:restart", "serving", "pair"])
+
+        // An address this Mac still has keeps its identity, so paired phones stay paired.
+        try write("bind = \"10.0.0.4:9443\"\n[tls]\npublic_url = \"https://10.0.0.4:9443/\"")
+        runner.tlsResult = .success(#"{"status":"existing"}"#)
+        XCTAssertNoThrow(try pair(controller).get())
+        XCTAssertEqual(try options(), ["--listen-ip", "10.0.0.4", "--port", "9443"])
+
+        // One it no longer has is replaced.
+        try write("bind = \"192.168.7.7:8443\"\n[tls]\npublic_url = \"https://192.168.7.7:8443/\"")
+        runner.tlsResult = .success(#"{"status":"renewed"}"#)
+        XCTAssertNoThrow(try pair(controller).get())
+        XCTAssertEqual(try options(), ["--listen-ip", "192.168.1.20", "--port", "8443", "--renew"])
+
+        let before = runner.arguments.count
+        controller.privateIPv4AddressesProvider = { [] }
+        XCTAssertTrue(pair(controller).failureValue is HubPairingRefusal)
+        XCTAssertEqual(runner.arguments.count, before, "without an address nothing runs")
     }
 
     func testPairAPhoneRestartsAHubStillServingAnOlderConfigurationBeforeTheLink() throws {
@@ -7367,6 +7429,7 @@ private final class PairingRunner: HubCommandRunning {
     /// Consumed one per serving check; the last entry repeats.
     var servingResults: [Result<String, Error>] = [.success(#"{"status":"serving","readiness":"between_windows"}"#)]
     private(set) var arguments: [[String]] = []
+    var refusesHostName = false
 
     init(events: EventRecorder, link: String, tlsStatus: String = "created") {
         self.events = events
@@ -7378,7 +7441,8 @@ private final class PairingRunner: HubCommandRunning {
         self.arguments.append(arguments)
         if arguments.contains("lan-tls") {
             events.append("lan-tls")
-            completion(tlsResult)
+            completion(refusesHostName && arguments.contains("--host")
+                ? .failure(HubActionError.commandFailed("history_only")) : tlsResult)
             return
         }
         if arguments.contains("serving-check") {

@@ -80,6 +80,7 @@ struct HubLaunchAgentConfiguration: Equatable {
 enum HubLaunchAgentChange: Equatable {
     case unchanged
     case created
+    /// The file was replaced, now or earlier, and a loaded job has not been restarted since.
     case replaced
 }
 
@@ -143,6 +144,7 @@ final class HubLaunchAgentWriter: HubLaunchAgentManaging {
     private let afterOpeningComponent: ((String) -> Void)?
     private let fileHooks: HubFileSystemHooks
     private let temporaryName: () -> String
+    private let owedRestart: HubOwedRestart?
 
     init(configuration: @escaping () throws -> HubLaunchAgentConfiguration,
          environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -151,13 +153,15 @@ final class HubLaunchAgentWriter: HubLaunchAgentManaging {
          fileHooks: HubFileSystemHooks = .system,
          temporaryName: @escaping () -> String = {
              ".\(HubLaunchAgentContract.plistName).\(UUID().uuidString).tmp"
-         }) {
+         },
+         owedRestart: HubOwedRestart? = nil) {
         self.configuration = configuration
         self.environment = environment
         self.realHome = realHome
         self.afterOpeningComponent = afterOpeningComponent
         self.fileHooks = fileHooks
         self.temporaryName = temporaryName
+        self.owedRestart = owedRestart
     }
 
     // MARK: - Identity
@@ -213,9 +217,11 @@ final class HubLaunchAgentWriter: HubLaunchAgentManaging {
                                                 requireLabel: false)
         if let existing, existing.mode == 0o600, let value = existing.value,
            Self.plistValuesEqual(desired, value) {
-            return .unchanged
+            return owedRestart?.definitionOwed == true ? .replaced : .unchanged
         }
         let data = try PropertyListSerialization.data(fromPropertyList: desired, format: .xml, options: 0)
+        // Once the file is new, nothing else tells that a loaded job still runs the old one.
+        try owedRestart?.oweDefinition()
         try HubAtomicFile.replace(data,
                                   inDirectory: directory,
                                   named: HubLaunchAgentContract.plistName,

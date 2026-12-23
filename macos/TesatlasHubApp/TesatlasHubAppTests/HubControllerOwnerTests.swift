@@ -1129,6 +1129,44 @@ extension HubControllerTests {
         }
     }
 
+    func testAHandoverStartThatFailsIsStoppedAndAStopThatFailsIsReported() throws {
+        // The start can fail at its last check with the job already loaded.
+        for stopFails in [false, true] {
+            let rig = try Rig(.init(marker: "awaiting_handover", markerInterval: 60))
+            defer { rig.tearDown() }
+            rig.service.results["start"] = .failure(HubActionError.commandFailed("last check failed"))
+            if stopFails { rig.service.results["stop"] = .failure(HubActionError.commandFailed("stop failed")) }
+            var outcome: Result<Void, Error>?
+            rig.controller.acknowledgeMigrationHandoverAndStart { outcome = $0 }
+            spinUntil(3) { outcome != nil }
+            guard case let .failure(error)? = outcome else { return XCTFail("the handover reported success") }
+            XCTAssertEqual(rig.service.calls.filter { $0.hasPrefix("run:") }, ["run:start", "run:stop"])
+            XCTAssertEqual(error.localizedDescription.contains("could not be confirmed stopped"), stopFails,
+                           error.localizedDescription)
+            XCTAssertTrue(rig.configText.contains("interval_seconds = 0"))
+            XCTAssertTrue(rig.markerExists)
+        }
+    }
+
+    func testARetriedImportThatCannotStopTheHubKeepsTheSavedInterval() throws {
+        // An import that failed after it started: the configuration says 0, the marker 45.
+        let rig = try Rig(.init(marker: "importing", markerInterval: 45))
+        defer { rig.tearDown() }
+        try rig.configText.replacingOccurrences(of: "interval_seconds = 60", with: "interval_seconds = 0")
+            .write(to: rig.configPath, atomically: true, encoding: .utf8)
+        rig.service.results["stop"] = .failure(HubActionError.commandFailed("stop failed"))
+        var outcome: Result<Void, Error>?
+        rig.controller.importSourceOnline(source: "postgresql://reader@127.0.0.1/sourcedb", carID: "1",
+                                          passwordFile: "/private/password", acceptSchemaEvidence: true) { outcome = $0 }
+        spinUntil(3) { outcome != nil }
+        guard case .failure? = outcome else { return XCTFail("the import reported success") }
+        XCTAssertEqual(rig.service.calls.filter { $0.hasPrefix("run:") }, ["run:stop"])
+        XCTAssertFalse(rig.runner.names.contains("migrate"))
+        XCTAssertEqual(rig.controller.pendingMigrationHandoverPhase, .importing)
+        let marker = try JSONSerialization.jsonObject(with: Data(contentsOf: rig.markerPath)) as? [String: Any]
+        XCTAssertEqual(marker?["previousIntervalSeconds"] as? Int, 45)
+    }
+
     func testHandoverFailureReleasesOnlyAfterRollbackSettles() throws {
         let rig = try Rig(.init(loaded: .loaded, marker: "awaiting_handover", markerInterval: 0))
         defer { rig.tearDown() }

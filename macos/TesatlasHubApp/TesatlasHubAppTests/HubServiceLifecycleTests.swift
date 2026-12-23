@@ -1237,6 +1237,18 @@ final class HubServiceLifecycleTests: XCTestCase {
         bootout.launchctl.failNext("bootout", with: HubActionError.commandFailed("bootout refused"))
         guard case let .failure(bootoutError)? = bootout.deleteHubAndData() else { return XCTFail("bootout") }
         XCTAssertTrue(bootoutError.localizedDescription.contains("Nothing was deleted."))
+        XCTAssertEqual(bootout.launchctlEvents, ["disable", "print", "bootout", "enable"],
+                       "a Hub that is kept starts at login again")
+        XCTAssertFalse(bootoutError.localizedDescription.contains("will not start at login"))
+        // the state cannot be read, or the login start cannot be put back: the owner is told
+        for commands in [["print"], ["bootout", "enable"]] {
+            let off = LifecycleRig(loaded: true)
+            commands.forEach { off.launchctl.failNext($0, with: HubActionError.commandFailed("refused")) }
+            guard case let .failure(error)? = off.deleteHubAndData() else { return XCTFail("\(commands)") }
+            XCTAssertTrue(error.localizedDescription.hasSuffix("Nothing was deleted. The Hub will not start at login."),
+                          error.localizedDescription)
+            XCTAssertEqual(off.remover.deletes, 0)
+        }
         // deadline
         let deadline = LifecycleRig(loaded: true)
         deadline.launchctl.unloadDelay = .infinity

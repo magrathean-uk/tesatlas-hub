@@ -547,6 +547,12 @@ struct HubControlVehicle: Equatable {
     }
 }
 
+/// Why this Mac cannot offer a pairing link; the owner can put it right and is shown the text.
+struct HubPairingRefusal: LocalizedError, Equatable {
+    let message: String
+    var errorDescription: String? { message }
+}
+
 /// One single-use pairing link from `control pair --json` and when it stops working.
 /// Never logged or written; the description hides the link.
 struct HubPairingInvitation: Equatable, CustomStringConvertible, CustomDebugStringConvertible {
@@ -615,6 +621,9 @@ struct HubSnapshot {
     /// Set when the Hub is healthy and waiting between collection windows (M02-T26).
     /// `health` stays `.running`; only the words and colours change.
     var betweenWindows: HubBetweenWindows?
+    /// The version the running service answered with; nil when it was not read. `version` is
+    /// this one when known, else that of the Hub program in this app.
+    var serviceVersion: String?
 
     /// The service is ready but reports a collection attention condition that needs the
     /// owner. Only the headline and colour change: `health` stays as `ready` set it (B2).
@@ -652,6 +661,8 @@ struct HubSnapshot {
         accountState == .connected && databaseState == .healthy
     }
 
+    #if DEBUG
+    /// Made-up status for the design preview; a release build does not contain it.
     static let previewRunning = HubSnapshot(
         health: .running,
         service: "Active",
@@ -696,6 +707,7 @@ struct HubSnapshot {
             "Database: Healthy · 18,426 records"
         ]
     )
+    #endif
 
     static let firstRun = HubSnapshot(
         health: .needsInstall,
@@ -1551,6 +1563,9 @@ struct HubLaunchctlInvocation: Equatable {
     let finalDeadlineUptimeNanoseconds: UInt64
 }
 
+/// Gives the version the service behind a configuration file answers with, or nil.
+typealias HubServiceVersionReader = (URL, @escaping (String?) -> Void) -> Void
+
 typealias HubLaunchctlSpawn = (_ invocation: HubLaunchctlInvocation,
                                _ completion: @escaping (Result<String, Error>) -> Void) -> Void
 
@@ -2132,15 +2147,18 @@ final class HubLifecycleOperation {
     private let authority: HubLifecycleAuthority
     private let commandRunner: HubCommandRunning
     private let serviceRunner: HubServiceControlling
+    private let owedRestart: HubOwedRestart?
 
     init(token: HubLifecycleToken,
          authority: HubLifecycleAuthority,
          commandRunner: HubCommandRunning,
-         serviceRunner: HubServiceControlling) {
+         serviceRunner: HubServiceControlling,
+         owedRestart: HubOwedRestart? = nil) {
         self.token = token
         self.authority = authority
         self.commandRunner = commandRunner
         self.serviceRunner = serviceRunner
+        self.owedRestart = owedRestart
     }
 
     private let settlementLock = NSLock()
@@ -2223,7 +2241,23 @@ final class HubLifecycleOperation {
     func service(_ arguments: [String],
                  completion: @escaping (Result<String, Error>) -> Void) {
         child({ [token] done in serviceRunner.run(arguments: arguments, owner: token, completion: done) },
-              stale: Self.staleFailure, completion: completion)
+              stale: Self.staleFailure, completion: settlingOwedRestart(arguments, completion))
+    }
+
+    /// Every service command passes here, so the durable record of an owed restart follows
+    /// what really happened to the job, whichever surface asked for it.
+    private func settlingOwedRestart(_ arguments: [String], _ completion: @escaping (Result<String, Error>) -> Void)
+        -> (Result<String, Error>) -> Void {
+        { [owedRestart] result in
+            switch result {
+            case .success:
+                if ["start", "restart", "stop", "remove"].contains(arguments.last ?? "") { owedRestart?.settleAll() }
+            case let .failure(error):
+                // The action failed, but its own recovery started the job again.
+                if case .restarted? = (error as? HubServiceRestartReport)?.outcome { owedRestart?.settleResume() }
+            }
+            completion(result)
+        }
     }
 
     /// F8-3: a service command that waits until the owner's other children are gone, as the owed start does:
@@ -2234,7 +2268,7 @@ final class HubLifecycleOperation {
             authority.whenChildrenQuiescent(token, besides: 1) {
                 serviceRunner.run(arguments: arguments, owner: token, completion: done)
             }
-        }, stale: Self.staleFailure, completion: completion)
+        }, stale: Self.staleFailure, completion: settlingOwedRestart(arguments, completion))
     }
 
     func recoverAfterPause(completion: @escaping (Result<String, Error>) -> Void) {
@@ -2244,12 +2278,17 @@ final class HubLifecycleOperation {
             authority.whenChildrenQuiescent(token, besides: 1) {
                 serviceRunner.recoverAfterPause(owner: token, completion: done)
             }
-        }, stale: Self.staleFailure, completion: completion)
+        }, stale: Self.staleFailure, completion: { [owedRestart] result in
+            // An empty answer means that nothing was started here.
+            if case let .success(note) = result, !note.isEmpty { owedRestart?.settleResume() }
+            completion(result)
+        })
     }
 
     func releaseRestartRecord() {
         guard isLive else { return }
         serviceRunner.releaseRestartRecord(owner: token)
+        owedRestart?.settleResume()
     }
 
     func deleteHubAndData(completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
@@ -2683,7 +2722,8 @@ enum HubReconcileOutcome {
     case completed
     case writerFailed(Error)
     case restartFailed(Error)
-    /// The loaded-state query failed with a process that may still run (F8-4); nothing was changed.
+    /// The loaded-state query failed, perhaps with a process that may still run (F8-4). A
+    /// restart may still be owed.
     case stateCheckFailed(Error)
 }
 
@@ -2951,19 +2991,18 @@ final class LaunchctlServiceController: HubServiceControlling {
             do { change = try ensure() } catch { done(.writerFailed(error)); return }
             guard change != .unchanged else { done(.completed); return }
             queryLoaded(HubServiceShare(deadline: clock() + HubLaunchAgentContract.launchctlRunLimit)) { [self] queried in
-                // An unloaded job is never started, and an unknown state changes nothing. A query whose process
-                // may still run is reported, so that the reconciliation is not complete before it is gone.
-                guard case .success(true) = queried else {
-                    if case let .failure(error) = queried, HubActionError.pendingQuiescence(of: error) != nil {
-                        done(.stateCheckFailed(error))
-                    } else {
+                switch queried {
+                case let .failure(error):
+                    // An unknown state changes nothing, and the job may still run the older file.
+                    done(.stateCheckFailed(error))
+                case .success(false):
+                    // An unloaded job is never started here; it reads the new file when it is.
+                    done(.completed)
+                case .success(true):
+                    runReplace(.restart, owner: owner) { result in
+                        if case let .failure(error) = result { done(.restartFailed(error)); return }
                         done(.completed)
                     }
-                    return
-                }
-                runReplace(.restart, owner: owner) { result in
-                    if case let .failure(error) = result { done(.restartFailed(error)); return }
-                    done(.completed)
                 }
             }
         }
@@ -3401,17 +3440,30 @@ final class LaunchctlServiceController: HubServiceControlling {
                                fallback: "The background service could not be stopped (%1$@). Nothing was deleted.",
                                arguments: [String(describing: HubActionError.settingQuiescenceAside(error).localizedDescription)])))
         }
+        let staysOff: (Error) -> Error = { error in
+            HubActionError.keepingQuiescence(of: error, in: HubActionError.commandFailed(
+                HubActionError.settingQuiescenceAside(stopFailed(error)).localizedDescription + " "
+                    + HubL10n.text("hub.service.stop_disabled", fallback: "The Hub will not start at login.")))
+        }
+        // The job was loaded and nothing was deleted, so it is made to start at login again.
+        let refuseLoadedJob: (Error) -> Void = { [self] error in
+            command(["enable", service],
+                    share: HubServiceShare(deadline: clock() + HubLaunchAgentContract.launchctlRunLimit)) { enabled in
+                guard case let .failure(enableError) = enabled else { completion(.failure(stopFailed(error))); return }
+                completion(.failure(HubActionError.keepingQuiescence(of: enableError, in: staysOff(error))))
+            }
+        }
         // 2. Persistent stop: disable, print, conditional bootout, bounded poll.
         command(["disable", service], share: share) { [self] disabled in
             if case let .failure(error) = disabled { completion(.failure(stopFailed(error))); return }
             queryLoaded(share) { [self] queried in
                 switch queried {
-                case let .failure(error): completion(.failure(stopFailed(error)))
+                case let .failure(error): completion(.failure(staysOff(error)))
                 case let .success(loaded):
                     let afterStop: () -> Void = { [self] in removePlistThenData(share: share, completion: completion) }
                     guard loaded else { afterStop(); return }
                     command(["bootout", service], share: share) { [self] result in
-                        if case let .failure(error) = result { completion(.failure(stopFailed(error))); return }
+                        if case let .failure(error) = result { refuseLoadedJob(error); return }
                         pollUntilUnloaded(share: share, persistent: false) { polled in
                             switch polled {
                             case .success: afterStop()
@@ -3421,7 +3473,7 @@ final class LaunchctlServiceController: HubServiceControlling {
                                         "hub.dataRemoval.deadline_nothing_deleted",
                                         fallback: "Nothing was deleted. The Hub will not start at login. Try again in a few minutes."))))
                             case let .failure(error):
-                                completion(.failure(stopFailed(error)))
+                                refuseLoadedJob(error)
                             }
                         }
                     }
@@ -3484,6 +3536,7 @@ final class HubController {
     /// callback settles. Every application termination path asks the same controller.
     var diagnosticsPreventQuit: Bool { lifecycle.capabilities.diagnosticsHeld }
 
+    #if DEBUG
     static let previewOnboardingChecks = [
         HubOnboardingCheck(title: HubL10n.text("hub.HubController.1161.477", fallback: "Service"), detail: HubL10n.text("hub.HubController.1161.478", fallback: "Launch agent installed and responsive"), passed: true),
         HubOnboardingCheck(title: HubL10n.text("hub.HubController.1162.479", fallback: "Tesla account"), detail: HubL10n.text("hub.HubController.1162.480", fallback: "Credentials stored and valid"), passed: true),
@@ -3492,6 +3545,7 @@ final class HubController {
         HubOnboardingCheck(title: HubL10n.text("hub.AppDelegate.123.39", fallback: "Diagnostics"), detail: HubL10n.text("hub.HubController.1165.486", fallback: "Preflight checks passed"), passed: true),
         HubOnboardingCheck(title: HubL10n.text("hub.HubController.1166.487", fallback: "Logs"), detail: HubL10n.text("hub.DiagnosticsWindowController.377.255", fallback: "No errors in the last hour"), passed: true)
     ]
+    #endif
 
     let previewMode: Bool
     let previewScene: HubPreviewScene?
@@ -3519,6 +3573,13 @@ final class HubController {
     private let sessionLock = NSLock()
     private var registeredSessions: [ObjectIdentifier: SourceServerImportSession] = [:]
     private var serviceDiagnostic: String?
+    /// The restart this app still owes the Hub, kept across launches.
+    private let owedRestart: HubOwedRestart
+    /// Has the Hub read an edited configuration before it replaces the present one (the
+    /// application controller sets it; test doubles have no Hub program to ask).
+    private let configCheck: ((URL) throws -> Void)?
+    /// Asks the running service for its version (the application controller sets it).
+    private let serviceVersionReader: HubServiceVersionReader?
     private let homeDirectory: URL
     private let configuredConfigPath: URL?
     private let configuredDataDirectory: URL?
@@ -3602,7 +3663,9 @@ final class HubController {
                                              usePasswordlessSudo: sudo, completion: completion)
          },
          sourceStopChecker: @escaping HubSourceStopChecker = HubController.sshSourceStopChecker,
-         importedHistoryHealthCheck: @escaping (URL, @escaping (Result<Void, Error>) -> Void) -> Void = HubController.waitForSignInHealth) {
+         importedHistoryHealthCheck: @escaping (URL, @escaping (Result<Void, Error>) -> Void) -> Void = HubController.waitForSignInHealth,
+         configCheck: ((URL) throws -> Void)? = nil,
+         serviceVersionReader: HubServiceVersionReader? = nil) {
         self.statusLifecycle = statusLifecycle
         self.statusPauseBound = statusPauseBound
         self.observesCollectionWindow = observesCollectionWindow
@@ -3611,11 +3674,23 @@ final class HubController {
         self.migrationConnector = migrationConnector
         self.sourceStopChecker = sourceStopChecker
         self.importedHistoryHealthCheck = importedHistoryHealthCheck
+        self.configCheck = configCheck
+        self.serviceVersionReader = serviceVersionReader
+        let owedRestart = HubOwedRestart(config: developmentConfiguration?.config
+            ?? homeDirectory.appendingPathComponent("Library/Application Support/Tesatlas Hub/config.toml"))
+        self.owedRestart = owedRestart
+        // The design preview shows made-up status, so a release build cannot enter it.
+        #if DEBUG
         let scene = HubPreviewScene(environmentValue: environment["TESATLAS_HUB_PREVIEW_SCENE"])
         let isPreview = environment["TESATLAS_HUB_UI_PREVIEW"] == "1" || scene != nil
         let previewRoute = isPreview
             ? (scene?.onboardingRoute ?? environment["TESATLAS_HUB_ONBOARDING_PREVIEW"])
             : nil
+        #else
+        let scene: HubPreviewScene? = nil
+        let isPreview = false
+        let previewRoute: String? = nil
+        #endif
         previewMode = isPreview
         // Preview fixtures have no stored login and never inspect the owner's vault.
         if isPreview { takeoverStatus = .absent }
@@ -3630,7 +3705,7 @@ final class HubController {
             resolvedAgent = production
                 ? HubLaunchAgentWriter(configuration: {
                     try HubLaunchAgentConfiguration.production(bundle: .main, home: homeDirectory)
-                })
+                }, owedRestart: owedRestart)
                 : nil
         } else {
             resolvedAgent = launchAgent
@@ -3669,6 +3744,7 @@ final class HubController {
         self.migrationStartupReadinessMaxAttempts = max(1, migrationStartupReadinessMaxAttempts)
         self.migrationStartupReadinessNow = migrationStartupReadinessNow
         self.migrationStartupReadinessSchedule = migrationStartupReadinessSchedule
+        #if DEBUG
         let firstRunPreviewRoutes = [
             "welcome", "choose", "choose-migration", "provider", "fleet", "legacy",
             "migration", "migration-connected", "importing", "verify", "finish", "finish-migration"
@@ -3676,6 +3752,9 @@ final class HubController {
         let previewSnapshot: HubSnapshot = firstRunPreviewRoutes.contains(previewRoute ?? "")
             ? .firstRun : .previewRunning
         snapshot = initialSnapshot ?? (isPreview ? previewSnapshot : .firstRun)
+        #else
+        snapshot = initialSnapshot ?? .firstRun
+        #endif
         // Deferred reconciliation is drained after the interface has had its completion.
         lifecycle.onIdle = { [weak self] in
             DispatchQueue.main.async { self?.drainDeferredReconciles() }
@@ -3686,7 +3765,14 @@ final class HubController {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> HubController {
         guard let development = try DevelopmentHubConfiguration.from(environment: environment) else {
-            return HubController(environment: environment, observesCollectionWindow: true)
+            return HubController(environment: environment, observesCollectionWindow: true,
+                                 configCheck: HubConfigEditor.hubCheck(program: {
+                                     guard let program = Bundle.main.url(forResource: "tesatlas-hub", withExtension: nil) else {
+                                         throw HubActionError.missingResource("tesatlas-hub")
+                                     }
+                                     return program
+                                 }),
+                                 serviceVersionReader: HubController.readServiceVersion)
         }
         let runner = DevelopmentHubCommandRunner(configuration: development)
         return HubController(
@@ -3697,7 +3783,9 @@ final class HubController {
             dataRemover: nil,
             serviceInstalledOverride: true,
             developmentConfiguration: development,
-            observesCollectionWindow: true
+            observesCollectionWindow: true,
+            configCheck: HubConfigEditor.hubCheck(program: { development.binary }),
+            serviceVersionReader: HubController.readServiceVersion
         )
     }
 
@@ -3724,27 +3812,12 @@ final class HubController {
         guard !previewMode, developmentConfiguration == nil else { return false }
         do {
             if let content = try readConfigIfPresent() {
-                return Self.explicitHistoryProfile(in: content)
+                return HubConfigEditor.isHistoryOnly(content)
             }
             return !FileManager.default.fileExists(atPath: dataDirectory.appendingPathComponent("hub.sqlite").path)
         } catch {
             return false
         }
-    }
-
-    private static func explicitHistoryProfile(in content: String) -> Bool {
-        var table: [String] = []
-        for line in content.components(separatedBy: .newlines) {
-            if let header = try? tomlHeader(line) {
-                table = header.path
-            } else if let assignment = try? tomlAssignmentKey(line),
-                      table + assignment.key == ["import_source", "mode"] {
-                let value = String(assignment.value.prefix(while: { $0 != "#" }))
-                    .trimmingCharacters(in: .whitespaces)
-                return value == "\"history-only\"" || value == "'history-only'"
-            }
-        }
-        return false
     }
 
     /// Reasons that are safe to decide synchronously before the first status refresh.
@@ -3788,6 +3861,7 @@ final class HubController {
             let takeoverReading = self.beginTakeoverStatusReading()
             self.commandRunner.run(arguments: ["--config", self.configPath.path, "status"]) { result in
                 self.readCollectionWindow(after: result, loaded: loaded) { windowRead in
+                self.askServiceVersion(loaded: loaded) { serviceVersion in
                 let settle: (Bool) -> Void = { liveReady in
                     DispatchQueue.main.async {
                         guard self.isNewestRefreshRequest(request) else {
@@ -3803,7 +3877,8 @@ final class HubController {
                                 }
                                 self.lastStatusFailureCode = nil
                                 self.snapshot = self.statusSnapshot(status, installed: installed,
-                                                                    loaded: loaded)
+                                                                    loaded: loaded,
+                                                                    serviceVersion: serviceVersion)
                                 if let windowRead {
                                     let collection = HubCollectionStatus(
                                         statusOutput: output, window: windowRead,
@@ -3833,12 +3908,14 @@ final class HubController {
                             self.recordStatusFailure(HubAppLog.errorCode(error), installed: installed)
                             self.snapshot = self.fallbackSnapshot(installed: installed, loaded: loaded)
                         }
+                        self.snapshot.serviceVersion = serviceVersion
                         completion(self.snapshot)
                     }
                 }
                 if case .loaded = loaded, let live = self.serviceRunner as? HubLiveReadinessChecking {
                     live.checkLiveReadiness(completion: settle)
                 } else { settle(true) }
+                }
                 }
             }
         }
@@ -3859,6 +3936,13 @@ final class HubController {
             case let .failure(error): completion(.failed(error))
             }
         }
+    }
+
+    /// `status` runs the Hub program in this app, so its version says nothing about a service
+    /// that an update has not restarted: a loaded one is asked itself.
+    private func askServiceVersion(loaded: HubServiceLoadState, completion: @escaping (String?) -> Void) {
+        guard let serviceVersionReader, case .loaded = loaded else { completion(nil); return }
+        serviceVersionReader(configPath, completion)
     }
 
     private func beginRefreshRequest() -> UInt64 {
@@ -3994,9 +4078,9 @@ final class HubController {
 
     /// Launch-time reconciliation of the LaunchAgent file with the bundled program
     /// (D-E7). A no-op under a test host, in preview, in development, and before the
-    /// file exists. A changed file on a loaded job restarts it; an unloaded job is
-    /// never started. Failures are logged and shown as a status diagnostic, never as a
-    /// modal.
+    /// file exists. A changed file on a loaded job restarts it, now or, when that fails, at
+    /// the next launch; an unloaded job is never started. Failures are logged and shown as
+    /// a status diagnostic, never as a modal.
     func reconcileLaunchAgent(completion: (() -> Void)? = nil) {
         guard !isTestHost, !previewMode, developmentConfiguration == nil,
               let launchAgent, launchAgent.isInstalled else {
@@ -4019,12 +4103,51 @@ final class HubController {
                                         completion: done)
             }, stale: .completed) { [self] outcome in
                 switch outcome {
-                case .completed: break
+                case .completed: owedRestart.settleDefinition()
                 case let .writerFailed(error): recordServiceDiagnostic(error, event: "reconcile.failed")
                 case let .restartFailed(error): recordServiceDiagnostic(error, event: "reconcile.restart_failed")
                 case let .stateCheckFailed(error): recordServiceDiagnostic(error, event: "reconcile.state_check_failed")
                 }
                 op.settle { completion?() }
+            }
+        }
+    }
+
+    /// Launch recovery of a Hub that this app paused and could not start again, because it
+    /// crashed or was closed by force. Run after the reconciliation. A Hub that runs, or
+    /// that a Stop has left off since, is not touched; a start that fails stays owed.
+    func resumePausedHub(completion: (() -> Void)? = nil) {
+        guard !previewMode, developmentConfiguration == nil, owedRestart.resumeOwed,
+              isServiceInstalled, !hasPendingMigrationHandover,
+              let op = admit(.start, phase: "resume", refused: { _ in }) else {
+            completion?()
+            return
+        }
+        HubAppLog.shared.record("resume.requested", category: "service")
+        let finish: (Error?) -> Void = { [self] error in
+            if let error {
+                recordServiceDiagnostic(HubActionError.keepingQuiescence(of: error, in: HubActionError.commandFailed(
+                    HubL10n.format("hub.service.resume_failed",
+                                   fallback: "Hub was paused by this app and could not be started again: %1$@ Choose Start Hub.",
+                                   arguments: [HubActionError.settingQuiescenceAside(error).localizedDescription])
+                )), event: "resume.failed")
+            }
+            DispatchQueue.main.async { op.settle { completion?() } }
+        }
+        op.loadedState { [self] state in
+            switch state {
+            case .loaded:
+                owedRestart.settleResume()
+                finish(nil)
+            case let .unknown(error):
+                finish(error)
+            case .unloaded:
+                verifyHistoryOnlyStartPolicy(op) { [self] policy in
+                    if case let .failure(error) = policy { finish(error); return }
+                    runServiceCommand(op, ["service", "start"]) { started in
+                        if case let .failure(error) = started { finish(error) } else { finish(nil) }
+                    }
+                }
             }
         }
     }
@@ -4295,7 +4418,7 @@ final class HubController {
                                                         acceptSchemaEvidence: acceptSchemaEvidence,
                                                         historyOnly: true,
                                                         allowRemoteHistory: (try? readConfigIfPresent())
-                                                            .map(Self.explicitHistoryProfile(in:)) ?? false)
+                                                            .map(HubConfigEditor.isHistoryOnly) ?? false)
         } catch {
             completion(.failure(error))
             return
@@ -4363,7 +4486,8 @@ final class HubController {
             }
             // Built and checked before anything is paused: a configuration this cannot
             // rewrite safely is refused with the Hub untouched.
-            importConfig = try Self.historyOnlyImportConfig(content)
+            do { importConfig = try HubConfigEditor.historyOnlyImport(content) }
+            catch is HubConfigEditor.Refusal { throw Self.unsupportedImportConfig }
         } catch {
             completion(.failure(error))
             return
@@ -4842,172 +4966,15 @@ final class HubController {
         )
     }
 
-    /// The history-only copy of `content` the importer runs against: collection
-    /// interval 0, `[collector.legacy_auth] enabled = false`, and no
-    /// `[collector.fleet_telemetry]` tables. Table headers are read as TOML key paths
-    /// (quoted and spaced forms included); a collector setting written in a form this
-    /// cannot rewrite without a duplicate definition (dotted keys, inline tables,
-    /// arrays of tables, multi-line strings) is refused before anything runs.
-    static func historyOnlyImportConfig(_ content: String) throws -> String {
-        let tripleBasic = String(repeating: "\"", count: 3)
-        let tripleLiteral = String(repeating: "'", count: 3)
-        guard !content.contains(tripleBasic), !content.contains(tripleLiteral) else { throw unsupportedImportConfig }
-        let collector = ["collector"]
-        let legacy = ["collector", "legacy_auth"]
-        let fleet = ["collector", "fleet_telemetry"]
-        var output: [String] = []
-        var table: [String] = []
-        var dropping = false
-        var collectorHeader: Int?
-        var legacyHeader: Int?
-        var intervalSet = false
-        var legacySet = false
-        var openBrackets = 0
-        for line in content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
-            if openBrackets > 0 {
-                openBrackets += tomlBracketBalance(line)
-                if !dropping { output.append(line) }
-                continue
-            }
-            if let header = try tomlHeader(line) {
-                if header.isArray, header.path.starts(with: collector) { throw unsupportedImportConfig }
-                table = header.path
-                dropping = header.path.starts(with: fleet)
-                if dropping { continue }
-                output.append(line)
-                if header.path == collector { collectorHeader = output.count - 1 }
-                if header.path == legacy { legacyHeader = output.count - 1 }
-                continue
-            }
-            guard let assignment = try tomlAssignmentKey(line) else {
-                if !dropping { output.append(line) }
-                continue
-            }
-            if dropping {
-                openBrackets = tomlBracketBalance(assignment.value)
-                continue
-            }
-            let full = table + assignment.key
-            let indentation = String(line.prefix { $0 == " " || $0 == "\t" })
-            if table == collector, assignment.key == ["interval_seconds"] {
-                output.append("\(indentation)interval_seconds = 0")
-                intervalSet = true
-            } else if table == legacy, assignment.key == ["enabled"] {
-                output.append("\(indentation)enabled = false")
-                legacySet = true
-            } else if !table.starts(with: legacy),
-                      full == collector + ["interval_seconds"]
-                        || full.starts(with: legacy) || full.starts(with: fleet)
-                        || legacy.starts(with: full) || fleet.starts(with: full) {
-                // A dotted key or inline table reaching a setting this rewrites.
-                throw unsupportedImportConfig
-            } else {
-                output.append(line)
-                openBrackets = tomlBracketBalance(assignment.value)
-            }
-        }
-        while output.last == "" { output.removeLast() }
-        if !intervalSet {
-            if let collectorHeader {
-                output.insert("interval_seconds = 0", at: collectorHeader + 1)
-                if let header = legacyHeader, header > collectorHeader { legacyHeader = header + 1 }
-            } else {
-                output.append(contentsOf: ["", "[collector]", "interval_seconds = 0"])
-            }
-        }
-        if !legacySet {
-            if let legacyHeader {
-                output.insert("enabled = false", at: legacyHeader + 1)
-            } else {
-                output.append(contentsOf: ["", "[collector.legacy_auth]", "enabled = false"])
-            }
-        }
-        return output.joined(separator: "\n") + "\n"
-    }
-
-    /// A TOML table header's key path and whether it is an array of tables; nil for any
-    /// other line. Throws for a header it cannot read.
-    static func tomlHeader(_ line: String) throws -> (path: [String], isArray: Bool)? {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasPrefix("[") else { return nil }
-        let isArray = trimmed.hasPrefix("[[")
-        var rest = Substring(trimmed.dropFirst(isArray ? 2 : 1))
-        let path = try tomlKeyPath(&rest, terminator: "]")
-        rest = rest.dropFirst()
-        if isArray {
-            guard rest.hasPrefix("]") else { throw unsupportedImportConfig }
-            rest = rest.dropFirst()
-        }
-        let tail = rest.trimmingCharacters(in: .whitespaces)
-        guard tail.isEmpty || tail.hasPrefix("#") else { throw unsupportedImportConfig }
-        return (path, isArray)
-    }
-
-    /// The key path and the value text of a `key = value` line; nil for a blank or
-    /// comment line. Throws for a line whose key it cannot read.
-    static func tomlAssignmentKey(_ line: String) throws -> (key: [String], value: String)? {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return nil }
-        var rest = Substring(trimmed)
-        let key = try tomlKeyPath(&rest, terminator: "=")
-        return (key, String(rest.dropFirst()))
-    }
-
-    /// Reads dotted bare, "basic" and 'literal' keys up to `terminator`.
-    private static func tomlKeyPath(_ text: inout Substring, terminator: Character) throws -> [String] {
-        var parts: [String] = []
-        while true {
-            text = text.drop { $0 == " " || $0 == "\t" }
-            guard let first = text.first else { throw unsupportedImportConfig }
-            if first == "\"" || first == "'" {
-                text = text.dropFirst()
-                guard let close = text.firstIndex(of: first) else { throw unsupportedImportConfig }
-                let part = text[..<close]
-                if first == "\"", part.contains("\\") { throw unsupportedImportConfig }
-                parts.append(String(part))
-                text = text[text.index(after: close)...]
-            } else {
-                let bare = text.prefix { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
-                guard !bare.isEmpty else { throw unsupportedImportConfig }
-                parts.append(String(bare))
-                text = text.dropFirst(bare.count)
-            }
-            text = text.drop { $0 == " " || $0 == "\t" }
-            if text.first == "." { text = text.dropFirst(); continue }
-            guard text.first == terminator else { throw unsupportedImportConfig }
-            return parts
-        }
-    }
-
-    /// Open `[` minus closing `]` outside strings and comments, for multi-line arrays.
-    private static func tomlBracketBalance(_ text: String) -> Int {
-        var balance = 0
-        var quote: Character?
-        var escaped = false
-        for character in text {
-            if let open = quote {
-                if escaped { escaped = false; continue }
-                if open == "\"" && character == "\\" { escaped = true; continue }
-                if character == open { quote = nil }
-                continue
-            }
-            switch character {
-            case "\"", "'": quote = character
-            case "#": return balance
-            case "[": balance += 1
-            case "]": balance -= 1
-            default: break
-            }
-        }
-        return balance
-    }
-
     // MARK: Pair a phone (DEC-152)
 
     /// This Mac's Bonjour name; tests replace it.
     var localHostNameProvider: () -> String? = {
         SCDynamicStoreCopyLocalHostName(nil) as String?
     }
+
+    /// This Mac's private IPv4 addresses, best first; tests replace it.
+    var privateIPv4AddressesProvider: () -> [String] = HubLocalNetwork.privateIPv4Addresses
 
     /// `<name>.local` for a Bonjour name the Hub accepts: one label of lowercase
     /// letters, digits and hyphens. Anything else is nil.
@@ -5019,13 +4986,39 @@ final class HubController {
         return name + ".local"
     }
 
-    /// The `status` of a `lan-tls` report: `created` or `existing`.
+    /// The `lan-tls` options for this Hub. A Hub that collects listens on every address under
+    /// this Mac's local name. A history-only Hub may open one private address only: the one
+    /// it already serves while this Mac still has it, else the best one now, which needs a
+    /// new identity when another address had one.
+    private func lanTLSOptions() throws -> [String] {
+        guard let content = try readConfigIfPresent(), HubConfigEditor.isHistoryOnly(content) else {
+            guard let host = Self.lanHostName(from: localHostNameProvider()) else {
+                throw HubPairingRefusal(message:
+                    HubL10n.text("hub.pairing.noLocalName", fallback: "This Mac has no usable local network name. Set one in System Settings, General, Sharing, Local hostname."))
+            }
+            return ["--host", host]
+        }
+        let addresses = privateIPv4AddressesProvider()
+        let served = HubConfigEditor.string(at: ["tls", "public_url"], in: content)
+            .flatMap(URLComponents.init(string:))
+        let port = served.map { ["--port", String($0.port ?? 443)] } ?? []
+        if let address = served?.host, addresses.contains(address) {
+            return ["--listen-ip", address] + port
+        }
+        guard let address = addresses.first else {
+            throw HubPairingRefusal(message:
+                HubL10n.text("hub.pairing.noPrivateAddress", fallback: "This Mac has no private IPv4 address that a phone could reach. Connect it to your home network, then try again."))
+        }
+        return ["--listen-ip", address] + port + (served == nil ? [] : ["--renew"])
+    }
+
+    /// The `status` of a `lan-tls` report: `created`, `renewed` or `existing`.
     static func lanTLSStatus(from output: String) -> String? {
         for line in output.split(whereSeparator: { $0.isNewline }).reversed() {
             guard let data = String(line).data(using: .utf8),
                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let status = root["status"] as? String,
-                  status == "created" || status == "existing" else { continue }
+                  ["created", "renewed", "existing"].contains(status) else { continue }
             return status
         }
         return nil
@@ -5043,10 +5036,9 @@ final class HubController {
             )))
             return
         }
-        guard let host = Self.lanHostName(from: localHostNameProvider()) else {
-            completion(.failure(HubActionError.commandFailed(
-                HubL10n.text("hub.pairing.noLocalName", fallback: "This Mac has no usable local network name. Set one in System Settings, General, Sharing, Local hostname.")
-            )))
+        let lanTLS: [String]
+        do { lanTLS = try lanTLSOptions() } catch {
+            completion(.failure(error))
             return
         }
         guard let op = admit(.restart, phase: "tls", completion: completion) else { return }
@@ -5104,7 +5096,7 @@ final class HubController {
                 }
             }
         }
-        op.run(["--config", configPath.path, "lan-tls", "--host", host]) { [self] result in
+        op.run(["--config", configPath.path, "lan-tls"] + lanTLS) { [self] result in
             switch result {
             case let .success(output):
                 switch Self.lanTLSStatus(from: output) {
@@ -5118,7 +5110,7 @@ final class HubController {
                             restartThenLink()
                         }
                     }
-                case "created":
+                case "created", "renewed":
                     HubAppLog.shared.record("pairing.lan_tls_created", category: "pairing")
                     restartThenLink()
                 default:
@@ -5382,9 +5374,12 @@ final class HubController {
                 fallback: "The import is already complete. Continue with verification or handover."))))
             return
         }
-        let previousInterval = historyOnly ? 0 : (migrationHandoverState?.previousIntervalSeconds
+        // An import that failed after it started left its marker, which alone still holds the
+        // owner's interval: the configuration says 0 by now.
+        let earlierHandover = migrationHandoverState
+        let previousInterval = historyOnly ? 0 : (earlierHandover?.previousIntervalSeconds
             ?? configuredCollectorIntervalSeconds())
-        let previousProvider = migrationHandoverState?.previousProvider
+        let previousProvider = earlierHandover?.previousProvider
             ?? configuredCollectorProvider()
         let originalConfig: String?
         do {
@@ -5402,7 +5397,8 @@ final class HubController {
             )
             if !historyOnly { try ensureConfig(collectorIntervalSeconds: 0) }
         } catch {
-            completion(.failure(recoverFailedImport(error, originalConfig: originalConfig)))
+            completion(.failure(recoverFailedImport(error, originalConfig: originalConfig,
+                                                    earlierHandover: earlierHandover)))
             return
         }
         // History only: no source key, token or credential flag exists or is passed. The
@@ -5417,7 +5413,8 @@ final class HubController {
             DispatchQueue.main.async { completion(result) }
         }
         let abortBeforeImport: (Error) -> Void = { [self] error in
-            finish(.failure(recoverFailedImport(error, originalConfig: originalConfig)))
+            finish(.failure(recoverFailedImport(error, originalConfig: originalConfig,
+                                                earlierHandover: earlierHandover)))
         }
         let failStartedImport: (Error) -> Void = { error in
             finish(.failure(Self.migrationStoppedError(error)))
@@ -5827,8 +5824,7 @@ final class HubController {
             try ensureConfig(provider: "legacy", collectorIntervalSeconds:
                 max(1, migrationHandoverState?.previousIntervalSeconds ?? 300))
             guard let original = try readConfigIfPresent() else { throw Self.unsupportedImportConfig }
-            let updated = try Self.enablingImportedHistoryLegacyAuth(in: original)
-            try Self.writeDurablePrivateFile(Data(updated.utf8), to: configPath)
+            try replaceConfig(with: try HubConfigEditor.enablingLegacyAuth(in: original))
         } catch { completion(.failure(error)); return }
         op.run(["--config", configPath.path, "preflight"]) { [self] preflight in
             guard case let .success(output) = preflight,
@@ -5850,44 +5846,6 @@ final class HubController {
                 }
             }
         }
-    }
-
-    /// Change only the supported legacy-auth table, refusing ambiguous TOML forms.
-    static func enablingImportedHistoryLegacyAuth(in content: String) throws -> String {
-        var table: [String] = []
-        var output: [String] = []
-        var header: Int?
-        var enabled = false
-        for line in content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
-            if let found = try tomlHeader(line) {
-                table = found.path
-                if table == ["collector", "legacy_auth"] {
-                    guard !found.isArray, header == nil else { throw unsupportedImportConfig }
-                    header = output.count
-                }
-            } else if let key = try tomlAssignmentKey(line) {
-                let full = table + key.key
-                if full == ["collector", "legacy_auth", "enabled"] {
-                    guard table == ["collector", "legacy_auth"], key.key == ["enabled"], !enabled else {
-                        throw unsupportedImportConfig
-                    }
-                    output.append("enabled = true")
-                    enabled = true
-                    continue
-                }
-                if full == ["collector", "legacy_auth"] || full == ["collector"] {
-                    throw unsupportedImportConfig
-                }
-            }
-            output.append(line)
-        }
-        if !enabled {
-            if let header { output.insert("enabled = true", at: header + 1) }
-            else { output.append(contentsOf: ["[collector.legacy_auth]", "enabled = true"]) }
-        }
-        // Splitting preserves a final newline as an empty line. Do not append a
-        // second one on every retry, or alter any of the owner's other spacing.
-        return output.joined(separator: "\n") + (output.last == "" ? "" : "\n")
     }
 
     /// Use the existing HTTPS endpoint parser and certificate trust policy, but healthz
@@ -5934,6 +5892,42 @@ final class HubController {
             }.resume()
         }
         probe()
+    }
+
+    /// The version in the running service's health answer, read once over the same endpoint and
+    /// trust policy. Sends no credentials. Nil when it does not answer with one in time.
+    static func readServiceVersion(configPath: URL, completion: @escaping (String?) -> Void) {
+        readServiceVersion(configPath: configPath, sessionConfiguration: .ephemeral, completion: completion)
+    }
+
+    static func readServiceVersion(configPath: URL, sessionConfiguration: URLSessionConfiguration,
+                                   completion: @escaping (String?) -> Void) {
+        guard let data = HubAppLog.regularFileData(of: configPath, maximumBytes: 1_048_576),
+              let target = try? signInHealthEndpoint(data), let host = target.url.host,
+              let delegate = try? HubSignInHealthTrust(host: host, certificatePath: target.certificate) else {
+            completion(nil)
+            return
+        }
+        let settings = sessionConfiguration.copy() as! URLSessionConfiguration
+        settings.connectionProxyDictionary = [:]
+        settings.httpShouldSetCookies = false
+        settings.urlCredentialStorage = nil
+        settings.urlCache = nil
+        settings.timeoutIntervalForRequest = 2
+        settings.timeoutIntervalForResource = 2
+        let session = URLSession(configuration: settings, delegate: delegate, delegateQueue: nil)
+        session.dataTask(with: target.url) { body, response, _ in
+            session.finishTasksAndInvalidate()
+            guard (response as? HTTPURLResponse)?.statusCode == 200, let body, body.count <= 16_384,
+                  let health = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+                  health["status"] as? String == "ok",
+                  let version = health["version"] as? String,
+                  version.range(of: #"^[0-9A-Za-z.+-]{1,64}$"#, options: .regularExpression) != nil else {
+                completion(nil)
+                return
+            }
+            completion(version)
+        }.resume()
     }
 
     static func signInHealthEndpoint(_ data: Data) throws -> (url: URL, certificate: URL?) {
@@ -6641,7 +6635,7 @@ final class HubController {
                                 return
                             }
                             if owedByImport { retireImportRecoveryAfterConfirmedStart() }
-                            op.finish(Result { try Self.removeDurably(addressLookupRestartRecord) }, completion: completion)
+                            op.finish(.success(()), completion: completion)
                         }
                     }
                 }
@@ -6667,11 +6661,11 @@ final class HubController {
                 if let content = try readConfigIfPresent() {
                     try removeLegacyAddressLookupRestartMarker(from: content)
                 }
-                try Self.removeDurably(addressLookupRestartRecord)
+                try owedRestart.cancel()
             } catch {
                 cleanupFailures.append(HubL10n.text(
-                    "hub.addressLookup.stopNotCancelled",
-                    fallback: "Hub stopped, but the pending address lookup restart could not be cancelled. Saving an address lookup choice may start Hub again."
+                    "hub.service.stop_not_cancelled",
+                    fallback: "Hub stopped, but a restart that was still pending could not be cancelled, so Hub may start again when this app reopens."
                 ))
             }
             let outcome = cleanupFailures.isEmpty
@@ -6695,9 +6689,8 @@ final class HubController {
         verifyHistoryOnlyStartPolicy(op) { [self] result in
             switch result {
             case .success:
-                runServiceCommand(op, ["service", "restart"]) { [self] result in
-                    op.finish(result.flatMap { Result { try Self.removeDurably(addressLookupRestartRecord) } },
-                              completion: completion)
+                runServiceCommand(op, ["service", "restart"]) { result in
+                    op.finish(result, completion: completion)
                 }
             case let .failure(error):
                 op.finish(.failure(error), completion: completion)
@@ -6753,8 +6746,8 @@ final class HubController {
                             completeMigrationHandoverStart(op, handover: handover,
                                                            started: started, completion: finish)
                         case let .failure(error):
-                            op.service(["service", "stop"]) { _ in
-                                finish(.failure(error))
+                            op.service(["service", "stop"]) { stopped in
+                                finish(.failure(Self.handoverStartFailure(error, stopped: stopped)))
                             }
                         }
                     }
@@ -6816,21 +6809,26 @@ final class HubController {
                                                 "error_code": HubAppLog.errorCode(startError),
                                                 "reason": "service_start_failed"
                                             ])
-                    do {
-                        try ensureConfig(provider: handover.previousProvider,
-                                         collectorIntervalSeconds: 0)
-                        try writeMigrationHandoverMarker(handover)
-                        finish(.failure(startError))
-                    } catch {
-                        HubAppLog.shared.record("handover_recovery.failed",
-                                                category: "history_import", level: "ERROR",
-                                                fields: [
-                                                    "error_code": HubAppLog.errorCode(error),
-                                                    "reason": "start_failure_rollback"
-                                                ])
-                        finish(.failure(HubActionError.commandFailed(
-                            HubL10n.format("hub.HubController.2610.896", fallback: "Hub did not start: %1$@. The collector pause could not be restored: %2$@", arguments: [String(describing: startError.localizedDescription), String(describing: error.localizedDescription)])
-                        )))
+                    // A start can fail at its last check with the job already loaded, and it
+                    // would go on collecting with the interval it has read.
+                    op.phase("rollback")
+                    op.service(["service", "stop"]) { [self] stopped in
+                        do {
+                            try ensureConfig(provider: handover.previousProvider,
+                                             collectorIntervalSeconds: 0)
+                            try writeMigrationHandoverMarker(handover)
+                            finish(.failure(Self.handoverStartFailure(startError, stopped: stopped)))
+                        } catch {
+                            HubAppLog.shared.record("handover_recovery.failed",
+                                                    category: "history_import", level: "ERROR",
+                                                    fields: [
+                                                        "error_code": HubAppLog.errorCode(error),
+                                                        "reason": "start_failure_rollback"
+                                                    ])
+                            finish(.failure(HubActionError.commandFailed(
+                                HubL10n.format("hub.HubController.2610.896", fallback: "Hub did not start: %1$@. The collector pause could not be restored: %2$@", arguments: [String(describing: startError.localizedDescription), String(describing: error.localizedDescription)])
+                            )))
+                        }
                     }
                 }
             }
@@ -6838,6 +6836,14 @@ final class HubController {
     }
 
 
+    /// The start's own failure, or that the Hub could not be confirmed stopped after it.
+    private static func handoverStartFailure(_ startError: Error, stopped: Result<String, Error>) -> Error {
+        guard case let .failure(stopError) = stopped else { return startError }
+        HubAppLog.shared.record("handover_recovery.failed", category: "history_import", level: "ERROR",
+                                fields: ["error_code": HubAppLog.errorCode(stopError), "reason": "start_failure_stop"])
+        return HubActionError.keepingQuiescence(of: stopError, in: HubActionError.commandFailed(
+            HubL10n.text("hub.HubController.2836.944", fallback: "Hub did not become ready and could not be confirmed stopped. Keep the source application disabled, stop Hub, and try again.")))
+    }
 
     private func captureMigrationCollectorLeaseBaseline(
         _ op: HubLifecycleOperation,
@@ -7050,10 +7056,12 @@ final class HubController {
                              completion: @escaping (Result<[HubOnboardingCheck], Error>) -> Void) {
         HubAppLog.shared.record("verification.started", category: "onboarding",
                                 fields: ["expect_running": expectRunning ? "true" : "false"])
+        #if DEBUG
         if previewMode {
             DispatchQueue.main.async { completion(.success(Self.previewOnboardingChecks)) }
             return
         }
+        #endif
         // V is acquired for each active verification transaction (its Stop, checks and
         // marker advancement), automatic or a retry.
         guard let op = admit(.verification, phase: "verify", completion: completion) else { return }
@@ -7342,6 +7350,15 @@ final class HubController {
         op.loadedState { [self] state in
             switch state {
             case .loaded:
+                // On disk before the pause: if the app dies during the checks, its next launch
+                // starts the Hub again.
+                do { try owedRestart.oweResume() } catch {
+                    op.phase("checks")
+                    runFullDiagnosticsWhileStopped(op) { report in
+                        finish(Self.servicePauseFailureSection(error) + "\n\n" + report)
+                    }
+                    return
+                }
                 op.phase("pause")
                 op.service(["service", "pause"]) { [self] pauseResult in
                     switch pauseResult {
@@ -7537,7 +7554,7 @@ final class HubController {
             "App build configuration: \(HubRelease.bundledBuildConfiguration ?? "unbound")",
             "App source: \(HubRelease.bundledSourceCommit ?? "unbound")",
             "Expected Hub: \(HubRelease.bundledVersion)",
-            "Observed Hub: \(snapshot.version)",
+            "Observed Hub: \(snapshot.serviceVersion ?? "unknown")",
             "Service: \(serviceState)",
             "Provider: \(provider)",
             "macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)",
@@ -7631,7 +7648,8 @@ final class HubController {
 
     private func makeOperation(_ token: HubLifecycleToken) -> HubLifecycleOperation {
         HubLifecycleOperation(token: token, authority: lifecycle,
-                              commandRunner: commandRunner, serviceRunner: serviceRunner)
+                              commandRunner: commandRunner, serviceRunner: serviceRunner,
+                              owedRestart: owedRestart)
     }
 
     static func refusalCode(_ refusal: HubLifecycleRefusal) -> String {
@@ -7822,7 +7840,7 @@ final class HubController {
 
     private func configuredCollectorIntervalSeconds() -> Int {
         guard let content = try? readConfigIfPresent(),
-              let configured = Self.collectorIntervalSeconds(in: content),
+              let configured = HubConfigEditor.collectorIntervalSeconds(in: content),
               configured > 0 else { return 60 }
         return configured
     }
@@ -7831,7 +7849,7 @@ final class HubController {
         guard let content = try? readConfigIfPresent() else {
             return nil
         }
-        return Self.collectorProvider(in: content)
+        return HubConfigEditor.collectorProvider(in: content)
     }
 
     private func readConfigIfPresent() throws -> String? {
@@ -7893,23 +7911,20 @@ final class HubController {
         try manager.setAttributes([.posixPermissions: NSNumber(value: 0o700)], ofItemAtPath: dataDirectory.path)
         if let original = try readConfigIfPresent() {
             if historyOnly {
-                guard Self.explicitHistoryProfile(in: original) else {
+                guard HubConfigEditor.isHistoryOnly(original) else {
                     throw HubActionError.commandFailed(HubL10n.text("hub.historySetup.existingProfile",
                         fallback: "This Mac already has a Hub profile. Keep its configuration and open its existing setup."))
                 }
                 return
             }
-            var updated = Self.addOfflineDefaults(to: original)
+            var updated = try HubConfigEditor.addingOfflineDefaults(to: original)
             if let provider {
-                updated = Self.settingCollectorProvider(provider, in: updated)
+                updated = try HubConfigEditor.settingCollectorProvider(provider, in: updated)
             }
             if let collectorIntervalSeconds {
-                updated = Self.settingCollectorInterval(collectorIntervalSeconds, in: updated)
+                updated = try HubConfigEditor.settingCollectorInterval(collectorIntervalSeconds, in: updated)
             }
-            if updated != original {
-                try Data(updated.utf8).write(to: configPath, options: .atomic)
-                try manager.setAttributes([.posixPermissions: NSNumber(value: 0o600)], ofItemAtPath: configPath.path)
-            }
+            if updated != original { try replaceConfig(with: updated) }
             return
         }
         var collectorBlock = ""
@@ -7970,7 +7985,7 @@ final class HubController {
 
     /// Onboarding reads the saved choice when it reaches its finish step.
     var addressLookupEnabled: Bool {
-        Self.addressLookupEnabled(in: try? readConfigIfPresent())
+        HubConfigEditor.addressLookupEnabled(in: try? readConfigIfPresent())
     }
 
     /// The saved choice, independent of the running collector.
@@ -8008,7 +8023,7 @@ final class HubController {
         DispatchQueue.global(qos: .userInitiated).async {
             let saved = try? { () throws -> (enabled: Bool, provider: String) in
                 let content = try Self.readConfigIfPresent(at: path)
-                return (Self.addressLookupEnabled(in: content), Self.addressLookupProvider(in: content))
+                return (HubConfigEditor.addressLookupEnabled(in: content), Self.addressLookupProvider(in: content))
             }()
             DispatchQueue.main.async { publish(saved?.enabled, saved?.provider) }
         }
@@ -8021,11 +8036,8 @@ final class HubController {
         }
     }
 
-    // Persist the restart duty beside the config whose bytes the service reports.
+    /// The restart duty as versions before the address lookup record wrote it, inside the configuration.
     private static let legacyAddressLookupRestartPending = "# tesatlas-app: address lookup restart pending"
-    private var addressLookupRestartRecord: URL {
-        configPath.appendingPathExtension("address-lookup-restart-pending")
-    }
 
     /// Apply an ordinary Settings or onboarding choice under one lifecycle owner.
     /// The Boolean result says whether the service was started again.
@@ -8050,7 +8062,7 @@ final class HubController {
                                     completion: @escaping (Result<Bool, Error>) -> Void) throws {
         if try readConfigIfPresent() == nil { try ensureConfig() }
         guard let original = try readConfigIfPresent() else { throw POSIXError(.ENOENT) }
-        let pending = FileManager.default.fileExists(atPath: addressLookupRestartRecord.path)
+        let pending = owedRestart.resumeOwed
             || original.components(separatedBy: "\n").contains(Self.legacyAddressLookupRestartPending)
         let liveChoiceNeedsRestart: Bool
         if case .loaded = loaded {
@@ -8060,7 +8072,9 @@ final class HubController {
         } else {
             liveChoiceNeedsRestart = false
         }
-        guard pending || liveChoiceNeedsRestart || Self.settingAddressLookup(enabled, in: original) != original else {
+        // An edit this cannot make is refused here, before the service is touched.
+        let changes = try HubConfigEditor.settingAddressLookup(enabled, in: original) != original
+        guard pending || liveChoiceNeedsRestart || changes else {
             cacheSavedAddressLookupPreference(enabled)
             completion(.success(false))
             return
@@ -8070,49 +8084,67 @@ final class HubController {
             completion(.failure(error))
         case .unloaded:
             try setAddressLookup(enabled)
-            if pending { try startAfterAddressLookup(op, completion: completion) }
-            else { completion(.success(false)) }
-        case .loaded:
-            if !pending {
-                try Self.writeDurablePrivateFile(Data(), to: addressLookupRestartRecord)
-            }
-            // Until Stop confirms unload, the old service may still use its previous
-            // setting. Keep the previous answer on disk and in both presentations.
-            op.phase("address_lookup_stop")
-            runServiceCommand(op, ["service", "stop"]) { [self] result in
+            guard pending else { completion(.success(false)); return }
+            checkBeforeAddressLookupStart(op, preflight: false) { [self] checked in
                 do {
-                    try result.get()
-                    try setAddressLookup(enabled)
+                    try checked.get()
                     try startAfterAddressLookup(op, completion: completion)
+                } catch { completion(.failure(error)) }
+            }
+        case .loaded:
+            // Everything that can refuse the start is asked while the Hub still runs.
+            checkBeforeAddressLookupStart(op, preflight: true) { [self] checked in
+                do {
+                    try checked.get()
+                    // A pause, not a Stop: the job stays enabled at login, and until it is
+                    // started again both the lifecycle and the record on disk owe the start.
+                    try owedRestart.oweResume()
                 } catch {
                     completion(.failure(error))
+                    return
+                }
+                // Until the pause confirms the unload, the old service may still use its
+                // previous setting. Keep the previous answer on disk and in both presentations.
+                op.phase("address_lookup_stop")
+                runServiceCommand(op, ["service", "pause"]) { [self] result in
+                    do {
+                        try result.get()
+                        try setAddressLookup(enabled)
+                        try startAfterAddressLookup(op, completion: completion)
+                    } catch {
+                        recoverThenFail(op, error) { completion($0.map { false }) }
+                    }
                 }
             }
         }
     }
 
-    private func startAfterAddressLookup(_ op: HubLifecycleOperation,
-                                         completion: @escaping (Result<Bool, Error>) -> Void) throws {
+    /// The handover gate and the history-only policy, and for a running Hub the checks a
+    /// start makes, whose failure would otherwise be found with the Hub already stopped.
+    private func checkBeforeAddressLookupStart(_ op: HubLifecycleOperation, preflight: Bool,
+                                               completion: @escaping (Result<Void, Error>) -> Void) {
         guard !hasPendingMigrationHandover else {
             completion(.failure(HubActionError.commandFailed(
                 HubL10n.text("hub.HubController.2479.850",
                             fallback: "Finish the source application handover before restarting Hub."))))
             return
         }
+        op.phase("address_lookup_check")
+        verifyHistoryOnlyStartPolicy(op) { [self] policy in
+            guard case .success = policy, preflight else { completion(policy); return }
+            op.run(["--config", configPath.path, "preflight"]) { result in
+                let deliver = { completion(result.map { _ in () }) }
+                if Thread.isMainThread { deliver() } else { DispatchQueue.main.async(execute: deliver) }
+            }
+        }
+    }
+
+    private func startAfterAddressLookup(_ op: HubLifecycleOperation,
+                                         completion: @escaping (Result<Bool, Error>) -> Void) throws {
         guard let content = try readConfigIfPresent() else { throw POSIXError(.ENOENT) }
         try removeLegacyAddressLookupRestartMarker(from: content, preservingRestart: true)
         op.phase("address_lookup_start")
-        verifyHistoryOnlyStartPolicy(op) { [self] policy in
-            guard case .success = policy else { completion(policy.map { false }); return }
-            runServiceCommand(op, ["service", "start"]) { [self] result in
-                completion(result.flatMap {
-                    Result {
-                        try Self.removeDurably(addressLookupRestartRecord)
-                        return true
-                    }
-                })
-            }
-        }
+        runServiceCommand(op, ["service", "start"]) { result in completion(result.map { true }) }
     }
 
     private func removeLegacyAddressLookupRestartMarker(from content: String,
@@ -8120,7 +8152,7 @@ final class HubController {
         let lines = content.components(separatedBy: "\n")
         let updated = lines.filter { $0 != Self.legacyAddressLookupRestartPending }.joined(separator: "\n")
         guard updated != content else { return }
-        if preservingRestart { try Self.writeDurablePrivateFile(Data(), to: addressLookupRestartRecord) }
+        if preservingRestart { try owedRestart.oweResume() }
         try restoreConfig(updated)
     }
 
@@ -8131,41 +8163,14 @@ final class HubController {
         guard !previewMode else { throw HubActionError.preview }
         if try readConfigIfPresent() == nil { try ensureConfig() }
         guard let original = try readConfigIfPresent() else { return false }
-        let updated = Self.settingAddressLookup(enabled, in: original)
+        let updated = try HubConfigEditor.settingAddressLookup(enabled, in: original)
         let changed = updated != original
-        if changed { try restoreConfig(updated) }
+        if changed { try replaceConfig(with: updated) }
         cacheSavedAddressLookupPreference(enabled)
         guard changed else { return false }
         HubAppLog.shared.record("address_lookup.changed", category: "config",
                                 fields: ["enabled": enabled ? "true" : "false"])
         return true
-    }
-
-    /// A missing file or table, or a value other than `true`, reads as off.
-    static func addressLookupEnabled(in content: String?) -> Bool {
-        guard let content else { return false }
-        let lines = content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        func uncommented(_ line: String) -> String {
-            String(line.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        func isTableHeader(_ line: String) -> Bool {
-            let value = uncommented(line)
-            return value.hasPrefix("[") && value.contains("]")
-        }
-        guard let table = lines.firstIndex(where: { uncommented($0) == "[geocoder]" }) else {
-            return false
-        }
-        let end = lines[(table + 1)...].firstIndex(where: isTableHeader) ?? lines.endIndex
-        for line in lines[(table + 1)..<end] {
-            let value = uncommented(line)
-            guard let equals = value.firstIndex(of: "="),
-                  value[..<equals].trimmingCharacters(in: .whitespaces) == "enabled" else {
-                continue
-            }
-            return value[value.index(after: equals)...].trimmingCharacters(in: .whitespaces) == "true"
-        }
-        return false
     }
 
     /// Who receives the positions: the provider Hub offers, or the host of an endpoint the
@@ -8186,46 +8191,22 @@ final class HubController {
         return addressLookupProviderName
     }
 
-    /// Sets `enabled` in the `[geocoder]` table, adding the table when it is missing.
-    /// Turning lookup on also writes the named provider's endpoint when the table has
-    /// none, so the Hub never falls back to a provider the owner did not see; an
-    /// endpoint the owner set by hand is kept. Turning it off leaves the endpoint.
-    static func settingAddressLookup(_ enabled: Bool, in content: String) -> String {
-        var lines = content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        func uncommented(_ line: String) -> String {
-            String(line.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        func isTableHeader(_ line: String) -> Bool {
-            let value = uncommented(line)
-            return value.hasPrefix("[") && value.contains("]")
-        }
-        func key(_ line: String) -> String? {
-            let value = uncommented(line)
-            guard let equals = value.firstIndex(of: "=") else { return nil }
-            return value[..<equals].trimmingCharacters(in: .whitespaces)
-        }
-        let enabledLine = "enabled = \(enabled ? "true" : "false")"
-        let endpointLine = "endpoint = \(tomlBasicString(addressLookupEndpoint))"
-        if let table = lines.firstIndex(where: { uncommented($0) == "[geocoder]" }) {
-            let end = lines[(table + 1)...].firstIndex(where: isTableHeader) ?? lines.endIndex
-            let hasEndpoint = lines[(table + 1)..<end].contains { key($0) == "endpoint" }
-            if let setting = lines[(table + 1)..<end].firstIndex(where: { key($0) == "enabled" }) {
-                let indentation = String(lines[setting].prefix { $0 == " " || $0 == "\t" })
-                lines[setting] = indentation + enabledLine
-                if enabled && !hasEndpoint { lines.insert(endpointLine, at: setting + 1) }
-            } else {
-                if enabled && !hasEndpoint { lines.insert(endpointLine, at: table + 1) }
-                lines.insert(enabledLine, at: table + 1)
+    /// Puts edited text in place of the configuration once the Hub itself has read it. The
+    /// check runs on a private copy, so a refusal leaves the configuration as it was.
+    private func replaceConfig(with updated: String) throws {
+        let candidate = configPath.deletingLastPathComponent()
+            .appendingPathComponent(".config.\(UUID().uuidString).tmp")
+        do {
+            try Self.writeDurablePrivateFile(Data(updated.utf8), to: candidate)
+            try configCheck?(candidate)
+            guard Darwin.rename(candidate.path, configPath.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
-        } else {
-            if !lines.isEmpty && lines.last != "" { lines.append("") }
-            lines.append("[geocoder]")
-            lines.append(enabledLine)
-            if enabled { lines.append(endpointLine) }
+        } catch {
+            Darwin.unlink(candidate.path)
+            throw error
         }
-        if content.hasSuffix("\n") && lines.last != "" { lines.append("") }
-        return lines.joined(separator: "\n")
+        try Self.syncFolder(configPath.deletingLastPathComponent())
     }
 
     private func restoreConfig(_ content: String?) throws {
@@ -8235,7 +8216,8 @@ final class HubController {
                                               ofItemAtPath: configPath.path)
     }
 
-    private func unwindFailedImport(originalConfig: String?) throws {
+    /// Puts back the configuration and the handover marker of before this attempt.
+    private func unwindFailedImport(originalConfig: String?, earlierHandover: HubMigrationHandoverState?) throws {
         if let originalConfig {
             try restoreConfig(originalConfig)
         } else if FileManager.default.fileExists(atPath: configPath.path) {
@@ -8247,14 +8229,17 @@ final class HubController {
             }
             try FileManager.default.removeItem(at: configPath)
         }
-        if FileManager.default.fileExists(atPath: migrationHandoverMarker.path) {
+        if let earlierHandover {
+            try writeMigrationHandoverMarker(earlierHandover)
+        } else if FileManager.default.fileExists(atPath: migrationHandoverMarker.path) {
             try FileManager.default.removeItem(at: migrationHandoverMarker)
         }
     }
 
-    private func recoverFailedImport(_ importError: Error, originalConfig: String?) -> Error {
+    private func recoverFailedImport(_ importError: Error, originalConfig: String?,
+                                     earlierHandover: HubMigrationHandoverState?) -> Error {
         do {
-            try unwindFailedImport(originalConfig: originalConfig)
+            try unwindFailedImport(originalConfig: originalConfig, earlierHandover: earlierHandover)
             return importError
         } catch let recoveryError {
             let safetyState = hasPendingMigrationHandover
@@ -8264,190 +8249,6 @@ final class HubController {
                 HubL10n.format("hub.HubController.3546.1190", fallback: "Source application import failed: %1$@ Configuration recovery also failed: %2$@ %3$@", arguments: [String(describing: importError.localizedDescription), String(describing: recoveryError.localizedDescription), String(describing: safetyState)])
             )
         }
-    }
-
-    static func settingCollectorProvider(_ provider: String, in content: String) -> String {
-        precondition(provider == "legacy" || provider == "fleet")
-        var lines = content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-
-        func uncommented(_ line: String) -> String {
-            String(line.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        func isTableHeader(_ line: String) -> Bool {
-            let value = uncommented(line)
-            return value.hasPrefix("[") && value.contains("]")
-        }
-
-        if let table = lines.firstIndex(where: { uncommented($0) == "[collector]" }) {
-            let end = lines[(table + 1)...].firstIndex(where: isTableHeader) ?? lines.endIndex
-            if let setting = lines[(table + 1)..<end].firstIndex(where: { line in
-                let value = uncommented(line)
-                guard let equals = value.firstIndex(of: "=") else { return false }
-                return value[..<equals].trimmingCharacters(in: .whitespaces) == "provider"
-            }) {
-                let indentation = String(lines[setting].prefix { $0 == " " || $0 == "\t" })
-                lines[setting] = "\(indentation)provider = \"\(provider)\""
-            } else {
-                lines.insert("provider = \"\(provider)\"", at: table + 1)
-            }
-        } else {
-            if !lines.isEmpty && lines.last != "" { lines.append("") }
-            lines.append("[collector]")
-            lines.append("provider = \"\(provider)\"")
-        }
-        if content.hasSuffix("\n") && lines.last != "" { lines.append("") }
-        return lines.joined(separator: "\n")
-    }
-
-    static func collectorProvider(in content: String) -> String? {
-        let lines = content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        func uncommented(_ line: String) -> String {
-            String(line.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        func isTableHeader(_ line: String) -> Bool {
-            let value = uncommented(line)
-            return value.hasPrefix("[") && value.contains("]")
-        }
-        guard let table = lines.firstIndex(where: { uncommented($0) == "[collector]" }) else {
-            return nil
-        }
-        let end = lines[(table + 1)...].firstIndex(where: isTableHeader) ?? lines.endIndex
-        for line in lines[(table + 1)..<end] {
-            let value = uncommented(line)
-            guard let equals = value.firstIndex(of: "="),
-                  value[..<equals].trimmingCharacters(in: .whitespaces) == "provider" else {
-                continue
-            }
-            let raw = value[value.index(after: equals)...]
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-            if raw == "legacy" || raw == "fleet" {
-                return raw
-            }
-            return nil
-        }
-        return nil
-    }
-
-    static func collectorIntervalSeconds(in content: String) -> Int? {
-        let lines = content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        func uncommented(_ line: String) -> String {
-            String(line.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        func isTableHeader(_ line: String) -> Bool {
-            let value = uncommented(line)
-            return value.hasPrefix("[") && value.contains("]")
-        }
-        guard let table = lines.firstIndex(where: { uncommented($0) == "[collector]" }) else {
-            return nil
-        }
-        let end = lines[(table + 1)...].firstIndex(where: isTableHeader) ?? lines.endIndex
-        for line in lines[(table + 1)..<end] {
-            let value = uncommented(line)
-            guard let equals = value.firstIndex(of: "="),
-                  value[..<equals].trimmingCharacters(in: .whitespaces) == "interval_seconds" else {
-                continue
-            }
-            return Int(value[value.index(after: equals)...].trimmingCharacters(in: .whitespaces))
-        }
-        return nil
-    }
-
-    static func settingCollectorInterval(_ seconds: Int, in content: String) -> String {
-        precondition(seconds >= 0)
-        var lines = content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        func uncommented(_ line: String) -> String {
-            String(line.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        func isTableHeader(_ line: String) -> Bool {
-            let value = uncommented(line)
-            return value.hasPrefix("[") && value.contains("]")
-        }
-        if let table = lines.firstIndex(where: { uncommented($0) == "[collector]" }) {
-            let end = lines[(table + 1)...].firstIndex(where: isTableHeader) ?? lines.endIndex
-            if let setting = lines[(table + 1)..<end].firstIndex(where: { line in
-                let value = uncommented(line)
-                guard let equals = value.firstIndex(of: "=") else { return false }
-                return value[..<equals].trimmingCharacters(in: .whitespaces) == "interval_seconds"
-            }) {
-                let indentation = String(lines[setting].prefix { $0 == " " || $0 == "\t" })
-                lines[setting] = "\(indentation)interval_seconds = \(seconds)"
-            } else {
-                lines.insert("interval_seconds = \(seconds)", at: table + 1)
-            }
-        } else {
-            if !lines.isEmpty && lines.last != "" { lines.append("") }
-            lines.append("[collector]")
-            lines.append("interval_seconds = \(seconds)")
-        }
-        if content.hasSuffix("\n") && lines.last != "" { lines.append("") }
-        return lines.joined(separator: "\n")
-    }
-
-    static func addOfflineDefaults(to content: String) -> String {
-        var lines = content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-
-        func uncommented(_ line: String) -> String {
-            String(line.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        func isTableHeader(_ line: String) -> Bool {
-            let value = uncommented(line)
-            return value.hasPrefix("[") && value.contains("]")
-        }
-        func hasEnabled(from start: Int, to end: Int) -> Bool {
-            guard start < end else { return false }
-            return lines[start..<end].contains { line in
-                let value = uncommented(line)
-                guard value.hasPrefix("enabled") else { return false }
-                return value.dropFirst("enabled".count)
-                    .trimmingCharacters(in: .whitespaces).hasPrefix("=")
-            }
-        }
-
-        var changed = false
-        for name in ["geocoder", "terrain"] {
-            if let table = lines.firstIndex(where: { uncommented($0) == "[\(name)]" }) {
-                let end = lines[(table + 1)...].firstIndex(where: isTableHeader) ?? lines.endIndex
-                if !hasEnabled(from: table + 1, to: end) {
-                    lines.insert("enabled = false", at: table + 1)
-                    changed = true
-                }
-            } else {
-                if !lines.isEmpty && lines.last != "" { lines.append("") }
-                lines.append("[\(name)]")
-                lines.append("enabled = false")
-                changed = true
-            }
-        }
-        guard changed else { return content }
-        if content.hasSuffix("\n") && lines.last != "" { lines.append("") }
-        return lines.joined(separator: "\n")
-    }
-
-    static func tomlBasicString(_ value: String) -> String {
-        var encoded = "\""
-        for scalar in value.unicodeScalars {
-            switch scalar.value {
-            case 0x08: encoded += "\\b"
-            case 0x09: encoded += "\\t"
-            case 0x0A: encoded += "\\n"
-            case 0x0C: encoded += "\\f"
-            case 0x0D: encoded += "\\r"
-            case 0x22: encoded += "\\\""
-            case 0x5C: encoded += "\\\\"
-            case 0x00...0x1F, 0x7F:
-                encoded += String(format: "\\u%04X", scalar.value)
-            default:
-                encoded.unicodeScalars.append(scalar)
-            }
-        }
-        encoded += "\""
-        return encoded
     }
 
     static func logTail(of url: URL, maximumBytes: Int) -> String? {
@@ -8599,7 +8400,8 @@ final class HubController {
         return parsed
     }
 
-    private func statusSnapshot(_ status: HubSnapshot, installed: Bool, loaded: HubServiceLoadState) -> HubSnapshot {
+    private func statusSnapshot(_ status: HubSnapshot, installed: Bool, loaded: HubServiceLoadState,
+                                serviceVersion: String?) -> HubSnapshot {
         guard installed else { return HubSnapshot(health: .needsInstall, service: HubL10n.text("hub.HubController.441.368", fallback: "Not installed"), account: status.account, accountState: status.accountState, provider: status.provider, vehicleName: status.vehicleName, vehicle: status.vehicle, hasConfiguredVehicle: status.hasConfiguredVehicle, controlVehicleID: nil, controlVehicles: status.controlVehicles, database: status.database, databaseState: status.databaseState, activity: status.activity, version: status.version, dataDirectory: status.dataDirectory ?? dataDirectory, diagnosticLines: status.diagnosticLines) }
         var result = status
         var descriptionState: ServiceDescriptionState
@@ -8618,9 +8420,14 @@ final class HubController {
             descriptionState = .serviceStateUnavailable
             result.service = HubL10n.text("hub.HubController.3849.1291", fallback: "Installed · service state unavailable")
         }
-        if status.version != HubRelease.bundledVersion {
+        if let serviceVersion {
+            result.version = serviceVersion
+        } else if serviceVersionReader != nil, case .loaded = loaded {
+            result.diagnosticLines.append("Service version: unknown (the running Hub did not answer)")
+        }
+        if result.version != HubRelease.bundledVersion {
             result.diagnosticLines.insert(
-                "Version mismatch: service \(status.version), app \(HubRelease.bundledVersion)",
+                "Version mismatch: service \(result.version), app \(HubRelease.bundledVersion)",
                 at: 0
             )
             if case .loaded = loaded {
@@ -9384,7 +9191,7 @@ extension HubController {
         guard let op = admit(.account, phase: "fleet-prepare", completion: deliver) else { return }
         let originalConfig: String?
         do { originalConfig = try readConfigIfPresent() } catch { op.finish(.failure(error), completion: deliver); return }
-        let alreadyFleet = originalConfig.flatMap(Self.collectorProvider(in:)) == "fleet"
+        let alreadyFleet = originalConfig.flatMap(HubConfigEditor.collectorProvider(in:)) == "fleet"
         guard alreadyFleet else {
             // Another provider or no configuration: the service states no Fleet figure, nothing is
             // consented, and the configuration becomes Fleet with interval 0.
@@ -9411,7 +9218,7 @@ extension HubController {
         let keepsInterval = alreadyFleet && consented
         let interval: Int? = keepsInterval ? nil : 0
         let unchanged = alreadyFleet
-            && (keepsInterval || originalConfig.flatMap(Self.collectorIntervalSeconds(in:)) == 0)
+            && (keepsInterval || originalConfig.flatMap(HubConfigEditor.collectorIntervalSeconds(in:)) == 0)
         HubAppLog.shared.record("fleet_setup.prepare_requested", category: "account", fields: [
             "service_installed": installed ? "true" : "false",
             "already_fleet": alreadyFleet ? "true" : "false",
@@ -9503,8 +9310,8 @@ extension HubController {
         let content: String?
         do { content = try readConfigIfPresent() } catch { return false }
         guard let content else { return true }
-        guard Self.collectorProvider(in: content) == "fleet" else { return true }
-        return Self.collectorIntervalSeconds(in: content) == 0
+        guard HubConfigEditor.collectorProvider(in: content) == "fleet" else { return true }
+        return HubConfigEditor.collectorIntervalSeconds(in: content) == 0
     }
 
     /// Saves the Hub's public key where the owner chose (`setup-fleet public-key --output`).

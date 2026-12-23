@@ -414,9 +414,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             "app_build": appBuild,
             "app_version": appVersion
         ])
-        // An import lost to a crash or force quit is recovered once reconciliation is done.
+        // A pause or an import lost to a crash or force quit is recovered once reconciliation is done.
         hubController.reconcileLaunchAgent { [weak self] in
-            DispatchQueue.main.async { self?.hubController.recoverInterruptedImport() }
+            DispatchQueue.main.async {
+                self?.hubController.resumePausedHub { [weak self] in
+                    DispatchQueue.main.async { self?.hubController.recoverInterruptedImport() }
+                }
+            }
         }
         presentStartupWindow { self.showDashboard(makeVisible: $0, onInitialRefresh: $1) }
         if openBackupSettingsAfterLaunch {

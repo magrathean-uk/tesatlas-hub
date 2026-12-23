@@ -711,6 +711,23 @@ final class SourceTakeoverFlowTests: XCTestCase {
         XCTAssertFalse(fixture.events.all.contains("takeover"))
     }
 
+    func testAReopenedHandoverWaitsForTheLaunchReconciliation() throws {
+        let fixture = try Fixture(migrationWindow: false)
+        defer { fixture.tearDown() }
+        try fixture.writeMarker(.awaitingTakeover)
+        fixture.runner.durableOrigin = "hub_login"
+        guard case let .success(reconciliation) = fixture.controller.lifecycle.acquire(.reconcile) else {
+            return XCTFail("the lifecycle is not free")
+        }
+        fixture.window = OnboardingWindowController(controller: fixture.controller,
+                                                    resumeMigrationHandoverPhase: .awaitingTakeover, onComplete: { _ in })
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(fixture.window.isBusyForTests, "a busy lifecycle is waited for, not reported")
+        XCTAssertEqual(fixture.window.currentRoute, .migration)
+        fixture.controller.lifecycle.settle(reconciliation) {}
+        try fixture.waitUntil { fixture.window.currentRoute == .verify }
+    }
+
     func testStatusSampledBeforeTakeoverCannotOverwriteCommittedOwnership() throws {
         let fixture = try Fixture(migrationWindow: false)
         defer { fixture.tearDown() }
@@ -848,6 +865,19 @@ final class SourceTakeoverFlowTests: XCTestCase {
                 done.fulfill()
             }
             wait(for: [done], timeout: 3)
+        }
+        // The running service's version comes from the same answer, and only from a sound one.
+        defer { SignInHealthURLProtocol.body = Data("ok".utf8) }
+        for (body, version) in [(#"{"status":"ok","version":"2020.1.0"}"#, "2020.1.0"), ("ok", nil),
+                                (#"{"status":"ok"}"#, nil)] as [(String, String?)] {
+            SignInHealthURLProtocol.handler = { _ in 200 }
+            SignInHealthURLProtocol.body = Data(body.utf8)
+            let read = expectation(description: "service version read")
+            HubController.readServiceVersion(configPath: config, sessionConfiguration: settings) {
+                XCTAssertEqual($0, version, body)
+                read.fulfill()
+            }
+            wait(for: [read], timeout: 3)
         }
         XCTAssertThrowsError(try HubController.signInHealthEndpoint(Data("bind = '192.168.20.5:21446'\n".utf8)))
         XCTAssertThrowsError(try HubController.signInHealthEndpoint(Data("[tls]\npublic_url = 'http://192.168.20.5:21446'\ncertificate_path = '/fake.pem'\n".utf8)))
@@ -1328,6 +1358,7 @@ reject()
 /// certificate reader have run. No socket, TLS handshake or Keychain call occurs.
 private final class SignInHealthURLProtocol: URLProtocol {
     static var handler: ((URLRequest) -> Int)?
+    static var body = Data("ok".utf8)
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -1336,7 +1367,7 @@ private final class SignInHealthURLProtocol: URLProtocol {
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status,
             httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data("ok".utf8))
+        client?.urlProtocol(self, didLoad: Self.body)
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
