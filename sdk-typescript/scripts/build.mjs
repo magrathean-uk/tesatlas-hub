@@ -19,7 +19,9 @@ const outputArgument = process.argv.indexOf("--out-dir");
 const distributionDirectory = resolve(
   outputArgument < 0 ? resolve(repositoryRoot, "dist") : (process.argv[outputArgument + 1] ?? ""),
 );
-const compiler = resolve(repositoryRoot, "node_modules", "typescript", "bin", "tsc");
+// The compiler is TypeScript 7. The plain "typescript" package is 5.9 and serves only
+// openapi-typescript, which needs the programming interface that 7 no longer has.
+const compiler = resolve(repositoryRoot, "node_modules", "typescript-7", "bin", "tsc");
 
 if (
   outputArgument >= 0 &&

@@ -79,7 +79,7 @@
     "test:package": "node scripts/test-clean-package.mjs",
     "test:scripts": "node --test scripts/test-npm-pack-report.mjs",
     "test:unit": "vitest run --project unit",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "node node_modules/typescript-7/bin/tsc -p tsconfig.json --noEmit",
     "verify": "npm run format:check && npm run lint && npm run typecheck && npm run protocol:check && npm run build && npm run test && npm run pack:check && npm run test:package"
   },
   "devDependencies": {
@@ -87,6 +87,7 @@
     "@types/node": "26.6.12",
     "openapi-typescript": "7.13.0",
     "typescript": "5.9.3",
+    "typescript-7": "npm:typescript@7.1.2",
     "vite": "8.4.5",
     "vitest": "5.1.2"
   },
