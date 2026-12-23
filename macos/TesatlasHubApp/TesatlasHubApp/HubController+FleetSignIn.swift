@@ -51,7 +51,7 @@ extension HubController {
     /// provider's name or a positive interval is never that evidence; figures that differ from
     /// the accepted ones need consent again. `begin`, the redeem, `discover`, `activate` and the
     /// preparation ask the service again (`confirmFleetConsent`) before they act.
-    var fleetConsentInEffect: Bool {
+    @MainActor var fleetConsentInEffect: Bool {
         guard case let .figures(figures)? = lastFleetFigures else { return false }
         return Self.fleetConsent(fleetConsentRecord, covers: figures)
     }
@@ -72,7 +72,7 @@ extension HubController {
 
     /// Asks the service which Fleet figures are in effect (`setup-fleet figures`, interface
     /// section 12): read-only, nothing is sent. The completion runs on the main queue.
-    func readFleetFigures(completion: @escaping (HubFleetConsentReading) -> Void) {
+    @MainActor func readFleetFigures(completion: @escaping @MainActor @Sendable (HubFleetConsentReading) -> Void) {
         guard !previewMode else {
             DispatchQueue.main.async { completion(.failed(message: HubActionError.preview.localizedDescription)) }
             return
@@ -86,7 +86,7 @@ extension HubController {
         }
     }
 
-    func noteFleetFigures(_ reading: HubFleetConsentReading) {
+    @MainActor func noteFleetFigures(_ reading: HubFleetConsentReading) {
         lastFleetFigures = reading
         switch reading {
         case .figures: HubAppLog.shared.record("fleet_setup.figures_read", category: "account")
@@ -97,7 +97,7 @@ extension HubController {
 
     /// Asks the service for the figures in effect and answers whether the consent record
     /// matches them. The completion runs on the main queue.
-    func confirmFleetConsent(completion: @escaping (Bool) -> Void) {
+    @MainActor func confirmFleetConsent(completion: @escaping @MainActor @Sendable (Bool) -> Void) {
         readFleetFigures { [self] reading in
             guard case let .figures(figures) = reading else { completion(false); return }
             completion(Self.fleetConsent(fleetConsentRecord, covers: figures))
@@ -106,7 +106,7 @@ extension HubController {
 
     /// Reads, without changing anything, which Fleet set-up state the Hub is in (`preflight`).
     /// The completion runs on the main queue.
-    func readFleetSetupState(completion: @escaping (Result<HubFleetSetupState, Error>) -> Void) {
+    @MainActor func readFleetSetupState(completion: @escaping @MainActor @Sendable (Result<HubFleetSetupState, Error>) -> Void) {
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
         let configuredFleet = hubConfiguredForFleet
         commandRunner.run(arguments: ["--config", configPath.path, "preflight"]) { result in
@@ -135,9 +135,9 @@ extension HubController {
     /// with consent on record (a new sign-in after a sign-out) keeps its interval and is not
     /// paused; so is a Fleet Hub whose interval is already 0. When nothing changes, an installed
     /// service that is not loaded is reported as `serviceStopped`.
-    func prepareFleetHub(completion: @escaping (Result<HubFleetPreparation, Error>) -> Void) {
-        let deliver: (Result<HubFleetPreparation, Error>) -> Void = { result in
-            if Thread.isMainThread { completion(result) } else { DispatchQueue.main.async { completion(result) } }
+    @MainActor func prepareFleetHub(completion: @escaping @MainActor @Sendable (Result<HubFleetPreparation, Error>) -> Void) {
+        let deliver: @Sendable (Result<HubFleetPreparation, Error>) -> Void = { result in
+            onMainThread { completion(result) }
         }
         guard !previewMode else { deliver(.failure(HubActionError.preview)); return }
         guard let op = admit(.account, phase: "fleet-prepare", completion: deliver) else { return }
@@ -164,8 +164,8 @@ extension HubController {
         }
     }
 
-    func prepareFleetHub(_ op: HubLifecycleOperation, originalConfig: String?, alreadyFleet: Bool,
-                                 consented: Bool, deliver: @escaping (Result<HubFleetPreparation, Error>) -> Void) {
+    @MainActor func prepareFleetHub(_ op: HubLifecycleOperation, originalConfig: String?, alreadyFleet: Bool,
+                                 consented: Bool, deliver: @escaping @MainActor @Sendable (Result<HubFleetPreparation, Error>) -> Void) {
         let installed = isServiceInstalled
         let keepsInterval = alreadyFleet && consented
         let interval: Int? = keepsInterval ? nil : 0
@@ -176,7 +176,7 @@ extension HubController {
             "already_fleet": alreadyFleet ? "true" : "false",
             "consent_in_effect": consented ? "true" : "false"
         ])
-        let finish: (Result<HubFleetPreparation, Error>) -> Void = { [self] result in
+        let finish: @Sendable (Result<HubFleetPreparation, Error>) -> Void = { [self] result in
             DispatchQueue.main.async { [self] in
                 switch result {
                 case let .success(preparation):
@@ -192,7 +192,7 @@ extension HubController {
             }
         }
         // The typed recovery reports through a Void result; it always ends in its failure.
-        let failed: (Result<Void, Error>) -> Void = { finish($0.map { .ready }) }
+        let failed: @Sendable (Result<Void, Error>) -> Void = { finish($0.map { .ready }) }
         guard installed else {
             do {
                 op.phase("configuration")
@@ -214,7 +214,7 @@ extension HubController {
         // consent record, or a Fleet configuration with `interval_seconds = 0` (another provider
         // is restarted as before). Otherwise the restart owed by the pause is dropped and the Hub
         // is left stopped, with the service's or the system's own text and a way to try again.
-        let recoverOrStayStopped: (Error) -> Void = { [self] error in
+        let recoverOrStayStopped: @Sendable (Error) -> Void = { [self] error in
             if consented || fleetConfigurationOnDiskCannotPoll() {
                 recoverThenFail(op, error, finish: failed)
                 return
@@ -268,8 +268,8 @@ extension HubController {
 
     /// Saves the Hub's public key where the owner chose (`setup-fleet public-key --output`).
     /// Nothing is sent to Tesla. The completion runs on the main queue.
-    func saveFleetPublicKey(to destination: URL,
-                            completion: @escaping (Result<HubFleetPublicKey, Error>) -> Void) {
+    @MainActor func saveFleetPublicKey(to destination: URL,
+                            completion: @escaping @MainActor @Sendable (Result<HubFleetPublicKey, Error>) -> Void) {
         let deliver = Self.mainQueue(completion)
         guard !previewMode else { deliver(.failure(HubActionError.preview)); return }
         guard destination.isFileURL else {
@@ -292,8 +292,8 @@ extension HubController {
 
     /// Registers the owner's domain with Tesla (`setup-fleet register`). The client secret goes
     /// only to the command's standard input and is wiped after it. The completion runs on the main queue.
-    func registerFleetDomain(_ application: HubFleetApplication, clientSecret: HubFleetSecret,
-                             completion: @escaping (Result<HubFleetApplication, Error>) -> Void) {
+    @MainActor func registerFleetDomain(_ application: HubFleetApplication, clientSecret: HubFleetSecret,
+                             completion: @escaping @MainActor @Sendable (Result<HubFleetApplication, Error>) -> Void) {
         let deliver = Self.mainQueue(completion)
         // The registration owns the secret for its call: copied into the stdin buffer, then wiped.
         defer { clientSecret.wipe() }
@@ -322,8 +322,8 @@ extension HubController {
 
     /// Begins a Fleet sign-in (`setup-fleet begin`): the authorise address and the binding of
     /// this attempt. Nothing is sent to Tesla. The completion runs on the main queue.
-    func beginFleetSignIn(_ application: HubFleetApplication,
-                          completion: @escaping (Result<HubFleetSignInAttempt, Error>) -> Void) {
+    @MainActor func beginFleetSignIn(_ application: HubFleetApplication,
+                          completion: @escaping @MainActor @Sendable (Result<HubFleetSignInAttempt, Error>) -> Void) {
         let deliver = Self.mainQueue(completion)
         guard !previewMode else { deliver(.failure(HubActionError.preview)); return }
         let input: String
@@ -335,7 +335,7 @@ extension HubController {
     }
 
     func runFleetBegin(_ application: HubFleetApplication, input: String,
-                               deliver: @escaping (Result<HubFleetSignInAttempt, Error>) -> Void) {
+                               deliver: @escaping @Sendable (Result<HubFleetSignInAttempt, Error>) -> Void) {
         guard let op = admit(.account, phase: "fleet-begin", completion: deliver) else { return }
         op.run(["--config", configPath.path, "setup-fleet", "begin"], stdin: input) { result in
             let attempt: Result<HubFleetSignInAttempt, Error> = result.mapError(HubFleetRefusal.from).flatMap { output in
@@ -361,9 +361,9 @@ extension HubController {
     /// binding and the state). The redeem lists the cars, a request Tesla bills: it runs only with the owner's
     /// consent on record. The client secret goes only to standard input and is wiped after it. Collection
     /// is not switched on here. The completion runs on the main queue.
-    func redeemFleetSignIn(_ attempt: HubFleetSignInAttempt, code: String, clientSecret: HubFleetSecret,
+    @MainActor func redeemFleetSignIn(_ attempt: HubFleetSignInAttempt, code: String, clientSecret: HubFleetSecret,
                            now: Date = Date(),
-                           completion: @escaping (Result<HubFleetSignInOutcome, Error>) -> Void) {
+                           completion: @escaping @MainActor @Sendable (Result<HubFleetSignInOutcome, Error>) -> Void) {
         let deliver = Self.mainQueue(completion)
         // The sign-in attempt's secret ends here: copied into the stdin buffer, then wiped.
         defer { clientSecret.wipe() }
@@ -384,7 +384,7 @@ extension HubController {
     }
 
     func runFleetRedeem(_ input: HubSensitiveInput,
-                                deliver: @escaping (Result<HubFleetSignInOutcome, Error>) -> Void) {
+                                deliver: @escaping @Sendable (Result<HubFleetSignInOutcome, Error>) -> Void) {
         guard let op = admit(.account, phase: "fleet-redeem", completion: deliver) else { input.wipe(); return }
         op.run(["--config", configPath.path, "setup-fleet", "--all-vehicles"], sensitiveInput: input) { [self] result in
             input.wipe()
@@ -414,7 +414,7 @@ extension HubController {
 
     /// Lists the cars again with the stored Fleet login (`setup-fleet discover --all-vehicles`):
     /// no new sign-in. The completion runs on the main queue.
-    func discoverFleetVehicles(completion: @escaping (Result<Int, Error>) -> Void) {
+    @MainActor func discoverFleetVehicles(completion: @escaping @MainActor @Sendable (Result<Int, Error>) -> Void) {
         let deliver = Self.mainQueue(completion)
         guard !previewMode else { deliver(.failure(HubActionError.preview)); return }
         confirmFleetConsent { [self] consented in
@@ -423,7 +423,7 @@ extension HubController {
         }
     }
 
-    func runFleetDiscover(deliver: @escaping (Result<Int, Error>) -> Void) {
+    func runFleetDiscover(deliver: @escaping @Sendable (Result<Int, Error>) -> Void) {
         guard let op = admit(.account, phase: "fleet-discover", completion: deliver) else { return }
         op.run(["--config", configPath.path, "setup-fleet", "discover", "--all-vehicles"]) { [self] result in
             let found: Result<Int, Error> = result.mapError(HubFleetRefusal.from).flatMap { output in
@@ -444,7 +444,7 @@ extension HubController {
     /// Starts collection from the last page, after the owner has accepted the consent page
     /// (`setup-fleet activate`): the only step that sets a positive interval on a first set-up. The completion runs on the
     /// main queue with the interval the service reports.
-    func activateFleetCollection(completion: @escaping (Result<Int, Error>) -> Void) {
+    @MainActor func activateFleetCollection(completion: @escaping @MainActor @Sendable (Result<Int, Error>) -> Void) {
         let deliver = Self.mainQueue(completion)
         guard !previewMode else { deliver(.failure(HubActionError.preview)); return }
         confirmFleetConsent { [self] consented in
@@ -453,7 +453,7 @@ extension HubController {
         }
     }
 
-    func runFleetActivate(deliver: @escaping (Result<Int, Error>) -> Void) {
+    func runFleetActivate(deliver: @escaping @Sendable (Result<Int, Error>) -> Void) {
         guard let op = admit(.account, phase: "fleet-activate", completion: deliver) else { return }
         op.run(["--config", configPath.path, "setup-fleet", "activate"]) { [self] result in
             let activated: Result<Int, Error> = result.mapError(HubFleetRefusal.from).flatMap { output in
@@ -562,10 +562,10 @@ extension HubController {
             fallback: "Enter the client secret of your Tesla developer application. A secret with a quote, a backslash or a control character cannot be used."))
     }
 
-    static func mainQueue<Value>(_ completion: @escaping (Result<Value, Error>) -> Void)
-        -> (Result<Value, Error>) -> Void {
+    static func mainQueue<Value: Sendable>(_ completion: @escaping @MainActor @Sendable (Result<Value, Error>) -> Void)
+        -> @Sendable (Result<Value, Error>) -> Void {
         { result in
-            if Thread.isMainThread { completion(result) } else { DispatchQueue.main.async { completion(result) } }
+            onMainThread { completion(result) }
         }
     }
 

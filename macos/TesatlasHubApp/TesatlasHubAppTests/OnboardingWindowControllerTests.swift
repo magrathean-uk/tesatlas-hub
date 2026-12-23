@@ -6,6 +6,7 @@ import WebKit
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class OnboardingWindowControllerTests: XCTestCase {
     override func setUp() {
         super.setUp()
@@ -1775,7 +1776,7 @@ final class OnboardingWindowControllerTests: XCTestCase {
     /// reports a closed collection window; Start installs the Hub through the real start check
     /// (doubles only: no launchd, no network) and is held until the test releases it.
     private func freshMacRig(policy: HubOnboardingDismissalPolicy = .accountManagement,
-                             onComplete: @escaping (HubOnboardingCompletion) -> Void = { _ in }) throws -> FreshMacRig {
+                             onComplete: @escaping @Sendable (HubOnboardingCompletion) -> Void = { _ in }) throws -> FreshMacRig {
         let home = HubTestScratch.directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         let runner = OwnerRunner()
@@ -2740,7 +2741,7 @@ final class OnboardingWindowControllerTests: XCTestCase {
     }
 }
 
-private final class NativeHistoryFixtureRunner: HubCommandRunning {
+private final class NativeHistoryFixtureRunner: HubCommandRunning, @unchecked Sendable {
     private let executable: URL
     private let home: URL
     private let diagnostics = NSLock()
@@ -2753,12 +2754,12 @@ private final class NativeHistoryFixtureRunner: HubCommandRunning {
 
     var failure: String? { diagnostics.withLock { lastFailure } }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, onOutputLine: { _ in }, completion: completion)
     }
 
-    func run(arguments: [String], onOutputLine: @escaping (String) -> Void,
-             completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], onOutputLine: @escaping @Sendable (String) -> Void,
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         HubProcessExecutor.run(executable: executable, arguments: arguments,
                                environment: ["HOME": home.path, "TMPDIR": home.path, "RUST_LOG": "off"],
                                timeout: 35, onOutputLine: onOutputLine) { [self] result in
@@ -2773,6 +2774,7 @@ private final class NativeHistoryFixtureRunner: HubCommandRunning {
 
 /// A main window over a production-mode controller with fake service and recording seams:
 /// no real launchctl, home, preferences, Finder or termination.
+@MainActor
 final class DeleteHarness {
     let service = DeleteScriptedService()
     let controller: HubController
@@ -2870,17 +2872,17 @@ final class DeleteHarness {
     }
 }
 
-final class DeleteHarnessRunner: HubCommandRunning {
+final class DeleteHarnessRunner: HubCommandRunning, @unchecked Sendable {
     /// The checks made before the service is paused pass; every other command still fails.
     var passesPreflight = false
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         if passesPreflight, arguments.last == "preflight" { completion(.success("")); return }
         completion(.failure(HubActionError.commandFailed("no status in this harness")))
     }
 }
 
-final class DeleteScriptedService: HubServiceControlling {
+final class DeleteScriptedService: HubServiceControlling, @unchecked Sendable {
     var deleteResult: Result<HubDataRemovalReport, Error> = .success(HubDataRemovalReport())
     private(set) var deleteCalls = 0
     private(set) var recoverCalls = 0
@@ -2910,29 +2912,29 @@ final class DeleteScriptedService: HubServiceControlling {
         return false
     }
     var restartDutyOutstanding: Bool { false }
-    func whenRestartDutySettled(_ callback: @escaping () -> Void) { callback() }
+    func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) { callback() }
     private(set) var runArguments: [[String]] = []
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         runArguments.append(arguments)
         if holdPause, arguments.last == "pause" { heldPause = completion; return }
         if holdStart, arguments.last == "start" { heldStart = completion; return }
         completion(.success(""))
     }
     func run(arguments: [String], owner: HubLifecycleToken,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, completion: completion)
     }
     func restartRecordHeld(by owner: HubLifecycleToken) -> Bool { false }
-    func loadedState(completion: @escaping (HubServiceLoadState) -> Void) { completion(loaded) }
-    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping (Result<String, Error>) -> Void) {
+    func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void) { completion(loaded) }
+    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         recoverCalls += 1
         completion(.success(""))
     }
     func releaseRestartRecord(owner: HubLifecycleToken) { releaseCalls += 1 }
 
-    func reconcile(owner: HubLifecycleToken, ensure: @escaping () throws -> HubLaunchAgentChange,
-                   completion: @escaping (HubReconcileOutcome) -> Void) { completion(.completed) }
-    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+    func reconcile(owner: HubLifecycleToken, ensure: @escaping @Sendable () throws -> HubLaunchAgentChange,
+                   completion: @escaping @Sendable (HubReconcileOutcome) -> Void) { completion(.completed) }
+    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         deleteCalls += 1
         completion(deleteResult)
     }

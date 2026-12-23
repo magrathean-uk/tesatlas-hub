@@ -113,7 +113,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
     /// the redeem), held only in the attempt's wiping buffer, never in a control. Its identity is
     /// the attempt's: a callback for any other attempt is ignored. `endFleetSignIn` wipes it.
     var fleetSignInSecret: HubFleetSecret?
-    var quitObservation: NSObjectProtocol?
+    /// Changed on the main thread only; `deinit` reads it when nothing else refers to this window.
+    nonisolated(unsafe) var quitObservation: NSObjectProtocol?
     #if DEBUG
     /// Every secret buffer the Fleet route made, so tests can check each was wiped.
     var fleetSecretsForTests: [HubFleetSecret] = []
@@ -314,7 +315,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         // Quitting ends a sign-in attempt and wipes its secret.
         quitObservation = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.fleetApplicationWillTerminate() }
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.fleetApplicationWillTerminate() } }
     }
 
     /// Reads where a reopened handover stands and goes on from there.
@@ -422,7 +423,9 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
 
     var hasQuitObservationForTests: Bool { quitObservation != nil }
 
-    deinit { removeQuitObservation() }
+    deinit {
+        if let quitObservation { NotificationCenter.default.removeObserver(quitObservation) }
+    }
 
     func windowWillClose(_ notification: Notification) {
         removeQuitObservation()
@@ -1777,11 +1780,14 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
         discoveryRetryExpiryObserver = NotificationCenter.default.addObserver(
             forName: HubController.ownerDiscoveryRetryExpiredNotification, object: controller, queue: .main
         ) { [weak self] _ in
-            guard let self else { return }
-            self.stopObservingDiscoveryRetryExpiry()
-            guard !self.busy else { return }
-            self.errorMessage = Self.discoveryRetryExpiredMessage
-            self.render()
+            // Delivered on the main queue named above.
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.stopObservingDiscoveryRetryExpiry()
+                guard !self.busy else { return }
+                self.errorMessage = Self.discoveryRetryExpiredMessage
+                self.render()
+            }
         }
     }
 
@@ -1893,8 +1899,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
                     if case HubActionError.lifecycleRefused(.busy(.reconcile)) = error {
                         // Launch-time reconciliation is short and runs by itself: verification
                         // waits for it instead of reporting a failure.
-                        self.controller.lifecycle.whenIdle {
-                            DispatchQueue.main.async { [weak self] in self?.runVerification() }
+                        self.controller.lifecycle.whenIdle { [weak self] in
+                            DispatchQueue.main.async { self?.runVerification() }
                         }
                         return
                     }

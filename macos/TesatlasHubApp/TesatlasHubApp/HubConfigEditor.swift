@@ -366,7 +366,7 @@ struct HubConfigEditor {
 
     /// Asks a Hub program to load the configuration at a path, exactly as its service would:
     /// it reads the file, and opens and changes nothing else. Waits for the answer.
-    static func hubCheck(program: @escaping () throws -> URL) -> (URL) throws -> Void {
+    static func hubCheck(program: @escaping @Sendable () throws -> URL) -> @Sendable (URL) throws -> Void {
         { candidate in
             let result = HubProcessExecutor.runAndWait(executable: try program(),
                                                        arguments: ["--config", candidate.path, "config-data-directory"],

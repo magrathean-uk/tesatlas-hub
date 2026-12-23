@@ -7,6 +7,7 @@ import XCTest
 /// The Overview refreshes while its window is shown, whether or not the app is active
 /// (M02-T27). Notification centre, window visibility and the settle delay are doubles: no
 /// window is shown or activated.
+@MainActor
 final class HubOverviewRefreshTests: XCTestCase {
     private final class Shown { var value = true }
 

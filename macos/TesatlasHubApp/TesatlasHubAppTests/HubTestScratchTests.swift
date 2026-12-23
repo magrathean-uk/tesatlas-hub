@@ -7,6 +7,7 @@ import XCTest
 /// R-E1F6-22: tests must not write under the owner's home. Fixture roots come from
 /// `HubTestScratch` (per-user Darwin temporary directory), and no test source may build a
 /// path from the real home or the routed temporary directory.
+@MainActor
 final class HubTestScratchTests: XCTestCase {
     func testFixtureRootsLiveInTheDarwinUserTemporaryDirectoryNotTheHome() throws {
         let root = HubTestScratch.fixtureRoot("ScratchProbe")

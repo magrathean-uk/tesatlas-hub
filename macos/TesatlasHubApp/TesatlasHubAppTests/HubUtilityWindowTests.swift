@@ -4,6 +4,7 @@ import AppKit
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class HubUtilityWindowTests: XCTestCase {
     func testUtilityDestinationsRenderInsideMainWindow() throws {
         for (scene, identifier, section): (HubPreviewScene, String, HubMainSection) in [
@@ -450,7 +451,7 @@ final class HubUtilityWindowTests: XCTestCase {
     }
 }
 
-private final class ThreadRecordingAppLog: HubAppLogging {
+private final class ThreadRecordingAppLog: HubAppLogging, @unchecked Sendable {
     private let lock = NSLock()
     private var reads: [Bool] = []
     var readsOnMainThread: [Bool] { lock.lock(); defer { lock.unlock() }; return reads }

@@ -4,6 +4,7 @@ import Foundation
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class DiagnosticsReportReplacementTests: XCTestCase {
     func testFailedWritePreservesExistingReportAndRemovesStaging() throws {
         let destination = try existingReport()

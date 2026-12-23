@@ -4,6 +4,7 @@ import AppKit
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class HubLocalizationTests: XCTestCase {
     func testEveryBundledLanguageContainsTheCompleteGUIAndPluralTables() throws {
         let resources = try XCTUnwrap(Bundle.main.resourceURL)

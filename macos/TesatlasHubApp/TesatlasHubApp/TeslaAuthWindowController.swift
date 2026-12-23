@@ -288,7 +288,7 @@ final class TeslaAuthWindowController: NSWindowController, NSWindowDelegate, WKN
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url, flow.isCallback(url) else {
             decisionHandler(.allow)
             return

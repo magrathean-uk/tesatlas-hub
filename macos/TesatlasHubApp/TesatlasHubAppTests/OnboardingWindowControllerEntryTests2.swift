@@ -134,7 +134,7 @@ extension OnboardingWindowControllerTests {
 
     // MARK: 16. Preference and restoration barrier
 
-    private func barrierRoute(_ name: String, probe: @escaping (WindowOwnerRig) -> Bool) throws {
+    private func barrierRoute(_ name: String, probe: @escaping @MainActor (WindowOwnerRig) -> Bool) throws {
         var options = OwnerRig.Options(loaded: .loaded)
         options.realBarrier = true
         let harness = try WindowOwnerRig(options)

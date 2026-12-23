@@ -404,7 +404,7 @@ struct HubBackupFailureAlerts {
         fileprivate var receiptName: String { legacy ? "delivered" : "\(name).delivered" }
     }
 
-    func readPending(completion: @escaping ([Run]) -> Void) {
+    func readPending(completion: @escaping @Sendable ([Run]) -> Void) {
         Self.fileQueue.async { completion(pendingRuns()) }
     }
 
@@ -430,8 +430,8 @@ struct HubBackupFailureAlerts {
         }
     }
 
-    static func post(_ run: Run, using add: (UUID, @escaping (Error?) -> Void) -> Void,
-                     completion: @escaping (Error?) -> Void) {
+    static func post(_ run: Run, using add: (UUID, @escaping @Sendable (Error?) -> Void) -> Void,
+                     completion: @escaping @Sendable (Error?) -> Void) {
         add(run.id) { error in
             if let error { completion(error); return }
             fileQueue.async {

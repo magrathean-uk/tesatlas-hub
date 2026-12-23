@@ -8,6 +8,7 @@ import XCTest
 /// RD1, the plan table, the unload poll, the launchctl adapter and Delete Hub and Data's
 /// order, against a scripted agent, launchctl, preflight and remover on a manual clock
 /// and scheduler. Nothing here reaches the real launchd, home or preferences.
+@MainActor
 final class HubServiceLifecycleTests: XCTestCase {
     // MARK: - launchctl adapter
 
@@ -133,7 +134,7 @@ final class HubServiceLifecycleTests: XCTestCase {
         }
     }
 
-    private static func nanoseconds(_ seconds: TimeInterval) -> UInt64 { UInt64(seconds * 1_000_000_000) }
+    nonisolated private static func nanoseconds(_ seconds: TimeInterval) -> UInt64 { UInt64(seconds * 1_000_000_000) }
 
     /// Waits (real-time watchdog only) for a file the child creates once it is ready.
     private func awaitFile(_ url: URL, file: StaticString = #filePath, line: UInt = #line) {
@@ -1586,7 +1587,7 @@ final class ManualScheduler {
 
     init(clock: ManualClock) { self.clock = clock }
 
-    func schedule(_ delay: TimeInterval, _ action: @escaping () -> Void) {
+    func schedule(_ delay: TimeInterval, _ action: @escaping @Sendable () -> Void) {
         delays.append(delay)
         sequence += 1
         pending.append((clock.now + delay, sequence, action))
@@ -1604,7 +1605,7 @@ final class ManualScheduler {
     }
 }
 
-final class FakeLaunchAgent: HubLaunchAgentManaging {
+final class FakeLaunchAgent: HubLaunchAgentManaging, @unchecked Sendable {
     var events: LifecycleEvents
     var installed = true
     var change: HubLaunchAgentChange = .created
@@ -1641,7 +1642,7 @@ final class FakeLaunchAgent: HubLaunchAgentManaging {
     }
 }
 
-final class FakeRemover: HubDataRemoving {
+final class FakeRemover: HubDataRemoving, @unchecked Sendable {
     var events: LifecycleEvents
     var checkErrors: [Error?] = []
     var report = HubDataRemovalReport(deleted: ["D1"], kept: [], warnings: [])
@@ -1687,7 +1688,7 @@ final class HeldLaunchctlCall {
     }
 }
 
-final class FakeLaunchctl: HubLaunchctlRunning {
+final class FakeLaunchctl: HubLaunchctlRunning, @unchecked Sendable {
     enum Behavior {
         case result(Result<String, Error>)
         case hold(HeldLaunchctlCall)
@@ -1723,7 +1724,7 @@ final class FakeLaunchctl: HubLaunchctlRunning {
     static var unloadedFailure: Error { LifecycleRig.unloadedFailure }
 
     func run(arguments: [String], timeout: TimeInterval,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         if calls.isEmpty { beforeFirstCall?() }
         calls.append((arguments, timeout))
         let name = arguments.first ?? ""
@@ -1794,6 +1795,7 @@ final class LifecycleRig {
         agent = FakeLaunchAgent(events: recorder)
         launchctl = FakeLaunchctl(events: recorder, clock: clock, loaded: loaded)
         remover = FakeRemover(events: recorder)
+        let inline: @Sendable (@escaping @Sendable () -> Void) -> Void = { $0() }
         controller = LaunchctlServiceController(
             agent: agent,
             launchctl: launchctl,
@@ -1806,7 +1808,7 @@ final class LifecycleRig {
             plist: URL(fileURLWithPath: "/fixture/Library/LaunchAgents/com.tesatlas.hub.plist"),
             clock: { [unowned self] in self.clock.now },
             schedule: { [unowned self] delay, action in self.scheduler.schedule(delay, action) },
-            executor: realQueue ? nil : { $0() }
+            executor: realQueue ? nil : inline
         )
     }
 
@@ -1828,7 +1830,7 @@ final class LifecycleRig {
         return result
     }
 
-    func start(_ action: String, completion: @escaping (Result<String, Error>) -> Void) {
+    func start(_ action: String, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         controller.run(arguments: ["service", action], owner: owner) { [self] result in
             completionCount += 1
             completedAt = clock.now
@@ -1851,68 +1853,68 @@ final class LifecycleRig {
         return result
     }
 
-    func startDelete(_ completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+    func startDelete(_ completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         controller.deleteHubAndData(owner: owner, completion: completion)
     }
 }
 
-private final class StatusOnlyRunner: HubCommandRunning {
+private final class StatusOnlyRunner: HubCommandRunning, @unchecked Sendable {
     private let output: String
     init(output: String) { self.output = output }
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         completion(.success(output))
     }
 }
 
 /// A service that owes a restart when asked, and has settled by the time it is asked to call back.
-private final class SettlesDuringRegistrationService: HubServiceControlling {
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) { completion(.success("")) }
+private final class SettlesDuringRegistrationService: HubServiceControlling, @unchecked Sendable {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) { completion(.success("")) }
     func run(arguments: [String], owner: HubLifecycleToken,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, completion: completion)
     }
     func restartRecordHeld(by owner: HubLifecycleToken) -> Bool { false }
-    func loadedState(completion: @escaping (HubServiceLoadState) -> Void) { completion(.unloaded) }
+    func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void) { completion(.unloaded) }
     var restartDutyOutstanding: Bool { true }
-    func whenRestartDutySettled(_ callback: @escaping () -> Void) { callback() }
-    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping (Result<String, Error>) -> Void) { completion(.success("")) }
+    func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) { callback() }
+    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<String, Error>) -> Void) { completion(.success("")) }
     func releaseRestartRecord(owner: HubLifecycleToken) {}
-    func reconcile(owner: HubLifecycleToken, ensure: @escaping () throws -> HubLaunchAgentChange,
-                   completion: @escaping (HubReconcileOutcome) -> Void) { completion(.completed) }
-    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+    func reconcile(owner: HubLifecycleToken, ensure: @escaping @Sendable () throws -> HubLaunchAgentChange,
+                   completion: @escaping @Sendable (HubReconcileOutcome) -> Void) { completion(.completed) }
+    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         completion(.failure(HubActionError.preview))
     }
 }
 
 /// A service whose Restart fails with a recovery that could not be confirmed.
-private final class UnconfirmedRestartService: HubServiceControlling {
+private final class UnconfirmedRestartService: HubServiceControlling, @unchecked Sendable {
     private let running: Bool
     private(set) var stopCalls = 0
 
     init(running: Bool) { self.running = running }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         if arguments.last == "stop" { stopCalls += 1 }
         completion(.failure(HubServiceRestartReport(original: HubActionError.commandFailed("bootstrap failed"),
                                                     outcome: .unconfirmed)))
     }
     func run(arguments: [String], owner: HubLifecycleToken,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, completion: completion)
     }
     func restartRecordHeld(by owner: HubLifecycleToken) -> Bool { false }
 
-    func loadedState(completion: @escaping (HubServiceLoadState) -> Void) {
+    func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void) {
         completion(running ? .loaded : .unloaded)
     }
 
     var restartDutyOutstanding: Bool { false }
-    func whenRestartDutySettled(_ callback: @escaping () -> Void) { callback() }
-    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping (Result<String, Error>) -> Void) { completion(.success("")) }
+    func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) { callback() }
+    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<String, Error>) -> Void) { completion(.success("")) }
     func releaseRestartRecord(owner: HubLifecycleToken) {}
-    func reconcile(owner: HubLifecycleToken, ensure: @escaping () throws -> HubLaunchAgentChange,
-                   completion: @escaping (HubReconcileOutcome) -> Void) { completion(.completed) }
-    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+    func reconcile(owner: HubLifecycleToken, ensure: @escaping @Sendable () throws -> HubLaunchAgentChange,
+                   completion: @escaping @Sendable (HubReconcileOutcome) -> Void) { completion(.completed) }
+    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         completion(.failure(HubActionError.preview))
     }
 }

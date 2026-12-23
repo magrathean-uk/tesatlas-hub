@@ -4,6 +4,7 @@ import Foundation
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class SourceDiscoveryHarnessTests: XCTestCase {
     private let full = ["DATABASE_USER": "chosen-user", "DATABASE_PASS": "chosen-password",
                         "DATABASE_NAME": "sourcedb", "ENCRYPTION_KEY": "chosen-key"]

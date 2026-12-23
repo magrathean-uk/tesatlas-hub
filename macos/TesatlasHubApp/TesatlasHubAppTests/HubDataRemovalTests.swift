@@ -10,6 +10,7 @@ import XCTest
 /// Delete Hub and Data's filesystem half, against fabricated homes under
 /// `<Darwin temp>/tesatlas-hub-tests/DataRemovalTests-<uuid>/home` (HubTestScratch). No test touches the real `~/Library`,
 /// the real preferences domain, launchctl or anything under `/Volumes`.
+@MainActor
 final class HubDataRemovalTests: XCTestCase {
     private var roots: [URL] = []
 

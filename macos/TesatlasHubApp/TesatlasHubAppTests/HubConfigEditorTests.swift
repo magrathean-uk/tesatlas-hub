@@ -5,6 +5,7 @@ import XCTest
 
 /// The app changes `config.toml` in place or not at all: it never adds a second definition of
 /// a table the owner wrote in another form.
+@MainActor
 final class HubConfigEditorTests: XCTestCase {
     private typealias Edit = (name: String, table: String, run: (String) throws -> String)
 

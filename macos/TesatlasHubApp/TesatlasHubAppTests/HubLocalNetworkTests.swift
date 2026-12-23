@@ -3,6 +3,7 @@
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class HubLocalNetworkTests: XCTestCase {
     func testThePrimaryInterfaceComesFirstAndUnreachableAddressesAreLeftOut() {
         let interfaces = [

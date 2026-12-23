@@ -2,15 +2,17 @@
 
 import Darwin
 import Foundation
+import os
 
 /// Whether a child process can still write (F6-3). A child can write until its process has been
 /// reaped. The executor feeds this from the termination handler; an owner of the lifecycle reads it
 /// to decide when it may release admission protection. (Only the child the app started is covered:
 /// a descendant that outlives it is not observable from here.)
-final class HubChildQuiescence {
+/// Unchecked: every variable is read and written under `lock`.
+final class HubChildQuiescence: @unchecked Sendable {
     private let lock = NSLock()
     private var childOutstanding = false
-    private var waiters: [() -> Void] = []
+    private var waiters: [@Sendable () -> Void] = []
 
     init() {}
 
@@ -39,14 +41,13 @@ final class HubChildQuiescence {
         guard pending.count > 1 else { return pending.first }
         let combined = HubChildQuiescence()
         combined.childMayRun()
-        let lock = NSLock()
-        var remaining = pending.count
+        let remaining = OSAllocatedUnfairLock(initialState: pending.count)
         for part in pending {
             part.whenQuiescent {
-                lock.lock()
-                remaining -= 1
-                let last = remaining == 0
-                lock.unlock()
+                let last = remaining.withLock { count in
+                    count -= 1
+                    return count == 0
+                }
                 if last { combined.childReaped() }
             }
         }
@@ -54,7 +55,7 @@ final class HubChildQuiescence {
     }
 
     /// Calls back once, immediately when already quiescent.
-    func whenQuiescent(_ block: @escaping () -> Void) {
+    func whenQuiescent(_ block: @escaping @Sendable () -> Void) {
         lock.lock()
         if !childOutstanding { lock.unlock(); block(); return }
         waiters.append(block)
@@ -110,11 +111,13 @@ extension Result: HubQuiescenceReporting where Failure == Error {
 
 /// Owns only the transport bytes. Framework-managed strings and JSON objects are outside
 /// this buffer's erasure guarantee. Every consumer must wipe on success and failure.
-final class HubSensitiveInput {
+/// Unchecked: the buffer and `wiped` are touched under `lock` only.
+final class HubSensitiveInput: @unchecked Sendable {
     private let storage: UnsafeMutableRawPointer
     let count: Int
     private let lock = NSLock()
-    private(set) var isWiped = false
+    private var wiped = false
+    var isWiped: Bool { lock.lock(); defer { lock.unlock() }; return wiped }
 
     init(_ data: inout Data) {
         count = data.count
@@ -134,50 +137,51 @@ final class HubSensitiveInput {
     func wipe() {
         lock.lock(); defer { lock.unlock() }
         _ = memset_s(storage, max(1, count), 0, count)
-        isWiped = true
+        wiped = true
     }
 
     deinit { wipe(); storage.deallocate() }
 }
 
-protocol HubCommandRunning {
+protocol HubCommandRunning: Sendable {
     func run(arguments: [String], sensitiveInput: HubSensitiveInput,
-             completion: @escaping (Result<String, Error>) -> Void)
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void)
-    func run(arguments: [String], stdin: String, completion: @escaping (Result<String, Error>) -> Void)
+             completion: @escaping @Sendable (Result<String, Error>) -> Void)
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void)
+    func run(arguments: [String], stdin: String, completion: @escaping @Sendable (Result<String, Error>) -> Void)
     func run(arguments: [String],
-             onOutputLine: @escaping (String) -> Void,
-             completion: @escaping (Result<String, Error>) -> Void)
+             onOutputLine: @escaping @Sendable (String) -> Void,
+             completion: @escaping @Sendable (Result<String, Error>) -> Void)
     /// One command bounded by `timeout` as well as its usual limit (M02-T21 readiness).
     func run(arguments: [String], timeout: TimeInterval,
-             completion: @escaping (Result<String, Error>) -> Void)
+             completion: @escaping @Sendable (Result<String, Error>) -> Void)
 }
 
 extension HubCommandRunning {
     // A runner without secret transport support must fail closed.
     func run(arguments: [String], sensitiveInput: HubSensitiveInput,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         sensitiveInput.wipe()
         completion(.failure(HubActionError.commandFailed("Secret input transport is unavailable.")))
     }
 
-    func run(arguments: [String], stdin: String, completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], stdin: String, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, completion: completion)
     }
 
     func run(arguments: [String], timeout: TimeInterval,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, completion: completion)
     }
 
     func run(arguments: [String],
-             onOutputLine: @escaping (String) -> Void,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             onOutputLine: @escaping @Sendable (String) -> Void,
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, completion: completion)
     }
 }
 
-final class BoundedProcessOutput {
+/// Unchecked: `retained` is touched under `lock` only.
+final class BoundedProcessOutput: @unchecked Sendable {
     private let maximumBytes: Int
     private var retained = Data()
     private let lock = NSLock()
@@ -208,11 +212,12 @@ final class BoundedProcessOutput {
     }
 }
 
-private final class ProcessOutputLineCallbackGate {
+/// Unchecked: `callback` is touched under `lock` only.
+private final class ProcessOutputLineCallbackGate: @unchecked Sendable {
     private let lock = NSLock()
-    private var callback: ((String) -> Void)?
+    private var callback: (@Sendable (String) -> Void)?
 
-    init(callback: ((String) -> Void)?) {
+    init(callback: (@Sendable (String) -> Void)?) {
         self.callback = callback
     }
 
@@ -236,7 +241,8 @@ private final class ProcessOutputLineCallbackGate {
     }
 }
 
-private final class ProcessOutputLineDecoder {
+/// Unchecked: one reader block owns it; it appends every chunk and then finishes, in that order.
+private final class ProcessOutputLineDecoder: @unchecked Sendable {
     private static let maximumLineBytes = 64 * 1024
 
     private var bytes: [UInt8] = []
@@ -278,7 +284,8 @@ private final class ProcessOutputLineDecoder {
     }
 }
 
-final class ProcessOutputPipeReader {
+/// Unchecked: the request and the outcome are touched under `lock` only, the rest is constant.
+final class ProcessOutputPipeReader: @unchecked Sendable {
     enum Outcome: Equatable {
         case pending
         case endOfFile
@@ -290,12 +297,12 @@ final class ProcessOutputPipeReader {
     private static let chunkSize = 16 * 1024
 
     private let fileHandle: FileHandle
-    private let onChunk: (Data) -> Void
+    private let onChunk: @Sendable (Data) -> Void
     private let lock = NSLock()
     private var cancellationRequested = false
     private var storedOutcome = Outcome.pending
 
-    init(fileHandle: FileHandle, onChunk: @escaping (Data) -> Void) {
+    init(fileHandle: FileHandle, onChunk: @escaping @Sendable (Data) -> Void) {
         self.fileHandle = fileHandle
         self.onChunk = onChunk
     }
@@ -382,7 +389,8 @@ final class ProcessOutputPipeReader {
 
 /// Only foreground catalogue status readers belong to this lifecycle. Launchd
 /// services and mutation commands retain their existing ownership and quit guards.
-final class HubStatusProcessLifecycle {
+/// Unchecked: every variable is read and written under `lock`.
+final class HubStatusProcessLifecycle: @unchecked Sendable {
     static let shared = HubStatusProcessLifecycle()
     private let lock = NSLock()
     private var stopping = false
@@ -453,13 +461,13 @@ final class HubStatusProcessLifecycle {
 /// uptime clock, real semaphore waits and real signals; a test injects a manual clock so
 /// the run limit is enforced on injected time and the TERM, KILL and reap steps are
 /// observed as events instead of being timed on a loaded host.
-struct HubProcessPrimitives {
+struct HubProcessPrimitives: Sendable {
     /// System-uptime nanoseconds.
-    var now: () -> UInt64
+    var now: @Sendable () -> UInt64
     /// Waits for the semaphore until the clock reaches the absolute deadline.
-    var wait: (DispatchSemaphore, UInt64) -> DispatchTimeoutResult
-    var terminate: (Process) -> Void
-    var kill: (pid_t) -> Void
+    var wait: @Sendable (DispatchSemaphore, UInt64) -> DispatchTimeoutResult
+    var terminate: @Sendable (Process) -> Void
+    var kill: @Sendable (pid_t) -> Void
 
     static let live = HubProcessPrimitives(
         now: { DispatchTime.now().uptimeNanoseconds },
@@ -488,13 +496,13 @@ enum HubProcessExecutor {
                     terminationGrace: TimeInterval = defaultTerminationGrace,
                     outputDrainTimeout: TimeInterval = defaultOutputDrainTimeout,
                     statusLifecycle: HubStatusProcessLifecycle = .shared,
-                    processFactory: @escaping () -> Process = Process.init,
+                    processFactory: @escaping @Sendable () -> Process = Process.init,
                     primitives: HubProcessPrimitives = .live,
-                    onOutputLine: ((String) -> Void)? = nil,
-                    completion: @escaping (Result<String, Error>) -> Void) {
+                    onOutputLine: (@Sendable (String) -> Void)? = nil,
+                    completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let deliver = completion
-            let complete: (Result<String, Error>) -> Void = { result in
+            let complete: @Sendable (Result<String, Error>) -> Void = { result in
                 sensitiveInput?.wipe()
                 deliver(result)
             }
@@ -687,7 +695,7 @@ enum HubProcessExecutor {
 
 final class EmbeddedHubCommandRunner: HubCommandRunning {
     func run(arguments: [String], sensitiveInput: HubSensitiveInput,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         guard let executable = Bundle.main.url(forResource: "tesatlas-hub", withExtension: nil) else {
             sensitiveInput.wipe()
             completion(.failure(HubActionError.missingResource("tesatlas-hub")))
@@ -698,31 +706,31 @@ final class EmbeddedHubCommandRunner: HubCommandRunning {
                                timeout: Self.timeout(for: arguments), completion: completion)
     }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         runProcess(arguments: arguments, stdin: nil, onOutputLine: nil, completion: completion)
     }
 
-    func run(arguments: [String], stdin: String, completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], stdin: String, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         runProcess(arguments: arguments, stdin: stdin, onOutputLine: nil, completion: completion)
     }
 
     func run(arguments: [String],
-             onOutputLine: @escaping (String) -> Void,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             onOutputLine: @escaping @Sendable (String) -> Void,
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         runProcess(arguments: arguments, stdin: nil, onOutputLine: onOutputLine, completion: completion)
     }
 
     func run(arguments: [String], timeout: TimeInterval,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         runProcess(arguments: arguments, stdin: nil, onOutputLine: nil,
                    timeout: min(max(0.001, timeout), Self.timeout(for: arguments)), completion: completion)
     }
 
     private func runProcess(arguments: [String],
                             stdin: String?,
-                            onOutputLine: ((String) -> Void)?,
+                            onOutputLine: (@Sendable (String) -> Void)?,
                             timeout: TimeInterval? = nil,
-                            completion: @escaping (Result<String, Error>) -> Void) {
+                            completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         guard let executable = Bundle.main.url(forResource: "tesatlas-hub", withExtension: nil) else {
             completion(.failure(HubActionError.missingResource("tesatlas-hub")))
             return
@@ -756,9 +764,9 @@ final class EmbeddedHubCommandRunner: HubCommandRunning {
 // MARK: - launchctl runner
 
 /// The one child of the lifecycle controller: `/bin/launchctl` with unchanged argv.
-protocol HubLaunchctlRunning {
+protocol HubLaunchctlRunning: Sendable {
     func run(arguments: [String], timeout: TimeInterval,
-             completion: @escaping (Result<String, Error>) -> Void)
+             completion: @escaping @Sendable (Result<String, Error>) -> Void)
 }
 
 /// Everything the spawn seam needs. The monotonic deadline is absolute, so queue delay
@@ -777,10 +785,10 @@ struct HubLaunchctlInvocation: Equatable {
 }
 
 /// Gives the version the service behind a configuration file answers with, or nil.
-typealias HubServiceVersionReader = (URL, @escaping (String?) -> Void) -> Void
+typealias HubServiceVersionReader = @Sendable (URL, @escaping @Sendable (String?) -> Void) -> Void
 
-typealias HubLaunchctlSpawn = (_ invocation: HubLaunchctlInvocation,
-                               _ completion: @escaping (Result<String, Error>) -> Void) -> Void
+typealias HubLaunchctlSpawn = @Sendable (_ invocation: HubLaunchctlInvocation,
+                               _ completion: @escaping @Sendable (Result<String, Error>) -> Void) -> Void
 
 final class HubLaunchctlRunner: HubLaunchctlRunning {
     static let executable = URL(fileURLWithPath: "/bin/launchctl")
@@ -791,13 +799,13 @@ final class HubLaunchctlRunner: HubLaunchctlRunning {
     private let terminationGrace: TimeInterval
     private let outputDrainTimeout: TimeInterval
     private let environment: [String: String]
-    private let uptime: () -> UInt64
+    private let uptime: @Sendable () -> UInt64
 
     init(spawn: @escaping HubLaunchctlSpawn = HubLaunchctlRunner.processSpawn(),
          terminationGrace: TimeInterval = HubLaunchctlRunner.defaultTerminationGrace,
          outputDrainTimeout: TimeInterval = HubLaunchctlRunner.defaultOutputDrainTimeout,
          environment: [String: String] = ProcessInfo.processInfo.environment,
-         uptime: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }) {
+         uptime: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }) {
         self.spawn = spawn
         self.terminationGrace = terminationGrace
         self.outputDrainTimeout = outputDrainTimeout
@@ -814,7 +822,7 @@ final class HubLaunchctlRunner: HubLaunchctlRunning {
     )
 
     func run(arguments: [String], timeout: TimeInterval,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let entry = uptime()
         guard !HubTestHost.isXCTest(environment: environment) else {
             completion(.failure(Self.refusal))
@@ -841,7 +849,7 @@ final class HubLaunchctlRunner: HubLaunchctlRunning {
     /// Production spawn: `HubProcessExecutor`, with the absolute wait deadline.
     /// `executable` and `processFactory` exist for harmless process tests only.
     static func processSpawn(executable: URL? = nil,
-                             processFactory: @escaping () -> Process = Process.init,
+                             processFactory: @escaping @Sendable () -> Process = Process.init,
                              primitives: HubProcessPrimitives = .live) -> HubLaunchctlSpawn {
         { invocation, completion in
             HubProcessExecutor.run(
@@ -861,11 +869,12 @@ final class HubLaunchctlRunner: HubLaunchctlRunning {
 }
 
 /// Delivers a completion at most once.
-final class HubCompletionOnce<Value> {
+/// Unchecked: `handler` is touched under `lock` only.
+final class HubCompletionOnce<Value>: @unchecked Sendable {
     private let lock = NSLock()
-    private var handler: ((Value) -> Void)?
+    private var handler: (@Sendable (Value) -> Void)?
 
-    init(_ handler: @escaping (Value) -> Void) { self.handler = handler }
+    init(_ handler: @escaping @Sendable (Value) -> Void) { self.handler = handler }
 
     func complete(_ value: Value) {
         lock.lock()

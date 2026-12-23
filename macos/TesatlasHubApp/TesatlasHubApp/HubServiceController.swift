@@ -79,37 +79,39 @@ extension HubReconcileOutcome: HubQuiescenceReporting {
 
 /// Every call carries the owner it acts for (R-E1F6-3): the held restart record belongs
 /// to the owner that made it, and no other owner can consume or clear it.
-protocol HubServiceControlling {
-    func loadedState(completion: @escaping (HubServiceLoadState) -> Void)
+protocol HubServiceControlling: Sendable {
+    func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void)
     func run(arguments: [String], owner: HubLifecycleToken,
-             completion: @escaping (Result<String, Error>) -> Void)
+             completion: @escaping @Sendable (Result<String, Error>) -> Void)
     /// The typed recovery of a pause site (section 2.3.11.1 step 3): one attempt for the
     /// owner's held record, then the record is cleared. With none, one showing the job
     /// unloaded, or one that belongs to another owner, nothing is issued and the result
     /// is an empty success.
     func recoverAfterPause(owner: HubLifecycleToken,
-                           completion: @escaping (Result<String, Error>) -> Void)
+                           completion: @escaping @Sendable (Result<String, Error>) -> Void)
     /// Clears the owner's held record without a command (the custody site's refused start).
     func releaseRestartRecord(owner: HubLifecycleToken)
     /// Whether the held record belongs to this owner.
     func restartRecordHeld(by owner: HubLifecycleToken) -> Bool
     func deleteHubAndData(owner: HubLifecycleToken,
-                          completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void)
+                          completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void)
     /// Launch-time reconciliation of the service file (D-E7) as one complete lifecycle
     /// operation: the writer step, and a restart only of a changed, loaded job. It adds
     /// no work once Delete Hub and Data owns the lifecycle.
     func reconcile(owner: HubLifecycleToken,
-                   ensure: @escaping () throws -> HubLaunchAgentChange,
-                   completion: @escaping (HubReconcileOutcome) -> Void)
+                   ensure: @escaping @Sendable () throws -> HubLaunchAgentChange,
+                   completion: @escaping @Sendable (HubReconcileOutcome) -> Void)
     /// A held record showing the job loaded, or an action still owing its restart.
     var restartDutyOutstanding: Bool { get }
     /// Calls back once, immediately when nothing is outstanding.
-    func whenRestartDutySettled(_ callback: @escaping () -> Void)
+    func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void)
 }
 
 /// A wall-clock share on the controller's injected monotonic clock. Synchronous
 /// writer and log work is excluded: it extends the share by the time it took.
-private final class HubServiceShare {
+///
+/// Confined to the lifecycle queue: every step that reads or extends it runs inside `execute`.
+private final class HubServiceShare: @unchecked Sendable {
     private(set) var deadline: TimeInterval
 
     init(deadline: TimeInterval) { self.deadline = deadline }
@@ -123,7 +125,9 @@ private final class HubServiceShare {
 
 /// The action-start share begins when the first `bootstrap` or `kickstart` is about to
 /// run, and the final `print` belongs to the same share.
-private final class HubServiceStartShare {
+///
+/// Confined to the lifecycle queue, as `HubServiceShare` is.
+private final class HubServiceStartShare: @unchecked Sendable {
     private var share: HubServiceShare?
 
     func current(clock: () -> TimeInterval) -> HubServiceShare {
@@ -134,20 +138,28 @@ private final class HubServiceStartShare {
     }
 }
 
+/// Whether one start or restart still owes the job it stopped a new start.
+///
+/// Confined to the lifecycle queue, as `HubServiceShare` is.
+private final class HubServiceOwnDuty: @unchecked Sendable {
+    var owing = false
+}
+
 /// The unload poll reached its deadline (or the end of its share).
 private struct HubServiceStopDeadline: LocalizedError {
     let message: String
     var errorDescription: String? { message }
 }
 
-final class LaunchctlServiceController: HubServiceControlling {
+/// `stateLock` guards every stored variable; the rest is constant.
+final class LaunchctlServiceController: HubServiceControlling, @unchecked Sendable {
     private let agent: HubLaunchAgentManaging
     private let launchctl: HubLaunchctlRunning
-    private let preflight: (@escaping (Result<String, Error>) -> Void) -> Void
+    private let preflight: @Sendable (@escaping @Sendable (Result<String, Error>) -> Void) -> Void
     private let dataRemover: HubDataRemoving?
-    private let clock: () -> TimeInterval
-    private let schedule: (TimeInterval, @escaping () -> Void) -> Void
-    private let execute: (@escaping () -> Void) -> Void
+    private let clock: @Sendable () -> TimeInterval
+    private let schedule: @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void
+    private let execute: @Sendable (@escaping @Sendable () -> Void) -> Void
     private let domain: String
     private let service: String
     private let plistPath: String
@@ -158,10 +170,10 @@ final class LaunchctlServiceController: HubServiceControlling {
     /// The owner that made the held record. Only that owner may consume or clear it.
     private var heldOwner: HubLifecycleToken?
     private var actionsOwingRestart = 0
-    private var settledCallbacks: [() -> Void] = []
+    private var settledCallbacks: [@Sendable () -> Void] = []
     /// Complete lifecycle operations run one at a time, in submission order: no
     /// operation's callbacks interleave with another's.
-    private var queuedOperations: [(@escaping () -> Void) -> Void] = []
+    private var queuedOperations: [@Sendable (@escaping @Sendable () -> Void) -> Void] = []
     private var operationActive = false
     /// Delete Hub and Data owns the lifecycle from its start until it is refused; after
     /// it completes the lifecycle stays its own.
@@ -169,19 +181,19 @@ final class LaunchctlServiceController: HubServiceControlling {
 
     init(agent: HubLaunchAgentManaging,
          launchctl: HubLaunchctlRunning = HubLaunchctlRunner(),
-         preflight: @escaping (@escaping (Result<String, Error>) -> Void) -> Void = { completion in
+         preflight: @escaping @Sendable (@escaping @Sendable (Result<String, Error>) -> Void) -> Void = { completion in
              completion(.failure(HubActionError.commandFailed("The Hub checks are not configured.")))
          },
          dataRemover: HubDataRemoving? = nil,
          uid: uid_t = getuid(),
          plist: URL = URL(fileURLWithPath: NSHomeDirectory())
              .appendingPathComponent("Library/LaunchAgents/\(HubLaunchAgentContract.plistName)"),
-         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
-         schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, action in
+         clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         schedule: @escaping @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = { delay, action in
              DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay, execute: action)
          },
          queue: DispatchQueue = DispatchQueue(label: "eu.tesatlas.hub.service-lifecycle"),
-         executor: ((@escaping () -> Void) -> Void)? = nil) {
+         executor: (@Sendable (@escaping @Sendable () -> Void) -> Void)? = nil) {
         self.agent = agent
         self.launchctl = launchctl
         self.preflight = preflight
@@ -240,7 +252,7 @@ final class LaunchctlServiceController: HubServiceControlling {
     // MARK: HubCommandRunning
 
     func run(arguments: [String], owner: HubLifecycleToken,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let action: HubServiceAction
         switch arguments.last {
         case "start": action = .start
@@ -255,7 +267,7 @@ final class LaunchctlServiceController: HubServiceControlling {
         }
         let once = HubCompletionOnce(completion)
         serialized { [self] finished in
-            let done: (Result<String, Error>) -> Void = { once.complete($0); finished() }
+            let done: @Sendable (Result<String, Error>) -> Void = { once.complete($0); finished() }
             // Another owner's restart record is never touched: nothing is issued.
             guard recordAllows(owner) else { done(.failure(Self.recordHeldElsewhere)); return }
             switch action {
@@ -290,7 +302,7 @@ final class LaunchctlServiceController: HubServiceControlling {
     /// Queues one complete lifecycle operation. It starts, on the lifecycle queue, only
     /// when every earlier operation has called `finished`; `finished` runs after the
     /// operation's own completion has been delivered.
-    private func serialized(_ operation: @escaping (_ finished: @escaping () -> Void) -> Void) {
+    private func serialized(_ operation: @escaping @Sendable (_ finished: @escaping @Sendable () -> Void) -> Void) {
         stateLock.lock()
         queuedOperations.append(operation)
         let startNow = !operationActive
@@ -322,11 +334,11 @@ final class LaunchctlServiceController: HubServiceControlling {
     }
 
     func reconcile(owner: HubLifecycleToken,
-                   ensure: @escaping () throws -> HubLaunchAgentChange,
-                   completion: @escaping (HubReconcileOutcome) -> Void) {
+                   ensure: @escaping @Sendable () throws -> HubLaunchAgentChange,
+                   completion: @escaping @Sendable (HubReconcileOutcome) -> Void) {
         let once = HubCompletionOnce(completion)
         serialized { [self] finished in
-            let done: (HubReconcileOutcome) -> Void = { once.complete($0); finished() }
+            let done: @Sendable (HubReconcileOutcome) -> Void = { once.complete($0); finished() }
             guard !isDeletionOwned, recordAllows(owner) else { done(.completed); return }
             let change: HubLaunchAgentChange
             do { change = try ensure() } catch { done(.writerFailed(error)); return }
@@ -349,7 +361,7 @@ final class LaunchctlServiceController: HubServiceControlling {
         }
     }
 
-    func loadedState(completion: @escaping (HubServiceLoadState) -> Void) {
+    func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void) {
         execute { [self] in
             queryLoaded(HubServiceShare(deadline: clock() + HubLaunchAgentContract.launchctlRunLimit)) { result in
                 switch result {
@@ -368,7 +380,7 @@ final class LaunchctlServiceController: HubServiceControlling {
         return heldRecord == true || actionsOwingRestart > 0
     }
 
-    func whenRestartDutySettled(_ callback: @escaping () -> Void) {
+    func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) {
         stateLock.lock()
         let outstanding = heldRecord == true || actionsOwingRestart > 0
         if outstanding { settledCallbacks.append(callback) }
@@ -418,7 +430,7 @@ final class LaunchctlServiceController: HubServiceControlling {
     // MARK: launchctl steps
 
     private func command(_ arguments: [String], share: HubServiceShare,
-                         completion: @escaping (Result<String, Error>) -> Void) {
+                         completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let remaining = share.deadline - clock()
         guard remaining > 0 else {
             completion(.failure(HubActionError.commandTimedOut))
@@ -431,7 +443,7 @@ final class LaunchctlServiceController: HubServiceControlling {
     }
 
     private func queryLoaded(_ share: HubServiceShare,
-                             completion: @escaping (Result<Bool, Error>) -> Void) {
+                             completion: @escaping @Sendable (Result<Bool, Error>) -> Void) {
         command(["print", service], share: share) { [service] result in
             switch result {
             case .success: completion(.success(true))
@@ -459,10 +471,10 @@ final class LaunchctlServiceController: HubServiceControlling {
     /// every 1 s, ending at `unloadPollDeadline` and never beyond the stop share.
     private func pollUntilUnloaded(share: HubServiceShare,
                                    persistent: Bool,
-                                   completion: @escaping (Result<Void, Error>) -> Void) {
+                                   completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         let started = clock()
         let deadline = min(started + HubLaunchAgentContract.unloadPollDeadline, share.deadline)
-        func tick() {
+        @Sendable func tick() {
             let now = clock()
             guard now < deadline else {
                 completion(.failure(stopMessage(persistent: persistent)))
@@ -486,7 +498,7 @@ final class LaunchctlServiceController: HubServiceControlling {
 
     // MARK: Stop, pause, remove
 
-    private func runStop(owner: HubLifecycleToken, completion: @escaping (Result<String, Error>) -> Void) {
+    private func runStop(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         setHeldRecord(nil, owner: nil)
         let share = HubServiceShare(deadline: clock() + HubLaunchAgentContract.replaceStopShare)
         queryLoaded(share) { [self] result in
@@ -507,7 +519,7 @@ final class LaunchctlServiceController: HubServiceControlling {
         }
     }
 
-    private func runPause(owner: HubLifecycleToken, completion: @escaping (Result<String, Error>) -> Void) {
+    private func runPause(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let share = HubServiceShare(deadline: clock() + HubLaunchAgentContract.replaceStopShare)
         queryLoaded(share) { [self] result in
             switch result {
@@ -525,10 +537,10 @@ final class LaunchctlServiceController: HubServiceControlling {
         }
     }
 
-    private func runRemove(owner: HubLifecycleToken, completion: @escaping (Result<String, Error>) -> Void) {
+    private func runRemove(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         setHeldRecord(nil, owner: nil)
         let share = HubServiceShare(deadline: clock() + HubLaunchAgentContract.replaceStopShare)
-        let finish: () -> Void = { [self] in
+        let finish: @Sendable () -> Void = { [self] in
             command(["enable", service], share: share) { [self] result in
                 if case let .failure(error) = result { completion(.failure(error)); return }
                 do {
@@ -561,15 +573,15 @@ final class LaunchctlServiceController: HubServiceControlling {
 
     private func runReplace(_ action: HubServiceAction,
                             owner: HubLifecycleToken,
-                            completion: @escaping (Result<String, Error>) -> Void) {
+                            completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let heldAtStart = currentRecord
         // Own duty: this action found the job loaded and plans to stop it.
-        var owing = false
-        let finish: (Result<String, Error>) -> Void = { [self] result in
-            let record = heldAtStart ?? (owing ? true : nil)
-            let settle: (Result<String, Error>) -> Void = { [self] final in
+        let duty = HubServiceOwnDuty()
+        let finish: @Sendable (Result<String, Error>) -> Void = { [self] result in
+            let record = heldAtStart ?? (duty.owing ? true : nil)
+            let settle: @Sendable (Result<String, Error>) -> Void = { [self] final in
                 setHeldRecord(nil, owner: nil)
-                if owing { endOwingRestart(); owing = false }
+                if duty.owing { endOwingRestart(); duty.owing = false }
                 completion(final)
             }
             guard case let .failure(original) = result, record == true else {
@@ -603,7 +615,7 @@ final class LaunchctlServiceController: HubServiceControlling {
                                                     plistChanged: change != .unchanged && heldAtStart == nil,
                                                     domain: domain, service: service, plist: plistPath)
                         if loaded, heldAtStart == nil, plan.contains(where: { $0.first == "bootout" }) {
-                            owing = true
+                            duty.owing = true
                             beginOwingRestart()
                         }
                         let startShare = HubServiceStartShare()
@@ -620,7 +632,7 @@ final class LaunchctlServiceController: HubServiceControlling {
         }
     }
 
-    private func finalPrint(_ share: HubServiceShare, completion: @escaping (Result<Void, Error>) -> Void) {
+    private func finalPrint(_ share: HubServiceShare, completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         queryLoaded(share) { result in
             switch result {
             case .success(true): completion(.success(()))
@@ -638,7 +650,7 @@ final class LaunchctlServiceController: HubServiceControlling {
     /// immediately before each `bootstrap`.
     private func executeReplacePlan(_ plan: [[String]], index: Int,
                                     stopShare: HubServiceShare, startShare: HubServiceStartShare,
-                                    completion: @escaping (Result<Void, Error>) -> Void) {
+                                    completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         guard index < plan.count else { completion(.success(())); return }
         let step = plan[index]
         let isStartPhase = step.first == "bootstrap" || step.first == "kickstart"
@@ -652,7 +664,7 @@ final class LaunchctlServiceController: HubServiceControlling {
         let share = isStartPhase ? startShare.current(clock: clock) : stopShare
         command(step, share: share) { [self] result in
             if case let .failure(error) = result { completion(.failure(error)); return }
-            let next = { [self] in
+            let next: @Sendable () -> Void = { [self] in
                 executeReplacePlan(plan, index: index + 1, stopShare: stopShare,
                                    startShare: startShare, completion: completion)
             }
@@ -679,9 +691,9 @@ final class LaunchctlServiceController: HubServiceControlling {
 
     /// One recovery attempt in its own share: never `ensureInstalled`, never the preflight.
     /// `print`; loaded: `kickstart -k`; unloaded: `enable`, logs, `bootstrap`; then one `print`.
-    private func runRecovery(original: Error, completion: @escaping (Error) -> Void) {
+    private func runRecovery(original: Error, completion: @escaping @Sendable (Error) -> Void) {
         let share = HubServiceShare(deadline: clock() + HubLaunchAgentContract.replaceRecoveryShare)
-        let settle: (Result<Bool, Error>) -> Void = { result in
+        let settle: @Sendable (Result<Bool, Error>) -> Void = { result in
             switch result {
             case let .success(usedKickstart):
                 completion(HubServiceRestartReport(original: original,
@@ -714,10 +726,10 @@ final class LaunchctlServiceController: HubServiceControlling {
     }
 
     func recoverAfterPause(owner: HubLifecycleToken,
-                           completion: @escaping (Result<String, Error>) -> Void) {
+                           completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let once = HubCompletionOnce(completion)
         serialized { [self] finished in
-            let done: (Result<String, Error>) -> Void = { once.complete($0); finished() }
+            let done: @Sendable (Result<String, Error>) -> Void = { once.complete($0); finished() }
             // Another owner's record is neither consumed nor cleared.
             guard recordAllows(owner) else { done(.success("")); return }
             guard currentRecord == true else {
@@ -747,7 +759,7 @@ final class LaunchctlServiceController: HubServiceControlling {
     // MARK: Delete Hub and Data (section 2.3.10.4)
 
     func deleteHubAndData(owner: HubLifecycleToken,
-                          completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+                          completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         let once = HubCompletionOnce(completion)
         serialized { [self] finished in
             // From here no reconciliation adds work and no restart duty is held.
@@ -760,7 +772,7 @@ final class LaunchctlServiceController: HubServiceControlling {
         }
     }
 
-    private func runDelete(completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+    private func runDelete(completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         guard let dataRemover else {
             completion(.failure(HubActionError.preview))
             return
@@ -775,19 +787,19 @@ final class LaunchctlServiceController: HubServiceControlling {
             return
         }
         let share = HubServiceShare(deadline: clock() + HubLaunchAgentContract.replaceStopShare)
-        let stopFailed: (Error) -> Error = { error in
+        let stopFailed: @Sendable (Error) -> Error = { error in
             HubActionError.keepingQuiescence(of: error, in: HubActionError.commandFailed(
                 HubL10n.format("hub.dataRemoval.stop_failed",
                                fallback: "The background service could not be stopped (%1$@). Nothing was deleted.",
                                arguments: [String(describing: HubActionError.settingQuiescenceAside(error).localizedDescription)])))
         }
-        let staysOff: (Error) -> Error = { error in
+        let staysOff: @Sendable (Error) -> Error = { error in
             HubActionError.keepingQuiescence(of: error, in: HubActionError.commandFailed(
                 HubActionError.settingQuiescenceAside(stopFailed(error)).localizedDescription + " "
                     + HubL10n.text("hub.service.stop_disabled", fallback: "The Hub will not start at login.")))
         }
         // The job was loaded and nothing was deleted, so it is made to start at login again.
-        let refuseLoadedJob: (Error) -> Void = { [self] error in
+        let refuseLoadedJob: @Sendable (Error) -> Void = { [self] error in
             command(["enable", service],
                     share: HubServiceShare(deadline: clock() + HubLaunchAgentContract.launchctlRunLimit)) { enabled in
                 guard case let .failure(enableError) = enabled else { completion(.failure(stopFailed(error))); return }
@@ -801,7 +813,7 @@ final class LaunchctlServiceController: HubServiceControlling {
                 switch queried {
                 case let .failure(error): completion(.failure(staysOff(error)))
                 case let .success(loaded):
-                    let afterStop: () -> Void = { [self] in removePlistThenData(share: share, completion: completion) }
+                    let afterStop: @Sendable () -> Void = { [self] in removePlistThenData(share: share, completion: completion) }
                     guard loaded else { afterStop(); return }
                     command(["bootout", service], share: share) { [self] result in
                         if case let .failure(error) = result { refuseLoadedJob(error); return }
@@ -824,7 +836,7 @@ final class LaunchctlServiceController: HubServiceControlling {
     }
 
     private func removePlistThenData(share: HubServiceShare,
-                                     completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+                                     completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         guard let dataRemover else { completion(.failure(HubActionError.preview)); return }
         // 3. The plist goes before any data.
         do { try agent.removeInstalled() } catch {
@@ -845,9 +857,10 @@ final class LaunchctlServiceController: HubServiceControlling {
             return
         }
         // 5. The data step.
-        var report = dataRemover.delete(plan)
+        let removed = dataRemover.delete(plan)
         // 6. Final enable, after plist removal; failure is a warning.
         command(["enable", service], share: HubServiceShare(deadline: clock() + HubLaunchAgentContract.launchctlRunLimit)) { result in
+            var report = removed
             if case .failure = result {
                 report.warnings.append(HubDataRemovalReport.finalEnableFailedWarning)
             }

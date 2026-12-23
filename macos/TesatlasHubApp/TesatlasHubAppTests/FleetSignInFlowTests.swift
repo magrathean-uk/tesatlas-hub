@@ -9,6 +9,7 @@ import XCTest
 /// prerequisites, details, public key, registration, the Tesla sign-in with its binding and
 /// `state` check, finding the car, the consent page and only then `setup-fleet activate`.
 /// No Hub binary, Tesla page, network, Keychain or pasteboard is used; no window is shown.
+@MainActor
 final class FleetSignInFlowTests: XCTestCase {
     private static let secret = "fictional-fleet-secret/7Qx-91"
     private static let clientID = "c0ffee00-1111-4222-8333-444455556666"
@@ -1172,7 +1173,7 @@ final class FleetSignInFlowTests: XCTestCase {
     // MARK: Helpers
 
     /// Runs one controller verb and expects the refusal for a missing consent.
-    private static func expectRefused(_ verb: (@escaping (Result<Int, Error>) -> Void) -> Void,
+    private static func expectRefused(_ verb: (@escaping @Sendable (Result<Int, Error>) -> Void) -> Void,
                                       file: StaticString = #filePath, line: UInt = #line) throws {
         var outcome: Result<Int, Error>?
         verb { outcome = $0 }
@@ -1210,7 +1211,7 @@ final class FleetSignInFlowTests: XCTestCase {
 
 /// The M09-T19a contract, faked: each `setup-fleet` verb answers from `results` or the
 /// contract's success shape.
-private final class FleetFlowRunner: HubCommandRunning {
+private final class FleetFlowRunner: HubCommandRunning, @unchecked Sendable {
     struct Call {
         let arguments: [String]
         let stdin: String?
@@ -1252,7 +1253,7 @@ private final class FleetFlowRunner: HubCommandRunning {
     }
 
     private func answer(_ arguments: [String], stdin: String?, sensitive: Bool,
-                        completion: @escaping (Result<String, Error>) -> Void) {
+                        completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         lock.lock(); recorded.append(Call(arguments: arguments, stdin: stdin, sensitive: sensitive)); lock.unlock()
         if Self.verb(arguments) == "figures" {
             completion(figuresAnswer)
@@ -1312,33 +1313,33 @@ private final class FleetFlowRunner: HubCommandRunning {
         }
     }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         answer(arguments, stdin: nil, sensitive: false, completion: completion)
     }
 
     func run(arguments: [String], sensitiveInput: HubSensitiveInput,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let text = sensitiveInput.withBytes { String(decoding: $0, as: UTF8.self) }
         sensitiveInput.wipe()
         answer(arguments, stdin: text, sensitive: true, completion: completion)
     }
 
-    func run(arguments: [String], stdin: String, completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], stdin: String, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         answer(arguments, stdin: stdin, sensitive: false, completion: completion)
     }
 
-    func run(arguments: [String], onOutputLine: @escaping (String) -> Void,
-             completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], onOutputLine: @escaping @Sendable (String) -> Void,
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         answer(arguments, stdin: nil, sensitive: false, completion: completion)
     }
 
     func run(arguments: [String], timeout: TimeInterval,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         answer(arguments, stdin: nil, sensitive: false, completion: completion)
     }
 }
 
-private final class FleetFlowService: HubServiceControlling {
+private final class FleetFlowService: HubServiceControlling, @unchecked Sendable {
     private(set) var calls: [String] = []
     /// What launchd reports for the installed service; a test sets `.unloaded` for a stopped one.
     var loaded: HubServiceLoadState = .loaded
@@ -1348,9 +1349,9 @@ private final class FleetFlowService: HubServiceControlling {
     var pauseResults: [Result<String, Error>] = []
     /// Typed recoveries (a restart after a failed pause site), counted apart from `calls`.
     private(set) var recoveries = 0
-    func loadedState(completion: @escaping (HubServiceLoadState) -> Void) { completion(loaded) }
+    func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void) { completion(loaded) }
     func run(arguments: [String], owner: HubLifecycleToken,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         calls.append(arguments.joined(separator: " "))
         if arguments.last == "start", !startResults.isEmpty {
             completion(startResults.removeFirst())
@@ -1363,20 +1364,20 @@ private final class FleetFlowService: HubServiceControlling {
         if arguments.last == "start" || arguments.last == "pause" { loaded = arguments.last == "start" ? .loaded : .unloaded }
         completion(.success(""))
     }
-    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping (Result<String, Error>) -> Void) {
+    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         recoveries += 1
         completion(.success(""))
     }
     func releaseRestartRecord(owner: HubLifecycleToken) {}
     func restartRecordHeld(by owner: HubLifecycleToken) -> Bool { false }
     func deleteHubAndData(owner: HubLifecycleToken,
-                          completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+                          completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         completion(.failure(HubActionError.preview))
     }
-    func reconcile(owner: HubLifecycleToken, ensure: @escaping () throws -> HubLaunchAgentChange,
-                   completion: @escaping (HubReconcileOutcome) -> Void) { completion(.completed) }
+    func reconcile(owner: HubLifecycleToken, ensure: @escaping @Sendable () throws -> HubLaunchAgentChange,
+                   completion: @escaping @Sendable (HubReconcileOutcome) -> Void) { completion(.completed) }
     var restartDutyOutstanding: Bool { false }
-    func whenRestartDutySettled(_ callback: @escaping () -> Void) { callback() }
+    func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) { callback() }
 }
 
 private final class Fixture {

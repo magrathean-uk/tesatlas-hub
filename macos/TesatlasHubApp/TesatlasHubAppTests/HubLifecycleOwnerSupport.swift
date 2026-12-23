@@ -16,7 +16,7 @@ func spinBriefly(_ seconds: TimeInterval = 0.05) {
 
 /// A service double that records every call with its owner and can hold the completion of
 /// one named action at a time until the test releases it. Holds are one-shot.
-final class OwnerService: HubServiceControlling {
+final class OwnerService: HubServiceControlling, @unchecked Sendable {
     private let lock = NSLock()
     private var callLog: [String] = []
     private var ownerLog: [HubLifecycleToken] = []
@@ -35,7 +35,7 @@ final class OwnerService: HubServiceControlling {
     /// completion of a `run` and of a recovery is delivered there, off the main thread.
     var completionQueue: DispatchQueue?
 
-    private func deliver(_ block: @escaping () -> Void) {
+    private func deliver(_ block: @escaping @Sendable () -> Void) {
         if let completionQueue { completionQueue.async(execute: block) } else { block() }
     }
 
@@ -78,7 +78,7 @@ final class OwnerService: HubServiceControlling {
         onCall?(call)
     }
 
-    private func holdIfAsked(_ key: String, _ thunk: @escaping () -> Void) -> Bool {
+    private func holdIfAsked(_ key: String, _ thunk: @escaping @Sendable () -> Void) -> Bool {
         lock.lock()
         guard holdKeys.remove(key) != nil else { lock.unlock(); return false }
         heldThunks.append((key, thunk))
@@ -90,7 +90,7 @@ final class OwnerService: HubServiceControlling {
 
     var restartDutyOutstanding: Bool { lock.lock(); defer { lock.unlock() }; return restartDuty }
     private var dutyCallbacks: [() -> Void] = []
-    func whenRestartDutySettled(_ callback: @escaping () -> Void) {
+    func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) {
         lock.lock()
         if restartDuty { dutyCallbacks.append(callback); lock.unlock(); return }
         lock.unlock()
@@ -102,13 +102,13 @@ final class OwnerService: HubServiceControlling {
         callbacks.forEach { $0() }
     }
 
-    func loadedState(completion: @escaping (HubServiceLoadState) -> Void) {
+    func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void) {
         record("loaded", nil)
         completion(loaded)
     }
 
     func run(arguments: [String], owner: HubLifecycleToken,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let action = arguments.last ?? ""
         record("run:" + action, owner)
         let result = results[action] ?? .success("")
@@ -123,7 +123,7 @@ final class OwnerService: HubServiceControlling {
     }
 
     func recoverAfterPause(owner: HubLifecycleToken,
-                           completion: @escaping (Result<String, Error>) -> Void) {
+                           completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         record("recover", owner)
         lock.lock(); if recordOwner == owner { recordOwner = nil }; lock.unlock()
         deliver { completion(.success("")) }
@@ -140,15 +140,15 @@ final class OwnerService: HubServiceControlling {
     }
 
     func deleteHubAndData(owner: HubLifecycleToken,
-                          completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+                          completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         record("delete", owner)
         let result = deleteResult
         if !holdIfAsked("delete", { completion(result) }) { completion(result) }
     }
 
     func reconcile(owner: HubLifecycleToken,
-                   ensure: @escaping () throws -> HubLaunchAgentChange,
-                   completion: @escaping (HubReconcileOutcome) -> Void) {
+                   ensure: @escaping @Sendable () throws -> HubLaunchAgentChange,
+                   completion: @escaping @Sendable (HubReconcileOutcome) -> Void) {
         record("reconcile", owner)
         let change: HubLaunchAgentChange
         do { change = try ensure() } catch { completion(.writerFailed(error)); return }
@@ -163,7 +163,7 @@ final class OwnerService: HubServiceControlling {
 }
 
 /// A command runner double: records every command and holds a named one on request.
-final class OwnerRunner: HubCommandRunning {
+final class OwnerRunner: HubCommandRunning, @unchecked Sendable {
     static let compatible = #"{"status":"compatible","reasonCode":"v4_5_compatible_schema","requiredVersion":"4.5.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready."}"#
     static let historyCompatible = #"{"status":"compatible","reasonCode":"v4_5_compatible_schema","requiredVersion":"4.5.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready.","credentialScope":"history-only","applicationVersionStatus":"unknown"}"#
     /// `window status` from a running service with an Open collection window.
@@ -238,7 +238,7 @@ final class OwnerRunner: HubCommandRunning {
         }
     }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let key = Self.key(arguments)
         lock.lock(); commandLog.append(arguments); lock.unlock()
         onCommand?(key)
@@ -255,7 +255,7 @@ final class OwnerRunner: HubCommandRunning {
     }
 }
 
-final class RecordingBarrier: HubRestorationBarrier {
+final class RecordingBarrier: HubRestorationBarrier, @unchecked Sendable {
     private let lock = NSLock()
     private var log: [String] = []
     var events: [String] { lock.lock(); defer { lock.unlock() }; return log }
@@ -545,6 +545,7 @@ final class WindowOwnerRig {
 
 /// Answers the alerts that go through `HubUIPresentation` (the account menu's Disconnect
 /// confirmation, error alerts).
+@MainActor
 final class RecordingAlertPresenter: HubAlertPresenting {
     var answer: NSApplication.ModalResponse = .alertSecondButtonReturn
     private(set) var errors: [Error] = []

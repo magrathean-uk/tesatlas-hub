@@ -4,7 +4,7 @@ import AppKit
 import Darwin
 
 final class DiagnosticsWindowController: NSWindowController, NSWindowDelegate {
-    typealias SavePanelPresenter = (NSSavePanel, NSWindow,
+    typealias SavePanelPresenter = @MainActor (NSSavePanel, NSWindow,
                                     @escaping (URL?) -> Void) -> Void
 
     private let controller: HubController

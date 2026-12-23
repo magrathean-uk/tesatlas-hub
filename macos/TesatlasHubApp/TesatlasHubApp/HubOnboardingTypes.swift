@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import AppKit
+import os
 
 enum HubOnboardingPath: Equatable {
     case newInstallation
@@ -19,7 +20,11 @@ enum HubFleetOnboarding {
     static let offeredByDefault = false
     /// Read by the provider page, the Tesla account menu, Status and every route this window
     /// builds or renders. Only test code changes it.
-    static var isOffered = offeredByDefault
+    static var isOffered: Bool {
+        get { offered.withLock { $0 } }
+        set { offered.withLock { $0 = newValue } }
+    }
+    private static let offered = OSAllocatedUnfairLock(initialState: offeredByDefault)
 
     /// A state that names the Fleet route while Fleet is not offered falls back as the provider
     /// page does: to the owner sign-in. Applied to the preview environment, an explicit first

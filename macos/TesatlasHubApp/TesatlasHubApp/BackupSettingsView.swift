@@ -28,7 +28,7 @@ enum HubBackupScheduleState: Equatable {
 /// offers no purge action. English only.
 final class BackupSettingsView: NSView {
     typealias FolderChooser = (NSOpenPanel, NSWindow?, @escaping (URL?) -> Void) -> Void
-    typealias Scheduler = (TimeInterval, @escaping () -> Void) -> Void
+    typealias Scheduler = (TimeInterval, @escaping @MainActor @Sendable () -> Void) -> Void
     typealias PasswordPresenter = (NSAlert, NSWindow?, @escaping (NSApplication.ModalResponse) -> Void) -> Void
 
     private let backend: HubMaintenanceBackend

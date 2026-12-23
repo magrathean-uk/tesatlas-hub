@@ -93,7 +93,7 @@ enum HubLaunchAgentInstallation {
     case unknown(Error)
 }
 
-protocol HubLaunchAgentManaging: AnyObject {
+protocol HubLaunchAgentManaging: AnyObject, Sendable {
     /// A regular, single-link, owner file that parses with `Label` equal to the contract label.
     var isInstalled: Bool { get }
     /// Absent only when the plist, or the folder that would hold it, is confirmed missing.
@@ -138,20 +138,20 @@ enum HubLaunchAgentPathPolicy {
 }
 
 final class HubLaunchAgentWriter: HubLaunchAgentManaging {
-    private let configuration: () throws -> HubLaunchAgentConfiguration
+    private let configuration: @Sendable () throws -> HubLaunchAgentConfiguration
     private let environment: [String: String]
     private let realHome: URL
-    private let afterOpeningComponent: ((String) -> Void)?
+    private let afterOpeningComponent: (@Sendable (String) -> Void)?
     private let fileHooks: HubFileSystemHooks
-    private let temporaryName: () -> String
+    private let temporaryName: @Sendable () -> String
     private let owedRestart: HubOwedRestart?
 
-    init(configuration: @escaping () throws -> HubLaunchAgentConfiguration,
+    init(configuration: @escaping @Sendable () throws -> HubLaunchAgentConfiguration,
          environment: [String: String] = ProcessInfo.processInfo.environment,
          realHome: URL = HubTestHost.defaultRealHome(),
-         afterOpeningComponent: ((String) -> Void)? = nil,
+         afterOpeningComponent: (@Sendable (String) -> Void)? = nil,
          fileHooks: HubFileSystemHooks = .system,
-         temporaryName: @escaping () -> String = {
+         temporaryName: @escaping @Sendable () -> String = {
              ".\(HubLaunchAgentContract.plistName).\(UUID().uuidString).tmp"
          },
          owedRestart: HubOwedRestart? = nil) {

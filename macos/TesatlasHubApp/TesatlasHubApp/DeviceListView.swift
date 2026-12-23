@@ -84,9 +84,10 @@ final class DeviceListView: NSView {
     private var revoking: Set<UUID> = []
     private var devicesWhenPairingShown: Set<UUID> = []
     private var pairingExpiresAt: Date?
-    private var pairingExpiryTimer: Timer?
-    private var pairingClaimTimer: Timer?
-    private var windowCloseObserver: NSObjectProtocol?
+    // Changed on the main thread only; `deinit` reads them when nothing else refers to this view.
+    nonisolated(unsafe) private var pairingExpiryTimer: Timer?
+    nonisolated(unsafe) private var pairingClaimTimer: Timer?
+    nonisolated(unsafe) private var windowCloseObserver: NSObjectProtocol?
     /// What the rows on screen were built from; an identical poll keeps those views.
     private var renderedRows: DeviceRowsSignature?
     private(set) var rowRebuildCount = 0
@@ -325,11 +326,12 @@ final class DeviceListView: NSView {
         pairingExpiryTimer?.invalidate()
         pairingExpiryTimer = Timer.scheduledTimer(withTimeInterval: max(0, expiresAt.timeIntervalSince(now())),
                                                   repeats: false) { [weak self] _ in
-            self?.expirePairingLinkIfDue()
+            // Scheduled on the main run loop, where this view arms it.
+            MainActor.assumeIsolated { self?.expirePairingLinkIfDue() }
         }
         pairingClaimTimer?.invalidate()
         pairingClaimTimer = Timer.scheduledTimer(withTimeInterval: claimPollInterval, repeats: true) { [weak self] _ in
-            self?.reload()
+            MainActor.assumeIsolated { self?.reload() }
         }
     }
 
@@ -351,7 +353,8 @@ final class DeviceListView: NSView {
         }
         windowCloseObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: window, queue: nil) { [weak self] _ in
-            self?.hidePairingLink()
+            // AppKit posts this on the main thread, and no queue is named, so it arrives there.
+            MainActor.assumeIsolated { self?.hidePairingLink() }
         }
     }
 

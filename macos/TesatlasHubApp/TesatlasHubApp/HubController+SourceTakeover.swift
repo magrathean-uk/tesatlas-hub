@@ -10,18 +10,18 @@ extension HubController {
     /// exists. The connection is a registered child; whatever it produces is accounted
     /// for here even if the window that asked has gone. The prepared session is then an
     /// idle, registered session with its own directory lease, not an active owner.
-    func connectMigrationServer(host: String,
+    @MainActor func connectMigrationServer(host: String,
                                 user: String,
                                 port: Int,
                                 authentication: SourceSSHAuthentication,
                                 usePasswordlessSudo: Bool,
-                                completion: @escaping (Result<SourceServerImportSession, Error>) -> Void)
+                                completion: @escaping @MainActor @Sendable (Result<SourceServerImportSession, Error>) -> Void)
         -> HubMigrationPreparation? {
         guard !previewMode else { completion(.failure(HubActionError.preview)); return nil }
         guard let op = admit(.migration, phase: "ssh-preparation", completion: completion) else { return nil }
         let preparation = HubMigrationPreparation()
         let connector = migrationConnector
-        op.track({ (done: @escaping (Result<SourceServerImportSession, Error>) -> Void) in
+        op.track({ (done: @escaping @Sendable (Result<SourceServerImportSession, Error>) -> Void) in
             connector(host, user, port, authentication, usePasswordlessSudo, done)
         }, stale: .failure(HubActionError.commandFailed(
             HubL10n.text("hub.lifecycle.stale", fallback: "That Hub operation had already finished. Nothing was changed."))),
@@ -69,14 +69,14 @@ extension HubController {
     /// Checks that the source application's container is stopped, over the existing SSH and
     /// Docker route of the prepared session. Reads container state and variable names only.
     /// The completion runs on the main queue.
-    func checkSourceStopped(session: SourceServerImportSession,
+    @MainActor func checkSourceStopped(session: SourceServerImportSession,
                             host: String,
                             user: String,
                             port: Int,
                             usePasswordlessSudo: Bool,
-                            completion: @escaping (Result<SourceRunState, Error>) -> Void) {
-        let deliver: (Result<SourceRunState, Error>) -> Void = { result in
-            if Thread.isMainThread { completion(result) } else { DispatchQueue.main.async { completion(result) } }
+                            completion: @escaping @MainActor @Sendable (Result<SourceRunState, Error>) -> Void) {
+        let deliver: @Sendable (Result<SourceRunState, Error>) -> Void = { result in
+            onMainThread { completion(result) }
         }
         guard !previewMode else { deliver(.failure(HubActionError.preview)); return }
         guard host.range(of: #"^[A-Za-z0-9._:%-]+$"#, options: .regularExpression) != nil,
@@ -95,7 +95,7 @@ extension HubController {
             port: port,
             usePasswordlessSudo: usePasswordlessSudo)
         let checker = sourceStopChecker
-        op.track({ (done: @escaping (Result<SourceRunState, Error>) -> Void) in
+        op.track({ (done: @escaping @Sendable (Result<SourceRunState, Error>) -> Void) in
             checker(request, done)
         }, stale: .failure(HubActionError.commandFailed(
             HubL10n.text("hub.lifecycle.stale", fallback: "That Hub operation had already finished. Nothing was changed."))),
@@ -117,11 +117,11 @@ extension HubController {
     /// travel only on the command's standard input, as one JSON object with exactly
     /// `postgresPassword` and `encryptionKey`; neither is written, logged or kept here. A
     /// failure leaves the imported history as it is. The completion runs on the main queue.
-    func takeOverSourceToken(session: SourceServerImportSession,
+    @MainActor func takeOverSourceToken(session: SourceServerImportSession,
                              encryptionKey: String,
-                             completion: @escaping (Result<Void, Error>) -> Void) {
-        let deliver: (Result<Void, Error>) -> Void = { result in
-            if Thread.isMainThread { completion(result) } else { DispatchQueue.main.async { completion(result) } }
+                             completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
+        let deliver: @Sendable (Result<Void, Error>) -> Void = { result in
+            onMainThread { completion(result) }
         }
         guard !previewMode else { deliver(.failure(HubActionError.preview)); return }
         guard !encryptionKey.isEmpty else {
@@ -208,7 +208,7 @@ extension HubController {
         acceptTakeoverStatus(.read(legacy: root["legacyCredentials"] as? [String: Any]), reading: reading)
     }
 
-    func reconcileSourceTakeover(completion: @escaping (Result<Void, Error>) -> Void) {
+    @MainActor func reconcileSourceTakeover(completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         guard let op = admit(.migration, phase: "takeover-status", completion: completion) else { return }
         let reading = beginTakeoverStatusReading()
         op.run(["--config", configPath.path, "status"]) { [self] result in

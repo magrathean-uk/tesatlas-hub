@@ -3,6 +3,7 @@ import Darwin
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class DevelopmentEventLogTests: XCTestCase {
     func testDirectoryWalkStaysAnchoredDuringAncestorSwap() throws {
         let root = try canonicalTemporaryDirectory().appendingPathComponent(UUID().uuidString, isDirectory: true)

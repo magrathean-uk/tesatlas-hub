@@ -20,7 +20,7 @@ extension HubController {
     /// this Mac's local name. A history-only Hub may open one private address only: the one
     /// it already serves while this Mac still has it, else the best one now, which needs a
     /// new identity when another address had one.
-    func lanTLSOptions() throws -> [String] {
+    @MainActor func lanTLSOptions() throws -> [String] {
         guard let content = try readConfigIfPresent(), HubConfigEditor.isHistoryOnly(content) else {
             guard let host = Self.lanHostName(from: localHostNameProvider()) else {
                 throw HubPairingRefusal(message:
@@ -58,7 +58,7 @@ extension HubController {
     /// then a restart so the Hub listens on it), then asks the running Hub for one
     /// single-use pairing link. The link is handed to the caller only: it is never
     /// logged, written or kept by the controller.
-    func pairPhone(completion: @escaping (Result<HubPairingInvitation, Error>) -> Void) {
+    @MainActor func pairPhone(completion: @escaping @MainActor @Sendable (Result<HubPairingInvitation, Error>) -> Void) {
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
         guard snapshot.health == .running else {
             completion(.failure(HubActionError.commandFailed(
@@ -73,7 +73,7 @@ extension HubController {
         }
         guard let op = admit(.restart, phase: "tls", completion: completion) else { return }
         HubAppLog.shared.record("pairing.requested", category: "pairing")
-        let finish: (Result<HubPairingInvitation, Error>) -> Void = { result in
+        let finish: @Sendable (Result<HubPairingInvitation, Error>) -> Void = { result in
             DispatchQueue.main.async {
                 switch result {
                 case .success:
@@ -85,7 +85,7 @@ extension HubController {
                 op.finish(result, completion: completion)
             }
         }
-        let requestLink = { [self] in
+        let requestLink: @Sendable () -> Void = { [self] in
             op.phase("pair")
             op.run(["--config", configPath.path, "control", "pair", "--json"]) { result in
                 switch result {
@@ -106,7 +106,7 @@ extension HubController {
         // disk, so its TLS listener is the one the link names. A Hub still serving an
         // older configuration (an earlier restart failed or was interrupted) is
         // restarted first, whether this run created the identity or found it.
-        let restartThenLink = { [self] in
+        let restartThenLink: @Sendable () -> Void = { [self] in
             op.phase("restart")
             op.service(["service", "restart"]) { [self] restart in
                 if case let .failure(error) = restart {

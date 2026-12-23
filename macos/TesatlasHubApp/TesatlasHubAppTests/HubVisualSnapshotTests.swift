@@ -4,6 +4,7 @@ import AppKit
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class HubVisualSnapshotTests: XCTestCase {
     private var baselineWindowCount = 0
     private var baselineAlertCount = 0

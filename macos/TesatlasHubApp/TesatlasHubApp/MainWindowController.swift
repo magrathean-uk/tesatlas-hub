@@ -46,9 +46,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var logsCloseObserver: NSObjectProtocol?
     private(set) var activeOnboardingIdentifier: UUID?
     private var onInitialRefresh: ((HubSnapshot) -> Void)?
-    private var refreshTimer: Timer?
-    private var settleRefreshTimer: Timer?
-    private var refreshObservers: [NSObjectProtocol] = []
+    // The `nonisolated(unsafe)` members here are changed on the main thread only; `deinit` reads
+    // them when nothing else refers to this controller.
+    nonisolated(unsafe) private var refreshTimer: Timer?
+    nonisolated(unsafe) private var settleRefreshTimer: Timer?
+    nonisolated(unsafe) private var refreshObservers: [NSObjectProtocol] = []
     private let refreshNotificationCenter: NotificationCenter
     private let settleRefreshDelay: TimeInterval
     private let windowShownOverride: (() -> Bool)?
@@ -60,7 +62,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var presentationGeneration: UInt64 = 0
     private var serviceTransition: HubServiceTransition?
     private var serviceTransitionToken: UUID?
-    private var serviceTransitionDeadlineWorkItem: DispatchWorkItem?
+    nonisolated(unsafe) private var serviceTransitionDeadlineWorkItem: DispatchWorkItem?
     private let serviceTransitionTimeout: TimeInterval
     private let serviceTransitionPollInterval: TimeInterval
     private let errorPresenter: (Error) -> Void
@@ -79,7 +81,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var embeddedDetailView: NSView?
     private var embeddedParentSection: HubMainSection?
     private weak var embeddedReturnResponder: NSView?
-    private var displayOptionsObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var displayOptionsObserver: NSObjectProtocol?
     private var appearancePreference: HubAppearancePreference
     private var sessionActivity = HubSessionActivityStore(limit: HubSessionActivityStore.sessionLimit, now: Date.init)
     private var lastPresentedSnapshot: HubSnapshot
@@ -105,7 +107,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
              HubUIPresentation.response(to: $0, silentResponse: $1)
          },
          revealApp: @escaping (URL) -> Void = HubProductionEffects.appReveal(),
-         terminateApp: @escaping () -> Void = HubProductionEffects.terminator(),
+         terminateApp: @escaping @MainActor () -> Void = HubProductionEffects.terminator(),
          olderInstallerPresent: @escaping () -> Bool = {
              // Only the retired installer, under the earlier name, ever wrote this folder.
              FileManager.default.fileExists(atPath: "/Library/Application Support/Teslatlas Hub") // rename:keep
@@ -162,7 +164,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             object: nil,
             queue: .main
         ) { _ in
-            HubAccessibility.refreshDisplayOptions()
+            MainActor.assumeIsolated { HubAccessibility.refreshDisplayOptions() }
         }
         window.center()
         var firstFrame = controller.snapshot
@@ -188,10 +190,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         applySnapshotPresentation(firstFrame)
         reloadAddressLookupPreference()
         update()
+        // The timers run on the main run loop and the observers name the main queue, which is
+        // what `assumeIsolated` states below.
         // The Overview keeps its own cadence while its window is shown, whether or not the
         // application is active: a window opened in the background must not stay stale.
         let refreshTimer = Timer(timeInterval: HubOverviewRefreshPolicy.interval, repeats: true) { [weak self] _ in
-            self?.refreshOverviewIfShown()
+            MainActor.assumeIsolated { self?.refreshOverviewIfShown() }
         }
         RunLoop.main.add(refreshTimer, forMode: .common)
         self.refreshTimer = refreshTimer
@@ -200,15 +204,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         refreshObservers = [
             refreshNotificationCenter.addObserver(forName: NSWindow.didBecomeKeyNotification,
                                                   object: window, queue: .main) { [weak self] _ in
-                self?.refreshOverviewIfShown()
+                MainActor.assumeIsolated { self?.refreshOverviewIfShown() }
             },
             refreshNotificationCenter.addObserver(forName: NSApplication.didBecomeActiveNotification,
                                                   object: nil, queue: .main) { [weak self] _ in
-                self?.refreshOverviewIfShown()
+                MainActor.assumeIsolated { self?.refreshOverviewIfShown() }
             }
         ]
         let settleTimer = Timer(timeInterval: self.settleRefreshDelay, repeats: false) { [weak self] _ in
-            self?.refreshOverviewIfShown()
+            MainActor.assumeIsolated { self?.refreshOverviewIfShown() }
         }
         RunLoop.main.add(settleTimer, forMode: .common)
         settleRefreshTimer = settleTimer
@@ -1215,12 +1219,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         // Default mode resumes after an application-modal alert returns. A sheet
         // or a service transition schedules another attempt when it finishes.
         RunLoop.main.perform(inModes: [.default]) { [weak self] in
-            guard let self, let revealWindow = self.pendingBackupNavigation,
-                  !self.initialRefreshPending, self.canPresentEmbeddedDetail, self.lifecycleIdle,
-                  self.window?.attachedSheet == nil, NSApp.modalWindow == nil else { return }
-            self.pendingBackupNavigation = nil
-            self.presentEmbeddedServiceDetails(revealBackups: true)
-            revealWindow()
+            // The main run loop runs this block.
+            MainActor.assumeIsolated {
+                guard let self, let revealWindow = self.pendingBackupNavigation,
+                      !self.initialRefreshPending, self.canPresentEmbeddedDetail, self.lifecycleIdle,
+                      self.window?.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+                self.pendingBackupNavigation = nil
+                self.presentEmbeddedServiceDetails(revealBackups: true)
+                revealWindow()
+            }
         }
     }
 
@@ -1333,11 +1340,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         logsCloseObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: logsWindow, queue: .main
         ) { [weak self, weak logs] _ in
-            guard let self, let logs,
-                  self.activeModalController === logs,
-                  self.modalState.active == .logs else { return }
-            self.removeLogsCloseObserver()
-            self.dismissPrimaryModal(kind: .logs)
+            // Delivered on the main queue named above.
+            MainActor.assumeIsolated {
+                guard let self, let logs,
+                      self.activeModalController === logs,
+                      self.modalState.active == .logs else { return }
+                self.removeLogsCloseObserver()
+                self.dismissPrimaryModal(kind: .logs)
+            }
         }
         return logs
     }

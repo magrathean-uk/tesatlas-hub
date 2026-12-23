@@ -157,7 +157,7 @@ for (const validate of [${validatorNames.join(", ")}]) {
     );
     run(
       process.execPath,
-      [join(repositoryRoot, "node_modules/typescript/bin/tsc"), "-p", "tsconfig.json"],
+      [join(repositoryRoot, "node_modules/typescript-7/bin/tsc"), "-p", "tsconfig.json"],
       consumer,
     );
     assert.equal(

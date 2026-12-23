@@ -217,7 +217,7 @@ extension HubController {
         }
     }
 
-    func fallbackSnapshot(installed: Bool, loaded: HubServiceLoadState) -> HubSnapshot {
+    @MainActor func fallbackSnapshot(installed: Bool, loaded: HubServiceLoadState) -> HubSnapshot {
         guard installed else { return .firstRun }
         let health: HubHealth
         let service: String

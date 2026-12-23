@@ -161,7 +161,7 @@ extension HubController {
         addressLookupCacheLock.withLock { addressLookupCache }
     }
 
-    var addressLookupPreference: HubAddressLookupPreference? {
+    @MainActor var addressLookupPreference: HubAddressLookupPreference? {
         let provider = addressLookupCacheLock.withLock { addressLookupProviderCache }
         if let enabled = snapshot.effectiveAddressLookupEnabled {
             return HubAddressLookupPreference(enabled: enabled, appliesAfterRestart: false, provider: provider)
@@ -172,7 +172,7 @@ extension HubController {
     }
 
     @MainActor
-    func reloadAddressLookupPreference(onLoaded: @escaping () -> Void) {
+    func reloadAddressLookupPreference(onLoaded: @escaping @MainActor @Sendable () -> Void) {
         guard !previewMode else { return }
         let path = configPath
         let generation = addressLookupCacheLock.withLock {
@@ -209,25 +209,24 @@ extension HubController {
 
     /// Apply an ordinary Settings or onboarding choice under one lifecycle owner.
     /// The Boolean result says whether the service was started again.
-    func applyAddressLookup(_ enabled: Bool, completion: @escaping (Result<Bool, Error>) -> Void) {
+    @MainActor func applyAddressLookup(_ enabled: Bool, completion: @escaping @MainActor @Sendable (Result<Bool, Error>) -> Void) {
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
         guard let op = admit(.restart, phase: "address_lookup", completion: completion) else { return }
-        let finish: (Result<Bool, Error>) -> Void = { op.finish($0, completion: completion) }
+        let finish: @Sendable (Result<Bool, Error>) -> Void = { op.finish($0, completion: completion) }
         op.loadedState { [self] loaded in
-            let apply = {
+            onMainThread { [self] in
                 do {
-                    try self.applyAddressLookup(enabled, loaded: loaded, op: op, completion: finish)
+                    try applyAddressLookup(enabled, loaded: loaded, op: op, completion: finish)
                 } catch {
                     finish(.failure(error))
                 }
             }
-            if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
         }
     }
 
-    func applyAddressLookup(_ enabled: Bool, loaded: HubServiceLoadState,
+    @MainActor func applyAddressLookup(_ enabled: Bool, loaded: HubServiceLoadState,
                                     op: HubLifecycleOperation,
-                                    completion: @escaping (Result<Bool, Error>) -> Void) throws {
+                                    completion: @escaping @Sendable (Result<Bool, Error>) -> Void) throws {
         if try readConfigIfPresent() == nil { try ensureConfig() }
         guard let original = try readConfigIfPresent() else { throw POSIXError(.ENOENT) }
         let pending = owedRestart.resumeOwed
@@ -290,7 +289,7 @@ extension HubController {
     /// The handover gate and the history-only policy, and for a running Hub the checks a
     /// start makes, whose failure would otherwise be found with the Hub already stopped.
     func checkBeforeAddressLookupStart(_ op: HubLifecycleOperation, preflight: Bool,
-                                               completion: @escaping (Result<Void, Error>) -> Void) {
+                                               completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         guard !hasPendingMigrationHandover else {
             completion(.failure(HubActionError.commandFailed(
                 HubL10n.text("hub.HubController.2479.850",
@@ -301,14 +300,13 @@ extension HubController {
         verifyHistoryOnlyStartPolicy(op) { [self] policy in
             guard case .success = policy, preflight else { completion(policy); return }
             op.run(["--config", configPath.path, "preflight"]) { result in
-                let deliver = { completion(result.map { _ in () }) }
-                if Thread.isMainThread { deliver() } else { DispatchQueue.main.async(execute: deliver) }
+                onMainThread { completion(result.map { _ in () }) }
             }
         }
     }
 
     func startAfterAddressLookup(_ op: HubLifecycleOperation,
-                                         completion: @escaping (Result<Bool, Error>) -> Void) throws {
+                                         completion: @escaping @Sendable (Result<Bool, Error>) -> Void) throws {
         guard let content = try readConfigIfPresent() else { throw POSIXError(.ENOENT) }
         try removeLegacyAddressLookupRestartMarker(from: content, preservingRestart: true)
         op.phase("address_lookup_start")

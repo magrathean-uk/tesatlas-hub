@@ -5,6 +5,7 @@ import XCTest
 @testable import Tesatlas_Hub
 
 /// A repairs backend that records each verb and answers from a queue.
+@MainActor
 final class FakeRepairsBackend: HubRepairsBackend {
     var vehicleNames: [UUID: String] = [:]
     var summaryAnswer: Result<HubRepairSummary, Error> = .success(HubRepairSummary())
@@ -16,14 +17,14 @@ final class FakeRepairsBackend: HubRepairsBackend {
     var deferSummaries = false
     var pendingSummaries: [(vehicle: UUID, completion: (Result<HubRepairSummary, Error>) -> Void)] = []
 
-    func repairSummary(vehicle: UUID, completion: @escaping (Result<HubRepairSummary, Error>) -> Void) {
+    func repairSummary(vehicle: UUID, completion: @escaping @MainActor @Sendable (Result<HubRepairSummary, Error>) -> Void) {
         summaryCalls += 1
         if deferSummaries { pendingSummaries.append((vehicle, completion)); return }
         completion(summaryAnswer)
     }
 
     func repairAct(_ action: HubRepairAction, vehicle: UUID,
-                   completion: @escaping (Result<HubRepairResult, Error>) -> Void) {
+                   completion: @escaping @MainActor @Sendable (Result<HubRepairResult, Error>) -> Void) {
         acts.append((action, vehicle))
         completion(actAnswers.isEmpty ? .success(.noChange) : actAnswers.removeFirst())
     }
@@ -31,6 +32,7 @@ final class FakeRepairsBackend: HubRepairsBackend {
 
 /// M03-T28c: Service details > History repairs. No window is shown, nothing is spoken and no
 /// service is started.
+@MainActor
 final class BrokenDriveRepairTests: XCTestCase {
     private let car = UUID(uuidString: "11111111-2222-4333-8444-555555555555")!
     private let key = String(repeating: "ab", count: 32)
@@ -44,9 +46,9 @@ final class BrokenDriveRepairTests: XCTestCase {
         """
     }
 
-    private func make(_ backend: FakeRepairsBackend, allowed: @escaping () -> Bool = { true },
-                      alert: @escaping (NSAlert) -> NSApplication.ModalResponse = { _ in .alertSecondButtonReturn },
-                      input: @escaping (HubRepairInputRequest) -> HubRepairInputAnswer? = { _ in nil }) -> HistoryRepairsView {
+    private func make(_ backend: FakeRepairsBackend, allowed: @escaping @Sendable () -> Bool = { true },
+                      alert: @escaping @Sendable (NSAlert) -> NSApplication.ModalResponse = { _ in .alertSecondButtonReturn },
+                      input: @escaping @Sendable (HubRepairInputRequest) -> HubRepairInputAnswer? = { _ in nil }) -> HistoryRepairsView {
         HistoryRepairsView(backend: backend, mutationAllowed: allowed,
                            confirmationPresenter: { shown, _ in alert(shown) },
                            inputPresenter: input,

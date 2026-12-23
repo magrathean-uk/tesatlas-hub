@@ -9,6 +9,7 @@ protocol HubAlertPresenting: AnyObject {
                   silentResponse: NSApplication.ModalResponse) -> NSApplication.ModalResponse
 }
 
+@MainActor
 enum HubUIPresentation {
     private static var alertPresenterForTesting: HubAlertPresenting?
 

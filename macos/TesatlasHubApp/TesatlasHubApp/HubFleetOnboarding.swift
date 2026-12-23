@@ -184,7 +184,7 @@ struct HubFleetConsentFigures: Equatable {
     /// takes no figure from it; the consent page uses it only to recognise the default set.
     static let serviceDefaults = HubFleetConsentFigures()
 
-    private static let pollingKeys: [(String, WritableKeyPath<HubFleetConsentFigures, Int>)] = [
+    private static let pollingKeys: [(String, any WritableKeyPath<HubFleetConsentFigures, Int> & Sendable)] = [
         ("driving", \.drivingSeconds), ("charging", \.chargingSeconds), ("updating", \.updatingSeconds),
         ("online", \.onlineSeconds), ("stateCheck", \.stateCheckSeconds), ("inventory", \.inventorySeconds)
     ]

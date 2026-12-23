@@ -8,7 +8,7 @@ import Foundation
 /// restarted since its service file changed (`definition`), or the app paused a loaded job
 /// and has not started it again (`resume`). A successful Start or Restart settles both, a
 /// Stop cancels them, and the next launch of the app does what is still owed.
-final class HubOwedRestart {
+final class HubOwedRestart: Sendable {
     private struct Record: Codable, Equatable {
         static let currentSchema = 1
         var schema = Record.currentSchema

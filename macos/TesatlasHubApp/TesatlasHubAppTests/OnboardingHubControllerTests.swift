@@ -4,6 +4,7 @@ import Foundation
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class OnboardingHubControllerTests: XCTestCase {
     func testMigrationPreflightFailureHidesCommandOutput() throws {
         let home = try temporaryHome()
@@ -1111,7 +1112,7 @@ private final class ManualOnboardingScheduler {
 
     var pendingCount: Int { pending.count }
 
-    func schedule(after _: TimeInterval, action: @escaping () -> Void) {
+    func schedule(after _: TimeInterval, action: @escaping @Sendable () -> Void) {
         pending.append(action)
     }
 
@@ -1124,7 +1125,7 @@ private final class ManualOnboardingScheduler {
     }
 }
 
-private final class OnboardingRunner: HubCommandRunning {
+private final class OnboardingRunner: HubCommandRunning, @unchecked Sendable {
     private let events: OnboardingEvents?
     private let compatibilityResult: Result<String, Error>
     private let migrationResult: Result<String, Error>
@@ -1157,7 +1158,7 @@ private final class OnboardingRunner: HubCommandRunning {
         self.preflightResults = preflightResults
     }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         argumentCalls.append(arguments)
         if arguments.contains("source-check") {
             events?.append("check")
@@ -1192,13 +1193,13 @@ private final class OnboardingRunner: HubCommandRunning {
         }
     }
 
-    func run(arguments: [String], stdin: String, completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], stdin: String, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, completion: completion)
     }
 
     func run(arguments: [String],
-             onOutputLine: @escaping (String) -> Void,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             onOutputLine: @escaping @Sendable (String) -> Void,
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         if arguments.contains("migrate") {
             progressLines.forEach(onOutputLine)
         }
@@ -1211,7 +1212,7 @@ private final class OnboardingRunner: HubCommandRunning {
     }
 }
 
-private final class OnboardingService: HubServiceControlling {
+private final class OnboardingService: HubServiceControlling, @unchecked Sendable {
     private let events: OnboardingEvents?
     private let holdStartCompletions: Bool
     private var heldStartCompletions: [(Result<String, Error>) -> Void] = []
@@ -1222,7 +1223,7 @@ private final class OnboardingService: HubServiceControlling {
         self.holdStartCompletions = holdStartCompletions
     }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let action = arguments.last ?? "unknown"
         events?.append("service:\(action)")
         if action == "start" {
@@ -1235,7 +1236,7 @@ private final class OnboardingService: HubServiceControlling {
         completion(.success(""))
     }
     func run(arguments: [String], owner: HubLifecycleToken,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, completion: completion)
     }
     func restartRecordHeld(by owner: HubLifecycleToken) -> Bool { false }
@@ -1246,7 +1247,7 @@ private final class OnboardingService: HubServiceControlling {
         completions.forEach { $0(result) }
     }
 
-    func loadedState(completion: @escaping (HubServiceLoadState) -> Void) {
+    func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void) {
         completion(.unloaded)
     }
 
@@ -1255,8 +1256,8 @@ private final class OnboardingService: HubServiceControlling {
     private(set) var releaseCalls = 0
     private(set) var deleteCalls = 0
     var restartDutyOutstanding: Bool { false }
-    func whenRestartDutySettled(_ callback: @escaping () -> Void) { callback() }
-    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping (Result<String, Error>) -> Void) {
+    func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) { callback() }
+    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         events?.append("service:recover")
         recoverCalls += 1
         completion(.success(""))
@@ -1266,9 +1267,9 @@ private final class OnboardingService: HubServiceControlling {
         releaseCalls += 1
     }
 
-    func reconcile(owner: HubLifecycleToken, ensure: @escaping () throws -> HubLaunchAgentChange,
-                   completion: @escaping (HubReconcileOutcome) -> Void) { completion(.completed) }
-    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+    func reconcile(owner: HubLifecycleToken, ensure: @escaping @Sendable () throws -> HubLaunchAgentChange,
+                   completion: @escaping @Sendable (HubReconcileOutcome) -> Void) { completion(.completed) }
+    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         deleteCalls += 1
         completion(.failure(HubActionError.preview))
     }

@@ -9,6 +9,7 @@ import Security
 /// The owner of every service call these tests make on the development controller.
 private let developmentOwner = makeLifecycleToken(.start)
 
+@MainActor
 final class DevelopmentHubRuntimeTests: XCTestCase {
     // A visible first-run fixture must not queue the application's ordinary
     // last-window Quit and later exit the test host when Process.waitUntilExit
@@ -1607,7 +1608,7 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         let environment: [String: String]
     }
 
-    private func runningLaunchctlOutput(configuration: DevelopmentHubConfiguration,
+    nonisolated private func runningLaunchctlOutput(configuration: DevelopmentHubConfiguration,
                                         pid: Int) -> String {
         """
         gui/\(getuid())/\(configuration.serviceLabel) = {
@@ -1682,22 +1683,22 @@ private final class ReadinessURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
-private final class DevelopmentStatusRunner: HubCommandRunning {
+private final class DevelopmentStatusRunner: HubCommandRunning, @unchecked Sendable {
     var result: Result<String, Error>
     private(set) var arguments: [[String]] = []
 
     init(result: Result<String, Error>) { self.result = result }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         self.arguments.append(arguments)
         completion(result)
     }
 }
 
-private final class DeferredDevelopmentStatusRunner: HubCommandRunning {
+private final class DeferredDevelopmentStatusRunner: HubCommandRunning, @unchecked Sendable {
     private var completion: ((Result<String, Error>) -> Void)?
     private(set) var arguments: [[String]] = []
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         self.arguments.append(arguments); self.completion = completion
     }
     func complete(_ result: Result<String, Error>) {
@@ -1705,19 +1706,19 @@ private final class DeferredDevelopmentStatusRunner: HubCommandRunning {
     }
 }
 
-private final class DevelopmentLoadedService: HubServiceControlling {
+private final class DevelopmentLoadedService: HubServiceControlling, @unchecked Sendable {
     private let state: HubServiceLoadState
     init(state: HubServiceLoadState = .loaded) { self.state = state }
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         completion(.success(""))
     }
     func run(arguments: [String], owner: HubLifecycleToken,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, completion: completion)
     }
     func restartRecordHeld(by owner: HubLifecycleToken) -> Bool { false }
 
-    func loadedState(completion: @escaping (HubServiceLoadState) -> Void) {
+    func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void) {
         completion(state)
     }
 
@@ -1726,8 +1727,8 @@ private final class DevelopmentLoadedService: HubServiceControlling {
     private(set) var releaseCalls = 0
     private(set) var deleteCalls = 0
     var restartDutyOutstanding: Bool { false }
-    func whenRestartDutySettled(_ callback: @escaping () -> Void) { callback() }
-    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping (Result<String, Error>) -> Void) {
+    func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) { callback() }
+    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         recoverCalls += 1
         completion(.success(""))
     }
@@ -1735,9 +1736,9 @@ private final class DevelopmentLoadedService: HubServiceControlling {
         releaseCalls += 1
     }
 
-    func reconcile(owner: HubLifecycleToken, ensure: @escaping () throws -> HubLaunchAgentChange,
-                   completion: @escaping (HubReconcileOutcome) -> Void) { completion(.completed) }
-    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+    func reconcile(owner: HubLifecycleToken, ensure: @escaping @Sendable () throws -> HubLaunchAgentChange,
+                   completion: @escaping @Sendable (HubReconcileOutcome) -> Void) { completion(.completed) }
+    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         deleteCalls += 1
         completion(.failure(HubActionError.preview))
     }
