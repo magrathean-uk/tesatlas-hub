@@ -91,8 +91,8 @@ and any provider restrictions before a restart. Keep one refresh owner.
 
 A `recorderProgressError` means the separate diagnostic read failed.
 The existing `recorderFreshness` field remains available. Windowed,
-disabled, history-only and Fleet Telemetry configurations keep their
-existing reporting. The watchdog never contacts the vehicle.
+disabled and history-only configurations keep their existing reporting. The
+watchdog never contacts the vehicle.
 
 For Linux `always_on` polling, check the service log for
 `prepared recorder reserve`, `released recorder reserve` and

@@ -51,8 +51,8 @@ Confirm that the service is running, the expected vehicle is configured and
 diagnostics are current. Check logs for authentication, connectivity or provider
 errors. An asleep vehicle or a vehicle without connectivity may legitimately
 have no new samples. Do not wake it merely to prove the dashboard works.
-Imported history is not evidence of fresh collection. See the stream and
-Fleet checks below before changing credentials.
+Imported history is not evidence of fresh collection. See
+[Driving data stops](#driving-data-stops) before changing credentials.
 
 ## Hub will not start
 

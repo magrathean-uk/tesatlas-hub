@@ -4113,9 +4113,9 @@ class DocumentationTests(unittest.TestCase):
                 '`hub-sync-v1@1.3.0` lists the JSON `vehicle_not_found` `404` on changes-since and an empty `404` on signing-keys and prepared-artefacts',
                 '(its `status-tables.json`; `hub-sync-v1@1.4.0` publishes no status table and its OpenAPI lists no `404` on changes-since or the manifest)',
                 'It lists no `404` on manifest and no-op', '`1.2.0` asserts those two statuses (it does not inherit them)',
-                # the current drives route parses the query before it looks the vehicle up (r4-reality-N1)
-                'The current drives route does not check the vehicle before it reads the query yet: it parses the query first, so an unknown or ungranted vehicle '
-                'with an invalid query is `400` today, and the later Hub batch must move the check first, as the case `ungranted-vehicle-404` holds a Hub to.',
+                # the grant check comes before the query on every vehicle route, the drives route included (r4-reality-N1)
+                'An unknown or ungranted vehicle with an invalid query is therefore that `404` and never `400`, on the drives route too, '
+                'as the case `ungranted-vehicle-404` holds a Hub to.',
                 'whether or not `sync.packs` is advertised',
                 # one grace row per device (HR3-4)
                 'Only the bearer replaced by the latest rotation has a grace window: a further rotation ends the earlier bearer\'s grace, and it is then `401`',
@@ -4148,8 +4148,8 @@ class DocumentationTests(unittest.TestCase):
                 'the other sync routes answer as `access.sync_routes` of `profile.json` says',
                 'Only the lowercase hyphenated form of a `vehicle_id` and the plain decimal form of a `drive_id` or `charge_id` are specified',
                 'a UUID in upper case, without hyphens, in braces or as `urn:uuid:`; an integer with a plus sign or leading zeros', 'client must not rely on being refused',
-                'axum answers `400` with a `text/plain` body for an undecodable segment before the handler runs, so before authentication',
-                '`Result<Path<_>, PathRejection>`', 'the nil UUID is `503` on `/current` and the sync routes (the drives route already answers it as unknown)',
+                'The current Hub does this: its handlers authenticate first, then read the raw path segment, answer one they cannot decode with the '
+                'route\'s not-found form, and treat the nil UUID as an unknown vehicle on every vehicle-scoped route',
                 # a request with an Origin the Hub does not admit (r4-reality-N4)
                 '**Browser origins.**', 'is answered `403` with an empty body and `Cache-Control: no-store`, before the route runs, on any route',
                 'Which routes admit browser origins, and how the Hub answers a CORS preflight (an `OPTIONS` request), are set by the Hub and lie outside this profile',

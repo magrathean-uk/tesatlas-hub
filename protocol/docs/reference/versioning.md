@@ -1,8 +1,8 @@
 # Versioning, discovery, and capabilities
 
 This document defines how the retained contracts identify and version
-themselves: the current-Hub HTTP profile `hub-http-v1@1.3.0` (with its retained predecessor `1.2.0`) and the Hub sync
-profiles `hub-sync-v1@1.3.0` through `1.5.0`. The earlier `hub-http-v1` `1.0.0`
+themselves: the current-Hub HTTP profile `hub-http-v1@1.3.0` (with its retained predecessor `1.2.0` and the
+additive `1.4.0`) and the Hub sync profiles `hub-sync-v1@1.3.0` through `1.9.0`. The earlier `hub-http-v1` `1.0.0`
 and `1.1.0` profiles, the earlier sync profiles and the root `tesatlas-v1`
 contract with its version-negotiation headers were retired and are no longer in
 this package. See [`current-hub.md`](current-hub.md) and
@@ -22,10 +22,35 @@ The advertised `profile` member is the profile identity, for example
 to the Hub's product version: the `version` member is the product version and
 is not a wire revision.
 
-`tesatlas-hub` is the protocol's well-known suffix. It is not represented as
+`teslatlas-hub` is the protocol's well-known suffix. It is not represented as
 an IANA registration by this repository. General Internet deployment must
 complete the RFC 8615 registration process; private and development deployments
 use this specification as the suffix definition.
+
+## What a current Hub serves
+
+Discovery names `hub-http-v1@1.3.0` only. A client selects every other revision
+with a header that it sends exactly once: `x-teslatlas-http-profile` for HTTP and
+`x-teslatlas-sync-profile` for sync. A sync manifest request also sends
+`x-teslatlas-supported-schemas: 2.1,2.2`.
+
+| Profile | Selected on | Served |
+| --- | --- | --- |
+| `hub-http-v1@1.3.0` | nothing to select | Always |
+| `hub-http-v1@1.4.0` | the drives list and a single drive | Always; adds `elevation_coverage` |
+| `hub-sync-v1@1.3.0` | manifest | The legacy and lineage 2.1 path |
+| `hub-sync-v1@1.4.0` | manifest | PhysicalV3 checkpoints and changed sets, for a vehicle with a published physical head |
+| `hub-sync-v1@1.5.0` | manifest | The live overlay, while the Hub refreshes its history from a saved source |
+| `hub-sync-v1@1.6.0` | discovery | The pack bundle route, named by `sync.pack_bundle` |
+| `hub-sync-v1@1.7.0` | discovery | The live wait route, named by `sync.live_wait`; includes `1.6.0` |
+| `hub-sync-v1@1.8.0` | manifest | Refused for every history that holds more than the three root rows, so a client does not select it |
+| `hub-sync-v1@1.9.0` | manifest | Stable chunks, once the Hub has built them for the head |
+
+A manifest selector that the Hub cannot serve gets an empty `406`. The patch
+revisions correct a profile and have no selector of their own. The profile files
+of sync `1.5.0` to `1.9.0` carry the status `candidate`: it records that client
+acceptance is open, not that no Hub serves them. [`hub-sync.md`](hub-sync.md)
+describes selection and fallback.
 
 ## Protocol versions
 
@@ -62,8 +87,8 @@ complete directory.
 The Hub sync profiles follow the same rule and are each bound by their own
 `SHA256SUMS`: served `hub-sync-v1@1.3.0` defines changes-since, no-op, key discovery
 and signed prepared map months, served `hub-sync-v1@1.4.0` adds schema 2.2 PhysicalV3
-changed sets and typed delta packs, and the candidate `hub-sync-v1@1.5.0` adds
-a live overlay. These are protocol profiles, not claims that a particular Hub
+changed sets and typed delta packs, and the candidates add a live overlay (`1.5.0`),
+a pack bundle (`1.6.0`), a live wait (`1.7.0`) and stable chunks (`1.8.0`, `1.9.0`). These are protocol profiles, not claims that a particular Hub
 or SDK release has shipped.
 
 The [1.3.1 correction](hub-sync.md#standalone-get-no-op-state) describes
@@ -76,6 +101,12 @@ Clients use only capabilities advertised by discovery. A capability token
 matches `^[a-z0-9.]{1,64}$`, and a Hub advertises a token only when it serves
 the routes behind it. Capability tokens are additive within a major profile
 version.
+
+Two tokens are outside that pattern because they contain an underscore:
+`sync.pack_bundle` and `sync.live_wait`. A Hub names them only in the discovery
+document of a request that selects `hub-sync-v1@1.6.0` or `1.7.0`, so a client that
+selects either must accept underscores. See
+[Checking discovery with a Sync selector](hub-sync.md#checking-discovery-with-a-sync-selector).
 
 Unknown fields and unknown capabilities are ignored unless a schema explicitly
 forbids them.

@@ -18,8 +18,7 @@ enabled = false
 
 The plaintext listener must remain on loopback. Every request must use one
 matching `Host` header. Protected routes also require the private local bearer.
-Health, readiness, and discovery routes do not require that bearer. Fleet
-Telemetry ingress uses its own bearer check.
+Health, readiness, and discovery routes do not require that bearer.
 
 ## TLS and paired devices
 
@@ -189,8 +188,8 @@ routes once they reach CORS admission. An outer queue timeout can first return
 503. Requests without `Origin` retain their ordinary native authentication
 path. Browser support for those capabilities has not been selected.
 
-Internal Fleet ingress has no CORS access. Allowed responses vary by origin and
-expose `ETag`, `X-Request-ID`, `Accept-Ranges`, `Content-Range`, `Content-Length`,
+Allowed responses vary by origin and expose `ETag`, `X-Request-ID`,
+`Accept-Ranges`, `Content-Range`, `Content-Length`,
 `Content-Encoding`, `X-Teslatlas-Manifest-Signature` and
 `X-Teslatlas-Native-Config-Sha256`.
 An allowed-route non-preflight request that reaches the bounded handler/queue timeout
@@ -378,12 +377,13 @@ interval, and has no configuration key.
 
 ## Collector mode
 
-The collector reads from Tesla in one of three modes. Two settings choose it.
+The collector has three modes, and two settings choose one. Only Legacy and Fleet
+polling collect in this version.
 
 | Mode | Chosen by | What it uses |
 |---|---|---|
 | Legacy (default) | `provider = "legacy"` and `owner_api_base_url` at one of Tesla's Owner API origins | The Owner API on Tesla's own host and the legacy stream. Requests are not billed. |
-| Provider | `provider = "legacy"` and `owner_api_base_url` at any other origin | An Owner-API-compatible service at that URL, with its stream URL. Its own pricing and rules apply. |
+| Provider | `provider = "legacy"` and `owner_api_base_url` at any other origin | Collects nothing yet. It is meant for an Owner-API-compatible service at that URL, but this version has no way to enter or store that service's token, and never sends it a Tesla login. |
 | Fleet polling | `provider = "fleet"` | Consented requests to Tesla's Fleet API with your own application. Tesla bills each request. |
 
 The mode follows the origin of `owner_api_base_url`: scheme, host and port. Case, a
@@ -420,7 +420,8 @@ owner's statement of the region, `stream_region = "global"` or `"china"` under
 issuer is not one of Tesla's two, the collector starts but sends nothing and says why
 in its status; imports, the read API, sync and backups keep running.
 
-Provider mode has no issuer check. Name the provider's token endpoint with `token_url`:
+Provider mode collects nothing yet, but its settings load. It has no issuer check
+and takes the provider's token endpoint from `token_url`:
 
 ```toml
 [collector.legacy_auth]
@@ -637,8 +638,9 @@ Tesla's monthly discount). With the defaults a month of ordinary use is about $2
 so collection stops around day 14 of the month. Raise the cap, widen the intervals
 or accept the stop. Tesla's own billing limit stays the authoritative cap. Tesla's
 published rates are 500 data requests per dollar, 1,000 commands, 50 wakes and 150,000
-streamed signals. The Hub treats state checks as billed like data until Tesla's pricing
-category for the list and vehicle endpoints has been recorded.
+streamed signals. The Hub sends no command or wake and uses no Fleet streaming. It
+treats state checks as billed like data until Tesla's pricing category for the list
+and vehicle endpoints has been recorded.
 
 The Hub counts and costs every scheduled request by category (data, state, wake and
 command) for each UTC calendar month, in every collector mode, and enforces the cap in
@@ -649,8 +651,8 @@ is sent only when the cap allows it and a reservation for it has been stored, so
 most a block of 20 requests of count (the next start counts a reserved request as sent and
 billed, at most $0.04 of over-estimate per category). When the cap is reached, collection
 stops until the next month, until the cap is raised and the Hub restarted, or until you
-retry collection. The cap governs scheduled polling only: wakes, commands, setup and
-Fleet Telemetry configuration requests are counted and shown but never blocked.
+retry collection. The cap governs scheduled polling only: set-up requests are never
+blocked by it.
 
 The counts, the month's cost and the expected stop date are computed by the Hub and kept
 in its own tables. Status shows only the 80 % warning (`collector_cap_warning`, a healthy
@@ -746,8 +748,8 @@ Owner-visible changes in this release:
   defaults a month of ordinary use costs about $22 gross, so collection stops around day
   14 of the month, until the next month, a raised cap and a restart, or a retry.
 - A Legacy token without a readable issuer now needs `stream_region`, and an
-  `owner_api_base_url` that is not Tesla's is Provider mode and needs
-  `[collector.legacy_auth] token_url`. Without them the collector sends nothing and shows
+  `owner_api_base_url` that is not Tesla's is Provider mode, which collects nothing yet.
+  In both cases the collector sends nothing, and with a stored login it shows
   `collector_auth_configuration_error`.
 - New commands `collector retry`, `collector resume <vehicle UUID>` and
   `collector gaps acknowledge` (see [When collection stops or a car is held](#when-collection-stops-or-a-car-is-held)
@@ -773,7 +775,7 @@ keep working.
 
 | Account state | What caused it | What ends it |
 |---|---|---|
-| Owner API refused (Legacy) | A 403 that names the Fleet API, a 403 that repeats after one token refresh and one resend, a 410, or every collected car refused | Choose a provider or consented Fleet API polling, make a fresh sign-in or change the collection configuration, then restart; `collector retry` does not lift it |
+| Owner API refused (Legacy) | A 403 that names the Fleet API, a 403 that repeats after one token refresh and one resend, a 410, or every collected car refused | Choose consented Fleet API polling, make a fresh sign-in or change the collection configuration, then restart; `collector retry` does not lift it |
 | Provider refused | The provider answered 402, 410 or 403 as above | Resolve it with the provider, then `collector retry`, or change the provider settings |
 | Billing suspended (Fleet) | Tesla answered 402 | The Hub asks for the car list every 6 hours and at the start of each month, and resumes on the first answer |
 | Fleet access refused | 403 on the car list | Re-consent in Tesla's console, then `collector retry` |
@@ -837,7 +839,8 @@ and are not undone by a collector retry.
 
 ### Fleet polling only
 
-Use [Fleet setup](fleet-setup.md) for registration, sign-in and consent.
+Use the `setup-fleet` command for registration, consent and sign-in, as
+[Fleet setup](fleet-setup.md) describes. The Mac app does not offer Fleet.
 The Hub refuses `[collector.fleet_telemetry]`. Fleet configuration also
 refuses `fleet_command_proxy_url` and `fleet_command_proxy_root_certificate_path`.
 Remove these settings before starting the service. Leave inbound ports closed.

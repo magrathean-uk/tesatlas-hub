@@ -326,14 +326,18 @@ ended appears within about that time, and it compares its whole copy with the
 recorder every 6 hours (both are set under `[history]` in the
 [configuration guide](configuration.md#history-refresh-of-a-history-only-hub)).
 If the source is unreachable it keeps serving the previous history, reports the
-outcome in `historyFreshness` and tries again after one minute. A refresh that
+outcome in `historyFreshness` and tries again after one minute and then at every
+probe, so it catches up by itself when the source returns. A refresh that
 ends `needs_attention` is retried every 30 minutes, and `stale` in
-`historyFreshness` turns `true` when nothing has succeeded for 30 minutes. After
-the source returns, or if the Hub was stopped while the recorder moved on,
-restarting the service catches up at once: `systemctl restart
-tesatlas-hub.service`. A refresh that adds to a very large history can need a
-manual import: stop the service, run the `migrate` command above again, then
-start it.
+`historyFreshness` turns `true` when nothing has succeeded for 30 minutes. To
+refresh at once, restart the service: `systemctl restart tesatlas-hub.service`.
+
+A large history needs no manual import. When a change is too large for a
+refresh, the Hub reads the whole history again
+[in the background](configuration.md#background-full-rebuild) and keeps serving
+the previous one until that succeeds. Import by hand only if you set
+`full_rebuild = false` or that rebuild keeps failing: stop the service, run the
+`migrate` command above again, then start it.
 
 Recreating the recorder's database from a dump of itself (restore, rename or
 swap) is not a change: the Hub compares row values, so a restore that gives the
