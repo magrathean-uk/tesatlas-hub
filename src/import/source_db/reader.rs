@@ -45,7 +45,7 @@ use crate::{
     },
     source_db_connection::ReadOnlySource,
     source_db_projection::{
-        SourceDbAddress, SourceDbAddressPhysicalV2_2, SourceDbCar, SourceDbCarPhysicalV2_2,
+        SourceClock, SourceDbAddress, SourceDbAddressPhysicalV2_2, SourceDbCar, SourceDbCarPhysicalV2_2,
         SourceDbCarSettingsPhysicalV2_2, SourceDbCharge, SourceDbChargePhysicalV2_2,
         SourceDbChargingProcess, SourceDbChargingProcessPhysicalV2_2, SourceDbDrive,
         SourceDbDrivePhysicalV2_2, SourceDbGeofence, SourceDbGeofencePhysicalV2_2,

@@ -767,10 +767,7 @@ async fn read_refresh_basis_with(
         )
         .await?,
     );
-    let reply_deadline = limits
-        .checkpoint_statement_timeout
-        .saturating_add(SOURCE_REPLY_GRACE)
-        .min(source_reply_deadline(limits));
+    let reply_deadline = checkpoint_reply_deadline(limits);
     let rows = query_bounded(
         client,
         &source_db_refresh_basis_tables_sql(),
@@ -892,11 +889,7 @@ pub(crate) async fn read_source_db_position_checkpoint(
     // A capped optional probe must not abort the owner's exported transaction.
     let lane = open_snapshot_capture_lane(source, password, lease.snapshot_id(), limits).await?;
     let result = async {
-        lane.client()
-            .batch_execute(&position_checkpoint_statement_timeout_sql(
-                limits.checkpoint_statement_timeout,
-            ))
-            .await?;
+        limit_checkpoint_statements(lane.client(), limits).await?;
         read_position_ranges(lane.client(), selected_car_id, limits).await
     }
     .await;
@@ -915,6 +908,29 @@ pub(crate) async fn read_source_db_position_checkpoint(
         }
     }
     Ok(checkpoint)
+}
+
+/// The client-side deadline for one reply to a checkpoint statement.
+fn checkpoint_reply_deadline(limits: SourceDbReadLimits) -> Duration {
+    limits
+        .checkpoint_statement_timeout
+        .saturating_add(SOURCE_REPLY_GRACE)
+        .min(source_reply_deadline(limits))
+}
+
+/// Give the lane its per-statement limit, under the reply deadline of the
+/// checkpoint reads that follow it.
+async fn limit_checkpoint_statements(
+    client: &Client,
+    limits: SourceDbReadLimits,
+) -> Result<(), SourceDbReaderError> {
+    within_source_reply_deadline(
+        checkpoint_reply_deadline(limits),
+        client.batch_execute(&position_checkpoint_statement_timeout_sql(
+            limits.checkpoint_statement_timeout,
+        )),
+    )
+    .await
 }
 
 async fn read_source_db_refresh_basis(
@@ -941,11 +957,7 @@ async fn read_source_db_refresh_basis_with(
 ) -> Result<SourceDbRefreshBasis, SourceDbReaderError> {
     let lane = open_snapshot_capture_lane(source, password, lease.snapshot_id(), limits).await?;
     let result = async {
-        lane.client()
-            .batch_execute(&position_checkpoint_statement_timeout_sql(
-                limits.checkpoint_statement_timeout,
-            ))
-            .await?;
+        limit_checkpoint_statements(lane.client(), limits).await?;
         read_refresh_basis_with(lane.client(), selected_car_id, limits, schema_fingerprint, stored_charge_ranges)
             .await
     }
@@ -1021,10 +1033,7 @@ async fn read_range_digests_in_windows(
     let lookahead = i64::from(window) + 1;
     // Each statement ends within the configured per-statement limit on the
     // source; the reply deadline outlasts it so the server reports first.
-    let reply_deadline = limits
-        .checkpoint_statement_timeout
-        .saturating_add(SOURCE_REPLY_GRACE)
-        .min(source_reply_deadline(limits));
+    let reply_deadline = checkpoint_reply_deadline(limits);
     let window_sql = &queries.window_sql;
     let started = std::time::Instant::now();
     let mut statements = 0_u64;
@@ -1212,10 +1221,7 @@ async fn appended_parents(
     range: &SourceDbReplacedRange,
 ) -> Result<Option<Vec<i32>>, SourceDbReaderError> {
     let table = "position_prefix";
-    let reply_deadline = limits
-        .checkpoint_statement_timeout
-        .saturating_add(SOURCE_REPLY_GRACE)
-        .min(source_reply_deadline(limits));
+    let reply_deadline = checkpoint_reply_deadline(limits);
     let last_id = range.first_id.saturating_add(POSITION_CHECKPOINT_WIDTH - 1);
     let prior_count = i64::from(range.prior_count);
     let rows = query_bounded(

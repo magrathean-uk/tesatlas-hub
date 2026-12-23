@@ -996,6 +996,11 @@ pub struct ProjectionReport {
     /// Source samples owned exclusively by the handed-over lifecycle drive.
     pub held_open_session_positions: u64,
     pub skipped_unattached_positions: u64,
+    /// Source samples without a usable coordinate, kept by the physical
+    /// capture alone.
+    pub skipped_unlocated_positions: u64,
+    /// Optional readings outside their range, cleared in the projected rows.
+    pub cleared_readings: u64,
     pub projected_positions: u64,
     pub projected_charges: u64,
     pub projected_charge_samples: u64,
@@ -1091,7 +1096,52 @@ impl BrokenDriveTracker {
     }
 }
 
-/// Match the reader's unique-open-parent policy without guessing between stale rows.
+/// How far the source had recorded one car, as the rule for a live session
+/// reads it. Positions and charge samples take no part, as in the physical
+/// head's rule ([`crate::physical_fragments::withheld_open_sessions`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SourceClock {
+    latest_session_start_ms: Option<i64>,
+    newest_ms: Option<i64>,
+}
+
+impl SourceClock {
+    /// One drive or charging process.
+    pub(crate) fn observe_session(&mut self, start_ms: i64, end_ms: Option<i64>) {
+        self.latest_session_start_ms = self.latest_session_start_ms.max(Some(start_ms));
+        self.observe_span(start_ms, end_ms);
+    }
+
+    /// One state or software update.
+    pub(crate) fn observe_span(&mut self, start_ms: i64, end_ms: Option<i64>) {
+        self.newest_ms = self.newest_ms.max(Some(start_ms)).max(end_ms);
+    }
+
+    /// Whether an open session starting at `start_ms` can still be running:
+    /// no drive or charge starts after it, and it is not older than the
+    /// recorder's newest entry by more than the physical head's cutoff.
+    pub(crate) fn may_be_live(&self, start_ms: i64) -> bool {
+        const CUTOFF_MS: i64 = crate::physical_fragments::OPEN_SESSION_CUTOFF_PG_US / 1_000;
+        self.latest_session_start_ms.is_none_or(|latest| latest <= start_ms)
+            && self.newest_ms.is_none_or(|newest| start_ms >= newest.saturating_sub(CUTOFF_MS))
+    }
+}
+
+/// The drive the lifecycle takes over: the only open one, when it has the
+/// highest source ID and may still be running. This is the reader's rule, so a
+/// drive the recorder never closed is not held back from history as live.
+pub(crate) fn live_drive_id(
+    drives: &[SourceDbDrive],
+    car_id: i64,
+    clock: &SourceClock,
+) -> Option<i64> {
+    let id = handed_over_drive_id(drives, car_id)?;
+    let mut own = drives.iter().filter(|drive| drive.car_id == car_id);
+    own.all(|drive| drive.id < id || (drive.id == id && clock.may_be_live(drive.start_date_ms)))
+        .then_some(id)
+}
+
+/// The only open drive, without guessing between several stale rows.
 pub(crate) fn handed_over_drive_id(drives: &[SourceDbDrive], car_id: i64) -> Option<i64> {
     let mut open = drives
         .iter()
@@ -1200,6 +1250,99 @@ impl ChargeProjectionFacts {
     }
 }
 
+// Out-of-range source readings. The typed packs refuse them, and one such
+// reading among millions of rows must not stop an import: an optional reading
+// is cleared where the row is made, a position without a usable coordinate is
+// left out, and the report counts both. The physical capture keeps every value
+// as the source stored it.
+
+/// A state of charge from 0 to 100, else nothing.
+pub(crate) fn percentage(value: Option<i64>) -> Option<i64> {
+    value.filter(|value| (0..=100).contains(value))
+}
+
+/// A finite reading that is not below zero, else nothing.
+pub(crate) fn nonnegative(value: Option<f64>) -> Option<f64> {
+    value.filter(|value| value.is_finite() && *value >= 0.0)
+}
+
+/// A coordinate on the globe, else nothing. The pair 0, 0 is what a receiver
+/// without a fix reports.
+pub(crate) fn usable_coordinate(latitude: f64, longitude: f64) -> Option<(f64, f64)> {
+    ((-90.0..=90.0).contains(&latitude)
+        && (-180.0..=180.0).contains(&longitude)
+        && (latitude != 0.0 || longitude != 0.0))
+        .then_some((latitude, longitude))
+}
+
+impl SourceDbPosition {
+    pub(crate) fn has_usable_coordinate(&self) -> bool {
+        usable_coordinate(self.latitude, self.longitude).is_some()
+    }
+}
+
+/// The readings `row` lost from its source: each pair says whether the source
+/// and the row state one.
+fn cleared(readings: &[(bool, bool)]) -> u64 {
+    readings
+        .iter()
+        .filter(|(source, row)| *source && !*row)
+        .count() as u64
+}
+
+pub(crate) fn cleared_drive_readings(source: &SourceDbDrive, row: &ProjectionDrive) -> u64 {
+    cleared(&[
+        (source.distance_km.is_some(), row.distance_km.is_some()),
+        (source.start_rated_range_km.is_some(), row.start_rated_range_km.is_some()),
+        (source.end_rated_range_km.is_some(), row.end_rated_range_km.is_some()),
+    ])
+}
+
+/// The readings a position loses. Its rows are made in several places, all by
+/// this one rule.
+pub(crate) fn cleared_position_readings(source: &SourceDbPosition) -> u64 {
+    let level = |value: Option<i64>| (value.is_some(), percentage(value).is_some());
+    let reading = |value: Option<f64>| (value.is_some(), nonnegative(value).is_some());
+    cleared(&[
+        level(source.battery_level),
+        level(source.usable_battery_level),
+        reading(source.odometer),
+        reading(source.ideal_battery_range_km),
+        reading(source.rated_battery_range_km),
+    ])
+}
+
+pub(crate) fn cleared_charge_readings(
+    source: &SourceDbChargingProcess,
+    row: &ProjectionCharge,
+) -> u64 {
+    cleared(&[
+        (source.charge_energy_added.is_some(), row.charge_energy_added.is_some()),
+        (source.charge_energy_used_kwh.is_some(), row.charge_energy_used_kwh.is_some()),
+        (source.start_battery_level.is_some(), row.start_battery_level.is_some()),
+        (source.end_battery_level.is_some(), row.end_battery_level.is_some()),
+        (source.start_rated_range_km.is_some(), row.start_rated_range_km.is_some()),
+        (source.end_rated_range_km.is_some(), row.end_rated_range_km.is_some()),
+    ])
+}
+
+pub(crate) fn cleared_sample_readings(
+    source: &SourceDbCharge,
+    row: &ProjectionChargeSample,
+) -> u64 {
+    cleared(&[
+        (source.battery_level.is_some(), row.battery_level.is_some()),
+        (source.usable_battery_level.is_some(), row.usable_battery_level.is_some()),
+        (source.charge_energy_added_kwh.is_some(), row.charge_energy_added_kwh.is_some()),
+        (source.charger_power_kw.is_some(), row.charger_power_kw.is_some()),
+        (source.charger_voltage.is_some(), row.charger_voltage.is_some()),
+        (source.charger_actual_current.is_some(), row.charger_actual_current.is_some()),
+        (source.charger_pilot_current.is_some(), row.charger_pilot_current.is_some()),
+        (source.ideal_range_km.is_some(), row.ideal_range_km.is_some()),
+        (source.rated_range_km.is_some(), row.rated_range_km.is_some()),
+    ])
+}
+
 /// Map the one source-owned vehicle row that every full-snapshot fragment
 /// repeats. Keeping this separate lets the staged producer hold only one
 /// source page at a time.
@@ -1291,13 +1434,17 @@ pub fn project_drive(
         relations.end_geofence,
         "drive.end_geofence_id",
     )?;
+    let coordinate =
+        |position: &SourceDbPosition| usable_coordinate(position.latitude, position.longitude);
+    let start_coordinate = start_position.and_then(coordinate);
+    let end_coordinate = end_position.and_then(coordinate);
     Ok(Some(ProjectionDrive {
         id: drive.id,
         car_id: selected_car_id,
         optimized_at_ms: None,
         start_date_ms: drive.start_date_ms,
         end_date_ms,
-        distance_km: drive.distance_km,
+        distance_km: nonnegative(drive.distance_km),
         duration_min: drive.duration_min,
         efficiency: None,
         outside_temp_avg: drive.outside_temp_avg,
@@ -1311,14 +1458,14 @@ pub fn project_drive(
         end_address,
         start_geofence,
         end_geofence,
-        start_latitude: start_position.map(|position| position.latitude),
-        start_longitude: start_position.map(|position| position.longitude),
-        end_latitude: end_position.map(|position| position.latitude),
-        end_longitude: end_position.map(|position| position.longitude),
-        start_soc: start_position.and_then(|position| position.battery_level),
-        end_soc: end_position.and_then(|position| position.battery_level),
-        start_rated_range_km: drive.start_rated_range_km,
-        end_rated_range_km: drive.end_rated_range_km,
+        start_latitude: start_coordinate.map(|(latitude, _)| latitude),
+        start_longitude: start_coordinate.map(|(_, longitude)| longitude),
+        end_latitude: end_coordinate.map(|(latitude, _)| latitude),
+        end_longitude: end_coordinate.map(|(_, longitude)| longitude),
+        start_soc: start_position.and_then(|position| percentage(position.battery_level)),
+        end_soc: end_position.and_then(|position| percentage(position.battery_level)),
+        start_rated_range_km: nonnegative(drive.start_rated_range_km),
+        end_rated_range_km: nonnegative(drive.end_rated_range_km),
         ascent: drive.ascent,
         descent: drive.descent,
     }))
@@ -1326,13 +1473,17 @@ pub fn project_drive(
 
 /// Map a position from the selected car. Standalone positions are valid
 /// history and retain a NULL drive_id. If its parent is omitted, retain the
-/// sample as unattached history without inventing a completed journey.
+/// sample as unattached history without inventing a completed journey. `None`
+/// is a position without a usable coordinate.
 pub fn project_position(
     position: &SourceDbPosition,
     selected_car_id: i64,
     drive_is_included: bool,
 ) -> Result<Option<ProjectionPosition>, SourceDbProjectionError> {
     require_selected_car("position", position.id, position.car_id, selected_car_id)?;
+    if !position.has_usable_coordinate() {
+        return Ok(None);
+    }
     Ok(Some(ProjectionPosition {
         id: position.id,
         drive_id: position.drive_id.filter(|_| drive_is_included),
@@ -1342,13 +1493,13 @@ pub fn project_position(
         longitude: position.longitude,
         speed: position.speed,
         power: position.power,
-        battery_level: position.battery_level,
-        usable_battery_level: position.usable_battery_level,
+        battery_level: percentage(position.battery_level),
+        usable_battery_level: percentage(position.usable_battery_level),
         elevation: position.elevation,
-        odometer: position.odometer,
-        ideal_battery_range_km: position.ideal_battery_range_km,
+        odometer: nonnegative(position.odometer),
+        ideal_battery_range_km: nonnegative(position.ideal_battery_range_km),
         est_battery_range_km: position.est_battery_range_km,
-        rated_battery_range_km: position.rated_battery_range_km,
+        rated_battery_range_km: nonnegative(position.rated_battery_range_km),
         fan_status: position.fan_status,
         driver_temp_setting: position.driver_temp_setting,
         passenger_temp_setting: position.passenger_temp_setting,
@@ -1407,12 +1558,14 @@ pub fn project_charge(
         geofence,
         "charging_process.geofence_id",
     )?;
-    let charge_energy_added = process.charge_energy_added;
-    let end_battery_level = process.end_battery_level;
-    let start_rated_range_km = process.start_rated_range_km;
-    let end_rated_range_km = process.end_rated_range_km;
-    let start_latitude = position.map(|position| position.latitude);
-    let start_longitude = position.map(|position| position.longitude);
+    let charge_energy_added = nonnegative(process.charge_energy_added);
+    let end_battery_level = percentage(process.end_battery_level);
+    let start_rated_range_km = nonnegative(process.start_rated_range_km);
+    let end_rated_range_km = nonnegative(process.end_rated_range_km);
+    let coordinate = position
+        .and_then(|position| usable_coordinate(position.latitude, position.longitude));
+    let start_latitude = coordinate.map(|(latitude, _)| latitude);
+    let start_longitude = coordinate.map(|(_, longitude)| longitude);
     let start_date_ms = sample_facts.first_key.map_or(process.start_date_ms, |key| {
         process.start_date_ms.min(key.0)
     });
@@ -1425,7 +1578,7 @@ pub fn project_charge(
         start_date_ms,
         end_date_ms,
         charge_energy_added,
-        charge_energy_used_kwh: process.charge_energy_used_kwh,
+        charge_energy_used_kwh: nonnegative(process.charge_energy_used_kwh),
         start_ideal_range_km: process.start_ideal_range_km,
         end_ideal_range_km: process.end_ideal_range_km,
         cost: process.cost,
@@ -1435,7 +1588,7 @@ pub fn project_charge(
         session_fee: geofence.and_then(|value| value.session_fee),
         start_latitude,
         start_longitude,
-        start_battery_level: process.start_battery_level,
+        start_battery_level: percentage(process.start_battery_level),
         end_battery_level,
         duration_min: process.duration_min,
         address: address_value,
@@ -1456,16 +1609,16 @@ pub fn project_charge_sample(sample: &SourceDbCharge) -> ProjectionChargeSample 
         id: sample.id,
         charge_process_id: sample.charging_process_id,
         timestamp_ms: sample.date_ms,
-        battery_level: sample.battery_level,
-        usable_battery_level: sample.usable_battery_level,
-        charge_energy_added_kwh: sample.charge_energy_added_kwh,
-        charger_power_kw: sample.charger_power_kw,
-        charger_voltage: sample.charger_voltage,
-        charger_actual_current: sample.charger_actual_current,
-        charger_pilot_current: sample.charger_pilot_current,
+        battery_level: percentage(sample.battery_level),
+        usable_battery_level: percentage(sample.usable_battery_level),
+        charge_energy_added_kwh: nonnegative(sample.charge_energy_added_kwh),
+        charger_power_kw: nonnegative(sample.charger_power_kw),
+        charger_voltage: nonnegative(sample.charger_voltage),
+        charger_actual_current: nonnegative(sample.charger_actual_current),
+        charger_pilot_current: nonnegative(sample.charger_pilot_current),
         charger_phases: sample.charger_phases,
-        ideal_range_km: sample.ideal_range_km,
-        rated_range_km: sample.rated_range_km,
+        ideal_range_km: nonnegative(sample.ideal_range_km),
+        rated_range_km: nonnegative(sample.rated_range_km),
         outside_temp_c: sample.outside_temp_c,
         battery_heater_on: sample.battery_heater_on,
         battery_heater: sample.battery_heater,
@@ -1501,16 +1654,16 @@ pub fn project_physical_charge_sample_v2_2(
             .date_pg_us
             .saturating_add(946_684_800_000_000)
             / 1_000,
-        battery_level: sample.battery_level.map(i64::from),
-        usable_battery_level: sample.usable_battery_level.map(i64::from),
-        charge_energy_added_kwh: fixed(sample.charge_energy_added_e2, 2),
-        charger_power_kw: Some(f64::from(sample.charger_power)),
-        charger_voltage: sample.charger_voltage.map(f64::from),
-        charger_actual_current: sample.charger_actual_current.map(f64::from),
-        charger_pilot_current: sample.charger_pilot_current.map(f64::from),
+        battery_level: percentage(sample.battery_level.map(i64::from)),
+        usable_battery_level: percentage(sample.usable_battery_level.map(i64::from)),
+        charge_energy_added_kwh: nonnegative(fixed(sample.charge_energy_added_e2, 2)),
+        charger_power_kw: nonnegative(Some(f64::from(sample.charger_power))),
+        charger_voltage: nonnegative(sample.charger_voltage.map(f64::from)),
+        charger_actual_current: nonnegative(sample.charger_actual_current.map(f64::from)),
+        charger_pilot_current: nonnegative(sample.charger_pilot_current.map(f64::from)),
         charger_phases: sample.charger_phases.map(i64::from),
-        ideal_range_km: fixed(sample.ideal_battery_range_km_e2, 2),
-        rated_range_km: optional_fixed(sample.rated_battery_range_km_e2, 2),
+        ideal_range_km: nonnegative(fixed(sample.ideal_battery_range_km_e2, 2)),
+        rated_range_km: nonnegative(optional_fixed(sample.rated_battery_range_km_e2, 2)),
         outside_temp_c: optional_fixed(sample.outside_temp_e1, 1),
         battery_heater_on: sample.battery_heater_on,
         battery_heater: sample.battery_heater,
@@ -1588,7 +1741,20 @@ pub fn project_vehicle(
         &source.states,
         &source.charging_processes,
     );
-    let held_drive_id = handed_over_drive_id(&source.drives, selected_car_id);
+    let mut clock = SourceClock::default();
+    for drive in source.drives.iter().filter(|row| row.car_id == selected_car_id) {
+        clock.observe_session(drive.start_date_ms, drive.end_date_ms);
+    }
+    for process in source.charging_processes.iter().filter(|row| row.car_id == selected_car_id) {
+        clock.observe_session(process.start_date_ms, process.end_date_ms);
+    }
+    for state in source.states.iter().filter(|row| row.car_id == selected_car_id) {
+        clock.observe_span(state.start_date_ms, state.end_date_ms);
+    }
+    for update in source.updates.iter().filter(|row| row.car_id == selected_car_id) {
+        clock.observe_span(update.start_date_ms, update.end_date_ms);
+    }
+    let held_drive_id = live_drive_id(&source.drives, selected_car_id, &clock);
     let detachment = PositionDetachmentPolicy::new(&source.drives, selected_car_id, held_drive_id);
     let mut expected_detached = 0_u64;
     let mut included_drive_ids = HashSet::new();
@@ -1643,6 +1809,7 @@ pub fn project_vehicle(
             },
         )?
         .expect("completed drive must project");
+        report.cleared_readings += cleared_drive_readings(drive, &projected);
         drives.push(projected);
     }
 
@@ -1653,6 +1820,10 @@ pub fn project_vehicle(
         .filter(|position| position.car_id == selected_car_id)
     {
         broken_drives.observe(position);
+        if !position.has_usable_coordinate() {
+            report.skipped_unlocated_positions += 1;
+            continue;
+        }
         expected_detached += u64::from(detachment.expects_detachment(position));
         if detachment.holds(position) {
             report.held_open_session_positions += 1;
@@ -1663,6 +1834,7 @@ pub fn project_vehicle(
             .is_none_or(|drive_id| included_drive_ids.contains(&drive_id));
         let projected = project_position(position, selected_car_id, included)?;
         let projected = projected.expect("history position projects");
+        report.cleared_readings += cleared_position_readings(position);
         detachment.validate(position, &projected)?;
         if position.drive_id.is_some() && projected.drive_id.is_none() {
             report.detached_positions += 1;
@@ -1712,14 +1884,16 @@ pub fn project_vehicle(
             "charging_process.geofence_id",
         )?;
         report.projected_charges += 1;
-        charges.push(project_charge(
+        let projected = project_charge(
             process,
             selected_car_id,
             position,
             address,
             geofence,
             &ChargeProjectionFacts::from_samples(&samples),
-        )?);
+        )?;
+        report.cleared_readings += cleared_charge_readings(process, &projected);
+        charges.push(projected);
     }
 
     let mut charge_samples = Vec::new();
@@ -1728,7 +1902,9 @@ pub fn project_vehicle(
             continue;
         }
         report.projected_charge_samples += 1;
-        charge_samples.push(project_charge_sample(sample));
+        let projected = project_charge_sample(sample);
+        report.cleared_readings += cleared_sample_readings(sample, &projected);
+        charge_samples.push(projected);
     }
 
     let mut source_states = source

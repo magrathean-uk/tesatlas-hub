@@ -391,6 +391,10 @@ pub enum SourceDbReaderError {
     SourceAddressesUnavailable,
     #[error("Source database PostgreSQL network operation failed: {0}")]
     SourceIo(#[from] std::io::Error),
+    #[error(
+        "Source database PostgreSQL server declined TLS, which this source must use: the Hub does not read it in clear. Check that the server still offers TLS; if you turned it off on purpose, import again with a source URL without sslmode"
+    )]
+    SourceTlsDeclined,
     #[error("could not load a usable native TLS trust store")]
     NativeTrustStoreUnavailable,
     #[error("Source database PostgreSQL connection timed out")]
@@ -625,6 +629,7 @@ mod n1_src_import_source_db_reader_decoding_rs_display_tests {
                 SourceDbReaderError::InvalidParallelCopyLanes => (),
                 SourceDbReaderError::SourceAddressesUnavailable => (),
                 SourceDbReaderError::SourceIo(..) => (),
+                SourceDbReaderError::SourceTlsDeclined => (),
                 SourceDbReaderError::NativeTrustStoreUnavailable => (),
                 SourceDbReaderError::ConnectTimedOut => (),
                 SourceDbReaderError::SourceReplyTimedOut => (),
@@ -701,6 +706,7 @@ mod n1_src_import_source_db_reader_decoding_rs_display_tests {
         check_source_db_reader_error(SourceDbReaderError::SourceIo(std::io::Error::other(
             "network failure",
         )));
+        check_source_db_reader_error(SourceDbReaderError::SourceTlsDeclined);
         check_source_db_reader_error(SourceDbReaderError::NativeTrustStoreUnavailable);
         check_source_db_reader_error(SourceDbReaderError::ConnectTimedOut);
         check_source_db_reader_error(SourceDbReaderError::SourceReplyTimedOut);

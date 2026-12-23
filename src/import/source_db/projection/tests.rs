@@ -76,7 +76,7 @@ pub(super) fn history() -> SourceDbHistory {
             SourceDbDrive {
                 id: 11,
                 car_id: 1,
-                start_date_ms: 1_700_000_100_000,
+                start_date_ms: 1_700_002_000_000,
                 end_date_ms: None,
                 start_position_id: None,
                 end_position_id: None,
@@ -138,7 +138,7 @@ pub(super) fn history() -> SourceDbHistory {
                 id: 21,
                 car_id: 1,
                 drive_id: Some(11),
-                date_ms: 1_700_000_110_000,
+                date_ms: 1_700_002_010_000,
                 latitude: 51.5,
                 longitude: -0.1,
                 elevation: None,
@@ -796,6 +796,8 @@ fn projects_only_completed_selected_vehicle_history() {
             detached_positions: 0,
             held_open_session_positions: 1,
             skipped_unattached_positions: 0,
+            skipped_unlocated_positions: 0,
+            cleared_readings: 0,
             projected_positions: 1,
             projected_charges: 1,
             projected_charge_samples: 1,
@@ -1038,6 +1040,114 @@ fn broken_drive_terminal_candidate_retains_its_sample_without_guessing_an_end() 
     assert_eq!(projected.report.broken_drives, 1);
     assert_eq!(source.drives[0].end_date_ms, None);
     assert_eq!(source.positions[0].drive_id, Some(11));
+}
+
+/// A lone open drive is handed to the lifecycle only while it can still be
+/// running; an abandoned one keeps its positions in the published history.
+#[test]
+fn a_lone_open_drive_is_live_only_while_nothing_later_was_recorded() {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
+    let live = |source: &SourceDbHistory| {
+        let report = project_vehicle(source, 1).unwrap().report;
+        assert_eq!(
+            report.held_open_session_positions + report.detached_positions,
+            1,
+            "the drive's one position is either held or detached"
+        );
+        report.held_open_session_positions == 1
+    };
+    let start = history().drives[1].start_date_ms;
+    assert!(live(&history()));
+
+    let mut later_charge = history();
+    later_charge.charging_processes[0].start_date_ms = start + 1;
+    later_charge.charging_processes[0].end_date_ms = Some(start + 2);
+    assert!(!live(&later_charge));
+
+    let mut later_drive = history();
+    later_drive.drives[0].id = 12;
+    later_drive.positions[0].drive_id = Some(12);
+    assert!(!live(&later_drive), "a drive with a higher id closed since");
+
+    let state = |start_date_ms| SourceDbState {
+        id: 50,
+        car_id: 1,
+        state: "asleep".into(),
+        start_date_ms,
+        end_date_ms: None,
+    };
+    let mut within = history();
+    within.states.push(state(start + 7 * DAY_MS));
+    assert!(live(&within));
+    let mut beyond = history();
+    beyond.states.push(state(start + 7 * DAY_MS + 1));
+    assert!(!live(&beyond), "the recorder went on for more than a week");
+}
+
+/// One position without a fix and a few impossible readings do not stop an
+/// import: the row stays out or loses the reading, the report counts both,
+/// and the pack writer takes the rest.
+#[test]
+fn out_of_range_source_readings_are_cleared_and_counted() {
+    let temporary = TempDir::new().unwrap();
+    let mut source = history();
+    for (id, latitude, longitude) in [(22, 0.0, 0.0), (23, 91.0, 0.0), (24, f64::NAN, 1.0)] {
+        let mut lost = source.positions[0].clone();
+        lost.id = id;
+        lost.latitude = latitude;
+        lost.longitude = longitude;
+        source.positions.push(lost);
+    }
+    source.drives[0].start_position_id = Some(22);
+    source.drives[0].distance_km = Some(-1.0);
+    source.positions[0].odometer = Some(-1.0);
+    source.positions[0].battery_level = Some(101);
+    source.charging_processes[0].position_id = Some(22);
+    source.charging_processes[0].charge_energy_added = Some(-1.0);
+    source.charges[0].charger_actual_current = Some(-3.0);
+    source.charges[0].charger_voltage = Some(-1.0);
+
+    let projected = project_vehicle(&source, 1).expect("the import goes on");
+    assert_eq!(projected.report.projected_positions, 1);
+    assert_eq!(projected.report.held_open_session_positions, 1);
+    assert_eq!(projected.report.skipped_unlocated_positions, 3);
+    assert_eq!(projected.report.cleared_readings, 6);
+    let drive = &projected.snapshot.drives[0];
+    assert_eq!((drive.start_latitude, drive.start_longitude), (None, None));
+    assert_eq!((drive.end_latitude, drive.end_soc), (Some(51.5), None));
+    assert_eq!(drive.distance_km, None);
+    let position = &projected.snapshot.positions[0];
+    assert_eq!((position.odometer, position.battery_level), (None, None));
+    assert_eq!(position.usable_battery_level, Some(77));
+    assert_eq!(projected.snapshot.charges[0].charge_energy_added, None);
+    assert_eq!(projected.snapshot.charges[0].start_latitude, None);
+    let sample = &projected.snapshot.charge_samples[0];
+    assert_eq!((sample.charger_actual_current, sample.charger_voltage), (None, None));
+    assert_eq!(sample.charger_power_kw, Some(7.0));
+
+    ProjectionPackWriter::new(temporary.path())
+        .write_full_snapshot_with_states_and_updates(
+            &ProjectionPackRequest {
+                pack_id: Uuid::from_u128(1),
+                snapshot_id: Uuid::from_u128(2),
+                ordinal: 0,
+                binding: ProjectionBinding {
+                    installation_id: Uuid::from_u128(3),
+                    account_id: Uuid::from_u128(4),
+                    vehicle_id: Uuid::from_u128(5),
+                    generation: 1,
+                    selected_car_id: 1,
+                },
+                sequence: SequenceRange {
+                    from_exclusive: 0,
+                    to_inclusive: 1,
+                },
+                snapshot: &projected.snapshot,
+            },
+            &projected.states,
+            &projected.updates,
+        )
+        .expect("the pack holds what the projection kept");
 }
 
 #[test]

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use crate::source_db_projection::{nonnegative, percentage};
+
 /// One ordered observation already validated and stored by the Hub.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LifecycleSample {
@@ -559,7 +561,7 @@ fn open_drive_from_source(row: &SourceDbDrive, positions: &[SourceDbPosition]) -
         start_latitude: None,
         start_longitude: None,
         start_soc: None,
-        start_rated_range_km: row.start_rated_range_km,
+        start_rated_range_km: nonnegative(row.start_rated_range_km),
         speed_max: row.speed_max,
         outside_temp_sum: 0.0,
         outside_temp_count: 0,
@@ -598,13 +600,17 @@ fn open_drive_from_source(row: &SourceDbDrive, positions: &[SourceDbPosition]) -
         positions: Vec::new(),
     };
 
-    let mut ordered = positions.iter().collect::<Vec<_>>();
+    let mut ordered = positions
+        .iter()
+        .filter(|position| position.has_usable_coordinate())
+        .collect::<Vec<_>>();
     ordered.sort_by_key(|position| (position.date_ms, position.id));
     if let Some(first) = ordered.first() {
         open.start_latitude = Some(first.latitude);
         open.start_longitude = Some(first.longitude);
-        open.start_soc = first.battery_level;
-        open.start_rated_range_km = open.start_rated_range_km.or(first.rated_battery_range_km);
+        open.start_soc = percentage(first.battery_level);
+        open.start_rated_range_km =
+            open.start_rated_range_km.or(nonnegative(first.rated_battery_range_km));
     }
     for position in ordered {
         let position = imported_position(position);
@@ -638,9 +644,9 @@ fn open_charge_from_source(
         id: row.id,
         car_id: row.car_id,
         start_date_ms: row.start_date_ms,
-        start_battery_level: row.start_battery_level,
+        start_battery_level: percentage(row.start_battery_level),
         start_ideal_range_km: row.start_ideal_range_km,
-        start_rated_range_km: row.start_rated_range_km,
+        start_rated_range_km: nonnegative(row.start_rated_range_km),
         start_latitude: None,
         start_longitude: None,
         is_dc: None,
@@ -681,9 +687,11 @@ fn open_charge_from_source(
     // through the one shared step with the live filters, so a negative or
     // non-finite power and a non-finite value are dropped as they are live.
     let mut aggregates = ChargeDisplayAggregates {
-        last_battery_level: row.end_battery_level.or(row.start_battery_level),
+        last_battery_level: percentage(row.end_battery_level)
+            .or(percentage(row.start_battery_level)),
         last_ideal_range_km: row.end_ideal_range_km.or(row.start_ideal_range_km),
-        last_rated_range_km: row.end_rated_range_km.or(row.start_rated_range_km),
+        last_rated_range_km: nonnegative(row.end_rated_range_km)
+            .or(nonnegative(row.start_rated_range_km)),
         ..ChargeDisplayAggregates::default()
     };
     let mut ordered = samples.iter().collect::<Vec<_>>();
@@ -724,6 +732,8 @@ fn open_state_from_source(row: &SourceDbState) -> OpenState {
     }
 }
 
+/// One source position with its out-of-range readings cleared. The import
+/// leaves out a position without a usable coordinate before this.
 pub fn imported_position(row: &SourceDbPosition) -> ProjectionPosition {
     ProjectionPosition {
         id: row.id,
@@ -734,13 +744,13 @@ pub fn imported_position(row: &SourceDbPosition) -> ProjectionPosition {
         longitude: row.longitude,
         speed: row.speed,
         power: row.power,
-        battery_level: row.battery_level,
-        usable_battery_level: row.usable_battery_level,
+        battery_level: percentage(row.battery_level),
+        usable_battery_level: percentage(row.usable_battery_level),
         elevation: row.elevation,
-        odometer: row.odometer,
-        ideal_battery_range_km: row.ideal_battery_range_km,
+        odometer: nonnegative(row.odometer),
+        ideal_battery_range_km: nonnegative(row.ideal_battery_range_km),
         est_battery_range_km: row.est_battery_range_km,
-        rated_battery_range_km: row.rated_battery_range_km,
+        rated_battery_range_km: nonnegative(row.rated_battery_range_km),
         fan_status: row.fan_status,
         driver_temp_setting: row.driver_temp_setting,
         passenger_temp_setting: row.passenger_temp_setting,

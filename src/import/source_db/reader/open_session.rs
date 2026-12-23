@@ -83,14 +83,20 @@ pub(crate) async fn read_open_session_in_client(
     let processes =
         read_open_charging_processes(client, selected_car_id, limits, &mut retained_rows).await?;
     let states = read_open_states(client, selected_car_id, limits, &mut retained_rows).await?;
-    let watermarks =
+    let (watermarks, clock) =
         read_source_watermarks(client, selected_car_id, source_reply_deadline(limits)).await?;
     // Source database can leave stale open rows behind after interrupted sessions.
     // Keep those rows in the immutable history capture, but do not guess which
-    // of several drives or charges is live. State rows are different: the
+    // of several drives or charges is live, and do not take a single one for
+    // live once the recorder went on without it. State rows are different: the
     // newest row is the current state, even if predecessors were not closed.
-    let drive = unique_open_parent(drives);
-    let charge = unique_open_parent(processes);
+    let drive = unique_open_parent(drives).filter(|drive| {
+        watermarks.drives.max_id == Some(drive.id) && clock.may_be_live(drive.start_date_ms)
+    });
+    let charge = unique_open_parent(processes).filter(|process| {
+        watermarks.charging_processes.max_id == Some(process.id)
+            && clock.may_be_live(process.start_date_ms)
+    });
     let state = states.into_iter().max_by_key(|state| state.id);
     let mut active = 0;
     let drive_positions = if let Some(drive) = &drive {
@@ -228,19 +234,22 @@ async fn read_standalone_history(
             car_id: i64::from(selected_car_id),
             ..Default::default()
         };
+        let mut count = 0_usize;
         while let Some(row) = rows.next_row().await? {
             retain_row(retained_rows, limits.maximum_rows)?;
+            count += 1;
             let position = decode_binary_position(&row)?;
             let id = i32::try_from(position.id)
                 .ok()
                 .filter(|id| *id > after)
                 .ok_or(SourceDbReaderError::NonProgressingPage { table: "positions" })?;
             after = id;
-            page.standalone_positions.push(position);
+            if position.has_usable_coordinate() {
+                page.standalone_positions.push(position);
+            }
         }
         page.validate()
             .map_err(SourceDbReaderError::OpenSessionProjection)?;
-        let count = page.standalone_positions.len();
         if stage.is_none()
             && count < limit
             && count <= MAX_MATERIALIZED_OPEN_POSITIONS.saturating_sub(active_positions)
@@ -310,7 +319,10 @@ async fn read_open_position_branch(
         }
         retain_row(retained_rows, limits.maximum_rows)?;
         *materialized_positions += 1;
-        positions.push(decode_binary_position(&row)?);
+        let position = decode_binary_position(&row)?;
+        if position.has_usable_coordinate() {
+            positions.push(position);
+        }
     }
     Ok(positions)
 }
@@ -416,9 +428,11 @@ async fn read_source_watermarks(
     client: &Client,
     selected_car_id: i16,
     reply_deadline: Duration,
-) -> Result<SourceDbWatermarks, SourceDbReaderError> {
-    Ok(SourceDbWatermarks {
-        drives: read_interval_watermark(
+) -> Result<(SourceDbWatermarks, SourceClock), SourceDbReaderError> {
+    let mut clock = SourceClock::default();
+    let watermarks = SourceDbWatermarks {
+        drives: read_session_watermark(
+            &mut clock,
             client,
             "drives",
             "SELECT MAX(\"id\") AS \"max_id\", MAX(\"start_date\") AS \"max_start\", MAX(\"end_date\") AS \"max_end\" FROM \"public\".\"drives\" WHERE \"car_id\" = $1",
@@ -434,7 +448,8 @@ async fn read_source_watermarks(
             reply_deadline,
         )
         .await?,
-        charging_processes: read_interval_watermark(
+        charging_processes: read_session_watermark(
+            &mut clock,
             client,
             "charging_processes",
             "SELECT MAX(\"id\") AS \"max_id\", MAX(\"start_date\") AS \"max_start\", MAX(\"end_date\") AS \"max_end\" FROM \"public\".\"charging_processes\" WHERE \"car_id\" = $1",
@@ -457,7 +472,8 @@ async fn read_source_watermarks(
             selected_car_id,
             reply_deadline,
         )
-        .await?,
+        .await?
+        .0,
         updates: read_interval_watermark(
             client,
             "updates",
@@ -465,17 +481,43 @@ async fn read_source_watermarks(
             selected_car_id,
             reply_deadline,
         )
-        .await?,
-    })
+        .await?
+        .0,
+    };
+    for newest in [&watermarks.states, &watermarks.updates] {
+        if let Some(at_ms) = newest.max_timestamp_ms {
+            clock.observe_span(at_ms, None);
+        }
+    }
+    Ok((watermarks, clock))
 }
 
-async fn read_interval_watermark(
+/// The watermark of drives or charging processes, whose latest start and end
+/// also say whether an open session can still be running.
+async fn read_session_watermark(
+    clock: &mut SourceClock,
     client: &Client,
     table: &'static str,
     sql: &'static str,
     selected_car_id: i16,
     reply_deadline: Duration,
 ) -> Result<SourceDbWatermark, SourceDbReaderError> {
+    let (watermark, latest_start_ms) =
+        read_interval_watermark(client, table, sql, selected_car_id, reply_deadline).await?;
+    if let Some(start_ms) = latest_start_ms {
+        clock.observe_session(start_ms, watermark.max_timestamp_ms);
+    }
+    Ok(watermark)
+}
+
+/// The watermark of one interval table and its latest start.
+async fn read_interval_watermark(
+    client: &Client,
+    table: &'static str,
+    sql: &'static str,
+    selected_car_id: i16,
+    reply_deadline: Duration,
+) -> Result<(SourceDbWatermark, Option<i64>), SourceDbReaderError> {
     let row =
         within_source_reply_deadline(reply_deadline, client.query_one(sql, &[&selected_car_id]))
             .await?;
@@ -493,7 +535,7 @@ async fn read_interval_watermark(
         .map_err(|source| cell(table, "end_date", source))?
         .map(|value| timestamp_ms(value, table, "end_date"))
         .transpose()?;
-    Ok(SourceDbWatermark {
+    let watermark = SourceDbWatermark {
         max_id,
         max_timestamp_ms: match (start, end) {
             (Some(start), Some(end)) => Some(start.max(end)),
@@ -501,7 +543,8 @@ async fn read_interval_watermark(
             (None, Some(end)) => Some(end),
             (None, None) => None,
         },
-    })
+    };
+    Ok((watermark, start))
 }
 
 async fn read_date_watermark(

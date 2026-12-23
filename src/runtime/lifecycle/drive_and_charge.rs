@@ -2713,7 +2713,8 @@ fn drive_fold_step(
 /// dropping it would empty the battery and temperature columns of most rows.
 /// No row moves time backwards, because its timestamp is its anchor's
 /// `t_charge`. Fields the observation does not carry stay `None` or follow the
-/// retained carry-forward of the thermal flags (R39).
+/// retained carry-forward of the thermal flags (R39). A charger reading below
+/// zero is no reading: no power figure uses it, and a pack may not hold it.
 fn charge_sample_from(id: i64, charge_id: i64, parsed: &ParsedSample) -> ProjectionChargeSample {
     ProjectionChargeSample {
         id,
@@ -2722,10 +2723,10 @@ fn charge_sample_from(id: i64, charge_id: i64, parsed: &ParsedSample) -> Project
         battery_level: parsed.battery_level,
         usable_battery_level: parsed.usable_battery_level,
         charge_energy_added_kwh: parsed.charge_energy_added,
-        charger_power_kw: parsed.charger_power_kw,
-        charger_voltage: parsed.charger_voltage,
-        charger_actual_current: parsed.charger_actual_current,
-        charger_pilot_current: parsed.charger_pilot_current,
+        charger_power_kw: nonnegative(parsed.charger_power_kw),
+        charger_voltage: nonnegative(parsed.charger_voltage),
+        charger_actual_current: nonnegative(parsed.charger_actual_current),
+        charger_pilot_current: nonnegative(parsed.charger_pilot_current),
         charger_phases: parsed.charger_phases,
         ideal_range_km: parsed.ideal_range_km,
         rated_range_km: parsed.rated_range_km,

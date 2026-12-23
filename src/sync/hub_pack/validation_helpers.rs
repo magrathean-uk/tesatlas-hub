@@ -163,6 +163,132 @@ fn validate_coordinate(
     Ok(())
 }
 
+// The rules of one schema 2.1 row, shared by the full and the delta writer. A
+// later base is written from the rows that served packs already hold, so what
+// one writer accepts the other must accept too. Readings that a delta has
+// carried below zero are therefore only required to be finite here; the import
+// and the lifecycle clear them when they make the row.
+
+fn validate_drive_row(drive: &ProjectionDrive) -> Result<(), ProjectionPackError> {
+    validate_interval(drive.start_date_ms, drive.end_date_ms, "drive")?;
+    validate_optional_positive(drive.optimized_at_ms, "drive.optimized_at_ms")?;
+    validate_optional_nonnegative(drive.distance_km, "drive.distance_km")?;
+    for (value, name) in [
+        (drive.efficiency, "drive.efficiency"),
+        (drive.power_max, "drive.power_max"),
+        (drive.power_min, "drive.power_min"),
+        (drive.start_rated_range_km, "drive.start_rated_range_km"),
+        (drive.end_rated_range_km, "drive.end_rated_range_km"),
+        (drive.outside_temp_avg, "drive.outside_temp_avg"),
+    ] {
+        validate_optional_finite(value, name)?;
+    }
+    validate_coordinate_pair(drive.start_latitude, drive.start_longitude, "drive.start")?;
+    validate_coordinate_pair(drive.end_latitude, drive.end_longitude, "drive.end")?;
+    validate_optional_soc(drive.start_soc, "drive.start_soc")?;
+    validate_optional_soc(drive.end_soc, "drive.end_soc")?;
+    for (value, name) in [
+        (drive.start_address.as_deref(), "drive.start_address"),
+        (drive.end_address.as_deref(), "drive.end_address"),
+        (drive.start_geofence.as_deref(), "drive.start_geofence"),
+        (drive.end_geofence.as_deref(), "drive.end_geofence"),
+    ] {
+        validate_optional_text(value, name)?;
+    }
+    Ok(())
+}
+
+fn validate_charge_row(charge: &ProjectionCharge) -> Result<(), ProjectionPackError> {
+    require_positive(charge.start_date_ms, "charge.start_date_ms")?;
+    if charge
+        .end_date_ms
+        .is_some_and(|end| end < charge.start_date_ms)
+    {
+        return Err(invalid("charge.end_date_ms precedes charge.start_date_ms"));
+    }
+    validate_optional_nonnegative(charge.charge_energy_added, "charge.charge_energy_added")?;
+    for (value, name) in [
+        (charge.cost, "charge.cost"),
+        (charge.cost_per_unit, "charge.cost_per_unit"),
+        (charge.session_fee, "charge.session_fee"),
+        (charge.charge_energy_used_kwh, "charge.charge_energy_used_kwh"),
+        (charge.charge_rate_km_per_hour, "charge.charge_rate_km_per_hour"),
+        (charge.max_charger_power_kw, "charge.max_charger_power_kw"),
+        (charge.start_rated_range_km, "charge.start_rated_range_km"),
+        (charge.end_rated_range_km, "charge.end_rated_range_km"),
+        (charge.outside_temp_avg, "charge.outside_temp_avg"),
+    ] {
+        validate_optional_finite(value, name)?;
+    }
+    validate_optional_soc(charge.start_battery_level, "charge.start_battery_level")?;
+    validate_optional_soc(charge.end_battery_level, "charge.end_battery_level")?;
+    for (value, name) in [
+        (charge.address.as_deref(), "charge.address"),
+        (charge.location_name.as_deref(), "charge.location_name"),
+        (charge.geofence.as_deref(), "charge.geofence"),
+        (charge.fast_charger_type.as_deref(), "charge.fast_charger_type"),
+    ] {
+        validate_optional_text(value, name)?;
+    }
+    Ok(())
+}
+
+fn validate_position_row(position: &ProjectionPosition) -> Result<(), ProjectionPackError> {
+    require_positive(position.date_ms, "position.date_ms")?;
+    validate_coordinate(position.latitude, position.longitude, "position")?;
+    validate_optional_soc(position.battery_level, "position.battery_level")?;
+    validate_optional_soc(
+        position.usable_battery_level,
+        "position.usable_battery_level",
+    )?;
+    validate_optional_nonnegative(position.odometer, "position.odometer")?;
+    validate_optional_nonnegative(
+        position.ideal_battery_range_km,
+        "position.ideal_battery_range_km",
+    )?;
+    for (value, name) in [
+        (position.power, "position.power"),
+        (position.rated_battery_range_km, "position.rated_battery_range_km"),
+        (position.inside_temp, "position.inside_temp"),
+        (position.outside_temp, "position.outside_temp"),
+    ] {
+        validate_optional_finite(value, name)?;
+    }
+    Ok(())
+}
+
+fn validate_charge_sample_row(sample: &ProjectionChargeSample) -> Result<(), ProjectionPackError> {
+    require_positive(sample.timestamp_ms, "charge_sample.timestamp_ms")?;
+    validate_optional_soc(sample.battery_level, "charge_sample.battery_level")?;
+    validate_optional_soc(
+        sample.usable_battery_level,
+        "charge_sample.usable_battery_level",
+    )?;
+    validate_optional_nonnegative(
+        sample.charge_energy_added_kwh,
+        "charge_sample.charge_energy_added_kwh",
+    )?;
+    for (value, name) in [
+        (sample.charger_power_kw, "charge_sample.charger_power_kw"),
+        (sample.charger_voltage, "charge_sample.charger_voltage"),
+        (sample.charger_actual_current, "charge_sample.charger_actual_current"),
+        (sample.charger_pilot_current, "charge_sample.charger_pilot_current"),
+        (sample.ideal_range_km, "charge_sample.ideal_range_km"),
+        (sample.rated_range_km, "charge_sample.rated_range_km"),
+        (sample.outside_temp_c, "charge_sample.outside_temp_c"),
+    ] {
+        validate_optional_finite(value, name)?;
+    }
+    for (value, name) in [
+        (sample.fast_charger_brand.as_deref(), "charge_sample.fast_charger_brand"),
+        (sample.fast_charger_type.as_deref(), "charge_sample.fast_charger_type"),
+        (sample.charge_cable.as_deref(), "charge_sample.charge_cable"),
+    ] {
+        validate_optional_text(value, name)?;
+    }
+    Ok(())
+}
+
 fn validate_required_text(value: &str, field: &str) -> Result<(), ProjectionPackError> {
     if value.is_empty() {
         return Err(invalid(format!("{field} must not be empty")));

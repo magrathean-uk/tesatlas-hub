@@ -21,6 +21,7 @@ use thiserror::Error;
 
 use crate::db::hub_ids::is_hub_id;
 use crate::db::{CoverageError, coverage_intervals_for_vehicle};
+use crate::source_db_projection::SourceClock;
 
 /// Why the coverage cannot be read.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -106,7 +107,9 @@ impl HubCoverage {
 
 /// Overlap two sessions need to belong to one group, and the margin within
 /// which one side's extent covers the other's. Sessions that only abut at a
-/// handover overlap by less and stay two groups.
+/// handover overlap by less and stay two groups. A session no longer than this
+/// cannot reach that overlap: it is one with a session of the other side that
+/// holds at least half of it.
 pub const SEAM_SLACK_MS: i64 = 60_000;
 
 /// One drive or charging session, on either side.
@@ -115,7 +118,8 @@ pub struct SessionRow {
     pub id: i64,
     pub start_ms: i64,
     /// Absent while the session is unfinished; it then counts as far as its
-    /// start only.
+    /// start only, and a Hub session that was running then stands for it: while
+    /// the source can still close it, it waits ([`SessionPlan::pending`]).
     pub end_ms: Option<i64>,
 }
 
@@ -153,6 +157,9 @@ pub struct HubRows {
     pub imported_drives: Vec<i64>,
     /// Source charge ids the store holds from earlier imports.
     pub imported_charges: Vec<i64>,
+    /// The store is the always-on recorder: the source is frozen, and no row
+    /// the Hub collected may be removed.
+    pub recorder: bool,
 }
 
 /// One source snapshot of one vehicle.
@@ -211,6 +218,12 @@ pub struct SessionPlan {
     pub inherited: Vec<(i64, InheritedCopy)>,
     /// Source sessions skipped (seam-skipped in parity), each linked.
     pub skipped: Vec<SeamLink>,
+    /// Unfinished source sessions left out while a Hub session stands for
+    /// them, with their children. Nothing is recorded: where the session ends
+    /// is not known yet, so the closed copy is decided afresh. Only a session
+    /// that may still be running waits: one the source never closed is
+    /// decided at once, or its children would wait for good.
+    pub pending: Vec<SeamLink>,
     /// Hub sessions removed with a tombstone, each linked.
     pub superseded: Vec<SeamLink>,
     /// Source-id rows the store holds that go with a tombstone (stale rule).
@@ -235,9 +248,10 @@ pub struct ChildMove {
 /// exceptions are listed, so a long history does not make a long plan.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChildPlan {
-    /// Source children written (outside coverage).
+    /// Source children written (outside coverage, of no pending session).
     pub imported_count: u64,
-    /// Source child ids not written (inside coverage), ascending.
+    /// Source child ids not written (inside coverage, or of a pending
+    /// session), ascending.
     pub skipped: Vec<i64>,
     /// Hub children kept (inside coverage).
     pub hub_kept_count: u64,
@@ -264,7 +278,10 @@ pub struct SeamPlan {
 /// Sessions are decided in this order: recorded links (a linked loser stays
 /// lost while its winner exists, whatever its times; the link goes when the
 /// loser is gone from the source or its winner is gone), inherited open
-/// sessions (one id on both sides), then overlap groups with the extent rule.
+/// sessions (one id on both sides), then overlap groups with the extent rule,
+/// then sessions no longer than the slack, then unfinished source sessions.
+/// While the store is the recorder, the sessions no longer than the slack never
+/// take a Hub session's place.
 /// Children follow by instant; a kept child whose parent lost moves to a
 /// winner.
 pub fn plan_seam(
@@ -273,8 +290,27 @@ pub fn plan_seam(
     source: &SourceRows,
     links: &SeamLinks,
 ) -> SeamPlan {
-    let drives = plan_sessions(
+    let mut starts: Vec<i64> = [&hub.drives, &hub.charges, &source.drives, &source.charges]
+        .into_iter()
+        .flatten()
+        .map(|row| row.start_ms)
+        .collect();
+    starts.sort_unstable();
+    let mut clock = SourceClock::default();
+    for row in source.drives.iter().chain(&source.charges) {
+        clock.observe_session(row.start_ms, row.end_ms);
+    }
+    if let Some((_, collected_until)) = coverage.intervals().last() {
+        clock.observe_span(*collected_until, None);
+    }
+    let facts = SeamFacts {
         coverage,
+        starts,
+        clock,
+        recorder: hub.recorder,
+    };
+    let drives = plan_sessions(
+        &facts,
         &hub.drives,
         &source.drives,
         &links.drives,
@@ -282,7 +318,7 @@ pub fn plan_seam(
         &hub.positions,
     );
     let charges = plan_sessions(
-        coverage,
+        &facts,
         &hub.charges,
         &source.charges,
         &links.charges,
@@ -314,9 +350,22 @@ enum Fate {
     Lost { winner: i64, winners: Vec<i64> },
 }
 
+/// What the sessions of both kinds are decided from alike.
+struct SeamFacts<'a> {
+    coverage: &'a HubCoverage,
+    /// The start of every session of either side and kind, sorted.
+    starts: Vec<i64>,
+    /// How far the source recorded the car and the Hub collected it.
+    clock: SourceClock,
+    /// See [`HubRows::recorder`].
+    recorder: bool,
+}
+
 struct SessionDecisions {
     plan: SessionPlan,
     fates: BTreeMap<i64, Fate>,
+    /// The unfinished source sessions a Hub session stands for.
+    pending: BTreeSet<i64>,
 }
 
 fn by_id(rows: &[SessionRow]) -> BTreeMap<i64, SessionRow> {
@@ -333,6 +382,58 @@ fn covers(a: (i64, i64), b: (i64, i64)) -> bool {
 
 fn overlap(a: (i64, i64), b: (i64, i64)) -> i64 {
     a.1.min(b.1).saturating_sub(a.0.max(b.0))
+}
+
+/// Whether `other` holds at least half of the short session `row`: the two are
+/// one session, not two that abut at a handover.
+fn holds_most_of(other: (i64, i64), row: (i64, i64)) -> bool {
+    if row.0 == row.1 {
+        return other.0 < row.0 && row.0 < other.1;
+    }
+    let shared = overlap(other, row);
+    shared > 0 && shared.saturating_mul(2) >= row.1.saturating_sub(row.0)
+}
+
+fn is_short(extent: (i64, i64)) -> bool {
+    extent.1.saturating_sub(extent.0) <= SEAM_SLACK_MS
+}
+
+/// The kept Hub session that was running when the unfinished source session
+/// `open` started, or, while that one `may_run`, that the Hub found running
+/// when it began to collect after that start with nothing in between. A charge
+/// that goes on is one session on both sides, but the source has not said yet
+/// where it ends.
+fn hub_session_standing_for(
+    open: &SessionRow,
+    kept: &[SessionRow],
+    facts: &SeamFacts<'_>,
+    may_run: bool,
+) -> Option<i64> {
+    let SeamFacts { coverage, starts, .. } = facts;
+    let at = open.start_ms;
+    let running = |row: &&SessionRow| {
+        let (start, end) = row.extent();
+        let shared = end.saturating_sub(start.max(at));
+        at >= start.saturating_sub(SEAM_SLACK_MS)
+            && shared > 0
+            && (shared > SEAM_SLACK_MS || shared.saturating_mul(2) >= end.saturating_sub(start))
+    };
+    let found_running = |row: &&SessionRow| {
+        let start = row.start_ms;
+        let next_start = starts.partition_point(|other| *other <= at);
+        may_run
+            && at < start
+            && starts.get(next_start) == Some(&start)
+            && coverage
+                .interval_at(start)
+                .is_some_and(|(from, _)| start.saturating_sub(from) <= SEAM_SLACK_MS)
+    };
+    let closed = || kept.iter().filter(|row| row.end_ms.is_some());
+    closed()
+        .filter(running)
+        .max_by_key(|row| (row.start_ms, std::cmp::Reverse(row.id)))
+        .or_else(|| closed().filter(found_running).min_by_key(|row| row.id))
+        .map(|row| row.id)
 }
 
 fn hull(rows: &[SessionRow]) -> (i64, i64) {
@@ -376,14 +477,92 @@ fn best_winner(loser: &SessionRow, winners: &[SessionRow]) -> i64 {
         .map_or(loser.id, |winner| winner.id)
 }
 
-fn plan_sessions(
+/// Decides one overlap group by the extent rule: one side keeps its sessions
+/// and the other side's lose to them. With `hub_stays` the Hub's side wins.
+fn decide_group(
+    group: &[(Side, SessionRow)],
     coverage: &HubCoverage,
+    hub_stays: bool,
+    plan: &mut SessionPlan,
+    fates: &mut BTreeMap<i64, Fate>,
+) {
+    let hub_side: Vec<SessionRow> = group
+        .iter()
+        .filter(|(side, _)| *side == Side::Hub)
+        .map(|(_, row)| *row)
+        .collect();
+    let source_side: Vec<SessionRow> = group
+        .iter()
+        .filter(|(side, _)| *side == Side::Source)
+        .map(|(_, row)| *row)
+        .collect();
+    let winner_side = if hub_side.is_empty() {
+        Side::Source
+    } else if source_side.is_empty() || hub_stays {
+        Side::Hub
+    } else {
+        let (hub_hull, source_hull) = (hull(&hub_side), hull(&source_side));
+        match (covers(hub_hull, source_hull), covers(source_hull, hub_hull)) {
+            (true, true) => {
+                let source_reaches_out = source_side.iter().any(|row| {
+                    let (start, end) = row.extent();
+                    !coverage.holds(start, end)
+                });
+                if source_reaches_out {
+                    Side::Source
+                } else {
+                    Side::Hub
+                }
+            }
+            (false, true) => Side::Source,
+            (true, false) => Side::Hub,
+            (false, false) => {
+                if union_length(&source_side) >= union_length(&hub_side) {
+                    Side::Source
+                } else {
+                    Side::Hub
+                }
+            }
+        }
+    };
+    let (winners, losers) = match winner_side {
+        Side::Hub => (hub_side, source_side),
+        Side::Source => (source_side, hub_side),
+    };
+    let winner_ids: Vec<i64> = winners.iter().map(|row| row.id).collect();
+    for row in &winners {
+        match winner_side {
+            Side::Hub => plan.hub_kept.push(row.id),
+            Side::Source => plan.imported.push(row.id),
+        }
+        fates.insert(
+            row.id,
+            Fate::Kept {
+                start: row.start_ms,
+                end: row.end_ms,
+            },
+        );
+    }
+    for row in &losers {
+        fates.insert(
+            row.id,
+            Fate::Lost {
+                winner: best_winner(row, &winners),
+                winners: winner_ids.clone(),
+            },
+        );
+    }
+}
+
+fn plan_sessions(
+    facts: &SeamFacts<'_>,
     hub_rows: &[SessionRow],
     source_rows: &[SessionRow],
     links: &BTreeMap<i64, i64>,
     imported_before: &[i64],
     hub_children: &[ChildRow],
 ) -> SessionDecisions {
+    let coverage = facts.coverage;
     let hub = by_id(hub_rows);
     let source = by_id(source_rows);
     let mut plan = SessionPlan::default();
@@ -487,12 +666,14 @@ fn plan_sessions(
         .collect();
     items.sort_unstable_by_key(|(side, row)| (row.extent(), *side, row.id));
     let mut groups: Vec<Vec<(Side, SessionRow)>> = Vec::new();
+    let mut short: Vec<(Side, SessionRow)> = Vec::new();
     let mut active_group: Option<(usize, i64)> = None;
     for (side, row) in items {
         let (start, end) = row.extent();
-        if end.saturating_sub(start) <= SEAM_SLACK_MS {
-            // A short session cannot join an overlap group or end one.
-            groups.push(vec![(side, row)]);
+        if is_short((start, end)) {
+            // A short session cannot join an overlap group or end one. It is
+            // decided once the groups are.
+            short.push((side, row));
             continue;
         }
         match active_group {
@@ -506,72 +687,103 @@ fn plan_sessions(
             }
         }
     }
-    for group in groups {
-        let hub_side: Vec<SessionRow> = group
-            .iter()
-            .filter(|(side, _)| *side == Side::Hub)
-            .map(|(_, row)| *row)
-            .collect();
-        let source_side: Vec<SessionRow> = group
-            .iter()
-            .filter(|(side, _)| *side == Side::Source)
-            .map(|(_, row)| *row)
-            .collect();
-        let winner_side = if hub_side.is_empty() {
-            Side::Source
-        } else if source_side.is_empty() {
-            Side::Hub
-        } else {
-            let (hub_hull, source_hull) = (hull(&hub_side), hull(&source_side));
-            match (covers(hub_hull, source_hull), covers(source_hull, hub_hull)) {
-                (true, true) => {
-                    let source_reaches_out = source_side.iter().any(|row| {
-                        let (start, end) = row.extent();
-                        !coverage.holds(start, end)
-                    });
-                    if source_reaches_out {
-                        Side::Source
-                    } else {
-                        Side::Hub
-                    }
-                }
-                (false, true) => Side::Source,
-                (true, false) => Side::Hub,
-                (false, false) => {
-                    if union_length(&source_side) >= union_length(&hub_side) {
-                        Side::Source
-                    } else {
-                        Side::Hub
-                    }
-                }
-            }
+    for group in &groups {
+        decide_group(group, coverage, false, &mut plan, &mut fates);
+    }
+
+    // Short sessions: one that lies mostly in a kept session of the other
+    // side loses to it, and two short ones that share most of the shorter
+    // form a group of their own. A recording store keeps its own row.
+    let mut hub_short: Vec<Vec<(Side, SessionRow)>> = Vec::new();
+    let mut source_short: Vec<SessionRow> = Vec::new();
+    let mut unfinished: Vec<SessionRow> = Vec::new();
+    {
+        let rows_of = |ids: &[i64], rows: &BTreeMap<i64, SessionRow>| -> Vec<SessionRow> {
+            ids.iter().filter_map(|id| rows.get(id).copied()).collect()
         };
-        let (winners, losers) = match winner_side {
-            Side::Hub => (hub_side, source_side),
-            Side::Source => (source_side, hub_side),
-        };
-        let winner_ids: Vec<i64> = winners.iter().map(|row| row.id).collect();
-        for row in &winners {
-            match winner_side {
-                Side::Hub => plan.hub_kept.push(row.id),
-                Side::Source => plan.imported.push(row.id),
+        let hub_kept = rows_of(&plan.hub_kept, &hub);
+        let imported = rows_of(&plan.imported, &source);
+        for (side, row) in short {
+            if side == Side::Source && row.end_ms.is_none() {
+                unfinished.push(row);
+                continue;
             }
-            fates.insert(
-                row.id,
-                Fate::Kept {
-                    start: row.start_ms,
-                    end: row.end_ms,
-                },
-            );
+            let others = match side {
+                Side::Hub => &imported,
+                Side::Source => &hub_kept,
+            };
+            let holders: Vec<SessionRow> = others
+                .iter()
+                .filter(|_| side == Side::Source || !facts.recorder)
+                .filter(|other| holds_most_of(other.extent(), row.extent()))
+                .copied()
+                .collect();
+            if !holders.is_empty() {
+                let winner = best_winner(&row, &holders);
+                fates.insert(
+                    row.id,
+                    Fate::Lost {
+                        winner,
+                        winners: vec![winner],
+                    },
+                );
+                continue;
+            }
+            match side {
+                Side::Hub => hub_short.push(vec![(side, row)]),
+                Side::Source => source_short.push(row),
+            }
         }
-        for row in &losers {
-            fates.insert(
-                row.id,
-                Fate::Lost {
-                    winner: best_winner(row, &winners),
-                    winners: winner_ids.clone(),
-                },
-            );
+    }
+    for row in source_short {
+        let mut group = vec![(Side::Source, row)];
+        hub_short.retain_mut(|others| {
+            let one_session = others.iter().any(|(side, other)| {
+                *side == Side::Hub
+                    && (holds_most_of(other.extent(), row.extent())
+                        || holds_most_of(row.extent(), other.extent()))
+            });
+            if one_session {
+                group.append(others);
+            }
+            !one_session
+        });
+        if group.len() == 1 {
+            decide_group(&group, coverage, false, &mut plan, &mut fates);
+        } else {
+            hub_short.push(group);
+        }
+    }
+    for group in &hub_short {
+        decide_group(group, coverage, facts.recorder, &mut plan, &mut fates);
+    }
+
+    // An unfinished source session stands behind the Hub's copy: until it
+    // closes while it may still be running, else for good, like any other
+    // session that lost.
+    let mut pending: BTreeSet<i64> = BTreeSet::new();
+    let hub_kept: Vec<SessionRow> =
+        plan.hub_kept.iter().filter_map(|id| hub.get(id).copied()).collect();
+    for row in unfinished {
+        let may_run = !facts.recorder
+            && source.last_key_value().is_some_and(|(id, _)| *id == row.id)
+            && facts.clock.may_be_live(row.start_ms);
+        match hub_session_standing_for(&row, &hub_kept, facts, may_run) {
+            Some(winner) => {
+                if may_run {
+                    pending.insert(row.id);
+                }
+                fates.insert(
+                    row.id,
+                    Fate::Lost {
+                        winner,
+                        winners: vec![winner],
+                    },
+                );
+            }
+            None => {
+                decide_group(&[(Side::Source, row)], coverage, false, &mut plan, &mut fates);
+            }
         }
     }
 
@@ -603,13 +815,19 @@ fn plan_sessions(
             loser_id: *id,
             winner_id: *winner,
         };
-        if hub.contains_key(id) && !source.contains_key(id) {
+        if pending.contains(id) {
+            plan.pending.push(link);
+        } else if hub.contains_key(id) && !source.contains_key(id) {
             plan.superseded.push(link);
         } else {
             plan.skipped.push(link);
         }
     }
-    SessionDecisions { plan, fates }
+    SessionDecisions {
+        plan,
+        fates,
+        pending,
+    }
 }
 
 impl SessionDecisions {
@@ -643,7 +861,10 @@ impl SessionDecisions {
                 let inside = coverage.contains(row.at_ms);
                 let kept = match side {
                     Side::Hub => inside,
-                    Side::Source => !inside,
+                    // The children of an unfinished session wait with it.
+                    Side::Source => {
+                        !inside && row.parent.is_none_or(|parent| !self.pending.contains(&parent))
+                    }
                 };
                 if !kept {
                     match side {
@@ -708,6 +929,7 @@ impl SessionDecisions {
         }
         plan.inherited.sort_unstable();
         plan.skipped.sort_unstable();
+        plan.pending.sort_unstable();
         plan.superseded.sort_unstable();
         children.skipped.sort_unstable();
         children.hub_removed.sort_unstable();
@@ -770,7 +992,8 @@ pub enum PackedSession {
 /// What an import's packs do with one source child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackedChild {
-    /// Not packed: inside coverage the Hub's own children stand.
+    /// Not packed: inside coverage the Hub's own children stand, and the
+    /// children of a pending session wait with it.
     Skip,
     /// Packed under this parent.
     Keep { parent: Option<i64> },
@@ -785,6 +1008,9 @@ pub enum PackedChild {
 struct PackedSessions {
     imported: BTreeMap<i64, Option<(i64, Option<i64>)>>,
     skipped: BTreeMap<i64, i64>,
+    /// Unfinished source sessions left out with their children while a Hub
+    /// session stands for them.
+    pending: BTreeMap<i64, i64>,
     held: BTreeSet<i64>,
     kept: BTreeSet<i64>,
 }
@@ -807,6 +1033,11 @@ impl PackedSessions {
                 .iter()
                 .map(|link| (link.loser_id, link.winner_id))
                 .collect(),
+            pending: plan
+                .pending
+                .iter()
+                .map(|link| (link.loser_id, link.winner_id))
+                .collect(),
             held: plan
                 .inherited
                 .iter()
@@ -826,11 +1057,15 @@ impl PackedSessions {
         if let Some(bounds) = self.imported.get(&id) {
             return Some(PackedSession::Keep { bounds: *bounds });
         }
-        (self.skipped.contains_key(&id) || self.held.contains(&id)).then_some(PackedSession::Skip)
+        (self.skipped.contains_key(&id)
+            || self.pending.contains_key(&id)
+            || self.held.contains(&id))
+        .then_some(PackedSession::Skip)
     }
 
     fn child(&self, coverage: &HubCoverage, child: ChildRow) -> PackedChild {
-        if coverage.contains(child.at_ms) {
+        let waits = child.parent.is_some_and(|parent| self.pending.contains_key(&parent));
+        if waits || coverage.contains(child.at_ms) {
             return PackedChild::Skip;
         }
         let parent = child
@@ -850,6 +1085,9 @@ impl PackedSessions {
         }
         for (loser, winner) in &self.skipped {
             hash.update(format!("{skip} {loser} {winner}\n"));
+        }
+        for (open, winner) in &self.pending {
+            hash.update(format!("{entity}-pending {open} {winner}\n"));
         }
         for id in &self.held {
             hash.update(format!("{held} {id}\n"));
@@ -906,7 +1144,11 @@ impl SeamPackPlan {
         let withheld = [&self.drives, &self.charges]
             .iter()
             .map(|sessions| {
-                let skipped = sessions.skipped.keys().filter(|&id| !sessions.kept.contains(id));
+                let skipped = sessions
+                    .skipped
+                    .keys()
+                    .chain(sessions.pending.keys())
+                    .filter(|&id| !sessions.kept.contains(id));
                 let held = sessions
                     .held
                     .difference(&sessions.kept)
@@ -924,11 +1166,13 @@ impl SeamPackPlan {
 
     /// Whether the packs can publish any source position, charge or charge
     /// sample in another form than its source row (M03-T19): only with
-    /// coverage, a skipped or held session, or a widened charge.
+    /// coverage, a skipped, pending or held session, or a widened charge.
     pub fn changes_published_forms(&self) -> bool {
         !self.coverage.intervals().is_empty()
             || !self.drives.skipped.is_empty()
             || !self.charges.skipped.is_empty()
+            || !self.drives.pending.is_empty()
+            || !self.charges.pending.is_empty()
             || !self.charges.held.is_empty()
             || self.charges.imported.values().any(Option::is_some)
     }
@@ -962,7 +1206,8 @@ impl SeamPackPlan {
     }
 
     /// What the packs do with one source charge sample, by its instant; it is
-    /// never left out because its charge lost.
+    /// never left out because its charge lost, only while its charge waits for
+    /// its end.
     pub fn charge_sample(&self, child: ChildRow) -> PackedChild {
         self.charges.child(&self.coverage, child)
     }
@@ -1023,9 +1268,11 @@ impl SeamPackPlan {
 /// Hub's side: the coverage, the Hub's sessions and the recorded losers. A
 /// source session is a candidate when it is a recorded loser or when its
 /// extent comes within the slack of a Hub session or of coverage (only such
-/// a session can join a group with a Hub session and lose); a child is a
-/// candidate when its instant is covered or its parent is a candidate. A
-/// session is noted when it is recorded, which is before its children are.
+/// a session can join a group with a Hub session and lose), or when it is
+/// unfinished and the Hub collected at any time after its start (it may be
+/// pending); a child is a candidate when its instant is covered or its parent
+/// is a candidate. A session is noted when it is recorded, which is before its
+/// children are.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SeamCaptureLens {
     coverage: HubCoverage,
@@ -1062,12 +1309,9 @@ impl SeamCaptureLens {
     }
 
     fn near(&self, sessions: &[(i64, i64)], start_ms: i64, end_ms: Option<i64>) -> bool {
-        let (start, end) = SessionRow {
-            id: 0,
-            start_ms,
-            end_ms,
-        }
-        .extent();
+        let start = start_ms;
+        // An unfinished session may reach any later Hub session.
+        let end = end_ms.map_or(i64::MAX, |end| end.max(start));
         let near = |(a, b): &(i64, i64)| {
             start <= b.saturating_add(SEAM_SLACK_MS) && *a <= end.saturating_add(SEAM_SLACK_MS)
         };
@@ -1085,6 +1329,9 @@ impl SeamCaptureLens {
     /// session in a chain with a Hub session, a covered interval or a
     /// recorded loser becomes a candidate.
     pub fn close_over_source(&mut self, drives: &[SessionRow], charges: &[SessionRow]) {
+        for charge in charges.iter().filter(|charge| charge.end_ms.is_none()) {
+            self.note_charge(charge.id, charge.start_ms, None);
+        }
         let coverage = self.coverage.intervals().to_vec();
         close_chains(&self.hub_drives, &coverage, drives, &mut self.drives);
         close_chains(&self.hub_charges, &coverage, charges, &mut self.charges);

@@ -286,11 +286,7 @@ pub(crate) async fn read_source_db_tail_checkpoint(
     .await?;
     let lane = open_snapshot_capture_lane(source, password, lease.snapshot_id(), limits).await?;
     let result = async {
-        lane.client()
-            .batch_execute(&position_checkpoint_statement_timeout_sql(
-                limits.checkpoint_statement_timeout,
-            ))
-            .await?;
+        limit_checkpoint_statements(lane.client(), limits).await?;
         let start_id = tail_start_id(&stored.ranges, window_ranges);
         let tail = read_position_ranges_from(
             lane.client(),

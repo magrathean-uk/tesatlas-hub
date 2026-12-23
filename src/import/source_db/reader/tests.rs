@@ -31,9 +31,8 @@ fn source_timestamp_milliseconds_truncate_on_both_sides_of_the_epoch() {
     }
 }
 
-#[test]
-fn source_credential_disabled_check_snapshot_json_covers_connection_and_redacts_vin() {
-    let snapshot = SourceDbCheckSnapshot {
+fn check_snapshot() -> SourceDbCheckSnapshot {
+    SourceDbCheckSnapshot {
         schema: SourceDbSchemaInfo {
             observed_migration_version: 105,
             observed_migration_count: 105,
@@ -81,7 +80,70 @@ fn source_credential_disabled_check_snapshot_json_covers_connection_and_redacts_
             updates: 2,
             schema_migrations: 105,
         },
-    };
+    }
+}
+
+#[derive(Clone, Default)]
+struct CapturedCheckLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl io::Write for CapturedCheckLog {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.0.lock().expect("log buffer").extend_from_slice(buffer);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedCheckLog {
+    type Writer = CapturedCheckLog;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[tokio::test]
+async fn a_source_check_logs_no_account_server_or_car_name() {
+    let logs = CapturedCheckLog::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(logs.clone())
+        .finish();
+    let _capture = tracing::subscriber::set_default(subscriber);
+
+    // Nothing listens on the port, so the check ends after its first event.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback port");
+    let port = closed.local_addr().expect("listener address").port();
+    drop(closed);
+    let source = ReadOnlySource::parse(&format!(
+        "postgresql://marker-account@127.0.0.1:{port}/marker-database"
+    ))
+    .expect("valid source");
+    let password = SourceDbPassword::from_bytes(b"fixture-password").expect("password");
+    check_source_history_compatibility(&source, &password, 1, SourceDbReadLimits::default())
+        .await
+        .expect_err("no server answers");
+
+    let mut snapshot = check_snapshot();
+    snapshot.connection.current_user = "marker-account".to_owned();
+    snapshot.connection.server_address = "192.0.2.7".to_owned();
+    snapshot.selected_car.name = Some("Marker Car".to_owned());
+    snapshot.log();
+
+    let text = String::from_utf8(logs.0.lock().expect("log buffer").clone()).expect("log text");
+    assert!(text.contains("read-only compatibility check"), "{text}");
+    assert!(text.contains("vin_present"), "{text}");
+    for private in ["marker-account", "marker-database", "127.0.0.1", "192.0.2.7", "Marker Car"] {
+        assert!(!text.contains(private), "the log names {private}: {text}");
+    }
+}
+
+#[test]
+fn source_credential_disabled_check_snapshot_json_covers_connection_and_redacts_vin() {
+    let snapshot = check_snapshot();
     let value = serde_json::to_value(&snapshot).expect("JSON");
     assert_eq!(value["connection"]["transactionReadOnly"], true);
     assert_eq!(value["connection"]["database"], "sourcedb");
@@ -614,6 +676,23 @@ fn stale_open_parents_are_not_guessed_as_live() {
     assert_eq!(unique_open_parent::<u8>(vec![]), None);
     assert_eq!(unique_open_parent(vec![7]), Some(7));
     assert_eq!(unique_open_parent(vec![7, 8]), None);
+
+    // A single open row is live only while the recorder did not go on
+    // without it.
+    const HOUR_MS: i64 = 60 * 60 * 1_000;
+    const WEEK_MS: i64 = 7 * 24 * HOUR_MS;
+    let start = 1_700_000_000_000;
+    let mut clock = SourceClock::default();
+    clock.observe_session(start - HOUR_MS, Some(start + HOUR_MS));
+    clock.observe_session(start, None);
+    clock.observe_span(start + WEEK_MS, None);
+    assert!(clock.may_be_live(start), "the session before it ended late");
+    let mut old = clock;
+    old.observe_span(start + HOUR_MS, Some(start + WEEK_MS + 1));
+    assert!(!old.may_be_live(start), "more than a week behind the newest entry");
+    let mut passed = clock;
+    passed.observe_session(start + 1, None);
+    assert!(!passed.may_be_live(start), "a later drive or charge");
 }
 
 #[test]
