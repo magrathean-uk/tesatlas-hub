@@ -289,7 +289,7 @@ final class SourceTakeoverFlowTests: XCTestCase {
         for code in HubSourceTakeoverRefusal.knownCodes {
             let refusal = HubSourceTakeoverRefusal.from(HubActionError.commandExited(1, #"{"error":"\#(code)"}"#))
             XCTAssertEqual(refusal.code, code)
-            XCTAssertFalse(refusal.message.isEmpty)
+            XCTAssertNotEqual(refusal.message, HubSourceTakeoverRefusal.message(code: "takeover_failed"), code)
         }
         XCTAssertEqual(HubSourceTakeoverRefusal.from(HubActionError.commandTimedOut).code, "takeover_failed")
         XCTAssertEqual(HubSourceTakeoverRefusal.from(HubActionError.commandExited(1, "setup_input_invalid")).code,

@@ -18,13 +18,15 @@ import Foundation
 ///    (it runs at load) without a restart after. The start counts once the
 ///    binary's `serving-check` confirms the service serves its configuration
 ///    (between collection windows included); the binary stops waiting and
-///    refuses the step after one minute. This runs before the app finishes
-///    launching: each attempt runs off the main thread while a small progress
-///    window names the step under way and the main run loop keeps turning, so
-///    the app stays responsive (FIX-HANDOVER-TLS). The app waits for
-///    each run at most `StepRunner.limit`; a run still going then is left alone
-///    and the owner is offered Try Again or Quit, and a Try Again while it still
-///    runs starts nothing and says the move is still in progress.
+///    refuses the step after one minute. A fresh load that has begun is waited
+///    for up to six more minutes, because ending there would leave the Hub off.
+///    This runs before the app finishes launching: each attempt runs off the
+///    main thread while a small progress window names the step under way and the
+///    main run loop keeps turning, so the app stays responsive
+///    (FIX-HANDOVER-TLS). The app waits for each run at most
+///    `StepRunner.limit`; a run still going then is left alone and the owner
+///    is offered Try Again or Quit, and a Try Again while it still runs starts
+///    nothing and says the move is still in progress.
 /// 4. The app's launch work waits for the hand-over (`LaunchGate`): the retry
 ///    alert can let AppKit finish launching before `application.run()`. After
 ///    a hand-over that needed Try Again, the app shows the window a normal
@@ -344,11 +346,13 @@ enum HubRenameMigration {
 
     /// Whether this process is the installed app (not a test host, preview or source run).
     static func appliesTo(environment: [String: String]) -> Bool {
-        !HubTestHost.isXCTest(environment: environment)
+        #if DEBUG
+        // Only a debug build can start the design preview, which changes nothing.
+        if environment["TESATLAS_HUB_UI_PREVIEW"] == "1" || environment["TESATLAS_HUB_PREVIEW_SCENE"] != nil { return false }
+        #endif
+        return !HubTestHost.isXCTest(environment: environment)
             && NSClassFromString("XCTestCase") == nil
             && environment[DevelopmentHubConfiguration.enableVariable] != "1"
-            && environment["TESATLAS_HUB_UI_PREVIEW"] != "1"
-            && environment["TESATLAS_HUB_PREVIEW_SCENE"] == nil
             && environment["TESATLAS_HUB_TEST_MODE"] != "1"
     }
 

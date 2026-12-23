@@ -254,3 +254,12 @@ history publishes a successor; when a changed-set cannot fit, delivery uses the
 explicit full-snapshot replacement path. Clients refresh from the signed history
 head after the Hub restarts. The schema acknowledgement confirms operator knowledge
 of the source application release; the database alone cannot prove that version.
+
+## Design preview
+
+A debug build can show fixed, made-up states of the interface for design review. Set
+`TESATLAS_HUB_PREVIEW_SCENE` to a scene of `HubPreviewCatalog.swift`, such as
+`dashboard` or `r07`, or set `TESATLAS_HUB_UI_PREVIEW=1`, with
+`TESATLAS_HUB_ONBOARDING_PREVIEW` naming a set-up page. The preview runs no Hub
+command and changes no file. Release builds do not contain it and ignore these
+variables.

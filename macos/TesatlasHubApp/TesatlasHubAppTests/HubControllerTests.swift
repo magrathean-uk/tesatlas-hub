@@ -5646,6 +5646,11 @@ final class HubControllerTests: XCTestCase {
         XCTAssertEqual(view.messageLabel.stringValue, "Could not prepare a pairing link. Check that Hub is running and try again.")
         XCTAssertTrue(view.pairButton.isEnabled)
 
+        backend.pairResult = .failure(HubPairingRefusal(message: "This Mac has no usable local network name."))
+        view.pairButton.performClick(nil)
+        XCTAssertEqual(view.messageLabel.stringValue, "This Mac has no usable local network name.",
+                       "what the owner can put right is named")
+
         view.setMutationsEnabled(false)
         XCTAssertFalse(view.pairButton.isEnabled)
     }
@@ -5762,7 +5767,7 @@ private extension HubVehicleCardActions {
 private extension HubNavigationActions {
     static let noOp = HubNavigationActions(select: { _ in }, diagnostics: {}, logs: {},
                                            serviceDetails: {}, importSource: {}, connectTesla: {},
-                                           accountMenu: { NSMenu() }, appearance: {})
+                                           accountMenu: { NSMenu() })
 }
 
 private final class CountingRunner: HubCommandRunning {

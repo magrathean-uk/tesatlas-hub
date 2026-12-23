@@ -427,7 +427,7 @@
 "hub.OnboardingWindowController.594.1923" = "Checking your Hub";
 "hub.OnboardingWindowController.595.1924" = "Migration complete";
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub is ready";
-"hub.OnboardingWindowController.602.1926" = "Your own Tesla telemetry collector, running privately on this Mac.";
+"hub.OnboardingWindowController.602.1926" = "Your own vehicle telemetry collector, running privately on this Mac.";
 "hub.OnboardingWindowController.604.1927" = "Set up a fresh Hub or bring your history over from the source application.";
 "hub.OnboardingWindowController.606.1928" = "Sign in with your Tesla owner account to start.";
 "hub.OnboardingWindowController.612.1931" = "Connect to your source application server to import its vehicle history.";
@@ -1040,8 +1040,10 @@
 "hub.OnboardingWindowController.migration_preparing_history" = "Preparing imported history…";
 "hub.activity.scope" = "Events since this app opened, newest first. Overview shows only the latest three. Hub service history is in Logs.";
 "hub.activity.session" = "This session";
-"hub.addressLookup.stopNotCancelled" = "Hub stopped, but the pending address lookup restart could not be cancelled. Saving an address lookup choice may start Hub again.";
 "hub.backup.changedPasswordNote" = "Saved. The schedule applies when the Hub restarts. Use the previous password for older backups.";
+"hub.backup.generatePassword" = "Generate…";
+"hub.backup.generatedPassword" = "Keep this password outside this Mac. Without it no backup opens.";
+"hub.backup.keepNote" = "On a network share or a disk that ignores ownership, the Hub removes no old backups, whatever Keep says.";
 "hub.backup.maint.editRefused" = "The backup settings could not be edited safely. The Hub configuration was left in place.";
 "hub.backup.maint.fileChanged" = "The earlier backup password file changed while it was being moved, so it was left in place. Open Backups again to try once more.";
 "hub.backup.maint.fileConflict" = "An earlier backup password file (backup-password beside the Hub configuration) differs from the password in the Keychain. The Keychain password is used; delete the file once you no longer need it.";
@@ -1053,11 +1055,17 @@
 "hub.backup.notification.body" = "Open Backup settings to review the failure.";
 "hub.backup.notification.title" = "Scheduled backup failed";
 "hub.backup.problem.passwordLineBreak" = "The recovery password must not end in a line break. Remove it and save again.";
+"hub.backup.retention.incomplete" = "Not all were removed as Keep says. Check the folder's space and permissions.";
+"hub.backup.retention.unprotected" = "None are removed: this folder is on a network share or a disk that ignores ownership. Delete old backups yourself.";
+"hub.backup.row.older" = "Older backups";
 "hub.backup.run.unconfirmed" = "The backup was interrupted or its result is unknown. The last good backup is unchanged.";
 "hub.backup.state.awaitingRestart" = "Saved. The running Hub keeps its earlier schedule until it restarts.";
 "hub.backup.state.unknown" = "These are the saved settings. Whether the running Hub already uses them is not reported.";
+"hub.backup.usePassword" = "Use Password";
 "hub.collection.windowDriveGrace" = "Finishing current drive";
 "hub.collection.windowDriveGraceUntil" = "Finishing current drive (ends by %1$@)";
+"hub.config.refusedByHub" = "Hub did not accept its configuration with this change, so nothing was changed.";
+"hub.config.unsupportedForm" = "Hub's configuration writes this setting in a form the app cannot change safely. Nothing was changed. Write the setting in its own table in config.toml, then try again.";
 "hub.dataRemoval.already_started" = "Delete Hub and Data has already started. Nothing was changed.";
 "hub.dataRemoval.deadline_nothing_deleted" = "Nothing was deleted. The Hub will not start at login. Try again in a few minutes.";
 "hub.dataRemoval.diagnostics_running" = "The Hub's diagnostics are running. Nothing was changed. Try again when they have finished.";
@@ -1188,6 +1196,7 @@
 "hub.pairing.invalid" = "This pairing link is invalid or expired. Create a new link and try again.";
 "hub.pairing.newLink" = "Create a new link";
 "hub.pairing.noLocalName" = "This Mac has no usable local network name. Set one in System Settings, General, Sharing, Local hostname.";
+"hub.pairing.noPrivateAddress" = "This Mac has no private IPv4 address that a phone could reach. Connect it to your home network, then try again.";
 "hub.pairing.notRunning" = "Start Hub before pairing a phone.";
 "hub.pairing.notServing" = "Hub restarted but did not confirm it is serving the local network identity: %1$@";
 "hub.pairing.outcome.dismissed" = "The pairing link was cleared from this window. Create a new link if you still need to pair a phone.";
@@ -1265,8 +1274,10 @@
 "hub.service.restart_help" = "Restart the background Hub service.";
 "hub.service.restart_unconfirmed" = "The restart could not be confirmed.";
 "hub.service.restarted_after_failure" = "The Hub was started again.";
+"hub.service.resume_failed" = "Hub was paused by this app and could not be started again: %1$@ Choose Start Hub.";
 "hub.service.sign_out_stop_failed" = "The Hub could not be stopped, so the account was not disconnected: %1$@";
 "hub.service.stop_disabled" = "The Hub will not start at login.";
+"hub.service.stop_not_cancelled" = "Hub stopped, but a restart that was still pending could not be cancelled, so Hub may start again when this app reopens.";
 "hub.settings.addressLookup.appliesAfterRestart" = "%1$@ · applies after restart";
 "hub.settings.addressLookup.detail" = "When on, positions are sent to %1$@.";
 "hub.settings.addressLookup.off" = "Off";
@@ -1303,6 +1314,7 @@
 "hub.sourceTakeover.refusal.invalid" = "The source application's stored login is not one Hub can take over. Sign in with Tesla instead.";
 "hub.sourceTakeover.refusal.keyMismatch" = "That encryption key does not open the source application's stored login. Enter the key again, or sign in with Tesla instead.";
 "hub.sourceTakeover.refusal.rows" = "The source database does not hold exactly one stored login. Sign in with Tesla instead.";
+"hub.sourceTakeover.refusal.sessionsHidden" = "This database user cannot see who else is connected, so Hub cannot tell whether the source application is stopped. Use the source application's own database user, then try again.";
 "hub.sourceTakeover.refusal.slotOccupied" = "Hub already has its own login; sign out first if you want to take over the source application's.";
 "hub.sourceTakeover.refusal.spent" = "Hub has already used that stored login once. Sign in with Tesla instead.";
 "hub.sourceTakeover.refusal.stillRunning" = "The source application is still connected to its database. Stop it and its dashboards, then try again.";

@@ -122,7 +122,7 @@ final class HubLocalizationTests: XCTestCase {
                 .sorted()
         }
         let english = try table("en").filter { $0.key.hasPrefix("hub.repairs.") }
-        XCTAssertEqual(english.count, 62)
+        XCTAssertEqual(english.count, 70)
         XCTAssertEqual(english["hub.repairs.title"], "History repairs")
         XCTAssertEqual(placeholders(try XCTUnwrap(english["hub.repairs.done.attested"])), ["%1$@", "%2$@"])
         let longLines = ["hub.repairs.title", "hub.repairs.intro", "hub.repairs.on.info",

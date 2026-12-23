@@ -427,7 +427,7 @@
 "hub.OnboardingWindowController.594.1923" = "Checking your Hub";
 "hub.OnboardingWindowController.595.1924" = "Migration complete";
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub is ready";
-"hub.OnboardingWindowController.602.1926" = "Your own Tesla telemetry collector, running privately on this Mac.";
+"hub.OnboardingWindowController.602.1926" = "Your own vehicle telemetry collector, running privately on this Mac.";
 "hub.OnboardingWindowController.604.1927" = "Set up a fresh Hub or bring your history over from the source application.";
 "hub.OnboardingWindowController.606.1928" = "Sign in with your Tesla owner account to start.";
 "hub.OnboardingWindowController.612.1931" = "Connect to your source application server to import its vehicle history.";

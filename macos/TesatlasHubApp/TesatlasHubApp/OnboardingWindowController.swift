@@ -540,8 +540,8 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
                case HubActionError.lifecycleRefused(.busy(.reconcile)) = error {
                 // Launch-time reconciliation is short and runs by itself: this waits for it
                 // instead of reporting a failure.
-                self.controller.lifecycle.whenIdle {
-                    DispatchQueue.main.async { [weak self] in self?.resumeTakeover(thenVerify: shouldAutoVerify) }
+                self.controller.lifecycle.whenIdle { [weak self] in
+                    DispatchQueue.main.async { self?.resumeTakeover(thenVerify: shouldAutoVerify) }
                 }
                 return
             }
@@ -952,7 +952,7 @@ final class OnboardingWindowController: NSWindowController, NSWindowDelegate, NS
     private var pageSubtitle: String {
         switch state.route {
         case .welcome:
-            return HubL10n.text("hub.OnboardingWindowController.602.1926", fallback: "Your own Tesla telemetry collector, running privately on this Mac.")
+            return HubL10n.text("hub.OnboardingWindowController.602.1926", fallback: "Your own vehicle telemetry collector, running privately on this Mac.")
         case .choose:
             return HubL10n.text("hub.OnboardingWindowController.604.1927", fallback: "Set up a fresh Hub or bring your history over from the source application.")
         case .provider:

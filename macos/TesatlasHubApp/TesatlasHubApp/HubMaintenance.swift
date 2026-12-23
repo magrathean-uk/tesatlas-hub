@@ -24,6 +24,8 @@ protocol HubMaintenanceBackend: AnyObject {
                             completion: @escaping (Result<HubBackupSchedule, Error>) -> Void)
     func readBackupStatus(completion: @escaping (Result<HubBackupStatus, Error>) -> Void)
     func backUpNow(completion: @escaping (HubBackupRunState) -> Void)
+    /// A new random recovery password from the Hub program. It is never logged or written.
+    func generateBackupPassword(completion: @escaping (Result<String, Error>) -> Void)
     func listPairedDevices(completion: @escaping (Result<[HubPairedDevice], Error>) -> Void)
     func revokeDevice(_ id: UUID, completion: @escaping (Result<Void, Error>) -> Void)
     /// Pair a phone (DEC-152): sets up the LAN TLS identity when missing, then one
@@ -39,6 +41,10 @@ extension HubMaintenanceBackend {
     func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?,
                             completion: @escaping (Result<HubBackupSchedule, Error>) -> Void) {
         completion(saveBackupSchedule(schedule, password: password))
+    }
+
+    func generateBackupPassword(completion: @escaping (Result<String, Error>) -> Void) {
+        completion(.failure(HubMaintenanceError.unreadableReport))
     }
 
     func pairPhone(completion: @escaping (Result<HubPairingInvitation, Error>) -> Void) {
@@ -112,6 +118,8 @@ protocol HubBackupPasswordStore: AnyObject {
     func compare(_ password: [UInt8], account: String) throws -> HubBackupPasswordComparison
     /// Whether the item for `account` holds a password the service can use.
     func hasPassword(account: String) throws -> Bool
+    /// A new random password, which is saved nowhere.
+    func generate() throws -> String
 }
 
 /// The bundled service binary keeps the item (DEC-123, option A): the app runs
@@ -157,6 +165,15 @@ final class HubServiceBackupPasswordStore: HubBackupPasswordStore {
         case "missing": return false
         default: throw HubMaintenanceError.unreadableReport
         }
+    }
+
+    /// The one line `generate-backup-password` prints: eight groups of four characters.
+    func generate() throws -> String {
+        let password = try run(["generate-backup-password"], nil).get().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard password.range(of: "^[A-Z2-7]{4}(-[A-Z2-7]{4}){7}$", options: .regularExpression) != nil else {
+            throw HubMaintenanceError.unreadableReport
+        }
+        return password
     }
 
     private func outcome(_ action: String, account: String, password: [UInt8]?) throws -> String {
@@ -461,8 +478,12 @@ final class HubControllerMaintenance: HubMaintenanceBackend {
         performBackupSettingsWork({ self.saveBackupSchedule(schedule, password: password) }, completion: completion)
     }
 
-    private func performBackupSettingsWork(_ work: @escaping () -> Result<HubBackupSchedule, Error>,
-                                           completion: @escaping (Result<HubBackupSchedule, Error>) -> Void) {
+    func generateBackupPassword(completion: @escaping (Result<String, Error>) -> Void) {
+        performBackupSettingsWork({ Result { try self.passwordStore.generate() } }, completion: completion)
+    }
+
+    private func performBackupSettingsWork<Value>(_ work: @escaping () -> Result<Value, Error>,
+                                                  completion: @escaping (Result<Value, Error>) -> Void) {
         Self.backupSettingsQueue.async {
             let result = work()
             DispatchQueue.main.async { completion(result) }

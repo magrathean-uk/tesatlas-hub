@@ -2382,9 +2382,9 @@ struct HubSourceTakeoverRefusal: LocalizedError, Equatable {
 
     /// Codes the M09-T04 contract reports; anything else reads as `takeover_failed`.
     static let knownCodes = [
-        "source_still_running", "source_token_key_mismatch", "source_token_invalid",
-        "source_token_row_missing", "source_token_rows_ambiguous", "slot_occupied",
-        "fresh_sign_in_required", "refresh_token_spent"
+        "source_still_running", "source_sessions_hidden", "source_token_key_mismatch",
+        "source_token_invalid", "source_token_row_missing", "source_token_rows_ambiguous",
+        "slot_occupied", "fresh_sign_in_required", "refresh_token_spent"
     ]
 
     static func from(_ error: Error) -> HubSourceTakeoverRefusal {
@@ -2397,6 +2397,8 @@ struct HubSourceTakeoverRefusal: LocalizedError, Equatable {
         switch code {
         case "source_still_running":
             return HubL10n.text("hub.sourceTakeover.refusal.stillRunning", fallback: "The source application is still connected to its database. Stop it and its dashboards, then try again.")
+        case "source_sessions_hidden":
+            return HubL10n.text("hub.sourceTakeover.refusal.sessionsHidden", fallback: "This database user cannot see who else is connected, so Hub cannot tell whether the source application is stopped. Use the source application's own database user, then try again.")
         case "source_token_key_mismatch":
             return HubL10n.text("hub.sourceTakeover.refusal.keyMismatch", fallback: "That encryption key does not open the source application's stored login. Enter the key again, or sign in with Tesla instead.")
         case "source_token_invalid":
@@ -8988,7 +8990,7 @@ struct HubFleetRefusal: LocalizedError, Equatable {
             return HubL10n.text("hub.fleetSetup.refusal.collectorRunning", fallback: "Hub's collector did not stop in time. Try again.")
         case "setup_input_invalid", "sign_in_settings_invalid":
             return HubL10n.text("hub.fleetSetup.refusal.settings", fallback: "Hub refused these details. Check the client ID, region and redirect URI, then try again.")
-        case "sign_in_binding_invalid":
+        case "sign_in_binding_invalid", "sign_in_state_mismatch":
             return HubL10n.text("hub.fleetSetup.refusal.binding", fallback: "This Tesla sign-in is no longer the current one. Sign in with Tesla again.")
         case "sign_in_expired":
             return HubL10n.text("hub.fleetSetup.refusal.expired", fallback: "The Tesla sign-in took longer than 10 minutes. Sign in with Tesla again.")
@@ -9405,8 +9407,8 @@ extension HubController {
         }
     }
 
-    /// Redeems the code of a begun Fleet sign-in (`setup-fleet --all-vehicles`, six keys with the
-    /// binding). The redeem lists the cars, a request Tesla bills: it runs only with the owner's
+    /// Redeems the code of a begun Fleet sign-in (`setup-fleet --all-vehicles`, seven keys with the
+    /// binding and the state). The redeem lists the cars, a request Tesla bills: it runs only with the owner's
     /// consent on record. The client secret goes only to standard input and is wiped after it. Collection
     /// is not switched on here. The completion runs on the main queue.
     func redeemFleetSignIn(_ attempt: HubFleetSignInAttempt, code: String, clientSecret: HubFleetSecret,
@@ -9557,7 +9559,8 @@ extension HubController {
             ("clientSecret", .secret(clientSecret)),
             ("code", .text(code)),
             ("redirectUri", .text(attempt.application.redirectURI)),
-            ("region", .text(attempt.application.region.rawValue))
+            ("region", .text(attempt.application.region.rawValue)),
+            ("state", .text(attempt.flow.state))
         ], refusal: "sign_in_settings_invalid")
     }
 

@@ -204,8 +204,9 @@ final class DeviceListView: NSView {
             switch result {
             case let .success(invitation):
                 self.showPairingLink(invitation)
-            case .failure:
-                self.showMessage(HubL10n.text("hub.pairing.failed", fallback: "Could not prepare a pairing link. Check that Hub is running and try again."), isError: true)
+            case let .failure(error):
+                // A reason the owner can put right on this Mac is shown as it is.
+                self.showMessage((error as? HubPairingRefusal)?.message ?? HubL10n.text("hub.pairing.failed", fallback: "Could not prepare a pairing link. Check that Hub is running and try again."), isError: true)
             }
         }
     }

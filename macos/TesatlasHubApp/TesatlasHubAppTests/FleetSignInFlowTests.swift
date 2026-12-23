@@ -127,7 +127,8 @@ final class FleetSignInFlowTests: XCTestCase {
         XCTAssertEqual(Array(redeem.arguments.suffix(2)), ["setup-fleet", "--all-vehicles"])
         XCTAssertEqual(try Self.object(redeem.stdin), [
             "code": Self.code, "redirectUri": Self.redirect, "clientId": Self.clientID,
-            "clientSecret": Self.secret, "region": "eu", "binding": fixture.runner.binding
+            "clientSecret": Self.secret, "region": "eu", "binding": fixture.runner.binding,
+            "state": flow.state
         ])
 
         // The last page: the car and the accepted figures; nothing is polled until Start Collecting.
@@ -991,6 +992,8 @@ final class FleetSignInFlowTests: XCTestCase {
             HubFleetRefusal.from(HubActionError.commandExited(1, text)).localizedDescription
         }
         XCTAssertEqual(message("sign_in_binding_invalid: the binding is not the newest attempt"),
+                       "This Tesla sign-in is no longer the current one. Sign in with Tesla again.")
+        XCTAssertEqual(message("sign_in_state_mismatch: the answer did not belong to this sign-in"),
                        "This Tesla sign-in is no longer the current one. Sign in with Tesla again.")
         XCTAssertEqual(message("fleet_scope_missing_vehicle_location: the grant lacks vehicle_location"),
                        "Tesla did not grant vehicle information and vehicle location. Sign in with Tesla again and allow both on Tesla's consent page.")

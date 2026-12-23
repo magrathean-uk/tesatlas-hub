@@ -145,6 +145,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         editMenu.addItem(withTitle: HubL10n.text("hub.AppDelegate.89.28", fallback: "Delete"), action: #selector(NSText.delete(_:)), keyEquivalent: "")
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: HubL10n.text("hub.AppDelegate.91.29", fallback: "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        // The first responder answers: the log page's text view opens its own find bar.
+        let find = editMenu.addItem(withTitle: HubL10n.text("hub.logs.find", fallback: "Find…"), action: #selector(NSResponder.performTextFinderAction(_:)), keyEquivalent: "f")
+        find.tag = NSTextFinder.Action.showFindInterface.rawValue
 
         let fileItem = NSMenuItem()
         let fileMenu = NSMenu(title: HubL10n.text("hub.AppDelegate.94.31", fallback: "File"))
