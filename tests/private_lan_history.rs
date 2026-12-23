@@ -8,8 +8,9 @@
 //! The refusals run the same binary against each listener it must refuse.
 //!
 //! The namespace test re-executes itself under `unshare -Urn`. Where
-//! unprivileged user namespaces are unavailable it is skipped with a note,
-//! unless `TESATLAS_HUB_REQUIRE_NETNS` is set, when it fails instead.
+//! unprivileged user namespaces are unavailable it fails: the test harness
+//! counts an early return as a pass and hides its output. Setting
+//! `TESATLAS_HUB_ALLOW_SKIPPED_TESTS` accepts a run without it.
 
 #![cfg(target_os = "linux")]
 
@@ -34,7 +35,7 @@ use sha2::{Digest, Sha256};
 type TlsTable<'a> = Option<(&'a Path, &'a Path, &'a str)>;
 
 const INNER: &str = "TESATLAS_HUB_PRIVATE_LAN_INNER";
-const REQUIRE: &str = "TESATLAS_HUB_REQUIRE_NETNS";
+const ALLOW_SKIPPED: &str = "TESATLAS_HUB_ALLOW_SKIPPED_TESTS";
 const LAN_IP: &str = "10.77.0.2";
 const LAN_PORT: u16 = 8443;
 
@@ -52,8 +53,8 @@ fn inside_namespace(test: &str) -> bool {
         .is_ok_and(|status| status.success());
     if !usable {
         assert!(
-            std::env::var_os(REQUIRE).is_none(),
-            "unprivileged network namespaces are unavailable and {REQUIRE} is set"
+            std::env::var_os(ALLOW_SKIPPED).is_some(),
+            "{test} needs unprivileged network namespaces; allow them, or set {ALLOW_SKIPPED} to go without it"
         );
         eprintln!("skipped {test}: unprivileged network namespaces are unavailable");
         return false;

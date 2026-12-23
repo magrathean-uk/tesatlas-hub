@@ -18,7 +18,8 @@
 //! issuer confirmation, and loopback Tesla doubles for the token exchange,
 //! the Owner API and the stream. The window issuer runs here, with the
 //! library's issuer and an in-memory anchor. Every proxy variable points at a
-//! counting endpoint, so any other connection the binary tries is counted.
+//! counting endpoint, so any other HTTP request the binary tries is counted;
+//! the stream follows no proxy and has its own double, which counts too.
 #![cfg(target_os = "macos")]
 
 #[path = "support/serve_child.rs"]
@@ -75,7 +76,7 @@ fn short_tempdir() -> TempDir {
 }
 
 /// Counts every connection on loopback and never answers: every proxy
-/// variable points here, so nothing the binary tries leaves the Mac.
+/// variable points here, so no HTTP request the binary tries leaves the Mac.
 fn counting_endpoint() -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let address = format!("http://{}", listener.local_addr().expect("address"));
@@ -434,7 +435,6 @@ impl Hub {
                 break status;
             }
             if started.elapsed() > SERVE_START_LIMIT {
-                serve.stop(SERVE_START_LIMIT);
                 panic!("{label}: a Hub that must be refused kept serving");
             }
             std::thread::sleep(Duration::from_millis(100));

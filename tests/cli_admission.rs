@@ -57,9 +57,38 @@ fn an_aborted_journey_stops_and_reaps_its_child() {
     assert!(matches!(reaped, Err(rustix::io::Errno::CHILD)));
 }
 
+/// A stand-in for the service: it ends with `status` on SIGTERM. Returned once
+/// it has set its handler, so that the signal cannot arrive too early.
+fn stand_in_service(status: i32) -> ServeChild {
+    let child = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(format!("trap 'exit {status}' TERM; echo ready; while :; do sleep 0.1; done"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut serve = ServeChild(child);
+    let mut ready = [0; 6];
+    serve.0.stdout.as_mut().unwrap().read_exact(&mut ready).unwrap();
+    assert_eq!(&ready, b"ready\n");
+    serve
+}
+
+#[test]
+fn stopping_a_journey_fails_when_its_child_ended_early_or_uncleanly() {
+    let limit = Duration::from_secs(5);
+    let unclean = stand_in_service(3);
+    assert!(std::panic::catch_unwind(move || unclean.stop(limit)).is_err());
+
+    let mut ended = ServeChild(Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap());
+    while ended.try_wait().unwrap().is_none() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(std::panic::catch_unwind(move || ended.stop(limit)).is_err());
+}
+
 #[test]
 fn a_stopped_journey_has_already_reaped_its_child() {
-    let serve = ServeChild(Command::new("/bin/sleep").arg("30").spawn().unwrap());
+    let serve = stand_in_service(0);
     let pid = serve.pid();
     serve.stop(Duration::from_secs(5));
     assert!(matches!(
@@ -930,6 +959,11 @@ mod source_takeover {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         const SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
+        // The command opens the vault before it contacts the source. On a Mac
+        // that waits for Time Machine's exclusion of the secrets folder, two
+        // `tmutil` runs of up to 30 s each, and often takes over 10 s. The
+        // connection itself then has 10 s.
+        const FINISH_LIMIT: Duration = Duration::from_secs(90);
         for (opt_in, option, reply) in [
             (false, "", b'N'),
             (true, "", b'N'),
@@ -949,7 +983,7 @@ mod source_takeover {
                 hub.run(&args, &input())
             });
             let mut headers = Vec::new();
-            let output = tokio::time::timeout(Duration::from_secs(10), async {
+            let output = tokio::time::timeout(FINISH_LIMIT, async {
                 loop {
                     tokio::select! {
                         result = &mut command => break result.unwrap(),
@@ -978,7 +1012,11 @@ mod source_takeover {
                     assert_eq!(headers[1], SSL_REQUEST);
                 }
             } else {
-                assert_eq!(headers, [SSL_REQUEST]);
+                // `localhost` may resolve to `::1` as well; the source is then
+                // probed before the verified connection. Every connection stops
+                // at the SSL request, which carries no user or password.
+                assert!(matches!(headers.len(), 1 | 2), "{} connections", headers.len());
+                assert!(headers.iter().all(|header| *header == SSL_REQUEST));
                 assert!(stderr(&output).contains("sslmode=verify-full"));
                 assert!(stderr(&output).contains("SSH tunnel"));
             }
@@ -1349,6 +1387,20 @@ fn folder_snapshot(folder: &Path) -> Vec<(String, u32, Vec<u8>)> {
     entries
 }
 
+/// A temporary folder below which only this account and root can write, by its
+/// resolved path, since the journal follows no link and a Mac's own lies behind
+/// `/var`. Where the system's is a shared `/tmp`, the build's own is used.
+fn unshared_temp_base() -> PathBuf {
+    let shared = |folder: &Path| {
+        fs::metadata(folder).is_ok_and(|metadata| metadata.permissions().mode() & 0o002 != 0)
+    };
+    [std::env::temp_dir(), PathBuf::from(env!("CARGO_TARGET_TMPDIR"))]
+        .into_iter()
+        .filter_map(|base| base.canonicalize().ok())
+        .find(|base| !base.ancestors().any(shared))
+        .expect("no private temporary folder; set TMPDIR to one")
+}
+
 /// M09-T21 R2: with the development variables set, the verb creates and
 /// changes nothing in a usable journal folder, and an unusable one does not
 /// turn its answer into a journal error.
@@ -1360,7 +1412,7 @@ fn setup_fleet_figures_leave_the_development_journal_alone() {
     // the short socket folder (possibly under `/tmp`) need not be.
     let private = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()
+        .tempdir_in(unshared_temp_base())
         .expect("private folder");
     let journal = private.path().join("journal");
     fs::create_dir(&journal).expect("journal folder");
@@ -1542,11 +1594,9 @@ fn while_serving(hub: &Hub, label: &str, work: impl FnOnce()) {
         assert!(started.elapsed() < Duration::from_secs(90), "{label}: serve did not answer: {}", serve_log());
         std::thread::sleep(Duration::from_millis(200));
     }
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    // Work that fails drops `serve`, which ends it, and reports its own panic.
+    work();
     serve.stop(Duration::from_secs(90));
-    if let Err(panic) = outcome {
-        std::panic::resume_unwind(panic);
-    }
 }
 
 /// The fixture the Mac app's Fleet refusal test parses: every line below,

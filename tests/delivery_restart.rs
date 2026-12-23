@@ -2,8 +2,10 @@
 #![forbid(unsafe_code)]
 
 //! Journey 2, delivery and restart (M04-T02): interrupt before commit, interrupt
-//! after commit and before acknowledgement, collector and Hub restart, network
-//! loss, and a storage limit reached with an honest failure.
+//! after commit and before acknowledgement, collector and Hub restart, a gap
+//! between deliveries, and a storage limit reached with an honest failure. A
+//! lost network is not covered here: no poll can fail at this boundary. The
+//! collector's own tests (`collector_resilience`) cut its connections.
 //!
 //! The tests drive the Hub's durable boundary through its public API: the one
 //! transaction the collector's tick opens for an observation and its lifecycle
@@ -551,24 +553,23 @@ fn hub_killed_mid_drive_resumes_from_its_durable_state() {
 }
 
 #[test]
-fn network_loss_writes_nothing_and_collection_resumes_without_a_duplicate_or_a_loss() {
+fn hub_reopened_in_a_gap_mid_drive_changes_nothing_and_the_drive_closes_once() {
     let root = private_root();
     let sequence = drive_sequence();
     let store = HubStore::initialize(hub_dir(root.path())).expect("store");
     let identity = identify(&store);
-    deliver(&store, &identity, &sequence[0]).expect("before the loss");
-    deliver(&store, &identity, &sequence[1]).expect("before the loss");
+    deliver(&store, &identity, &sequence[0]).expect("before the gap");
+    deliver(&store, &identity, &sequence[1]).expect("before the gap");
     let before = durable_state(&store, &identity);
 
-    // While the network is down every poll fails and the collector has nothing
-    // to deliver, so it makes no call: the Hub's durable state does not move.
-    assert_eq!(durable_state(&store, &identity), before);
+    // The Hub closes and opens again while nothing is delivered and the drive
+    // is still open: neither the start nor registering again changes its state.
     drop(store);
-    let store = HubStore::initialize(hub_dir(root.path())).expect("reopen during the loss");
+    let store = HubStore::initialize(hub_dir(root.path())).expect("reopen in the gap");
     let identity = identify(&store);
     assert_eq!(durable_state(&store, &identity), before);
 
-    // The network returns: the delivery after the gap lands once, and the drive
+    // Deliveries resume: the one after the gap lands once, and the drive
     // that spans the gap closes once with every snapshot, none duplicated.
     for item in &sequence[2..] {
         assert!(deliver(&store, &identity, item).expect("resume").append.inserted);
