@@ -1004,18 +1004,19 @@ mod source_takeover {
             // Stop before authentication. Only an opted-in N permits protocol 3.0 startup.
             assert_refused(&output, "source_token_read_failed");
             assert_secret_free(&output);
-            if opt_in && option.is_empty() {
+            if opt_in && option.is_empty() && reply == b'N' {
                 assert_eq!(headers.len(), 2);
-                if reply == b'N' {
-                    assert_eq!(&headers[1][4..], &[0, 3, 0, 0]);
-                } else {
-                    assert_eq!(headers[1], SSL_REQUEST);
-                }
+                assert_eq!(&headers[1][4..], &[0, 3, 0, 0]);
+            } else if opt_in && option.is_empty() {
+                // The probe, the verified connection, and one more probe that
+                // tells a server that declines TLS from one that failed.
+                assert_eq!(headers.len(), 3);
+                assert!(headers.iter().all(|header| *header == SSL_REQUEST));
             } else {
                 // `localhost` may resolve to `::1` as well; the source is then
                 // probed before the verified connection. Every connection stops
                 // at the SSL request, which carries no user or password.
-                assert!(matches!(headers.len(), 1 | 2), "{} connections", headers.len());
+                assert!(matches!(headers.len(), 1..=3), "{} connections", headers.len());
                 assert!(headers.iter().all(|header| *header == SSL_REQUEST));
                 assert!(stderr(&output).contains("sslmode=verify-full"));
                 assert!(stderr(&output).contains("SSH tunnel"));
