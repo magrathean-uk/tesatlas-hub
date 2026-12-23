@@ -134,6 +134,10 @@ pub enum CatchUp {
     /// The overlay carries what is outstanding. `steps` live steps were
     /// published by this call; `live_sequence` is where the head stands.
     Serving { steps: u32, live_sequence: u64 },
+    /// As `Serving` for the drives and charges, but a table the overlay does
+    /// not carry (software updates, vehicle states, the car, settings) changed
+    /// since the head was built: only a new head brings those rows to the App.
+    ServingSessions { steps: u32, live_sequence: u64 },
     /// What is outstanding is not something a step can carry: fold into a new
     /// head.
     Fold(FoldCause),
@@ -143,7 +147,7 @@ impl CatchUp {
     /// Whether this call published at least one live step: news for the
     /// Apps that wait, whatever the read model's own refresh did.
     pub fn published_steps(self) -> bool {
-        matches!(self, Self::Serving { steps, .. } if steps > 0)
+        matches!(self, Self::Serving { steps, .. } | Self::ServingSessions { steps, .. } if steps > 0)
     }
 
     /// The scheduler's view of this result.
@@ -151,6 +155,7 @@ impl CatchUp {
         match self {
             Self::Unavailable => OverlayState::Unavailable,
             Self::Serving { .. } => OverlayState::Serving,
+            Self::ServingSessions { .. } => OverlayState::ServingSessions,
             Self::Fold(cause) => OverlayState::FoldRequired(cause),
         }
     }
@@ -211,6 +216,23 @@ fn log_pending_fold(
         }
     }
     Ok(())
+}
+
+/// The tables no live step carries that changed between the source the served
+/// head was built from and the one the history view reflects, by name. Empty
+/// while no view leads. Read from the two stored checkpoints on every turn, so
+/// a restart loses nothing, and the import that builds the next head ends it.
+///
+/// `addresses` is not listed: a published session brings the addresses it
+/// names, and nearly every new drive adds one. Checkpoints that cannot be
+/// compared are not judged here: the refresh leaves those to a full import.
+fn tables_behind_head(hub: &HubStore, vehicle_id: Uuid) -> Result<Vec<String>, OverlayError> {
+    let Some((binding, view)) = hub.history_refresh_basis(vehicle_id)? else { return Ok(Vec::new()) };
+    let Some(head) = hub.history_position_checkpoint(&binding)? else { return Ok(Vec::new()) };
+    let addresses = crate::source_db_schema::SourceTable::Addresses.name();
+    let mut tables = view.refresh_changes(&head).map_or_else(Vec::new, |changes| changes.tables);
+    tables.retain(|table| table.as_str() != addresses);
+    Ok(tables)
 }
 
 /// The base a request names, and the head the Hub serves now.
@@ -481,6 +503,9 @@ struct Work {
     route_stamps: HashMap<i64, u64>,
     charges: Vec<(i64, String)>,
     samples: Vec<(i64, i64, String)>,
+    /// A table no step carries changed since the head: see
+    /// [`tables_behind_head`].
+    tables_behind: bool,
 }
 
 impl LiveOverlay {
@@ -618,7 +643,18 @@ impl LiveOverlay {
                 return Ok(Plan::Done(CatchUp::Fold(cause)));
             }
             OverlayState::Unavailable => return Ok(Plan::Done(CatchUp::Unavailable)),
-            OverlayState::Serving => {}
+            OverlayState::Serving | OverlayState::ServingSessions => {}
+        }
+        // Said, not folded: a fold would hold back every live step until the
+        // rebuild ends, and the steps of this head are not in doubt.
+        let behind = tables_behind_head(hub, vehicle_id)?;
+        let tables_behind = !behind.is_empty();
+        if tables_behind {
+            tracing::info!(
+                %vehicle_id,
+                tables = ?behind,
+                "live sync does not carry these changed tables; a new head is needed"
+            );
         }
         let nothing = |car_id: i64| Work {
             identity: identity.clone(),
@@ -628,6 +664,7 @@ impl LiveOverlay {
             route_stamps: HashMap::new(),
             charges: Vec::new(),
             samples: Vec::new(),
+            tables_behind,
         };
         let Some(mut sessions) = hub.live_overlay_sessions(vehicle_id)? else {
             // Nothing is ahead of the head; an interrupted earlier turn may
@@ -750,6 +787,7 @@ impl LiveOverlay {
             route_stamps: routes,
             charges,
             samples,
+            tables_behind,
         };
         Self::unless_unsignable(&store, vehicle_id, commitment_unknown, work)
     }
@@ -921,7 +959,11 @@ impl LiveOverlay {
         }
         drop(sent);
         let live_sequence = store.head(vehicle_id)?.map_or(0, |head| head.live_position);
-        Ok(CatchUp::Serving { steps, live_sequence })
+        Ok(if work.tables_behind {
+            CatchUp::ServingSessions { steps, live_sequence }
+        } else {
+            CatchUp::Serving { steps, live_sequence }
+        })
     }
 
     // -- The reader side, for the routes. ------------------------------------
@@ -1090,5 +1132,173 @@ mod slot_tests {
         slot.wake_catch_up();
         assert_eq!(woken.try_recv(), Ok(()));
         assert!(woken.try_recv().is_err(), "one queued request covers both");
+    }
+}
+
+/// Changes of the small tables no live step carries, through a real store,
+/// served head and catch-up; the two source checkpoints are synthetic.
+#[cfg(test)]
+mod table_change_tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::runtime::history_rebuild::{PackCatchUp, pack_catch_up};
+
+    /// Nothing here lists a session, so the recorder is never asked for one.
+    struct NoSessions;
+
+    impl RouteSource for NoSessions {
+        async fn sessions(&self, _drive_ids: Vec<i64>, _charge_ids: Vec<i64>) -> Result<LiveSessionRows, String> {
+            Err("no session changed".to_owned())
+        }
+    }
+
+    struct Fixture {
+        store: HubStore,
+        key: CursorKey,
+        binding: ProjectionBinding,
+        run_id: Uuid,
+        /// The source checkpoint the served head was built from.
+        checkpoint: Value,
+        overlay: LiveOverlay,
+        _temp: tempfile::TempDir,
+    }
+
+    impl Fixture {
+        /// A store serving the head of one committed import.
+        fn new() -> Self {
+            let temp = crate::private_tempdir().expect("private test root");
+            let store = HubStore::initialize(temp.path().join("store")).expect("store");
+            let key = CursorKey::from_bytes([0x2a; 32]);
+            let gate = store.try_acquire_publication_gate().expect("gate");
+            let (binding, candidate) =
+                crate::sync::physical_fragments::tests::public_admission_candidate_fixture_for_source_and_sequence(
+                    &temp.path().join("head"),
+                    &store,
+                    &key,
+                    1,
+                    "table-changes",
+                    1,
+                );
+            let head = store.stage_pending_physical_v3_admission(&gate, candidate).expect("served head");
+            drop(gate);
+            let (run_id, generation) = (Uuid::from_u128(0x51), Uuid::from_u128(0x52));
+            let digest = Sha256Digest::of_bytes(b"synthetic kept archive").to_string();
+            let kept = json!({
+                "stage": digest,
+                "source": "",
+                "archive": {"generation": generation, "format": 1, "digest": digest, "bytes": 1, "decoded_bytes": 1},
+            });
+            let checkpoint = serde_json::to_value(crate::source_db_reader::handback_checkpoints(4, 3).0).expect("checkpoint");
+            let overlay = LiveOverlay::open(&temp.path().join("overlay")).expect("overlay");
+            let fixture = Self { store, key, binding, run_id, checkpoint, overlay, _temp: temp };
+            fixture.put("physical_v3_kept", &kept);
+            fixture.put(
+                "physical_v3_import_revision",
+                &json!({"run_id": run_id, "kept": generation, "head": head.snapshot_id}),
+            );
+            fixture.put(
+                "history_position_checkpoint",
+                &json!({
+                    "run_id": run_id, "binding": fixture.binding, "kept": kept, "checkpoint": fixture.checkpoint,
+                }),
+            );
+            fixture
+        }
+
+        fn put(&self, record: &str, value: &Value) {
+            self.store
+                .open()
+                .expect("catalogue")
+                .execute(
+                    "INSERT OR REPLACE INTO hub_metadata(key, value) VALUES (?1, ?2)",
+                    [format!("{record}:{}", self.binding.vehicle_id), value.to_string()],
+                )
+                .expect("store the record");
+        }
+
+        /// The incremental refresh found one more row in each of `tables` and
+        /// no changed drive or charge.
+        fn refresh(&self, tables: &[&str], superseded: bool) {
+            let mut checkpoint = self.checkpoint.clone();
+            let mut found = BTreeSet::new();
+            for list in ["tables", "value_tables"] {
+                for table in checkpoint["basis"][list].as_array_mut().expect("table digests") {
+                    let name = table["table"].as_str().expect("table name").to_owned();
+                    if tables.contains(&name.as_str()) {
+                        table["rows"] = json!(table["rows"].as_u64().expect("row count") + 1);
+                        found.insert(name);
+                    }
+                }
+            }
+            assert_eq!(found.len(), tables.len(), "every table is part of the refresh basis: {found:?}");
+            self.put(
+                "history_refresh_view",
+                &json!({
+                    "binding": self.binding, "checkpoint": checkpoint, "superseded": superseded,
+                    "drives": [], "charges": [], "revision": self.run_id,
+                    "changed": {"drives": [], "charges": [], "removed_drives": [], "removed_charges": []},
+                }),
+            );
+        }
+
+        async fn catch_up(&self) -> CatchUp {
+            self.overlay
+                .catch_up(&self.store, &self.key, self.binding.vehicle_id, &NoSessions, 1_000)
+                .await
+                .expect("catch-up")
+        }
+    }
+
+    const CURRENT: CatchUp = CatchUp::Serving { steps: 0, live_sequence: 0 };
+    const BEHIND: CatchUp = CatchUp::ServingSessions { steps: 0, live_sequence: 0 };
+
+    /// One software update and one vehicle state, and nothing else: no live
+    /// step carries them, so the turn asks for a new head, also when every
+    /// paired App is on live sync, and does not pause the steps for it.
+    #[tokio::test]
+    async fn one_update_and_one_state_alone_ask_for_a_new_head() {
+        let fixture = Fixture::new();
+        assert_eq!(fixture.catch_up().await, CURRENT, "nothing changed since the head");
+
+        fixture.refresh(&["updates", "states"], false);
+        assert!(fixture.store.history_refresh_view_is_ahead(fixture.binding.vehicle_id).expect("view"));
+        assert_eq!(
+            tables_behind_head(&fixture.store, fixture.binding.vehicle_id).expect("tables"),
+            ["states", "updates"]
+        );
+        // Every turn says so until a new head is built, not only the first.
+        for _ in 0..2 {
+            let caught_up = fixture.catch_up().await;
+            assert_eq!(caught_up, BEHIND);
+            assert_eq!(pack_catch_up(caught_up.overlay_state(), false), PackCatchUp::PublishHead);
+        }
+        let pending = lock(&fixture.overlay.inner.writer).rotation_requested(fixture.binding.vehicle_id).expect("rotation");
+        assert!(pending.is_none(), "live steps go on while the rebuild waits");
+
+        // The full import reconciled the read model: the view leads no more.
+        fixture.refresh(&["updates", "states"], true);
+        assert_eq!(fixture.catch_up().await, CURRENT);
+    }
+
+    #[tokio::test]
+    async fn a_car_or_setting_asks_for_a_new_head_and_an_address_does_not() {
+        let fixture = Fixture::new();
+        for table in ["cars", "car_settings", "settings"] {
+            fixture.refresh(&[table], false);
+            assert_eq!(fixture.catch_up().await, BEHIND, "{table}");
+        }
+        // A session brings the addresses it names; a new one starts no rebuild.
+        fixture.refresh(&["addresses"], false);
+        let caught_up = fixture.catch_up().await;
+        assert_eq!(caught_up, CURRENT);
+        assert_eq!(pack_catch_up(caught_up.overlay_state(), false), PackCatchUp::LiveOverlay);
+    }
+
+    /// Steps published in the same turn still wake the waiting Apps.
+    #[test]
+    fn steps_count_as_published_while_other_tables_are_behind() {
+        assert!(CatchUp::ServingSessions { steps: 1, live_sequence: 1 }.published_steps());
+        assert!(!BEHIND.published_steps());
     }
 }
