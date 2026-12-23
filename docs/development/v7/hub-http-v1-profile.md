@@ -18,8 +18,10 @@ require their own evidence.
 - Sync `hub-sync-v1@1.5.0`, the live overlay, is served while the Hub refreshes
   its history from a saved source. Any other Hub answers its selector with an
   empty 406.
-- Sync `hub-sync-v1@1.6.0` (pack bundle), `1.7.0` (live wait), `1.8.0` and `1.9.0`
-  (stable chunks) are served to a client that selects them.
+- Sync `hub-sync-v1@1.6.0` (pack bundle), `1.7.0` (live wait) and `1.9.0` (stable
+  chunks) are served to a client that selects them.
+- Sync `hub-sync-v1@1.8.0`, the earlier selector for stable chunks, gets an empty 406
+  for every history that holds more than the three root rows.
 
 The profile files of sync 1.5.0 to 1.9.0 still carry the status `candidate`: it
 records that client acceptance is open, not that the Hub does not serve them.

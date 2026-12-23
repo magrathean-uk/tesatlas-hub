@@ -19,10 +19,11 @@ Review these properties when changing the integration:
 - Verify the expected Hub identity before sending a saved bearer, including during rotation.
 - Preserve certificate and hostname validation when TLS is used. Check configured pins on the active connection before sending credentials or invitation content.
 - Reject redirects and bound response parsing, polling and concurrent requests.
+- When an entry is removed or paired again, revoke the device that is no longer used, after the new credential is saved.
 - Keep invitation material transient and sensitive data out of diagnostics, fixtures and public reports.
 - Preserve the public HTTP and read-only sensor boundaries. There are no vehicle commands, Tesla credentials or private collector calls.
 
-The configuration flow exposes a TLS choice; do not assume the implementation rejects every plain HTTP endpoint. Use HTTPS for credential-bearing traffic. Diagnostic redaction does not make configuration backups safe to share.
+The configuration flow accepts plain HTTP only for a loopback IP address; every other address or host name needs TLS. An entry from before this rule keeps polling over plain HTTP and logs a warning until it is reconfigured with TLS. Keep that exception to such entries, and never send an invitation that way. Diagnostic redaction does not make configuration backups safe to share.
 
 Credential disclosure, identity confusion, unsafe response handling and failures of these boundaries are reportable with a concrete reproduction and impact. No finding class is dismissed solely because this is a local integration.
 

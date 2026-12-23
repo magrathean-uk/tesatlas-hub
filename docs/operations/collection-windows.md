@@ -6,7 +6,7 @@ no window; see [Always-on collection (Linux)](#always-on-collection-linux). Its 
 from the source application: it must be stopped before take-over and stay stopped,
 and the Hub becomes the only program that refreshes that login. Outside a
 window Hub sends nothing to Tesla (no sign-in exchange, vehicle discovery,
-telemetry configuration or token refresh).
+vehicle read or token refresh).
 
 The separate `take-over-source-token` step reads the source database
 read-only, with the source application stopped, and stores the login locally, without contacting Tesla. Run it with
@@ -412,8 +412,9 @@ have its own document accepted without the dialog.
    still stored: the service recognises the sign-in it stored, sends nothing
    to Tesla's token endpoint (`"signIn": "resumed"`) and only lists the cars
    again. After that, a new sign-in is needed. These `setup` instructions
-   describe Legacy Owner sign-in. A new installation offers Fleet or Legacy;
-   use the [Fleet guide](../guides/fleet-setup.md) for Fleet onboarding.
+   describe Legacy Owner sign-in, the only sign-in the Mac app offers. Fleet is
+   set up with the `setup-fleet` command; see the
+   [Fleet guide](../guides/fleet-setup.md).
    This Legacy login is only sent to Tesla's Owner API: an
    `owner_api_base_url` naming another host is refused
    (`discovery_settings_invalid`).

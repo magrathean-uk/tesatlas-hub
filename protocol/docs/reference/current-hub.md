@@ -143,9 +143,8 @@ the provenance fields may be absent or null when no record exists.
 
 **Access.** Every vehicle-scoped route checks the paired device's vehicle grant before
 it reads the query, and answers an ungranted vehicle exactly as it answers an unknown one:
-`404 vehicle_not_found` on JSON routes and an empty `404` on `/current`. The current drives route
-does not check the vehicle before it reads the query yet: it parses the query first, so an unknown or
-ungranted vehicle with an invalid query is `400` today, and the later Hub batch must move the check first,
+`404 vehicle_not_found` on JSON routes and an empty `404` on `/current`. An unknown or ungranted vehicle
+with an invalid query is therefore that `404` and never `400`, on the drives route too,
 as the case `ungranted-vehicle-404` holds a Hub to.
 Each sync route keeps the `404` the Hub gives an unknown vehicle today, and an ungranted vehicle gets that same `404`.
 `hub-sync-v1@1.3.0` lists the JSON `vehicle_not_found` `404` on changes-since and an empty `404` on
@@ -174,11 +173,8 @@ name that is not a digest plus `.sqlite.zst`; the other sync routes answer as `a
 a valid bearer is `401` whatever its path, never `400`. Only the lowercase hyphenated form of a `vehicle_id` and the plain decimal
 form of a `drive_id` or `charge_id` are specified: a Hub's parser may also accept another spelling of the same value (a UUID in upper
 case, without hyphens, in braces or as `urn:uuid:`; an integer with a plus sign or leading zeros) and serve the same resource, which a
-client must not rely on being refused. The current Hub does not do this yet, and the later Hub batch must: its handlers take the path as
-`Path<String>`, which axum answers `400` with a `text/plain` body for an undecodable segment before the handler
-runs, so before authentication, and the nil UUID is `503` on `/current` and the sync routes (the drives route already
-answers it as unknown). Take the path through `Result<Path<_>, PathRejection>` (or a raw segment), authenticate
-first, then answer any path rejection with the route's not-found form, and treat the nil UUID as an unknown vehicle
+client must not rely on being refused. The current Hub does this: its handlers authenticate first, then read the raw path
+segment, answer one they cannot decode with the route's not-found form, and treat the nil UUID as an unknown vehicle
 on every vehicle-scoped route, the hub-sync-v1 routes included.
 
 **Rotation, lifetime and revocation.** The prior bearer stays valid for normal requests
@@ -319,12 +315,12 @@ spans signed 64 bits carries `format: int64`, an annotation that changes no vali
 (11) A query value that is not an integer of the parameter's type is `400 invalid_query`. (12) A
 further rotation ends the earlier bearer's grace. (13) A path segment that is not valid UTF-8 and the nil UUID are
 malformed or unknown identifiers answered with a `404` after the bearer check, never `400`, and never `503` because of the value
-(a requirement on the later Hub batch; see Malformed identifiers). (14) A request with an `Origin` header the Hub does not admit is
+(see Malformed identifiers). (14) A request with an `Origin` header the Hub does not admit is
 `403` on any route. (15) Conformance has one case beyond the specification's list, `malformed-identifier-404`. (16) A claim whose
 `device_name` is empty, over 128 UTF-8 bytes or has a control character is `422` with a `text/plain` body and consumes nothing (see
 Device name), and a claim is never retried automatically, so the empty `503` rule
-excludes it. (17) Every vehicle-scoped route checks the grant before it reads the query (a requirement on the later Hub batch for
-the drives route; see Access). (18) Only the lowercase hyphenated UUID and plain decimal ids are specified: other spellings a Hub's
+excludes it. (17) Every vehicle-scoped route checks the grant before it reads the query
+(see Access). (18) Only the lowercase hyphenated UUID and plain decimal ids are specified: other spellings a Hub's
 parser accepts may be served, and a client must not rely on their refusal (see Malformed identifiers).
 Changing any of these after the profile is frozen
 is a new major profile.
@@ -343,6 +339,11 @@ route. `sync.packs` is a delivery capability; it does not add a query endpoint.
 
 The `version` field is the Hub product version (for example `2026.36.2`),
 not a wire revision. The profile identity is `hub-http-v1@1.3.0`.
+
+Discovery names this revision only. The same Hub also serves `hub-http-v1@1.4.0` and
+the sync profiles `hub-sync-v1@1.3.0` to `1.9.0` to a client that selects them;
+[What a current Hub serves](versioning.md#what-a-current-hub-serves) lists the
+selectors and conditions.
 
 ## Routes
 
