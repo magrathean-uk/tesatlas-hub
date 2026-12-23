@@ -63,6 +63,7 @@ final class BackupSettingsView: NSView {
     private var pollGeneration = 0
     private var settingsRequest = 0
     private var settingsWorkPending = false
+    private var savePending = false
     private var hasUnsavedEdits = false
     private(set) var scheduleState: HubBackupScheduleState = .savedEffectUnknown {
         didSet { scheduleStateLabel.stringValue = scheduleState.text }
@@ -101,8 +102,16 @@ final class BackupSettingsView: NSView {
 
     // MARK: Loading
 
+    /// Hub started again, so a saved schedule no longer waits for a restart.
+    func serviceDidStart() {
+        scheduleState = .savedEffectUnknown
+    }
+
     /// Reads the configuration and asks the service for its backup state.
     func reload() {
+        // A save under way shows its own result; reading the settings now would discard it,
+        // a failure included, and unlock the controls before the save has ended.
+        guard !savePending else { refreshStatus(); return }
         let request = beginSettingsWork()
         backend.loadBackupSchedule { [weak self] result in
             guard let self, self.finishSettingsWork(request) else { return }
@@ -269,9 +278,12 @@ final class BackupSettingsView: NSView {
         }
         let passwordChanged = password != nil && settings.hasPassword
         let request = beginSettingsWork()
+        savePending = true
         passwordField.stringValue = ""
         backend.saveBackupSchedule(edited, password: password) { [weak self] result in
-            guard let self, self.finishSettingsWork(request) else { return }
+            guard let self else { return }
+            self.savePending = false
+            guard self.finishSettingsWork(request) else { return }
             switch result {
             case let .success(saved):
                 self.hasUnsavedEdits = false

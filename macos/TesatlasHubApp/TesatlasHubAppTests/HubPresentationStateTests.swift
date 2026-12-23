@@ -130,9 +130,26 @@ final class HubPresentationStateTests: XCTestCase {
         XCTAssertTrue(on.contains(HubController.addressLookupProviderName), "names who receives positions")
         XCTAssertTrue(off.contains("Address lookup is off"))
         XCTAssertFalse(off.contains(HubController.addressLookupProviderName))
+        XCTAssertFalse(off.contains("leave this Mac"), "the switch covers address lookup only")
+        let own = HubPrivacyNote.text(addressLookup: HubAddressLookupPreference(
+            enabled: true, appliesAfterRestart: false, provider: "geocoder.example"))
+        XCTAssertTrue(own.contains("geocoder.example"))
+        XCTAssertFalse(own.contains(HubController.addressLookupProviderName))
         XCTAssertTrue(pending.contains("Applies after restart."))
         XCTAssertEqual(Set([unavailable, on, off, pending]).count, 4)
         XCTAssertFalse(unavailable.contains("stays on this Mac"), "no unconditional claim")
+    }
+
+    func testAddressLookupProviderIsTheHostOfTheConfiguredEndpoint() {
+        let offered = HubController.addressLookupProviderName
+        func provider(_ endpoint: String) -> String {
+            HubController.addressLookupProvider(in: "data_dir = \"/tmp/hub\"\n\n[geocoder]\nenabled = true\n\(endpoint)\n")
+        }
+        XCTAssertEqual(HubController.addressLookupProvider(in: nil), offered)
+        XCTAssertEqual(provider(""), offered)
+        XCTAssertEqual(provider("endpoint = \"\(HubController.addressLookupEndpoint)\""), offered)
+        XCTAssertEqual(provider("endpoint = \"https://geocoder.example/search\" # own server"), "geocoder.example")
+        XCTAssertEqual(provider("[terrain]\nendpoint = \"https://tiles.example/\""), offered, "another table's endpoint")
     }
 
     func testEmbeddedUtilitiesReturnToTheActualStartingPage() {

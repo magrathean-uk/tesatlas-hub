@@ -1357,8 +1357,7 @@ final class DevelopmentHubRuntimeTests: XCTestCase {
         let mutations = buttons(root).filter {
             !$0.isHiddenOrHasHiddenAncestor && ["Stop Hub…", "Stop Hub", "Restart", "Set Up Hub", "Run Diagnostics", "Connect Tesla"].contains($0.title)
         }
-        XCTAssertFalse(mutations.isEmpty)
-        XCTAssertTrue(mutations.allSatisfy { !$0.isEnabled })
+        XCTAssertTrue(mutations.isEmpty, "nothing is known to be wrong yet, so no service change is offered")
         window.showEmbeddedDiagnostics()
         XCTAssertTrue(labels(root).contains("Checking Hub"), "diagnostics cannot replace the pending dashboard with a service-changing operation")
         XCTAssertEqual(runner.arguments.count, 1)

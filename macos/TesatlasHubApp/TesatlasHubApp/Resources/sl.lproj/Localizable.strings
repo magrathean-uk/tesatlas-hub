@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Pomoč za Tesatlas Hub";
 "hub.AppDelegate.227.53" = "Konfiguracija lokalnega razvojnega okolja Hub je bila zavrnjena.";
 "hub.AppDelegate.229.54" = "Izhod";
-"hub.AppDelegate.332.71" = "Pregled na hitro prikaže stanje storitve Hub. V razdelku Vozila so prikazana stanja in ukazi. V Dejavnosti so zbrani nedavni dogodki, v Nastavitvah pa povezave, diagnostika, uvozi in podrobnosti storitve.";
+"hub.AppDelegate.332.71" = "Pregled na hitro prikaže stanje storitve Hub. V Dejavnosti so zbrani nedavni dogodki, v Nastavitvah pa povezave, diagnostika, uvozi in podrobnosti storitve.";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "Ogled licence";
 "hub.AppDelegate.349.76" = "Ustrezna izvorna koda";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub je pripravljen";
 "hub.OnboardingWindowController.602.1926" = "Vaš zbiralnik telemetrije Tesla, ki deluje zasebno v tem Macu.";
 "hub.OnboardingWindowController.604.1927" = "Nastavite nov Hub ali prenesite svojo zgodovino iz izvorne aplikacije.";
-"hub.OnboardingWindowController.606.1928" = "Za začetek se prijavite z lastniškim računom Tesla. Fleet Telemetry je na voljo, če ga imate raje.";
+"hub.OnboardingWindowController.606.1928" = "Za začetek se prijavite z lastniškim računom Tesla.";
 "hub.OnboardingWindowController.608.1929" = "Ustvarite aplikacijo Tesla Fleet in spodaj prilepite njene poverilnice.";
 "hub.OnboardingWindowController.612.1931" = "Povežite se s strežnikom izvorne aplikacije, da uvozite njegovo zgodovino vozil.";
 "hub.OnboardingWindowController.614.1932" = "Preverjamo, ali je vse pravilno povezano.";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hub se ni zagnal, odstranitev njegovega nedokončanega zagona pa ni uspela: %1$@ Za dokončanje odstranitve kliknite »Poveži Teslo«.";
 
 "hub.signIn.idle.title" = "Hub je nastavljen in deluje na tem Macu";
-"hub.signIn.idle.detail" = "Prijava s Teslo se odpre samo med oknom zbiranja, o odprtju pa boste obveščeni. Če zaprete to okno, Hub še naprej deluje.";
+"hub.signIn.idle.detail" = "Prijava s Teslo se odpre samo med oknom zbiranja. Če zaprete to okno, Hub še naprej deluje.";
 "hub.signIn.pageSubtitle" = "Prijavite se s Teslo, medtem ko je okno zbiranja odprto.";
 "hub.signIn.privacy" = "Vaše geslo za Teslo gre samo Tesli. Hub hrani svojo prijavo, šifrirano na tem Macu.";
 "hub.signIn.fleetDetail" = "Uradni pretočni API podjetja Tesla z vašo lastno aplikacijo Fleet API.";

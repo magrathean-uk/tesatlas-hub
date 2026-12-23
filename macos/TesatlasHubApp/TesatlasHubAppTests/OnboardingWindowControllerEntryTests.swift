@@ -462,12 +462,32 @@ extension OnboardingWindowControllerTests {
     func testEntryAccountMigrateUsesLifecycleOwner() throws {
         try assertEntry(.init(name: "AccountMigrate", family: .migration, options: connectedOptions(),
                               effect: { $0.runner.count("source-check") >= 1 }) { test, h, _ in
+            let busy = !h.controller.lifecycleCapabilities.isIdle
             try test.chooseMenuItem("Import History…", h)
-            let onboarding = try XCTUnwrap(test.currentOnboarding(h))
-            XCTAssertEqual(onboarding.currentRoute, .migration)
+            XCTAssertNil(test.currentOnboarding(h), "a signed-in Hub does not import through first setup")
             XCTAssertEqual(h.rig.acquisitions(.migration), 0)
-            try test.submitLocalCompatibility(onboarding)
+            if busy {
+                XCTAssertNil(h.window.importAfterWindowsSheet)
+                return
+            }
+            let sheet = try XCTUnwrap(h.window.importAfterWindowsSheet)
+            sheet.sourceField.stringValue = "postgresql://reader@127.0.0.1:55438/source_snapshot"
+            sheet.carField.stringValue = "1"
+            sheet.passwordField.stringValue = "/private/password"
+            sheet.versionAcknowledgement.state = .on
+            sheet.importPressed()
         })
+    }
+
+    func testAccountMenuOffersImportOnlyWhereTheHubCanImport() throws {
+        for (options, route) in [(connectedOptions(), HubImportRoute.afterWindows),
+                                 // A running Hub that nobody has signed in to yet.
+                                 (OwnerRig.Options(loaded: .loaded), HubImportRoute.none)] {
+            let h = try WindowOwnerRig(options)
+            defer { h.tearDown() }
+            XCTAssertEqual(HubImportRoute.route(for: h.controller.snapshot), route)
+            XCTAssertEqual(h.window.teslaAccountMenu().items.contains { $0.title == "Import History…" }, route.isAvailable)
+        }
     }
 
     func testEntryAccountDisconnectUsesLifecycleOwner() throws {

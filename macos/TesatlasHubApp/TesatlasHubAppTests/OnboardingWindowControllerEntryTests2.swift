@@ -8,7 +8,7 @@ import XCTest
 /// routes, and the residual import sheet.
 extension OnboardingWindowControllerTests {
     private func runButton(in root: NSView?, _ h: WindowOwnerRig) -> NSButton? {
-        h.buttons(in: root).first { $0.title == "Run Again" }
+        h.buttons(in: root).first { $0.identifier?.rawValue == "hub.diagnostics.run" }
     }
 
     private func connected() -> OwnerRig.Options {
@@ -282,7 +282,7 @@ extension OnboardingWindowControllerTests {
         defer { h.tearDown() }
         h.service.hold("pause")
         let diagnostics = DiagnosticsWindowController(controller: h.controller)
-        let run = try XCTUnwrap(h.buttons(in: diagnostics.window?.contentView).first { $0.title == "Run Again" })
+        let run = try XCTUnwrap(h.buttons(in: diagnostics.window?.contentView).first { $0.identifier?.rawValue == "hub.diagnostics.run" })
         spinUntil(2) { run.isEnabled }
         h.activate(run)
         let window = try XCTUnwrap(diagnostics.window)

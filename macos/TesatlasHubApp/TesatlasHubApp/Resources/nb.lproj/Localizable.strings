@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Hjelp for Tesatlas Hub";
 "hub.AppDelegate.227.53" = "Den lokale konfigurasjonen for Hub-utvikling ble avvist";
 "hub.AppDelegate.229.54" = "Avslutt";
-"hub.AppDelegate.332.71" = "Oversikt viser raskt status for Hub. Kjøretøy inneholder status og kommandoer. Aktivitet samler nylige hendelser, og Innstillinger inneholder tilkoblinger, diagnostikk, importer og tjenestedetaljer.";
+"hub.AppDelegate.332.71" = "Oversikt viser raskt status for Hub. Aktivitet samler nylige hendelser, og Innstillinger inneholder tilkoblinger, diagnostikk, importer og tjenestedetaljer.";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "Vis lisens";
 "hub.AppDelegate.349.76" = "Tilhørende kildekode";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub er klar";
 "hub.OnboardingWindowController.602.1926" = "Din egen Tesla-telemetriinnsamler kjører privat på denne Macen.";
 "hub.OnboardingWindowController.604.1927" = "Konfigurer en ny Hub, eller flytt over historikken din fra kildeprogrammet.";
-"hub.OnboardingWindowController.606.1928" = "Logg inn med Tesla-eierkontoen din for å komme i gang. Fleet Telemetry er tilgjengelig hvis du foretrekker det.";
+"hub.OnboardingWindowController.606.1928" = "Logg inn med Tesla-eierkontoen din for å komme i gang.";
 "hub.OnboardingWindowController.608.1929" = "Opprett en Tesla Fleet-app, og lim deretter inn legitimasjonen nedenfor.";
 "hub.OnboardingWindowController.612.1931" = "Koble til kildeprogramserveren for å importere kjøretøyhistorikken derfra.";
 "hub.OnboardingWindowController.614.1932" = "Kontrollerer at alt er koblet riktig sammen.";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hub startet ikke, og fjerningen av den ufullførte oppstarten mislyktes: %1$@ Klikk på «Koble til Tesla» for å fullføre fjerningen.";
 
 "hub.signIn.idle.title" = "Hub er satt opp og kjører på denne Macen";
-"hub.signIn.idle.detail" = "Pålogging hos Tesla åpnes bare mens et innsamlingsvindu er åpent, og du får beskjed når et åpnes. Hvis du lukker dette vinduet, fortsetter Hub å kjøre.";
+"hub.signIn.idle.detail" = "Pålogging hos Tesla åpnes bare mens et innsamlingsvindu er åpent. Hvis du lukker dette vinduet, fortsetter Hub å kjøre.";
 "hub.signIn.pageSubtitle" = "Logg inn med Tesla mens et innsamlingsvindu er åpent.";
 "hub.signIn.privacy" = "Tesla-passordet ditt går bare til Tesla. Hub har sin egen pålogging, kryptert på denne Macen.";
 "hub.signIn.fleetDetail" = "Teslas offisielle strømme-API, med din egen Fleet API-app.";

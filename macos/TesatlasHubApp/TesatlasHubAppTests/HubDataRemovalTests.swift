@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import AppKit
 import CryptoKit
 import Darwin
 import Foundation
@@ -96,6 +97,96 @@ final class HubDataRemovalTests: XCTestCase {
         chmod(kept.deletingLastPathComponent().path, 0o700)
         try Data("{}".utf8).write(to: kept.appendingPathComponent("backup-v4.json"))
         try assertRefused(guarded, containing: "looks like a Hub backup. Move it out of the Hub folder first")
+    }
+
+    func testTheServiceCacheFolderIsDeletedUnderBothNames() throws {
+        let fixture = try makeFixture()
+        try fixture.populate()
+        let names = ["TesatlasHub", try XCTUnwrap(HubRenameMigration.earlier("TesatlasHub"))]
+        let folders = names.map { fixture.library.appendingPathComponent("Caches/\($0)", isDirectory: true) }
+        for folder in folders {
+            let tiles = folder.appendingPathComponent("terrain", isDirectory: true)
+            try FileManager.default.createDirectory(at: tiles, withIntermediateDirectories: true)
+            try Data("tile".utf8).write(to: tiles.appendingPathComponent("0.bin"))
+        }
+        let remover = Seams(fixture: fixture).remover()
+        let report = remover.delete(try remover.check())
+        for folder in folders {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), folder.lastPathComponent)
+        }
+        XCTAssertTrue(report.kept.isEmpty, "\(report.kept)")
+    }
+
+    func testAConfiguredCacheOutsideTheHubFoldersIsNamedAndNeverDeleted() throws {
+        let fixture = try makeFixture()
+        try fixture.populate()
+        let tiles = fixture.root.appendingPathComponent("elsewhere/tiles", isDirectory: true)
+        try FileManager.default.createDirectory(at: tiles, withIntermediateDirectories: true)
+        let file = tiles.appendingPathComponent("0.bin")
+        try Data("tile".utf8).write(to: file)
+        try fixture.writeConfig("""
+        data_dir = \(HubController.tomlBasicString(fixture.d1.path + "/data"))
+
+        [terrain]
+        cache_dir = \(HubController.tomlBasicString(tiles.path))
+
+        """)
+        let remover = Seams(fixture: fixture).remover()
+        let report = remover.delete(try remover.check())
+
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "tile")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.d1.path), "the Hub's own folder is deleted")
+        XCTAssertTrue(report.kept.isEmpty, "a folder left alone on purpose is not a failed deletion: \(report.kept)")
+        XCTAssertEqual(report.leftAlone.count, 1, "\(report.leftAlone)")
+        XCTAssertTrue(try XCTUnwrap(report.leftAlone.first).hasSuffix("elsewhere/tiles"))
+        let alert = MainWindowController.deleteFinalMessage(report: report, olderInstallerPresent: false)
+        XCTAssertEqual(alert.messageText, "Tesatlas Hub has been deleted")
+        XCTAssertTrue(alert.informativeText.contains("elsewhere/tiles"), alert.informativeText)
+        XCTAssertFalse(alert.informativeText.contains("Delete them in Finder"), alert.informativeText)
+    }
+
+    func testAConfiguredCacheBesideTheHomeIsNamedByItsRealPath() throws {
+        let fixture = try makeFixture()
+        try fixture.populate()
+        // The folder's name starts with the home's name, but it is not below the home.
+        let tiles = fixture.root.appendingPathComponent("\(fixture.home.lastPathComponent)-tiles/terrain",
+                                                        isDirectory: true)
+        try FileManager.default.createDirectory(at: tiles, withIntermediateDirectories: true)
+        try fixture.writeConfig("""
+        data_dir = \(HubController.tomlBasicString(fixture.d1.path + "/data"))
+
+        [terrain]
+        cache_dir = \(HubController.tomlBasicString(tiles.path))
+
+        """)
+        let remover = Seams(fixture: fixture).remover()
+        let report = remover.delete(try remover.check())
+
+        XCTAssertEqual(report.leftAlone.count, 1, "\(report.leftAlone)")
+        let named = try XCTUnwrap(report.leftAlone.first)
+        XCTAssertFalse(named.hasPrefix("~"), named)
+        XCTAssertTrue(named.hasSuffix("/\(fixture.home.lastPathComponent)-tiles/terrain"), named)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tiles.path))
+    }
+
+    /// The address lookup row says who receives the positions; its button says the same to VoiceOver.
+    func testAddressLookupButtonHelpNamesTheCurrentRecipient() throws {
+        var lookup = HubAddressLookupPreference(enabled: true, appliesAfterRestart: false, provider: "first.example")
+        let settings = HubSettingsView(actions: HubNavigationActions(
+            select: { _ in }, diagnostics: {}, logs: {}, serviceDetails: {}, importSource: {},
+            connectTesla: {}, accountMenu: { NSMenu() }, appearance: {},
+            addressLookupPreference: { lookup }))
+        func row(_ view: NSView) -> NSView? {
+            if view.identifier?.rawValue == "hub.settings.address-lookup" { return view }
+            return view.subviews.lazy.compactMap { row($0) }.first
+        }
+        let button = try XCTUnwrap(try XCTUnwrap(row(settings)).subviews.compactMap { $0 as? NSButton }.last)
+        for provider in ["first.example", "second.example"] {
+            lookup.provider = provider
+            settings.apply(snapshot: HubSnapshot.previewRunning)
+            XCTAssertTrue(button.accessibilityHelp()?.contains(provider) == true,
+                          button.accessibilityHelp() ?? "no help")
+        }
     }
 
     func testNeighboursStayByteIdentical() throws {

@@ -518,6 +518,14 @@ exec /bin/cat "$TESATLAS_SSH_PASSWORD_FILE"
         )
     }
 
+    /// ssh has read the password once the tunnel stands. The session keeps its folder for the
+    /// database password and the control socket, but not the login password.
+    static func removePasswordHelper(in directory: URL) {
+        for name in ["ssh-password", "ssh-askpass"] {
+            removeTemporaryDirectory(directory.appendingPathComponent(name), context: "ssh_password_helper")
+        }
+    }
+
     private static func removeTemporaryDirectory(_ directory: URL, context: String) {
         do {
             try FileManager.default.removeItem(at: directory)
@@ -570,7 +578,9 @@ exec /bin/cat "$TESATLAS_SSH_PASSWORD_FILE"
                 diagnosticDrain.leave()
             }
 
-            let deadline = Date().addingTimeInterval(5)
+            // Longer than ssh's own ConnectTimeout plus the time to authenticate, so that ssh
+            // reports a slow or refused server itself. The loop ends as soon as ssh exits.
+            let deadline = Date().addingTimeInterval(30)
             while Date() < deadline {
                 if !tunnel.isRunning { break }
                 if localPortAcceptsConnections(localPort) {
@@ -586,6 +596,9 @@ exec /bin/cat "$TESATLAS_SSH_PASSWORD_FILE"
                                                 "attempt": String(attempt + 1),
                                                 "duration_ms": String(Int(Date().timeIntervalSince(started) * 1000))
                     ])
+                    if resources.method == .password {
+                        removePasswordHelper(in: resources.temporaryDirectory)
+                    }
                     return (tunnel, localPort)
                 }
                 Thread.sleep(forTimeInterval: 0.1)
@@ -606,11 +619,8 @@ exec /bin/cat "$TESATLAS_SSH_PASSWORD_FILE"
                 continue
             }
             let reason = tunnelFailureReason(diagnostic)
-            let safeDetail = String(HubShareRedactor.redact(diagnostic).prefix(512))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
             HubAppLog.shared.record("ssh.tunnel.rejected", category: "history_import",
                                     level: "ERROR", fields: [
-                                        "detail": safeDetail.isEmpty ? "none" : safeDetail,
                                         "exit_status": String(tunnel.terminationStatus),
                                         "reason": reason
                                     ])

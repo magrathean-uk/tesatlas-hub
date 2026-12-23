@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Tesatlas Hub Yardımı";
 "hub.AppDelegate.227.53" = "Yerel Hub geliştirme yapılandırması reddedildi";
 "hub.AppDelegate.229.54" = "Çık";
-"hub.AppDelegate.332.71" = "Genel Bakış, Hub'ın genel durumunu tek bakışta gösterir. Araçlar bölümünde durum ve komutlar bulunur. Etkinlik son olayları bir arada tutar; Ayarlar'da bağlantılar, tanılamalar, içe aktarımlar ve hizmet ayrıntıları yer alır.";
+"hub.AppDelegate.332.71" = "Genel Bakış, Hub'ın genel durumunu tek bakışta gösterir. Etkinlik son olayları bir arada tutar; Ayarlar'da bağlantılar, tanılamalar, içe aktarımlar ve hizmet ayrıntıları yer alır.";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "Lisansı Görüntüle";
 "hub.AppDelegate.349.76" = "İlgili Kaynak Kodu";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub hazır";
 "hub.OnboardingWindowController.602.1926" = "Bu Mac'te size özel çalışan Tesla telemetri toplayıcınız.";
 "hub.OnboardingWindowController.604.1927" = "Yeni bir Hub kurun veya kaynak uygulama geçmişinizi aktarın.";
-"hub.OnboardingWindowController.606.1928" = "Başlamak için Tesla sahibi hesabınızla oturum açın. Tercih ederseniz Fleet Telemetry de kullanılabilir.";
+"hub.OnboardingWindowController.606.1928" = "Başlamak için Tesla sahibi hesabınızla oturum açın.";
 "hub.OnboardingWindowController.608.1929" = "Bir Tesla Fleet uygulaması oluşturun, ardından kimlik bilgilerini aşağıya yapıştırın.";
 "hub.OnboardingWindowController.612.1931" = "Araç geçmişini içe aktarmak için kaynak uygulama sunucunuza bağlanın.";
 "hub.OnboardingWindowController.614.1932" = "Her şeyin doğru yapılandırıldığını denetliyoruz.";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Hub başlamadı ve tamamlanmamış başlatmasının kaldırılması başarısız oldu: %1$@ Kaldırmayı tamamlamak için Tesla'yı Bağla'ya basın.";
 
 "hub.signIn.idle.title" = "Hub bu Mac’te kuruldu ve çalışıyor";
-"hub.signIn.idle.detail" = "Tesla ile oturum açma yalnızca bir toplama penceresi açıkken kullanılabilir ve pencere açıldığında bilgilendirilirsiniz. Bu pencereyi kapatmak Hub’ı çalışır durumda bırakır.";
+"hub.signIn.idle.detail" = "Tesla ile oturum açma yalnızca bir toplama penceresi açıkken kullanılabilir. Bu pencereyi kapatmak Hub’ı çalışır durumda bırakır.";
 "hub.signIn.pageSubtitle" = "Bir toplama penceresi açıkken Tesla’da oturum açın.";
 "hub.signIn.privacy" = "Tesla parolanız yalnızca Tesla’ya gider. Hub kendi oturum açma bilgisini bu Mac’te şifrelenmiş olarak tutar.";
 "hub.signIn.fleetDetail" = "Tesla’nın resmî akış API’si, kendi Fleet API uygulamanızla.";

@@ -17,7 +17,7 @@
 "hub.AppDelegate.154.52" = "Hilfe zu Tesatlas Hub";
 "hub.AppDelegate.227.53" = "Die Konfiguration für die lokale Hub-Entwicklung wurde abgelehnt.";
 "hub.AppDelegate.229.54" = "Beenden";
-"hub.AppDelegate.332.71" = "Die Übersicht zeigt den Zustand des Hubs auf einen Blick. Unter „Fahrzeuge“ findest du Status und Befehle. Unter „Aktivität“ sind aktuelle Ereignisse zusammengefasst, und unter „Einstellungen“ findest du Verbindungen, Diagnose, Importe und Details zum Dienst.";
+"hub.AppDelegate.332.71" = "Die Übersicht zeigt den Zustand des Hubs auf einen Blick. Unter „Aktivität“ sind aktuelle Ereignisse zusammengefasst, und unter „Einstellungen“ findest du Verbindungen, Diagnose, Importe und Details zum Dienst.";
 "hub.AppDelegate.344.73" = "Tesatlas Hub v%1$@";
 "hub.AppDelegate.347.75" = "Lizenz anzeigen";
 "hub.AppDelegate.349.76" = "Zugehöriger Quellcode";
@@ -450,7 +450,7 @@
 "hub.OnboardingWindowController.595.1925" = "Tesatlas Hub ist bereit";
 "hub.OnboardingWindowController.602.1926" = "Dein eigener Tesla-Telemetrie-Datensammler, der privat auf diesem Mac läuft.";
 "hub.OnboardingWindowController.604.1927" = "Richte einen neuen Hub ein oder übernimm deinen Verlauf aus der Quellanwendung.";
-"hub.OnboardingWindowController.606.1928" = "Melde dich zum Start mit deinem Tesla-Besitzerkonto an. Fleet Telemetry steht bereit, falls du es vorziehst.";
+"hub.OnboardingWindowController.606.1928" = "Melde dich zum Start mit deinem Tesla-Besitzerkonto an.";
 "hub.OnboardingWindowController.608.1929" = "Erstelle eine Tesla-Fleet-Anwendung und füge die Zugangsdaten unten ein.";
 "hub.OnboardingWindowController.612.1931" = "Verbinde dich mit deinem Quellanwendung-Server, um den Fahrzeugverlauf zu importieren.";
 "hub.OnboardingWindowController.614.1932" = "Wir prüfen, ob alles richtig eingerichtet ist.";
@@ -856,7 +856,7 @@
 "hub.signIn.startWithdrawFailed" = "Der Hub wurde nicht gestartet, und das Entfernen seines unvollständigen Starts ist fehlgeschlagen: %1$@ Drücken Sie „Tesla verbinden“, um das Entfernen abzuschließen.";
 
 "hub.signIn.idle.title" = "Der Hub ist eingerichtet und läuft auf diesem Mac";
-"hub.signIn.idle.detail" = "Die Anmeldung bei Tesla öffnet sich nur während eines Erfassungsfensters, und du wirst benachrichtigt, wenn eines geöffnet wird. Wenn du dieses Fenster schließt, läuft der Hub weiter.";
+"hub.signIn.idle.detail" = "Die Anmeldung bei Tesla öffnet sich nur während eines Erfassungsfensters. Wenn du dieses Fenster schließt, läuft der Hub weiter.";
 "hub.signIn.pageSubtitle" = "Melde dich bei Tesla an, solange ein Erfassungsfenster geöffnet ist.";
 "hub.signIn.privacy" = "Dein Tesla-Passwort geht nur an Tesla. Der Hub behält sein eigenes Login, verschlüsselt auf diesem Mac.";
 "hub.signIn.fleetDetail" = "Teslas offizielle Streaming-API mit deiner eigenen Fleet-API-App.";

@@ -637,7 +637,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc func showHelp(_ sender: Any?) {
         let alert = NSAlert()
         alert.messageText = HubL10n.text("hub.AppDelegate.154.52", fallback: "Tesatlas Hub Help")
-        alert.informativeText = HubL10n.text("hub.AppDelegate.332.71", fallback: "Overview shows Hub health at a glance. Vehicles contains status and commands. Activity keeps recent events together, and Settings contains connections, diagnostics, imports and service details.")
+        alert.informativeText = HubL10n.text("hub.AppDelegate.332.71", fallback: "Overview shows Hub health at a glance. Activity keeps recent events together, and Settings contains connections, diagnostics, imports and service details.")
         alert.addButton(withTitle: HubL10n.text("hub.AppDelegate.14.3", fallback: "OK"))
         HubUIPresentation.presentInformation(alert)
     }
