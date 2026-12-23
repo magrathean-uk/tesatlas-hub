@@ -18,7 +18,7 @@ use crate::source_db_stage::{SourceDbStage, SourceDbStageTable};
 
 #[test]
 fn handback_nearest_hub_position_preserves_order_and_ties() {
-    for mut positions in [
+    for positions in [
         vec![],
         vec![(-12, 3)],
         vec![(1, 9), (1, 3), (1, 4)],
@@ -28,20 +28,26 @@ fn handback_nearest_hub_position_preserves_order_and_ties() {
             .map(|id| ((id / 4) * 3, id + 512))
             .collect(),
     ] {
-        positions.sort_unstable();
-        for start in (i64::MIN..=i64::MIN + 1)
-            .chain(-395..=395)
-            .chain(i64::MAX - 1..=i64::MAX)
-        {
-            let expected = positions
-                .iter()
-                .min_by_key(|(at, id)| (at.abs_diff(start), *at, *id))
-                .map(|(_, id)| *id);
-            assert_eq!(
-                nearest_hub_position(&positions, start),
-                expected,
-                "at {start}"
-            );
+        let starts = || {
+            (i64::MIN..=i64::MIN + 1)
+                .chain(-395..=395)
+                .chain(i64::MAX - 1..=i64::MAX)
+        };
+        // Far apart, so that many positions share a gap, then every start.
+        for step in [97, 1] {
+            let starts = starts().step_by(step).collect::<Vec<_>>();
+            let mut nearest = NearestHubPositions::new(starts.iter().copied());
+            for &(at, id) in positions.iter().rev() {
+                nearest.add(at, id);
+            }
+            let nearest = nearest.by_start();
+            for start in starts {
+                let expected = positions
+                    .iter()
+                    .min_by_key(|(at, id)| (at.abs_diff(start), *at, *id))
+                    .map(|(_, id)| *id);
+                assert_eq!(nearest.get(&start).copied(), expected, "at {start}");
+            }
         }
     }
 }

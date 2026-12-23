@@ -1167,7 +1167,7 @@ fn build_vehicle_handback(
         .expect("PREFLIGHT admitted a binding");
     let vehicle_id = binding.vehicle_id;
     let refuse = |reason| Ok(HandbackBuildResult::Answer(withheld_handback(reason)));
-    let (source, source_bytes, packs, stored, roots) = if let Some(kept) = kept {
+    let (source, source_bytes, packs, stored, history) = if let Some(kept) = kept {
         let source_bytes = match std::fs::read(kept_source_path(store, vehicle_id, kept)) {
             Ok(bytes) if Sha256Digest::of_bytes(&bytes).to_string() == kept.source => bytes,
             Ok(_) => return refuse("the kept source sessions differ from their record".to_owned()),
@@ -1204,15 +1204,14 @@ fn build_vehicle_handback(
         };
         let packs = SeamPackPlan::for_plan(&HubCoverage::default(), &SeamPlan::default());
         // The recorder may store a charge sample without a value the physical
-        // schema requires; the planner leaves that one sample out.
-        let (roots, stored) = RecorderRoots::read(store, vehicle_id)?;
-        (source, Vec::new(), packs, stored, Some(roots))
+        // schema requires; the planner leaves that one sample out. The plan
+        // reads the rows in pages, so none are held here.
+        let history = store.open_recorder_history(vehicle_id)?;
+        (source, Vec::new(), packs, crate::db::ImportSeamStoredRows::default(), Some(history))
     };
     // Derive the marker from the same snapshot as the signed roots. If
     // another transition arrives during packing, it still needs a pass.
-    let recorder_state_id = roots
-        .as_ref()
-        .map(|r| r.states.iter().map(|state| state.id).max().unwrap_or(0));
+    let recorder_state_id = history.as_ref().map(|history| history.last_state_id);
     let early_phase = crate::physical_publication::HandbackPhase::start(vehicle_id, "early_answer");
     let early = if let Some(kept) = kept
         && basis.seam_present
@@ -1262,15 +1261,19 @@ fn build_vehicle_handback(
         let open_phase = crate::physical_publication::HandbackPhase::start(vehicle_id, "open");
         let (mut working, legacy) = match scratch
             .create()
-            .and_then(|()| match kept {
-                Some(kept) => open_kept_working_in_scratch(store, kept, binding, &scratch.path),
-                None => open_recorder_stage(
-                    store, binding, &scratch.path, roots.ok_or("no recorder roots")?
-                ).map(|stage| (stage,None)),
+            .map_err(PhysicalPlanError::Unplannable)
+            .and_then(|()| match (kept, &history) {
+                (Some(kept), _) => open_kept_working_in_scratch(store, kept, binding, &scratch.path)
+                    .map_err(PhysicalPlanError::Unplannable),
+                (None, Some(history)) => open_recorder_stage(store, binding, &scratch.path, history)
+                    .map(|stage| (stage, None)),
+                (None, None) => Err(PhysicalPlanError::Unplannable("no recorder history".into())),
             })
         {
             Ok(opened) => opened,
-            Err(error) => return refuse(error),
+            Err(PhysicalPlanError::Unplannable(reason)) => return refuse(reason),
+            Err(PhysicalPlanError::Stage(error)) => return refuse(error.to_string()),
+            Err(PhysicalPlanError::Store(error)) => return Err(error.into()),
         };
         drop(open_phase);
         let planned = match plan_handback_stage(
@@ -1279,7 +1282,7 @@ fn build_vehicle_handback(
             working.stage_mut(),
             basis,
             &packs,
-            &stored,
+            history.as_ref().map_or(HubRows::Held(&stored), HubRows::Recorder),
             active,
         ) {
             Ok(planned) => planned,
@@ -1289,6 +1292,9 @@ fn build_vehicle_handback(
             }
             Err(PhysicalPlanError::Store(error)) => return Err(error.into()),
         };
+        // The stage holds every row now. End the read snapshot, so it cannot
+        // pin the WAL during packing.
+        drop(history);
         if planned.stale_repairs.is_empty() {
             let span = planned.facts.as_ref().and_then(|facts| facts.span);
             let inputs = planned.facts.as_ref().zip(kept).map(|(facts, kept)| {
