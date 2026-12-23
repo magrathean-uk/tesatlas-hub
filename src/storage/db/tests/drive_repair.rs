@@ -424,6 +424,8 @@ fn broken_drive_repair_plan_store_needs_attestation_and_changes_no_served_rows()
     let unknown = store.plan_drive_repairs(VEHICLE, NOW).unwrap();
     assert!(unknown.planned_keys.is_empty(), "unknown edit history is protected");
     assert_eq!(unknown.counts.refused.get("unknown_edit_history"), Some(&3));
+    let refusals = |code: &str| std::collections::BTreeMap::from([(code.to_owned(), 3)]);
+    assert_eq!(store.drive_repair_refusals(VEHICLE).unwrap(), refusals("unknown_edit_history"));
 
     assert_eq!(
         store
@@ -439,6 +441,7 @@ fn broken_drive_repair_plan_store_needs_attestation_and_changes_no_served_rows()
     assert_eq!(again.planned_keys, report.planned_keys, "a replay plans the same identity");
     let summary = store.drive_repair_summary(VEHICLE).unwrap();
     assert_eq!((summary.planned, summary.attested), (1, 4));
+    assert_eq!(store.drive_repair_refusals(VEHICLE).unwrap(), refusals("not_applied"));
     assert_eq!(served_rows(&store), before, "planning changes no served row");
 
     // Undo suppresses the identity until an explicit retry.
@@ -447,6 +450,7 @@ fn broken_drive_repair_plan_store_needs_attestation_and_changes_no_served_rows()
     let undone = store.plan_drive_repairs(VEHICLE, NOW).unwrap();
     assert!(undone.planned_keys.is_empty());
     assert_eq!(undone.counts.refused.get("suppressed"), Some(&3));
+    assert_eq!(store.drive_repair_refusals(VEHICLE).unwrap(), refusals("suppressed"));
     assert!(store.retry_drive_repair_component(VEHICLE, &key).unwrap());
     assert_eq!(store.plan_drive_repairs(VEHICLE, NOW).unwrap().planned_keys, vec![key]);
 }

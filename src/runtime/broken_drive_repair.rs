@@ -119,7 +119,9 @@ impl Deferral {
 /// What one pass did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PassOutcome {
-    /// The pass completed and changed nothing; nothing was published.
+    /// The pass completed and changed nothing; nothing was published. It may
+    /// still have found broken drives and refused them:
+    /// [`HubStore::drive_repair_refusals`] says how many and why.
     NoChange,
     /// A batch was activated and its head is served.
     Repaired { batch_id: i64 },

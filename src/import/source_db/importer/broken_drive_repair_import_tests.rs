@@ -1276,6 +1276,11 @@ fn t27_r2_p1_first_import_history_repairs_are_refused_unless_every_sample_is_mat
     assert_eq!(plan.counts.refused.get("samples_not_materialised"), Some(&4), "{:?}", plan.counts);
     let outcome = apply(&fixture);
     assert!(matches!(outcome, DriveRepairApplyOutcome::Idle(_)), "{outcome:?}");
+    assert_eq!(
+        fixture.store.drive_repair_refusals(vehicle).expect("refusals"),
+        BTreeMap::from([("samples_not_materialised".to_owned(), 4)]),
+        "an idle pass still says what it refused"
+    );
     assert_eq!(rows(&fixture), fixture.before, "no row changed");
     assert_eq!(current_head(&fixture), head);
     assert!(served(&fixture));

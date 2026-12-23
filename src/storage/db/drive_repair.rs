@@ -195,7 +195,8 @@ pub struct DriveRepairIndexReport {
     pub superseded_components: u64,
 }
 
-/// One planning pass. Counts are separate from the import's own counters.
+/// One planning pass. Counts are separate from the import's own counters;
+/// `counts.refused` leaves out the runs a repair in force already joins.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DriveRepairPlanReport {
     pub batch_id: Option<i64>,
@@ -406,7 +407,11 @@ impl StoreRepairEligibility<'_> {
     /// its packs; a repair then reparents samples in the published head that
     /// the store's reads would not show, so it is refused instead
     /// (REV-CX-RECHECK-T27 P1). It also keeps every destination sample in
-    /// reach of the protection check and the member list.
+    /// reach of the protection check and the member list. The samples are not
+    /// copied here from the packs for the repair: the seam, the terrain work
+    /// and the coverage readers take every row of `materialised_positions`
+    /// for the Hub's own recording. So a history that only an import brought
+    /// is not repaired yet, and [`HubStore::drive_repair_refusals`] says so.
     fn samples_materialised(&self, member: &RepairInput, role: MemberRole) -> Result<bool, StoreError> {
         let parent = match role {
             MemberRole::Fragment => None,
@@ -761,6 +766,7 @@ impl HubStore {
             return Ok(DriveRepairPlanReport::default());
         };
         let coverage = coverage_intervals_for_vehicle(&transaction, &vehicle).ok();
+        let in_force = active_repair_destinations_in(&transaction, &vehicle)?;
         transaction
             .execute(
                 "INSERT INTO drive_repair_batches(vehicle_id, policy_version, state, totals_json,
@@ -782,6 +788,9 @@ impl HubStore {
             ..DriveRepairPlanReport::default()
         };
         let mut outcomes = Vec::new();
+        // An active repair's run stays in the index, and its moved samples
+        // refuse it: those fragments are repaired, not left as they are.
+        let mut repaired = Vec::new();
         let mut cursor = None;
         loop {
             let page = drive_repair_index_page_in(&transaction, &vehicle, cursor, CANDIDATE_PAGE_ROWS)?;
@@ -792,14 +801,28 @@ impl HubStore {
             let full = page.len() == CANDIDATE_PAGE_ROWS;
             for row in page {
                 cursor = Some((row.start_ms, row.drive_id));
-                outcomes.extend(planner.push(row, &mut eligibility)?);
+                let ends_repaired_run = in_force.contains(&row.drive_id);
+                for outcome in planner.push(row, &mut eligibility)? {
+                    match outcome {
+                        PlanOutcome::Refused { reason, fragments } if ends_repaired_run => {
+                            repaired.push((reason, fragments));
+                        }
+                        outcome => outcomes.push(outcome),
+                    }
+                }
             }
             if !full {
                 break;
             }
         }
-        let (counts, tail) = planner.finish();
+        let (mut counts, tail) = planner.finish();
         outcomes.extend(tail);
+        for (reason, fragments) in repaired {
+            if let Some(refused) = counts.refused.get_mut(reason.code()) {
+                *refused = refused.saturating_sub(fragments);
+            }
+        }
+        counts.refused.retain(|_, refused| *refused > 0);
         for outcome in outcomes {
             let PlanOutcome::Planned(component) = outcome else {
                 continue;
@@ -878,6 +901,55 @@ impl HubStore {
         transaction.commit().map_err(StoreError::Query)?;
         report.counts = counts;
         Ok(report)
+    }
+
+    /// The broken drives the latest plan found and left as they are: how many
+    /// unclosed drives, by refusal code. `not_applied` counts those it planned
+    /// whose repair is not in force. Empty without a plan, and when the plan
+    /// left none. Counts and codes only.
+    pub fn drive_repair_refusals(
+        &self,
+        vehicle_id: Uuid,
+    ) -> Result<std::collections::BTreeMap<String, u64>, StoreError> {
+        let connection = self.open_read_only_connection()?;
+        let vehicle = vehicle_id.to_string();
+        // An activation's own batch keeps empty totals: it planned nothing.
+        let latest: Option<(i64, String)> = connection
+            .query_row(
+                "SELECT batch_id, totals_json FROM drive_repair_batches
+                  WHERE vehicle_id = ?1 AND totals_json <> '{}'
+                  ORDER BY batch_id DESC LIMIT 1",
+                params![vehicle],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(StoreError::Query)?;
+        let Some((batch_id, totals)) = latest else {
+            return Ok(std::collections::BTreeMap::new());
+        };
+        let counts: PlanCounts =
+            serde_json::from_str(&totals).map_err(|_| StoreError::DriveRepairRecord("plan totals"))?;
+        let mut refused = counts.refused;
+        // Activation moves what it applies to a batch of its own.
+        let not_applied: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM drive_repair_changes AS changes
+                   JOIN drive_repair_change_members AS members
+                     ON members.vehicle_id = changes.vehicle_id
+                    AND members.component_key = changes.component_key
+                  WHERE changes.vehicle_id = ?1 AND changes.batch_id = ?2
+                    AND changes.state IN ('planned', 'superseded')
+                    AND members.entity = 'drive'
+                    AND members.entity_id <> changes.destination_drive_id",
+                params![vehicle, batch_id],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::Query)?;
+        if not_applied > 0 {
+            let not_applied = u64::try_from(not_applied).map_err(|_| StoreError::InvalidStoredCount)?;
+            refused.insert("not_applied".to_owned(), not_applied);
+        }
+        Ok(refused)
     }
 
     /// Undoes one component's record and suppresses its identity until an
@@ -975,6 +1047,24 @@ impl HubStore {
             )?,
         })
     }
+}
+
+/// The destination drives of the vehicle's active repairs.
+fn active_repair_destinations_in(
+    connection: &Connection,
+    vehicle: &str,
+) -> Result<HashSet<i64>, StoreError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT destination_drive_id FROM drive_repair_changes
+              WHERE vehicle_id = ?1 AND state = 'active'",
+        )
+        .map_err(StoreError::Query)?;
+    statement
+        .query_map(params![vehicle], |row| row.get::<_, i64>(0))
+        .map_err(StoreError::Query)?
+        .collect::<Result<HashSet<_>, _>>()
+        .map_err(StoreError::Query)
 }
 
 fn drive_repair_index_page_in(
@@ -1394,7 +1484,9 @@ pub struct DriveRepairSchedule {
     /// The code of the latest failed pass; absent once one completes.
     #[serde(default)]
     pub last_failure: Option<String>,
-    /// `no_change` or `repaired` for the latest completed pass.
+    /// `no_change` or `repaired` for the latest completed pass. `no_change`
+    /// does not say that nothing was broken:
+    /// [`HubStore::drive_repair_refusals`] counts what the pass left as it is.
     #[serde(default)]
     pub last_outcome: Option<String>,
 }

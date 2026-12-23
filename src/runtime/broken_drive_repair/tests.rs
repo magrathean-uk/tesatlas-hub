@@ -14,7 +14,10 @@ use std::{
 };
 
 use super::*;
-use crate::import::broken_drive_repair::BrokenDriveCandidateIndex;
+use crate::import::{
+    broken_drive_repair::BrokenDriveCandidateIndex,
+    source_db::importer::repair_journey_fixture as journey,
+};
 
 const HOUR: i64 = MS_PER_HOUR;
 const DAY: i64 = MS_PER_DAY;
@@ -360,6 +363,62 @@ fn broken_drive_repair_schedule_a_pass_with_no_change_persists_last_and_next_and
     assert_eq!(before, after, "no row, journal entry, head or layer changed");
     // A second look inside the month does nothing at all.
     assert_eq!(schedule.tick(T0 + DAY).steps, vec![(vehicle, VehicleStep::NotDue { wait_ms: 29 * DAY })]);
+}
+
+/// Two broken drives of two fragments each, attested, under a served head,
+/// with the service's own runner and automatic runs on.
+fn journey_schedule(data: &std::path::Path, stage_root: &std::path::Path) -> (HubStore, Uuid, RepairScheduler) {
+    let vehicle = journey::seed_repair_journey(data, stage_root);
+    let store = HubStore::initialize(data).expect("store");
+    let drives = [20, 21, 22, 30, 31, 32];
+    assert_eq!(store.attest_unedited_drive_repair_candidates(vehicle, &drives, T0).unwrap(), 6);
+    store.set_drive_repair_automatic(vehicle, true).unwrap();
+    let schedule = ready(&store, Arc::new(StoreRepairRunner::new(store.clone(), data.to_owned())), free());
+    (store, vehicle, schedule)
+}
+
+/// An import keeps its samples in its packs, so a pass over a history only
+/// an import brought refuses every broken drive. The pass changed nothing,
+/// and the store says how many it refused and why.
+#[test]
+fn a_pass_that_refuses_every_broken_drive_leaves_its_counts() {
+    let data = crate::private_tempdir().unwrap();
+    let stage = crate::private_tempdir().unwrap();
+    let (store, vehicle, schedule) = journey_schedule(data.path(), stage.path());
+    store
+        .open()
+        .unwrap()
+        .execute("DELETE FROM materialised_positions WHERE vehicle_id = ?1", [vehicle.to_string()])
+        .unwrap();
+    assert_eq!(schedule.tick(T0).steps, vec![(vehicle, VehicleStep::Ran(PassOutcome::NoChange))]);
+    let record = store.drive_repair_schedule(vehicle).unwrap();
+    assert_eq!(record.last_outcome.as_deref(), Some("no_change"));
+    assert_eq!((record.last_run_ms, record.failures), (Some(T0), 0), "the pass completed");
+    assert_eq!(
+        store.drive_repair_refusals(vehicle).unwrap(),
+        std::collections::BTreeMap::from([("samples_not_materialised".to_owned(), 4)])
+    );
+    assert_eq!(store.drive_repair_summary(vehicle).unwrap().active, 0);
+}
+
+/// A repair in force keeps its run in the index. The next pass finds nothing
+/// left to do and does not count the repaired drives as refused.
+#[test]
+fn a_pass_after_a_repair_reports_no_change_and_no_refusal() {
+    let data = crate::private_tempdir().unwrap();
+    let stage = crate::private_tempdir().unwrap();
+    let (store, vehicle, schedule) = journey_schedule(data.path(), stage.path());
+    let first = schedule.tick(T0).steps;
+    assert!(
+        matches!(first.as_slice(), [(_, VehicleStep::Ran(PassOutcome::Repaired { .. }))]),
+        "{first:?}"
+    );
+    assert_eq!(store.drive_repair_summary(vehicle).unwrap().active, 2);
+    assert!(store.drive_repair_refusals(vehicle).unwrap().is_empty());
+    let second = schedule.tick(T0 + 31 * DAY).steps;
+    assert_eq!(second, vec![(vehicle, VehicleStep::Ran(PassOutcome::NoChange))]);
+    assert!(store.drive_repair_refusals(vehicle).unwrap().is_empty());
+    assert_eq!(store.drive_repair_schedule(vehicle).unwrap().last_outcome.as_deref(), Some("no_change"));
 }
 
 #[test]

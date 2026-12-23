@@ -255,9 +255,11 @@ fn raw(store: &HubStore) -> rusqlite::Result<Connection> {
     Ok(connection)
 }
 
-/// The materialised and catalogued rows an import of `runs` leaves: the
-/// destinations with their samples, the fragment samples detached, and the
-/// fragments themselves (unclosed) not stored as journeys.
+/// The materialised and catalogued rows of `runs` in a store that holds
+/// their samples itself: the destinations with their samples, the fragment
+/// samples detached, and the fragments themselves (unclosed) not stored as
+/// journeys. An import alone leaves the samples in its packs, and every
+/// repair is then refused as `samples_not_materialised`.
 pub fn seed_imported(store: &HubStore, vehicle: Uuid, runs: &[Run]) {
     let connection = raw(store).expect("raw catalogue");
     let vehicle = vehicle.to_string();
@@ -413,9 +415,10 @@ pub fn seed_roots(stage: &mut SourceDbStage) {
         .expect("car root");
 }
 
-/// Seeds the Hub data folder `data_dir` as an import of the two runs at
-/// [`JOURNEY_T`] leaves it, and returns the vehicle: a registered import
-/// vehicle, its materialised rows, its raw stage kept (built under
+/// Seeds the Hub data folder `data_dir` with an import of the two runs at
+/// [`JOURNEY_T`] whose samples the store also holds (see [`seed_imported`]),
+/// and returns the vehicle: a registered import vehicle, its materialised
+/// rows, its raw stage kept (built under
 /// `stage_root`) and a served 1.4 head signed with the folder's own cursor
 /// key, then the candidate index. Nothing is attested or planned: the
 /// owner's controls do that. Run it before the service starts.
