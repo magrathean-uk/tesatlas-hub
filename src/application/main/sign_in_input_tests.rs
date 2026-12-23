@@ -24,7 +24,10 @@ impl operator::channel::OperatorHandler for Answers {
 
 #[test]
 fn input_typed_past_the_request_deadline_still_reaches_the_service() {
-    let root = tempfile::tempdir().expect("synthetic Hub");
+    // Short enough for the channel's socket path, also with a long `TMPDIR`.
+    let base = std::env::temp_dir();
+    let base = if base.as_os_str().len() <= 50 { base } else { "/tmp".into() };
+    let root = tempfile::tempdir_in(base).expect("synthetic Hub");
     let _service = operator::channel::ChannelServer::bind_with_deadline(
         root.path(), std::sync::Arc::new(Answers), DEADLINE,
     ).expect("channel bound");
