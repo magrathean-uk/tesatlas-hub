@@ -339,6 +339,41 @@ pub struct Probing<P> {
 /// most this often (the freshness window is 30 minutes).
 pub const VERIFIED_RECORD_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
+/// A source that stays unreadable is named in the log again this often.
+const UNREADABLE_REPEAT: Duration = Duration::from_secs(60 * 60);
+
+/// When the log last said that the source cannot be read. A probe runs every
+/// few seconds, so one line for each would hide the events that explain the
+/// outage.
+#[derive(Default)]
+struct UnreadableLog {
+    said_at: Option<std::time::Instant>,
+}
+
+impl UnreadableLog {
+    /// Whether this failed probe is said: the first, then one an hour.
+    fn failed(&mut self, now: std::time::Instant) -> bool {
+        let due = self
+            .said_at
+            .is_none_or(|said| now.saturating_duration_since(said) >= UNREADABLE_REPEAT);
+        if due {
+            self.said_at = Some(now);
+        }
+        due
+    }
+
+    /// Whether this answered probe ends an outage.
+    fn answered(&mut self) -> bool {
+        self.said_at.take().is_some()
+    }
+}
+
+/// The Hub's wall clock in Unix milliseconds.
+fn wall_clock_ms() -> Option<i64> {
+    let elapsed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(elapsed.as_millis()).ok()
+}
+
 /// Production probe: one long-lived reader session, reopened after a failure,
 /// and the snapshot of the previous step to compare against. The first step
 /// after a (re)connection reads a baseline.
@@ -351,6 +386,9 @@ pub struct TailWatcher {
     previous: Option<TailSnapshot>,
     recorder_status: Option<(crate::db::HubStore, Uuid, String)>,
     recorded_observation_ms: Option<i64>,
+    unreadable: UnreadableLog,
+    /// Judges whether an observation can be true; the wall clock.
+    pub(crate) clock: fn() -> Option<i64>,
 }
 
 impl TailWatcher {
@@ -364,6 +402,7 @@ impl TailWatcher {
         Self {
             source, password, car_id, limits, probe: None, previous: None,
             recorder_status: None, recorded_observation_ms: None,
+            unreadable: UnreadableLog::default(), clock: wall_clock_ms,
         }
     }
 
@@ -396,10 +435,13 @@ impl TailWatcher {
             && let Some(at) = self.probe.as_ref().expect("probe session opened")
                 .recorder_observation(&snapshot).await
             && Some(at) > self.recorded_observation_ms
+            && let Some(latest) = (self.clock)()
+                .map(|now| now.saturating_add(super::recorder_freshness::RECORDER_CLOCK_SKEW_MS))
+            && at <= latest
         {
             let (store, vehicle, source_key) = (store.clone(), *vehicle, source_key.clone());
             if let Ok(Ok(())) = tokio::task::spawn_blocking(move || {
-                store.record_source_recorder_observation(vehicle, &source_key, at)
+                store.record_source_recorder_observation_until(vehicle, &source_key, at, latest)
             }).await {
                 self.recorded_observation_ms = Some(at);
             }
@@ -412,9 +454,18 @@ impl TailWatcher {
 impl RecorderProbe for TailWatcher {
     async fn probe(&mut self) -> ProbeStep {
         match self.step().await {
-            Ok(verdict) => ProbeStep::Verdict(verdict),
+            Ok(verdict) => {
+                if self.unreadable.answered() {
+                    tracing::info!("history tail probe reads the source again");
+                }
+                ProbeStep::Verdict(verdict)
+            }
             Err(error) => {
-                tracing::info!(%error, "history tail probe could not read the source");
+                if self.unreadable.failed(std::time::Instant::now()) {
+                    tracing::info!(%error, "history tail probe could not read the source");
+                } else {
+                    tracing::debug!(%error, "history tail probe could not read the source");
+                }
                 // The next step starts from a fresh baseline: nothing can be
                 // said about the time in between.
                 self.previous = None;
@@ -814,6 +865,21 @@ fn sleep_sample() -> Option<SleepSample> {
 #[cfg(test)]
 mod refusal_tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_source_is_said_at_the_change_and_then_hourly() {
+        let start = std::time::Instant::now();
+        let mut log = UnreadableLog::default();
+        assert!(!log.answered(), "nothing to end");
+        // Four hours of probes, one every 15 seconds.
+        let said = (0..960_u64)
+            .filter(|probe| log.failed(start + Duration::from_secs(probe * 15)))
+            .count();
+        assert_eq!(said, 4);
+        assert!(log.answered());
+        assert!(!log.answered(), "the recovery is said once");
+        assert!(log.failed(start + Duration::from_secs(5 * 3_600)), "a new outage is said at once");
+    }
 
     #[tokio::test(start_paused = true)]
     async fn start_and_wakes_share_one_maintenance_turn_and_retry_once() {

@@ -24,6 +24,22 @@ const POSITION_HISTORY_TEXT: PublicHistoryText = PublicHistoryText {
     oversize: "a position exceeds the response byte limit",
 };
 
+/// The answer for a drive whose positions the Hub does not hold: the status
+/// and the code are the profile's, the message says what would bring them.
+fn drive_route_pending(wait: Option<crate::db::DriveRouteWait>) -> Response {
+    use crate::db::DriveRouteWait;
+
+    service_unavailable(match wait {
+        Some(DriveRouteWait::Recording) => {
+            "the Hub does not hold this drive's positions and reads none from the source while it records"
+        }
+        Some(DriveRouteWait::Merged) => {
+            "the Hub does not hold this drive's positions: an import merged it with another drive"
+        }
+        Some(DriveRouteWait::Source) | None => POSITION_HISTORY_TEXT.unavailable,
+    })
+}
+
 const CHARGE_HISTORY_TEXT: PublicHistoryText = PublicHistoryText {
     cursor_key_unavailable: "charge history cursor integrity is unavailable",
     unavailable: "charge history is temporarily unavailable",
@@ -363,20 +379,33 @@ pub(super) async fn drive_positions(
         Ok(query) => query,
         Err(response) => return response,
     };
-    let rows = match state.store.public_drive_positions_page(
-        vehicle_id,
-        drive_id,
-        query.from_ms,
-        query.to_ms,
-        query.after,
-        lookahead_limit(query),
-    ) {
-        Ok(rows) => rows,
-        Err(crate::db::StoreError::DriveRoutePending) => {
+    // Decoding the route of a long drive takes a while: not on a thread that
+    // serves the other requests.
+    let store = state.store.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        let page = store.public_drive_positions_page(
+            vehicle_id,
+            drive_id,
+            query.from_ms,
+            query.to_ms,
+            query.after,
+            lookahead_limit(query),
+        );
+        let wait = matches!(page, Err(crate::db::StoreError::DriveRoutePending))
+            .then(|| store.drive_route_wait(vehicle_id, drive_id).ok())
+            .flatten();
+        (page, wait)
+    })
+    .await;
+    let rows = match read {
+        Ok((Ok(rows), _)) => rows,
+        Ok((Err(crate::db::StoreError::DriveRoutePending), wait)) => return drive_route_pending(wait),
+        Ok((Err(error), _)) => {
+            tracing::error!(%error, %vehicle_id, "cannot load public position page");
             return service_unavailable(POSITION_HISTORY_TEXT.unavailable);
         }
         Err(error) => {
-            tracing::error!(%error, %vehicle_id, "cannot load public position page");
+            tracing::error!(%error, "the public position page task ended early");
             return service_unavailable(POSITION_HISTORY_TEXT.unavailable);
         }
     };

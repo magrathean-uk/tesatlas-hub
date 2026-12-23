@@ -5,21 +5,27 @@
 /// published on that base in the same catalogue transaction, before the
 /// store holds it.
 ///
-/// The copy is SQLite's private temporary database (an empty file name): it
-/// lives in the process temporary directory (`SQLITE_TMPDIR`, then
-/// `TMPDIR`), and SQLite unlinks its file as soon as it opens it. Only the
-/// open connection reaches it, so a killed process leaves nothing behind.
+/// The copy lies beside the state's own file on the data volume, whose free
+/// space the import admitted: a history of millions of rows does not fit a
+/// small temporary directory. Its name is unlinked as soon as SQLite has it
+/// open, so only the open connection reaches it and a killed process leaves
+/// nothing behind. A process killed before that leaves a name that the
+/// recovery of stale spools removes.
 pub(crate) struct FrozenProjectionStatePrior {
     connection: Connection,
 }
 
 const FROZEN_PRIOR_ALIAS: &str = "frozen_prior_source";
 
+/// The room one row of the copy takes, rounded up: its table needs about 52
+/// bytes a row.
+pub(crate) const FROZEN_PRIOR_BYTES_PER_ROW: u64 = 64;
+
 impl SourceDbProjectionState {
     /// Freezes the state's current digests as they are now; later changes
     /// to the state do not reach the copy.
     pub(crate) fn frozen_prior(&self) -> Result<FrozenProjectionStatePrior, SourceDbProjectionStateError> {
-        let connection = Connection::open("").map_err(SourceDbProjectionStateError::Sqlite)?;
+        let connection = self.open_unlinked_scratch()?;
         connection
             .execute_batch(
                 "PRAGMA journal_mode=OFF;
@@ -48,6 +54,42 @@ impl SourceDbProjectionState {
         let detached = connection.execute_batch(&format!("DETACH DATABASE {FROZEN_PRIOR_ALIAS}"));
         copied.and(detached).map_err(SourceDbProjectionStateError::Sqlite)?;
         Ok(FrozenProjectionStatePrior { connection })
+    }
+
+    /// An empty private database beside this state's file, already unlinked,
+    /// once the volume has room for a copy of the current rows.
+    fn open_unlinked_scratch(&self) -> Result<Connection, SourceDbProjectionStateError> {
+        let parent = self
+            .path
+            .parent()
+            .ok_or_else(|| SourceDbProjectionStateError::InvalidTransferPath(self.path.clone()))?;
+        let required = self
+            .total_row_count()
+            .checked_mul(FROZEN_PRIOR_BYTES_PER_ROW)
+            .and_then(|bytes| bytes.checked_add(self.limits.minimum_free_bytes))
+            .ok_or(SourceDbProjectionStateError::StateCapacityOverflow)?;
+        let available = available_bytes(parent)?;
+        if available < required {
+            return Err(SourceDbProjectionStateError::InsufficientFreeSpace { required, available });
+        }
+        let path = parent.join(format!("{}.{STATE_FILE_EXTENSION}", Uuid::new_v4()));
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        options
+            .open(&path)
+            .map_err(|source| SourceDbProjectionStateError::CreateFile { path: path.clone(), source })?;
+        let opened = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(SourceDbProjectionStateError::Sqlite);
+        fs::remove_file(&path)
+            .map_err(|source| SourceDbProjectionStateError::RemoveFile { path, source })?;
+        opened
     }
 }
 

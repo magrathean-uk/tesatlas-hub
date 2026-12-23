@@ -472,3 +472,59 @@ fn check_damaged_first_pack(split: bool) {
         vec![10, h1, h2]
     );
 }
+
+/// A damaged pack of one vehicle's current head refuses that vehicle's
+/// interrupted publication and keeps its intent. The resume that every import
+/// and repair runs first still succeeds, so the other vehicles go on.
+#[test]
+fn a_damaged_pack_refuses_one_resumed_import_and_not_the_sweep() {
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    publish_kept(&fixture, root.path(), "base", &base_history(), None);
+    collect(&fixture);
+    let mut history = successor_history();
+    history.drives.retain(|row| row.id != 12);
+    history.positions.retain(|row| row.drive_id != Some(12));
+    drop(
+        super::super::super::design_later_60::commit_captured_import(
+            &fixture,
+            root.path(),
+            "reimport",
+            &history,
+            T + 3 * HOUR,
+        ),
+    );
+    let head = current_snapshot(&fixture);
+    let sha256: String = fixture
+        .store
+        .open()
+        .expect("catalogue")
+        .query_row(
+            "SELECT sha256 FROM pending_physical_v3_packs WHERE snapshot_id = ?1 ORDER BY ordinal LIMIT 1",
+            params![head.to_string()],
+            |row| row.get(0),
+        )
+        .expect("a pack of the head");
+    let path = fixture
+        .store
+        .packs_dir()
+        .join("sha256")
+        .join(format!("{sha256}.sqlite.zst"));
+    std::fs::write(&path, b"truncated").expect("damage the pack");
+
+    let resumed = resume_import_publications(&fixture.store, &fixture.cursor_key, &fixture.gate)
+        .expect("one vehicle's damaged pack does not end the resume");
+    assert!(
+        matches!(
+            resumed.as_slice(),
+            [(vehicle, ImportPublicationOutcome::Refused(_))]
+                if *vehicle == fixture.binding.vehicle_id
+        ),
+        "{resumed:?}"
+    );
+    assert_eq!(
+        fixture.store.import_publication_intents().expect("intents").len(),
+        1,
+        "the refused publication keeps its intent"
+    );
+}

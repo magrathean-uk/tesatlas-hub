@@ -364,10 +364,12 @@ async fn recorder_freshness_advances_when_the_probe_sees_a_new_open_drive_sample
     };
     fixture.store.record_history_refresh_source(Some(&saved), fixture.request.imported_at_ms)
         .expect("save recorder selection");
-    let observed = || fixture.store.recorder_observation(RecorderSource::HistoryOnly, None)
+    let observed = || fixture.store.recorder_observation(RecorderSource::HistoryOnly, None, i64::MAX)
         .expect("recorder freshness").1.expect("source timestamp");
     let mut watcher = TailWatcher::new(fixture.source.clone(), fixture.password.clone(), 101, view_refresh_limits())
         .with_recorder_status(fixture.store.clone(), &saved);
+    // The Hub's clock follows the fixture's dates.
+    watcher.clock = || Some(1_800_010_800_000);
     assert_eq!(watcher.probe().await, ProbeStep::Verdict(TailVerdict::Unchanged));
     let before = observed();
 

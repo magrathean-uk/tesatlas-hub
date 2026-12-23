@@ -172,10 +172,87 @@ fn history_view_refresh_refusal_in(connection: &Connection, vehicle_id: Uuid) ->
     Ok(None)
 }
 
-// Backfill has no checkpoint or session change set to check against the seam.
-fn can_backfill_drive_routes_in(connection: &Connection, vehicle_id: Uuid) -> Result<bool, StoreError> {
-    Ok(history_view_refresh_refusal_in(connection, vehicle_id)?.is_none()
-        && !import_seam_present_in_connection(connection, &vehicle_id.to_string())?)
+/// What a drive-route backfill may store while the vehicle has an import
+/// seam: the drives an import owns outright, each with the positions the
+/// packs publish for it.
+struct SeamRoutes {
+    coverage: crate::import::source_db::seam::HubCoverage,
+    imported: HashSet<i64>,
+    /// Source drives a seam decision merged into another, and those that
+    /// stand for them. Another drive's positions may belong to them, so
+    /// their own do not make their route.
+    merged: HashSet<i64>,
+}
+
+impl SeamRoutes {
+    fn admits(&self, drive_id: i64) -> bool {
+        self.imported.contains(&drive_id) && !self.merged.contains(&drive_id)
+    }
+
+    /// The route without its positions inside the Hub's coverage: the Hub's
+    /// own rows stand there.
+    fn published(&self, (drive_id, positions): &DriveRoute) -> DriveRoute {
+        let outside = positions.iter().filter(|position| !self.coverage.contains(position.date_ms));
+        (*drive_id, outside.cloned().collect())
+    }
+}
+
+/// Which drives a backfill of the vehicle may store a route for now.
+enum RouteBackfill {
+    /// None: a repair layer shapes the drives, or a window is still open.
+    Held,
+    /// Every source drive: the vehicle has no import seam.
+    Every,
+    BesideSeam(SeamRoutes),
+}
+
+fn drive_route_backfill_in(connection: &Connection, vehicle_id: Uuid) -> Result<RouteBackfill, StoreError> {
+    use crate::import::source_db::seam::HubCoverage;
+
+    if history_view_refresh_refusal_in(connection, vehicle_id)?.is_some() {
+        return Ok(RouteBackfill::Held);
+    }
+    let key = vehicle_id.to_string();
+    if !import_seam_present_in_connection(connection, &key)? {
+        return Ok(RouteBackfill::Every);
+    }
+    let Ok(coverage) = HubCoverage::for_store(connection, &key) else {
+        return Ok(RouteBackfill::Held);
+    };
+    Ok(RouteBackfill::BesideSeam(SeamRoutes {
+        coverage,
+        imported: durable_prior_imported_ids_in_connection(connection, &key, SourceDbProjectionStateEntity::Drive)?,
+        merged: merged_source_drives(&seam_links_in_connection(connection, &key, "drive")?),
+    }))
+}
+
+/// The source drives that lost to another drive, with every drive their
+/// decisions lead to. A source drive that stands for Hub drives only is not
+/// among them: what it gains are Hub positions, which are stored under it.
+/// Nor is an inherited drive (a self-link), which stands for itself.
+fn merged_source_drives(links: &std::collections::BTreeMap<i64, i64>) -> HashSet<i64> {
+    let mut merged = HashSet::new();
+    for (&loser, &winner) in links {
+        if hub_ids::is_hub_id(loser) || loser == winner {
+            continue;
+        }
+        let mut drive = Some(loser);
+        while let Some(id) = drive.filter(|id| merged.insert(*id)) {
+            drive = links.get(&id).copied();
+        }
+    }
+    merged
+}
+
+/// Why a drive has no route yet ([`StoreError::DriveRoutePending`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DriveRouteWait {
+    /// A refresh or an import from the source brings it.
+    Source,
+    /// The Hub records all the time and reads no source until a hand-back.
+    Recording,
+    /// The import seam merged the drive with another: no backfill can.
+    Merged,
 }
 
 /// One incremental view refresh: the sessions it re-projected and the source
@@ -396,7 +473,19 @@ impl HubStore {
     }
 
     pub(crate) fn can_backfill_drive_routes(&self, vehicle_id: Uuid) -> Result<bool, StoreError> {
-        can_backfill_drive_routes_in(&self.open_read_only_connection()?, vehicle_id)
+        let connection = self.open_read_only_connection()?;
+        Ok(!matches!(drive_route_backfill_in(&connection, vehicle_id)?, RouteBackfill::Held))
+    }
+
+    /// What a drive that answered [`StoreError::DriveRoutePending`] waits for.
+    pub(crate) fn drive_route_wait(&self, vehicle_id: Uuid, drive_id: i64) -> Result<DriveRouteWait, StoreError> {
+        let connection = self.open_read_only_connection()?;
+        match drive_route_backfill_in(&connection, vehicle_id) {
+            Ok(RouteBackfill::BesideSeam(seam)) if seam.merged.contains(&drive_id) => Ok(DriveRouteWait::Merged),
+            Ok(_) => Ok(DriveRouteWait::Source),
+            Err(StoreError::AlwaysOnRecorder { .. }) => Ok(DriveRouteWait::Recording),
+            Err(error) => Err(error),
+        }
     }
 
     /// Write one incremental view refresh in a single catalogue transaction:
@@ -824,12 +913,20 @@ fn encode_drive_route(positions: &[crate::hub_pack::ProjectionPosition]) -> Resu
     Ok((blob, size))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Routes this thread decoded.
+    static DRIVE_ROUTE_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn decode_drive_route(
     blob: &[u8],
     json_bytes: i64,
     position_count: i64,
     drive_id: i64,
 ) -> Result<Vec<crate::hub_pack::ProjectionPosition>, StoreError> {
+    #[cfg(test)]
+    DRIVE_ROUTE_DECODES.with(|decodes| decodes.set(decodes.get() + 1));
     if !(0..=DRIVE_ROUTE_MAX_JSON_BYTES).contains(&json_bytes) {
         return Err(invalid_route());
     }
@@ -843,6 +940,77 @@ fn decode_drive_route(
         return Err(invalid_route());
     }
     Ok(positions)
+}
+
+/// One stored route as its row holds it.
+#[derive(PartialEq, Eq)]
+struct StoredRoute {
+    vehicle_id: Uuid,
+    drive_id: i64,
+    count: i64,
+    json_bytes: i64,
+    blob: Vec<u8>,
+}
+
+/// A decoded route in page order, with the row it was decoded from.
+struct DecodedRoute {
+    route: StoredRoute,
+    positions: Vec<crate::hub_pack::ProjectionPosition>,
+}
+
+/// The routes that readers are part-way through, so a walk over the pages of
+/// one drive decodes it once. An entry goes with the last page of its walk
+/// and never answers for a row that changed. What stays is bounded by the
+/// positions it holds, the least recently read leaving first; a longer route
+/// is decoded for each page.
+#[derive(Default)]
+struct DecodedRoutes(std::collections::VecDeque<DecodedRoute>);
+
+const DECODED_ROUTES: usize = 4;
+const DECODED_ROUTE_POSITIONS: usize = 100_000;
+
+impl DecodedRoutes {
+    /// The entry decoded from exactly `route`, taken out. A second reader of
+    /// the same drive meanwhile decodes it again.
+    fn take(&mut self, route: &StoredRoute) -> Option<DecodedRoute> {
+        let index = self.0.iter().position(|entry| entry.route == *route)?;
+        self.0.remove(index)
+    }
+
+    fn keep(&mut self, decoded: DecodedRoute) {
+        if decoded.positions.len() > DECODED_ROUTE_POSITIONS {
+            return;
+        }
+        // An entry of the same drive is this one or an earlier row of it.
+        self.0.retain(|entry| {
+            (entry.route.vehicle_id, entry.route.drive_id) != (decoded.route.vehicle_id, decoded.route.drive_id)
+        });
+        self.0.push_back(decoded);
+        while self.0.len() > DECODED_ROUTES
+            || self.0.iter().map(|entry| entry.positions.len()).sum::<usize>() > DECODED_ROUTE_POSITIONS
+        {
+            self.0.pop_front();
+        }
+    }
+}
+
+static DECODED: std::sync::Mutex<DecodedRoutes> =
+    std::sync::Mutex::new(DecodedRoutes(std::collections::VecDeque::new()));
+
+fn lock_decoded_routes() -> std::sync::MutexGuard<'static, DecodedRoutes> {
+    DECODED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether the collector's table holds a position of the drive.
+fn drive_has_positions_in(connection: &Connection, vehicle_id: Uuid, drive_id: i64) -> Result<bool, StoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM materialised_positions INDEXED BY materialised_positions_drive
+                            WHERE vehicle_id = ?1 AND drive_id = ?2)",
+            params![vehicle_id.to_string(), drive_id],
+            |row| row.get(0),
+        )
+        .map_err(StoreError::Query)
 }
 
 /// Stores the routes of source drives that have a row in the read model:
@@ -1011,8 +1179,8 @@ impl HubStore {
             && !self.drive_ids_missing_route(vehicle_id, 1)?.is_empty())
     }
 
-    /// Source drives of the vehicle that have no stored route yet, newest
-    /// first (the drives an App needs first), at most `limit`.
+    /// Source drives of the vehicle that have no stored route yet and may get
+    /// one, newest first (the drives an App needs first), at most `limit`.
     pub(crate) fn drive_ids_missing_route(&self, vehicle_id: Uuid, limit: u32) -> Result<Vec<i64>, StoreError> {
         use crate::db::hub_ids::HUB_ID_BASE;
 
@@ -1020,6 +1188,11 @@ impl HubStore {
             return Err(StoreError::NilVehicleId);
         }
         let connection = self.open_read_only_connection()?;
+        let seam = match drive_route_backfill_in(&connection, vehicle_id)? {
+            RouteBackfill::Held => return Ok(Vec::new()),
+            RouteBackfill::Every => None,
+            RouteBackfill::BesideSeam(seam) => Some(seam),
+        };
         let mut statement = connection
             .prepare_cached(
                 "SELECT d.drive_id FROM materialised_drives d
@@ -1029,19 +1202,27 @@ impl HubStore {
                                      WHERE r.vehicle_id = d.vehicle_id AND r.drive_id = d.drive_id)
                     AND NOT EXISTS (SELECT 1 FROM materialised_positions p INDEXED BY materialised_positions_drive
                                      WHERE p.vehicle_id = d.vehicle_id AND p.drive_id = d.drive_id)
-                  ORDER BY d.drive_id DESC LIMIT ?3",
+                  ORDER BY d.drive_id DESC",
             )
             .map_err(StoreError::Query)?;
         let rows = statement
-            .query_map(params![vehicle_id.to_string(), HUB_ID_BASE, limit], |row| row.get::<_, i64>(0))
+            .query_map(params![vehicle_id.to_string(), HUB_ID_BASE], |row| row.get::<_, i64>(0))
             .map_err(StoreError::Query)?;
-        rows.collect::<Result<_, _>>().map_err(StoreError::Query)
+        // The rows are read one by one, so the limit ends the scan too.
+        rows.filter(|id| match (id, &seam) {
+            (Ok(id), Some(seam)) => seam.admits(*id),
+            _ => true,
+        })
+        .take(usize::try_from(limit).unwrap_or(usize::MAX))
+        .collect::<Result<_, _>>()
+        .map_err(StoreError::Query)
     }
 
     /// Stores routes read after the drives were published (the backfill):
-    /// only for drives that still have none, and not while the Hub's own rows
-    /// or a repair layer shape the vehicle's drives. Returns the routes
-    /// written.
+    /// only for drives that still have none, and not while a repair layer
+    /// shapes the vehicle's drives. Beside the Hub's own rows only the drives
+    /// the seam did not merge are stored, in the form the packs publish.
+    /// Returns the routes written.
     pub(crate) fn commit_drive_routes(
         &self,
         _publication_gate: &PublicationGate,
@@ -1056,10 +1237,19 @@ impl HubStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
-        if !can_backfill_drive_routes_in(&transaction, vehicle_id)? {
-            return Ok(0);
-        }
-        let written = put_drive_routes_in(&transaction, &vehicle_key, routes, false)?;
+        let written = match drive_route_backfill_in(&transaction, vehicle_id)? {
+            RouteBackfill::Held => return Ok(0),
+            RouteBackfill::Every => put_drive_routes_in(&transaction, &vehicle_key, routes, false)?,
+            RouteBackfill::BesideSeam(seam) => {
+                let mut kept = Vec::with_capacity(routes.len());
+                for route in routes {
+                    if seam.admits(route.0) && !drive_has_positions_in(&transaction, vehicle_id, route.0)? {
+                        kept.push(seam.published(route));
+                    }
+                }
+                put_drive_routes_in(&transaction, &vehicle_key, &kept, false)?
+            }
+        };
         transaction.commit().map_err(StoreError::LifecycleWrite)?;
         Ok(written)
     }
@@ -1106,8 +1296,10 @@ impl HubStore {
     /// `drive_positions_window_page`. A drive with a stored route is served
     /// from it. A collected drive uses its own positions. An imported
     /// drive awaiting its first route is unavailable until the backfill
-    /// records the result, including a genuinely empty route. The caller
-    /// looks the parent drive up first.
+    /// records the result, including a genuinely empty route. That holds for
+    /// one no backfill can serve too: its positions exist, so an empty page
+    /// would be false. [`Self::drive_route_wait`] tells the cases apart. The
+    /// caller looks the parent drive up first.
     pub fn public_drive_positions_page(
         &self,
         vehicle_id: Uuid,
@@ -1153,27 +1345,42 @@ impl HubStore {
             if page.is_empty()
                 && !hub_ids::is_hub_id(drive_id)
                 && transaction.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM hub_metadata WHERE key = ?1)
-                        AND NOT EXISTS(SELECT 1 FROM materialised_positions INDEXED BY materialised_positions_drive
-                                        WHERE vehicle_id = ?2 AND drive_id = ?3)",
-                    params![history_position_checkpoint_key(vehicle_id), vehicle_id.to_string(), drive_id],
+                    "SELECT EXISTS(SELECT 1 FROM hub_metadata WHERE key = ?1)",
+                    params![history_position_checkpoint_key(vehicle_id)],
                     |row| row.get::<_, bool>(0),
                 ).map_err(StoreError::Query)?
+                && !drive_has_positions_in(&transaction, vehicle_id, drive_id)?
             {
                 return Err(StoreError::DriveRoutePending);
             }
             return Ok(page);
         };
         drop(transaction);
-        let mut positions = decode_drive_route(&blob, json_bytes, count, drive_id)?;
-        positions.retain(|position| {
-            position.date_ms >= from_ms
-                && position.date_ms < to_ms
-                && (position.date_ms, position.id) > (after_date_ms, after_id)
+        let route = StoredRoute { vehicle_id, drive_id, count, json_bytes, blob };
+        let kept = lock_decoded_routes().take(&route);
+        let decoded = match kept {
+            Some(decoded) => decoded,
+            None => {
+                let mut positions = decode_drive_route(&route.blob, json_bytes, count, drive_id)?;
+                positions.sort_unstable_by_key(|position| (position.date_ms, position.id));
+                DecodedRoute { route, positions }
+            }
+        };
+        let positions = &decoded.positions;
+        let start = positions.partition_point(|position| {
+            position.date_ms < from_ms || (position.date_ms, position.id) <= (after_date_ms, after_id)
         });
-        positions.sort_unstable_by_key(|position| (position.date_ms, position.id));
-        positions.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        Ok(positions.into_iter().map(|position| PublicPositionRow { position, terrain: None }).collect())
+        let inside = positions[start..].partition_point(|position| position.date_ms < to_ms);
+        let end = start + inside.min(usize::try_from(limit).unwrap_or(usize::MAX));
+        let page = positions[start..end]
+            .iter()
+            .map(|position| PublicPositionRow { position: position.clone(), terrain: None })
+            .collect();
+        // More of the window is left: the next page asks for the same route.
+        if end < start + inside {
+            lock_decoded_routes().keep(decoded);
+        }
+        Ok(page)
     }
 }
 

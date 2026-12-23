@@ -494,6 +494,89 @@ fn seam_physical_route_drives_and_positions_reach_fresh_and_existing_clients() {
     assert_eq!(existing.mirror, fresh.mirror);
 }
 
+/// A Hub drive and a Hub charge name the source geofence their label stands
+/// for, and its row stays in the target although only they name it. A label
+/// of a geofence made in the Hub has no row to name.
+#[test]
+fn hub_sessions_name_the_geofence_of_their_label() {
+    let fixture = fixture();
+    let root = crate::private_tempdir().expect("stage root");
+    let (h1, h2) = collect(&fixture);
+    let mut stage = history_stage(root.path(), "raw", &base_history());
+    let fence = crate::sync::physical_fragments::tests::physical_geofence(80);
+    stage
+        .stage_mut()
+        .edit_sealed(|edit| -> Result<(), crate::source_db_stage::SourceDbStageError> {
+            edit.put(SourceDbStageTable::Geofences, 80, &fence)
+        })
+        .expect("source geofence");
+    let projected = project_vehicle(&base_history(), CAR).expect("projection");
+    let (dry, mut stored) = fixture
+        .store
+        .dry_run_handback_with_rows(
+            fixture.binding.vehicle_id,
+            CAR,
+            &projected.snapshot.drives,
+            &projected.snapshot.charges,
+        )
+        .expect("seam plan");
+    for drive in &mut stored.drives {
+        if drive.id == h1 {
+            drive.start_geofence = Some(fence.name.clone());
+            drive.end_geofence = Some("Made in the Hub".into());
+        }
+    }
+    let mut charge = project_vehicle(
+        &super::charges::charge_history(
+            vec![super::charges::source_process(1, T + 30 * MINUTE, T + 40 * MINUTE)],
+            vec![],
+        ),
+        CAR,
+    )
+    .expect("charge projection")
+    .snapshot
+    .charges[0]
+        .clone();
+    charge.id = HUB_ID_BASE + 77;
+    charge.geofence = Some(fence.name.clone());
+    stored.charges.push(charge);
+
+    plan_physical_stage(
+        &fixture.store,
+        &fixture.binding,
+        stage.stage_mut(),
+        &dry.ahead.packs,
+        Some(&stored),
+    )
+    .expect("planned stage");
+    let drive = |id| {
+        stage
+            .stage()
+            .get::<SourceDbDrivePhysicalV2_2>(SourceDbStageTable::Drives, id)
+            .expect("drive row")
+            .expect("Hub drive")
+    };
+    assert_eq!((drive(h1).start_geofence_id, drive(h1).end_geofence_id), (Some(80), None));
+    assert_eq!((drive(h2).start_geofence_id, drive(h2).end_geofence_id), (None, None));
+    let charge = stage
+        .stage()
+        .get::<SourceDbChargingProcessPhysicalV2_2>(
+            SourceDbStageTable::ChargingProcesses,
+            HUB_ID_BASE + 77,
+        )
+        .expect("charge row")
+        .expect("Hub charge");
+    assert_eq!(charge.geofence_id, Some(80));
+    assert!(
+        stage
+            .stage()
+            .get::<serde_json::Value>(SourceDbStageTable::Geofences, 80)
+            .expect("geofence row")
+            .is_some(),
+        "a geofence only Hub sessions name stays"
+    );
+}
+
 /// The review's three-session case on the 1.4 route: the planned target is
 /// worked out from the whole source each time, so source drive B's packed
 /// position follows H, and B leaves the client, in the first changed set.

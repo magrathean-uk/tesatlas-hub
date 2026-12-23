@@ -2738,6 +2738,7 @@ fn staged_v21_base_persists_inventory_for_a_changed_history_successor() {
     assert_eq!(lineage.deltas.len(), 1);
 }
 
+include!("vehicle_identity_tests.rs");
 include!("publication_tests.rs");
 include!("refresh_basis_tests.rs");
 include!("refresh_view_tests.rs");

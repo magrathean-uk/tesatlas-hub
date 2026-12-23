@@ -597,7 +597,9 @@ fn stored_rows_digest(
 /// (M08-T19), as one digest: the kept stage's recorded content digest, the
 /// binding, the seam within the span of the stage's source children, that
 /// span, the store's kept Hub rows, and the calendar month (UTC) whose
-/// previous month the optional prepared map covers.
+/// previous month the optional prepared map covers. The version moves when
+/// the same inputs plan another head: with version 2 Hub sessions name their
+/// geofences.
 fn handback_plan_inputs(
     kept_stage: &str,
     binding: &ProjectionBinding,
@@ -607,7 +609,7 @@ fn handback_plan_inputs(
     now_ms: i64,
 ) -> String {
     let mut hash = Sha256::new();
-    hash.update(b"teslatlas-hub handback plan inputs v1\n");
+    hash.update(b"teslatlas-hub handback plan inputs v2\n");
     hash.update(format!("stage {kept_stage}\n"));
     hash.update(binding.installation_id.as_bytes());
     hash.update(binding.account_id.as_bytes());
@@ -955,6 +957,7 @@ fn plan_physical_stage(
         .map_err(|_| PhysicalPlanError::Unplannable("the selected car id is out of range".into()))?;
     let packed = |session: Option<PackedSession>| matches!(session, Some(PackedSession::Keep { .. }));
     let mut omitted_samples = 0_u64;
+    let mut unnamed_geofences = 0_u64;
     stage.edit_sealed(|edit| -> Result<(), PhysicalPlanError> {
         for (id, mut drive) in edit.rows::<SourceDbDrivePhysicalV2_2>(SourceDbStageTable::Drives)? {
             match packs.drive(id) {
@@ -1043,6 +1046,7 @@ fn plan_physical_stage(
         }
 
         // The Hub's rows the store keeps.
+        let mut fences = StageGeofences::new(edit.rows(SourceDbStageTable::Geofences)?);
         let mut ends: HashMap<i64, ((i64, i64), (i64, i64))> = HashMap::new();
         let mut hub_positions: Vec<(i64, i64)> = Vec::with_capacity(stored.positions.len());
         for position in &stored.positions {
@@ -1068,7 +1072,7 @@ fn plan_physical_stage(
             edit.put(
                 SourceDbStageTable::Drives,
                 drive.id,
-                &physical_drive(drive, car_id, ends.map(|(first, last)| (first.1, last.1)))?,
+                &physical_drive(drive, car_id, ends.map(|(first, last)| (first.1, last.1)), &mut fences)?,
             )?;
         }
         for charge in stored.charges.iter().filter(|charge| !packed(packs.charge(charge.id))) {
@@ -1086,7 +1090,7 @@ fn plan_physical_stage(
             edit.put(
                 SourceDbStageTable::ChargingProcesses,
                 charge.id,
-                &physical_charge(charge, car_id, position_id)?,
+                &physical_charge(charge, car_id, position_id, &mut fences)?,
             )?;
         }
         for sample in &stored.charge_samples {
@@ -1095,6 +1099,8 @@ fn plan_physical_stage(
                 None => omitted_samples += 1,
             }
         }
+
+        unnamed_geofences = fences.unnamed;
 
         // Relation rows no remaining drive or charging process names go:
         // the physical head holds only referenced ones.
@@ -1128,6 +1134,13 @@ fn plan_physical_stage(
             omitted_samples,
             "Hub charge samples without charger power, energy added or ideal range have no \
              physical form and are left out of the 1.4 target"
+        );
+    }
+    if unnamed_geofences > 0 {
+        tracing::info!(
+            unnamed_geofences,
+            "geofence labels of Hub sessions name no geofence of the source, so the 1.4 target \
+             holds those sessions without one"
         );
     }
     Ok(PhysicalPlanFacts {
@@ -1179,13 +1192,41 @@ fn bits(value: Option<f64>) -> Option<crate::hub_pack::ProjectionFloat64BitsV2_2
     value.map(crate::hub_pack::ProjectionFloat64BitsV2_2::from_f64)
 }
 
+/// The stage's geofence rows by name. The Hub labels its sessions with a
+/// geofence's name; the physical form names the row, so a label is looked up
+/// as the live conversion does. A geofence made in the Hub has no row in the
+/// source and an id the physical form cannot hold.
+struct StageGeofences {
+    by_name: HashMap<String, i32>,
+    /// Labels that name none of these rows.
+    unnamed: u64,
+}
+
+impl StageGeofences {
+    /// `rows` in id order: the lowest id wins a name used twice.
+    fn new(rows: Vec<(i64, crate::source_db_projection::SourceDbGeofencePhysicalV2_2)>) -> Self {
+        let mut by_name = HashMap::with_capacity(rows.len());
+        for (_, row) in rows {
+            by_name.entry(row.name).or_insert(row.id);
+        }
+        Self { by_name, unnamed: 0 }
+    }
+
+    fn id(&mut self, label: Option<&str>) -> Option<i32> {
+        let label = label.filter(|label| !label.is_empty())?;
+        let id = self.by_name.get(label).copied();
+        self.unnamed += u64::from(id.is_none());
+        id
+    }
+}
+
 /// A stored drive in physical form, with its first and last Hub position.
-/// The Hub holds no address or geofence row ids, so those references are
-/// null.
+/// The Hub holds no address row ids, so those references are null.
 fn physical_drive(
     drive: &ProjectionDrive,
     car_id: i16,
     ends: Option<(i64, i64)>,
+    fences: &mut StageGeofences,
 ) -> Result<crate::source_db_projection::SourceDbDrivePhysicalV2_2, PhysicalPlanError> {
     let id = drive.id;
     Ok(crate::source_db_projection::SourceDbDrivePhysicalV2_2 {
@@ -1197,8 +1238,8 @@ fn physical_drive(
         end_position_id: ends.map(|(_, last)| id32(last, "drive end position")).transpose()?,
         start_address_id: None,
         end_address_id: None,
-        start_geofence_id: None,
-        end_geofence_id: None,
+        start_geofence_id: fences.id(drive.start_geofence.as_deref()),
+        end_geofence_id: fences.id(drive.end_geofence.as_deref()),
         outside_temp_avg_e1: fixed(drive.outside_temp_avg, 1),
         inside_temp_avg_e1: fixed(drive.inside_temp_avg, 1),
         speed_max: small(drive.speed_max, "drive speed_max", id)?,
@@ -1270,6 +1311,7 @@ fn physical_charge(
     charge: &ProjectionCharge,
     car_id: i16,
     position_id: i64,
+    fences: &mut StageGeofences,
 ) -> Result<crate::source_db_projection::SourceDbChargingProcessPhysicalV2_2, PhysicalPlanError> {
     let id = charge.id;
     Ok(crate::source_db_projection::SourceDbChargingProcessPhysicalV2_2 {
@@ -1277,7 +1319,7 @@ fn physical_charge(
         car_id,
         position_id: id32(position_id, "charge position")?,
         address_id: None,
-        geofence_id: None,
+        geofence_id: fences.id(charge.geofence.as_deref()),
         start_date_pg_us: pg_us(charge.start_date_ms),
         end_date_pg_us: charge.end_date_ms.map(pg_us),
         charge_energy_added_e2: fixed(charge.charge_energy_added, 2),
