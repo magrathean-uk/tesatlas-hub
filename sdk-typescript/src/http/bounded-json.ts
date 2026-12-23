@@ -1,9 +1,6 @@
 import { ProtocolValidationError } from "../core/errors.js";
 
-// Match the rich Swift transport's bound; the current-Hub binding keeps its
-// separate 1 MiB limit. Count received bytes, never trust Content-Length.
-export const maximumJsonResponseBytes = 16 * 1_024 * 1_024;
-
+// Counts received bytes and never trusts Content-Length.
 export async function readBoundedText(
   response: Response,
   signal: AbortSignal | undefined,
@@ -60,19 +57,6 @@ export async function readBoundedText(
     signal?.removeEventListener("abort", abortListener);
     if (!completed) void reader.cancel().catch(() => undefined);
     reader.releaseLock();
-  }
-}
-
-export async function readBoundedJson(
-  response: Response,
-  signal: AbortSignal | undefined,
-  validatorName: string,
-): Promise<unknown> {
-  const body = await readBoundedText(response, signal, validatorName, maximumJsonResponseBytes);
-  try {
-    return parseProtocolJson(body, validatorName);
-  } catch {
-    throw new ProtocolValidationError(validatorName);
   }
 }
 
@@ -156,12 +140,6 @@ export function isExactJsonInteger(value: number, parent: unknown, key: string |
   const scale = Number(parts[4] ?? "0") - fraction.length + digits.length - significant.length;
   if (scale < 0 || !Number.isFinite(scale) || significant.length + scale > 309) return false;
   return BigInt((parts[1] ?? "") + significant + "0".repeat(scale)) === BigInt(value);
-}
-
-export function assertFiniteNumbers(value: unknown, validatorName: string): void {
-  visitJson(value, undefined, (_parent, _key, current) => {
-    if (!Number.isFinite(current)) throw new ProtocolValidationError(`${validatorName}.number`);
-  });
 }
 
 // Walk one child at a time. A wide byte-bounded page must not create a second

@@ -2084,7 +2084,7 @@ class OfflineConformanceTests(Scratch):
             raise conf.NotRun('a-tool')
 
         checks = (('boom', boom), ('unreadable', unreadable), ('skipped', skipped), ('fine', lambda profile: None))
-        with mock.patch.object(conf, 'OFFLINE_CHECKS', checks):
+        with mock.patch.object(conf.Profile, 'offline_checks', checks):
             results = conf.check_offline(PROFILE)
         self.assertEqual(results, [
             {'scope': 'offline', 'case_id': 'offline/boom', 'status': 'failed', 'detail': 'check raised an unexpected error'},
@@ -2644,7 +2644,7 @@ class NativeTests(unittest.TestCase):
 
     def start(self, hub, *, drop=(), timeout=None, clock=time.monotonic, receipt_mode='atomic', overrides=None):
         descriptor = self.environment(hub, drop=drop, receipt_mode=receipt_mode, overrides=overrides)
-        patcher = mock.patch.object(conf, 'NativeClient', lambda *arguments, **options: hub)
+        patcher = mock.patch.object(conf.checks, 'NativeClient', lambda *arguments, **options: hub)
         patcher.start()
         self.addCleanup(patcher.stop)
         return conf.NativeRun(self.profile, descriptor, timeout=timeout, clock=clock, client=hub)
@@ -2767,7 +2767,7 @@ class NativeFullRunTests(NativeTests):
     def test_a_receipt_that_never_gets_content_fails_as_unreadable(self):
         run = self.start(FakeHub(), receipt_mode='empty')
         run.execute('discovery-success')
-        with mock.patch.object(conf, 'RECEIPT_WAIT_SECONDS', 0.5):  # the harness's own limit, not the run budget
+        with mock.patch.object(conf.checks, 'RECEIPT_WAIT_SECONDS', 0.5):  # the harness's own limit, not the run budget
             run.execute('later-current')
         self.assertEqual(run.results['later-current'], {'scope': 'native', 'case_id': 'later-current', 'status': 'failed',
                                                         'detail': 'update receipt is unreadable'})
@@ -2775,7 +2775,7 @@ class NativeFullRunTests(NativeTests):
     def test_a_receipt_that_never_arrives_fails_the_harness_not_the_budget(self):
         run = self.start(FakeHub(), receipt_mode='never')
         run.execute('discovery-success')
-        with mock.patch.object(conf, 'RECEIPT_WAIT_SECONDS', 0.5):
+        with mock.patch.object(conf.checks, 'RECEIPT_WAIT_SECONDS', 0.5):
             run.execute('later-current')
         self.assertEqual(run.results['later-current'], {'scope': 'native', 'case_id': 'later-current', 'status': 'failed',
                                                         'detail': 'the harness did not confirm the update'})
@@ -3050,7 +3050,7 @@ class NativeBreakageTests(NativeTests, Scratch):
     # -- checks that need a changed profile, a changed descriptor or a long history ------------------------------------
     def run_with_profile(self, hub, profile, case_ids, **options):
         descriptor = self.environment(hub, **options)
-        patcher = mock.patch.object(conf, 'NativeClient', lambda *arguments, **keywords: hub)
+        patcher = mock.patch.object(conf.checks, 'NativeClient', lambda *arguments, **keywords: hub)
         patcher.start()
         self.addCleanup(patcher.stop)
         run = conf.NativeRun(profile, descriptor, client=hub)
@@ -3888,7 +3888,7 @@ class ExitStatusTests(NativeTests):
         path = Path(temp.name) / 'descriptor.json'
         write_private(path, {'schema_version': 1, 'kind': 'hub-http-v1-actual-hub', 'profile_id': PROFILE_ID, 'endpoint': descriptor['endpoint'],
                              'certificate_path': descriptor['certificate_path'], 'inputs': descriptor['inputs']})
-        patcher = mock.patch.object(conf, 'NativeClient', lambda *args, **options: hub)
+        patcher = mock.patch.object(conf.checks, 'NativeClient', lambda *args, **options: hub)
         patcher.start()
         self.addCleanup(patcher.stop)
         output = io.StringIO()
@@ -4010,7 +4010,7 @@ class RunGuardTests(Scratch):
         write_private(path, {'schema_version': 1, 'kind': 'hub-http-v1-actual-hub', 'profile_id': PROFILE_ID, 'endpoint': 'https://127.0.0.1:8443',
                              'certificate_path': str(certificate), 'inputs': {'bearer': token('guard'), 'vehicle_id': VEHICLE_MAIN}})
         built = []
-        with mock.patch.object(conf, 'NativeClient', lambda *arguments, **options: built.append(arguments)), \
+        with mock.patch.object(conf.checks, 'NativeClient', lambda *arguments, **options: built.append(arguments)), \
                 mock.patch.object(conf.NativeRun, 'run', side_effect=AssertionError('a native case started')):
             summary = conf.run(str(path), profile_dir=root)
         failed = {item['case_id']: item for item in summary['results'] if item['status'] == 'failed'}

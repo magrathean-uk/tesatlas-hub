@@ -15,6 +15,7 @@ from conformance.hub_sync import canonical_integral_value
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / "profiles/hub-sync-v1/1.4.0"
+CASES = ROOT / "profiles/hub-sync-v1/1.4.2/cases.json"  # replaces the case list of the frozen 1.4.0 files
 MAX_REQUEST_BYTES = 8192
 MAX_CONTROL_BYTES = 2097152
 
@@ -482,3 +483,28 @@ def verify_pack(receipt, compressed, root=PROFILE):
             return True
         finally:
             connection.close()
+
+
+def run_fixture_cases():
+    """Judge every case of the corrected list from the inputs it names. No network access."""
+    verify_bundle()
+    folder = CASES.parent
+    for case in read_json(CASES)["cases"]:
+        request = read_json(folder / case["request"])["request"]
+        vehicle_id = request["source"]["vehicle_id"]
+        for name in case.get("request_remove", []):
+            del request[name]
+        request.update(case.get("request_set", {}))
+        response = read_json(folder / case["response"])
+        errors = []
+        try:
+            if case["status"] == 409:
+                verify_rebase(request, response["hint"], vehicle_id, (folder / case["replacement_manifest"]).read_bytes())
+            else:
+                verify_receipt(request, response["receipt"], vehicle_id)
+                pack = (folder / case["pack"]).read_bytes() + bytes.fromhex(case.get("pack_append_hex", ""))
+                verify_pack(response["receipt"], pack)
+        except ContractError as error:
+            errors.append(str(error))
+        yield {"case_id": case["id"], "fixture_ids": [response["fixture_id"]], "passed": errors == case["expected_errors"],
+               "errors": errors, "expected_errors": case["expected_errors"]}

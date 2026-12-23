@@ -1,0 +1,16 @@
+{
+  "base_profile_sha256": "5e7020d8ff38e8b1a5a6c50f079cddfdfae605d87f9f27f471edb0bf76901c02",
+  "case_inputs": {
+    "expected_errors": "Empty when a client admits the exchange. Otherwise the first check that fails, by the label the reference validator gives it. The labels are not on the wire.",
+    "pack": "The pack the receipt names. Append the bytes in pack_append_hex when the case has that member.",
+    "replacement_manifest": "The exact manifest bytes the hint names.",
+    "request": "The file whose request member is sent. Remove the members in request_remove, then set those in request_set.",
+    "response": "The file whose receipt (status 200) or hint (status 409) member is the body received for that request."
+  },
+  "profile_id": "hub-sync-v1@1.4.2",
+  "replaces_files": [
+    "cases.json"
+  ],
+  "scope": "Apply the listed corrections to the base contract. Keep its request selector and capability negotiation.",
+  "wire_profile_id": "hub-sync-v1@1.4.0"
+}

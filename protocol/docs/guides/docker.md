@@ -14,10 +14,9 @@ docker build -t tesatlas-protocol-check .
 docker run --rm --network none tesatlas-protocol-check
 ```
 
-The development history records a successful Linux ARM64 gate on an older
-frozen source snapshot. That result is historical and does not verify an image
-built from the current checkout. Record the exact source and image for any new
-run. A local image check does not establish AMD64 support, a container-to-Hub
+An earlier Linux ARM64 gate passed on an older frozen source snapshot. That
+result is historical and does not verify an image built from the current
+checkout. Record the exact source and image for any new run. A local image check does not establish AMD64 support, a container-to-Hub
 smoke, or installed-Hub acceptance.
 
 ## Read-only remote wire smoke

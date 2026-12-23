@@ -209,6 +209,53 @@ def metadata_files():
     }
 
 
+def case_files():
+    """Restate every 1.4.0 case with complete inputs and the outcome its validator gives."""
+    folder = parent("1.4.0")
+    responses, packs = {}, {}
+    for path in sorted((folder / "examples").glob("changes-since-physical-*.json")):
+        example = json.loads(path.read_bytes())
+        name = f"../1.4.0/examples/{path.name}"
+        responses[example["fixture_id"]] = name
+        if "receipt" in example:
+            packs[name] = "../1.4.0/" + example["receipt"]["chunks"][0]["pack"]["object_name"]
+    positive = "changes-since-physical-changed-set-v1"
+    manifests = {
+        "changes-since-physical-rebase-v1": "signed-full-manifest-43.json",
+        "changes-since-physical-rebase-large-v1": "signed-full-manifest-43-large.json",
+    }
+    # 1.4.0 named no input for these three, and no validator can give the
+    # outcome it recorded for the first: the format list is a required member.
+    corrected = {
+        "physical-changed-set-unsupported-client": {
+            "request_remove": ["accepted_changed_set_formats"], "expected_errors": ["request violates 1.4 schema"]},
+        "physical-changed-set-wrong-base": {"request_set": {"base_receipt_id": "receipt_other"}},
+        "physical-changed-set-tampered-pack": {"pack_append_hex": "78"},
+    }
+    cases = []
+    for original in json.loads((folder / "cases.json").read_bytes())["cases"]:
+        fixture = original.get("response_fixture", positive)
+        case = {"id": original["id"], "status": original["status"], "expected_errors": original["expected_errors"],
+                "request": "../1.4.0/examples/changes-since-request-physical.json", "response": responses[fixture]}
+        if original["status"] == 409:
+            case["replacement_manifest"] = f"../1.4.0/examples/{manifests[fixture]}"
+        else:
+            case["pack"] = packs[responses[fixture]]
+        cases.append({**case, **corrected.pop(original["id"], {})})
+    if corrected:
+        raise ValueError("a corrected case is not in the base profile")
+    profile = descriptor("1.4.2", "1.4.0")
+    profile["replaces_files"] = ["cases.json"]
+    profile["case_inputs"] = {
+        "request": "The file whose request member is sent. Remove the members in request_remove, then set those in request_set.",
+        "response": "The file whose receipt (status 200) or hint (status 409) member is the body received for that request.",
+        "pack": "The pack the receipt names. Append the bytes in pack_append_hex when the case has that member.",
+        "replacement_manifest": "The exact manifest bytes the hint names.",
+        "expected_errors": "Empty when a client admits the exchange. Otherwise the first check that fails, by the label the reference validator gives it. The labels are not on the wire.",
+    }
+    return {"profile.json": profile, "cases.json": {"profile_id": profile["profile_id"], "cases": cases}}
+
+
 def fold_files():
     parent("1.5.0")
     profile = descriptor("1.5.1", "1.5.0")
@@ -245,7 +292,8 @@ def fold_files():
 
 
 def bundles():
-    for version, generate in (("1.3.2", checkpoint_files), ("1.4.1", metadata_files), ("1.5.1", fold_files)):
+    for version, generate in (("1.3.2", checkpoint_files), ("1.4.1", metadata_files),
+                              ("1.4.2", case_files), ("1.5.1", fold_files)):
         files = {name: encode(value) for name, value in generate().items()}
         files["SHA256SUMS"] = "".join(f"{sha(files[n])}  {n}\n" for n in sorted(files)).encode()
         yield version, files

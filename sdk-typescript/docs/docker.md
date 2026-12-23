@@ -5,5 +5,5 @@ the Docker lane, the package-provenance and lifecycle scripts, the pinned image 
 platform records under `tools/`, and the examples. The package is private and not
 published in v7, so no Docker or registry lane replaces it.
 
-Receipts that the gate produced stay under [`development/`](development/). They record
-what an earlier source revision did and are not evidence for the current one.
+The [acceptance history](acceptance-history.md) sums up what the gate recorded for an
+earlier source revision. It is not evidence for the current one.

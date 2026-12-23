@@ -1,7 +1,7 @@
 """Strict JSON, private-file and deadline-bounded HTTPS helpers.
 
-Shared by `conformance.hub_http_12` and `tools/check-current-hub`. The checks of
-the current Hub profile itself live in `hub_http_12`.
+Shared by `conformance.hub_http_checks` and `tools/check-current-hub`. The checks of a
+profile itself live in `hub_http_checks`, `hub_http_12` and `hub_http_13`.
 """
 from decimal import Decimal, DecimalException
 import http.client

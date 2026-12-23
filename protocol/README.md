@@ -32,7 +32,8 @@ It carries three distinct contract families with different identities:
   in this package.
   The additive `hub-http-v1@1.4.0` minor adds `elevation_coverage` to drive
   items for a request that selects it with `x-teslatlas-http-profile`; every
-  other request reads the `1.3.0` body.
+  other request reads the `1.3.0` body. A Hub serves `1.4.0`, and no published
+  client selects it yet.
 - Served Hub changes-since: `hub-sync-v1@1.4.0`, documented in
   [`docs/reference/hub-sync.md`](docs/reference/hub-sync.md). It defines
   schema 2.2 PhysicalV3 bootstrap checkpoints, bounded signed changed sets,
@@ -66,6 +67,7 @@ wire versions.
 | [HTTP 1.4.1](profiles/hub-http-v1/1.4.1/profile.json) | 1.4.0 | Elevation coverage on every item on a negotiated drives page |
 | [Sync 1.3.2](profiles/hub-sync-v1/1.3.2/profile.json) | 1.3.0 | Signed checkpoint and replacement examples, digest filenames and HTTP byte ranges |
 | [Sync 1.4.1](profiles/hub-sync-v1/1.4.1/profile.json) | 1.4.0 | Exact metadata keys and text values in physical delta packs |
+| [Sync 1.4.2](profiles/hub-sync-v1/1.4.2/profile.json) | 1.4.0 | The case list with an input for every case and the outcome a validator gives |
 | [Sync 1.5.1](profiles/hub-sync-v1/1.5.1/profile.json) | 1.5.0 | Separate publication and journal retention rules |
 | [Receiver 1.0.1](profiles/receiver-v1/1.0.1/profile.json) | 1.0.0 | Integer tokens and the separate request and stored record limits |
 
@@ -78,7 +80,7 @@ metadata. This has its own inclusive limit of 262,144 bytes. The
 [boundary examples](profiles/receiver-v1/1.0.1/cases.json) exercise both
 limits independently.
 
-Run `./tools/check` to regenerate and compare all six bundles and verify their
+Run `./tools/check` to regenerate and compare all seven bundles and verify their
 examples. [Verification](docs/reference/verification.md#canonical-bindings)
 lists the SHA-256 digest of each `SHA256SUMS` file.
 
@@ -220,7 +222,8 @@ letters and digits, then lowercase. Use one spelling of each member.
   `created_at` or `CreatedAt` to `createdAt`.
 - `alerts` and `errors` use an object without required payload members.
 
-The check covers structure and the envelope clock rule. The receiver still
+The check covers structure, the envelope clock rule and the integer form of
+`version`, `received_at_ms` and `timestamp_ms`. The receiver still
 checks the raw 262144-byte body limit, event time, timestamp formats and
 individual telemetry values. The independent Protocol tests and Hub route
 use the same [request cases](conformance/receiver-payload-vectors.json).

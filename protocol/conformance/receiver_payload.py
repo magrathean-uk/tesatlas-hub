@@ -33,6 +33,10 @@ def _rename(payload, canonical, *aliases):
 def validate_envelope(envelope):
     """Raise jsonschema.ValidationError for a failed structural check."""
     ENVELOPE.validate(envelope)
+    # JSON Schema counts 1.0 as an integer. The receiver accepts only integer tokens.
+    for field in ("version", "received_at_ms", "timestamp_ms"):
+        if type(envelope[field]) is not int:
+            raise ValidationError(f"{field} is not written as an integer")
     if envelope["timestamp_ms"] > envelope["received_at_ms"] + 300_000:
         raise ValidationError("event clock exceeds receiver allowance")
 

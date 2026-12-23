@@ -34,7 +34,7 @@ Keep authorization and credential storage caller-owned. Preserve opaque cursors,
 
 ## Integration and review
 
-Real-Hub helpers need a fresh, explicitly scoped handoff with the exact package, endpoint, trust inputs, credentials, and cleanup owner. Do not reuse closed historical fixtures. The [package lifecycle](../docs/package-lifecycle.md), [Docker](../docs/docker.md), and [acceptance](../docs/development/archive/acceptance.md) documents describe those boundaries.
+Real-Hub helpers need a fresh, explicitly scoped handoff with the exact package, endpoint, trust inputs, credentials, and cleanup owner. Do not reuse closed historical fixtures. The [package lifecycle](../docs/package-lifecycle.md), [Docker](../docs/docker.md), and [acceptance](../docs/acceptance-history.md) documents describe those boundaries.
 
 Review notes should describe the behaviour change, source revision, checks actually run, and remaining gaps. Do not include tokens, pairing invitations, private certificates, vehicle identifiers, or location data. Report vulnerabilities using [SECURITY.md](SECURITY.md).
 

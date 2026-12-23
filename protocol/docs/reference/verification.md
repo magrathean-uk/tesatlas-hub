@@ -25,7 +25,8 @@ installed-Hub, App or SDK acceptance.
 
 The [contract corrections](../../README.md#contract-corrections) preserve the
 advertised versions. The offline gate checks the corrected OpenAPI references,
-linked signatures, SQLite metadata and receiver boundary cases.
+linked signatures, SQLite metadata, the corrected 1.4.0 case list and receiver
+boundary cases.
 
 ## Canonical bindings
 
@@ -38,6 +39,7 @@ linked signatures, SQLite metadata and receiver boundary cases.
 | HTTP correction | `hub-http-v1@1.4.1` | `5e668853144a0fa285d23a15fbb48772a937e329d05d94b9a21ed736fe91ad8c` |
 | Sync correction | `hub-sync-v1@1.3.2` | `9e7973fb10b3c3100391292e511ce8c3738e1862b59f217e17fbf8ddeb6dac75` |
 | Sync correction | `hub-sync-v1@1.4.1` | `64f90aec25fc4494f8c789820cc890091eeb3bc96be3246b5d25eb71bbd34c70` |
+| Sync correction | `hub-sync-v1@1.4.2` | `f6d320e59f84c6224fc6c49a76346b52ae6b718e927cdb17962015f213372cb1` |
 | Sync correction | `hub-sync-v1@1.5.1` | `50c770c8de84ef0dfb8fe4ad063882a070d97e6e9ab1c9c12a7657ad1b908f6f` |
 | Receiver correction | `receiver-v1@1.0.1` | `acb4881a9f819ced31bb1cfb2fca69b5194ef4fb6a72bd32d670c74babd36579` |
 
@@ -51,7 +53,8 @@ linked signatures, SQLite metadata and receiver boundary cases.
 
 The accepted cohorts were closed with their owned private roots, processes,
 listeners, credentials, certificates, and build lock absent as recorded in the
-receipts.
+receipts. The receipts named in the table are dated records and are no longer
+kept in this repository.
 
 ## What current checks establish
 
