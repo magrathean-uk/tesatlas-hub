@@ -1,6 +1,6 @@
 # Contributing
 
-This repository contains the browser and Node.js bindings for Tesatlas. Keep changes focused on the public client, transport behaviour, protocol validation, examples, or package tooling. Hub implementation and application UI belong in their own repositories.
+This package is the Node.js client for the Hub's read API. Keep changes focused on the public client, transport behaviour, protocol validation, examples, or package tooling. Hub implementation and application UI belong in their own repositories.
 
 ## Development
 
@@ -15,23 +15,22 @@ npm run typecheck
 npm run test:unit
 ```
 
-The initial build provides declarations and artifacts needed by package-facing checks. `test:unit` also runs the build through its pretest hook. Browser conformance requires the Playwright Chromium runtime to be available; dependency installation alone is not evidence that it is installed.
+The initial build provides declarations and artifacts needed by package-facing checks. `test:unit` also runs the build through its pretest hook.
 
 | Change | Relevant checks |
 | --- | --- |
 | TypeScript API or transport | `npm run build`, `npm run typecheck`, `npm run test:unit` |
-| Browser or shared transport | `npm run test:conformance` |
-| Protocol inputs or generated files | `npm run protocol:check`, `npm run test:protocol` |
+| Protocol inputs or generated files | `npm run protocol:generate`, `npm run protocol:check` |
 | Export map, declarations, build, or packaged files | `npm run pack:check`, `npm run test:package` |
 | Formatting and lint | `npm run format:check`, `npm run lint` |
 
-`npm run verify` runs the combined local verification sequence, including browser conformance and package checks. Choose focused checks while developing, then run the checks needed to support the final change. A passing local suite does not establish real-Hub or installed-service acceptance.
+`npm run verify` runs the combined local verification sequence, including the package checks. Choose focused checks while developing, then run the checks needed to support the final change. A passing local suite does not establish real-Hub or installed-service acceptance.
 
 ## Protocol and client boundaries
 
-Treat `protocol/lock.json` as the input and generated-output manifest. The current lock is a content-bound Protocol candidate, not a plain Git-commit import. See [compatibility](../docs/compatibility.md) before regeneration. Do not hand-edit generated types or validators to conceal a contract mismatch.
+The types come from the contract in `../protocol`. Do not hand-edit generated types or validators to conceal a contract mismatch.
 
-Keep authorization, credential storage, and event checkpoints caller-owned. Preserve opaque cursors, ETags, event replay, safe errors, and one-shot command dispatch. Browser code must remain free of Node-only dependencies. Do not replace certificate checks with bypass flags to make a test pass.
+Keep authorization and credential storage caller-owned. Preserve opaque cursors, ETags and safe errors. Do not replace certificate checks with bypass flags to make a test pass.
 
 ## Integration and review
 
