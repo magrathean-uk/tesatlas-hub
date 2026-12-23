@@ -368,6 +368,31 @@ async def test_last_telemetry_state_changes_only_with_new_telemetry(
     assert await hass.config_entries.async_unload(entry.entry_id) is True
 
 
+async def test_telemetry_age_stays_where_it_was_and_is_off_when_new(
+    hass: HomeAssistant, aiohttp_server, socket_enabled
+) -> None:
+    """Keep the entity that a dashboard may use, and start no new noisy one."""
+    registry = er.async_get(hass)
+    existing = registry.async_get_or_create(
+        "sensor", DOMAIN, f"{HTTP_HUB_ID}_{HTTP_ALPHA_ID}_telemetry_age"
+    )
+    entry, current = await _setup_http(hass, aiohttp_server)
+    current[HTTP_ALPHA_ID]["observed_at_ms"] = int(
+        (datetime.now(UTC) - timedelta(minutes=2)).timestamp() * 1000
+    )
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+
+    kept = registry.async_get(existing.entity_id)
+    assert kept is not None and kept.id == existing.id and kept.disabled_by is None
+    assert 120 <= float(hass.states.get(existing.entity_id).state) < 180
+
+    new = _entity_id(hass, f"{HTTP_HUB_ID}_{HTTP_BETA_ID}_telemetry_age")
+    assert registry.async_get(new).disabled_by is er.RegistryEntryDisabler.INTEGRATION
+    assert hass.states.get(new) is None
+    assert await hass.config_entries.async_unload(entry.entry_id) is True
+
+
 async def test_disconnect_marks_all_entities_unavailable(
     hass: HomeAssistant,
 ) -> None:
@@ -572,6 +597,7 @@ async def test_dynamic_vehicle_survives_restart_while_absent_without_duplicates(
     assert all(
         hass.states.get(item[1]).state == STATE_UNAVAILABLE
         for item in original_entities.values()
+        if entity_registry.async_get(item[1]).disabled_by is None
     )
 
     assert await hass.config_entries.async_unload(entry.entry_id) is True
@@ -596,6 +622,7 @@ async def test_dynamic_vehicle_survives_restart_while_absent_without_duplicates(
     assert all(
         hass.states.get(item[1]).state == STATE_UNAVAILABLE
         for item in restarted_entities.values()
+        if entity_registry.async_get(item[1]).disabled_by is None
     )
 
     entry.runtime_data.async_set_updated_data(with_dynamic)
@@ -612,6 +639,7 @@ async def test_dynamic_vehicle_survives_restart_while_absent_without_duplicates(
     assert all(
         hass.states.get(item[1]).state != STATE_UNAVAILABLE
         for item in returned_entities.values()
+        if entity_registry.async_get(item[1]).disabled_by is None
     )
 
     assert await hass.config_entries.async_unload(entry.entry_id) is True
@@ -641,7 +669,6 @@ async def test_retired_registry_entries_are_scoped_to_their_config_entry(
         "hub-fixture_hub_fleet_cost",
         "hub-fixture_hub_backup_age",
         "hub-fixture_vehicle-alpha_data_quality",
-        "hub-fixture_vehicle-alpha_telemetry_age",
         "hub-fixture_vehicle-alpha_state_of_charge",
     ):
         registry.async_get_or_create(

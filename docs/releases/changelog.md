@@ -55,9 +55,9 @@ All notable released changes are recorded here. From 2026.36.1, Hub follows
 - The first history refresh after the upgrade rebuilds the whole imported history
   once, because the import rules changed. Allow space for it; the earlier history
   stays readable meanwhile.
-- Home Assistant: a **Last telemetry** time replaces the **Telemetry age** sensor,
-  which wrote a new state at every poll. The old entity is removed at the next start,
-  so change an automation or dashboard that uses it.
+- Home Assistant: there is a **Last telemetry** time now. The **Telemetry age** sensor
+  stays where you had it and is off in a new installation, because it writes a new
+  state at every poll. Disable it once no automation or dashboard uses it.
 - Home Assistant: removing the integration or pairing it again now revokes the device
   that is no longer used. If the Hub cannot confirm it, the log says so; use
   `control revoke-device` on the Hub.

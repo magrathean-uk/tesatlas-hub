@@ -55,7 +55,7 @@ A temporary outage makes affected entities unavailable. An invalid answer for on
 
 When you remove the entry or pair it again, the integration asks the Hub to revoke the device that it no longer uses, so that a token in an old backup stops working. If the Hub is offline or does not confirm this, the log says so and the token stays valid until it expires: list the devices on the Hub with `tesatlas-hub control paired-devices` and end the old one with `tesatlas-hub control revoke-device <device id>`.
 
-The **Last telemetry** sensor replaces the former **Telemetry age** sensor, which wrote a new state at every poll. The old entity is removed when the integration starts, so change an automation or dashboard that uses it.
+The **Last telemetry** sensor changes only when new telemetry arrives. The older **Telemetry age** sensor writes a new state at every poll, about 2,880 rows a day for each car, so it is off in a new installation. It stays on where you had it: once no automation or dashboard uses it, disable it in its entity settings.
 
 Protect the whole Home Assistant configuration directory, including `core.config_entries`, as credential-bearing data. To roll back, stop Home Assistant and restore the matching configuration backup and component version before restarting. Older components may not understand a newer configuration schema.
 

@@ -116,7 +116,8 @@
       "outside_temperature": {"name": "Outside temperature"},
       "software_update_state": {"name": "Software update state"},
       "software_version": {"name": "Software version"},
-      "state_of_charge": {"name": "State of charge"}
+      "state_of_charge": {"name": "State of charge"},
+      "telemetry_age": {"name": "Telemetry age"}
     }
   }
 }
