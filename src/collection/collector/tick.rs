@@ -2056,7 +2056,7 @@ fn intake_cell_value(cell: &std::sync::atomic::AtomicU64, tag: u64) -> u64 {
 /// Apply `update` to the value `cell` holds for the window tagged `tag`. A cell of
 /// an older window starts from zero; a cell of a newer window is left alone.
 fn intake_cell_update(cell: &std::sync::atomic::AtomicU64, tag: u64, update: impl Fn(u64) -> u64) {
-    let _ = cell.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |packed| {
+    let _ = cell.try_update(Ordering::SeqCst, Ordering::SeqCst, |packed| {
         let value = match (packed >> INTAKE_VALUE_BITS).cmp(&tag) {
             std::cmp::Ordering::Less => 0,
             std::cmp::Ordering::Equal => packed & INTAKE_VALUE_MAX,

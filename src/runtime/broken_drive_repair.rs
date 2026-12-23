@@ -485,7 +485,7 @@ impl Shared {
         #[cfg(test)]
         let refused = self
             .refuse_outcome_writes
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
             .is_ok();
         #[cfg(not(test))]
         let refused = false;

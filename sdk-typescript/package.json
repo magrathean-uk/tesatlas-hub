@@ -6,12 +6,12 @@
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
-  "packageManager": "npm@12.1.0",
+  "packageManager": "npm@12.2.3",
   "tesatlasSupport": {
     "policy": "evidence-only",
     "reproducibilityToolchain": {
-      "node": "26.10.0",
-      "npm": "12.1.0"
+      "node": "26.15.1",
+      "npm": "12.2.3"
     },
     "acceptedRuntimeEvidence": [
       {
@@ -31,12 +31,12 @@
   "devEngines": {
     "runtime": {
       "name": "node",
-      "version": "26.10.0",
+      "version": "26.15.1",
       "onFail": "error"
     },
     "packageManager": {
       "name": "npm",
-      "version": "12.1.0",
+      "version": "12.2.3",
       "onFail": "error"
     }
   },

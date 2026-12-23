@@ -37,7 +37,7 @@ cd "$root"
 commit=$(git rev-parse --verify HEAD)
 [ "${TESATLAS_HUB_SOURCE_COMMIT:-$commit}" = "$commit" ] || die "source commit differs from the checkout"
 TESATLAS_HUB_SOURCE_COMMIT=$commit
-RUSTUP_TOOLCHAIN=1.98.1
+RUSTUP_TOOLCHAIN=1.100.1
 MACOSX_DEPLOYMENT_TARGET=13.0
 COPYFILE_DISABLE=1
 PYTHONDONTWRITEBYTECODE=1

@@ -81,7 +81,7 @@ caller-owned Fetch path used by discovery and authenticated reads. A custom
 transport fails with `hub_tls_pin_unavailable` before network I/O. The SDK does not
 perform mDNS discovery, background polling, or automatic reconnect/rotation.
 
-The current reproducibility tuple is Node 26.10.0 and npm 12.1.0. The accepted
+The current reproducibility tuple is Node 26.15.1 and npm 12.2.3. The accepted
 runtime evidence recorded in `package.json` remains Node 26.7.0 on macOS 27; no
 broader Node or operating-system floor is claimed by that evidence. The declared
 Node and npm floors are null, which means unaccepted, not unlimited support. The

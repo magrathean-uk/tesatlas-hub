@@ -19,7 +19,7 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 Replace `TEST_FILTER` with the affected test name. Run broader tests when a
-change affects shared behaviour. `rust-toolchain.toml` pins Rust 1.98.1 with
+change affects shared behaviour. `rust-toolchain.toml` pins Rust 1.100.1 with
 Clippy, and rustup installs and selects it for every `cargo` command below this
 folder. The Rust source is not formatted with rustfmt: match the code around
 your change and do not reformat a file.
@@ -106,7 +106,7 @@ Build identity does not confer signing, notarisation or support.
 ### History-only release preparation
 
 On Apple silicon, build a private candidate from a clean checkout using
-Rust 1.98.1, Xcode and XcodeGen. Choose a new absolute output path outside
+Rust 1.100.1, Xcode and XcodeGen. Choose a new absolute output path outside
 the checkout. The build uses the Rust history service and AppKit.
 
 ```sh
@@ -133,7 +133,7 @@ The packager checks Xcode, XcodeGen and rustup. It expects
 Cargo output in the checkout's git-ignored `target/` directory, so leave
 `CARGO_TARGET_DIR` unset.
 
-The packaging source checks select exactly the maintained Rust 1.98.1 toolchain
+The packaging source checks select exactly the maintained Rust 1.100.1 toolchain
 for `Cargo.toml`'s `1.98.1` minimum and reject incompatible minimum changes. That
 check proves the source-level toolchain selection only; a successful local
 app build and ordinary-user install or upgrade acceptance remain required.
@@ -160,7 +160,7 @@ unsigned development mode separately.
 ## Mac to Debian ARM64 development build
 
 The Rust service can be cross-built on Apple silicon with
-Rust 1.98.1, cargo-zigbuild 0.23.4 and Zig 0.16.0. Install the official Rust target
+Rust 1.100.1, cargo-zigbuild 0.23.4 and Zig 0.16.0. Install the official Rust target
 `aarch64-unknown-linux-gnu` on the build host; no guest toolchain is needed.
 The `.2.28` suffix below selects the glibc ABI baseline.
 
