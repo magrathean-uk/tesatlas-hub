@@ -26,7 +26,7 @@ final class HubSignInHealthTrust: NSObject, URLSessionDelegate, URLSessionTaskDe
     }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
               let trust = challenge.protectionSpace.serverTrust, let certificate,
               DevelopmentHubHTTPSReadiness.accepts(trust: trust, certificate: certificate, host: host) else {
@@ -37,7 +37,7 @@ final class HubSignInHealthTrust: NSObject, URLSessionDelegate, URLSessionTaskDe
 
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) { completionHandler(nil) }
 }
 
 enum HubRelease {
@@ -328,7 +328,8 @@ struct HubMigrationProgressPayload: Decodable {
     let phase: String?
 }
 
-final class HubMigrationProgressDiagnostics {
+/// `lock` guards every stored variable.
+final class HubMigrationProgressDiagnostics: @unchecked Sendable {
     private let processStartedAt = Date()
     private let lock = NSLock()
     private var activePhase: String?
@@ -386,7 +387,8 @@ final class HubMigrationProgressDiagnostics {
     }
 }
 
-final class HubMigrationProgressDelivery {
+/// `lock` guards the one stored variable.
+final class HubMigrationProgressDelivery: @unchecked Sendable {
     private let lock = NSLock()
     private var active = true
 
@@ -397,7 +399,7 @@ final class HubMigrationProgressDelivery {
     }
 
     func deliver(_ progress: HubMigrationProgress,
-                 to callback: @escaping (HubMigrationProgress) -> Void) {
+                 to callback: @escaping @MainActor @Sendable (HubMigrationProgress) -> Void) {
         lock.lock()
         guard active else {
             lock.unlock()
@@ -790,13 +792,13 @@ enum HubActionError: LocalizedError {
 }
 
 /// The SSH connection of migration preparation, injectable so tests never open a tunnel.
-typealias HubMigrationConnector = (
+typealias HubMigrationConnector = @Sendable (
     _ host: String,
     _ user: String,
     _ port: Int,
     _ authentication: SourceSSHAuthentication,
     _ usePasswordlessSudo: Bool,
-    _ completion: @escaping (Result<SourceServerImportSession, Error>) -> Void
+    _ completion: @escaping @Sendable (Result<SourceServerImportSession, Error>) -> Void
 ) -> Void
 
 /// What the stop check needs: the prepared session (its private directory holds the
@@ -809,9 +811,9 @@ struct HubSourceStopCheckRequest {
 }
 
 /// The stop check of the migration path (M09-T05), injectable so tests never open SSH.
-typealias HubSourceStopChecker = (
+typealias HubSourceStopChecker = @Sendable (
     _ request: HubSourceStopCheckRequest,
-    _ completion: @escaping (Result<SourceRunState, Error>) -> Void
+    _ completion: @escaping @Sendable (Result<SourceRunState, Error>) -> Void
 ) -> Void
 
 /// A refused `take-over-source-token`, by the service's refusal code (never its line).
@@ -919,7 +921,7 @@ enum HubSourceTakeoverStatus: Equatable {
 
 /// A window's handle on an active SSH preparation. Cancelling it never abandons the
 /// preparation: the controller closes whatever the connection produces.
-final class HubMigrationPreparation {
+final class HubMigrationPreparation: @unchecked Sendable { // `lock` guards the one stored variable.
     private let lock = NSLock()
     private var cancelled = false
     var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
@@ -928,7 +930,8 @@ final class HubMigrationPreparation {
 
 /// The controller-owned account context of a Tesla sign-in (R-E1F6-8): held from before
 /// the authentication window opens until setup finishes or the sign-in is cancelled.
-final class HubAccountSignIn {
+/// `lock` guards the one stored variable; the rest is constant.
+final class HubAccountSignIn: @unchecked Sendable {
     let operation: HubLifecycleOperation?
     private unowned let controller: HubController
     private let lock = NSLock()
@@ -950,8 +953,8 @@ final class HubAccountSignIn {
 
     /// Completes the sign-in under its own context. A late callback after cancellation, or
     /// after the lifecycle ended, configures nothing.
-    func configure(grant: TeslaAuthCodeGrant, vehicleID: Int64? = nil,
-                   completion: @escaping (Result<Void, Error>) -> Void) {
+    @MainActor func configure(grant: TeslaAuthCodeGrant, vehicleID: Int64? = nil,
+                   completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         guard let operation else { completion(.failure(HubActionError.preview)); return }
         guard operation.isLive, consume() else {
             completion(.failure(HubActionError.commandFailed(
@@ -966,20 +969,20 @@ final class HubAccountSignIn {
     /// Checks, before the Tesla login window opens, that the running service has an Open
     /// collection window. On a Mac with no Hub service yet, the service is first set up and
     /// started (DEC-112). A refusal leaves the context held: the caller cancels it.
-    func requireOpenWindow(completion: @escaping (Result<Void, Error>) -> Void) {
+    @MainActor func requireOpenWindow(completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         guard let operation else { completion(.failure(HubActionError.preview)); return }
         guard operation.isLive else {
             completion(.failure(HubActionError.commandFailed(
                 HubL10n.text("hub.lifecycle.stale", fallback: "That Hub operation had already finished. Nothing was changed."))))
             return
         }
-        controller.requireOpenCollectionWindowForOwnerSignIn(operation, completion: completion)
+        controller.requireOpenCollectionWindowForOwnerSignIn(operation) { result in onMainThread { completion(result) } }
     }
 
     /// Authentication was cancelled or failed: the context is settled, nothing changed.
-    func cancel(completion: @escaping () -> Void = {}) {
+    @MainActor func cancel(completion: @escaping @MainActor @Sendable () -> Void = {}) {
         guard let operation, consume() else { completion(); return }
-        operation.settle { completion() }
+        operation.settle { onMainThread { completion() } }
     }
 }
 

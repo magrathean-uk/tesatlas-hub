@@ -6,6 +6,7 @@ import XCTest
 
 /// R-E1F6-21: a test run must not open windows on the owner's external display or take
 /// focus. These tests only ever show windows on the built-in display (or off-screen).
+@MainActor
 final class HubTestDisplayGuardTests: XCTestCase {
     private let builtIn = HubTestScreen(frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
                                         visibleFrame: CGRect(x: 0, y: 0, width: 1512, height: 944),
@@ -245,6 +246,7 @@ final class HubTestDisplayGuardTests: XCTestCase {
     }
 }
 
+@MainActor
 final class HubTestDisplayGuardConstraintTests: XCTestCase {
     func testTheHostKeepsOneInvisibleWindowSoReleasingTestWindowsNeverEndsTheRun() throws {
         try XCTSkipUnless(HubTestDisplayGuard.isInstalled, "guard not installed")
@@ -275,6 +277,7 @@ final class HubTestDisplayGuardConstraintTests: XCTestCase {
     }
 }
 
+@MainActor
 final class HubApplicationActivationTests: XCTestCase {
     func testTheLaunchPolicyIsAccessoryUnderEveryXCTestSignalAndRegularOtherwise() {
         for key in ["XCTestConfigurationFilePath", "XCTestBundlePath", "XCInjectBundleInto"] {

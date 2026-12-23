@@ -4,6 +4,7 @@ import AppKit
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class HubPreviewCatalogTests: XCTestCase {
     func testCatalogContainsEveryPhotographedStateExactlyOnce() {
         let expected = [
@@ -144,7 +145,7 @@ final class HubPreviewCatalogTests: XCTestCase {
     }
 }
 
-final class HubPreviewOperationRecorder: HubServiceControlling, HubCommandRunning {
+final class HubPreviewOperationRecorder: HubServiceControlling, HubCommandRunning, @unchecked Sendable {
     enum Call: Equatable {
         case command
         case serviceLoadState
@@ -158,24 +159,24 @@ final class HubPreviewOperationRecorder: HubServiceControlling, HubCommandRunnin
     /// Preview has no outstanding duty and settles at once.
     var restartDutyOutstanding: Bool { false }
 
-    func whenRestartDutySettled(_ callback: @escaping () -> Void) { callback() }
+    func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) { callback() }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         calls.append(.command)
         completion(.failure(HubActionError.preview))
     }
     func run(arguments: [String], owner: HubLifecycleToken,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, completion: completion)
     }
     func restartRecordHeld(by owner: HubLifecycleToken) -> Bool { false }
 
-    func loadedState(completion: @escaping (HubServiceLoadState) -> Void) {
+    func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void) {
         calls.append(.serviceLoadState)
         completion(.unloaded)
     }
 
-    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping (Result<String, Error>) -> Void) {
+    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         calls.append(.recoverAfterPause)
         completion(.failure(HubActionError.preview))
     }
@@ -185,15 +186,15 @@ final class HubPreviewOperationRecorder: HubServiceControlling, HubCommandRunnin
     }
 
 
-    func reconcile(owner: HubLifecycleToken, ensure: @escaping () throws -> HubLaunchAgentChange,
-                   completion: @escaping (HubReconcileOutcome) -> Void) { completion(.completed) }
-    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+    func reconcile(owner: HubLifecycleToken, ensure: @escaping @Sendable () throws -> HubLaunchAgentChange,
+                   completion: @escaping @Sendable (HubReconcileOutcome) -> Void) { completion(.completed) }
+    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         calls.append(.deleteHubAndData)
         completion(.failure(HubActionError.preview))
     }
 }
 
-final class HubPreviewLogRecorder: HubAppLogging {
+final class HubPreviewLogRecorder: HubAppLogging, @unchecked Sendable {
     enum Call: Equatable {
         case record
         case recentText
@@ -214,6 +215,7 @@ final class HubPreviewLogRecorder: HubAppLogging {
     }
 }
 
+@MainActor
 final class HubPreviewAlertRecorder: HubAlertPresenting {
     private(set) var errorPresentations = 0
     private(set) var informationPresentations = 0
@@ -243,7 +245,7 @@ final class HubPreviewPanelRecorder {
 
     func present(_ panel: NSSavePanel,
                  for window: NSWindow,
-                 completion: @escaping (NSApplication.ModalResponse) -> Void) {
+                 completion: @escaping @Sendable (NSApplication.ModalResponse) -> Void) {
         savePanelRequests += 1
     }
 }

@@ -20,7 +20,7 @@ extension HubServiceLifecycleTests {
     }
 
     private func delegate(for rig: OwnerRig, replies: Replies = Replies(),
-                          terminated: @escaping (Any?) -> Void = { _ in }) -> AppDelegate {
+                          terminated: @escaping @Sendable (Any?) -> Void = { _ in }) -> AppDelegate {
         let delegate = AppDelegate(keyWindow: { nil },
                                    replyToTerminate: { replies.record($0) },
                                    terminateApplication: terminated,
@@ -655,8 +655,8 @@ extension HubServiceLifecycleTests {
 
     // MARK: F8-4
 
-    private final class QuietRunner: HubCommandRunning {
-        func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) { completion(.success("{}")) }
+    private final class QuietRunner: HubCommandRunning, @unchecked Sendable {
+        func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) { completion(.success("{}")) }
     }
 
     func testAReconcileWhoseStateQueryCannotBeStoppedReportsItAndKeepsItsChildHeld() {

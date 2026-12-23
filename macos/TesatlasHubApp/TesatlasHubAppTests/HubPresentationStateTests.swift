@@ -3,6 +3,7 @@
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class HubPresentationStateTests: XCTestCase {
     func testHistoryFreshnessDistinguishesEmptyCurrentStaleOfflineAndImporting() throws {
         let dates = [

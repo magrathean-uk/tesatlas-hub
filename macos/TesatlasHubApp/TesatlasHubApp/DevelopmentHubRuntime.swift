@@ -64,10 +64,10 @@ enum HistoryOnlyControl {
 
 /// File-system calls of the atomic writer, replaceable so a test can inject a write
 /// or rename failure. Production and development use the system calls.
-struct HubFileSystemHooks {
-    var write: (Int32, UnsafeRawPointer, Int) -> Int
-    var renameat: (Int32, String, Int32, String) -> Int32
-    var fsync: (Int32) -> Int32
+struct HubFileSystemHooks: Sendable {
+    var write: @Sendable (Int32, UnsafeRawPointer, Int) -> Int
+    var renameat: @Sendable (Int32, String, Int32, String) -> Int32
+    var fsync: @Sendable (Int32) -> Int32
 
     static let system = HubFileSystemHooks(
         write: { Darwin.write($0, $1, $2) },
@@ -467,30 +467,30 @@ final class DevelopmentHubCommandRunner: HubCommandRunning {
         self.configuration = configuration
     }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, stdin: nil, onOutputLine: nil, completion: completion)
     }
 
-    func run(arguments: [String], stdin: String, completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], stdin: String, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, stdin: stdin, onOutputLine: nil, completion: completion)
     }
 
     func run(arguments: [String],
-             onOutputLine: @escaping (String) -> Void,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             onOutputLine: @escaping @Sendable (String) -> Void,
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, stdin: nil, onOutputLine: onOutputLine, completion: completion)
     }
 
     private func run(arguments: [String],
                      stdin: String?,
-                     onOutputLine: ((String) -> Void)?,
-                     completion: @escaping (Result<String, Error>) -> Void) {
+                     onOutputLine: (@Sendable (String) -> Void)?,
+                     completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let journal = DevelopmentEventLog.shared(directory: configuration.logDirectory)
         let action = DevelopmentEventLog.action(arguments: arguments)
         let operation = UUID(); let started = DispatchTime.now().uptimeNanoseconds
         journal.record(kind: .command, action: action, outcome: .start, operation: operation)
         let originalCompletion = completion
-        let completion: (Result<String, Error>) -> Void = { result in
+        let completion: @Sendable (Result<String, Error>) -> Void = { result in
             journal.completion(kind: .command, action: action, operation: operation, started: started, result: result)
             originalCompletion(result)
         }
@@ -522,36 +522,38 @@ final class DevelopmentHubCommandRunner: HubCommandRunning {
     }
 }
 
-typealias DevelopmentHubProcessRunner = (
+typealias DevelopmentHubProcessRunner = @Sendable (
     URL,
     [String],
     TimeInterval,
-    @escaping (Result<String, Error>) -> Void
+    @escaping @Sendable (Result<String, Error>) -> Void
 ) -> Void
 
-typealias DevelopmentHubReadinessScheduler = (
+typealias DevelopmentHubReadinessScheduler = @Sendable (
     TimeInterval,
-    @escaping () -> Void
+    @escaping @Sendable () -> Void
 ) -> Void
 
-typealias DevelopmentHubReadinessClock = () -> TimeInterval
+typealias DevelopmentHubReadinessClock = @Sendable () -> TimeInterval
 
 /// Live serving readiness is separate from launchd ownership and offline catalogue health.
-protocol HubLiveReadinessChecking {
-    func checkLiveReadiness(completion: @escaping (Bool) -> Void)
+protocol HubLiveReadinessChecking: Sendable {
+    func checkLiveReadiness(completion: @escaping @Sendable (Bool) -> Void)
 }
 
-typealias DevelopmentHubHTTPSProbe = (
-    DevelopmentHubConfiguration, Int, TimeInterval, @escaping (Bool) -> Void
+typealias DevelopmentHubHTTPSProbe = @Sendable (
+    DevelopmentHubConfiguration, Int, TimeInterval, @escaping @Sendable (Bool) -> Void
 ) -> Void
 
 /// This endpoint is public readiness, not a pairing or credential operation. Trust
 /// is limited to the selected configuration's certificate, with normal SSL policy.
-final class DevelopmentHubHTTPSReadiness: NSObject, URLSessionDataDelegate {
+/// `lock` guards every stored property, so the probe may be used from any queue.
+final class DevelopmentHubHTTPSReadiness: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private static let readLock = NSLock()
-    private static var readsInProgress = Set<String>()
+    /// Guarded by `readLock`.
+    nonisolated(unsafe) private static var readsInProgress = Set<String>()
     private let lock = NSLock()
-    private var completion: ((Bool) -> Void)?
+    private var completion: (@Sendable (Bool) -> Void)?
     private var session: URLSession?
     private var certificate: SecCertificate?
     private var host: String?
@@ -560,10 +562,10 @@ final class DevelopmentHubHTTPSReadiness: NSObject, URLSessionDataDelegate {
     private var body = Data()
     private static let maximumBytes = 16_384
 
-    private init(completion: @escaping (Bool) -> Void) { self.completion = completion }
+    private init(completion: @escaping @Sendable (Bool) -> Void) { self.completion = completion }
 
     static func probe(configuration: DevelopmentHubConfiguration, processID: Int, timeout: TimeInterval,
-                      completion: @escaping (Bool) -> Void) {
+                      completion: @escaping @Sendable (Bool) -> Void) {
         probe(configuration: configuration, processID: processID, timeout: timeout,
               sessionConfiguration: .ephemeral, completion: completion)
     }
@@ -571,7 +573,7 @@ final class DevelopmentHubHTTPSReadiness: NSObject, URLSessionDataDelegate {
     // The configuration seam is internal and used only for deterministic transport tests.
     static func probe(configuration: DevelopmentHubConfiguration, processID: Int, timeout: TimeInterval,
                       sessionConfiguration: URLSessionConfiguration,
-                      completion: @escaping (Bool) -> Void) {
+                      completion: @escaping @Sendable (Bool) -> Void) {
         let probe = DevelopmentHubHTTPSReadiness(completion: completion)
         let boundedTimeout = min(5, max(0.1, timeout))
         readLock.lock()
@@ -765,7 +767,8 @@ final class DevelopmentHubHTTPSReadiness: NSObject, URLSessionDataDelegate {
     }
 }
 
-final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiveReadinessChecking {
+/// `recordLock` guards every stored variable; the rest is constant.
+final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiveReadinessChecking, @unchecked Sendable {
     private let configuration: DevelopmentHubConfiguration
     private let processRunner: DevelopmentHubProcessRunner
     private let readinessPollInterval: TimeInterval
@@ -808,7 +811,7 @@ final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiv
         self.httpsProbe = httpsProbe
     }
 
-    func checkLiveReadiness(completion: @escaping (Bool) -> Void) {
+    func checkLiveReadiness(completion: @escaping @Sendable (Bool) -> Void) {
         runLaunchctl(["print", service], timeout: 5) { [weak self] result in
             guard let self, case let .success(output) = result,
                   let pid = Self.runningProcessIdentifier(in: output,
@@ -834,7 +837,7 @@ final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiv
     private var heldRecord: Bool?
     /// The owner that made the held record; only that owner may consume or clear it.
     private var heldOwner: HubLifecycleToken?
-    private var settledCallbacks: [() -> Void] = []
+    private var settledCallbacks: [@Sendable () -> Void] = []
 
     private func setHeldRecord(_ record: Bool?, owner: HubLifecycleToken? = nil) {
         recordLock.lock()
@@ -853,7 +856,7 @@ final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiv
 
     var restartDutyOutstanding: Bool { currentRecord == true }
 
-    func whenRestartDutySettled(_ callback: @escaping () -> Void) {
+    func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) {
         recordLock.lock()
         let outstanding = heldRecord == true
         if outstanding { settledCallbacks.append(callback) }
@@ -878,7 +881,7 @@ final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiv
 
     /// Runs the existing start only when the record shows the job loaded before the pause.
     func recoverAfterPause(owner: HubLifecycleToken,
-                           completion: @escaping (Result<String, Error>) -> Void) {
+                           completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         guard recordAllows(owner) else { completion(.success("")); return }
         guard currentRecord == true else {
             setHeldRecord(nil)
@@ -892,19 +895,19 @@ final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiv
     }
 
     func deleteHubAndData(owner: HubLifecycleToken,
-                          completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+                          completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         completion(.failure(Self.rejection))
     }
 
     /// A source-run development Hub never reconciles the production service file.
     func reconcile(owner: HubLifecycleToken,
-                   ensure: @escaping () throws -> HubLaunchAgentChange,
-                   completion: @escaping (HubReconcileOutcome) -> Void) {
+                   ensure: @escaping @Sendable () throws -> HubLaunchAgentChange,
+                   completion: @escaping @Sendable (HubReconcileOutcome) -> Void) {
         completion(.completed)
     }
 
     func run(arguments: [String], owner: HubLifecycleToken,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         guard recordAllows(owner) else {
             completion(.failure(HubActionError.commandFailed(
                 HubL10n.text("hub.lifecycle.record_held_elsewhere",
@@ -932,7 +935,7 @@ final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiv
         let operation = UUID(); let started = DispatchTime.now().uptimeNanoseconds
         journal.record(kind: .control, action: logAction, outcome: .start, operation: operation)
         let originalCompletion = completion
-        let completion: (Result<String, Error>) -> Void = { [weak self] result in
+        let completion: @Sendable (Result<String, Error>) -> Void = { [weak self] result in
             journal.completion(kind: .control, action: logAction, operation: operation, started: started, result: result)
             // An ordinary start or restart settles the held record, however it ended.
             if requested == .start || requested == .restart { self?.setHeldRecord(nil) }
@@ -972,7 +975,7 @@ final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiv
         }
     }
 
-    private func runServePreflight(completion: @escaping (Result<String, Error>) -> Void) {
+    private func runServePreflight(completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let historyOnly: Bool
         do { historyOnly = try HistoryOnlyControl.isSelected(for: configuration.config) }
         catch { completion(.failure(error)); return }
@@ -980,7 +983,7 @@ final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiv
         let operation = UUID(); let started = DispatchTime.now().uptimeNanoseconds
         journal.record(kind: .preflight, action: .preflight, outcome: .start, operation: operation)
         let originalCompletion = completion
-        let completion: (Result<String, Error>) -> Void = { result in
+        let completion: @Sendable (Result<String, Error>) -> Void = { result in
             journal.completion(kind: .preflight, action: .preflight, operation: operation, started: started, result: result)
             originalCompletion(result)
         }
@@ -998,7 +1001,7 @@ final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiv
     private func runLaunchPlan(action: HubServiceAction,
                                owner: HubLifecycleToken,
                                recordsPause: Bool = false,
-                               completion: @escaping (Result<String, Error>) -> Void) {
+                               completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         loadedState(validateStopTarget: action == .stop) { [weak self] state in
             guard let self else { return }
             let loaded: Bool
@@ -1031,12 +1034,12 @@ final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiv
         }
     }
 
-    func loadedState(completion: @escaping (HubServiceLoadState) -> Void) {
+    func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void) {
         loadedState(validateStopTarget: false, completion: completion)
     }
 
     private func loadedState(validateStopTarget: Bool,
-                             completion: @escaping (HubServiceLoadState) -> Void) {
+                             completion: @escaping @Sendable (HubServiceLoadState) -> Void) {
         do {
             if validateStopTarget {
                 try configuration.validateStopTarget()
@@ -1128,14 +1131,14 @@ final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiv
 
     private func runCommands(_ commands: [[String]],
                              index: Int,
-                             completion: @escaping (Result<String, Error>) -> Void) {
+                             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         guard index < commands.count else { completion(.success("")); return }
         runLaunchctl(commands[index]) { [weak self] result in
             switch result {
             case .success:
                 if commands[index].first == "bootout", commands[index].count == 2 {
                     self?.waitUntilUnloaded(service: commands[index][1], attemptsRemaining: 100) {
-                        waitResult in
+                        [weak self] waitResult in
                         switch waitResult {
                         case .success:
                             self?.runCommands(commands, index: index + 1, completion: completion)
@@ -1152,11 +1155,11 @@ final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiv
 
     private func waitUntilUnloaded(service: String,
                                    attemptsRemaining: Int,
-                                   completion: @escaping (Result<Void, Error>) -> Void) {
+                                   completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         runLaunchctl(["print", service]) { [weak self] result in
             switch result {
             case .success where attemptsRemaining > 1:
-                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.1) {
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.1) { [weak self] in
                     self?.waitUntilUnloaded(service: service,
                                             attemptsRemaining: attemptsRemaining - 1,
                                             completion: completion)
@@ -1181,7 +1184,7 @@ final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiv
     private func waitUntilReady(previousReadyPID: Int?,
                                 attemptsRemaining: Int,
                                 deadline: TimeInterval,
-                                completion: @escaping (Result<String, Error>) -> Void) {
+                                completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         guard let requestTimeout = readinessRequestTimeout(deadline: deadline) else {
             failStartupAndStop(startupFailure(
                 lastFailure: HubL10n.text("hub.DevelopmentHubRuntime.713.175", fallback: "The readiness deadline expired.")
@@ -1279,7 +1282,7 @@ final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiv
                                 attemptsRemaining: Int,
                                 deadline: TimeInterval,
                                 failure: String,
-                                completion: @escaping (Result<String, Error>) -> Void) {
+                                completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let remaining = deadline - readinessClock()
         guard attemptsRemaining > 1, remaining > 0 else {
             failStartupAndStop(startupFailure(lastFailure: failure), completion: completion)
@@ -1300,7 +1303,7 @@ final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiv
     }
 
     private func failStartupAndStop(_ startupError: Error,
-                                    completion: @escaping (Result<String, Error>) -> Void) {
+                                    completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         runLaunchctl(["bootout", service]) { [weak self] result in
             guard let self else { return }
             switch result {
@@ -1385,7 +1388,7 @@ final class DevelopmentLaunchctlServiceController: HubServiceControlling, HubLiv
 
     private func runLaunchctl(_ arguments: [String],
                               timeout: TimeInterval = 30,
-                              completion: @escaping (Result<String, Error>) -> Void) {
+                              completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         processRunner(URL(fileURLWithPath: "/bin/launchctl"), arguments, timeout, completion)
     }
 }

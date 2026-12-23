@@ -2,6 +2,7 @@
 
 import AppKit
 
+@MainActor
 enum HubModalChrome {
     static func divider() -> NSView {
         let line = HubSurfaceView(fill: .navigationGroup)

@@ -3,7 +3,7 @@
 import AppKit
 
 final class LogsWindowController: NSWindowController {
-    typealias SavePanelPresenter = (NSSavePanel, NSWindow,
+    typealias SavePanelPresenter = @MainActor (NSSavePanel, NSWindow,
                                     @escaping (URL?) -> Void) -> Void
 
     private let controller: HubController
@@ -210,7 +210,7 @@ final class LogsWindowController: NSWindowController {
     /// Reads the app log and redacts the whole text away from the main queue: full log files
     /// take many passes over hundreds of kilobytes, and the app must respond meanwhile.
     private nonisolated static func prepare(appLog: HubAppLogging, before: String? = nil, after: String? = nil,
-                                            completion: @escaping (PreparedText) -> Void) {
+                                            completion: @escaping @MainActor @Sendable (PreparedText) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let appText = "== app and import diagnostics ==\n\(appLog.recentText(maximumBytes: 256 * 1024))"
             let prepared = PreparedText([before, appText, after].compactMap { $0 }.joined(separator: "\n"))

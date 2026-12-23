@@ -202,7 +202,7 @@ extension HubControllerTests {
             let family: HubLifecycleFamily
             var options = Rig.Options(loaded: .loaded)
             let arrange: (Rig) -> Void
-            let run: (Rig, @escaping () -> Void) -> Void
+            let run: (Rig, @escaping @Sendable () -> Void) -> Void
         }
         let source = "postgresql://reader@127.0.0.1:55438/source_snapshot"
         let exits: [Exit] = [
@@ -695,7 +695,7 @@ extension HubControllerTests {
         let authority = HubLifecycleAuthority()
         guard case let .success(token) = authority.acquire(.diagnostics) else { return XCTFail("a fresh authority admits") }
         struct SilentRunner: HubCommandRunning {
-            func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) { completion(.success("")) }
+            func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) { completion(.success("")) }
         }
         let operation = HubLifecycleOperation(token: token, authority: authority,
                                               commandRunner: SilentRunner(), serviceRunner: rig.controller)

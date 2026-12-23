@@ -41,10 +41,11 @@ final class HubApplication: NSApplication {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, UNUserNotificationCenterDelegate {
     private static let windowMenuTag = 104
     private static let launchSignposter = OSSignposter(subsystem: "eu.tesatlas.hub.app", category: "Launch")
-    private static let backupFailureNotificationPrefix = "hub.backup.failure."
+    nonisolated private static let backupFailureNotificationPrefix = "hub.backup.failure."
     private var mainWindowController: MainWindowController?
     private var backupStatusTimer: Timer?
     private var checkingBackupAlerts = false
@@ -52,15 +53,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// The application controller. Tests may set it to reach `applicationShouldTerminate`
     /// without replacing global application state.
     var hubController: HubController!
-    private let keyWindow: () -> NSWindow?
-    private let replyToTerminate: (Bool) -> Void
-    private let terminateApplication: (Any?) -> Void
+    private let keyWindow: @MainActor () -> NSWindow?
+    private let replyToTerminate: @MainActor (Bool) -> Void
+    private let terminateApplication: @MainActor (Any?) -> Void
     private let applicationWindows: ((NSApplication) -> [NSWindow])?
     private let launchPresentation: LaunchPresentation?
 
-    init(keyWindow: @escaping () -> NSWindow? = { NSApp.keyWindow },
-         replyToTerminate: @escaping (Bool) -> Void = HubProductionEffects.terminationReply(),
-         terminateApplication: @escaping (Any?) -> Void = { NSApp.terminate($0) },
+    init(keyWindow: @escaping @MainActor () -> NSWindow? = { NSApp.keyWindow },
+         replyToTerminate: @escaping @MainActor (Bool) -> Void = HubProductionEffects.terminationReply(),
+         terminateApplication: @escaping @MainActor (Any?) -> Void = { NSApp.terminate($0) },
          applicationWindows: ((NSApplication) -> [NSWindow])? = nil,
          launchPresentation: LaunchPresentation? = nil) {
         self.keyWindow = keyWindow
@@ -434,7 +435,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             checkForBackupFailures(allowPermissionPrompt: false)
             let interval: TimeInterval = 60
             let timer = Timer(fire: Date(timeIntervalSinceNow: interval), interval: interval, repeats: true) { [weak self] _ in
-                self?.checkForBackupFailures(allowPermissionPrompt: true)
+                // The timer runs on the main run loop below.
+                MainActor.assumeIsolated { self?.checkForBackupFailures(allowPermissionPrompt: true) }
             }
             RunLoop.main.add(timer, forMode: .common)
             backupStatusTimer = timer
@@ -444,16 +446,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private func checkForBackupFailures(allowPermissionPrompt: Bool) {
         guard !checkingBackupAlerts else { return }
         checkingBackupAlerts = true
-        let finish = { [weak self] in DispatchQueue.main.async { self?.checkingBackupAlerts = false } }
+        let finish: @Sendable () -> Void = { [weak self] in DispatchQueue.main.async { self?.checkingBackupAlerts = false } }
         hubController.readBackupFailureAlerts { runs in
             guard !runs.isEmpty else { finish(); return }
-            let center = UNUserNotificationCenter.current()
-            let post = {
+            let post: @Sendable () -> Void = {
                 let deliveries = DispatchGroup()
                 for run in runs {
                     deliveries.enter()
                     HubBackupFailureAlerts.post(run, using: { id, completion in
-                        Self.postBackupFailure(to: center, runID: id, completion: completion)
+                        Self.postBackupFailure(runID: id, completion: completion)
                     }) { error in
                         if error != nil { HubAppLog.shared.record("backup.notification_failed", category: "app") }
                         deliveries.leave()
@@ -461,12 +462,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 }
                 deliveries.notify(queue: .main, execute: finish)
             }
-            center.getNotificationSettings { settings in
+            UNUserNotificationCenter.current().getNotificationSettings { settings in
                 switch settings.authorizationStatus {
                 case .authorized, .provisional:
                     post()
                 case .notDetermined where allowPermissionPrompt:
-                    center.requestAuthorization(options: [.alert]) { granted, _ in
+                    UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { granted, _ in
                         if granted { post() } else { finish() }
                     }
                 default:
@@ -476,31 +477,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
     }
 
-    private static func postBackupFailure(to center: UNUserNotificationCenter, runID: UUID,
-                                          completion: @escaping (Error?) -> Void) {
+    nonisolated private static func postBackupFailure(runID: UUID, completion: @escaping @Sendable (Error?) -> Void) {
         let content = UNMutableNotificationContent()
         content.title = HubL10n.text("hub.backup.notification.title", fallback: "Scheduled backup failed")
         content.body = HubL10n.text("hub.backup.notification.body", fallback: "Open Backup settings to review the failure.")
-        center.add(UNNotificationRequest(identifier: backupFailureNotificationPrefix + runID.uuidString,
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: backupFailureNotificationPrefix + runID.uuidString,
                                          content: content, trigger: nil), withCompletionHandler: completion)
     }
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         let isBackupAlert = notification.request.identifier.hasPrefix(Self.backupFailureNotificationPrefix)
         completionHandler(isBackupAlert ? [.banner, .list] : [])
     }
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
               response.notification.request.identifier.hasPrefix(Self.backupFailureNotificationPrefix) else {
             completionHandler()
             return
         }
+        // The system accepts this one call from any thread.
+        nonisolated(unsafe) let completed = completionHandler
         DispatchQueue.main.async { [weak self] in
             self?.showBackupSettings()
-            completionHandler()
+            completed()
         }
     }
 

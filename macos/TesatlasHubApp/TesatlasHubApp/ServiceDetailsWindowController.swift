@@ -72,7 +72,7 @@ final class ServiceDetailsWindowController: NSWindowController, NSWindowDelegate
          onDismiss: @escaping () -> Void = {},
          embedded: Bool = false,
          maintenance: HubMaintenanceBackend? = nil,
-         errorPresenter: @escaping (Error) -> Void = HubUIPresentation.presentError,
+         errorPresenter: @escaping @MainActor (Error) -> Void = HubUIPresentation.presentError,
          confirmationPresenter: @escaping ConfirmationPresenter = { alert, silentResponse in
              HubUIPresentation.response(to: alert, silentResponse: silentResponse)
          }) {

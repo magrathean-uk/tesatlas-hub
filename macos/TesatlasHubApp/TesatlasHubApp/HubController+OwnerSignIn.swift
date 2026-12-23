@@ -6,9 +6,9 @@ import Foundation
 
 // The Owner sign-in: its window, its start receipt and the car discovery after it.
 extension HubController {
-    func configureTeslaAccount(grant: TeslaAuthCodeGrant,
+    @MainActor func configureTeslaAccount(grant: TeslaAuthCodeGrant,
                                vehicleID: Int64? = nil,
-                               completion: @escaping (Result<Void, Error>) -> Void) {
+                               completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
         guard let op = admit(.account, phase: "validate", completion: completion) else { return }
         supersedeOwnerDiscoveryRetry()
@@ -22,9 +22,9 @@ extension HubController {
     /// are refused, `childHeld` is published) until the child is gone, but the owner is not left
     /// with nothing on screen while it stalls. Every other outcome is delivered after the release,
     /// as before. A stale operation delivers nothing, as `finish` does.
-    static func finishOwnerSignIn(_ op: HubLifecycleOperation,
+    @MainActor static func finishOwnerSignIn(_ op: HubLifecycleOperation,
                                               _ result: Result<Void, Error>,
-                                              completion: @escaping (Result<Void, Error>) -> Void) {
+                                              completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         guard case let .failure(error) = result,
               HubActionError.settingQuiescenceAside(error) is HubOwnerSignInUnconfirmed,
               op.isLive else {
@@ -37,7 +37,7 @@ extension HubController {
 
     /// The Tesla sign-in's account context (R-E1F6-8): held before the authentication
     /// window opens, so its completion continues under the same owner.
-    func beginLegacySignIn() -> Result<HubAccountSignIn, Error> {
+    @MainActor func beginLegacySignIn() -> Result<HubAccountSignIn, Error> {
         guard !previewMode else { return .success(HubAccountSignIn(operation: nil, controller: self)) }
         var failure: Error?
         guard let op = admit(.account, phase: "authentication",
@@ -53,7 +53,7 @@ extension HubController {
     /// Sign-in needs the running service with an Open collection window: Tesla traffic,
     /// including the code exchange, happens only there. Nothing else is checked or changed.
     func requireOpenCollectionWindow(_ op: HubLifecycleOperation,
-                                                 completion: @escaping (Result<Void, Error>) -> Void) {
+                                                 completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         op.phase("window")
         op.run(Self.windowStatusArguments(configPath: configPath)) { result in
             DispatchQueue.main.async { completion(Self.signInWindowCheck(result)) }
@@ -116,7 +116,7 @@ extension HubController {
     /// A read-only look at the collection window for the set-up page: nothing is opened, closed,
     /// started or signed in, and no Tesla traffic happens. A service that does not answer is
     /// reported by its refusal code. The completion runs on the main queue.
-    func observeCollectionWindow(completion: @escaping (CollectionWindowOutcome) -> Void) {
+    func observeCollectionWindow(completion: @escaping @MainActor @Sendable (CollectionWindowOutcome) -> Void) {
         guard !previewMode else { return }
         commandRunner.run(arguments: Self.windowStatusArguments(configPath: configPath)) { result in
             let outcome: CollectionWindowOutcome
@@ -198,7 +198,7 @@ extension HubController {
     /// finished by the next press.
     func requireOpenCollectionWindowForOwnerSignIn(
         _ op: HubLifecycleOperation,
-        completion: @escaping (Result<Void, Error>) -> Void
+        completion: @escaping @Sendable (Result<Void, Error>) -> Void
     ) {
         if pendingMigrationHandoverPhase == .awaitingSignIn {
             prepareImportedHistoryOwnerSignIn(op, completion: completion)
@@ -238,7 +238,7 @@ extension HubController {
     /// M09-T16 interface section 3: collecting configuration, awaiting-sign-in
     /// preflight, ordinary start, healthz, then the existing window-gated sign-in.
     func prepareImportedHistoryOwnerSignIn(_ op: HubLifecycleOperation,
-                                                    completion: @escaping (Result<Void, Error>) -> Void) {
+                                                    completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         do {
             try ensureConfig(provider: "legacy", collectorIntervalSeconds:
                 max(1, migrationHandoverState?.previousIntervalSeconds ?? 300))
@@ -257,9 +257,9 @@ extension HubController {
             }
             op.service(["service", "start"]) { [self] result in
                 if case let .failure(error) = result { completion(.failure(error)); return }
-                op.track({ (done: @escaping (Result<Void, Error>) -> Void) in
+                op.track({ (done: @escaping @Sendable (Result<Void, Error>) -> Void) in
                     importedHistoryHealthCheck(configPath, done)
-                }, stale: .failure(HubActionError.preview)) { health in
+                }, stale: .failure(HubActionError.preview)) { [self] health in
                     if case let .failure(error) = health { completion(.failure(error)); return }
                     requireOpenCollectionWindow(op, completion: completion)
                 }
@@ -270,7 +270,7 @@ extension HubController {
     /// Use the existing HTTPS endpoint parser and certificate trust policy, but healthz
     /// rather than collector readiness: the imported Hub has no login yet.
     static func waitForSignInHealth(configPath: URL,
-                                    completion: @escaping (Result<Void, Error>) -> Void) {
+                                    completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         waitForSignInHealth(configPath: configPath, sessionConfiguration: .ephemeral,
                             timeout: 45, completion: completion)
     }
@@ -278,7 +278,7 @@ extension HubController {
     // Transport seam: tests exercise the production parser and request, without a listener.
     static func waitForSignInHealth(configPath: URL, sessionConfiguration: URLSessionConfiguration,
                                     timeout: TimeInterval,
-                                    completion: @escaping (Result<Void, Error>) -> Void) {
+                                    completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         let failure = HubActionError.commandFailed(HubL10n.text("hub.sourceTakeover.signInHealthFailed",
             fallback: "Hub did not answer its health check. Your history stays imported. Try connecting again."))
         let target: (url: URL, certificate: URL?)
@@ -295,7 +295,7 @@ extension HubController {
         settings.urlCache = nil
         let session = URLSession(configuration: settings, delegate: delegate, delegateQueue: nil)
         let deadline = Date().addingTimeInterval(timeout)
-        func probe() {
+        @Sendable func probe() {
             var request = URLRequest(url: target.url)
             request.timeoutInterval = max(0.1, min(2, deadline.timeIntervalSinceNow))
             session.dataTask(with: request) { _, response, error in
@@ -315,12 +315,12 @@ extension HubController {
 
     /// The version in the running service's health answer, read once over the same endpoint and
     /// trust policy. Sends no credentials. Nil when it does not answer with one in time.
-    static func readServiceVersion(configPath: URL, completion: @escaping (String?) -> Void) {
+    static func readServiceVersion(configPath: URL, completion: @escaping @Sendable (String?) -> Void) {
         readServiceVersion(configPath: configPath, sessionConfiguration: .ephemeral, completion: completion)
     }
 
     static func readServiceVersion(configPath: URL, sessionConfiguration: URLSessionConfiguration,
-                                   completion: @escaping (String?) -> Void) {
+                                   completion: @escaping @Sendable (String?) -> Void) {
         guard let data = HubAppLog.regularFileData(of: configPath, maximumBytes: 1_048_576),
               let target = try? signInHealthEndpoint(data), let host = target.url.host,
               let delegate = try? HubSignInHealthTrust(host: host, certificatePath: target.certificate) else {
@@ -393,7 +393,7 @@ extension HubController {
     }
 
     func refuseOwnerSignInStart(_ error: Error, reason: String,
-                                        completion: @escaping (Result<Void, Error>) -> Void) {
+                                        completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         HubAppLog.shared.record("sign_in_start.refused", category: "service", level: "WARN",
                                 fields: ["reason": reason, "error_code": HubAppLog.errorCode(error)])
         completion(.failure(error))
@@ -409,7 +409,7 @@ extension HubController {
 
     /// Confirmed absence: the configuration, then the receipt, then the Start.
     func beginOwnerSignInStart(_ op: HubLifecycleOperation,
-                                       completion: @escaping (Result<Void, Error>) -> Void) {
+                                       completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         if let refusal = handoverRefusal() { completion(.failure(refusal)); return }
         HubAppLog.shared.record("sign_in_start.requested", category: "service",
                                 fields: ["provider": "legacy"])
@@ -431,7 +431,7 @@ extension HubController {
     /// finished, then the start begins again from confirmed absence; a start the app did not
     /// see through is repeated (the Start is idempotent) and waited for.
     func resumeOwnerSignInStart(_ op: HubLifecycleOperation, stage: OwnerSignInStartStage,
-                                        completion: @escaping (Result<Void, Error>) -> Void) {
+                                        completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         HubAppLog.shared.record("sign_in_start.resumed", category: "service", fields: ["stage": stage.rawValue])
         switch stage {
         case .starting:
@@ -464,7 +464,7 @@ extension HubController {
 
     /// The history-only policy, the ordinary Start and the wait for the first answer.
     func startOwnerSignInHub(_ op: HubLifecycleOperation,
-                                     completion: @escaping (Result<Void, Error>) -> Void) {
+                                     completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         op.phase("policy")
         verifyHistoryOnlyStartPolicy(op) { [self] policy in
             if case let .failure(error) = policy {
@@ -518,7 +518,7 @@ extension HubController {
     func awaitOwnerSignInWindowAnswer(_ op: HubLifecycleOperation,
                                               deadline: Date,
                                               attemptsRemaining: Int,
-                                              completion: @escaping (OwnerSignInWindowAnswer) -> Void) {
+                                              completion: @escaping @Sendable (OwnerSignInWindowAnswer) -> Void) {
         let notReady = HubActionError.commandFailed(
             HubL10n.text("hub.HubController.2678.902", fallback: "Hub did not become ready before the startup deadline."))
         guard op.isLive else {
@@ -562,7 +562,7 @@ extension HubController {
     /// start's own failure is what the owner reads. A removal that fails keeps the receipt at
     /// `withdrawing`, is reported, and is finished by the next press.
     func withdrawOwnerSignInStart(_ op: HubLifecycleOperation, _ error: Error, reason: String,
-                                          completion: @escaping (Result<Void, Error>) -> Void) {
+                                          completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         HubAppLog.shared.record("sign_in_start.failed", category: "service", level: "ERROR",
                                 fields: ["reason": reason, "error_code": HubAppLog.errorCode(error)])
         do { try writeOwnerSignInStartReceipt(.withdrawing) } catch {
@@ -600,11 +600,11 @@ extension HubController {
     /// `setup` forwards the code, its verifier and the redirect URI to the running service,
     /// which performs the exchange and vehicle discovery inside the Open window. The service
     /// is neither paused nor reconfigured.
-    func performOwnerSignIn(_ op: HubLifecycleOperation,
+    @MainActor func performOwnerSignIn(_ op: HubLifecycleOperation,
                                         grant: TeslaAuthCodeGrant,
                                         vehicleID: Int64?,
                                         resuming: HubOwnerDiscoveryRetry? = nil,
-                                        completion: @escaping (Result<Void, Error>) -> Void) {
+                                        completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         let setupStarted = Date()
         // The sign-in generation this run belongs to: admission of a new sign-in, a discard
         // or the expiry moves it on, and then this run's failure stores no grant.
@@ -629,7 +629,7 @@ extension HubController {
         // time; measuring from before setup ran keeps the app's offer inside that.
         let retryDeadline = resuming?.deadline
             ?? ownerDiscoveryRetryClock().addingTimeInterval(Self.ownerDiscoveryRetryLifetime)
-        let finish: (Result<Int, Error>) -> Void = { [self] result in
+        let finish: @Sendable (Result<Int, Error>) -> Void = { [self] result in
             DispatchQueue.main.async {
                 let durationMs = String(Int(Date().timeIntervalSince(setupStarted) * 1000))
                 switch result {
@@ -723,7 +723,7 @@ extension HubController {
 
     /// Whether a failed car discovery can be retried now with the sign-in held in memory.
     /// An expired grant is dropped here too.
-    var canRetryOwnerDiscovery: Bool {
+    @MainActor var canRetryOwnerDiscovery: Bool {
         guard let retry = ownerDiscoveryRetry else { return false }
         guard ownerDiscoveryRetryClock() < retry.deadline else {
             supersedeOwnerDiscoveryRetry()
@@ -734,14 +734,14 @@ extension HubController {
 
     /// Ends whatever grant is held for a retry and moves the sign-in generation on, so a
     /// late callback of an earlier run can no longer store one.
-    func supersedeOwnerDiscoveryRetry() {
+    @MainActor func supersedeOwnerDiscoveryRetry() {
         ownerSignInGeneration &+= 1
         ownerDiscoveryRetry = nil
     }
 
     /// The controller's own expiry: the grant is dropped at its deadline whatever any window
     /// is doing, then windows are told so they can update.
-    func scheduleOwnerDiscoveryRetryExpiry(generation: UInt64, deadline: Date) {
+    @MainActor func scheduleOwnerDiscoveryRetryExpiry(generation: UInt64, deadline: Date) {
         let delay = max(0, deadline.timeIntervalSince(ownerDiscoveryRetryClock()))
         ownerDiscoveryRetryScheduler(delay) { [weak self] in
             guard let self, let retry = self.ownerDiscoveryRetry,
@@ -757,12 +757,12 @@ extension HubController {
     }
 
     /// When the held retry stops being offered, if one is held.
-    var ownerDiscoveryRetryDeadline: Date? { ownerDiscoveryRetry?.deadline }
+    @MainActor var ownerDiscoveryRetryDeadline: Date? { ownerDiscoveryRetry?.deadline }
 
     /// Re-sends the held grant so the service resumes the stored sign-in and lists the cars
     /// again (`"signIn": "resumed"`): no new Tesla page opens. Past its 10 minutes, or with
     /// nothing held (after an app restart), it asks for a new sign-in.
-    func retryOwnerDiscovery(completion: @escaping (Result<Void, Error>) -> Void) {
+    @MainActor func retryOwnerDiscovery(completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
         guard canRetryOwnerDiscovery, let retry = ownerDiscoveryRetry else {
             HubAppLog.shared.record("setup.resume_expired", category: "account", level: "WARN",
@@ -780,7 +780,7 @@ extension HubController {
 
     /// Drops the grant held for a retry (the owner cancelled or left onboarding); a retry
     /// still running can no longer store it again.
-    func discardOwnerDiscoveryRetry() {
+    @MainActor func discardOwnerDiscoveryRetry() {
         supersedeOwnerDiscoveryRetry()
     }
 

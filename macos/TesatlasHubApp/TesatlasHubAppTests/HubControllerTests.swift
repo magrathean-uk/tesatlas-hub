@@ -5,6 +5,7 @@ import Darwin
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class HubControllerTests: XCTestCase {
     func testLiveOnboardingUsesReadinessWithoutOfflineDoctorOrServiceMutation() throws {
         for ready in [true, false] {
@@ -1933,7 +1934,7 @@ final class HubControllerTests: XCTestCase {
 
         controller.refresh { snapshot in
             XCTAssertEqual(snapshot.controlVehicleID, vehicleID)
-            func send(_ index: Int) {
+            @MainActor func send(_ index: Int) {
                 guard index < actions.count else {
                     finished.fulfill()
                     return
@@ -3004,8 +3005,8 @@ final class HubControllerTests: XCTestCase {
     }
 
     private func freshMac(timeout: TimeInterval = 5, attempts: Int = 3,
-                          now: @escaping () -> Date = Date.init,
-                          schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, action in
+                          now: @escaping @Sendable () -> Date = Date.init,
+                          schedule: @escaping @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = { delay, action in
                               DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
                           }) throws -> FreshMac {
         let events = EventRecorder()
@@ -4495,12 +4496,12 @@ final class HubControllerTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
-    private static func cleanupNonreadingFixture(_ process: Process, releaseFile: URL) {
+    nonisolated private static func cleanupNonreadingFixture(_ process: Process, releaseFile: URL) {
         try? Data().write(to: releaseFile)
         if process.processIdentifier > 0 { process.waitUntilExit() }
     }
 
-    private static func validateNonreadingFixtureCompletion(
+    nonisolated private static func validateNonreadingFixtureCompletion(
         _ process: Process,
         releaseFile: URL,
         reportFailure: (String) -> Void
@@ -5770,23 +5771,23 @@ private extension HubNavigationActions {
                                            accountMenu: { NSMenu() })
 }
 
-private final class CountingRunner: HubCommandRunning {
+private final class CountingRunner: HubCommandRunning, @unchecked Sendable {
     private(set) var calls = 0
     private(set) var stdin: String?
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         calls += 1
         // Start waits for the serving check, which a quiet fake confirms.
         completion(.success(arguments.contains("serving-check") ? #"{"status":"serving","readiness":"ready"}"# : ""))
     }
 
-    func run(arguments: [String], stdin: String, completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], stdin: String, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         self.stdin = stdin
         run(arguments: arguments, completion: completion)
     }
 }
 
-private final class CommandMapRunner: HubCommandRunning {
+private final class CommandMapRunner: HubCommandRunning, @unchecked Sendable {
     private(set) var commands: [String] = []
     private(set) var arguments: [[String]] = []
     private let responses: [String: Result<String, Error>]
@@ -5795,7 +5796,7 @@ private final class CommandMapRunner: HubCommandRunning {
         self.responses = responses
     }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         self.arguments.append(arguments)
         let command = arguments.last { $0 != "--config" && !$0.hasSuffix("config.toml") } ?? arguments.last ?? ""
         commands.append(command)
@@ -5803,7 +5804,7 @@ private final class CommandMapRunner: HubCommandRunning {
     }
 }
 
-private final class RecordingCommandRunner: HubCommandRunning {
+private final class RecordingCommandRunner: HubCommandRunning, @unchecked Sendable {
     var result: Result<String, Error>
     /// What `serving-check` answers; the ordinary result when nil.
     var servingResult: Result<String, Error>?
@@ -5811,7 +5812,7 @@ private final class RecordingCommandRunner: HubCommandRunning {
 
     init(result: Result<String, Error>) { self.result = result }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         self.arguments.append(arguments)
         if arguments.contains("serving-check"), let servingResult {
             completion(servingResult)
@@ -5821,7 +5822,7 @@ private final class RecordingCommandRunner: HubCommandRunning {
     }
 }
 
-private final class PendingServiceRunner: HubServiceControlling {
+private final class PendingServiceRunner: HubServiceControlling, @unchecked Sendable {
     var loadState: HubServiceLoadState
     var onRun: (([String]) -> Void)?
     private(set) var arguments: [[String]] = []
@@ -5832,7 +5833,7 @@ private final class PendingServiceRunner: HubServiceControlling {
         self.loadState = loadState
     }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         self.arguments.append(arguments)
         onRun?(arguments)
         if pendingResults.isEmpty {
@@ -5842,12 +5843,12 @@ private final class PendingServiceRunner: HubServiceControlling {
         }
     }
     func run(arguments: [String], owner: HubLifecycleToken,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, completion: completion)
     }
     func restartRecordHeld(by owner: HubLifecycleToken) -> Bool { false }
 
-    func loadedState(completion: @escaping (HubServiceLoadState) -> Void) {
+    func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void) {
         completion(loadState)
     }
 
@@ -5868,8 +5869,8 @@ private final class PendingServiceRunner: HubServiceControlling {
     private(set) var releaseCalls = 0
     private(set) var deleteCalls = 0
     var restartDutyOutstanding: Bool { false }
-    func whenRestartDutySettled(_ callback: @escaping () -> Void) { callback() }
-    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping (Result<String, Error>) -> Void) {
+    func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) { callback() }
+    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         recoverCalls += 1
         completion(.success(""))
     }
@@ -5877,20 +5878,20 @@ private final class PendingServiceRunner: HubServiceControlling {
         releaseCalls += 1
     }
 
-    func reconcile(owner: HubLifecycleToken, ensure: @escaping () throws -> HubLaunchAgentChange,
-                   completion: @escaping (HubReconcileOutcome) -> Void) { completion(.completed) }
-    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+    func reconcile(owner: HubLifecycleToken, ensure: @escaping @Sendable () throws -> HubLaunchAgentChange,
+                   completion: @escaping @Sendable (HubReconcileOutcome) -> Void) { completion(.completed) }
+    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         deleteCalls += 1
         completion(.failure(HubActionError.preview))
     }
 }
 
-private final class PendingCommandRunner: HubCommandRunning {
+private final class PendingCommandRunner: HubCommandRunning, @unchecked Sendable {
     private var completion: ((Result<String, Error>) -> Void)?
     private var pendingResult: Result<String, Error>?
     private(set) var arguments: [[String]] = []
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         self.arguments.append(arguments)
         self.completion = completion
         if let pendingResult {
@@ -5909,7 +5910,7 @@ private final class PendingCommandRunner: HubCommandRunning {
     }
 }
 
-private final class PendingVehicleControlRunner: HubCommandRunning {
+private final class PendingVehicleControlRunner: HubCommandRunning, @unchecked Sendable {
     private let status: String
     private var controlCompletion: ((Result<String, Error>) -> Void)?
     private(set) var arguments: [[String]] = []
@@ -5918,7 +5919,7 @@ private final class PendingVehicleControlRunner: HubCommandRunning {
 
     var hasPendingControl: Bool { controlCompletion != nil }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         self.arguments.append(arguments)
         if arguments.contains("status") {
             completion(.success(status))
@@ -5937,10 +5938,10 @@ private final class PendingVehicleControlRunner: HubCommandRunning {
     }
 }
 
-private final class OutOfOrderCommandRunner: HubCommandRunning {
+private final class OutOfOrderCommandRunner: HubCommandRunning, @unchecked Sendable {
     private var completions: [(Result<String, Error>) -> Void] = []
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         completions.append(completion)
     }
 
@@ -5949,16 +5950,16 @@ private final class OutOfOrderCommandRunner: HubCommandRunning {
     }
 }
 
-private final class MutatingFailureRunner: HubCommandRunning {
+private final class MutatingFailureRunner: HubCommandRunning, @unchecked Sendable {
     private let error: Error
     private let mutation: () throws -> Void
 
-    init(error: Error, mutation: @escaping () throws -> Void) {
+    init(error: Error, mutation: @escaping @Sendable () throws -> Void) {
         self.error = error
         self.mutation = mutation
     }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         if arguments.contains("source-check") {
             completion(.success(
                 #"{"status":"compatible","reasonCode":"v4_5_compatible_schema","requiredVersion":"4.5.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready."}"#
@@ -5991,7 +5992,7 @@ private final class EventRecorder {
     }
 }
 
-private final class ScriptedRunner: HubCommandRunning {
+private final class ScriptedRunner: HubCommandRunning, @unchecked Sendable {
     private let events: EventRecorder
     /// What any other command answers; a test may change it between runs.
     var result: Result<String, Error>
@@ -6021,7 +6022,7 @@ private final class ScriptedRunner: HubCommandRunning {
         self.unsupportedAllVehiclesAttempts = unsupportedAllVehiclesAttempts
     }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         self.arguments.append(arguments)
         if arguments.contains("source-check") {
             events.append("check")
@@ -6060,12 +6061,12 @@ private final class ScriptedRunner: HubCommandRunning {
         completion(result)
     }
 
-    func run(arguments: [String], stdin: String, completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], stdin: String, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         self.stdin = stdin
         run(arguments: arguments, completion: completion)
     }
 
-    func run(arguments: [String], timeout: TimeInterval, completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], timeout: TimeInterval, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         if arguments.suffix(2) == ["window", "status"] { windowStatusTimeouts.append(timeout) }
         run(arguments: arguments, completion: completion)
     }
@@ -6073,7 +6074,7 @@ private final class ScriptedRunner: HubCommandRunning {
 
 /// Answers the window check as open and holds `setup` while asked, so a test can deliver
 /// its answer late, twice, or as a timeout.
-private final class HeldSetupRunner: HubCommandRunning {
+private final class HeldSetupRunner: HubCommandRunning, @unchecked Sendable {
     var setupResult: Result<String, Error>
     var holdsSetup = false
     private(set) var held: [(Result<String, Error>) -> Void] = []
@@ -6088,7 +6089,7 @@ private final class HeldSetupRunner: HubCommandRunning {
         for _ in 0..<times { completion(result) }
     }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         if arguments.suffix(2) == ["window", "status"] {
             completion(.success(#"{"phase":"open","trusted":true}"#))
             return
@@ -6100,7 +6101,7 @@ private final class HeldSetupRunner: HubCommandRunning {
     }
 }
 
-private final class ScriptedService: HubServiceControlling {
+private final class ScriptedService: HubServiceControlling, @unchecked Sendable {
     private let events: EventRecorder
     private let loadState: HubServiceLoadState
     var result: Result<String, Error> = .success("")
@@ -6137,7 +6138,7 @@ private final class ScriptedService: HubServiceControlling {
     /// controller and binary do, instead of answering `result`.
     var firstStart: FirstStartModel?
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         events.append("service:\(arguments.last ?? "unknown")")
         if holdPause, arguments.last == "pause" { heldPause = completion; return }
         if let firstStart, let outcome = firstStart.handle(arguments.last) {
@@ -6147,7 +6148,7 @@ private final class ScriptedService: HubServiceControlling {
         completion(actionResults[arguments.last ?? ""] ?? result)
     }
     func run(arguments: [String], owner: HubLifecycleToken,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, completion: completion)
     }
     func restartRecordHeld(by owner: HubLifecycleToken) -> Bool { false }
@@ -6155,7 +6156,7 @@ private final class ScriptedService: HubServiceControlling {
     /// Consumed one per query; the last entry repeats. Empty: `loadState` always.
     var loadStateSequence: [HubServiceLoadState] = []
 
-    func loadedState(completion: @escaping (HubServiceLoadState) -> Void) {
+    func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void) {
         stateQueries += 1
         if recordsStateQueries { events.append("state") }
         if let firstStart {
@@ -6176,8 +6177,8 @@ private final class ScriptedService: HubServiceControlling {
     private(set) var deleteCalls = 0
     var deleteResult: Result<HubDataRemovalReport, Error> = .failure(HubActionError.preview)
     var restartDutyOutstanding: Bool { false }
-    func whenRestartDutySettled(_ callback: @escaping () -> Void) { callback() }
-    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping (Result<String, Error>) -> Void) {
+    func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) { callback() }
+    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         events.append("service:recover")
         recoverCalls += 1
         completion(recoverResult)
@@ -6187,8 +6188,8 @@ private final class ScriptedService: HubServiceControlling {
         releaseCalls += 1
     }
 
-    func reconcile(owner: HubLifecycleToken, ensure: @escaping () throws -> HubLaunchAgentChange,
-                   completion: @escaping (HubReconcileOutcome) -> Void) {
+    func reconcile(owner: HubLifecycleToken, ensure: @escaping @Sendable () throws -> HubLaunchAgentChange,
+                   completion: @escaping @Sendable (HubReconcileOutcome) -> Void) {
         let change: HubLaunchAgentChange
         do { change = try ensure() } catch { completion(.writerFailed(error)); return }
         guard change != .unchanged else { completion(.completed); return }
@@ -6199,7 +6200,7 @@ private final class ScriptedService: HubServiceControlling {
             }
         }
     }
-    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         deleteCalls += 1
         if holdDelete { heldDelete = completion; return }
         completion(deleteResult)
@@ -6211,14 +6212,14 @@ private final class ScriptedService: HubServiceControlling {
 
 extension HubControllerTests {
     /// Every `service` action a site issues, in order, plus the sites' own commands.
-    private final class SiteRunner: HubCommandRunning {
+    private final class SiteRunner: HubCommandRunning, @unchecked Sendable {
         static let historyCompatibility = #"{"status":"compatible","reasonCode":"v4_5_compatible_schema","requiredVersion":"4.5.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready.","credentialScope":"history-only","applicationVersionStatus":"unknown"}"#
         static let compatibility = #"{"status":"compatible","reasonCode":"v4_5_compatible_schema","requiredVersion":"4.5.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready."}"#
         static let historyReady = #"{"status":"ready","credentialScope":"history-only","publishedVehicles":1,"collectorEnabled":false}"#
         private(set) var commands: [String] = []
         var historyPreflightFails = false
 
-        func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+        func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
             let command = arguments.first { !$0.hasPrefix("-") && !$0.hasSuffix("config.toml") } ?? ""
             commands.append(command)
             if arguments.contains("source-check") {
@@ -6233,7 +6234,7 @@ extension HubControllerTests {
             }
         }
 
-        func run(arguments: [String], stdin: String, completion: @escaping (Result<String, Error>) -> Void) {
+        func run(arguments: [String], stdin: String, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
             run(arguments: arguments, completion: completion)
         }
     }
@@ -6265,7 +6266,7 @@ extension HubControllerTests {
             var failStart = false
             var historyMarker: (phase: String, historyOnly: Bool)?
             var readOnlyFolder = false
-            let trigger: (HubController, @escaping () -> Void) -> Void
+            let trigger: (HubController, @escaping @Sendable () -> Void) -> Void
         }
         let sites: [Site] = [
             Site(label: "stopHub", expected: "stop") { controller, done in controller.stopHub { _ in done() } },
@@ -6388,10 +6389,10 @@ extension HubControllerTests {
         XCTAssertFalse(failureEvents.values.contains("control"), "control sign-out must not run after a failed stop")
     }
 
-    private final class EventingRunner: HubCommandRunning {
+    private final class EventingRunner: HubCommandRunning, @unchecked Sendable {
         private let events: EventRecorder
         init(events: EventRecorder) { self.events = events }
-        func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+        func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
             if arguments.contains("control") { events.append("control") }
             completion(.success("{}"))
         }
@@ -7230,31 +7231,31 @@ extension HubControllerTests {
         XCTAssertEqual(AppDelegate.terminationReply(windows: [window], lifecycle: controller.lifecycleCapabilities, restartDutyOutstanding: false), .terminateCancel)
     }
 
-    private final class PendingDeleteService: HubServiceControlling {
+    private final class PendingDeleteService: HubServiceControlling, @unchecked Sendable {
         var deleteCompletion: ((Result<HubDataRemovalReport, Error>) -> Void)?
         var loaded: HubServiceLoadState = .unloaded
         var holdStop = false
         private(set) var stopCalls = 0
         var heldStop: ((Result<String, Error>) -> Void)?
         var restartDutyOutstanding: Bool { false }
-        func whenRestartDutySettled(_ callback: @escaping () -> Void) { callback() }
-        func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+        func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) { callback() }
+        func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
             if arguments.last == "stop" { stopCalls += 1 }
             if holdStop, arguments.last == "stop" { heldStop = completion; return }
             completion(.success(""))
         }
         func run(arguments: [String], owner: HubLifecycleToken,
-                 completion: @escaping (Result<String, Error>) -> Void) {
+                 completion: @escaping @Sendable (Result<String, Error>) -> Void) {
             run(arguments: arguments, completion: completion)
         }
         func restartRecordHeld(by owner: HubLifecycleToken) -> Bool { false }
-        func loadedState(completion: @escaping (HubServiceLoadState) -> Void) { completion(loaded) }
-        func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping (Result<String, Error>) -> Void) { completion(.success("")) }
+        func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void) { completion(loaded) }
+        func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<String, Error>) -> Void) { completion(.success("")) }
         func releaseRestartRecord(owner: HubLifecycleToken) {}
 
-        func reconcile(owner: HubLifecycleToken, ensure: @escaping () throws -> HubLaunchAgentChange,
-                       completion: @escaping (HubReconcileOutcome) -> Void) { completion(.completed) }
-        func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+        func reconcile(owner: HubLifecycleToken, ensure: @escaping @Sendable () throws -> HubLaunchAgentChange,
+                       completion: @escaping @Sendable (HubReconcileOutcome) -> Void) { completion(.completed) }
+        func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
             deleteCompletion = completion
         }
     }
@@ -7265,7 +7266,7 @@ extension HubControllerTests {
 /// The LaunchAgents folder as the owner sign-in sees it: confirmed absent, present, or an
 /// inspection that fails. The Start writes the file (as `ensureInstalled` does, before the
 /// checks) and a completed removal unlinks it.
-final class FirstStartLaunchAgent: HubLaunchAgentManaging {
+final class FirstStartLaunchAgent: HubLaunchAgentManaging, @unchecked Sendable {
     var state: HubLaunchAgentInstallation
 
     init(_ state: HubLaunchAgentInstallation = .absent) { self.state = state }
@@ -7360,7 +7361,7 @@ final class FirstStartModel {
 
 /// M08-T10: answers the history-only source check and the import; the import's
 /// answer and what the configuration said while it ran are kept for the test.
-private final class AfterWindowsRunner: HubCommandRunning {
+private final class AfterWindowsRunner: HubCommandRunning, @unchecked Sendable {
     private let events: EventRecorder
     var migrateResult: Result<String, Error> = .success(
         #"{"status":"imported","captureMode":"online-snapshot","credentialScope":"history-only"}"#
@@ -7371,7 +7372,7 @@ private final class AfterWindowsRunner: HubCommandRunning {
 
     init(events: EventRecorder) { self.events = events }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         self.arguments.append(arguments)
         if arguments.contains("source-check") {
             events.append("check")
@@ -7398,7 +7399,7 @@ private final class AfterWindowsRunner: HubCommandRunning {
 
 /// #220: a Hub that has loaded but is still upgrading: its serving check is held until the
 /// test confirms or fails it.
-private final class SlowServingRunner: HubCommandRunning {
+private final class SlowServingRunner: HubCommandRunning, @unchecked Sendable {
     private let events: EventRecorder
     private let lock = NSLock()
     private var held: ((Result<String, Error>) -> Void)?
@@ -7414,7 +7415,7 @@ private final class SlowServingRunner: HubCommandRunning {
         release?(result)
     }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         lock.lock(); argumentLog.append(arguments); lock.unlock()
         if arguments.contains("serving-check") {
             events.append("serving")
@@ -7427,7 +7428,7 @@ private final class SlowServingRunner: HubCommandRunning {
 }
 
 /// M08-T10: answers `lan-tls` and `control pair --json` with fixture values only.
-private final class PairingRunner: HubCommandRunning {
+private final class PairingRunner: HubCommandRunning, @unchecked Sendable {
     private let events: EventRecorder
     private let link: String
     var tlsResult: Result<String, Error>
@@ -7442,7 +7443,7 @@ private final class PairingRunner: HubCommandRunning {
         tlsResult = .success(#"{"status":"\#(tlsStatus)","publicUrl":"https://fixture.local:8443/","bind":"0.0.0.0:8443"}"#)
     }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         self.arguments.append(arguments)
         if arguments.contains("lan-tls") {
             events.append("lan-tls")
@@ -7466,6 +7467,7 @@ private final class PairingRunner: HubCommandRunning {
 }
 
 /// M08-T10: a maintenance backend whose only real answer is Pair a phone.
+@MainActor
 private final class PairingMaintenanceBackend: HubMaintenanceBackend {
     var dataDirectory: URL? = nil
     var vehicleNames: [UUID: String] = [:]
@@ -7476,17 +7478,17 @@ private final class PairingMaintenanceBackend: HubMaintenanceBackend {
     func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?) -> Result<HubBackupSchedule, Error> {
         .success(schedule)
     }
-    func readBackupStatus(completion: @escaping (Result<HubBackupStatus, Error>) -> Void) {
+    func readBackupStatus(completion: @escaping @MainActor @Sendable (Result<HubBackupStatus, Error>) -> Void) {
         completion(.success(HubBackupStatus()))
     }
-    func backUpNow(completion: @escaping (HubBackupRunState) -> Void) {}
-    func listPairedDevices(completion: @escaping (Result<[HubPairedDevice], Error>) -> Void) {
+    func backUpNow(completion: @escaping @MainActor @Sendable (HubBackupRunState) -> Void) {}
+    func listPairedDevices(completion: @escaping @MainActor @Sendable (Result<[HubPairedDevice], Error>) -> Void) {
         completion(.success([]))
     }
-    func revokeDevice(_ id: UUID, completion: @escaping (Result<Void, Error>) -> Void) {
+    func revokeDevice(_ id: UUID, completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         completion(.success(()))
     }
-    func pairPhone(completion: @escaping (Result<HubPairingInvitation, Error>) -> Void) {
+    func pairPhone(completion: @escaping @MainActor @Sendable (Result<HubPairingInvitation, Error>) -> Void) {
         pairCalls += 1
         completion(pairResult)
     }

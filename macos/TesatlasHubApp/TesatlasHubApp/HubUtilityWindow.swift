@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import AppKit
+import os
 
 /// A utility destination rendered inside the main Hub window. The top-level
 /// navigation remains visible while Back returns to the owning Hub section.
@@ -79,6 +80,7 @@ final class HubEmbeddedUtilityPage: HubSurfaceView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
+@MainActor
 enum HubUtilityWindowStyle {
     static func makeWindow(title: String, size: NSSize, minimum: NSSize) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
@@ -99,6 +101,7 @@ enum HubUtilityWindowStyle {
     }
 }
 
+@MainActor
 enum HubOnboardingSheetStyle {
     static func makeWindow(contentSize: NSSize, dismissible: Bool) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: contentSize),
@@ -118,6 +121,7 @@ enum HubOnboardingSheetStyle {
 }
 
 /// Native toolbar chrome; buttons retain their shared measured icon/label layout.
+@MainActor
 final class HubUtilityToolbar: NSObject, NSToolbarDelegate {
     private let buttons: [HubActionButton]
     private let identifiers: [NSToolbarItem.Identifier]
@@ -182,32 +186,34 @@ final class HubReportTextView: NSTextView {
 /// While suppressed, current and subsequently created windows are non-restorable and
 /// carry no frame autosave name.
 enum HubWindowRestoration {
-    private static let lock = NSLock()
-    private static var suppressing = false
+    private static let suppressing = OSAllocatedUnfairLock(initialState: false)
 
     static var isSuppressing: Bool {
-        lock.lock(); defer { lock.unlock() }; return suppressing
+        suppressing.withLock { $0 }
     }
 
     /// Flips the barrier alone, so a Delete's admission can install it under its lock.
     static func setSuppressed(_ value: Bool) {
-        lock.lock(); suppressing = value; lock.unlock()
+        suppressing.withLock { $0 = value }
     }
 
+    @MainActor
     static func applyToCurrentWindows(windows: () -> [NSWindow] = { NSApp?.windows ?? [] }) {
         windows().forEach { apply(to: $0) }
     }
 
+    @MainActor
     static func beginSuppressing(windows: () -> [NSWindow] = { NSApp?.windows ?? [] }) {
         setSuppressed(true)
         applyToCurrentWindows(windows: windows)
     }
 
     static func endSuppressing() {
-        lock.lock(); suppressing = false; lock.unlock()
+        suppressing.withLock { $0 = false }
     }
 
     /// Called by every window factory.
+    @MainActor
     static func apply(to window: NSWindow) {
         window.isRestorable = false
         _ = window.setFrameAutosaveName("")

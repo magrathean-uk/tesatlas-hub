@@ -7,6 +7,7 @@ import AppKit
 /// never takes keyboard focus: it is an accessory application from launch, and every
 /// self-activation is a no-op there. Outside a test host the behaviour is unchanged
 /// (R-E1F6-21).
+@MainActor
 enum HubApplicationActivation {
     /// `.accessory` under an XCTest host, `.regular` otherwise. Applied before the
     /// first window exists.
@@ -58,7 +59,7 @@ enum HubApplicationActivation {
     /// notification (R-E1F6-21b). Outside a test host it does nothing.
     static func yieldFocus(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        effect: () -> Void = {
+        effect: @MainActor () -> Void = {
             NSApp.hide(nil)
             NSApp.unhideWithoutActivation()
         }
@@ -78,7 +79,7 @@ enum HubApplicationActivation {
     static func installFocusYield(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         center: NotificationCenter = .default,
-        effect: @escaping () -> Void = {
+        effect: @escaping @MainActor @Sendable () -> Void = {
             NSApp.hide(nil)
             NSApp.unhideWithoutActivation()
         }
@@ -86,7 +87,8 @@ enum HubApplicationActivation {
         guard HubTestHost.isXCTest(environment: environment) else { return nil }
         return center.addObserver(forName: NSApplication.didBecomeActiveNotification,
                                   object: nil, queue: nil) { _ in
-            yieldFocus(environment: environment, effect: effect)
+            // AppKit posts this on the main thread, and no queue is named, so it arrives there.
+            MainActor.assumeIsolated { yieldFocus(environment: environment, effect: effect) }
         }
     }
 }

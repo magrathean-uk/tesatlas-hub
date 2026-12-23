@@ -6,6 +6,7 @@ import XCTest
 
 /// M06-T04: paired devices with their car grants, and Revoke through the existing
 /// `control revoke-device` route after a confirmation. No window is shown.
+@MainActor
 final class DeviceListTests: XCTestCase {
     func testPairingTextUsesNativeMagraAppearanceRoles() throws {
         defer { HubPalette.increaseContrastOverride = nil }
@@ -143,7 +144,7 @@ final class DeviceListTests: XCTestCase {
     }
 
     private func makeView(_ backend: FakeMaintenanceBackend,
-                          mutationAllowed: @escaping () -> Bool = { true },
+                          mutationAllowed: @escaping @Sendable () -> Bool = { true },
                           answer: NSApplication.ModalResponse = .alertSecondButtonReturn,
                           alerts: ((NSAlert) -> Void)? = nil) -> DeviceListView {
         DeviceListView(backend: backend, mutationAllowed: mutationAllowed,
@@ -414,6 +415,7 @@ final class DeviceListTests: XCTestCase {
     }
 }
 
+@MainActor
 private final class PairingSnapshotBackend: HubMaintenanceBackend {
     var dataDirectory: URL? { nil }
     var vehicleNames: [UUID: String] { [:] }
@@ -428,9 +430,9 @@ private final class PairingSnapshotBackend: HubMaintenanceBackend {
         if let saveFailure { return .failure(saveFailure) }
         return .success(schedule)
     }
-    func readBackupStatus(completion: @escaping (Result<HubBackupStatus, Error>) -> Void) { completion(.success(HubBackupStatus())) }
-    func backUpNow(completion: @escaping (HubBackupRunState) -> Void) {}
-    func listPairedDevices(completion: @escaping (Result<[HubPairedDevice], Error>) -> Void) { completion(.success([])) }
-    func revokeDevice(_ id: UUID, completion: @escaping (Result<Void, Error>) -> Void) { completion(.success(())) }
-    func pairPhone(completion: @escaping (Result<HubPairingInvitation, Error>) -> Void) { completion(result) }
+    func readBackupStatus(completion: @escaping @MainActor @Sendable (Result<HubBackupStatus, Error>) -> Void) { completion(.success(HubBackupStatus())) }
+    func backUpNow(completion: @escaping @MainActor @Sendable (HubBackupRunState) -> Void) {}
+    func listPairedDevices(completion: @escaping @MainActor @Sendable (Result<[HubPairedDevice], Error>) -> Void) { completion(.success([])) }
+    func revokeDevice(_ id: UUID, completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) { completion(.success(())) }
+    func pairPhone(completion: @escaping @MainActor @Sendable (Result<HubPairingInvitation, Error>) -> Void) { completion(result) }
 }

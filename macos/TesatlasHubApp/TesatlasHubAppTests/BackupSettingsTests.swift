@@ -7,6 +7,7 @@ import XCTest
 
 /// A maintenance backend that records calls and answers when told to. Shared with
 /// DeviceListTests.
+@MainActor
 final class FakeMaintenanceBackend: HubMaintenanceBackend {
     var dataDirectory: URL? = URL(fileURLWithPath: "/Hub/data", isDirectory: true)
     var vehicleNames: [UUID: String] = [:]
@@ -27,7 +28,7 @@ final class FakeMaintenanceBackend: HubMaintenanceBackend {
 
     func loadBackupSchedule() -> Result<HubBackupSchedule, Error> { .success(schedule) }
 
-    func loadBackupSchedule(completion: @escaping (Result<HubBackupSchedule, Error>) -> Void) {
+    func loadBackupSchedule(completion: @escaping @MainActor @Sendable (Result<HubBackupSchedule, Error>) -> Void) {
         if deferredLoads != nil { deferredLoads?.append(completion) }
         else { completion(loadBackupSchedule()) }
     }
@@ -40,45 +41,45 @@ final class FakeMaintenanceBackend: HubMaintenanceBackend {
         return saveResult ?? .success(stored)
     }
 
-    func readBackupStatus(completion: @escaping (Result<HubBackupStatus, Error>) -> Void) {
+    func readBackupStatus(completion: @escaping @MainActor @Sendable (Result<HubBackupStatus, Error>) -> Void) {
         statusCalls += 1
         completion(statusAnswers.isEmpty ? .success(HubBackupStatus()) : statusAnswers.removeFirst())
     }
 
-    func backUpNow(completion: @escaping (HubBackupRunState) -> Void) {
+    func backUpNow(completion: @escaping @MainActor @Sendable (HubBackupRunState) -> Void) {
         backUpNowCalls += 1
         backUpNowCompletion = completion
     }
 
-    func generateBackupPassword(completion: @escaping (Result<String, Error>) -> Void) {
+    func generateBackupPassword(completion: @escaping @MainActor @Sendable (Result<String, Error>) -> Void) {
         generateCalls += 1
         completion(generated)
     }
 
-    func listPairedDevices(completion: @escaping (Result<[HubPairedDevice], Error>) -> Void) {
+    func listPairedDevices(completion: @escaping @MainActor @Sendable (Result<[HubPairedDevice], Error>) -> Void) {
         deviceListCalls += 1
         completion(devicesAnswer)
     }
 
-    func revokeDevice(_ id: UUID, completion: @escaping (Result<Void, Error>) -> Void) {
+    func revokeDevice(_ id: UUID, completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         revoked.append(id)
         revokeCompletion = completion
     }
 }
 
 /// Records the commands the controller would run, answering each from a script.
-final class RecordingMaintenanceRunner: HubCommandRunning {
+final class RecordingMaintenanceRunner: HubCommandRunning, @unchecked Sendable {
     private(set) var arguments: [[String]] = []
     var answer: (([String]) -> Result<String, Error>) = { _ in .success("{}") }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         self.arguments.append(arguments)
         completion(answer(arguments))
     }
 }
 
 /// An injected password store: records each item, or fails when told to. Never a keychain.
-final class FakePasswordStore: HubBackupPasswordStore {
+final class FakePasswordStore: HubBackupPasswordStore, @unchecked Sendable {
     var items: [String: [UInt8]] = [:]
     var failure: Error?
     var stores = 0
@@ -120,6 +121,7 @@ private extension Result {
 
 /// M06-T04: Back up now with its progress, the last good generation, the schedule
 /// settings bound to `[backup]`, and the refused-credentials block. No window is shown.
+@MainActor
 final class BackupSettingsTests: XCTestCase {
     func testScheduledBackupAlertUsesTheFailureRunAcrossMissedPolls() throws {
         let directory = HubTestScratch.fixtureRoot("backup-alerts")
@@ -175,8 +177,8 @@ final class BackupSettingsTests: XCTestCase {
     }
 
     private func makeView(_ backend: FakeMaintenanceBackend,
-                          mutationAllowed: @escaping () -> Bool = { true },
-                          scheduled: @escaping (TimeInterval, @escaping () -> Void) -> Void = { _, _ in },
+                          mutationAllowed: @escaping @Sendable () -> Bool = { true },
+                          scheduled: @escaping @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = { _, _ in },
                           presentPassword: @escaping BackupSettingsView.PasswordPresenter = { _, _, completion in completion(.cancel) },
                           pasteboard: NSPasteboard = .general)
         -> BackupSettingsView {

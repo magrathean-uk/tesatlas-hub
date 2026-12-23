@@ -2,52 +2,53 @@
 
 import Darwin
 import Foundation
+import os
 
 /// What the Backups and Paired devices sections of Service details need (M06-T04).
 /// The app's own is `HubControllerMaintenance`; tests supply fakes. Every completion
 /// runs on the main queue.
 protocol HubMaintenanceBackend: AnyObject {
     /// The Hub data folder (a backup folder inside it is refused).
-    var dataDirectory: URL? { get }
+    @MainActor var dataDirectory: URL? { get }
     /// Car names by Hub vehicle id, for the device grants.
-    var vehicleNames: [UUID: String] { get }
-    func loadBackupSchedule() -> Result<HubBackupSchedule, Error>
-    func loadBackupSchedule(completion: @escaping (Result<HubBackupSchedule, Error>) -> Void)
+    @MainActor var vehicleNames: [UUID: String] { get }
+    @MainActor func loadBackupSchedule() -> Result<HubBackupSchedule, Error>
+    @MainActor func loadBackupSchedule(completion: @escaping @MainActor @Sendable (Result<HubBackupSchedule, Error>) -> Void)
     /// Writes the `[backup]` section. With a password, first creates a new Keychain item
     /// and then commits its account, keeping the previous password source available; without one,
     /// a configured keychain or file source and the path stay as they are, but a configuration
     /// with no `password_source` is read as the Keychain: an earlier password file moves in and
     /// `password_source = "keychain"` is written. The service applies the schedule
     /// when it restarts and reads the password at each run.
-    func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?) -> Result<HubBackupSchedule, Error>
-    func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?,
-                            completion: @escaping (Result<HubBackupSchedule, Error>) -> Void)
-    func readBackupStatus(completion: @escaping (Result<HubBackupStatus, Error>) -> Void)
-    func backUpNow(completion: @escaping (HubBackupRunState) -> Void)
+    @MainActor func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?) -> Result<HubBackupSchedule, Error>
+    @MainActor func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?,
+                            completion: @escaping @MainActor @Sendable (Result<HubBackupSchedule, Error>) -> Void)
+    @MainActor func readBackupStatus(completion: @escaping @MainActor @Sendable (Result<HubBackupStatus, Error>) -> Void)
+    @MainActor func backUpNow(completion: @escaping @MainActor @Sendable (HubBackupRunState) -> Void)
     /// A new random recovery password from the Hub program. It is never logged or written.
-    func generateBackupPassword(completion: @escaping (Result<String, Error>) -> Void)
-    func listPairedDevices(completion: @escaping (Result<[HubPairedDevice], Error>) -> Void)
-    func revokeDevice(_ id: UUID, completion: @escaping (Result<Void, Error>) -> Void)
+    @MainActor func generateBackupPassword(completion: @escaping @MainActor @Sendable (Result<String, Error>) -> Void)
+    @MainActor func listPairedDevices(completion: @escaping @MainActor @Sendable (Result<[HubPairedDevice], Error>) -> Void)
+    @MainActor func revokeDevice(_ id: UUID, completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void)
     /// Pair a phone (DEC-152): sets up the LAN TLS identity when missing, then one
     /// single-use pairing link. The link is never logged or written.
-    func pairPhone(completion: @escaping (Result<HubPairingInvitation, Error>) -> Void)
+    @MainActor func pairPhone(completion: @escaping @MainActor @Sendable (Result<HubPairingInvitation, Error>) -> Void)
 }
 
 extension HubMaintenanceBackend {
-    func loadBackupSchedule(completion: @escaping (Result<HubBackupSchedule, Error>) -> Void) {
+    @MainActor func loadBackupSchedule(completion: @escaping @MainActor @Sendable (Result<HubBackupSchedule, Error>) -> Void) {
         completion(loadBackupSchedule())
     }
 
-    func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?,
-                            completion: @escaping (Result<HubBackupSchedule, Error>) -> Void) {
+    @MainActor func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?,
+                            completion: @escaping @MainActor @Sendable (Result<HubBackupSchedule, Error>) -> Void) {
         completion(saveBackupSchedule(schedule, password: password))
     }
 
-    func generateBackupPassword(completion: @escaping (Result<String, Error>) -> Void) {
+    @MainActor func generateBackupPassword(completion: @escaping @MainActor @Sendable (Result<String, Error>) -> Void) {
         completion(.failure(HubMaintenanceError.unreadableReport))
     }
 
-    func pairPhone(completion: @escaping (Result<HubPairingInvitation, Error>) -> Void) {
+    @MainActor func pairPhone(completion: @escaping @MainActor @Sendable (Result<HubPairingInvitation, Error>) -> Void) {
         completion(.failure(HubMaintenanceError.unreadableReport))
     }
 }
@@ -108,7 +109,7 @@ enum HubBackupPasswordComparison: Equatable {
 
 /// Where the unattended backup password is kept (M06-T12, M06-T17). The app's own is
 /// `HubServiceBackupPasswordStore`; tests supply a fake and never touch a keychain.
-protocol HubBackupPasswordStore: AnyObject {
+protocol HubBackupPasswordStore: AnyObject, Sendable {
     /// Saves `password` as the item for `account` and reads it back through the service's
     /// own access; throws unless the service can read exactly these bytes.
     func store(_ password: [UInt8], account: String) throws
@@ -130,7 +131,7 @@ protocol HubBackupPasswordStore: AnyObject {
 /// generic password, service `uk.magrathean.tesatlas.hub.backup`, account the configured
 /// path or `unattended-backup`. The password is never logged.
 final class HubServiceBackupPasswordStore: HubBackupPasswordStore {
-    typealias Runner = (_ arguments: [String], _ standardInput: String?) -> Result<String, Error>
+    typealias Runner = @Sendable (_ arguments: [String], _ standardInput: String?) -> Result<String, Error>
 
     private let run: Runner
 
@@ -238,7 +239,11 @@ final class HubHeldPasswordFile {
     static func asidePrefix(for base: String) -> String { ".\(base).removing-" }
 
     /// Tests: runs right after the file is renamed aside, with the aside path.
-    static var afterRenameAside: ((String) -> Void)?
+    static var afterRenameAside: (@Sendable (String) -> Void)? {
+        get { renameAsideHook.withLock { $0 } }
+        set { renameAsideHook.withLock { $0 = newValue } }
+    }
+    private static let renameAsideHook = OSAllocatedUnfairLock<(@Sendable (String) -> Void)?>(initialState: nil)
 
     /// Opens `url`; nil when there is no such file. Refuses a link, a non-regular file, a
     /// file of another owner, any group or other mode bit, an ACL `allow` entry (the
@@ -402,7 +407,8 @@ final class HubHeldPasswordFile {
 }
 
 /// The app's backend: the Hub's configuration file and its commands.
-final class HubControllerMaintenance: HubMaintenanceBackend {
+/// Constant once made. The file manager is never changed and has no delegate, so any queue may use it.
+final class HubControllerMaintenance: HubMaintenanceBackend, @unchecked Sendable {
     /// The name the configuration gives the password, next to `config.toml`. On the Mac
     /// it names the Keychain item; a file of that name is an earlier plaintext copy,
     /// moved into the Keychain and removed (M06-T12, M06-T17).
@@ -411,8 +417,8 @@ final class HubControllerMaintenance: HubMaintenanceBackend {
     private let controller: HubController
     private let fileManager: FileManager
     private let passwordStore: HubBackupPasswordStore
-    private let validateEdit: (String, String) throws -> Void
-    private let writeConfig: (Data, URL) throws -> Void
+    private let validateEdit: @Sendable (String, String) throws -> Void
+    private let writeConfig: @Sendable (Data, URL) throws -> Void
     private static let backupSettingsQueue = DispatchQueue(label: "uk.magrathean.tesatlas.hub.backup-settings",
                                                            qos: .userInitiated)
 
@@ -423,8 +429,8 @@ final class HubControllerMaintenance: HubMaintenanceBackend {
     }
 
     init(controller: HubController, fileManager: FileManager = .default,
-         passwordStore: HubBackupPasswordStore, validateEdit: @escaping (String, String) throws -> Void = { _, _ in },
-         writeConfig: @escaping (Data, URL) throws -> Void = HubController.writeDurablePrivateFile) {
+         passwordStore: HubBackupPasswordStore, validateEdit: @escaping @Sendable (String, String) throws -> Void = { _, _ in },
+         writeConfig: @escaping @Sendable (Data, URL) throws -> Void = HubController.writeDurablePrivateFile) {
         self.controller = controller
         self.fileManager = fileManager
         self.passwordStore = passwordStore
@@ -432,9 +438,9 @@ final class HubControllerMaintenance: HubMaintenanceBackend {
         self.writeConfig = writeConfig
     }
 
-    var dataDirectory: URL? { controller.maintenanceDataDirectory }
+    nonisolated var dataDirectory: URL? { controller.maintenanceDataDirectory }
 
-    var vehicleNames: [UUID: String] {
+    @MainActor var vehicleNames: [UUID: String] {
         Dictionary(controller.snapshot.controlVehicles.map { ($0.id, $0.displayName) },
                    uniquingKeysWith: { first, _ in first })
     }
@@ -469,21 +475,21 @@ final class HubControllerMaintenance: HubMaintenanceBackend {
         }
     }
 
-    func loadBackupSchedule(completion: @escaping (Result<HubBackupSchedule, Error>) -> Void) {
+    @MainActor func loadBackupSchedule(completion: @escaping @MainActor @Sendable (Result<HubBackupSchedule, Error>) -> Void) {
         performBackupSettingsWork(loadBackupSchedule, completion: completion)
     }
 
-    func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?,
-                            completion: @escaping (Result<HubBackupSchedule, Error>) -> Void) {
+    @MainActor func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?,
+                            completion: @escaping @MainActor @Sendable (Result<HubBackupSchedule, Error>) -> Void) {
         performBackupSettingsWork({ self.saveBackupSchedule(schedule, password: password) }, completion: completion)
     }
 
-    func generateBackupPassword(completion: @escaping (Result<String, Error>) -> Void) {
+    @MainActor func generateBackupPassword(completion: @escaping @MainActor @Sendable (Result<String, Error>) -> Void) {
         performBackupSettingsWork({ Result { try self.passwordStore.generate() } }, completion: completion)
     }
 
-    private func performBackupSettingsWork<Value>(_ work: @escaping () -> Result<Value, Error>,
-                                                  completion: @escaping (Result<Value, Error>) -> Void) {
+    @MainActor private func performBackupSettingsWork<Value>(_ work: @escaping @Sendable () -> Result<Value, Error>,
+                                                  completion: @escaping @MainActor @Sendable (Result<Value, Error>) -> Void) {
         Self.backupSettingsQueue.async {
             let result = work()
             DispatchQueue.main.async { completion(result) }
@@ -493,7 +499,7 @@ final class HubControllerMaintenance: HubMaintenanceBackend {
     /// Reads the schedule. Only a Keychain source ever moves an earlier password file; a
     /// configured file source is left exactly as it is; an unknown source changes nothing
     /// and is shown. A move that fails or stops half way is shown, never hidden.
-    func loadBackupSchedule() -> Result<HubBackupSchedule, Error> {
+    nonisolated func loadBackupSchedule() -> Result<HubBackupSchedule, Error> {
         guard fileManager.fileExists(atPath: configPath.path) else { return .success(HubBackupSchedule()) }
         do {
             var schedule = HubBackupSchedule(config: try String(contentsOf: configPath, encoding: .utf8))
@@ -584,7 +590,7 @@ final class HubControllerMaintenance: HubMaintenanceBackend {
         return nil
     }
 
-    func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?) -> Result<HubBackupSchedule, Error> {
+    nonisolated func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?) -> Result<HubBackupSchedule, Error> {
         guard fileManager.fileExists(atPath: configPath.path) else { return .failure(HubMaintenanceError.configurationMissing) }
         do {
             let original = try String(contentsOf: configPath, encoding: .utf8)
@@ -684,7 +690,7 @@ final class HubControllerMaintenance: HubMaintenanceBackend {
         return lines.joined(separator: "\n")
     }
 
-    func readBackupStatus(completion: @escaping (Result<HubBackupStatus, Error>) -> Void) {
+    @MainActor func readBackupStatus(completion: @escaping @MainActor @Sendable (Result<HubBackupStatus, Error>) -> Void) {
         controller.runMaintenanceCommand(["backup-status"]) { result in
             completion(result.flatMap { output -> Result<HubBackupStatus, Error> in
                 guard let status = HubBackupStatus(report: output) else {
@@ -695,13 +701,13 @@ final class HubControllerMaintenance: HubMaintenanceBackend {
         }
     }
 
-    func backUpNow(completion: @escaping (HubBackupRunState) -> Void) {
+    @MainActor func backUpNow(completion: @escaping @MainActor @Sendable (HubBackupRunState) -> Void) {
         controller.runMaintenanceCommand(["backup-now"]) { result in
             completion(HubBackupRunState.outcome(of: result))
         }
     }
 
-    func listPairedDevices(completion: @escaping (Result<[HubPairedDevice], Error>) -> Void) {
+    @MainActor func listPairedDevices(completion: @escaping @MainActor @Sendable (Result<[HubPairedDevice], Error>) -> Void) {
         controller.runMaintenanceCommand(["control", "paired-devices"]) { result in
             completion(result.flatMap { output -> Result<[HubPairedDevice], Error> in
                 guard let devices = HubPairedDevice.list(from: output) else {
@@ -712,13 +718,13 @@ final class HubControllerMaintenance: HubMaintenanceBackend {
         }
     }
 
-    func revokeDevice(_ id: UUID, completion: @escaping (Result<Void, Error>) -> Void) {
+    @MainActor func revokeDevice(_ id: UUID, completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         controller.runMaintenanceCommand(["control", "revoke-device", id.uuidString.lowercased()]) { result in
             completion(result.map { _ in () })
         }
     }
 
-    func pairPhone(completion: @escaping (Result<HubPairingInvitation, Error>) -> Void) {
+    @MainActor func pairPhone(completion: @escaping @MainActor @Sendable (Result<HubPairingInvitation, Error>) -> Void) {
         controller.pairPhone(completion: completion)
     }
 }
@@ -867,11 +873,11 @@ enum HubRepairError: LocalizedError, Equatable {
 /// tests supply a fake. Every completion runs on the main queue.
 protocol HubRepairsBackend: AnyObject {
     /// Car names by Hub vehicle id.
-    var vehicleNames: [UUID: String] { get }
-    func repairSummary(vehicle: UUID, completion: @escaping (Result<HubRepairSummary, Error>) -> Void)
+    @MainActor var vehicleNames: [UUID: String] { get }
+    @MainActor func repairSummary(vehicle: UUID, completion: @escaping @MainActor @Sendable (Result<HubRepairSummary, Error>) -> Void)
     /// Runs one verb; a job (check now, undo) is followed until it ends.
-    func repairAct(_ action: HubRepairAction, vehicle: UUID,
-                   completion: @escaping (Result<HubRepairResult, Error>) -> Void)
+    @MainActor func repairAct(_ action: HubRepairAction, vehicle: UUID,
+                   completion: @escaping @MainActor @Sendable (Result<HubRepairResult, Error>) -> Void)
 }
 
 extension HubControllerMaintenance: HubRepairsBackend {
@@ -879,7 +885,7 @@ extension HubControllerMaintenance: HubRepairsBackend {
     static let repairPollSeconds = 1.0
     static let repairPollLimit = 900
 
-    func repairSummary(vehicle: UUID, completion: @escaping (Result<HubRepairSummary, Error>) -> Void) {
+    @MainActor func repairSummary(vehicle: UUID, completion: @escaping @MainActor @Sendable (Result<HubRepairSummary, Error>) -> Void) {
         controller.runMaintenanceCommand(["repairs", "summary", "--vehicle", vehicle.uuidString.lowercased()]) { result in
             completion(result.flatMap { output in
                 HubRepairSummary(report: output).map { .success($0) } ?? .failure(HubMaintenanceError.unreadableReport)
@@ -887,8 +893,8 @@ extension HubControllerMaintenance: HubRepairsBackend {
         }
     }
 
-    func repairAct(_ action: HubRepairAction, vehicle: UUID,
-                   completion: @escaping (Result<HubRepairResult, Error>) -> Void) {
+    @MainActor func repairAct(_ action: HubRepairAction, vehicle: UUID,
+                   completion: @escaping @MainActor @Sendable (Result<HubRepairResult, Error>) -> Void) {
         let arguments = ["repairs"] + action.arguments + ["--vehicle", vehicle.uuidString.lowercased()]
         controller.runMaintenanceCommand(arguments) { [weak self] result in
             switch result {
@@ -898,8 +904,8 @@ extension HubControllerMaintenance: HubRepairsBackend {
         }
     }
 
-    private func finishRepair(_ action: HubRepairAction, receipt output: String, polls: Int,
-                              completion: @escaping (Result<HubRepairResult, Error>) -> Void) {
+    @MainActor private func finishRepair(_ action: HubRepairAction, receipt output: String, polls: Int,
+                              completion: @escaping @MainActor @Sendable (Result<HubRepairResult, Error>) -> Void) {
         guard let receipt = HubRepairJSON.object(in: output), let state = receipt["state"] as? String else {
             completion(.failure(HubMaintenanceError.unreadableReport))
             return

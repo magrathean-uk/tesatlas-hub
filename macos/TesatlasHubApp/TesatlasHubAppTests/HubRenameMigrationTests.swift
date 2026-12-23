@@ -5,6 +5,7 @@ import XCTest
 
 /// The app's side of the rename hand-over (DEC-160) with injected runs, stores
 /// and environments: nothing touches the real home, launchd or the Keychain.
+@MainActor
 final class HubRenameMigrationTests: XCTestCase {
     private let earlierVariable = "TESLATLAS_HUB_REDUCE_MOTION" // rename:keep
     private let earlierDomain = "eu.teslatlas.hub.app" // rename:keep
@@ -100,7 +101,7 @@ final class HubRenameMigrationTests: XCTestCase {
         XCTAssertEqual(outcome, .retry("window claim held"))
     }
 
-    private func report(_ status: String, install: Bool = false, start: Bool = false, detail: String? = nil) -> Data {
+    nonisolated private func report(_ status: String, install: Bool = false, start: Bool = false, detail: String? = nil) -> Data {
         var object: [String: Any] = ["status": status, "install": install, "start": start]
         if let detail { object["detail"] = detail }
         return try! JSONSerialization.data(withJSONObject: object)

@@ -4,6 +4,7 @@ import AppKit
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class HubDesignSystemTests: XCTestCase {
     func testAppearanceStartsAtSystemThenPersistsEachChoiceAndReturnsToSystem() throws {
         let suiteName = "HubDesignSystemTests-\(UUID())"

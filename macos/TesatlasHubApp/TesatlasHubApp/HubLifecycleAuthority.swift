@@ -2,6 +2,11 @@
 
 import Foundation
 
+/// Runs `work` on the main thread: at once when already there, otherwise on the main queue.
+func onMainThread(_ work: @escaping @MainActor @Sendable () -> Void) {
+    if Thread.isMainThread { MainActor.assumeIsolated(work) } else { DispatchQueue.main.async(execute: work) }
+}
+
 // MARK: - Lifecycle ownership (R-E1F6-1)
 
 /// The independent owners of the Hub's lifecycle (the inventory's S, T, R, U, D, L, A, G,
@@ -123,7 +128,8 @@ struct HubLifecycleCapabilities: Equatable {
 
 /// The one synchronisation domain for admission, phase changes, child registration,
 /// terminal transition and release. Held by the application's one `HubController`.
-final class HubLifecycleAuthority {
+/// `lock` guards every stored variable.
+final class HubLifecycleAuthority: @unchecked Sendable {
     enum Terminal: Equatable { case open, deleted }
 
     enum Event: Equatable {
@@ -142,7 +148,7 @@ final class HubLifecycleAuthority {
         var childWaiters: [(atMost: Int, block: () -> Void)] = []
         var settling = false
         var terminal = Terminal.open
-        var deliver: (() -> Void)?
+        var deliver: (@Sendable () -> Void)?
         init(token: HubLifecycleToken, phase: String) { self.token = token; self.phase = phase }
     }
 
@@ -153,11 +159,11 @@ final class HubLifecycleAuthority {
     private var publicationCounter: UInt64 = 0
     private var intent: UInt64 = 0
     private var deletionRan = false
-    private var observers: [UUID: (HubLifecycleCapabilities) -> Void] = [:]
-    private var idleWaiters: [() -> Void] = []
+    private var observers: [UUID: @MainActor @Sendable (HubLifecycleCapabilities) -> Void] = [:]
+    private var idleWaiters: [@Sendable () -> Void] = []
     private var journalStorage: [Event] = []
     /// Called, outside the lock, after every release (the controller drains deferred work).
-    var onIdle: (() -> Void)?
+    var onIdle: (@Sendable () -> Void)?
 
     // MARK: Reading
 
@@ -205,7 +211,7 @@ final class HubLifecycleAuthority {
     /// the lock for a Delete, so a preference write that asks next sees the closed state.
     func acquire(_ family: HubLifecycleFamily,
                  phase: String = "admitted",
-                 installingBarrier barrier: (() -> Void)? = nil) -> Result<HubLifecycleToken, HubLifecycleRefusal> {
+                 installingBarrier barrier: (@Sendable () -> Void)? = nil) -> Result<HubLifecycleToken, HubLifecycleRefusal> {
         lock.lock()
         let refusal: HubLifecycleRefusal?
         switch state {
@@ -314,7 +320,7 @@ final class HubLifecycleAuthority {
     /// registered (immediately when that is so, or when the token is no longer the owner's). A caller that
     /// starts the Hub again (the owed recovery, the doctor's resume Start) waits through this, so the Hub is
     /// not started while a child that may still write is outstanding. Other phases of the owner still run.
-    func whenChildrenQuiescent(_ token: HubLifecycleToken, besides own: Int = 0, _ block: @escaping () -> Void) {
+    func whenChildrenQuiescent(_ token: HubLifecycleToken, besides own: Int = 0, _ block: @escaping @Sendable () -> Void) {
         lock.lock()
         guard let entry, entry.token == token, entry.children > own else { lock.unlock(); block(); return }
         entry.childWaiters.append((atMost: own, block: block))
@@ -334,7 +340,7 @@ final class HubLifecycleAuthority {
     @discardableResult
     func settle(_ token: HubLifecycleToken,
                 terminal: Terminal = .open,
-                then deliver: @escaping () -> Void) -> Bool {
+                then deliver: @escaping @Sendable () -> Void) -> Bool {
         lock.lock()
         guard let entry, entry.token == token, !entry.settling else {
             record(.staleIgnored(token.family, generation: token.generation))
@@ -353,8 +359,8 @@ final class HubLifecycleAuthority {
 
     private struct Release {
         let snapshot: HubLifecycleCapabilities
-        let deliver: (() -> Void)?
-        let waiters: [() -> Void]
+        let deliver: (@Sendable () -> Void)?
+        let waiters: [@Sendable () -> Void]
     }
 
     private func releaseLocked() -> Release {
@@ -380,7 +386,7 @@ final class HubLifecycleAuthority {
     }
 
     /// Calls back once, immediately when nothing is owned.
-    func whenIdle(_ callback: @escaping () -> Void) {
+    func whenIdle(_ callback: @escaping @Sendable () -> Void) {
         lock.lock()
         if entry == nil { lock.unlock(); callback(); return }
         idleWaiters.append(callback)
@@ -446,8 +452,8 @@ final class HubLifecycleAuthority {
 
     // MARK: Publication
 
-    final class Observation {
-        private weak var authority: HubLifecycleAuthority?
+    final class Observation: Sendable {
+        private weak let authority: HubLifecycleAuthority?
         private let identifier: UUID
         fileprivate init(authority: HubLifecycleAuthority, identifier: UUID) {
             self.authority = authority
@@ -457,7 +463,7 @@ final class HubLifecycleAuthority {
         deinit { invalidate() }
     }
 
-    func observe(_ block: @escaping (HubLifecycleCapabilities) -> Void) -> Observation {
+    func observe(_ block: @escaping @MainActor @Sendable (HubLifecycleCapabilities) -> Void) -> Observation {
         let identifier = UUID()
         lock.lock(); observers[identifier] = block; lock.unlock()
         return Observation(authority: self, identifier: identifier)
@@ -474,14 +480,14 @@ final class HubLifecycleAuthority {
         let blocks = Array(observers.values)
         lock.unlock()
         guard !blocks.isEmpty else { return }
-        let deliver = { blocks.forEach { $0(snapshot) } }
-        if Thread.isMainThread { deliver() } else { DispatchQueue.main.async(execute: deliver) }
+        onMainThread { blocks.forEach { $0(snapshot) } }
     }
 }
 
 /// One admitted operation's context. It outlives the window that started it; every
 /// child it launches is registered before launch, and its settlement waits for them.
-final class HubLifecycleOperation {
+/// `settlementLock` guards the one stored variable; the rest is constant.
+final class HubLifecycleOperation: @unchecked Sendable {
     let token: HubLifecycleToken
     private let authority: HubLifecycleAuthority
     private let commandRunner: HubCommandRunning
@@ -516,9 +522,9 @@ final class HubLifecycleOperation {
     @discardableResult
     func phase(_ name: String) -> Bool { authority.advance(token, to: name) }
 
-    private func child<Value>(_ launch: (@escaping (Value) -> Void) -> Void,
+    private func child<Value: Sendable>(_ launch: (@escaping @Sendable (Value) -> Void) -> Void,
                               stale: Value,
-                              completion: @escaping (Value) -> Void) {
+                              completion: @escaping @Sendable (Value) -> Void) {
         guard authority.beginChild(token) else { completion(stale); return }
         let once = HubCompletionOnce<Value> { [authority, token] value in
             // F6-3: a child that cannot be shown to be gone may still write. The failure is reported,
@@ -530,8 +536,7 @@ final class HubLifecycleOperation {
                 pending.whenQuiescent {
                     // F7-1: the termination handler that reaps the child runs on a Foundation queue. The
                     // release, and every window completion it delivers, belongs on the main queue.
-                    let release = { authority.endHeldChild(token) }
-                    if Thread.isMainThread { release() } else { DispatchQueue.main.async(execute: release) }
+                    onMainThread { authority.endHeldChild(token) }
                 }
                 return
             }
@@ -547,46 +552,46 @@ final class HubLifecycleOperation {
     }
 
     func run(_ arguments: [String],
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         child({ done in commandRunner.run(arguments: arguments, completion: done) },
               stale: Self.staleFailure, completion: completion)
     }
 
     func run(_ arguments: [String], sensitiveInput: HubSensitiveInput,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         child({ done in commandRunner.run(arguments: arguments, sensitiveInput: sensitiveInput, completion: done) },
               stale: Self.staleFailure, completion: completion)
     }
 
     func run(_ arguments: [String], stdin: String,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         child({ done in commandRunner.run(arguments: arguments, stdin: stdin, completion: done) },
               stale: Self.staleFailure, completion: completion)
     }
 
     func run(_ arguments: [String], timeout: TimeInterval,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         child({ done in commandRunner.run(arguments: arguments, timeout: timeout, completion: done) },
               stale: Self.staleFailure, completion: completion)
     }
 
     func run(_ arguments: [String],
-             onOutputLine: @escaping (String) -> Void,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             onOutputLine: @escaping @Sendable (String) -> Void,
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         child({ done in commandRunner.run(arguments: arguments, onOutputLine: onOutputLine, completion: done) },
               stale: Self.staleFailure, completion: completion)
     }
 
     func service(_ arguments: [String],
-                 completion: @escaping (Result<String, Error>) -> Void) {
+                 completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         child({ [token] done in serviceRunner.run(arguments: arguments, owner: token, completion: done) },
               stale: Self.staleFailure, completion: settlingOwedRestart(arguments, completion))
     }
 
     /// Every service command passes here, so the durable record of an owed restart follows
     /// what really happened to the job, whichever surface asked for it.
-    private func settlingOwedRestart(_ arguments: [String], _ completion: @escaping (Result<String, Error>) -> Void)
-        -> (Result<String, Error>) -> Void {
+    private func settlingOwedRestart(_ arguments: [String], _ completion: @escaping @Sendable (Result<String, Error>) -> Void)
+        -> @Sendable (Result<String, Error>) -> Void {
         { [owedRestart] result in
             switch result {
             case .success:
@@ -602,7 +607,7 @@ final class HubLifecycleOperation {
     /// F8-3: a service command that waits until the owner's other children are gone, as the owed start does:
     /// the doctor's resume Start does not run while the doctor child may still write.
     func serviceAfterOtherChildren(_ arguments: [String],
-                                   completion: @escaping (Result<String, Error>) -> Void) {
+                                   completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         child({ [token, authority, serviceRunner] done in
             authority.whenChildrenQuiescent(token, besides: 1) {
                 serviceRunner.run(arguments: arguments, owner: token, completion: done)
@@ -610,7 +615,7 @@ final class HubLifecycleOperation {
         }, stale: Self.staleFailure, completion: settlingOwedRestart(arguments, completion))
     }
 
-    func recoverAfterPause(completion: @escaping (Result<String, Error>) -> Void) {
+    func recoverAfterPause(completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         // F7-3: the owed start waits until the owner's other children are gone: while one of them may
         // still write, the Hub is not started again.
         child({ [token, authority, serviceRunner] done in
@@ -630,7 +635,7 @@ final class HubLifecycleOperation {
         owedRestart?.settleResume()
     }
 
-    func deleteHubAndData(completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+    func deleteHubAndData(completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         child({ [token] done in serviceRunner.deleteHubAndData(owner: token, completion: done) },
               stale: .failure(HubActionError.commandFailed(
                 HubL10n.text("hub.lifecycle.stale", fallback: "That Hub operation had already finished. Nothing was changed."))),
@@ -638,13 +643,13 @@ final class HubLifecycleOperation {
     }
 
     /// Registers asynchronous work that is not a runner command (the SSH connection).
-    func track<Value>(_ launch: (@escaping (Value) -> Void) -> Void,
+    func track<Value: Sendable>(_ launch: (@escaping @Sendable (Value) -> Void) -> Void,
                       stale: Value,
-                      completion: @escaping (Value) -> Void) {
+                      completion: @escaping @Sendable (Value) -> Void) {
         child(launch, stale: stale, completion: completion)
     }
 
-    func loadedState(completion: @escaping (HubServiceLoadState) -> Void) {
+    func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void) {
         child({ done in serviceRunner.loadedState(completion: done) },
               stale: .unknown(HubActionError.commandFailed("That Hub operation had already finished.")),
               completion: completion)
@@ -652,7 +657,7 @@ final class HubLifecycleOperation {
 
     /// Releases the owner exactly once, after its children have gone, then delivers.
     /// A restart still owed to this owner is settled first: cancelling never abandons it.
-    func settle(_ terminal: HubLifecycleAuthority.Terminal = .open, then deliver: @escaping () -> Void) {
+    func settle(_ terminal: HubLifecycleAuthority.Terminal = .open, then deliver: @escaping @Sendable () -> Void) {
         guard isLive, claimSettlement() else { return }
         if serviceRunner.restartRecordHeld(by: token) {
             recoverAfterPause { [authority, token] _ in
@@ -663,27 +668,27 @@ final class HubLifecycleOperation {
         authority.settle(token, terminal: terminal, then: deliver)
     }
 
-    func finish<Value>(_ result: Result<Value, Error>,
+    func finish<Value: Sendable>(_ result: Result<Value, Error>,
                        terminal: HubLifecycleAuthority.Terminal = .open,
-                       completion: @escaping (Result<Value, Error>) -> Void) {
-        settle(terminal) { completion(result) }
+                       completion: @escaping @MainActor @Sendable (Result<Value, Error>) -> Void) {
+        settle(terminal) { onMainThread { completion(result) } }
     }
 }
 
 
 /// The deletion barrier the controller installs itself (R-E1F6-13): restoration and
 /// preference writes stop when a Delete is admitted, whichever surface asked for it.
-protocol HubRestorationBarrier {
+protocol HubRestorationBarrier: Sendable {
     /// Flips the barrier. Cheap and lock-free of AppKit: it runs inside the admission.
     func install()
     /// Makes current windows non-restorable. Main queue.
-    func applyToExistingWindows()
+    @MainActor func applyToExistingWindows()
     /// A Delete that was refused before its data step lifts the barrier again.
     func remove()
 }
 
 struct HubWindowRestorationBarrier: HubRestorationBarrier {
     func install() { HubWindowRestoration.setSuppressed(true) }
-    func applyToExistingWindows() { HubWindowRestoration.applyToCurrentWindows() }
+    @MainActor func applyToExistingWindows() { HubWindowRestoration.applyToCurrentWindows() }
     func remove() { HubWindowRestoration.endSuppressing() }
 }

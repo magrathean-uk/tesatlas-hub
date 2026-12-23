@@ -13,7 +13,7 @@ options:
 
 settings:
   base:
-    SWIFT_VERSION: "5.0"
+    SWIFT_VERSION: "6.0"
     MACOSX_DEPLOYMENT_TARGET: "13.0"
     ARCHS: arm64
     ONLY_ACTIVE_ARCH: NO
@@ -68,6 +68,9 @@ targets:
       - target: TesatlasHubApp
     settings:
       base:
+        # Many tests count calls in local variables that their callbacks change, which language
+        # mode 6 refuses. The app itself is built in mode 6.
+        SWIFT_VERSION: "5.0"
         PRODUCT_BUNDLE_IDENTIFIER: eu.tesatlas.hub.app.tests
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_NSPrincipalClass: HubTestBundleMain

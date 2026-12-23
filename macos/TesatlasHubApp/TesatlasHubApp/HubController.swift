@@ -5,9 +5,12 @@ import Darwin
 import Foundation
 import SystemConfiguration
 
-final class HubController {
+/// Used from the main thread and from the queues its commands complete on. Values that belong to
+/// the main thread are marked `@MainActor`; the others are constants or guarded by the lock named
+/// beside them, so the class itself may cross threads.
+final class HubController: @unchecked Sendable {
     /// The final report of the last completed import, for the surface that ends it.
-    var lastImportSummary: HubImportSummary?
+    @MainActor var lastImportSummary: HubImportSummary?
 
     /// The one lifecycle owner of the application (R-E1F6-1): every surface asks it, and
     /// it alone decides which operation may run. The application's one controller is
@@ -17,7 +20,7 @@ final class HubController {
     var lifecycleCapabilities: HubLifecycleCapabilities { lifecycle.capabilities }
 
     /// Called on the main queue at acquisition, at phase changes and at settlement.
-    func observeLifecycle(_ block: @escaping (HubLifecycleCapabilities) -> Void)
+    func observeLifecycle(_ block: @escaping @MainActor @Sendable (HubLifecycleCapabilities) -> Void)
         -> HubLifecycleAuthority.Observation {
         lifecycle.observe(block)
     }
@@ -52,22 +55,22 @@ final class HubController {
     let statusLifecycle: HubStatusProcessLifecycle
     let statusPauseBound: TimeInterval
     let restorationBarrier: HubRestorationBarrier
-    let staleImportCleaner: () -> SourceServerImporter.StaleTemporaryCleanup
+    let staleImportCleaner: @Sendable () -> SourceServerImporter.StaleTemporaryCleanup
     let migrationConnector: HubMigrationConnector
     let sourceStopChecker: HubSourceStopChecker
-    let importedHistoryHealthCheck: (URL, @escaping (Result<Void, Error>) -> Void) -> Void
+    let importedHistoryHealthCheck: @Sendable (URL, @escaping @Sendable (Result<Void, Error>) -> Void) -> Void
     /// Background reconciliation requested while another owner held the lifecycle.
     let deferredLock = NSLock()
-    var deferredReconciles: [(completion: (() -> Void)?, intent: UInt64)] = []
+    var deferredReconciles: [(completion: (@Sendable () -> Void)?, intent: UInt64)] = []
     /// Prepared (idle) migration sessions: their tunnel and directory lease belong here.
     let sessionLock = NSLock()
     var registeredSessions: [ObjectIdentifier: SourceServerImportSession] = [:]
-    var serviceDiagnostic: String?
+    @MainActor var serviceDiagnostic: String?
     /// The restart this app still owes the Hub, kept across launches.
     let owedRestart: HubOwedRestart
     /// Has the Hub read an edited configuration before it replaces the present one (the
     /// application controller sets it; test doubles have no Hub program to ask).
-    let configCheck: ((URL) throws -> Void)?
+    let configCheck: (@Sendable (URL) throws -> Void)?
     /// Asks the running service for its version (the application controller sets it).
     let serviceVersionReader: HubServiceVersionReader?
     let homeDirectory: URL
@@ -78,34 +81,34 @@ final class HubController {
     let migrationStartupReadinessPollInterval: TimeInterval
     let migrationStartupReadinessTimeout: TimeInterval
     let migrationStartupReadinessMaxAttempts: Int
-    let migrationStartupReadinessNow: () -> Date
+    let migrationStartupReadinessNow: @Sendable () -> Date
     let migrationStartupReadinessSchedule: (
         _ delay: TimeInterval,
-        _ action: @escaping () -> Void
+        _ action: @escaping @Sendable () -> Void
     ) -> Void
-    private(set) var snapshot: HubSnapshot
-    var lastStatusFailureCode: String?
+    @MainActor private(set) var snapshot: HubSnapshot
+    @MainActor var lastStatusFailureCode: String?
     /// Whether `refresh` also reads `window status` for Status (the application
     /// controller does; test doubles opt in, so their command sequences stay as written).
     let observesCollectionWindow: Bool
     /// The last sign-in refusal Status keeps showing (`sign_in_unavailable`); main thread.
-    var lastSignInRefusalCode: String?
+    @MainActor var lastSignInRefusalCode: String?
     /// The grant of a sign-in whose car discovery failed (DEC-090), held only in memory so
     /// a retry can resume it without a new Tesla page; main thread. Never written to disk,
     /// defaults, logs or the UI, and cleared on success, expiry, discard and a new sign-in.
-    var ownerDiscoveryRetry: HubOwnerDiscoveryRetry?
+    @MainActor var ownerDiscoveryRetry: HubOwnerDiscoveryRetry?
     /// The clock the discovery retry is measured on; tests replace it.
-    var ownerDiscoveryRetryClock: () -> Date = Date.init
+    @MainActor var ownerDiscoveryRetryClock: @Sendable () -> Date = Date.init
     /// Runs the retry's expiry after the delay, on the main queue; tests replace it.
-    var ownerDiscoveryRetryScheduler: (_ delay: TimeInterval, _ fire: @escaping () -> Void) -> Void = { delay, fire in
+    @MainActor var ownerDiscoveryRetryScheduler: @Sendable (_ delay: TimeInterval, _ fire: @escaping @MainActor @Sendable () -> Void) -> Void = { delay, fire in
         DispatchQueue.main.asyncAfter(wallDeadline: .now() + delay, execute: fire)
     }
     /// Moves on with each admitted sign-in, discard and expiry; main thread.
-    var ownerSignInGeneration: UInt64 = 0
+    @MainActor var ownerSignInGeneration: UInt64 = 0
     /// How many cars the last owner sign-in configured, when its report said; main thread.
-    var lastVehiclesConfigured: Int?
+    @MainActor var lastVehiclesConfigured: Int?
     /// The service's last answer to `setup-fleet figures` (M09-T12 R2); main queue.
-    var lastFleetFigures: HubFleetConsentReading?
+    @MainActor var lastFleetFigures: HubFleetConsentReading?
     let refreshRequestLock = NSLock()
     var newestRefreshRequest: UInt64 = 0
     let addressLookupCacheLock = NSLock()
@@ -129,10 +132,10 @@ final class HubController {
          migrationStartupReadinessPollInterval: TimeInterval = 0.5,
          migrationStartupReadinessTimeout: TimeInterval = 60,
          migrationStartupReadinessMaxAttempts: Int = 121,
-         migrationStartupReadinessNow: @escaping () -> Date = Date.init,
-         migrationStartupReadinessSchedule: @escaping (
+         migrationStartupReadinessNow: @escaping @Sendable () -> Date = Date.init,
+         migrationStartupReadinessSchedule: @escaping @Sendable (
              _ delay: TimeInterval,
-             _ action: @escaping () -> Void
+             _ action: @escaping @Sendable () -> Void
          ) -> Void = { delay, action in
              DispatchQueue.global(qos: .userInitiated).asyncAfter(
                  deadline: .now() + delay,
@@ -144,7 +147,7 @@ final class HubController {
          statusLifecycle: HubStatusProcessLifecycle = .shared,
          statusPauseBound: TimeInterval = 10,
          restorationBarrier: HubRestorationBarrier = HubWindowRestorationBarrier(),
-         staleImportCleaner: @escaping () -> SourceServerImporter.StaleTemporaryCleanup = {
+         staleImportCleaner: @escaping @Sendable () -> SourceServerImporter.StaleTemporaryCleanup = {
              SourceServerImporter.cleanupStaleTemporaryDirectoriesReporting()
          },
          migrationConnector: @escaping HubMigrationConnector = { host, user, port, authentication, sudo, completion in
@@ -153,8 +156,8 @@ final class HubController {
                                              usePasswordlessSudo: sudo, completion: completion)
          },
          sourceStopChecker: @escaping HubSourceStopChecker = HubController.sshSourceStopChecker,
-         importedHistoryHealthCheck: @escaping (URL, @escaping (Result<Void, Error>) -> Void) -> Void = HubController.waitForSignInHealth,
-         configCheck: ((URL) throws -> Void)? = nil,
+         importedHistoryHealthCheck: @escaping @Sendable (URL, @escaping @Sendable (Result<Void, Error>) -> Void) -> Void = HubController.waitForSignInHealth,
+         configCheck: (@Sendable (URL) throws -> Void)? = nil,
          serviceVersionReader: HubServiceVersionReader? = nil) {
         self.statusLifecycle = statusLifecycle
         self.statusPauseBound = statusPauseBound
@@ -333,15 +336,15 @@ final class HubController {
             || snapshot.accountState == .notConfigured
     }
 
-    func refresh(completion: @escaping (HubSnapshot) -> Void) {
+    func refresh(completion: @escaping @MainActor @Sendable (HubSnapshot) -> Void) {
         guard !previewMode else {
-            completion(snapshot)
+            onMainThread { completion(self.snapshot) }
             return
         }
         // Observation overlaps ordinary lifecycle work (R-E1F6-14). It stops once a
         // Delete's data step has run and once Quit has been accepted.
         guard lifecycle.capabilities.observersAdmitted else {
-            completion(snapshot)
+            onMainThread { completion(self.snapshot) }
             return
         }
         let request = beginRefreshRequest()
@@ -352,7 +355,7 @@ final class HubController {
             self.commandRunner.run(arguments: ["--config", self.configPath.path, "status"]) { result in
                 self.readCollectionWindow(after: result, loaded: loaded) { windowRead in
                 self.askServiceVersion(loaded: loaded) { serviceVersion in
-                let settle: (Bool) -> Void = { liveReady in
+                let settle: @Sendable (Bool) -> Void = { liveReady in
                     DispatchQueue.main.async {
                         guard self.isNewestRefreshRequest(request) else {
                             completion(self.snapshot)
@@ -417,7 +420,7 @@ final class HubController {
     /// Read-only: nothing is opened, closed or signed in.
     func readCollectionWindow(after status: Result<String, Error>,
                                       loaded: HubServiceLoadState,
-                                      completion: @escaping (HubCollectionStatus.WindowRead?) -> Void) {
+                                      completion: @escaping @Sendable (HubCollectionStatus.WindowRead?) -> Void) {
         guard observesCollectionWindow, case .success = status else { completion(nil); return }
         guard case .loaded = loaded else { completion(.serviceNotLoaded); return }
         commandRunner.run(arguments: Self.windowStatusArguments(configPath: configPath)) { result in
@@ -430,7 +433,7 @@ final class HubController {
 
     /// `status` runs the Hub program in this app, so its version says nothing about a service
     /// that an update has not restarted: a loaded one is asked itself.
-    func askServiceVersion(loaded: HubServiceLoadState, completion: @escaping (String?) -> Void) {
+    func askServiceVersion(loaded: HubServiceLoadState, completion: @escaping @Sendable (String?) -> Void) {
         guard let serviceVersionReader, case .loaded = loaded else { completion(nil); return }
         serviceVersionReader(configPath, completion)
     }
@@ -448,7 +451,7 @@ final class HubController {
         return request == newestRefreshRequest
     }
 
-    func recordStatusFailure(_ code: String, installed: Bool) {
+    @MainActor func recordStatusFailure(_ code: String, installed: Bool) {
         guard lastStatusFailureCode != code else { return }
         lastStatusFailureCode = code
         HubAppLog.shared.record("status.failed", category: "dashboard", level: "WARN",
@@ -460,7 +463,7 @@ final class HubController {
 
     /// Stops the Hub, turns it off for login, and removes its LaunchAgent file. Data,
     /// configuration and logs stay.
-    func removeBackgroundService(completion: @escaping (Result<Void, Error>) -> Void) {
+    @MainActor func removeBackgroundService(completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
         guard developmentConfiguration == nil else {
             completion(.failure(HubActionError.commandFailed(
@@ -496,7 +499,7 @@ final class HubController {
 
     /// Delete Hub and Data (section 2.3.10.4): pause status reads, then the service
     /// controller's ordered stop, plist removal and data step.
-    func deleteHubAndData(completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+    @MainActor func deleteHubAndData(completion: @escaping @MainActor @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
         guard developmentConfiguration == nil else {
             completion(.failure(HubActionError.commandFailed(
@@ -530,7 +533,7 @@ final class HubController {
         let started = Date()
         // A refusal before the data step: reads resume, the barrier lifts, the status is
         // refreshed, and only then does the lifecycle open again.
-        let refuse: (Error) -> Void = { [self] error in
+        let refuse: @Sendable (Error) -> Void = { [self] error in
             statusLifecycle.resume()
             restorationBarrier.remove()
             HubAppLog.shared.record("delete.refused", category: "service", level: "WARN",
@@ -570,7 +573,7 @@ final class HubController {
     /// file exists. A changed file on a loaded job restarts it, now or, when that fails, at
     /// the next launch; an unloaded job is never started. Failures are logged and shown as
     /// a status diagnostic, never as a modal.
-    func reconcileLaunchAgent(completion: (() -> Void)? = nil) {
+    func reconcileLaunchAgent(completion: (@Sendable () -> Void)? = nil) {
         guard !isTestHost, !previewMode, developmentConfiguration == nil,
               let launchAgent, launchAgent.isInstalled else {
             completion?()
@@ -587,7 +590,7 @@ final class HubController {
             // The writer step and any restart run as one operation of the service
             // controller, serialised with every other lifecycle operation.
             // F7-2: it is a registered child, so a restart whose preflight cannot be shown gone keeps the owner.
-            op.track({ (done: @escaping (HubReconcileOutcome) -> Void) in
+            op.track({ (done: @escaping @Sendable (HubReconcileOutcome) -> Void) in
                 serviceRunner.reconcile(owner: token, ensure: { try launchAgent.ensureInstalled(requireConfig: false) },
                                         completion: done)
             }, stale: .completed) { [self] outcome in
@@ -605,7 +608,7 @@ final class HubController {
     /// Launch recovery of a Hub that this app paused and could not start again, because it
     /// crashed or was closed by force. Run after the reconciliation. A Hub that runs, or
     /// that a Stop has left off since, is not touched; a start that fails stays owed.
-    func resumePausedHub(completion: (() -> Void)? = nil) {
+    func resumePausedHub(completion: (@Sendable () -> Void)? = nil) {
         guard !previewMode, developmentConfiguration == nil, owedRestart.resumeOwed,
               isServiceInstalled, !hasPendingMigrationHandover,
               let op = admit(.start, phase: "resume", refused: { _ in }) else {
@@ -613,7 +616,7 @@ final class HubController {
             return
         }
         HubAppLog.shared.record("resume.requested", category: "service")
-        let finish: (Error?) -> Void = { [self] error in
+        let finish: @Sendable (Error?) -> Void = { [self] error in
             if let error {
                 recordServiceDiagnostic(HubActionError.keepingQuiescence(of: error, in: HubActionError.commandFailed(
                     HubL10n.format("hub.service.resume_failed",
@@ -641,7 +644,7 @@ final class HubController {
         }
     }
 
-    func deferReconcile(_ completion: (() -> Void)?) {
+    func deferReconcile(_ completion: (@Sendable () -> Void)?) {
         deferredLock.lock()
         deferredReconciles.append((completion, lifecycle.intentGeneration))
         deferredLock.unlock()
@@ -680,11 +683,11 @@ final class HubController {
     /// still owes its restart; Quit waits for it.
     var restartDutyOutstanding: Bool { serviceRunner.restartDutyOutstanding }
 
-    func whenRestartDutySettled(_ callback: @escaping () -> Void) {
+    func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) {
         serviceRunner.whenRestartDutySettled(callback)
     }
 
-    func signOutTeslaAccount(completion: @escaping (Result<Void, Error>) -> Void) {
+    @MainActor func signOutTeslaAccount(completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
         guard !hasPendingMigrationHandover else {
             completion(.failure(HubActionError.commandFailed(
@@ -696,7 +699,7 @@ final class HubController {
         // the control command) and held through the final refresh.
         guard let op = admit(.signOut, phase: "stop", completion: completion) else { return }
         HubAppLog.shared.record("sign_out.requested", category: "account")
-        let signOut = { [self] in
+        let signOut: @Sendable () -> Void = { [self] in
             op.phase("control")
             op.run(["--config", configPath.path, "control", "sign-out"]) { [self] result in
                 DispatchQueue.main.async {
@@ -740,12 +743,12 @@ final class HubController {
     }
 
     /// This Mac's Bonjour name; tests replace it.
-    var localHostNameProvider: () -> String? = {
+    var localHostNameProvider: @Sendable () -> String? = {
         SCDynamicStoreCopyLocalHostName(nil) as String?
     }
 
     /// This Mac's private IPv4 addresses, best first; tests replace it.
-    var privateIPv4AddressesProvider: () -> [String] = HubLocalNetwork.privateIPv4Addresses
+    var privateIPv4AddressesProvider: @Sendable () -> [String] = HubLocalNetwork.privateIPv4Addresses
 
     // A refresh may have sampled status before a take-over committed, then finish
     // after its reconciliation. Order all status reads at launch, across both writers.
@@ -754,7 +757,7 @@ final class HubController {
     var nextTakeoverReading: UInt64 = 0
     var acceptedTakeoverReading: UInt64 = 0
 
-    func startHub(completion: @escaping (Result<Void, Error>) -> Void) {
+    @MainActor func startHub(completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
         // S is acquired before the history-only policy check: the check is part of Start.
         guard let op = admit(.start, phase: "policy", completion: completion) else { return }
@@ -796,7 +799,7 @@ final class HubController {
         }
     }
 
-    func stopHub(completion: @escaping (Result<Void, Error>) -> Void) {
+    @MainActor func stopHub(completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
         guard let op = admit(.stop, phase: "stop", completion: completion) else { return }
         runServiceCommand(op, ["service", "stop"]) { [self] result in
@@ -826,7 +829,7 @@ final class HubController {
         }
     }
 
-    func restartHub(completion: @escaping (Result<Void, Error>) -> Void) {
+    @MainActor func restartHub(completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
         guard let op = admit(.restart, phase: "policy", completion: completion) else { return }
         guard !hasPendingMigrationHandover else {
@@ -849,9 +852,9 @@ final class HubController {
         }
     }
 
-    func performVehicleControl(_ action: HubVehicleControl,
+    @MainActor func performVehicleControl(_ action: HubVehicleControl,
                                vehicleID requestedVehicleID: UUID? = nil,
-                               completion: @escaping (Result<Void, Error>) -> Void) {
+                               completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         guard !previewMode else {
             HubAppLog.shared.record("command.rejected", category: "vehicle_control", level: "WARN",
                                     fields: ["action": action.rawValue, "reason": "preview_read_only"])
@@ -861,7 +864,7 @@ final class HubController {
         // C is held from the accepted-snapshot validation through the known or unknown
         // outcome. Ownership is not authority to add or send any other command.
         guard let op = admit(.vehicleControl, phase: "validate", completion: completion) else { return }
-        let reject: (String, String) -> Void = { reason, message in
+        let reject: @Sendable (String, String) -> Void = { reason, message in
             HubAppLog.shared.record("command.rejected", category: "vehicle_control", level: "WARN",
                                     fields: ["action": action.rawValue, "reason": reason])
             op.finish(.failure(HubActionError.commandFailed(message)), completion: completion)
@@ -915,7 +918,7 @@ final class HubController {
         }
     }
 
-    func showDataFolder() {
+    @MainActor func showDataFolder() {
         guard !previewMode, let dataDirectory = snapshot.dataDirectory else { return }
         NSWorkspace.shared.open(dataDirectory)
     }
@@ -938,7 +941,7 @@ final class HubController {
     }
 
     func verifyHistoryOnlyStartPolicy(_ op: HubLifecycleOperation,
-                                              completion: @escaping (Result<Void, Error>) -> Void) {
+                                              completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         let selected: Bool
         do {
             selected = try HistoryOnlyControl.isSelected(for: configPath)
@@ -964,7 +967,7 @@ final class HubController {
 
     /// One service action as a child of the owner: it neither admits nor releases.
     func runServiceCommand(_ op: HubLifecycleOperation, _ arguments: [String],
-                                   completion: @escaping (Result<Void, Error>) -> Void) {
+                                   completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         let action = arguments.last ?? "unknown"
         HubAppLog.shared.record("service.requested", category: "service",
                                 fields: ["action": action])
@@ -1009,7 +1012,7 @@ final class HubController {
     /// refusal. A refused foreground request is not queued.
     func admit(_ family: HubLifecycleFamily,
                        phase: String = "admitted",
-                       barrier: (() -> Void)? = nil,
+                       barrier: (@Sendable () -> Void)? = nil,
                        refused: (HubLifecycleRefusal) -> Void) -> HubLifecycleOperation? {
         switch lifecycle.acquire(family, phase: phase, installingBarrier: barrier) {
         case let .success(token):
@@ -1065,7 +1068,7 @@ final class HubController {
     }
 
     /// Calls back once, when no owner is held and no restart is owed.
-    func whenLifecycleSettled(_ callback: @escaping () -> Void) {
+    func whenLifecycleSettled(_ callback: @escaping @Sendable () -> Void) {
         lifecycle.whenIdle { [self] in serviceRunner.whenRestartDutySettled(callback) }
     }
 
@@ -1091,7 +1094,7 @@ final class HubController {
     var maintenanceConfigPath: URL { configPath }
     var maintenanceDataDirectory: URL { dataDirectory }
 
-    func readBackupFailureAlerts(completion: @escaping ([HubBackupFailureAlerts.Run]) -> Void) {
+    func readBackupFailureAlerts(completion: @escaping @Sendable ([HubBackupFailureAlerts.Run]) -> Void) {
         runMaintenanceCommand(["config-data-directory"]) { result in
             guard let output = try? result.get(),
                   let path = HubBackupStatus.jsonObject(output)?["dataDirectory"] as? String,
@@ -1105,7 +1108,7 @@ final class HubController {
     /// `backup-now`, `control paired-devices`, `control revoke-device`). The answer
     /// comes back on the main queue. Preview mode runs nothing.
     func runMaintenanceCommand(_ arguments: [String],
-                               completion: @escaping (Result<String, Error>) -> Void) {
+                               completion: @escaping @MainActor @Sendable (Result<String, Error>) -> Void) {
         guard !previewMode else {
             DispatchQueue.main.async { completion(.failure(HubActionError.preview)) }
             return

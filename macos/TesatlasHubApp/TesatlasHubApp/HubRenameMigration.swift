@@ -207,7 +207,7 @@ enum HubRenameMigration {
     /// Runs `work` on `queue` and keeps the calling thread's run loop turning
     /// through `pump` until it ends, so the main thread never blocks on a step
     /// (each may take over a minute) and the window stays responsive.
-    static func waitOffMain<T>(on queue: DispatchQueue, _ work: @escaping () -> T, pump: () -> Void) -> T {
+    static func waitOffMain<T: Sendable>(on queue: DispatchQueue, _ work: @escaping @Sendable () -> T, pump: () -> Void) -> T {
         let finished = Finished<T>()
         queue.async { finished.store(work()) }
         while true {
@@ -237,13 +237,15 @@ enum HubRenameMigration {
     /// The hand-over's progress window: the product's name, a spinner and the
     /// step under way. Shown in a modal session during each attempt, so its
     /// events are handled while the attempt runs off the main thread.
+    @MainActor
     final class Progress {
         /// The modal session around the window: AppKit's in the app; a test
         /// records the calls and nothing is ordered in.
+        @MainActor
         struct ModalSession {
-            var begin: (NSWindow) -> Void
-            var run: () -> Void
-            var end: () -> Void
+            var begin: @MainActor (NSWindow) -> Void
+            var run: @MainActor () -> Void
+            var end: @MainActor () -> Void
 
             static func appKit() -> ModalSession {
                 var session: NSApplication.ModalSession?
@@ -296,7 +298,7 @@ enum HubRenameMigration {
         }
 
         /// Names `step` in the window; from any thread.
-        func step(_ step: String) {
+        nonisolated func step(_ step: String) {
             DispatchQueue.main.async { [weak self] in self?.label?.stringValue = step }
         }
 
@@ -326,7 +328,7 @@ enum HubRenameMigration {
     /// own autorelease pool: `main.swift` calls the hand-over before
     /// `application.run()`, where no pool drains, so AppKit's autoreleased
     /// references would otherwise keep the closed window alive for good.
-    static func withProgress<T>(_ progress: Progress, _ attempt: () -> T) -> T {
+    @MainActor static func withProgress<T>(_ progress: Progress, _ attempt: () -> T) -> T {
         autoreleasepool {
             progress.show()
             defer { progress.hide() }
@@ -357,12 +359,12 @@ enum HubRenameMigration {
     }
 
     /// The start-up's effects, injected by tests.
-    struct StartUp {
+    @MainActor struct StartUp {
         var environment: () -> [String: String]
         var setEnvironment: (String, String) -> Void
         var adoptPreferences: () -> Void
         /// True when the hand-over completed after a Try Again.
-        var handOver: () -> Bool
+        var handOver: @MainActor () -> Bool
 
         static var live: StartUp { StartUp(
             environment: { ProcessInfo.processInfo.environment },
@@ -380,7 +382,7 @@ enum HubRenameMigration {
     /// Runs the hand-over in the installed app; called once from `main.swift`.
     /// True when it completed after a Try Again.
     @discardableResult
-    static func prepareBeforeLaunch(renamed: Bool = isRenamedBuild, steps: StartUp = .live) -> Bool {
+    @MainActor static func prepareBeforeLaunch(renamed: Bool = isRenamedBuild, steps: StartUp = .live) -> Bool {
         guard renamed else { return false }
         for (name, value) in environmentAdditions(steps.environment()) {
             steps.setEnvironment(name, value)
@@ -390,7 +392,7 @@ enum HubRenameMigration {
         return steps.handOver()
     }
 
-    private static func handOverUntilDone() -> Bool {
+    @MainActor private static func handOverUntilDone() -> Bool {
         guard let binary = Bundle.main.url(forResource: "tesatlas-hub", withExtension: nil) else { return false }
         let home = HubTestHost.defaultRealHome()
         let writer = HubLaunchAgentWriter(configuration: {
@@ -418,7 +420,7 @@ enum HubRenameMigration {
 
     /// Attempts until one proceeds. True when a Try Again was needed, false
     /// when the first attempt proceeded, nil when the owner chose Quit.
-    static func attemptUntilDone(_ attempt: () -> Outcome, offerRetry: (String) -> Bool) -> Bool? {
+    @MainActor static func attemptUntilDone(_ attempt: () -> Outcome, offerRetry: (String) -> Bool) -> Bool? {
         var retried = false
         while true {
             guard case let .retry(detail) = attempt() else { return retried }
@@ -435,9 +437,10 @@ enum HubRenameMigration {
     /// launch shows (the main window, or the welcome for a Hub with no
     /// account) and brings the app to the front, once the launch work has run.
     /// Used from the main thread only.
+    @MainActor
     final class LaunchGate {
         private var holding = false
-        private var held: (() -> Void)?
+        private var held: (@MainActor @Sendable () -> Void)?
         private var presentAfterLaunch: (() -> Void)?
 
         /// From `hold` until the launch work has run. Closing the hand-over's
@@ -452,7 +455,7 @@ enum HubRenameMigration {
 
         /// From `applicationDidFinishLaunching`: runs `work` now, or once the
         /// hand-over has ended.
-        func launch(_ work: @escaping () -> Void) {
+        func launch(_ work: @escaping @MainActor @Sendable () -> Void) {
             guard !holding else { held = work; return }
             work()
             launchPending = false
@@ -467,8 +470,8 @@ enum HubRenameMigration {
         /// followed by `present` after a Try Again; launch work still to come
         /// is followed by `present` then.
         func release(afterRetry: Bool,
-                     present: @escaping () -> Void,
-                     schedule: (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }) {
+                     present: @escaping @MainActor @Sendable () -> Void,
+                     schedule: (@escaping @MainActor @Sendable () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) }) {
             holding = false
             guard let work = held else {
                 if afterRetry { presentAfterLaunch = present }
@@ -488,7 +491,7 @@ enum HubRenameMigration {
     /// signalled) and the run answers nil; while it still runs, a further run
     /// starts nothing and answers nil too. Used from one serial queue (the
     /// hand-over's, off the main thread) only.
-    final class StepRunner {
+    final class StepRunner: @unchecked Sendable {
         /// Longer than the binary's own one-minute bound on its confirmation.
         static let limit: TimeInterval = 75
 
@@ -542,7 +545,7 @@ enum HubRenameMigration {
         }
     }
 
-    private static func offerRetry(_ detail: String) -> Bool {
+    @MainActor private static func offerRetry(_ detail: String) -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = HubL10n.text("hub.rename.title", fallback: "The Hub is moving to its new name")

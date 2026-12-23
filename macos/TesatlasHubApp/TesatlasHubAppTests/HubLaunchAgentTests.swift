@@ -7,6 +7,7 @@ import XCTest
 /// Every test builds its own fixtures (0700, removed in `tearDown`) from `HubTestScratch`: the bundle in the
 /// Darwin temporary folder, the writer's fixture home on the private test volume. Nothing touches
 /// the real home or `~/Library`, the real preferences domain or launchd.
+@MainActor
 final class HubLaunchAgentTests: XCTestCase {
     private var root: URL!
     private var home: URL!
@@ -221,8 +222,8 @@ final class HubLaunchAgentTests: XCTestCase {
         XCTAssertEqual(first.st_mtimespec.tv_nsec, second.st_mtimespec.tv_nsec)
     }
 
-    private final class SilentRunner: HubCommandRunning {
-        func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) { completion(.success("{}")) }
+    private final class SilentRunner: HubCommandRunning, @unchecked Sendable {
+        func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) { completion(.success("{}")) }
     }
 
     func testARestartThatFailsAfterAnUpdateIsDoneAtTheNextLaunch() throws {

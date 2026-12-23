@@ -31,7 +31,8 @@ struct SourceSSHDiagnostic: LocalizedError, Equatable {
     }
 }
 
-final class SourceImportDirectoryOwner {
+/// `lock` guards the descriptor.
+final class SourceImportDirectoryOwner: @unchecked Sendable {
     static let lockFileName = ".owner-lock"
     let directory: URL
     private let lock = NSLock()
@@ -93,7 +94,8 @@ final class SourceImportDirectoryOwner {
     deinit { release() }
 }
 
-final class SourceServerImportSession {
+/// `lock` guards `closed`, and only the call that sets it stops the tunnel; the rest is constant.
+final class SourceServerImportSession: @unchecked Sendable {
     let source: String
     let carID: String
     let passwordFile: URL
@@ -298,11 +300,11 @@ enum SourceServerImporter {
     /// What the discovery launches (F8-5): the ssh arguments, the script fed to it, its environment and the
     /// completion. Production runs `/usr/bin/ssh` through the process executor; a test feeds a failure through
     /// the real completion closure below without opening a connection.
-    typealias DiscoveryRunner = (
+    typealias DiscoveryRunner = @Sendable (
         _ arguments: [String],
         _ standardInput: String,
         _ environment: [String: String],
-        _ completion: @escaping (Result<String, Error>) -> Void
+        _ completion: @escaping @Sendable (Result<String, Error>) -> Void
     ) -> Void
 
     static let sshDiscoveryRunner: DiscoveryRunner = { arguments, standardInput, environment, completion in
@@ -322,7 +324,7 @@ enum SourceServerImporter {
                         usePasswordlessSudo: Bool,
                         temporaryRoot: URL = temporaryRoot,
                         runDiscovery: DiscoveryRunner = sshDiscoveryRunner,
-                        completion: @escaping (Result<SourceServerImportSession, Error>) -> Void) {
+                        completion: @escaping @Sendable (Result<SourceServerImportSession, Error>) -> Void) {
         let authenticationName: String
         switch authentication {
         case .key: authenticationName = "key_or_agent"

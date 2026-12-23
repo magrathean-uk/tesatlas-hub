@@ -12,7 +12,7 @@ extension HubController {
     /// text only when status shows the service stopped.
     func recoverThenFail(_ op: HubLifecycleOperation,
                                  _ original: Error,
-                                 finish: @escaping (Result<Void, Error>) -> Void) {
+                                 finish: @escaping @Sendable (Result<Void, Error>) -> Void) {
         op.recoverAfterPause { [self] recovery in
             switch recovery {
             case let .success(note):
@@ -34,11 +34,11 @@ extension HubController {
 
     /// The restart could not be confirmed: refresh, and say the Hub did not restart only
     /// when the refreshed status shows it stopped. A job still running is left running.
-    func reportUnconfirmedRestart(_ original: Error, completion: @escaping (Error) -> Void) {
+    func reportUnconfirmedRestart(_ original: Error, completion: @escaping @Sendable (Error) -> Void) {
         unconfirmedRestartText(after: original) { completion(HubActionError.commandFailed($0)) }
     }
 
-    func unconfirmedRestartText(after original: Error?, completion: @escaping (String) -> Void) {
+    func unconfirmedRestartText(after original: Error?, completion: @escaping @Sendable (String) -> Void) {
         var text = (original.map { $0.localizedDescription + " " } ?? "")
             + HubL10n.text("hub.service.restart_unconfirmed", fallback: "The restart could not be confirmed.")
         refresh { snapshot in
@@ -52,7 +52,7 @@ extension HubController {
 
     /// A service command failed. A restart report that could not confirm the restart
     /// refreshes status first.
-    func reportServiceFailure(_ error: Error, completion: @escaping (Error) -> Void) {
+    func reportServiceFailure(_ error: Error, completion: @escaping @Sendable (Error) -> Void) {
         guard let report = error as? HubServiceRestartReport, report.isUnconfirmed else {
             completion(error)
             return
@@ -128,7 +128,7 @@ extension HubController {
         return "generic"
     }
 
-    func acknowledgeMigrationHandoverAndStart(completion: @escaping (Result<Void, Error>) -> Void) {
+    @MainActor func acknowledgeMigrationHandoverAndStart(completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         guard !previewMode else {
             HubAppLog.shared.record("handover_start.rejected", category: "history_import",
                                     level: "WARN", fields: ["reason": "preview_read_only"])
@@ -149,7 +149,7 @@ extension HubController {
         }) else { return }
         // Released only when the Start, the readiness wait and any cleanup or rollback
         // have settled; the interface hears of the outcome afterwards, on the main queue.
-        let finish: (Result<Void, Error>) -> Void = { result in
+        let finish: @Sendable (Result<Void, Error>) -> Void = { result in
             op.settle { DispatchQueue.main.async { completion(result) } }
         }
         guard let handover = migrationHandoverState,
@@ -277,7 +277,7 @@ extension HubController {
 
     func captureMigrationCollectorLeaseBaseline(
         _ op: HubLifecycleOperation,
-        completion: @escaping (HubCollectorLeaseBaseline) -> Void
+        completion: @escaping @Sendable (HubCollectorLeaseBaseline) -> Void
     ) {
         op.run(["--config", configPath.path, "status"]) { result in
             guard case let .success(output) = result,
@@ -309,7 +309,7 @@ extension HubController {
         deadlineAtMs: Int64,
         collectorRequired: Bool,
         attemptsRemaining: Int,
-        completion: @escaping (Result<Void, Error>) -> Void
+        completion: @escaping @Sendable (Result<Void, Error>) -> Void
     ) {
         guard migrationStartupReadinessNowMilliseconds() < deadlineAtMs else {
             completion(.failure(HubActionError.commandFailed(
@@ -401,7 +401,7 @@ extension HubController {
         _ op: HubLifecycleOperation,
         handover: HubMigrationHandoverState,
         started: Date,
-        completion: @escaping (Result<Void, Error>) -> Void
+        completion: @escaping @Sendable (Result<Void, Error>) -> Void
     ) {
         op.phase("marker")
         do {
@@ -446,7 +446,7 @@ extension HubController {
         _ op: HubLifecycleOperation,
         handover: HubMigrationHandoverState,
         readinessError: Error,
-        completion: @escaping (Result<Void, Error>) -> Void
+        completion: @escaping @Sendable (Result<Void, Error>) -> Void
     ) {
         HubAppLog.shared.record("handover_start.failed", category: "history_import",
                                 level: "ERROR", fields: [

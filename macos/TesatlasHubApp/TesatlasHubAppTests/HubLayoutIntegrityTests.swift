@@ -4,6 +4,7 @@ import AppKit
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class HubLayoutIntegrityTests: XCTestCase {
     func testVehicleCardOffersNoCommandGroupsAndStaysInsideDesktopRow() throws {
         let model = HubController(environment: ["TESATLAS_HUB_UI_PREVIEW": "1"])

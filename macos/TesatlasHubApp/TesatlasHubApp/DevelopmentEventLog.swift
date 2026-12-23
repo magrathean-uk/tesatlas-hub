@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 import Darwin
+import os
 
 /// The leaf rule applied by the descriptor-anchored directory walk. The private
 /// leaf is the development rule (a 0700 directory of the current user); the
@@ -12,12 +13,12 @@ enum HubDirectoryPolicy {
 }
 
 /// Only typed, non-sensitive evidence enters this development-only journal.
-final class DevelopmentEventLog {
+/// Unchecked: `pending` and `dropped` change under `lock` only, everything else is constant.
+final class DevelopmentEventLog: @unchecked Sendable {
     enum Kind: String { case command, control, preflight }
     enum Action: String { case start, stop, restart, migrate, doctor, preflight, status, other }
     enum Outcome: String { case start, complete, failed, timeout }
-    private static let registryLock = NSLock()
-    private static var registry: [String: DevelopmentEventLog] = [:]
+    private static let registry = OSAllocatedUnfairLock<[String: DevelopmentEventLog]>(initialState: [:])
     private let directory: URL
     private let queue = DispatchQueue(label: "eu.tesatlas.hub.dev-journal", qos: .utility)
     private let lock = NSLock()
@@ -26,11 +27,12 @@ final class DevelopmentEventLog {
     private let session = UUID().uuidString
     private let limit: Int
     static func shared(directory: URL) -> DevelopmentEventLog {
-        registryLock.lock(); defer { registryLock.unlock() }
-        if let found = registry[directory.path] { return found }
-        let logger = DevelopmentEventLog(directory: directory)
-        registry[directory.path] = logger
-        return logger
+        registry.withLock { registry in
+            if let found = registry[directory.path] { return found }
+            let logger = DevelopmentEventLog(directory: directory)
+            registry[directory.path] = logger
+            return logger
+        }
     }
     init(directory: URL, limit: Int = 10 * 1024 * 1024) { self.directory = directory; self.limit = limit }
     static func action(arguments: [String]) -> Action {
@@ -70,7 +72,7 @@ final class DevelopmentEventLog {
         return done.wait(timeout: .now() + timeout) == .success
     }
     static func drainAll() {
-        registryLock.lock(); let journals = Array(registry.values); registryLock.unlock()
+        let journals = registry.withLock { Array($0.values) }
         for journal in journals { journal.drain(timeout: 0.25) }
     }
     private func ownedFile(_ dir: Int32, _ name: String, create: Bool) throws -> Int32 {

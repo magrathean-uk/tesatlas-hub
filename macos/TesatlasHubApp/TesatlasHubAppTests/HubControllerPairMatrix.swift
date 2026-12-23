@@ -27,7 +27,7 @@ extension HubControllerTests {
         let name: String
         var deferred = false
         /// Calls the real API. The closure is told whether the answer was a refusal.
-        let invoke: (OwnerRig, @escaping (Bool) -> Void) -> Void
+        let invoke: (OwnerRig, @escaping @Sendable (Bool) -> Void) -> Void
     }
 
     private static let localSource = "postgresql://reader@127.0.0.1:55438/source_snapshot"
@@ -166,7 +166,7 @@ extension HubControllerTests {
 
     private func asks() -> [Ask] {
         let grant = TeslaAuthCodeGrant(code: "c", codeVerifier: String(repeating: "v", count: 64), redirectURI: "tesla://auth/callback")
-        func outcome(_ done: @escaping (Bool) -> Void) -> (Result<Void, Error>) -> Void {
+        func outcome(_ done: @escaping @Sendable (Bool) -> Void) -> (Result<Void, Error>) -> Void {
             { if case .failure = $0 { done(true) } else { done(false) } }
         }
         return [

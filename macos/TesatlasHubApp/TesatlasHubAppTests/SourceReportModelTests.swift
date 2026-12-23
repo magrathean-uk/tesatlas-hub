@@ -4,6 +4,7 @@ import Foundation
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class SourceReportModelTests: XCTestCase {
     private func fixture(_ name: String) throws -> [String: Any] {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()

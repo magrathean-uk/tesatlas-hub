@@ -41,7 +41,7 @@ enum HubTestHost {
     }
 }
 
-protocol HubAppLogging: AnyObject {
+protocol HubAppLogging: AnyObject, Sendable {
     func record(_ name: String,
                 category: String,
                 level: String,
@@ -49,7 +49,8 @@ protocol HubAppLogging: AnyObject {
     func recentText(maximumBytes: Int) -> String
 }
 
-final class HubAppLog: HubAppLogging {
+/// Unchecked: `suspended` and the file are touched under `lock` only, everything else is constant.
+final class HubAppLog: HubAppLogging, @unchecked Sendable {
     static let shared = HubAppLog()
     static let unavailableText = "App diagnostics are unavailable or the log path is unsafe.\n"
 

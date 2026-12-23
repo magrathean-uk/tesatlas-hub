@@ -4,6 +4,7 @@ import AppKit
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class HubDiagnosticsPresentationTests: XCTestCase {
     func testParsesRealReportSectionsWithoutInventingChecks() {
         let report = """
@@ -170,12 +171,13 @@ final class HubDiagnosticsPresentationTests: XCTestCase {
 /// needed and refused) and the collection window with its expiry, read from the running
 /// service. No test opens, activates or orders front a window: the model and the Service
 /// details rows are values, and the controller tests drive command doubles only.
+@MainActor
 final class CollectionStatusTests: XCTestCase {
     private static let expiry: Int64 = 1_800_000_000
     private static let start: Int64 = 1_799_990_000
     private static func text(_ date: Date) -> String { "t\(Int64(date.timeIntervalSince1970))" }
 
-    private static func status(present: Bool = true, storeState: String = "ok",
+    nonisolated private static func status(present: Bool = true, storeState: String = "ok",
                                expiresAt: String = "1800003600", exposure: Bool = false,
                                attention: String? = nil, ready: Bool = true,
                                reason: String? = nil, version: String = HubRelease.bundledVersion) -> String {
@@ -377,7 +379,7 @@ final class CollectionStatusTests: XCTestCase {
 
     // The controller: Status reads `window status` only, and only when it observes it.
 
-    private final class Runner: HubCommandRunning {
+    private final class Runner: HubCommandRunning, @unchecked Sendable {
         private let lock = NSLock()
         private var log: [[String]] = []
         var status: Result<String, Error>
@@ -391,7 +393,7 @@ final class CollectionStatusTests: XCTestCase {
         var names: [String] {
             commands.map { args in args.filter { !$0.hasPrefix("--") && !$0.hasSuffix("config.toml") }.joined(separator: " ") }
         }
-        func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+        func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
             lock.lock(); log.append(arguments); lock.unlock()
             if arguments.contains("window") { completion(window) }
             else if arguments.contains("setup") { completion(setup) }
@@ -618,10 +620,10 @@ final class CollectionStatusTests: XCTestCase {
     """
 
     /// The app's own process executor, with `/bin/cat` standing in for the Hub binary.
-    private final class ExecutorRunner: HubCommandRunning {
+    private final class ExecutorRunner: HubCommandRunning, @unchecked Sendable {
         let statusFile: URL, windowFile: URL
         init(status: URL, window: URL) { statusFile = status; windowFile = window }
-        func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+        func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
             let file = arguments.contains("window") ? windowFile : statusFile
             HubProcessExecutor.run(executable: URL(fileURLWithPath: "/bin/cat"), arguments: [file.path],
                                    timeout: 10, completion: completion)

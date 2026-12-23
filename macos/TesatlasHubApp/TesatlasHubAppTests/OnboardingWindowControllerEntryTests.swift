@@ -18,7 +18,7 @@ extension OnboardingWindowControllerTests {
         /// Alerts that go through `HubUIPresentation` are answered with their second button.
         var presenter = false
         let effect: (WindowOwnerRig) -> Bool
-        let invoke: (OnboardingWindowControllerTests, WindowOwnerRig, _ conflict: @escaping () -> Void) throws -> Void
+        let invoke: (OnboardingWindowControllerTests, WindowOwnerRig, _ conflict: @escaping @Sendable () -> Void) throws -> Void
     }
 
     func assertEntry(_ route: EntryRoute, file: StaticString = #filePath, line: UInt = #line) throws {

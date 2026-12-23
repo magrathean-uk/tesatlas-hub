@@ -6,8 +6,8 @@ import Foundation
 
 // Onboarding checks, logs and the diagnostics report.
 extension HubController {
-    func runOnboardingChecks(expectRunning: Bool,
-                             completion: @escaping (Result<[HubOnboardingCheck], Error>) -> Void) {
+    @MainActor func runOnboardingChecks(expectRunning: Bool,
+                             completion: @escaping @MainActor @Sendable (Result<[HubOnboardingCheck], Error>) -> Void) {
         HubAppLog.shared.record("verification.started", category: "onboarding",
                                 fields: ["expect_running": expectRunning ? "true" : "false"])
         #if DEBUG
@@ -19,7 +19,7 @@ extension HubController {
         // V is acquired for each active verification transaction (its Stop, checks and
         // marker advancement), automatic or a retry.
         guard let op = admit(.verification, phase: "verify", completion: completion) else { return }
-        let finish: (Result<[HubOnboardingCheck], Error>) -> Void = { result in
+        let finish: @Sendable (Result<[HubOnboardingCheck], Error>) -> Void = { result in
             op.finish(result) { outcome in DispatchQueue.main.async { completion(outcome) } }
         }
         if !expectRunning, migrationHandoverState?.historyOnly == true {
@@ -51,7 +51,7 @@ extension HubController {
 
     func performOnboardingChecks(_ op: HubLifecycleOperation,
                                          expectRunning: Bool,
-                                         completion: @escaping (Result<[HubOnboardingCheck], Error>) -> Void) {
+                                         completion: @escaping @Sendable (Result<[HubOnboardingCheck], Error>) -> Void) {
         op.phase("checks")
         if !expectRunning, migrationHandoverState?.historyOnly == true {
             op.run(["--config", configPath.path, "preflight", "--history-only"]) { [self] result in
@@ -80,7 +80,7 @@ extension HubController {
             }
             return
         }
-        let finish: (Result<String, Error>) -> Void = { [self] doctorResult in
+        let finish: @Sendable (Result<String, Error>) -> Void = { [self] doctorResult in
             logs { [self] logText in
               // A fresh takeover never installed the agent, so offline verification accepts a confirmed
               // unloaded job as well as an installed, stopped one. Loaded and unknown states still fail.
@@ -173,9 +173,9 @@ extension HubController {
         return String(line.prefix(160))
     }
 
-    func logs(maximumBytes: Int = 128 * 1024, completion: @escaping (String) -> Void) {
+    func logs(maximumBytes: Int = 128 * 1024, completion: @escaping @MainActor @Sendable (String) -> Void) {
         if previewMode {
-            completion("Preview mode\n\n[INFO] Tesatlas Hub is running in the background.\n[INFO] Vehicle went offline\n[INFO] Position stored\n")
+            onMainThread { completion("Preview mode\n\n[INFO] Tesatlas Hub is running in the background.\n[INFO] Vehicle went offline\n[INFO] Position stored\n") }
             return
         }
         DispatchQueue.global(qos: .utility).async {
@@ -198,7 +198,7 @@ extension HubController {
         }
     }
 
-    func diagnostics() -> [String] {
+    @MainActor func diagnostics() -> [String] {
         snapshot.diagnosticLines + (serviceDiagnostic.map { [Self.serviceDiagnosticLine($0)] } ?? [])
     }
 
@@ -207,7 +207,7 @@ extension HubController {
                        arguments: [message], bundle: bundle)
     }
 
-    func runFullDiagnostics(completion: @escaping (String) -> Void) {
+    @MainActor func runFullDiagnostics(completion: @escaping @MainActor @Sendable (String) -> Void) {
         if previewMode {
             completion("Preview mode\n\n" + supportMetadata() + "\n\n"
                 + snapshot.diagnosticLines.joined(separator: "\n"))
@@ -228,9 +228,9 @@ extension HubController {
         }) else { return }
         // F8-6: a recovery finishes on the service controller's queue, and so can the release of a held child;
         // the report goes to window code, which is main-queue only.
-        let finish: (String) -> Void = { report in
+        let finish: @Sendable (String) -> Void = { report in
             op.settle {
-                if Thread.isMainThread { completion(report) } else { DispatchQueue.main.async { completion(report) } }
+                onMainThread { completion(report) }
             }
         }
         // The pre-pause query only decides whether to pause; the controller holds the
@@ -306,7 +306,7 @@ extension HubController {
     /// The recovery section of a failed pause. A recovery that could not be confirmed
     /// refreshes status and says the Hub did not restart only when status shows it stopped.
     func serviceRecoverySection(_ result: Result<String, Error>,
-                                        completion: @escaping (String) -> Void) {
+                                        completion: @escaping @Sendable (String) -> Void) {
         switch result {
         case let .success(note):
             completion(note.isEmpty ? "" : "\n\n== service recovery ==\n\(note)")
@@ -339,11 +339,11 @@ extension HubController {
     }
 
     func runFullDiagnosticsWhileStopped(_ op: HubLifecycleOperation,
-                                                completion: @escaping (String) -> Void) {
+                                                completion: @escaping @Sendable (String) -> Void) {
         let diagnosticsStarted = Date()
         HubAppLog.shared.record("checks.started", category: "diagnostics")
         let config = ["--config", configPath.path]
-        func section(_ title: String,
+        @Sendable func section(_ title: String,
                      _ result: Result<String, Error>,
                      durationMilliseconds: Int) -> String {
             switch result {
@@ -406,7 +406,7 @@ extension HubController {
         }
     }
 
-    func supportMetadata() -> String {
+    @MainActor func supportMetadata() -> String {
         let bundle = Bundle.main
         let appVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
             ?? "development"

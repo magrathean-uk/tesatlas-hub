@@ -4,6 +4,7 @@ import AppKit
 import XCTest
 @testable import Tesatlas_Hub
 
+@MainActor
 final class FleetOnboardingRecoveryTests: XCTestCase {
     /// M09-T12 replaces the token-paste set-up: the Fleet route's first account step makes this
     /// Hub a Fleet Hub with `interval_seconds = 0` (nothing is polled before the consent page)
@@ -324,7 +325,7 @@ private final class FleetRecoveryEvents {
     func append(_ event: String) { events.append(event) }
 }
 
-private final class FleetRecoveryRunner: HubCommandRunning {
+private final class FleetRecoveryRunner: HubCommandRunning, @unchecked Sendable {
     private let events: FleetRecoveryEvents
     private let event: String
     private let result: Result<String, Error>
@@ -340,7 +341,7 @@ private final class FleetRecoveryRunner: HubCommandRunning {
         self.versionResult = versionResult
     }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         if arguments == ["--version"] {
             events.append("command")
             completion(versionResult ?? result)
@@ -355,14 +356,14 @@ private final class FleetRecoveryRunner: HubCommandRunning {
         completion(result)
     }
 
-    func run(arguments: [String], stdin: String, completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], stdin: String, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, completion: completion)
     }
 
     static let figures = #"{"collectionIntervalSeconds":0,"monthlyCapCents":1000,"pollingSeconds":{"charging":120,"driving":30,"inventory":3600,"online":120,"stateCheck":600,"updating":300},"provider":"fleet","requestsPerDollar":{"data":500,"state":500}}"#
 }
 
-private final class FleetRecoveryService: HubServiceControlling {
+private final class FleetRecoveryService: HubServiceControlling, @unchecked Sendable {
     private let events: FleetRecoveryEvents
     private let state: HubServiceLoadState
     private let stopResult: Result<String, Error>
@@ -379,7 +380,7 @@ private final class FleetRecoveryService: HubServiceControlling {
         self.startResult = startResult
     }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         events.append("service:\(arguments.last ?? "unknown")")
         if arguments.last == "stop" || arguments.last == "pause" {
             completion(stopResult)
@@ -390,12 +391,12 @@ private final class FleetRecoveryService: HubServiceControlling {
         }
     }
     func run(arguments: [String], owner: HubLifecycleToken,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         run(arguments: arguments, completion: completion)
     }
     func restartRecordHeld(by owner: HubLifecycleToken) -> Bool { false }
 
-    func loadedState(completion: @escaping (HubServiceLoadState) -> Void) {
+    func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void) {
         events.append("state")
         completion(state)
     }
@@ -405,8 +406,8 @@ private final class FleetRecoveryService: HubServiceControlling {
     private(set) var releaseCalls = 0
     private(set) var deleteCalls = 0
     var restartDutyOutstanding: Bool { false }
-    func whenRestartDutySettled(_ callback: @escaping () -> Void) { callback() }
-    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping (Result<String, Error>) -> Void) {
+    func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) { callback() }
+    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         events.append("service:recover")
         recoverCalls += 1
         completion(.success(""))
@@ -416,9 +417,9 @@ private final class FleetRecoveryService: HubServiceControlling {
         releaseCalls += 1
     }
 
-    func reconcile(owner: HubLifecycleToken, ensure: @escaping () throws -> HubLaunchAgentChange,
-                   completion: @escaping (HubReconcileOutcome) -> Void) { completion(.completed) }
-    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+    func reconcile(owner: HubLifecycleToken, ensure: @escaping @Sendable () throws -> HubLaunchAgentChange,
+                   completion: @escaping @Sendable (HubReconcileOutcome) -> Void) { completion(.completed) }
+    func deleteHubAndData(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         deleteCalls += 1
         completion(.failure(HubActionError.preview))
     }

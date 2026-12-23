@@ -7,6 +7,7 @@ import XCTest
 /// M09-T05: the migration path's stop gate, encryption-key entry, takeover step, its Retry and
 /// sign-in fallbacks, the finish copy and the Status line, against the M09-T04 CLI contract
 /// (`take-over-source-token`) through a fake runner. No SSH, Docker or Hub binary runs here.
+@MainActor
 final class SourceTakeoverFlowTests: XCTestCase {
     private static let key = "aaaa-bbbb-aaaa-bbbb"
     private static let databasePassword = "fictional-db-password-91c2"
@@ -895,7 +896,7 @@ private final class Events {
 }
 
 /// The M09-T04 contract, faked: `take-over-source-token` answers from `takeoverResults`.
-private final class TakeoverRunner: HubCommandRunning {
+private final class TakeoverRunner: HubCommandRunning, @unchecked Sendable {
     struct Call { let arguments: [String]; let stdin: String? }
     static let report = #"{"status":"taken_over","origin":"source_token","firstRefresh":"next_window","sourceSessionsSeen":0,"sourceNeverMutated":true}"#
     static let compatible = #"{"status":"compatible","reasonCode":"v4_5_compatible_schema","requiredVersion":"4.5.0","sourceSchemaRecognised":true,"schemaSetLabel":"0123456789ab","guidance":"Ready."}"#
@@ -918,7 +919,7 @@ private final class TakeoverRunner: HubCommandRunning {
     var calls: [Call] { lock.lock(); defer { lock.unlock() }; return recorded }
 
     private func answer(_ arguments: [String], stdin: String?,
-                        completion: @escaping (Result<String, Error>) -> Void) {
+                        completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         lock.lock(); recorded.append(Call(arguments: arguments, stdin: stdin)); lock.unlock()
         if arguments.contains("take-over-source-token") {
             events.append("takeover")
@@ -947,28 +948,28 @@ private final class TakeoverRunner: HubCommandRunning {
         }
     }
 
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         answer(arguments, stdin: nil, completion: completion)
     }
 
     func run(arguments: [String], sensitiveInput: HubSensitiveInput,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         let text = sensitiveInput.withBytes { String(decoding: $0, as: UTF8.self) }
         sensitiveInput.wipe()
         answer(arguments, stdin: text, completion: completion)
     }
 
-    func run(arguments: [String], stdin: String, completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], stdin: String, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         answer(arguments, stdin: stdin, completion: completion)
     }
 
-    func run(arguments: [String], onOutputLine: @escaping (String) -> Void,
-             completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], onOutputLine: @escaping @Sendable (String) -> Void,
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         answer(arguments, stdin: nil, completion: completion)
     }
 
     func run(arguments: [String], timeout: TimeInterval,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         answer(arguments, stdin: nil, completion: completion)
     }
 }
@@ -997,27 +998,27 @@ private final class StopChecks {
     }
 }
 
-private final class TakeoverService: HubServiceControlling {
+private final class TakeoverService: HubServiceControlling, @unchecked Sendable {
     private(set) var calls: [String] = []
-    func loadedState(completion: @escaping (HubServiceLoadState) -> Void) { completion(.unloaded) }
+    func loadedState(completion: @escaping @Sendable (HubServiceLoadState) -> Void) { completion(.unloaded) }
     func run(arguments: [String], owner: HubLifecycleToken,
-             completion: @escaping (Result<String, Error>) -> Void) {
+             completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         calls.append(arguments.joined(separator: " "))
         completion(.success(""))
     }
-    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping (Result<String, Error>) -> Void) {
+    func recoverAfterPause(owner: HubLifecycleToken, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         completion(.success(""))
     }
     func releaseRestartRecord(owner: HubLifecycleToken) {}
     func restartRecordHeld(by owner: HubLifecycleToken) -> Bool { false }
     func deleteHubAndData(owner: HubLifecycleToken,
-                          completion: @escaping (Result<HubDataRemovalReport, Error>) -> Void) {
+                          completion: @escaping @Sendable (Result<HubDataRemovalReport, Error>) -> Void) {
         completion(.failure(HubActionError.preview))
     }
-    func reconcile(owner: HubLifecycleToken, ensure: @escaping () throws -> HubLaunchAgentChange,
-                   completion: @escaping (HubReconcileOutcome) -> Void) { completion(.completed) }
+    func reconcile(owner: HubLifecycleToken, ensure: @escaping @Sendable () throws -> HubLaunchAgentChange,
+                   completion: @escaping @Sendable (HubReconcileOutcome) -> Void) { completion(.completed) }
     var restartDutyOutstanding: Bool { false }
-    func whenRestartDutySettled(_ callback: @escaping () -> Void) { callback() }
+    func whenRestartDutySettled(_ callback: @escaping @Sendable () -> Void) { callback() }
 }
 
 private final class Fixture {

@@ -7,6 +7,7 @@ import XCTest
 
 /// The pairing QR in Service details: it decodes to the exact link, and it is dropped
 /// when the invitation is claimed, expires, is dismissed or its window closes.
+@MainActor
 final class HubPairingQRTests: XCTestCase {
     private static let fixtureLink = "teslatlas-hub://pair?endpoint=https%3A%2F%2Ffixture.local%3A8443%2F&pairing_id=00000000-0000-4000-8000-000000000000&secret=fixture-one-time-value&tls_pin=0000000000000000000000000000000000000000000000000000000000000001"
 
@@ -173,6 +174,7 @@ final class HubPairingQRTests: XCTestCase {
     }
 }
 
+@MainActor
 private final class QRBackend: HubMaintenanceBackend {
     var dataDirectory: URL? = nil
     var vehicleNames: [UUID: String] = [:]
@@ -183,17 +185,17 @@ private final class QRBackend: HubMaintenanceBackend {
     func saveBackupSchedule(_ schedule: HubBackupSchedule, password: String?) -> Result<HubBackupSchedule, Error> {
         .success(schedule)
     }
-    func readBackupStatus(completion: @escaping (Result<HubBackupStatus, Error>) -> Void) {
+    func readBackupStatus(completion: @escaping @MainActor @Sendable (Result<HubBackupStatus, Error>) -> Void) {
         completion(.success(HubBackupStatus()))
     }
-    func backUpNow(completion: @escaping (HubBackupRunState) -> Void) {}
-    func listPairedDevices(completion: @escaping (Result<[HubPairedDevice], Error>) -> Void) {
+    func backUpNow(completion: @escaping @MainActor @Sendable (HubBackupRunState) -> Void) {}
+    func listPairedDevices(completion: @escaping @MainActor @Sendable (Result<[HubPairedDevice], Error>) -> Void) {
         completion(.success(devices))
     }
-    func revokeDevice(_ id: UUID, completion: @escaping (Result<Void, Error>) -> Void) {
+    func revokeDevice(_ id: UUID, completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         completion(.success(()))
     }
-    func pairPhone(completion: @escaping (Result<HubPairingInvitation, Error>) -> Void) {
+    func pairPhone(completion: @escaping @MainActor @Sendable (Result<HubPairingInvitation, Error>) -> Void) {
         completion(pairResult)
     }
 }

@@ -22,7 +22,7 @@ struct HubRepairInputAnswer: Equatable {
 /// through the owner-channel repair verbs. Only Hub's own history changes; nothing goes to Tesla.
 final class HistoryRepairsView: NSView {
     typealias ConfirmationPresenter = (NSAlert, NSApplication.ModalResponse) -> NSApplication.ModalResponse
-    typealias InputPresenter = (HubRepairInputRequest) -> HubRepairInputAnswer?
+    typealias InputPresenter = @MainActor (HubRepairInputRequest) -> HubRepairInputAnswer?
 
     private let backend: HubRepairsBackend
     private let mutationAllowed: () -> Bool

@@ -219,7 +219,7 @@ struct HubDataRemovalReport: Equatable {
     static let finalEnableFailedWarning = "final-enable-failed"
 }
 
-protocol HubDataRemoving: AnyObject {
+protocol HubDataRemoving: AnyObject, Sendable {
     /// Read-only: refuses with the exact specification text.
     func check() throws -> HubDataRemovalPlan
     func delete(_ plan: HubDataRemovalPlan) -> HubDataRemovalReport
@@ -250,11 +250,11 @@ enum HubProductionEffects {
     /// seams (the real ones by default), so the synchronise and the re-read decide success.
     static func preferencesClearer(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        effect: ((String) -> Bool)? = nil,
-        remove: @escaping (String) -> Void = HubProductionEffects.removePreferencesDomain,
-        synchronize: @escaping (String) -> Bool = HubProductionEffects.synchronizePreferencesDomain,
-        keysLeft: @escaping (String) -> [String]? = HubProductionEffects.preferencesKeysLeft
-    ) -> (String) -> Bool {
+        effect: (@Sendable (String) -> Bool)? = nil,
+        remove: @escaping @Sendable (String) -> Void = HubProductionEffects.removePreferencesDomain,
+        synchronize: @escaping @Sendable (String) -> Bool = HubProductionEffects.synchronizePreferencesDomain,
+        keysLeft: @escaping @Sendable (String) -> [String]? = HubProductionEffects.preferencesKeysLeft
+    ) -> @Sendable (String) -> Bool {
         { domain in
             guard !HubTestHost.isXCTest(environment: environment) else { return true }
             if let effect { return effect(domain) }
@@ -289,10 +289,10 @@ enum HubProductionEffects {
 
     static func staleImportCleaner(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        effect: @escaping () -> SourceServerImporter.StaleTemporaryCleanup = {
+        effect: @escaping @Sendable () -> SourceServerImporter.StaleTemporaryCleanup = {
             SourceServerImporter.cleanupStaleTemporaryDirectoriesReporting()
         }
-    ) -> () -> SourceServerImporter.StaleTemporaryCleanup {
+    ) -> @Sendable () -> SourceServerImporter.StaleTemporaryCleanup {
         {
             guard !HubTestHost.isXCTest(environment: environment) else { return .init() }
             return effect()
@@ -301,7 +301,7 @@ enum HubProductionEffects {
 
     static func appReveal(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        effect: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+        effect: @escaping @Sendable (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
     ) -> (URL) -> Void {
         { url in
             guard !HubTestHost.isXCTest(environment: environment) else { return }
@@ -311,8 +311,8 @@ enum HubProductionEffects {
 
     static func terminator(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        effect: @escaping () -> Void = { NSApp.terminate(nil) }
-    ) -> () -> Void {
+        effect: @escaping @MainActor () -> Void = { NSApp.terminate(nil) }
+    ) -> @MainActor () -> Void {
         {
             guard !HubTestHost.isXCTest(environment: environment) else { return }
             effect()
@@ -321,8 +321,8 @@ enum HubProductionEffects {
 
     static func terminationReply(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        effect: @escaping (Bool) -> Void = { NSApp.reply(toApplicationShouldTerminate: $0) }
-    ) -> (Bool) -> Void {
+        effect: @escaping @MainActor (Bool) -> Void = { NSApp.reply(toApplicationShouldTerminate: $0) }
+    ) -> @MainActor (Bool) -> Void {
         { shouldTerminate in
             guard !HubTestHost.isXCTest(environment: environment) else { return }
             effect(shouldTerminate)
@@ -332,10 +332,10 @@ enum HubProductionEffects {
 
 /// The three preferences primitives the clearing composes: remove the domain, synchronise
 /// it, and re-read what keys it still holds.
-struct HubPreferencesPrimitives {
-    var remove: (String) -> Void
-    var synchronize: (String) -> Bool
-    var keysLeft: (String) -> [String]?
+struct HubPreferencesPrimitives: Sendable {
+    var remove: @Sendable (String) -> Void
+    var synchronize: @Sendable (String) -> Bool
+    var keysLeft: @Sendable (String) -> [String]?
 
     static let production = HubPreferencesPrimitives(
         remove: HubProductionEffects.removePreferencesDomain,
@@ -346,27 +346,27 @@ struct HubPreferencesPrimitives {
 final class HubDataRemover: HubDataRemoving {
     private let home: URL
     private let bundleIdentifier: String
-    private let suspendAppLog: () -> Void
-    private let cleanStaleImports: () -> SourceServerImporter.StaleTemporaryCleanup
-    private let clearPreferences: (String) -> Bool
-    private let logWarning: (String) -> Void
+    private let suspendAppLog: @Sendable () -> Void
+    private let cleanStaleImports: @Sendable () -> SourceServerImporter.StaleTemporaryCleanup
+    private let clearPreferences: @Sendable (String) -> Bool
+    private let logWarning: @Sendable (String) -> Void
     private let environment: [String: String]
     private let realHome: URL
-    private let afterOpeningComponent: ((String) -> Void)?
-    private let beforeRemovingDirectory: ((String) -> Void)?
+    private let afterOpeningComponent: (@Sendable (String) -> Void)?
+    private let beforeRemovingDirectory: (@Sendable (String) -> Void)?
     private let owner: uid_t
 
     init(home: URL,
          bundleIdentifier: String,
-         suspendAppLog: @escaping () -> Void,
-         cleanStaleImports: @escaping () -> SourceServerImporter.StaleTemporaryCleanup,
-         clearPreferences: @escaping (String) -> Bool,
-         logWarning: @escaping (String) -> Void = { _ in },
+         suspendAppLog: @escaping @Sendable () -> Void,
+         cleanStaleImports: @escaping @Sendable () -> SourceServerImporter.StaleTemporaryCleanup,
+         clearPreferences: @escaping @Sendable (String) -> Bool,
+         logWarning: @escaping @Sendable (String) -> Void = { _ in },
          environment: [String: String] = ProcessInfo.processInfo.environment,
          realHome: URL = HubTestHost.defaultRealHome(),
          owner: uid_t = getuid(),
-         afterOpeningComponent: ((String) -> Void)? = nil,
-         beforeRemovingDirectory: ((String) -> Void)? = nil) {
+         afterOpeningComponent: (@Sendable (String) -> Void)? = nil,
+         beforeRemovingDirectory: (@Sendable (String) -> Void)? = nil) {
         self.home = home
         self.bundleIdentifier = bundleIdentifier
         self.suspendAppLog = suspendAppLog
@@ -390,8 +390,8 @@ final class HubDataRemover: HubDataRemoving {
                            bundleIdentifier: String? = Bundle.main.bundleIdentifier,
                            effectsEnvironment: [String: String] = ProcessInfo.processInfo.environment,
                            preferences: HubPreferencesPrimitives = .production,
-                           staleImportEffect: (() -> SourceServerImporter.StaleTemporaryCleanup)? = nil,
-                           suspendAppLog: @escaping () -> Void = { HubAppLog.shared.suspend() }) -> HubDataRemover {
+                           staleImportEffect: (@Sendable () -> SourceServerImporter.StaleTemporaryCleanup)? = nil,
+                           suspendAppLog: @escaping @Sendable () -> Void = { HubAppLog.shared.suspend() }) -> HubDataRemover {
         HubDataRemover(home: home,
                        bundleIdentifier: bundleIdentifier ?? "",
                        suspendAppLog: suspendAppLog,

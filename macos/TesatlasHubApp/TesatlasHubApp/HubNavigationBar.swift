@@ -149,6 +149,7 @@ final class HubNavigationBar: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
+@MainActor
 final class HubMainToolbar: NSObject, NSToolbarDelegate {
     private enum Item { static let navigation = NSToolbarItem.Identifier("hub.toolbar.navigation") }
     private let navigationBar: HubNavigationBar
@@ -193,6 +194,7 @@ final class HubMainToolbar: NSObject, NSToolbarDelegate {
 
 /// Keeps onboarding in the same native titlebar geometry as the ready app while
 /// reserving the navigation area without exposing destinations before setup.
+@MainActor
 final class HubOnboardingToolbar: NSObject, NSToolbarDelegate {
     private enum Item { static let placeholder = NSToolbarItem.Identifier("hub.toolbar.onboarding") }
     private let placeholder = NSView()
@@ -300,6 +302,7 @@ private final class HubPageRowView: HubStatusRowView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
+@MainActor
 private func hubGroupedCard(_ rows: [NSView]) -> NSView {
     let card = HubCardView()
     let stack = NSStackView()

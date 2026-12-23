@@ -10,11 +10,11 @@ private func sourceReportFixture(_ name: String) throws -> String {
     return try String(contentsOf: url, encoding: .utf8)
 }
 
-private final class SourceReportRunner: HubCommandRunning {
+private final class SourceReportRunner: HubCommandRunning, @unchecked Sendable {
     let result: Result<String, Error>
     private(set) var calls: [[String]] = []
     init(_ result: Result<String, Error>) { self.result = result }
-    func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+    func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         calls.append(arguments)
         completion(result)
     }

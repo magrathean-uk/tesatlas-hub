@@ -6,13 +6,13 @@ import Foundation
 
 // History imports: the source check, the migration run and its crash recovery.
 extension HubController {
-    func checkSourceCompatibility(source: String,
+    @MainActor func checkSourceCompatibility(source: String,
                                      carID: String,
                                      passwordFile: String,
                                      acceptSchemaEvidence: Bool,
                                      historyOnly: Bool = false,
                                      prepareHistoryProfile: Bool = false,
-                                     completion: @escaping (Result<HubSourceCheckResult, Error>) -> Void) {
+                                     completion: @escaping @MainActor @Sendable (Result<HubSourceCheckResult, Error>) -> Void) {
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
         // Pure validation first: it writes nothing and launches nothing.
         let arguments: [String]
@@ -76,7 +76,7 @@ extension HubController {
     func runCompatibilityCheck(_ op: HubLifecycleOperation,
                                        arguments: [String],
                                        historyOnly: Bool,
-                                       completion: @escaping (Result<HubSourceCheckResult, Error>) -> Void) {
+                                       completion: @escaping @Sendable (Result<HubSourceCheckResult, Error>) -> Void) {
         op.run(arguments) { result in
             DispatchQueue.main.async {
                 switch result {
@@ -101,13 +101,13 @@ extension HubController {
         }
     }
 
-    func importSourceOnline(source: String,
+    @MainActor func importSourceOnline(source: String,
                                carID: String,
                                passwordFile: String,
                                acceptSchemaEvidence: Bool,
                                awaitingTakeover: Bool = false,
-                               progress: @escaping (HubMigrationProgress) -> Void = { _ in },
-                               completion: @escaping (Result<Void, Error>) -> Void) {
+                               progress: @escaping @MainActor @Sendable (HubMigrationProgress) -> Void = { _ in },
+                               completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         HubAppLog.shared.record("import.requested", category: "history_import",
                                 fields: ["capture_mode": "online_snapshot"])
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
@@ -160,12 +160,12 @@ extension HubController {
         }
     }
 
-    func importSourceHistoryOnlyOnline(source: String,
+    @MainActor func importSourceHistoryOnlyOnline(source: String,
                                           carID: String,
                                           passwordFile: String,
                                           acceptSchemaEvidence: Bool,
-                                          progress: @escaping (HubMigrationProgress) -> Void = { _ in },
-                                          completion: @escaping (Result<Void, Error>) -> Void) {
+                                          progress: @escaping @MainActor @Sendable (HubMigrationProgress) -> Void = { _ in },
+                                          completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
         let checkArguments: [String]
         do {
@@ -207,12 +207,12 @@ extension HubController {
     /// A durable recovery record, written before anything is paused, makes a run lost
     /// to a crash or force quit recoverable at the next launch. The Hub's own sign-in
     /// and the data it collected in its windows are kept; no handover gate is written.
-    func importHistoryAfterWindows(source: String,
+    @MainActor func importHistoryAfterWindows(source: String,
                                    carID: String,
                                    passwordFile: String,
                                    acceptSchemaEvidence: Bool,
-                                   progress: @escaping (HubMigrationProgress) -> Void = { _ in },
-                                   completion: @escaping (Result<Void, Error>) -> Void) {
+                                   progress: @escaping @MainActor @Sendable (HubMigrationProgress) -> Void = { _ in },
+                                   completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         HubAppLog.shared.record("import.requested", category: "history_import",
                                 fields: ["capture_mode": "after_windows"])
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
@@ -271,13 +271,13 @@ extension HubController {
                                        carID: String,
                                        passwordFile: String,
                                        importConfig: String,
-                                       progress: @escaping (HubMigrationProgress) -> Void,
-                                       completion: @escaping (Result<Void, Error>) -> Void) {
-        let finish: (Result<Void, Error>) -> Void = { result in
+                                       progress: @escaping @MainActor @Sendable (HubMigrationProgress) -> Void,
+                                       completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
+        let finish: @Sendable (Result<Void, Error>) -> Void = { result in
             DispatchQueue.main.async { completion(result) }
         }
         let installed = isServiceInstalled
-        let begin = { [self] (wasLoaded: Bool) in
+        let begin: @Sendable (Bool) -> Void = { [self] wasLoaded in
             // The obligation is durable before the service is touched.
             do {
                 try writeImportRecovery(newImportRecoveryRecord(serviceWasLoaded: wasLoaded))
@@ -325,8 +325,8 @@ extension HubController {
                                        source: String,
                                        carID: String,
                                        passwordFile: String,
-                                       progress: @escaping (HubMigrationProgress) -> Void,
-                                       completion: @escaping (Result<Void, Error>) -> Void) {
+                                       progress: @escaping @MainActor @Sendable (HubMigrationProgress) -> Void,
+                                       completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         let arguments = ["--config", importConfigPath.path, "migrate",
                          "--source", source, "--car-id", carID,
                          "--postgres-password-file", passwordFile,
@@ -352,7 +352,7 @@ extension HubController {
                     )))
                     return
                 }
-                self.lastImportSummary = HubImportSummary.parse(output: output)
+                onMainThread { self.lastImportSummary = HubImportSummary.parse(output: output) }
                 HubAppLog.shared.record("import.completed", category: "history_import",
                                         fields: ["capture_mode": "after_windows"])
                 completion(.success(()))
@@ -373,12 +373,12 @@ extension HubController {
                                           outcome: Result<Void, Error>,
                                           wasLoaded: Bool,
                                           importRan: Bool = true,
-                                          finish: @escaping (Result<Void, Error>) -> Void) {
+                                          finish: @escaping @Sendable (Result<Void, Error>) -> Void) {
         if var record = pendingImportRecovery {
             record.phase = "restart"
             try? writeImportRecovery(record)
         }
-        let report: (Error?) -> Void = { [self] restartError in
+        let report: @Sendable (Error?) -> Void = { [self] restartError in
             if let restartError {
                 HubAppLog.shared.record("import.restart.unconfirmed", category: "history_import",
                                         level: "ERROR",
@@ -423,7 +423,7 @@ extension HubController {
 
     /// The installed Hub's process serves the configuration on disk on its listener
     /// (`serving-check`); valid between collection windows. Nil when confirmed.
-    func confirmServing(_ op: HubLifecycleOperation, completion: @escaping (Error?) -> Void) {
+    func confirmServing(_ op: HubLifecycleOperation, completion: @escaping @Sendable (Error?) -> Void) {
         op.phase("confirm")
         op.run(Self.servingCheckArguments(configPath: configPath)) { result in
             switch result {
@@ -566,7 +566,7 @@ extension HubController {
     /// keeps the record for the next launch or Start Hub and is shown as a service
     /// diagnostic. A record that cannot be trusted starts nothing: it is reported and
     /// the service is left as it is.
-    func recoverInterruptedImport(completion: (() -> Void)? = nil) {
+    func recoverInterruptedImport(completion: (@Sendable () -> Void)? = nil) {
         guard !previewMode, developmentConfiguration == nil else {
             completion?()
             return
@@ -592,7 +592,7 @@ extension HubController {
         HubAppLog.shared.record("import.recovery.started", category: "history_import",
                                 fields: ["phase": record.phase])
         try? Self.removeDurably(importConfigPath)
-        let done: (Error?) -> Void = { [self] error in
+        let done: @Sendable (Error?) -> Void = { [self] error in
             if let error {
                 recordServiceDiagnostic(HubActionError.commandFailed(
                     HubL10n.format("hub.importAfterWindows.recoveryFailed", fallback: "An earlier import was interrupted and Hub could not be confirmed running again: %1$@ Choose Start Hub.", arguments: [HubActionError.settingQuiescenceAside(error).localizedDescription])
@@ -730,8 +730,8 @@ extension HubController {
                                         passwordFile: String,
                                         historyOnly: Bool,
                                         awaitingTakeover: Bool = false,
-                                        progress: @escaping (HubMigrationProgress) -> Void,
-                                        completion: @escaping (Result<Void, Error>) -> Void) {
+                                        progress: @escaping @MainActor @Sendable (HubMigrationProgress) -> Void,
+                                        completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
         // A takeover past its import is durable: a new import must not overwrite its marker.
         if let phase = migrationHandoverState?.phase,
            phase == .awaitingVerification || phase == .awaitingHandover {
@@ -775,17 +775,17 @@ extension HubController {
                          "--online-snapshot",
                          "--accept-schema-evidence"]
             + (historyOnly ? ["--history-only"] : [])
-        let finish: (Result<Void, Error>) -> Void = { result in
+        let finish: @Sendable (Result<Void, Error>) -> Void = { result in
             DispatchQueue.main.async { completion(result) }
         }
-        let abortBeforeImport: (Error) -> Void = { [self] error in
+        let abortBeforeImport: @Sendable (Error) -> Void = { [self] error in
             finish(.failure(recoverFailedImport(error, originalConfig: originalConfig,
                                                 earlierHandover: earlierHandover)))
         }
-        let failStartedImport: (Error) -> Void = { error in
+        let failStartedImport: @Sendable (Error) -> Void = { error in
             finish(.failure(Self.migrationStoppedError(error)))
         }
-        let runImport = { [self] in
+        let runImport: @Sendable () -> Void = { [self] in
             op.phase("migrate")
             let diagnostics = HubMigrationProgressDiagnostics()
             let progressDelivery = HubMigrationProgressDelivery()
@@ -817,7 +817,7 @@ extension HubController {
                                                       previousProvider: previousProvider,
                                                       historyOnly: historyOnly)
                         )
-                        lastImportSummary = HubImportSummary.parse(output: output)
+                        onMainThread { self.lastImportSummary = HubImportSummary.parse(output: output) }
                         HubAppLog.shared.record("import.completed", category: "history_import",
                                                 fields: durationFields.merging(
                                                     ["handover": "awaiting_verification"]
@@ -909,11 +909,11 @@ extension HubController {
         }
     }
 
-    func importSource(source: String,
+    @MainActor func importSource(source: String,
                          carID: String,
                          passwordFile: String,
                          acceptSchemaEvidence: Bool,
-                         completion: @escaping (Result<Void, Error>) -> Void) {
+                         completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void) {
         guard !previewMode else { completion(.failure(HubActionError.preview)); return }
         guard acceptSchemaEvidence else {
             completion(.failure(HubActionError.commandFailed(

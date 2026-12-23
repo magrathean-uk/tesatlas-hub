@@ -5,14 +5,15 @@ import XCTest
 
 /// A Hub that this app paused is started again, also when the app dies in between. The
 /// launchd state is scripted; "another launch" is a new controller over the same folder.
+@MainActor
 final class HubOwedRestartTests: XCTestCase {
     /// Answers every command except the held ones, whose answer never comes.
-    private final class Runner: HubCommandRunning {
+    private final class Runner: HubCommandRunning, @unchecked Sendable {
         var held: Set<String> = []
         var results: [String: Result<String, Error>] = [:]
         private(set) var commands: [String] = []
 
-        func run(arguments: [String], completion: @escaping (Result<String, Error>) -> Void) {
+        func run(arguments: [String], completion: @escaping @Sendable (Result<String, Error>) -> Void) {
             let command = arguments.first { !$0.hasPrefix("-") && !$0.hasSuffix("config.toml") } ?? ""
             commands.append(command)
             guard !held.contains(command) else { return }

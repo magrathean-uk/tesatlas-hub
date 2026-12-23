@@ -864,7 +864,7 @@ extension OnboardingWindowController {
         HubAppLog.shared.record("fleet_setup.service_start_requested", category: "account")
         setBusy(true, message: HubL10n.text("hub.fleetSetup.busy.start", fallback: "Starting Hub…"), operation: .fleet)
         controller.startHub { [weak self] result in
-            let deliver = {
+            onMainThread {
                 guard let self else { return }
                 self.setBusy(false)
                 switch result {
@@ -872,7 +872,6 @@ extension OnboardingWindowController {
                 case let .failure(error): self.showInlineError(error.localizedDescription)
                 }
             }
-            if Thread.isMainThread { deliver() } else { DispatchQueue.main.async(execute: deliver) }
         }
     }
 
