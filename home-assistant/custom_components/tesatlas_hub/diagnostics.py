@@ -47,6 +47,8 @@ async def async_get_config_entry_diagnostics(
             {
                 "available": coordinator.last_update_success,
                 "protocol_version": snapshot.info.protocol_version,
+                "advertised_profile": snapshot.info.advertised_profile,
+                "hub_version": snapshot.info.hub_version,
                 "capabilities": sorted(snapshot.info.capabilities),
                 "vehicle_count": len(snapshot.vehicles),
                 "current_read_failure_count": sum(
@@ -60,6 +62,8 @@ async def async_get_config_entry_diagnostics(
         runtime.update(
             {
                 "protocol_version": None,
+                "advertised_profile": None,
+                "hub_version": None,
                 "capabilities": [],
                 "vehicle_count": 0,
                 "current_read_failure_count": 0,

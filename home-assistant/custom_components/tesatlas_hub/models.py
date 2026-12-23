@@ -26,6 +26,8 @@ class HubInfo:
     name: str
     protocol_version: str
     capabilities: frozenset[str] = field(default_factory=frozenset)
+    advertised_profile: str | None = None
+    hub_version: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
