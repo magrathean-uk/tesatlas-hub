@@ -132,10 +132,7 @@ fn verify_physical_publication_file_2_2(
     if output.written != metadata.uncompressed_bytes {
         return Err(invalid("physical publication pack decoded length is invalid"));
     }
-    output
-        .file
-        .sync_all()
-        .map_err(ProjectionPackError::SyncCompressed)?;
+    // The scratch copy is only read back below, so it needs no flush to disk.
     drop(output);
     verify_projection_sqlite_2_2_publication_identity(sqlite.path(), metadata, manifest, binding)
 }
@@ -237,11 +234,21 @@ fn publish_immutable(
     crate::durability_fault::check(crate::durability_fault::DurabilityFaultPoint::PackFinalInstall)
         .map_err(ProjectionPackError::Durability)?;
     crate::platform::file_attempts::note(final_path);
+    let mut replaced = false;
     let ownership = match fs::hard_link(&temporary_path, final_path) {
         Ok(()) => ProjectionPackOwnership::Created,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            verify_file(metadata, final_path, limits)
-                .map(|_| ProjectionPackOwnership::ReusedExisting)?
+            // The name promises exactly the bytes just verified. A file of
+            // that name that does not hold them was damaged on disk, so it is
+            // replaced in one step; a catalogue row may name it, so the
+            // caller gets no right to remove it.
+            if let Err(damage) = verify_file(metadata, final_path, limits) {
+                crate::platform::file_attempts::note(final_path);
+                fs::rename(&temporary_path, final_path).map_err(|_| damage)?;
+                tracing::warn!(pack = %metadata.sha256, "a damaged pack file was replaced with a verified copy");
+                replaced = true;
+            }
+            ProjectionPackOwnership::ReusedExisting
         }
         Err(source) => Err(ProjectionPackError::Publish {
             path: final_path.to_path_buf(),
@@ -268,6 +275,21 @@ fn publish_immutable(
                 source: Box::new(error),
             },
             ProjectionPackOwnership::ReusedExisting => error,
+        });
+    }
+    if replaced {
+        // The staging name moved to the final one: nothing is left to unlink.
+        temporary.mark_removed();
+        let cleanup_state = match sync_parent_directory(&temporary_path) {
+            Ok(_) => ProjectionPackCleanupState::Complete,
+            Err(source) => {
+                tracing::warn!(%source, path = %temporary_path.display(), "pack committed with staging directory sync pending");
+                ProjectionPackCleanupState::PendingStartupRepair
+            }
+        };
+        return Ok(ImmutablePublication {
+            ownership,
+            cleanup_state,
         });
     }
     // Once a final content name exists (or a verified identical object was

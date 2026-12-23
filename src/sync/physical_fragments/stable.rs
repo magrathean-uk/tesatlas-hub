@@ -25,10 +25,17 @@
 //! Each month holds the rows whose own date falls in it: a drive or charging
 //! process by its start, a position by its date, a state or update by its
 //! start. A charge follows its charging process.
+//!
+//! A month chunk whose inputs did not change since the last build is not
+//! built again: [`StableChunkReuse`] names the stored pack those inputs gave.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 
 use super::*;
+use crate::{db::StableChunkInput, protocol::Sha256Digest};
 
 #[cfg(test)]
 #[path = "stable_tests.rs"]
@@ -128,8 +135,45 @@ fn stable_pack_id(vehicle_id: Uuid, month: Month, stream: Stream, part: u32) -> 
     )
 }
 
+/// The month chunks of the vehicle's last stable build, by what each was built
+/// from. An entry is only a hint: the pack it names is read in full before it
+/// is taken, and a missing or damaged one is built again.
+#[derive(Debug, Default)]
+pub(crate) struct StableChunkReuse {
+    content_dir: PathBuf,
+    chunks: HashMap<Sha256Digest, StableChunkInput>,
+}
+
+impl StableChunkReuse {
+    /// `content_dir` is the shared `packs/sha256` directory.
+    pub(crate) fn new(content_dir: PathBuf, chunks: Vec<StableChunkInput>) -> Self {
+        Self {
+            content_dir,
+            chunks: chunks.into_iter().map(|chunk| (chunk.input, chunk)).collect(),
+        }
+    }
+
+    fn existing(
+        &self,
+        writer: &ProjectionPackWriter,
+        request: &ProjectionPackRequestV2_2<'_>,
+        input: Sha256Digest,
+    ) -> Option<BuiltProjectionPack> {
+        let chunk = self.chunks.get(&input)?;
+        writer.existing_stable_physical_chunk_2_2(
+            request,
+            self.content_dir.join(format!("{}.sqlite.zst", chunk.sha256)),
+            chunk.sha256,
+            chunk.compressed_bytes,
+            chunk.uncompressed_bytes,
+        )
+    }
+}
+
 struct StableFlusher<'a> {
     writer: &'a ProjectionPackWriter,
+    reuse: &'a StableChunkReuse,
+    inputs: Vec<StableChunkInput>,
     binding: &'a ProjectionBinding,
     snapshot_id: Uuid,
     sequence: SequenceRange,
@@ -165,16 +209,40 @@ impl ChunkFlush for StableFlusher<'_> {
             sequence: self.sequence,
             snapshot: &snapshot,
         };
-        let built = self.writer.write_stable_physical_chunk_2_2(&request)?;
+        crate::runtime::operator::authority::HandbackBuildStop::check()
+            .map_err(ProjectionPackError::Compress)?;
+        // The one small roots chunk is always built: the car row holds a
+        // plain float, whose text form does not tell every value apart.
+        let input = match stream {
+            Stream::Roots => None,
+            _ => Some(self.writer.stable_chunk_input_digest(&request)?),
+        };
+        let existing = input.and_then(|input| self.reuse.existing(self.writer, &request, input));
+        let built = match existing {
+            Some(existing) => existing,
+            None => self.writer.write_stable_physical_chunk_2_2(&request)?,
+        };
         if built.metadata.compressed_bytes > profile_limits.max_compressed_pack_bytes {
             let mut rejected = vec![built];
             cleanup_chunks(&mut rejected);
             return Err(SourceDbPhysicalFragmentError::PackExceedsProfileLimit);
         }
-        if let Err(error) = built.verify_with_limits(profile_limits) {
+        // The writer has verified these bytes against its own limits; only
+        // another profile needs a second read.
+        if self.writer.limits() != profile_limits
+            && let Err(error) = built.verify_with_limits(profile_limits)
+        {
             let mut rejected = vec![built];
             cleanup_chunks(&mut rejected);
             return Err(error.into());
+        }
+        if let Some(input) = input {
+            self.inputs.push(StableChunkInput {
+                input,
+                sha256: built.metadata.sha256,
+                compressed_bytes: built.metadata.compressed_bytes,
+                uncompressed_bytes: built.metadata.uncompressed_bytes,
+            });
         }
         self.built.push(((month, stream, this_part), built));
         Ok(())
@@ -282,6 +350,32 @@ pub fn write_staged_physical_stable_snapshot_v3_with_limits(
     cursor_key: &CursorKey,
     limits: SourceDbPhysicalFragmentLimits,
 ) -> Result<StagedPhysicalProjectionV3, SourceDbPhysicalFragmentError> {
+    write_staged_physical_stable_snapshot_v3_with_reuse(
+        stage,
+        writer,
+        binding,
+        snapshot_id,
+        sequence,
+        cursor_key,
+        limits,
+        &StableChunkReuse::default(),
+    )
+}
+
+/// As [`write_staged_physical_stable_snapshot_v3_with_limits`], taking each
+/// month chunk `reuse` still holds instead of building it. The chunks and
+/// their bytes are the same either way.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_staged_physical_stable_snapshot_v3_with_reuse(
+    stage: &SourceDbStage,
+    writer: &ProjectionPackWriter,
+    binding: ProjectionBinding,
+    snapshot_id: Uuid,
+    sequence: SequenceRange,
+    cursor_key: &CursorKey,
+    limits: SourceDbPhysicalFragmentLimits,
+    reuse: &StableChunkReuse,
+) -> Result<StagedPhysicalProjectionV3, SourceDbPhysicalFragmentError> {
     let PhysicalStagePreflight {
         roots,
         relations,
@@ -290,6 +384,8 @@ pub fn write_staged_physical_stable_snapshot_v3_with_limits(
     } = preflight_physical_stage(stage, &binding, snapshot_id, sequence, limits)?;
     let mut flusher = StableFlusher {
         writer,
+        reuse,
+        inputs: Vec::new(),
         binding: &binding,
         snapshot_id,
         sequence,
@@ -303,6 +399,7 @@ pub fn write_staged_physical_stable_snapshot_v3_with_limits(
         flusher.cleanup();
         return Err(error);
     }
+    let inputs = std::mem::take(&mut flusher.inputs);
     let mut ordered = std::mem::take(&mut flusher.built);
     ordered.sort_by_key(|(key, _)| *key);
     let mut chunks = Vec::with_capacity(ordered.len());
@@ -317,14 +414,16 @@ pub fn write_staged_physical_stable_snapshot_v3_with_limits(
         pack.metadata.ordinal = ordinal;
         chunks.push(pack);
     }
-    finish_signed_candidate(
+    let mut candidate = finish_signed_candidate(
         chunks,
         binding,
         snapshot_id,
         sequence,
         cursor_key,
         logical_source_rows,
-    )
+    )?;
+    candidate.stable_inputs = inputs;
+    Ok(candidate)
 }
 
 fn stream_stable_groups(

@@ -10,10 +10,39 @@ enum PhysicalV3AdmissionVisibility {
     Served,
 }
 
+/// A vehicle's current physical head in the catalogue, and the first of its
+/// packs whose file is missing or does not hold the named bytes.
+struct StoredPhysicalV3Head {
+    admission: PendingPhysicalV3Admission,
+    /// Whether the asked visibility lets a client see it.
+    visible: bool,
+    damaged_pack: Option<Sha256Digest>,
+}
+
+/// What a new physical head is published over.
+pub(crate) struct PhysicalV3PublicationBase {
+    pub(crate) state: PhysicalV3PublicationState,
+    /// Whether every pack of the current head is in place and verifies. When
+    /// it is not, the new head replaces the current one without a changed set.
+    pub(crate) intact: bool,
+}
+
+/// The refusal of a head with a missing or damaged pack. The log names the
+/// pack and the remedy, which the error, shared with a catalogue that
+/// contradicts itself, cannot.
+fn physical_v3_head_pack_damaged(pack: Sha256Digest) -> StoreError {
+    tracing::warn!(%pack, "a pack file of the current physical head is missing or damaged; an import or a hand-back publishes the head again");
+    StoreError::PhysicalV3AdmissionConflict
+}
+
 /// The verified replacement and its predecessor. Writing it does not commit the
 /// caller's transaction, so the same admission can accompany a history commit.
 struct PreparedPhysicalV3Rotation {
     prior: PendingPhysicalV3Admission,
+    /// Whether the prior head stays for a rebase. One with a missing or
+    /// damaged pack does not: it cannot be served in full, and its rows would
+    /// make every backup fail until they expire.
+    retain_prior: bool,
     next: PendingPhysicalV3Admission,
     retained_at_ms: i64,
     expires_at_ms: i64,
@@ -76,6 +105,7 @@ fn physical_v3_expiry(retained_at_ms: i64) -> Result<i64, StoreError> {
 impl PreparedPhysicalV3Rotation {
     fn new(
         prior: PendingPhysicalV3Admission,
+        retain_prior: bool,
         next: PendingPhysicalV3Admission,
         retained_at_ms: i64,
         expires_at_ms: i64,
@@ -89,7 +119,7 @@ impl PreparedPhysicalV3Rotation {
         {
             return Err(StoreError::PhysicalV3AdmissionInvalid);
         }
-        Ok(Self { prior, next, retained_at_ms, expires_at_ms })
+        Ok(Self { prior, retain_prior, next, retained_at_ms, expires_at_ms })
     }
 
     fn write(
@@ -112,12 +142,14 @@ impl PreparedPhysicalV3Rotation {
         if stored_snapshot.as_deref() != Some(self.prior.snapshot_id.to_string().as_str()) {
             return Err(StoreError::PhysicalV3AdmissionConflict);
         }
-        insert_retained_physical_v3_admission(
-            transaction,
-            &self.prior,
-            self.retained_at_ms,
-            self.expires_at_ms,
-        )?;
+        if self.retain_prior {
+            insert_retained_physical_v3_admission(
+                transaction,
+                &self.prior,
+                self.retained_at_ms,
+                self.expires_at_ms,
+            )?;
+        }
         transaction
             .execute(
                 "DELETE FROM pending_physical_v3_admissions WHERE vehicle_id = ?1",
@@ -125,7 +157,8 @@ impl PreparedPhysicalV3Rotation {
             )
             .map_err(StoreError::PublishManifest)?;
         insert_pending_physical_v3_admission(transaction, &self.next, serve_state)?;
-        if let Some(delta) = delta {
+        // A changed set applies to a retained prior head only.
+        if let Some(delta) = delta.filter(|_| self.retain_prior) {
             insert_physical_v3_delta_transition(transaction, &self.prior, &self.next, delta, packs_dir)?;
         }
         Ok(())
@@ -162,10 +195,14 @@ impl HubStore {
         use crate::physical_publication::{PhysicalV3Publication, PhysicalV3PublicationKind as Kind};
         let admission = self.validate_physical_v3_candidate(candidate)?;
         let rotation = if let Some(sequence) = prior_sequence {
-            let prior = self.unserved_physical_v3_control_admission_for_vehicle(admission.vehicle_id)?
-                .filter(|prior| prior.head_sequence == sequence)
+            let prior = self
+                .stored_physical_v3_head(admission.vehicle_id, false, PhysicalV3AdmissionVisibility::PublicMarker)?
+                .filter(|prior| prior.admission.head_sequence == sequence)
                 .ok_or(StoreError::PhysicalV3AdmissionConflict)?;
-            Some(PreparedPhysicalV3Rotation::new(prior, admission.clone(), now_ms, physical_v3_expiry(now_ms)?)?)
+            let retain_prior = prior.damaged_pack.is_none() && !candidate.replaces_damaged_head();
+            Some(PreparedPhysicalV3Rotation::new(
+                prior.admission, retain_prior, admission.clone(), now_ms, physical_v3_expiry(now_ms)?,
+            )?)
         } else {
             None
         };
@@ -376,15 +413,19 @@ impl HubStore {
         let expires_at_ms = physical_v3_expiry(retained_at_ms)?;
         let next = self.validate_physical_v3_candidate(candidate)?;
         // The split handback verified the exact prior receipt in BUILD and
-        // matched that receipt under this gate. Other writers still do the
-        // full prior verification here.
+        // matched that receipt under this gate. Other writers still hash the
+        // prior packs here, unless one is known to be damaged. The successor
+        // is complete without them: they only decide whether the prior head
+        // is worth retaining.
         let prior = self
-            .pending_physical_v3_admission_for_vehicle_with_file_digests(
+            .stored_physical_v3_head(
                 next.vehicle_id,
-                !candidate.handback_packs_verified(),
+                !candidate.handback_packs_verified() && !candidate.replaces_damaged_head(),
                 PhysicalV3AdmissionVisibility::Any,
             )?
             .ok_or(StoreError::PhysicalV3AdmissionConflict)?;
+        let retain_prior = prior.damaged_pack.is_none() && !candidate.replaces_damaged_head();
+        let prior = prior.admission;
         if next == prior {
             if serve_state == "public_first"
                 && self.unserved_physical_v3_control_admission_for_vehicle(next.vehicle_id)?.as_ref() != Some(&prior)
@@ -393,21 +434,14 @@ impl HubStore {
             }
             return Ok(prior);
         }
-        let rotation = PreparedPhysicalV3Rotation::new(prior, next, retained_at_ms, expires_at_ms)?;
+        let rotation = PreparedPhysicalV3Rotation::new(prior, retain_prior, next, retained_at_ms, expires_at_ms)?;
 
         let mut connection = self.open()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(StoreError::Begin)?;
         rotation.write(&transaction, delta, &self.packs_dir, serve_state)?;
-        self.commit_physical_v3_rotation(
-            transaction,
-            &rotation.prior,
-            &rotation.next,
-            retained_at_ms,
-            expires_at_ms,
-            serve_state,
-        )?;
+        self.commit_physical_v3_rotation(transaction, &rotation, serve_state)?;
         Ok(rotation.next)
     }
 
@@ -526,23 +560,14 @@ impl HubStore {
     fn commit_physical_v3_rotation(
         &self,
         transaction: Transaction<'_>,
-        prior: &PendingPhysicalV3Admission,
-        next: &PendingPhysicalV3Admission,
-        retained_at_ms: i64,
-        expires_at_ms: i64,
+        rotation: &PreparedPhysicalV3Rotation,
         serve_state: &str,
     ) -> Result<(), StoreError> {
         if let Err(source) = crate::durability_fault::check(
             crate::durability_fault::DurabilityFaultPoint::CatalogueBeforeCommit,
         ) {
             drop(transaction);
-            return match self.physical_v3_rotation_commit_state(
-                prior,
-                next,
-                retained_at_ms,
-                expires_at_ms,
-                serve_state,
-            )? {
+            return match self.physical_v3_rotation_commit_state(rotation, serve_state)? {
                 ManifestCommitState::Absent => Err(StoreError::CatalogueDurability(source)),
                 ManifestCommitState::Exact | ManifestCommitState::Conflicting => {
                     Err(StoreError::PhysicalV3AdmissionConflict)
@@ -550,13 +575,7 @@ impl HubStore {
             };
         }
         if transaction.commit().is_err() {
-            return match self.physical_v3_rotation_commit_state(
-                prior,
-                next,
-                retained_at_ms,
-                expires_at_ms,
-                serve_state,
-            )? {
+            return match self.physical_v3_rotation_commit_state(rotation, serve_state)? {
                 ManifestCommitState::Exact => Ok(()),
                 ManifestCommitState::Absent | ManifestCommitState::Conflicting => {
                     Err(StoreError::PhysicalV3AdmissionConflict)
@@ -568,13 +587,7 @@ impl HubStore {
         )
         .is_err()
         {
-            return match self.physical_v3_rotation_commit_state(
-                prior,
-                next,
-                retained_at_ms,
-                expires_at_ms,
-                serve_state,
-            )? {
+            return match self.physical_v3_rotation_commit_state(rotation, serve_state)? {
                 ManifestCommitState::Exact => Ok(()),
                 ManifestCommitState::Absent | ManifestCommitState::Conflicting => {
                     Err(StoreError::PhysicalV3AdmissionConflict)
@@ -586,12 +599,10 @@ impl HubStore {
 
     fn physical_v3_rotation_commit_state(
         &self,
-        prior: &PendingPhysicalV3Admission,
-        next: &PendingPhysicalV3Admission,
-        retained_at_ms: i64,
-        expires_at_ms: i64,
+        rotation: &PreparedPhysicalV3Rotation,
         serve_state: &str,
     ) -> Result<ManifestCommitState, StoreError> {
+        let PreparedPhysicalV3Rotation { prior, retain_prior, next, retained_at_ms, expires_at_ms } = rotation;
         let current = self.pending_physical_v3_admission_for_vehicle(next.vehicle_id);
         let actual_serve_state: Option<String> = self.open_read_only_connection()?.query_row(
             "SELECT serve_state FROM pending_physical_v3_admissions WHERE vehicle_id = ?1",
@@ -600,16 +611,24 @@ impl HubStore {
         let retained = self.retained_physical_v3_admission_for_receipt_at(
             next.vehicle_id,
             &prior.receipt_id,
-            retained_at_ms,
+            *retained_at_ms,
             true,
         );
         match (current, retained) {
             (Ok(Some(current)), Ok(Some(retained)))
-                if current == *next
+                if *retain_prior
+                    && current == *next
                     && actual_serve_state.as_deref() == Some(serve_state)
                     && retained.admission == *prior
-                    && retained.retained_at_ms == retained_at_ms
-                    && retained.expires_at_ms == expires_at_ms =>
+                    && retained.retained_at_ms == *retained_at_ms
+                    && retained.expires_at_ms == *expires_at_ms =>
+            {
+                Ok(ManifestCommitState::Exact)
+            }
+            (Ok(Some(current)), Ok(None))
+                if !*retain_prior
+                    && current == *next
+                    && actual_serve_state.as_deref() == Some(serve_state) =>
             {
                 Ok(ManifestCommitState::Exact)
             }
@@ -770,14 +789,22 @@ impl HubStore {
     /// current and retained object. A blocked successor is returned with
     /// its immediate unexpired prior receipt so a production caller can finish the
     /// already-committed rotation instead of attempting a third head.
-    pub(crate) fn physical_v3_publication_state_for_vehicle_at(
+    ///
+    /// A missing or damaged pack of a public head is not an error here: the
+    /// caller publishes a complete snapshot, which replaces that head without
+    /// reading it. A blocked successor was never public, so its packs and
+    /// those of its prior receipt must all verify.
+    pub(crate) fn physical_v3_publication_base_for_vehicle_at(
         &self,
         vehicle_id: Uuid,
         now_ms: i64,
-    ) -> Result<PhysicalV3PublicationState, StoreError> {
-        let Some(current) = self.pending_physical_v3_admission_for_vehicle(vehicle_id)? else {
-            return Ok(PhysicalV3PublicationState::Empty);
+    ) -> Result<PhysicalV3PublicationBase, StoreError> {
+        let Some(head) =
+            self.stored_physical_v3_head(vehicle_id, true, PhysicalV3AdmissionVisibility::Any)?
+        else {
+            return Ok(PhysicalV3PublicationBase { state: PhysicalV3PublicationState::Empty, intact: true });
         };
+        let StoredPhysicalV3Head { admission: current, damaged_pack, .. } = head;
         let connection = self.open_read_only_connection()?;
         let serve_state: String = connection
             .query_row(
@@ -788,8 +815,19 @@ impl HubStore {
             )
             .map_err(StoreError::Query)?;
         match serve_state.as_str() {
-            "public_first" => Ok(PhysicalV3PublicationState::Public(current)),
+            "public_first" => {
+                if let Some(pack) = damaged_pack {
+                    tracing::warn!(%pack, "a pack file of the current physical head is missing or damaged; this publication replaces the head");
+                }
+                Ok(PhysicalV3PublicationBase {
+                    state: PhysicalV3PublicationState::Public(current),
+                    intact: damaged_pack.is_none(),
+                })
+            }
             "blocked_rotation" => {
+                if let Some(pack) = damaged_pack {
+                    return Err(physical_v3_head_pack_damaged(pack));
+                }
                 let receipt_id = self
                     .immediate_retained_physical_v3_receipt(vehicle_id, current.head_sequence)?
                     .ok_or(StoreError::PhysicalV3AdmissionConflict)?;
@@ -801,9 +839,28 @@ impl HubStore {
                         true,
                     )?
                     .ok_or(StoreError::PhysicalV3AdmissionConflict)?;
-                Ok(PhysicalV3PublicationState::Blocked { current, retained })
+                Ok(PhysicalV3PublicationBase {
+                    state: PhysicalV3PublicationState::Blocked { current, retained },
+                    intact: true,
+                })
             }
             _ => Err(StoreError::PhysicalV3AdmissionConflict),
+        }
+    }
+
+    /// [`Self::physical_v3_publication_base_for_vehicle_at`] for a head whose
+    /// packs must all verify.
+    #[cfg(test)]
+    pub(crate) fn physical_v3_publication_state_for_vehicle_at(
+        &self,
+        vehicle_id: Uuid,
+        now_ms: i64,
+    ) -> Result<PhysicalV3PublicationState, StoreError> {
+        let base = self.physical_v3_publication_base_for_vehicle_at(vehicle_id, now_ms)?;
+        if base.intact {
+            Ok(base.state)
+        } else {
+            Err(StoreError::PhysicalV3AdmissionConflict)
         }
     }
 
@@ -939,8 +996,29 @@ impl HubStore {
             .map_err(|_| StoreError::PhysicalV3AdmissionConflict)
     }
 
-    /// Whether the vehicle's current physical head is served (M03-T22).
+    /// Whether the vehicle's current physical head is served (M03-T22). One
+    /// with a missing or truncated pack is not: the next plan replaces it.
     pub(crate) fn physical_v3_current_head_served(
+        &self,
+        vehicle_id: Uuid,
+    ) -> Result<Option<bool>, StoreError> {
+        let Some(head) =
+            self.stored_physical_v3_head(vehicle_id, false, PhysicalV3AdmissionVisibility::PublicMarker)?
+        else {
+            return Ok(None);
+        };
+        if let Some(pack) = head.damaged_pack {
+            tracing::warn!(%pack, "a pack file of the current physical head is missing or truncated; the head is withheld until it is published again");
+            return Ok(Some(false));
+        }
+        self.physical_v3_admission_served(vehicle_id, head.admission.snapshot_id)
+            .map(Some)
+    }
+
+    /// [`Self::physical_v3_current_head_served`] for a caller that undoes
+    /// rows when the answer is no. A missing or truncated pack is an error
+    /// here: once the file is back, the head serves those rows again.
+    pub(crate) fn physical_v3_intact_head_served(
         &self,
         vehicle_id: Uuid,
     ) -> Result<Option<bool>, StoreError> {
@@ -1083,6 +1161,14 @@ impl HubStore {
         else {
             return Ok(None);
         };
+        // Serving the planned head again needs its packs; without one of
+        // them the plan is no answer, and the head is built again.
+        if let Ok(Some(head)) =
+            self.stored_physical_v3_head(vehicle_id, false, PhysicalV3AdmissionVisibility::Any)
+            && head.damaged_pack.is_some()
+        {
+            return Ok(None);
+        }
         // M03-T27b: a head planned with another repair layer than the
         // vehicle's is no answer, so a ledger change plans the head again.
         match Uuid::parse_str(&plan.snapshot_id) {
@@ -1420,12 +1506,33 @@ impl HubStore {
         )
     }
 
+    /// The current physical head with every pack file in place.
     fn pending_physical_v3_admission_for_vehicle_with_file_digests(
         &self,
         vehicle_id: Uuid,
         verify_file_digests: bool,
         visibility: PhysicalV3AdmissionVisibility,
     ) -> Result<Option<PendingPhysicalV3Admission>, StoreError> {
+        let Some(head) = self.stored_physical_v3_head(vehicle_id, verify_file_digests, visibility)?
+        else {
+            return Ok(None);
+        };
+        if let Some(pack) = head.damaged_pack {
+            return Err(physical_v3_head_pack_damaged(pack));
+        }
+        Ok(head.visible.then_some(head.admission))
+    }
+
+    /// The current physical head as the catalogue holds it. An inconsistent
+    /// catalogue is an error; a pack file that is missing, has another size or
+    /// (with `verify_file_digests`) other bytes is named in the result, so a
+    /// publisher can replace the head.
+    fn stored_physical_v3_head(
+        &self,
+        vehicle_id: Uuid,
+        verify_file_digests: bool,
+        visibility: PhysicalV3AdmissionVisibility,
+    ) -> Result<Option<StoredPhysicalV3Head>, StoreError> {
         let mut connection = self.open_read_only_connection()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Deferred)
@@ -1551,6 +1658,7 @@ impl HubStore {
         if pack_rows.len() != manifest.chunks.len() {
             return Err(StoreError::PhysicalV3AdmissionConflict);
         }
+        let mut damaged_pack = None;
         for (stored, pack) in pack_rows.iter().zip(&manifest.chunks) {
             let expected = (
                 i64::from(pack.ordinal),
@@ -1563,27 +1671,30 @@ impl HubStore {
             if stored != &expected {
                 return Err(StoreError::PhysicalV3AdmissionConflict);
             }
+            // One bad file settles the head; the rows above are still checked.
+            if damaged_pack.is_some() {
+                continue;
+            }
             let path = self
                 .packs_dir
                 .join("sha256")
                 .join(format!("{}.sqlite.zst", pack.sha256));
-            let metadata = fs::symlink_metadata(&path)
-                .map_err(|_| StoreError::PhysicalV3AdmissionConflict)?;
-            if !metadata.file_type().is_file() || metadata.len() != pack.compressed_bytes {
-                return Err(StoreError::PhysicalV3AdmissionConflict);
-            }
-            if verify_file_digests {
-                let authentic = sha256_file_hex(&path)
-                    .map_err(|_| StoreError::PhysicalV3AdmissionConflict)?
-                    == pack.sha256.to_string();
+            let present = fs::symlink_metadata(&path).is_ok_and(|metadata| {
+                metadata.file_type().is_file() && metadata.len() == pack.compressed_bytes
+            });
+            if !present {
+                damaged_pack = Some(pack.sha256);
+            } else if verify_file_digests {
+                let authentic =
+                    sha256_file_hex(&path).is_ok_and(|digest| digest == pack.sha256.to_string());
                 #[cfg(test)]
                 crate::hub_pack::record_verification("admission-pack-digest", pack.sha256, authentic);
                 if !authentic {
-                    return Err(StoreError::PhysicalV3AdmissionConflict);
+                    damaged_pack = Some(pack.sha256);
                 }
             }
         }
-        Ok(visible.then_some(computed))
+        Ok(Some(StoredPhysicalV3Head { admission: computed, visible, damaged_pack }))
     }
 
     /// Resolve one exact pack from a currently valid private physical

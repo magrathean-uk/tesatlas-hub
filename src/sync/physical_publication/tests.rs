@@ -11,6 +11,9 @@ use crate::{
     source_db_stage::{SourceDbStageLimits, SourceDbStageTable},
 };
 
+#[path = "damaged_head_tests.rs"]
+mod damaged_head;
+
 fn physical_stage(root: &std::path::Path, name: &str, updates: &[i32]) -> SourceDbStage {
     let mut stage =
         SourceDbStage::create_physical_v3(root.join(name), stage_limits()).expect("physical stage");
@@ -414,25 +417,6 @@ async fn unchanged_publication_reuses_exact_reconstruction_without_fragment_capa
     assert_eq!(result.admission, first.admission);
     stage.discard().unwrap();
     drop(gate);
-
-    let path = store.packs_dir().join("sha256").join(format!(
-        "{}.sqlite.zst",
-        first.admission.manifest.chunks[0].sha256
-    ));
-    let mut bytes = std::fs::read(&path).unwrap();
-    *bytes.last_mut().unwrap() ^= 1;
-    std::fs::write(path, bytes).unwrap();
-    assert!(
-        publish_sealed_physical_v3_stage_at(
-            &store,
-            &key,
-            binding,
-            physical_stage(temp.path(), "corrupt-retry", &[10]),
-            1_002
-        )
-        .await
-        .is_err()
-    );
 }
 
 #[tokio::test]
@@ -1403,6 +1387,7 @@ fn the_full_snapshot_admission_follows_the_stage_not_its_cap() {
         1,
         &CursorKey::from_bytes([0x41; 32]),
         SourceDbPhysicalFragmentLimits::default(),
+        &StableChunkReuse::default(),
     )
     .expect_err("no volume holds the floor");
     let SourceDbPhysicalPublicationError::Pack(ProjectionPackError::InsufficientFreeSpace { required, .. }) = error

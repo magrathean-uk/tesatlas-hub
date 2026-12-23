@@ -10,13 +10,14 @@ use uuid::Uuid;
 
 use crate::{
     db::{
-        HubStore, PendingPhysicalV3Admission, PhysicalV3PublicationState, PublicationGate,
-        StoreError,
+        HubStore, PendingPhysicalV3Admission, PhysicalV3PublicationBase,
+        PhysicalV3PublicationState, PublicationGate, StoreError,
     },
     hub_pack::{ProjectionBinding, ProjectionPackError, ProjectionPackWriter},
     physical_fragments::{
-        SourceDbPhysicalFragmentError, SourceDbPhysicalFragmentLimits,
+        SourceDbPhysicalFragmentError, SourceDbPhysicalFragmentLimits, StableChunkReuse,
         write_staged_physical_stable_snapshot_v3_with_limits,
+        write_staged_physical_stable_snapshot_v3_with_reuse,
         write_staged_physical_updates_snapshot_v3_with_limits,
     },
     protocol::{CursorKey, ProtocolLimits, SequenceRange, Sha256Digest},
@@ -94,6 +95,19 @@ pub(crate) fn stable_chunks_enabled() -> bool {
     }
 }
 
+/// The vehicle's month chunks a build may take over as they are. A list that
+/// cannot be read only costs the time to build every chunk again.
+fn stable_chunk_reuse(store: &HubStore, vehicle_id: Uuid) -> StableChunkReuse {
+    if !stable_chunks_enabled() {
+        return StableChunkReuse::default();
+    }
+    let chunks = store.physical_v3_stable_inputs(vehicle_id).unwrap_or_else(|error| {
+        tracing::warn!(%error, "the inputs of the last stable chunks cannot be read; every chunk is built again");
+        Vec::new()
+    });
+    StableChunkReuse::new(store.packs_dir().join("sha256"), chunks)
+}
+
 /// Build the stable chunks of a head from the stage its head-bound packs were
 /// cut from. Optional: a failure is logged and the head is served head-bound
 /// only, so a client that selects 1.8.0 receives the profile refusal.
@@ -106,12 +120,13 @@ fn build_stable_sidecar(
     sequence: SequenceRange,
     cursor_key: &CursorKey,
     fragment_limits: SourceDbPhysicalFragmentLimits,
+    reuse: &StableChunkReuse,
 ) -> Option<PhysicalCandidate> {
     if !stable_chunks_enabled() {
         return None;
     }
     let _phase = HandbackPhase::start(binding.vehicle_id, "stable_packs");
-    match write_staged_physical_stable_snapshot_v3_with_limits(
+    match write_staged_physical_stable_snapshot_v3_with_reuse(
         stage,
         writer,
         binding.clone(),
@@ -119,6 +134,7 @@ fn build_stable_sidecar(
         sequence,
         cursor_key,
         fragment_limits,
+        reuse,
     ) {
         Ok(stable) => Some(stable),
         Err(error) => {
@@ -167,6 +183,12 @@ fn record_stable_sidecar(
                 tracing::warn!(%error, "uncatalogued stable chunk retained for gated reclaim");
             }
         }
+    } else if let Err(error) = store.record_physical_v3_stable_inputs(
+        gate,
+        stable.binding.vehicle_id,
+        stable.stable_inputs(),
+    ) {
+        tracing::warn!(%error, "the inputs of the stable chunks were not recorded; the next head builds every chunk");
     }
     stable.retain_catalogued_objects();
 }
@@ -613,12 +635,12 @@ fn publish_recorded_physical_v3_stage_reporting_month_with_clock(
         event.rows = publication.admission.manifest.total_rows;
     }
     dev::record(event);
-    let cleanup = stage.discard();
-    match (result, cleanup) {
-        (Ok(publication), Ok(())) => Ok((publication, prepared)),
-        (Err(error), Ok(())) => Err(error),
-        (_, Err(error)) => Err(SourceDbPhysicalPublicationError::StageCleanup(error)),
+    // The outcome is the publication's: a stage file left behind changes
+    // neither a served head nor the reason a head was not published.
+    if let Err(error) = stage.discard() {
+        tracing::warn!(%error, published = result.is_ok(), "the consumed physical stage could not be removed");
     }
+    result.map(|publication| (publication, prepared))
 }
 
 #[derive(Debug)]
@@ -644,11 +666,12 @@ fn publish_sealed_physical_v3_stage_inner(
     }
     let digest_phase = HandbackPhase::start(binding.vehicle_id, "digest");
     let stage_digest = stage.sealed_content_digest()?;
-    let snapshot_id = physical_v3_snapshot_id(stage_digest, &binding);
+    let mut snapshot_id = physical_v3_snapshot_id(stage_digest, &binding);
     record(snapshot_id)?;
     drop(digest_phase);
     let state_phase = HandbackPhase::start(binding.vehicle_id, "state");
-    let state = store.physical_v3_publication_state_for_vehicle_at(binding.vehicle_id, now_ms)?;
+    let PhysicalV3PublicationBase { state, intact } =
+        store.physical_v3_publication_base_for_vehicle_at(binding.vehicle_id, now_ms)?;
     // Recover the already committed, fully verified successor before deciding
     // what to do with a fresh source snapshot. The source may have advanced
     // while the Hub was stopped; that must not strand the persisted head.
@@ -693,18 +716,24 @@ fn publish_sealed_physical_v3_stage_inner(
             // SQLite reconstruction or compression pass. The source digest
             // does not identify the projection code that produced this head,
             // so a sidecar cannot safely be added to an existing head here.
-            return Ok(PhysicalV3Publication {
-                kind: PhysicalV3PublicationKind::Unchanged,
-                admission: current,
-            });
+            // Only a head with a missing or damaged pack is built once more.
+            if intact
+                || restore_current_head(
+                    store, cursor_key, &binding, stage, publication_gate, &current, fragment_limits,
+                )?
+            {
+                return Ok(PhysicalV3Publication {
+                    kind: PhysicalV3PublicationKind::Unchanged,
+                    admission: current,
+                });
+            }
+            let next = next_head_sequence(&current)?;
+            snapshot_id = replacement_snapshot_id(snapshot_id, next);
+            record(snapshot_id)?;
+            (next, IntendedPublication::Rotate(Box::new(current)))
         }
         PhysicalV3PublicationState::Public(current) => {
-            let next = current
-                .head_sequence
-                .checked_add(1)
-                .filter(|sequence| *sequence <= MAX_IJSON_INTEGER)
-                .ok_or(SourceDbPhysicalPublicationError::SequenceExhausted)?;
-            (next, IntendedPublication::Rotate(Box::new(current)))
+            (next_head_sequence(&current)?, IntendedPublication::Rotate(Box::new(current)))
         }
         PhysicalV3PublicationState::Blocked { .. } => {
             return Err(SourceDbPhysicalPublicationError::DifferentBlockedRotation);
@@ -713,9 +742,13 @@ fn publish_sealed_physical_v3_stage_inner(
 
     let packs_phase = HandbackPhase::start(binding.vehicle_id, "packs");
     let stage_limits = stage.stats()?.limits;
-    let (candidate, stable) = build_full_candidate(
-        stage, store.packs_dir(), binding, snapshot_id, head_sequence, cursor_key, fragment_limits,
+    let reuse = stable_chunk_reuse(store, binding.vehicle_id);
+    let (mut candidate, stable) = build_full_candidate(
+        stage, store.packs_dir(), binding, snapshot_id, head_sequence, cursor_key, fragment_limits, &reuse,
     )?;
+    if !intact {
+        candidate.mark_replaces_damaged_head();
+    }
     drop(packs_phase);
     record_stable_sidecar(store, publication_gate, stable, &candidate);
 
@@ -735,6 +768,8 @@ fn publish_sealed_physical_v3_stage_inner(
                 &candidate.manifest,
                 candidate.binding.selected_car_id,
             ) {
+                // The changed set reads every prior pack, and one is damaged.
+                Ok(_) if !intact => None,
                 Ok(target) => {
                     match crate::import::source_db::physical_delta_pack::prepare_changed_set_of_verified_heads(
                         &prior,
@@ -779,6 +814,82 @@ fn publish_sealed_physical_v3_stage_inner(
     }
 }
 
+fn next_head_sequence(
+    current: &PendingPhysicalV3Admission,
+) -> Result<u64, SourceDbPhysicalPublicationError> {
+    current
+        .head_sequence
+        .checked_add(1)
+        .filter(|sequence| *sequence <= MAX_IJSON_INTEGER)
+        .ok_or(SourceDbPhysicalPublicationError::SequenceExhausted)
+}
+
+/// The snapshot id of a head that replaces a damaged one built from the same
+/// rows by a program that cut them into other packs. A snapshot id names
+/// exact packs to a client, so the replacement may not repeat it. The next
+/// publication gives the head its ordinary id again.
+fn replacement_snapshot_id(snapshot_id: Uuid, head_sequence: u64) -> Uuid {
+    Uuid::new_v5(
+        &snapshot_id,
+        format!("tesatlas-hub/physical-v3-replacement/{head_sequence}").as_bytes(),
+    )
+}
+
+/// Whether `full`, built from the same rows, is the current head pack for pack.
+fn rebuilds_head(
+    full: &PhysicalCandidate,
+    current: &PendingPhysicalV3Admission,
+) -> Result<bool, StoreError> {
+    let rebuilt =
+        crate::db::physical_v3_admission_from_manifest(&full.manifest, full.binding.selected_car_id)?;
+    Ok(rebuilt == *current)
+}
+
+/// Read the current head's packs in full once they are back in place.
+fn require_restored_head(
+    store: &HubStore,
+    current: &PendingPhysicalV3Admission,
+) -> Result<(), StoreError> {
+    match store.pending_physical_v3_admission_for_vehicle(current.vehicle_id)? {
+        Some(stored) if stored == *current => Ok(()),
+        _ => Err(StoreError::PhysicalV3AdmissionConflict),
+    }
+}
+
+/// Build the current head again from its own rows and put its missing or
+/// damaged pack files back, so clients keep the head they hold. `false`: this
+/// program cuts the rows into other packs than the one that published the
+/// head, so the head has to be replaced.
+fn restore_current_head(
+    store: &HubStore,
+    cursor_key: &CursorKey,
+    binding: &ProjectionBinding,
+    stage: &SourceDbStage,
+    gate: &PublicationGate,
+    current: &PendingPhysicalV3Admission,
+    fragment_limits: SourceDbPhysicalFragmentLimits,
+) -> Result<bool, SourceDbPhysicalPublicationError> {
+    let _phase = HandbackPhase::start(binding.vehicle_id, "packs");
+    let (mut full, stable) = build_full_candidate(
+        stage,
+        store.packs_dir(),
+        binding.clone(),
+        current.snapshot_id,
+        current.head_sequence,
+        cursor_key,
+        fragment_limits,
+        &stable_chunk_reuse(store, binding.vehicle_id),
+    )?;
+    if !rebuilds_head(&full, current)? {
+        return Ok(false);
+    }
+    // The catalogue names every one of these objects already.
+    full.retain_catalogued_objects();
+    record_stable_sidecar(store, gate, stable, &full);
+    require_restored_head(store, current)?;
+    Ok(true)
+}
+
 /// Builders without the caller's gate must defer shared-object cleanup if
 /// the store is busy. Private staging and standalone fixture output have
 /// no catalogue owner. An unreadable catalogue is never grounds to unlink.
@@ -816,6 +927,11 @@ type PhysicalDelta = crate::import::source_db::physical_delta_pack::StagedPhysic
 
 enum HandbackHead {
     Unchanged(Box<PendingPhysicalV3Admission>),
+    /// The current head with a missing or damaged pack, built again.
+    Restored {
+        current: Box<PendingPhysicalV3Admission>,
+        full: Box<PhysicalCandidate>,
+    },
     Blocked {
         snapshot_id: Uuid,
         predecessor: String,
@@ -853,20 +969,48 @@ pub(crate) fn build_handback_head(
     let vehicle_id = binding.vehicle_id;
     let digest_phase = HandbackPhase::start(vehicle_id, "digest");
     let stage_digest = stage.sealed_content_digest()?;
-    let snapshot_id = physical_v3_snapshot_id(stage_digest, &binding);
+    let mut snapshot_id = physical_v3_snapshot_id(stage_digest, &binding);
     drop(digest_phase);
     HandbackBuildStop::check().map_err(BuildStopped)?;
     let state_phase = HandbackPhase::start(vehicle_id, "state");
-    let state = store.physical_v3_publication_state_for_vehicle_at(vehicle_id, now_ms)?;
+    let PhysicalV3PublicationBase { state, intact } =
+        store.physical_v3_publication_base_for_vehicle_at(vehicle_id, now_ms)?;
     drop(state_phase);
+    let reuse = stable_chunk_reuse(store, vehicle_id);
     let prior = match state {
         PhysicalV3PublicationState::Empty => None,
         PhysicalV3PublicationState::Public(current) if current.snapshot_id == snapshot_id => {
-            return Ok(BuiltHandbackHead {
+            if intact {
+                return Ok(BuiltHandbackHead {
+                    snapshot_id,
+                    head: HandbackHead::Unchanged(Box::new(current)),
+                    stable: None,
+                });
+            }
+            let _phase = HandbackPhase::start(vehicle_id, "packs");
+            let (mut full, stable) = build_full_candidate(
+                stage,
+                scratch,
+                binding.clone(),
                 snapshot_id,
-                head: HandbackHead::Unchanged(Box::new(current)),
-                stable: None,
-            });
+                current.head_sequence,
+                cursor_key,
+                SourceDbPhysicalFragmentLimits::default(),
+                &reuse,
+            )?;
+            if rebuilds_head(&full, &current)? {
+                full.verify_handback_packs()?;
+                return Ok(BuiltHandbackHead {
+                    snapshot_id,
+                    head: HandbackHead::Restored {
+                        current: Box::new(current),
+                        full: Box::new(full),
+                    },
+                    stable: stable.map(Box::new),
+                });
+            }
+            snapshot_id = replacement_snapshot_id(snapshot_id, next_head_sequence(&current)?);
+            Some(current)
         }
         PhysicalV3PublicationState::Public(current) => Some(current),
         PhysicalV3PublicationState::Blocked { current, retained } => {
@@ -889,11 +1033,7 @@ pub(crate) fn build_handback_head(
     };
     let head_sequence = match &prior {
         None => 1,
-        Some(prior) => prior
-            .head_sequence
-            .checked_add(1)
-            .filter(|sequence| *sequence <= MAX_IJSON_INTEGER)
-            .ok_or(SourceDbPhysicalPublicationError::SequenceExhausted)?,
+        Some(prior) => next_head_sequence(prior)?,
     };
     let minimum_free = stage.stats()?.limits.minimum_free_bytes;
     let pack_phase = HandbackPhase::start(vehicle_id, "packs");
@@ -905,11 +1045,17 @@ pub(crate) fn build_handback_head(
         head_sequence,
         cursor_key,
         SourceDbPhysicalFragmentLimits::default(),
+        &reuse,
     )?;
     full.verify_handback_packs()?;
+    if !intact {
+        full.mark_replaces_damaged_head();
+    }
     drop(pack_phase);
     HandbackBuildStop::check().map_err(BuildStopped)?;
-    let delta = if let Some(prior) = &prior {
+    // A changed set reads every prior pack; without one of them the complete
+    // replacement goes out alone.
+    let delta = if let Some(prior) = prior.as_ref().filter(|_| intact) {
         let _phase = HandbackPhase::start(vehicle_id, "delta");
         let built = (|| {
             // The delta reader uses one directory for both heads. Copy
@@ -981,11 +1127,16 @@ impl BuiltHandbackHead {
         gate: &PublicationGate,
         now_ms: i64,
     ) -> Result<crate::db::PreparedHistoryPhysicalHead, SourceDbPhysicalPublicationError> {
-        if let HandbackHead::New { full, .. } = &self.head {
+        if let HandbackHead::New { full, .. } | HandbackHead::Restored { full, .. } = &self.head {
             install_stable_sidecar(store, gate, self.stable, full);
         }
         match self.head {
             HandbackHead::Unchanged(current) => Ok(crate::db::PreparedHistoryPhysicalHead::unchanged(*current)),
+            HandbackHead::Restored { current, mut full } => {
+                link_physical_head_objects(store, &mut full, None)?;
+                require_restored_head(store, &current)?;
+                Ok(crate::db::PreparedHistoryPhysicalHead::unchanged(*current))
+            }
             HandbackHead::Blocked { .. } => Err(SourceDbPhysicalPublicationError::DifferentBlockedRotation),
             HandbackHead::New { mut full, mut delta, prior_sequence } => {
                 link_physical_head_objects(store, &mut full, delta.as_deref_mut())?;
@@ -1052,12 +1203,17 @@ impl BuiltHandbackHead {
         now_ms: i64,
     ) -> Result<PhysicalV3Publication, SourceDbPhysicalPublicationError> {
         use PhysicalV3PublicationKind::*;
-        if let HandbackHead::New { full, .. } = &self.head {
+        if let HandbackHead::New { full, .. } | HandbackHead::Restored { full, .. } = &self.head {
             install_stable_sidecar(store, gate, self.stable, full);
         }
         let _phase = HandbackPhase::start(vehicle_id, "admission");
         let (kind, admission) = match self.head {
             HandbackHead::Unchanged(current) => (Unchanged, *current),
+            HandbackHead::Restored { current, mut full } => {
+                link_physical_head_objects(store, &mut full, None)?;
+                require_restored_head(store, &current)?;
+                (Unchanged, *current)
+            }
             HandbackHead::Blocked { predecessor, .. } => (
                 ResumedRotation,
                 store.activate_pending_physical_v3_rotation_at(
@@ -1116,7 +1272,7 @@ fn link_physical_head_objects(
         let mut linked = std::collections::HashSet::new();
         for chunk in &mut full.chunks {
             let target = content.join(format!("{}.sqlite.zst", chunk.metadata.sha256));
-            if !linked.insert(chunk.metadata.sha256) || !link_handback_object(&chunk.path, &target)? {
+            if !linked.insert(chunk.metadata.sha256) || !install_handback_pack(chunk, &target)? {
                 *chunk = chunk.clone();
             }
             chunk.path = target;
@@ -1157,7 +1313,12 @@ fn install_stable_sidecar(
         let mut linked = std::collections::HashSet::new();
         for chunk in &mut stable.chunks {
             let target = content.join(format!("{}.sqlite.zst", chunk.metadata.sha256));
-            if !linked.insert(chunk.metadata.sha256) || !link_handback_object(&chunk.path, &target)? {
+            // A chunk taken over from an earlier build is in place already.
+            if chunk.path == target {
+                linked.insert(chunk.metadata.sha256);
+                continue;
+            }
+            if !linked.insert(chunk.metadata.sha256) || !install_handback_pack(chunk, &target)? {
                 *chunk = chunk.clone();
             }
             chunk.path = target;
@@ -1171,6 +1332,39 @@ fn install_stable_sidecar(
             tracing::warn!(%error, vehicle_id = %stable.binding.vehicle_id,
                 "stable chunks could not be installed; the head is served head-bound only");
         }
+    }
+}
+
+/// Move a verified private pack to its content name. A file of that name that
+/// does not hold the named bytes was damaged on disk, and is replaced in one
+/// step. Returns whether this call created the name.
+fn install_handback_pack(
+    chunk: &crate::hub_pack::BuiltProjectionPack,
+    target: &std::path::Path,
+) -> std::io::Result<bool> {
+    let pack = &chunk.metadata;
+    match std::fs::hard_link(&chunk.path, target) {
+        Ok(()) => {
+            std::fs::remove_file(&chunk.path)?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let intact = crate::import::source_db::physical_delta_pack::verified_immutable_pack(
+                target,
+                pack.compressed_bytes,
+                pack.sha256,
+                ProtocolLimits::hub_sync_v1_1_3_schema_2_2().max_compressed_pack_bytes,
+            )
+            .is_ok();
+            if intact {
+                std::fs::remove_file(&chunk.path)?;
+            } else {
+                std::fs::rename(&chunk.path, target)?;
+                tracing::warn!(pack = %pack.sha256, "a damaged pack file was replaced with a verified copy");
+            }
+            Ok(false)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -1196,6 +1390,7 @@ fn build_full_candidate(
     head_sequence: u64,
     cursor_key: &CursorKey,
     fragment_limits: SourceDbPhysicalFragmentLimits,
+    reuse: &StableChunkReuse,
 ) -> Result<(PhysicalCandidate, Option<PhysicalCandidate>), SourceDbPhysicalPublicationError> {
     let stage_limits = stage.stats()?.limits;
     let writer =
@@ -1245,7 +1440,7 @@ fn build_full_candidate(
         )?,
     };
     let stable = build_stable_sidecar(
-        stage, &writer, &binding, snapshot_id, sequence, cursor_key, fragment_limits,
+        stage, &writer, &binding, snapshot_id, sequence, cursor_key, fragment_limits, reuse,
     );
     Ok((candidate, stable))
 }
@@ -1263,6 +1458,7 @@ pub(crate) fn prepare_first_history_physical_head(
         return Err(SourceDbPhysicalPublicationError::WrongStageFormat);
     }
     let snapshot_id = physical_v3_snapshot_id(stage.sealed_content_digest()?, &binding);
+    let reuse = stable_chunk_reuse(store, binding.vehicle_id);
     let (candidate, stable) = build_full_candidate(
         stage,
         store.packs_dir(),
@@ -1271,6 +1467,7 @@ pub(crate) fn prepare_first_history_physical_head(
         1,
         cursor_key,
         SourceDbPhysicalFragmentLimits::default(),
+        &reuse,
     )?;
     // The objects are in the shared tree already; the rows wait for the head.
     record_stable_sidecar(store, publication_gate, stable, &candidate);
@@ -1303,8 +1500,6 @@ pub enum SourceDbPhysicalPublicationError {
     DeterministicCandidateMismatch,
     #[error("the system clock cannot produce a valid publication timestamp")]
     Clock,
-    #[error("cannot discard consumed physical V3 stage: {0}")]
-    StageCleanup(SourceDbStageError),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -1354,7 +1549,6 @@ mod n1_src_sync_physical_publication_rs_display_tests {
                 SourceDbPhysicalPublicationError::DifferentBlockedRotation => (),
                 SourceDbPhysicalPublicationError::DeterministicCandidateMismatch => (),
                 SourceDbPhysicalPublicationError::Clock => (),
-                SourceDbPhysicalPublicationError::StageCleanup(..) => (),
                 SourceDbPhysicalPublicationError::Store(..) => (),
                 SourceDbPhysicalPublicationError::Stage(..) => (),
                 SourceDbPhysicalPublicationError::Fragment(..) => (),
@@ -1378,9 +1572,6 @@ mod n1_src_sync_physical_publication_rs_display_tests {
             SourceDbPhysicalPublicationError::DeterministicCandidateMismatch,
         );
         check_source_db_physical_publication_error(SourceDbPhysicalPublicationError::Clock);
-        check_source_db_physical_publication_error(SourceDbPhysicalPublicationError::StageCleanup(
-            example(),
-        ));
         check_source_db_physical_publication_error(SourceDbPhysicalPublicationError::Store(
             example(),
         ));

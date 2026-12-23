@@ -51,6 +51,23 @@ pub(crate) struct StableChunk {
     pub(crate) compressed_bytes: u64,
 }
 
+/// One month chunk of the vehicle's last stable build: a digest of all that
+/// decided its bytes, and the pack that came of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct StableChunkInput {
+    pub(crate) input: Sha256Digest,
+    pub(crate) sha256: Sha256Digest,
+    pub(crate) compressed_bytes: u64,
+    pub(crate) uncompressed_bytes: u64,
+}
+
+/// The `hub_metadata` key of a vehicle's last [`StableChunkInput`] list. Each
+/// entry stands on its own, so a list an older program left behind, or one
+/// whose packs are gone, costs a rebuild and nothing else.
+fn stable_inputs_key(vehicle_id: Uuid) -> String {
+    format!("physical_v3_stable_inputs:{vehicle_id}")
+}
+
 // Binds both representations. Old writers do not write this witness; changing
 // either set on rollback invalidates it. Unwitnessed legacy sets are declined.
 fn stable_witness_key(vehicle_id: Uuid, snapshot_id: Uuid) -> String {
@@ -248,6 +265,44 @@ impl HubStore {
             params![stable_witness_key(vehicle_id, snapshot_id), stable_witness(bound, chunks)],
         ).map_err(StoreError::Query)?;
         transaction.commit().map_err(StoreError::Query)
+    }
+
+    /// Replace the vehicle's list of what its stable chunks were built from.
+    pub(crate) fn record_physical_v3_stable_inputs(
+        &self,
+        _publication_gate: &PublicationGate,
+        vehicle_id: Uuid,
+        inputs: &[StableChunkInput],
+    ) -> Result<(), StoreError> {
+        let value = serde_json::to_string(inputs).map_err(StoreError::SerializeLifecycleRow)?;
+        self.open()?
+            .execute(
+                "INSERT INTO hub_metadata(key, value) VALUES(?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![stable_inputs_key(vehicle_id), value],
+            )
+            .map_err(StoreError::Query)?;
+        Ok(())
+    }
+
+    /// What the vehicle's last stable chunks were built from. None recorded,
+    /// or a list this program cannot read, is an empty one.
+    pub(crate) fn physical_v3_stable_inputs(
+        &self,
+        vehicle_id: Uuid,
+    ) -> Result<Vec<StableChunkInput>, StoreError> {
+        let value: Option<String> = self
+            .open_read_only_connection()?
+            .query_row(
+                "SELECT value FROM hub_metadata WHERE key = ?1",
+                [stable_inputs_key(vehicle_id)],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StoreError::Query)?;
+        Ok(value
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or_default())
     }
 
     pub(crate) fn stable_chunks_match_head(

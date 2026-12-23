@@ -502,6 +502,147 @@ fn one_new_day_changes_only_the_packs_of_its_month() {
 }
 
 #[test]
+fn a_new_head_builds_only_the_chunks_whose_rows_changed() {
+    let temporary = tempdir().expect("temp dir");
+    let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
+    let before = History {
+        months: 6,
+        positions_per_month: 2_500,
+        drives_per_month: 6,
+        extra_day: false,
+        roots_updated_at_pg_us: 0,
+    };
+    let after = History {
+        extra_day: true,
+        ..before
+    };
+    let first = build(
+        &sealed_history(temporary.path(), "before", &before),
+        &store,
+        Uuid::from_u128(0xc3),
+        1,
+    );
+    assert_eq!(first.stable_inputs().len(), first.chunks.len() - 1, "all but the roots chunk");
+    let content = store.packs_dir().join("sha256");
+    let reuse = StableChunkReuse::new(content.clone(), first.stable_inputs().to_vec());
+    let stage = sealed_history(temporary.path(), "after", &after);
+    // Each build writes into its own directory, so a chunk that lies there was
+    // built and one that lies in the store was taken over.
+    let rebuild = |name: &str, reuse: &StableChunkReuse| {
+        write_staged_physical_stable_snapshot_v3_with_reuse(
+            &stage,
+            &ProjectionPackWriter::new(temporary.path().join(name)),
+            binding(),
+            Uuid::from_u128(0xc4),
+            SequenceRange {
+                from_exclusive: 2,
+                to_inclusive: 2,
+            },
+            &CursorKey::from_bytes([31; 32]),
+            limits(),
+            reuse,
+        )
+        .expect("stable candidate")
+    };
+    let built_whole = rebuild("whole", &StableChunkReuse::default());
+    let taken_over = rebuild("taken-over", &reuse);
+    assert_eq!(taken_over.manifest, built_whole.manifest);
+    assert_eq!(taken_over.stable_inputs(), built_whole.stable_inputs());
+
+    let last = Month::of_pg_us(pg_us(FIRST_YEAR, 6, 1, 0));
+    let mut may_change: HashSet<Uuid> = [
+        Stream::Drives,
+        Stream::Charging,
+        Stream::Positions,
+        Stream::States,
+    ]
+    .into_iter()
+    .flat_map(|stream| {
+        (0..8).map(move |part| stable_pack_id(binding().vehicle_id, last, stream, part))
+    })
+    .collect();
+    may_change.insert(stable_pack_id(binding().vehicle_id, ROOTS_MONTH, Stream::Roots, 0));
+    let mut kept = None;
+    for chunk in &taken_over.chunks {
+        if chunk.path.starts_with(&content) {
+            assert!(!chunk.may_remove_unpublished_file());
+            kept = Some(chunk);
+        } else {
+            assert!(may_change.contains(&chunk.metadata.pack_id), "an unchanged chunk was built");
+        }
+    }
+
+    // A stored chunk that no longer verifies is built again, byte for byte.
+    let kept = kept.expect("a chunk taken over");
+    std::fs::write(&kept.path, b"truncated").expect("damage the stored chunk");
+    let repaired = rebuild("repaired", &reuse);
+    assert_eq!(repaired.manifest, built_whole.manifest);
+    let again = repaired
+        .chunks
+        .iter()
+        .find(|chunk| chunk.metadata.pack_id == kept.metadata.pack_id)
+        .expect("the same chunk");
+    assert!(!again.path.starts_with(&content));
+}
+
+#[test]
+fn the_writer_reads_each_new_pack_back_once() {
+    let temporary = tempdir().expect("temp dir");
+    let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
+    let history = History {
+        months: 1,
+        positions_per_month: 2_500,
+        drives_per_month: 6,
+        extra_day: false,
+        roots_updated_at_pg_us: 0,
+    };
+    let stage = sealed_history(temporary.path(), "stage", &history);
+    let writer = ProjectionPackWriter::with_limits(
+        store.packs_dir(),
+        ProtocolLimits::hub_sync_v1_1_3_schema_2_2(),
+    );
+    let sequence = SequenceRange {
+        from_exclusive: 1,
+        to_inclusive: 1,
+    };
+    let key = CursorKey::from_bytes([31; 32]);
+    let assert_read_once = |name: &str, candidate: &StagedPhysicalProjectionV3| {
+        let log = crate::hub_pack::take_verifications();
+        for chunk in &candidate.chunks {
+            let digest = chunk.metadata.sha256.to_string();
+            let reads = log
+                .iter()
+                .filter(|check| check.place == "pack-reader" && check.object == digest)
+                .count();
+            assert_eq!(reads, 1, "{name}: each new pack is read back once");
+        }
+    };
+    crate::hub_pack::take_verifications();
+    let bound = write_staged_physical_updates_snapshot_v3_with_limits(
+        &stage,
+        &writer,
+        binding(),
+        Uuid::from_u128(0xd2),
+        sequence,
+        &key,
+        limits(),
+    )
+    .expect("head-bound candidate");
+    assert_read_once("head-bound", &bound);
+    let stable = write_staged_physical_stable_snapshot_v3_with_limits(
+        &stage,
+        &writer,
+        binding(),
+        Uuid::from_u128(0xd2),
+        sequence,
+        &key,
+        limits(),
+    )
+    .expect("stable candidate");
+    assert_read_once("stable", &stable);
+}
+
+#[test]
 fn pack_bytes_do_not_depend_on_the_compression_worker_count() {
     let temporary = tempdir().expect("temp dir");
     let store = HubStore::initialize(temporary.path().join("hub")).expect("store");
