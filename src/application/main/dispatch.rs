@@ -2146,16 +2146,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::ObservationWatermark { car_id } => {
             let config = HubConfig::load(&config_path)?;
             let store = HubStore::open_read_only(&config.data_dir)?;
-            let watermark = match store.observation_watermark(*car_id) {
-                Ok(watermark) => watermark,
-                Err(error) => {
-                    return Err(observation_command_error(
-                        "observation-watermark",
-                        *car_id,
-                        error,
-                    ));
-                }
-            };
+            let watermark = store
+                .observation_watermark(*car_id)
+                .map_err(|error| observation_command_error("observation-watermark", *car_id, error))?;
             println!(
                 "{}",
                 serde_json::json!({
@@ -2174,16 +2167,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::VerifyObservation { car_id, watermark } => {
             let config = HubConfig::load(&config_path)?;
             let store = HubStore::open_read_only(&config.data_dir)?;
-            let verification = match store.verify_observation_after(*car_id, *watermark) {
-                Ok(verification) => verification,
-                Err(error) => {
-                    return Err(observation_command_error(
-                        "verify-observation",
-                        *car_id,
-                        error,
-                    ));
-                }
-            };
+            let verification = store
+                .verify_observation_after(*car_id, *watermark)
+                .map_err(|error| observation_command_error("verify-observation", *car_id, error))?;
             let verified = verification.verified();
             println!(
                 "{}",
